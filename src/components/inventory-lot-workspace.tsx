@@ -2,7 +2,7 @@
 
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 import type { MaterialLotStatus } from "@/lib/inventory/inventory";
-import { type CatalogMaterial, type RegisterLot, filterLotRegister, lotStatusLabels } from "@/lib/inventory/lot-register";
+import { type CatalogMaterial, type RegisterLot, filterLotRegister, receiptDispositionOptions, lotStatusLabels } from "@/lib/inventory/lot-register";
 import { availableReceiptDepartments, type ReceiptLocations } from "@/lib/inventory/receipt-locations";
 import { GovernedEvidenceFilePicker } from "./governed-evidence-file-picker";
 
@@ -37,6 +37,9 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   const [receiptMaterialId, setReceiptMaterialId] = useState("");
   const [receiptSiteId, setReceiptSiteId] = useState("");
   const [receiptDepartmentId, setReceiptDepartmentId] = useState("");
+  const [dispositionLotId, setDispositionLotId] = useState("");
+  const [dispositionStatus, setDispositionStatus] = useState<MaterialLotStatus | "">("");
+  const [dispositionReason, setDispositionReason] = useState("");
   const [quantity, setQuantity] = useState("");
   const [receiptEvidenceRevision, setReceiptEvidenceRevision] = useState(0);
   const [view, setView] = useState<"lots" | "materials">("lots");
@@ -76,6 +79,22 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
     });
     return () => controller.abort();
   }, [revision]);
+
+  const dispositionLot = inventory?.lots.find(lot => lot.id === dispositionLotId);
+  const dispositionOptions = dispositionLot ? receiptDispositionOptions(dispositionLot.status, dispositionLot.expirationDate, today) : [];
+
+  async function saveDisposition(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!canManage || saving || loading || loadError || !dispositionLot || !dispositionStatus || !dispositionOptions.includes(dispositionStatus) || !dispositionReason.trim()) return;
+    setSaving(true); setError(""); setNotice("");
+    try {
+      const response = await fetch(`${lotsUrl}/${encodeURIComponent(dispositionLot.id)}/status`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status: dispositionStatus, reason: dispositionReason.trim() }) });
+      if (!response.ok) { const body = await response.json().catch(() => null); setError(body?.error ?? "Could not record lot disposition."); return; }
+      setDispositionLotId(""); setDispositionStatus(""); setDispositionReason("");
+      setNotice("Lot disposition recorded."); refresh();
+    } catch { setError("The disposition could not be confirmed. Refresh the register before retrying."); setLoadError(true); }
+    finally { setSaving(false); }
+  }
 
   function refresh() {
     setLoadError(false);
@@ -228,9 +247,22 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
               </option>)}
             </select></label>
           </div>
+          {canManage && dispositionLot && <form className="card form-stack" onSubmit={event => void saveDisposition(event)}>
+            <h3>Disposition: {dispositionLot.lotNumber}</h3>
+            <fieldset className="admin-form" disabled={saving || loading || loadError}>
+              <label>New status<select required value={dispositionStatus} onChange={event => setDispositionStatus(event.target.value as MaterialLotStatus | "")}>
+                <option value="">Select disposition</option>
+                {dispositionOptions.map(option => <option key={option} value={option}>{lotStatusLabels[option]}</option>)}
+              </select></label>
+              <label>Reason<textarea required maxLength={2000} value={dispositionReason} onChange={event => setDispositionReason(event.target.value)} /></label>
+              {dispositionStatus === "ACCEPTED" && <p>Acceptance posts the received quantity at its recorded location if not already posted.</p>}
+              <button type="submit" disabled={!dispositionStatus || !dispositionOptions.includes(dispositionStatus) || !dispositionReason.trim()}>Record disposition</button>
+              <button type="button" className="secondary-button" onClick={() => { setDispositionLotId(""); setDispositionStatus(""); setDispositionReason(""); }}>Cancel</button>
+            </fieldset>
+          </form>}
           <p role="status">Showing {pageLots.length} of {visibleLots.length} matching lots</p>
           <div className="table-wrap"><table aria-label="Lot register">
-            <thead><tr>{["Lot number", "Material", "Status", "Received", "Receipt location", "Expires", "Quantity received"].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
+            <thead><tr>{["Lot number", "Material", "Status", "Received", "Receipt location", "Expires", "Quantity received", "Receipt evidence", ...(canManage ? ["Disposition"] : [])].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
             <tbody>
               {pageLots.map(lot => {
                 const material = materialsById.get(lot.materialId);
@@ -244,9 +276,11 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
                   <td>{[site, department].filter(Boolean).join(" · ") || "Unassigned"}</td>
                   <td>{lot.expirationDate?.slice(0, 10) ?? "—"}</td>
                   <td>{lot.quantityReceived === null ? "—" : [lot.quantityReceived, lot.unitOfMeasure].filter(value => value !== null).join(" ")}</td>
+                  <td>{lot.evidenceFileId ? "Attached" : "None"}</td>
+                  {canManage && <td>{receiptDispositionOptions(lot.status, lot.expirationDate, today).length > 0 && <button type="button" disabled={saving || loading || loadError} onClick={() => { setDispositionLotId(lot.id); setDispositionStatus(""); setDispositionReason(""); }}>Review lot</button>}</td>}
                 </tr>;
               })}
-              {pageLots.length === 0 && <tr><td colSpan={7}>{inventory.lots.length === 0 ? "No lots have been received." : "No lots match these filters."}</td></tr>}
+              {pageLots.length === 0 && <tr><td colSpan={canManage ? 9 : 8}>{inventory.lots.length === 0 ? "No lots have been received." : "No lots match these filters."}</td></tr>}
             </tbody>
           </table></div>
           {pageCount > 1 && <div className="section-nav" aria-label="Lot register pages">

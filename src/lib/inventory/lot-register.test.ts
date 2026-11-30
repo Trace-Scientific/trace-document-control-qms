@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type CatalogMaterial, type RegisterLot, filterLotRegister } from "./lot-register";
+import { type CatalogMaterial, type RegisterLot, filterLotRegister, receiptDispositionOptions } from "./lot-register";
 
 const materials = new Map<string, CatalogMaterial>([
   ["material-1", { id: "material-1", materialNumber: "MAT-101", name: "Sample tubes", manufacturer: null, catalogNumber: null, status: "ACTIVE" }],
@@ -33,5 +33,17 @@ describe("inventory lot register", () => {
     expect(filterLotRegister(lots, materials, { ...filters, receiptSiteId: "site-1" })).toEqual([received]);
     expect(filterLotRegister(lots, materials, { ...filters, receiptSiteId: null })).toEqual([quarantined]);
     expect(filterLotRegister(lots, materials, { ...filters, receiptSiteId: "site-1", status: "QUARANTINED" })).toEqual([]);
+  });
+});
+
+describe("receipt disposition options", () => {
+  it("offers only valid receiving dispositions", () => {
+    expect(receiptDispositionOptions("RECEIVED", null, "2026-11-30")).toEqual(["ACCEPTED", "QUARANTINED", "REJECTED"]);
+    expect(receiptDispositionOptions("QUARANTINED", null, "2026-11-30")).toEqual(["ACCEPTED", "REJECTED"]);
+    expect(receiptDispositionOptions("REJECTED", null, "2026-11-30")).toEqual([]);
+  });
+  it("excludes acceptance for expired lots", () => {
+    expect(receiptDispositionOptions("RECEIVED", "2026-11-29", "2026-11-30")).toEqual(["QUARANTINED", "REJECTED"]);
+    expect(receiptDispositionOptions("RECEIVED", "2026-11-30", "2026-11-30")).toContain("ACCEPTED");
   });
 });

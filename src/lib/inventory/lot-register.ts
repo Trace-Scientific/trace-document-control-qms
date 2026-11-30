@@ -4,6 +4,7 @@ export type CatalogMaterial = Pick<MaterialRecord, "id" | "materialNumber" | "na
 export type RegisterLot = Pick<MaterialLotRecord,
   "id" | "materialId" | "lotNumber" | "status" | "quantityReceived" | "unitOfMeasure" | "siteId" | "departmentId"
 > & {
+  evidenceFileId?: string | null;
   receivedAt: string;
   expirationDate: string | null;
 };
@@ -32,4 +33,9 @@ export function filterLotRegister(
     return [lot.lotNumber, material?.materialNumber, material?.name]
       .some(value => value?.toLowerCase().includes(query));
   });
+}
+
+export function receiptDispositionOptions(status: MaterialLotStatus, expirationDate: string | null, today: string): MaterialLotStatus[] {
+  const options: MaterialLotStatus[] = status === "RECEIVED" ? ["ACCEPTED", "QUARANTINED", "REJECTED"] : status === "QUARANTINED" ? ["ACCEPTED", "REJECTED"] : status === "ACCEPTED" ? ["QUARANTINED"] : [];
+  return options.filter(option => option !== "ACCEPTED" || !expirationDate || expirationDate.slice(0, 10) >= today);
 }
