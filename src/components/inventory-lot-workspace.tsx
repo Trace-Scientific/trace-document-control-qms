@@ -1,9 +1,10 @@
 "use client";
 
 import { type FormEvent, useEffect, useMemo, useState } from "react";
-import type { MaterialLotStatus } from "@/lib/inventory/inventory";
+import type { InventoryBalanceRecord, MaterialLotStatus } from "@/lib/inventory/inventory";
 import { type CatalogMaterial, type RegisterLot, filterLotRegister, receiptDispositionOptions, lotStatusLabels } from "@/lib/inventory/lot-register";
 import { availableReceiptDepartments, type ReceiptLocations } from "@/lib/inventory/receipt-locations";
+import { stockAvailabilityLabel } from "@/lib/inventory/stock-availability";
 import { GovernedEvidenceFilePicker } from "./governed-evidence-file-picker";
 
 const pageSize = 25;
@@ -27,7 +28,7 @@ async function readLocations(signal: AbortSignal): Promise<ReceiptLocations> {
 }
 
 export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean; today: string }) {
-  const [inventory, setInventory] = useState<{ materials: CatalogMaterial[]; lots: RegisterLot[]; locations: ReceiptLocations } | null>(null);
+  const [inventory, setInventory] = useState<{ materials: CatalogMaterial[]; lots: RegisterLot[]; locations: ReceiptLocations; balances: InventoryBalanceRecord[] } | null>(null);
   const [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
@@ -42,7 +43,10 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   const [dispositionReason, setDispositionReason] = useState("");
   const [quantity, setQuantity] = useState("");
   const [receiptEvidenceRevision, setReceiptEvidenceRevision] = useState(0);
-  const [view, setView] = useState<"lots" | "materials">("lots");
+  const [view, setView] = useState<"lots" | "materials" | "stock">("lots");
+  const [stockQuery, setStockQuery] = useState("");
+  const [stockSite, setStockSite] = useState("");
+  const [stockAvailability, setStockAvailability] = useState("");
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<MaterialLotStatus | "">("");
   const [materialId, setMaterialId] = useState("");
@@ -51,6 +55,13 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   const materialsById = useMemo(() => new Map(inventory?.materials.map(material => [material.id, material])), [inventory]);
   const sitesById = useMemo(() => new Map(inventory?.locations.sites.map(site => [site.id, site])), [inventory]);
   const departmentsById = useMemo(() => new Map(inventory?.locations.departments.map(department => [department.id, department])), [inventory]);
+  const lotsById = useMemo(() => new Map(inventory?.lots.map(lot => [lot.id, lot])), [inventory]);
+  const stockRows = (inventory?.balances ?? []).map(balance => {
+    const lot = lotsById.get(balance.materialLotId);
+    const material = lot ? materialsById.get(lot.materialId) : undefined;
+    const availability = stockAvailabilityLabel(lot, balance.quantityOnHand, today);
+    return { balance, lot, material, availability };
+  }).filter(({ balance, lot, material, availability }) => (!stockSite || (stockSite === "unassigned" ? !balance.siteId : balance.siteId === stockSite)) && (!stockAvailability || availability === stockAvailability) && [lot?.lotNumber, material?.name, material?.materialNumber].some(value => (value ?? "").toLowerCase().includes(stockQuery.trim().toLowerCase())));
   const activeMaterials = inventory?.materials.filter(material => material.status === "ACTIVE") ?? [];
   const activeSites = inventory?.locations.sites.filter(site => site.active) ?? [];
   const activeDepartments = inventory ? availableReceiptDepartments(inventory.locations, receiptSiteId || null) : [];
@@ -70,8 +81,9 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
       readList<CatalogMaterial>(materialsUrl, controller.signal),
       readList<RegisterLot>(lotsUrl, controller.signal),
       readLocations(controller.signal),
-    ]).then(([materials, lots, locations]) => {
-      if (!controller.signal.aborted) setInventory({ materials, lots, locations });
+      readList<InventoryBalanceRecord>("/api/inventory/transactions", controller.signal),
+    ]).then(([materials, lots, locations, balances]) => {
+      if (!controller.signal.aborted) setInventory({ materials, lots, locations, balances });
     }).catch(() => {
       if (!controller.signal.aborted) setLoadError(true);
     }).finally(() => {
@@ -226,8 +238,20 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
         <nav className="section-nav" aria-label="Inventory records">
           <button type="button" aria-current={view === "lots" ? "page" : undefined} onClick={() => setView("lots")}>Lot register</button>
           <button type="button" aria-current={view === "materials" ? "page" : undefined} onClick={() => setView("materials")}>Material catalog</button>
+          <button type="button" aria-current={view === "stock" ? "page" : undefined} onClick={() => setView("stock")}>Stock balances</button>
         </nav>
-        {view === "lots" ? <>
+        {view === "stock" ? <>
+          <div className="admin-form">
+            <label>Search stock<input type="search" value={stockQuery} onChange={event => setStockQuery(event.target.value)} placeholder="Material or lot number" /></label>
+            <label>Stock site<select value={stockSite} onChange={event => setStockSite(event.target.value)}><option value="">All sites</option><option value="unassigned">Unassigned</option>{inventory.locations.sites.map(site => <option key={site.id} value={site.id}>{site.name}</option>)}</select></label>
+            <label>Availability<select value={stockAvailability} onChange={event => setStockAvailability(event.target.value)}><option value="">All stock</option>{["Available", "Restricted", "Expired", "Empty", "Unknown"].map(value => <option key={value}>{value}</option>)}</select></label>
+          </div>
+          <p role="status">{stockRows.length} matching stock balances{loading || loadError ? " (last loaded; refresh required)" : ""}</p>
+          <div className="table-wrap"><table aria-label="Stock balances"><thead><tr>{["Material", "Lot", "Location", "On hand", "Availability"].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead><tbody>
+            {stockRows.map(({ balance, lot, material, availability }) => <tr key={JSON.stringify([balance.materialLotId, balance.siteId, balance.departmentId])}><td>{material ? `${material.materialNumber} · ${material.name}` : "Unknown material"}</td><th scope="row">{lot?.lotNumber ?? "Unknown lot"}</th><td>{[balance.siteId ? sitesById.get(balance.siteId)?.name ?? "Unknown site" : null, balance.departmentId ? departmentsById.get(balance.departmentId)?.name ?? "Unknown department" : null].filter(Boolean).join(" · ") || "Unassigned"}</td><td>{String(balance.quantityOnHand)} {balance.unitOfMeasure}</td><td>{availability}</td></tr>)}
+            {stockRows.length === 0 && <tr><td colSpan={5}>No matching stock balances.</td></tr>}
+          </tbody></table></div>
+        </> : view === "lots" ? <>
           <div className="admin-form">
             <label>Search lots<input type="search" placeholder="Lot number, material number, or name" value={query}
               onChange={event => { setQuery(event.target.value); setPage(1); }} /></label>
