@@ -4,6 +4,7 @@ import { type FormEvent, useEffect, useMemo, useState } from "react";
 import type { MaterialLotStatus } from "@/lib/inventory/inventory";
 import { type CatalogMaterial, type RegisterLot, filterLotRegister, lotStatusLabels } from "@/lib/inventory/lot-register";
 import { availableReceiptDepartments, type ReceiptLocations } from "@/lib/inventory/receipt-locations";
+import { GovernedEvidenceFilePicker } from "./governed-evidence-file-picker";
 
 const pageSize = 25;
 const materialsUrl = "/api/inventory/materials";
@@ -37,6 +38,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   const [receiptSiteId, setReceiptSiteId] = useState("");
   const [receiptDepartmentId, setReceiptDepartmentId] = useState("");
   const [quantity, setQuantity] = useState("");
+  const [receiptEvidenceRevision, setReceiptEvidenceRevision] = useState(0);
   const [view, setView] = useState<"lots" | "materials">("lots");
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<MaterialLotStatus | "">("");
@@ -94,7 +96,8 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
           manufacturer: field("manufacturer") || null, catalogNumber: field("catalogNumber") || null }
       : { materialId: field("materialId"), lotNumber: field("lotNumber"), receivedAt: field("receivedAt"),
           expirationDate: field("expirationDate") || null, quantityReceived: quantity === "" ? null : Number(quantity),
-          unitOfMeasure: field("unitOfMeasure") || null, siteId: receiptSiteId || null, departmentId: receiptDepartmentId || null };
+          unitOfMeasure: field("unitOfMeasure") || null, siteId: receiptSiteId || null, departmentId: receiptDepartmentId || null,
+          evidenceFileId: field("evidenceFileId") || null };
     setSaving(true);
     setError("");
     setNotice("");
@@ -114,6 +117,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
         setNotice("Material registered.");
       } else {
         setQuantity("");
+        setReceiptEvidenceRevision(current => current + 1);
         setReceiptSiteId("");
         setReceiptDepartmentId("");
         setView("lots");
@@ -190,6 +194,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
               <label>Quantity received<input name="quantityReceived" type="number" min={0} step="0.0001" value={quantity}
                 onChange={event => setQuantity(event.target.value)} /></label>
               <label>Unit of measure<input name="unitOfMeasure" maxLength={80} required={quantity !== ""} /></label>
+              <GovernedEvidenceFilePicker key={receiptEvidenceRevision} name="evidenceFileId" domain="inventory" disabled={saving || loading || loadError} />
               {locationUnavailable && <p role="alert">The selected receipt location is unavailable. Select a current site and department or clear the selection.</p>}
               <button type="submit" disabled={locationUnavailable}>Record receipt</button>
             </fieldset>
