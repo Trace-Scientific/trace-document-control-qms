@@ -136,7 +136,7 @@ describe.skipIf(!enabled)("inventory receiving in migrated PostgreSQL", () => {
     expect(history.hasMore).toBe(false);
     expect(history.entries).toHaveLength(3);
     expect(history.entries).toEqual(expect.arrayContaining([
-      expect.objectContaining({ transactionType: "RECEIPT", actorName: "Synthetic Operator" }),
+      expect.objectContaining({ transactionType: "RECEIPT", actorName: "Synthetic Operator", transferLocation: null }),
       expect.objectContaining({ transactionType: "CONSUMPTION", reason: stockAction.reason }),
       expect.objectContaining({ transactionType: "ADJUSTMENT_IN", reason: stockAction.reason }),
     ]));
@@ -167,9 +167,15 @@ describe.skipIf(!enabled)("inventory receiving in migrated PostgreSQL", () => {
     expect(transfers).toHaveLength(1);
     expect(transfers[0].metadata).toMatchObject({ outboundTransactionId: moved.outbound.id, inboundTransactionId: moved.inbound.id });
     const sourceHistory = await listStockHistory(manager, selectedLocation);
-    expect(sourceHistory.entries.filter(entry => entry.transactionType === "TRANSFER_OUT").map(entry => entry.id)).toEqual([moved.outbound.id]);
-    const destinationHistory = await listStockHistory(manager, { ...selectedLocation, departmentId: destination.id });
-    expect(destinationHistory.entries).toEqual([expect.objectContaining({ id: moved.inbound.id, transactionType: "TRANSFER_IN" })]);
+    const destinationLocation = { ...selectedLocation, departmentId: destination.id };
+    expect(sourceHistory.entries.filter(entry => entry.transactionType === "TRANSFER_OUT")).toEqual([
+      expect.objectContaining({ id: moved.outbound.id, transferLocation: destinationLocation }),
+    ]);
+    const destinationHistory = await listStockHistory(manager, destinationLocation);
+    expect(destinationHistory.entries).toEqual([
+      expect.objectContaining({ id: moved.inbound.id, transactionType: "TRANSFER_IN", transferLocation: selectedLocation }),
+    ]);
+    await expect(listStockHistory(other, destinationLocation)).resolves.toEqual({ entries: [], hasMore: false });
 
     const unassignedLot = await service.receiveLot(manager, { ...receipt, lotNumber: "L-002", siteId: null, departmentId: null });
     await traceability.createAcceptanceCertificate(manager, { ...certificate, lotId: unassignedLot.id });
