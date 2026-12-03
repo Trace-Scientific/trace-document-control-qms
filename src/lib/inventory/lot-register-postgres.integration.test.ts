@@ -7,6 +7,7 @@ import { PrismaInventoryStore } from "./inventory-store";
 import { InventoryTraceabilityService } from "./inventory-traceability";
 import { findAcceptanceCertificate } from "./acceptance-certificate";
 import { findAcceptanceEvidenceFile, findReceiptEvidenceFile } from "./lot-evidence-download";
+import { listLotDispositionHistory } from "./lot-disposition-history";
 import { listReceiptLocations } from "./receipt-location-directory";
 import { listStockHistory } from "./stock-history";
 
@@ -303,6 +304,54 @@ describe.skipIf(!enabled)("inventory receiving in migrated PostgreSQL", () => {
 
     await db.fileObject.update({ where: { id: inventoryFile.id }, data: { status: "QUARANTINED" } });
     await expect(findReceiptEvidenceFile(organizationId, inventoryLot.id, true)).resolves.toBeNull();
+  });
+
+  it("pages through tenant-scoped lot disposition history, including automated changes", async () => {
+    const service = new InventoryService(new PrismaInventoryStore());
+    const manager = await createContext("inventory.manage", "inventory.read");
+    const other = await createContext("inventory.read");
+    const { organizationId, userId } = manager;
+    const material = await service.createMaterial(manager, { organizationId, materialNumber: "MAT-DISPOSITION", name: "Synthetic material" });
+    const receipt = { organizationId, materialId: material.id, receivedAt: new Date("2020-11-27") };
+    const lot = await service.receiveLot(manager, { ...receipt, lotNumber: "DISP-001" });
+    const otherLot = await service.receiveLot(manager, { ...receipt, lotNumber: "DISP-002" });
+    const empty = { entries: [], nextCursor: null };
+    await expect(listLotDispositionHistory(manager, lot.id)).resolves.toEqual(empty);
+    await service.transitionLot(manager, { organizationId, lotId: lot.id, status: "QUARANTINED", reason: "Receipt needs review" });
+    const [operatorChange] = (await listLotDispositionHistory(manager, lot.id)).entries;
+    expect(operatorChange).toMatchObject({
+      fromStatus: "RECEIVED", toStatus: "QUARANTINED", reason: "Receipt needs review",
+      actorName: "Synthetic Operator", sourceSystem: null,
+    });
+
+    const seeded = await db.$queryRaw<{ id: string }[]>`
+      INSERT INTO "MaterialLotStatusChange"
+        ("organizationId", "materialLotId", "fromStatus", "toStatus", reason, "actorUserId", "createdAt")
+      SELECT ${organizationId}::uuid, ${lot.id}::uuid, 'RECEIVED', 'QUARANTINED', 'Synthetic historical change',
+        ${userId}::uuid, '2020-11-27T08:00:00Z'::timestamptz
+      FROM generate_series(1, 51)
+      RETURNING id
+    `;
+    const firstPage = await listLotDispositionHistory(manager, lot.id);
+    const orderedIds = [operatorChange.id, ...seeded.map(row => row.id).sort().reverse()];
+    expect(firstPage.entries.map(change => change.id)).toEqual(orderedIds.slice(0, 50));
+    expect(firstPage.nextCursor).toBe(orderedIds[49]);
+
+    await db.$executeRaw`
+      INSERT INTO "MaterialLotStatusChange"
+        ("organizationId", "materialLotId", "fromStatus", "toStatus", reason, "sourceSystem", "createdAt")
+      VALUES (${organizationId}::uuid, ${lot.id}::uuid, 'ACCEPTED', 'EXPIRED',
+        'Automatic expiration hard stop', 'inventory-automation', ${operatorChange.recordedAt}::timestamptz + interval '1 second')
+    `;
+    const latest = await listLotDispositionHistory(manager, lot.id);
+    expect(latest.entries[0]).toMatchObject({ toStatus: "EXPIRED", actorName: null, sourceSystem: "inventory-automation" });
+    const older = await listLotDispositionHistory(manager, lot.id, firstPage.nextCursor!);
+    expect(older.entries.map(change => change.id)).toEqual(orderedIds.slice(50));
+    expect(older.nextCursor).toBeNull();
+    await expect(listLotDispositionHistory(manager, otherLot.id)).resolves.toEqual(empty);
+    await expect(listLotDispositionHistory(manager, otherLot.id, firstPage.nextCursor!)).resolves.toEqual(empty);
+    await expect(listLotDispositionHistory(other, lot.id, firstPage.nextCursor!)).resolves.toEqual(empty);
+    await expect(listLotDispositionHistory({ ...manager, grants: [] }, lot.id)).rejects.toThrow("Access denied");
   });
 
   it("pages through a stock ledger with tied timestamps and a concurrent newer entry", async () => {
