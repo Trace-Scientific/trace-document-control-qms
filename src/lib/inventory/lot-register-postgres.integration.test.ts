@@ -107,6 +107,25 @@ describe.skipIf(!enabled)("inventory receiving in migrated PostgreSQL", () => {
     const balances = await service.listBalances(manager, organizationId, lot.id);
     expect(balances).toEqual([expect.objectContaining({ siteId: site.id, departmentId: department.id, unitOfMeasure: "box" })]);
     expect(balances[0].quantityOnHand.toString()).toBe("3");
+    const stockAction = {
+      organizationId, lotId: lot.id, siteId: site.id, departmentId: department.id,
+      unitOfMeasure: "box", occurredAt: new Date(), reason: "Synthetic stock transaction",
+    };
+    await expect(service.transact(manager, { ...stockAction, transactionType: "CONSUMPTION", quantity: 4 }))
+      .rejects.toThrow("negative stock");
+    await service.transact(manager, { ...stockAction, transactionType: "CONSUMPTION", quantity: 1 });
+    await service.transact(manager, { ...stockAction, transactionType: "ADJUSTMENT_IN", quantity: 2 });
+    const [updatedBalance] = await service.listBalances(manager, organizationId, lot.id);
+    expect(updatedBalance).toMatchObject({ siteId: site.id, departmentId: department.id, unitOfMeasure: "box" });
+    expect(updatedBalance.quantityOnHand.toString()).toBe("4");
+    const stockAudit = await db.auditEvent.findMany({
+      where: { organizationId, actorUserId: manager.userId, entityId: lot.id, action: "INVENTORY_TRANSACTION_RECORDED" },
+    });
+    expect(stockAudit.map(event => event.metadata)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ transactionType: "CONSUMPTION", siteId: site.id, departmentId: department.id }),
+      expect.objectContaining({ transactionType: "ADJUSTMENT_IN", siteId: site.id, departmentId: department.id }),
+    ]));
+    expect(stockAudit).toHaveLength(2);
     const unassignedLot = await service.receiveLot(manager, { ...receipt, lotNumber: "L-002", siteId: null, departmentId: null });
     await traceability.createAcceptanceCertificate(manager, { ...certificate, lotId: unassignedLot.id });
     await service.transitionLot(manager, { ...transition, lotId: unassignedLot.id, status: "ACCEPTED" });

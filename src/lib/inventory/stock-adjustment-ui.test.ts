@@ -8,7 +8,7 @@ describe("stock adjustment UI wiring", () => {
     expect(ui).toContain("unitOfMeasure: current.unitOfMeasure");
   });
   it("guards submission and requires a reason", () => {
-    expect(ui).toContain("!canManage || saving || loading || loadError || !stockAction");
+    expect(ui).toContain("!canManage || saving || loading || loadError || !canRecordStock || !currentStock");
     expect(ui).toContain("quantity <= 0 || !reason");
     expect(ui).toContain('transactionType !== "ADJUSTMENT_IN" && quantity > Number(current.quantityOnHand)');
   });
