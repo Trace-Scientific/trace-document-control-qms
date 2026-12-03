@@ -25,4 +25,10 @@ describe("inventory receipt evidence UI boundary", () => {
     expect(workspace).toContain('evidenceFileId: field("evidenceFileId") || null');
     expect(workspace).toContain('setReceiptEvidenceRevision(current => current + 1)');
   });
+
+  it("resets every lot filter after a successful receipt and from the register", () => {
+    expect(workspace).toMatch(/function clearLotFilters\(\)\s*\{\s*setLotFilters\(defaultLotFilters\);\s*setPage\(1\);/);
+    expect(workspace).toMatch(/setView\("lots"\);\s*clearLotFilters\(\);\s*setNotice\("Lot receipt recorded/);
+    expect(workspace).toContain('onClick={clearLotFilters}>Clear lot filters');
+  });
 });
