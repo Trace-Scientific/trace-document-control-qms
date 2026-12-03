@@ -30,6 +30,7 @@ export function filterLotRegister(
     status: MaterialLotStatus | "";
     materialId: string;
     receiptSiteId: string | null;
+    receiptDepartmentId?: string | null;
     expiration?: { kind: LotExpirationFilter; today: string };
   },
 ) {
@@ -45,6 +46,7 @@ export function filterLotRegister(
     if (filters.status && lot.status !== filters.status) return false;
     if (filters.materialId && lot.materialId !== filters.materialId) return false;
     if (filters.receiptSiteId !== "" && lot.siteId !== filters.receiptSiteId) return false;
+    if (filters.receiptDepartmentId !== undefined && lot.departmentId !== filters.receiptDepartmentId) return false;
     const date = lot.expirationDate?.slice(0, 10);
     if (expiration?.kind === "past" && (!date || date >= expiration.today)) return false;
     if (expiration?.kind === "next-30-days" && (!date || date < expiration.today || date > through)) return false;
