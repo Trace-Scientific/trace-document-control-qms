@@ -5,8 +5,9 @@ import type { AuthorizationContext } from "../security/authorization";
 import { InventoryService } from "./inventory";
 import { PrismaInventoryStore } from "./inventory-store";
 import { InventoryTraceabilityService } from "./inventory-traceability";
+import { findAcceptanceCertificate } from "./acceptance-certificate";
+import { findAcceptanceEvidenceFile, findReceiptEvidenceFile } from "./lot-evidence-download";
 import { listReceiptLocations } from "./receipt-location-directory";
-import { findReceiptEvidenceFile } from "./receipt-evidence-download";
 import { listStockHistory } from "./stock-history";
 
 const enabled = process.env.RUN_DEMO_FIXTURE_INTEGRATION === "1";
@@ -217,11 +218,26 @@ describe.skipIf(!enabled)("inventory receiving in migrated PostgreSQL", () => {
     expect(await service.listLots(manager, organizationId)).toMatchObject([{ status: "ACCEPTED", hasAcceptanceCertificate: true }]);
     const [balance] = await service.listBalances(manager, organizationId, lot.id);
     expect(balance.quantityOnHand.toString()).toBe("3");
-    const [certificate] = await db.$queryRaw<{ evidenceFileId: string; summary: string }[]>`
-      SELECT "evidenceFileId", summary FROM "MaterialLotAcceptanceCertificate"
+    const [certificate] = await db.$queryRaw<{ id: string; evidenceFileId: string; summary: string; createdAt: Date }[]>`
+      SELECT id, "evidenceFileId", summary, "createdAt" FROM "MaterialLotAcceptanceCertificate"
       WHERE "organizationId" = ${organizationId}::uuid AND "materialLotId" = ${lot.id}::uuid
     `;
-    expect(certificate).toEqual({ evidenceFileId: file.id, summary: acceptance.reason });
+    expect(certificate).toMatchObject({ evidenceFileId: file.id, summary: acceptance.reason });
+    await expect(findAcceptanceCertificate(organizationId, lot.id)).resolves.toEqual({
+      summary: acceptance.reason, recordedBy: "Synthetic Operator", recordedAt: certificate.createdAt.toISOString(),
+    });
+    await expect(findAcceptanceCertificate(other.organizationId, lot.id)).resolves.toBeNull();
+    await expect(findAcceptanceEvidenceFile(other.organizationId, lot.id, true)).resolves.toBeNull();
+    await expect(findAcceptanceEvidenceFile(organizationId, lot.id, false)).resolves.toBeNull();
+    await expect(findAcceptanceEvidenceFile(organizationId, lot.id, true))
+      .resolves.toMatchObject({ id: file.id, certificateId: certificate.id });
+    await expect(findReceiptEvidenceFile(organizationId, lot.id, true)).resolves.toBeNull();
+    await db.auditEvent.create({ data: {
+      organizationId, actorUserId: userId, entityType: "FileObject", entityId: file.id,
+      action: "EVIDENCE_FILE_UPLOADED_PENDING_SCAN", newHash: file.sha256, metadata: { evidenceDomain: "INVENTORY" },
+    } });
+    await expect(findAcceptanceEvidenceFile(organizationId, lot.id, false))
+      .resolves.toMatchObject({ id: file.id, certificateId: certificate.id });
     const audit = await db.auditEvent.findMany({ where: { organizationId, entityId: lot.id } });
     expect(audit.map(event => event.action).sort()).toEqual([
       "MATERIAL_LOT_ACCEPTANCE_CERTIFICATE_CREATED", "MATERIAL_LOT_RECEIPT_POSTED", "MATERIAL_LOT_RECEIVED", "MATERIAL_LOT_STATUS_CHANGED",
@@ -241,6 +257,12 @@ describe.skipIf(!enabled)("inventory receiving in migrated PostgreSQL", () => {
     await expect(service.listBalances(manager, organizationId, blockedLot.id)).resolves.toEqual([]);
     const blockedAudit = await db.auditEvent.findMany({ where: { organizationId, entityId: blockedLot.id } });
     expect(blockedAudit.map(event => event.action)).toEqual(["MATERIAL_LOT_RECEIVED"]);
+    await expect(findAcceptanceCertificate(organizationId, blockedLot.id)).resolves.toBeNull();
+    await expect(findAcceptanceEvidenceFile(organizationId, blockedLot.id, true)).resolves.toBeNull();
+
+    await db.fileObject.update({ where: { id: file.id }, data: { status: "QUARANTINED" } });
+    await expect(findAcceptanceEvidenceFile(organizationId, lot.id, true)).resolves.toBeNull();
+    await expect(findAcceptanceCertificate(organizationId, lot.id)).resolves.toMatchObject({ summary: acceptance.reason });
   });
 
   it("finds only available receipt evidence for the selected lot and tenant", async () => {

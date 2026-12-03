@@ -7,6 +7,7 @@ import { availableReceiptDepartments, type ReceiptLocations } from "@/lib/invent
 import { stockAvailabilityLabel } from "@/lib/inventory/stock-availability";
 import { GovernedEvidenceFilePicker } from "./governed-evidence-file-picker";
 import { EvidenceDownloadButton } from "./evidence-download-button";
+import { InventoryAcceptanceCertificate } from "./inventory-acceptance-certificate";
 import { InventoryStockHistory } from "./inventory-stock-history";
 import type { StockLocation } from "@/lib/inventory/stock-history";
 import { InventoryStockTransfer, type StockTransferDestination } from "./inventory-stock-transfer";
@@ -43,6 +44,8 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   const [receiptSiteId, setReceiptSiteId] = useState("");
   const [receiptDepartmentId, setReceiptDepartmentId] = useState("");
   const [dispositionLotId, setDispositionLotId] = useState("");
+  const [certificateLotId, setCertificateLotId] = useState<string>();
+  const certificateButton = useRef<HTMLButtonElement>(null);
   const [dispositionStatus, setDispositionStatus] = useState<MaterialLotStatus | "">("");
   const [dispositionReason, setDispositionReason] = useState("");
   const [quantity, setQuantity] = useState("");
@@ -68,6 +71,8 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   const sitesById = useMemo(() => new Map(inventory?.locations.sites.map(site => [site.id, site])), [inventory]);
   const departmentsById = useMemo(() => new Map(inventory?.locations.departments.map(department => [department.id, department])), [inventory]);
   const lotsById = useMemo(() => new Map(inventory?.lots.map(lot => [lot.id, lot])), [inventory]);
+  const certificateLot = certificateLotId ? lotsById.get(certificateLotId) : undefined;
+  const certificateMaterial = certificateLot ? materialsById.get(certificateLot.materialId) : undefined;
   const stockLot = stockLotId ? lotsById.get(stockLotId) : undefined;
   const stockLotMaterial = stockLot ? materialsById.get(stockLot.materialId) : undefined;
   const currentStock = stockAction && inventory?.balances.find(balance =>
@@ -487,6 +492,10 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
               <button type="button" className="secondary-button" onClick={() => { setDispositionLotId(""); setDispositionStatus(""); setDispositionReason(""); }}>Cancel</button>
             </fieldset>
           </form>}
+          {certificateLot && <InventoryAcceptanceCertificate key={certificateLot.id}
+            lotId={certificateLot.id} lotNumber={certificateLot.lotNumber}
+            material={certificateMaterial && `${certificateMaterial.materialNumber} · ${certificateMaterial.name}`}
+            close={() => { setCertificateLotId(undefined); certificateButton.current?.focus(); }} />}
           <p role="status">Showing {pageLots.length} of {visibleLots.length} matching lots</p>
           <div className="table-wrap"><table aria-label="Lot register">
             <thead><tr>{["Lot number", "Material", "Status", "Received", "Receipt location", "Expires", "Quantity received", "Receipt evidence", "Actions"].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
@@ -514,6 +523,13 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
                     <button type="button" className="secondary-button" disabled={saving}
                       aria-label={`View stock for lot ${lot.lotNumber}${material ? ` · ${material.materialNumber}` : ""}`}
                       onClick={() => openStockBalances(lot.id)}>View stock</button>
+                    {lot.hasAcceptanceCertificate && <button type="button" className="secondary-button"
+                      aria-label={`View acceptance certificate for lot ${lot.lotNumber}${material ? ` · ${material.materialNumber}` : ""}`}
+                      onClick={event => {
+                        certificateButton.current = event.currentTarget;
+                        if (certificateLotId === lot.id) document.getElementById("lot-acceptance-certificate")?.focus();
+                        else setCertificateLotId(lot.id);
+                      }}>View certificate</button>}
                     {canManage && receiptDispositionOptions(lot.status, lot.expirationDate, today).length > 0 &&
                       <button type="button" disabled={saving || loading || loadError}
                         onClick={() => { setDispositionLotId(lot.id); setDispositionStatus(""); setDispositionReason(""); }}>Review lot</button>}

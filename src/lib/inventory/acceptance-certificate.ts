@@ -1,5 +1,19 @@
 import type { Prisma } from "@prisma/client";
+import { db } from "../db";
 import { InventoryValidationError } from "./inventory";
+
+export type AcceptanceCertificateDetails = { summary: string; recordedBy: string; recordedAt: string };
+
+export async function findAcceptanceCertificate(organizationId: string, lotId: string): Promise<AcceptanceCertificateDetails | null> {
+  const [certificate] = await db.$queryRaw<Array<{ summary: string; recordedBy: string; recordedAt: Date }>>`
+    SELECT certificate."summary", certificate."createdAt" AS "recordedAt",
+      concat_ws(' ', actor."firstName", actor."lastName") AS "recordedBy"
+    FROM "MaterialLotAcceptanceCertificate" certificate
+    JOIN "User" actor ON actor."organizationId" = certificate."organizationId" AND actor."id" = certificate."acceptedByUserId"
+    WHERE certificate."organizationId" = ${organizationId}::uuid AND certificate."materialLotId" = ${lotId}::uuid
+  `;
+  return certificate ? { ...certificate, recordedAt: certificate.recordedAt.toISOString() } : null;
+}
 
 // The caller locks the lot and checks that its status permits certification.
 export async function recordAcceptanceCertificate(

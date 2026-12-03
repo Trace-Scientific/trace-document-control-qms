@@ -12,7 +12,8 @@ export function evidenceDownloadError(error: string, status: number) {
 export async function downloadAuditedEvidence(
   context: { organizationId: string; userId: string },
   file: { id: string; storageKey: string; sha256: string; originalName: string },
-  metadata: { evidenceDomain: "QUALITY"; qualityEventId: string } | { evidenceDomain: "INVENTORY"; materialLotId: string },
+  metadata: { evidenceDomain: "QUALITY"; qualityEventId: string } |
+    { evidenceDomain: "INVENTORY"; materialLotId: string; acceptanceCertificateId?: string },
   fallbackName: string,
 ) {
   const bytes = await new PrivateObjectStorage().get(file.storageKey);
