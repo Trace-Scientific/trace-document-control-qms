@@ -2,7 +2,7 @@
 
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import type { InventoryBalanceRecord, MaterialLotStatus } from "@/lib/inventory/inventory";
-import { type CatalogMaterial, type RegisterLot, filterLotRegister, receiptDispositionOptions, lotStatusLabels } from "@/lib/inventory/lot-register";
+import { type CatalogMaterial, type LotExpirationFilter, type RegisterLot, filterLotRegister, receiptDispositionOptions, lotStatusLabels } from "@/lib/inventory/lot-register";
 import { availableReceiptDepartments, type ReceiptLocations } from "@/lib/inventory/receipt-locations";
 import { stockAvailabilityLabel } from "@/lib/inventory/stock-availability";
 import { GovernedEvidenceFilePicker } from "./governed-evidence-file-picker";
@@ -68,6 +68,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   const [status, setStatus] = useState<MaterialLotStatus | "">("");
   const [materialId, setMaterialId] = useState("");
   const [siteFilter, setSiteFilter] = useState("");
+  const [expirationFilter, setExpirationFilter] = useState<LotExpirationFilter | "">("");
   const [page, setPage] = useState(1);
   const materialsById = useMemo(() => new Map(inventory?.materials.map(material => [material.id, material])), [inventory]);
   const sitesById = useMemo(() => new Map(inventory?.locations.sites.map(site => [site.id, site])), [inventory]);
@@ -118,6 +119,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   const locationUnavailable = siteUnavailable || departmentUnavailable;
   const visibleLots = inventory ? filterLotRegister(inventory.lots, materialsById, {
     query, status, materialId, receiptSiteId: siteFilter === "unassigned" ? null : siteFilter,
+    expiration: expirationFilter ? { kind: expirationFilter, today } : undefined,
   }) : [];
   const pageCount = Math.max(1, Math.ceil(visibleLots.length / pageSize));
   const currentPage = Math.min(page, pageCount);
@@ -492,6 +494,15 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
               {inventory.locations.sites.map(site => <option key={site.id} value={site.id}>
                 {site.active ? site.name : `${site.name} (inactive)`}
               </option>)}
+            </select></label>
+            <label>Expiration date<select value={expirationFilter} onChange={event => {
+              setExpirationFilter(event.target.value as LotExpirationFilter | "");
+              setPage(1);
+            }}>
+              <option value="">Any expiration date</option>
+              <option value="past">Past expiration date</option>
+              <option value="next-30-days">Expires within 30 days</option>
+              <option value="missing">No expiration date</option>
             </select></label>
           </div>
           {canManage && dispositionLot && <form className="card form-stack" onSubmit={event => void saveDisposition(event)}>

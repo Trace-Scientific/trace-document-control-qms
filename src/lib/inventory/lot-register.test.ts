@@ -34,6 +34,20 @@ describe("inventory lot register", () => {
     expect(filterLotRegister(lots, materials, { ...filters, receiptSiteId: null })).toEqual([quarantined]);
     expect(filterLotRegister(lots, materials, { ...filters, receiptSiteId: "site-1", status: "QUARANTINED" })).toEqual([]);
   });
+
+  it("filters recorded expiration dates across a year boundary and combines them with lot filters", () => {
+    const past = { ...received, id: "past", expirationDate: "2026-12-02T00:00:00.000Z" };
+    const today = { ...received, id: "today", expirationDate: "2026-12-03" };
+    const lastDay = { ...received, id: "last-day", expirationDate: "2027-01-02T00:00:00.000Z" };
+    const later = { ...received, id: "later", expirationDate: "2027-01-03" };
+    const mixedLots = [...lots, past, today, lastDay, later];
+    const currentDate = "2026-12-03";
+
+    expect(filterLotRegister(mixedLots, materials, { ...filters, expiration: { kind: "past", today: currentDate } })).toEqual([past]);
+    expect(filterLotRegister(mixedLots, materials, { ...filters, expiration: { kind: "next-30-days", today: currentDate } })).toEqual([today, lastDay]);
+    expect(filterLotRegister(mixedLots, materials, { ...filters, receiptSiteId: null, expiration: { kind: "missing", today: currentDate } })).toEqual([quarantined]);
+    expect(filterLotRegister(mixedLots, materials, { ...filters, status: "EXPIRED", expiration: { kind: "past", today: currentDate } })).toEqual([]);
+  });
 });
 
 describe("receipt disposition options", () => {
