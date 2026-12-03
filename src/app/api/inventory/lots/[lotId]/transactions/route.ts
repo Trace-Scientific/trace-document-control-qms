@@ -15,7 +15,9 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
       departmentId: request.nextUrl.searchParams.get("departmentId"),
     });
     if (!scope.success) return NextResponse.json({ error: "Invalid lot or stock location." }, { status: 422 });
-    const data = await listStockHistory(context, scope.data);
+    const cursor = z.uuid().nullable().safeParse(request.nextUrl.searchParams.get("before"));
+    if (!cursor.success) return NextResponse.json({ error: "Invalid stock history cursor." }, { status: 422 });
+    const data = await listStockHistory(context, scope.data, cursor.data ?? undefined);
     return NextResponse.json({ data }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     if (error instanceof AuthenticationRequiredError) return NextResponse.json({ error: "Authentication required" }, { status: 401 });

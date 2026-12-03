@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type { StockHistoryEntry, StockLocation } from "@/lib/inventory/stock-history";
+import type { StockHistoryPage, StockLocation } from "@/lib/inventory/stock-history";
 
 const transactionLabels: Readonly<Record<string, string>> = {
   RECEIPT: "Receipt",
@@ -11,8 +11,6 @@ const transactionLabels: Readonly<Record<string, string>> = {
   TRANSFER_IN: "Transfer in",
   TRANSFER_OUT: "Transfer out",
 };
-
-type History = { entries: StockHistoryEntry[]; hasMore: boolean };
 
 export function InventoryStockHistory({ balance, lotNumber, location, revision, locationName, onOpenLocation, onClose }: {
   balance: StockLocation;
@@ -25,10 +23,14 @@ export function InventoryStockHistory({ balance, lotNumber, location, revision, 
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const [retry, setRetry] = useState(0);
-  const [result, setResult] = useState<{ key: string; data: History | null }>();
+  const [result, setResult] = useState<{ key: string; data: StockHistoryPage | null }>();
+  const [pagination, setPagination] = useState<{ revision: number; cursors: string[] }>();
+  const cursors = pagination?.revision === revision ? pagination.cursors : [];
+  const before = cursors.at(-1);
   const params = new URLSearchParams();
   if (balance.siteId) params.set("siteId", balance.siteId);
   if (balance.departmentId) params.set("departmentId", balance.departmentId);
+  if (before) params.set("before", before);
   const path = `/api/inventory/lots/${encodeURIComponent(balance.materialLotId)}/transactions?${params}`;
   const key = JSON.stringify([path, revision, retry]);
   const current = result?.key === key ? result : undefined;
@@ -41,7 +43,7 @@ export function InventoryStockHistory({ balance, lotNumber, location, revision, 
     const controller = new AbortController();
     fetch(path, { cache: "no-store", signal: controller.signal }).then(async response => {
       if (!response.ok) throw new Error("Unable to load stock history");
-      const { data }: { data: History } = await response.json();
+      const { data }: { data: StockHistoryPage } = await response.json();
       if (!controller.signal.aborted) setResult({ key, data });
     }).catch(() => {
       if (!controller.signal.aborted) setResult({ key, data: null });
@@ -50,7 +52,7 @@ export function InventoryStockHistory({ balance, lotNumber, location, revision, 
   }, [key, path]);
 
   return <section className="card form-stack" aria-labelledby="inventory-stock-history-heading">
-    <h3 id="inventory-stock-history-heading" ref={heading} tabIndex={-1}>Recent stock transactions</h3>
+    <h3 id="inventory-stock-history-heading" ref={heading} tabIndex={-1}>Stock transaction history</h3>
     <p>Lot {lotNumber} · {location}</p>
     <div><button type="button" className="secondary-button" onClick={onClose}>Close history</button></div>
     {!current && <p role="status">Loading stock history…</p>}
@@ -60,7 +62,6 @@ export function InventoryStockHistory({ balance, lotNumber, location, revision, 
     </>}
     {current?.data?.entries.length === 0 && <p>No stock transactions recorded at this location.</p>}
     {current?.data && current.data.entries.length > 0 && <>
-      {current.data.hasMore && <p>Showing the latest 50 transactions.</p>}
       <div className="table-wrap"><table aria-label="Stock transaction history">
         <thead><tr><th scope="col">Occurred (UTC)</th><th scope="col">Transaction</th>
           <th scope="col">Quantity</th><th scope="col">Recorded by</th><th scope="col">Reason</th></tr></thead>
@@ -82,5 +83,14 @@ export function InventoryStockHistory({ balance, lotNumber, location, revision, 
         })}</tbody>
       </table></div>
     </>}
+    {(cursors.length > 0 || current?.data?.nextCursor) && <nav className="section-nav" aria-label="Stock history pages">
+      <button type="button" disabled={cursors.length === 0}
+        onClick={() => setPagination({ revision, cursors: cursors.slice(0, -1) })}>Newer transactions</button>
+      <span>Page {cursors.length + 1}</span>
+      <button type="button" disabled={!current?.data?.nextCursor} onClick={() => {
+        const nextCursor = current?.data?.nextCursor;
+        if (nextCursor) setPagination({ revision, cursors: [...cursors, nextCursor] });
+      }}>Older transactions</button>
+    </nav>}
   </section>;
 }
