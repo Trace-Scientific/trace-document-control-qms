@@ -75,6 +75,8 @@ export function InventoryLotLabel({ lotId, lotNumber, material, barcode, disable
         <dt>Issued at (UTC)</dt><dd><time dateTime={issued.issuedAt}>{issued.issuedAt.slice(0, 19).replace("T", " ")}</time></dd>
         <dt>Issuance ID</dt><dd>{issued.id}</dd>
       </dl>
+      <p><a href={`/api/inventory/lots/${encodeURIComponent(lotId)}/labels/${encodeURIComponent(issued.id)}/print`}
+        target="_blank" rel="noopener noreferrer">Open printable label</a></p>
     </> : <form onSubmit={event => void submit(event)}>
       <fieldset disabled={disabled || saving || unconfirmed} className="admin-form" aria-label="Lot label">
         {barcode ? <p>Assigned barcode <strong>{barcode}</strong></p>
