@@ -2,7 +2,7 @@
 
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import type { InventoryBalanceRecord, MaterialLotStatus } from "@/lib/inventory/inventory";
-import { type CatalogMaterial, type LotExpirationFilter, type RegisterLot, filterLotRegister, receiptDispositionOptions, lotStatusLabels } from "@/lib/inventory/lot-register";
+import { type CatalogMaterial, type LotBarcodeMatch, type LotExpirationFilter, type RegisterLot, filterLotRegister, receiptDispositionOptions, lotStatusLabels } from "@/lib/inventory/lot-register";
 import { availableReceiptDepartments, type ReceiptLocations } from "@/lib/inventory/receipt-locations";
 import { stockAvailabilityLabel } from "@/lib/inventory/stock-availability";
 import { GovernedEvidenceFilePicker } from "./governed-evidence-file-picker";
@@ -27,6 +27,7 @@ const defaultLotFilters = {
   siteFilter: "",
   departmentFilter: "",
   expirationFilter: "" as LotExpirationFilter | "",
+  barcodeMatch: null as LotBarcodeMatch | null,
 };
 
 async function readList<T>(url: string, signal: AbortSignal): Promise<T[]> {
@@ -76,7 +77,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   const [stockSite, setStockSite] = useState("");
   const [stockAvailability, setStockAvailability] = useState("");
   const [lotFilters, setLotFilters] = useState(defaultLotFilters);
-  const { query, status, materialId, siteFilter, departmentFilter, expirationFilter } = lotFilters;
+  const { query, status, materialId, siteFilter, departmentFilter, expirationFilter, barcodeMatch } = lotFilters;
   const [page, setPage] = useState(1);
   const materialsById = useMemo(() => new Map(inventory?.materials.map(material => [material.id, material])), [inventory]);
   const sitesById = useMemo(() => new Map(inventory?.locations.sites.map(site => [site.id, site])), [inventory]);
@@ -125,10 +126,11 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   const siteUnavailable = Boolean(receiptSiteId && !sitesById.get(receiptSiteId)?.active);
   const departmentUnavailable = Boolean(receiptDepartmentId && !activeDepartments.some(department => department.id === receiptDepartmentId));
   const locationUnavailable = siteUnavailable || departmentUnavailable;
-  const visibleLots = inventory ? filterLotRegister(inventory.lots, materialsById, {
+  const visibleLots = inventory && !(barcodeMatch && (loading || loadError)) ? filterLotRegister(inventory.lots, materialsById, {
     query, status, materialId, receiptSiteId: siteFilter === "unassigned" ? null : siteFilter,
     receiptDepartmentId: departmentFilter === "unassigned" ? null : departmentFilter || undefined,
     expiration: expirationFilter ? { kind: expirationFilter, today } : undefined,
+    barcodeMatch,
   }) : [];
   const pageCount = Math.max(1, Math.ceil(visibleLots.length / pageSize));
   const currentPage = Math.min(page, pageCount);
@@ -280,13 +282,47 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   }
 
   function updateLotFilters(changes: Partial<typeof defaultLotFilters>) {
-    setLotFilters(current => ({ ...current, ...changes }));
+    setLotFilters(current => ({ ...current, barcodeMatch: null, ...changes }));
     setPage(1);
   }
 
   function clearLotFilters() {
     setLotFilters(defaultLotFilters);
     setPage(1);
+  }
+
+  async function findLotByBarcode(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (saving || loading || loadError) return;
+    const form = event.currentTarget;
+    const barcodeValue = String(new FormData(form).get("barcode") ?? "").trim();
+    if (!barcodeValue) return;
+
+    if (barcodeMatch) clearLotFilters();
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      const response = await fetch(`/api/inventory/controls?barcode=${encodeURIComponent(barcodeValue)}`, { cache: "no-store" });
+      if (response.status === 409) {
+        setError("No inventory lot matches that barcode.");
+        return;
+      }
+      if (!response.ok) throw new Error("Barcode lookup failed");
+      const { data } = await response.json();
+      if (typeof data?.id !== "string" || data.barcodeValue !== barcodeValue) throw new Error("Invalid barcode match");
+      const lotId = data.id;
+      setLotFilters({ ...defaultLotFilters, barcodeMatch: { lotId, barcodeValue } });
+      setPage(1);
+      setDispositionLotId(current => current === lotId ? current : "");
+      setLotRecordPanel(current => current?.lotId === lotId ? current : undefined);
+      form.reset();
+      refresh();
+    } catch {
+      setError("The barcode lookup failed. Try again.");
+    } finally {
+      setSaving(false);
+    }
   }
 
   async function submit(event: FormEvent<HTMLFormElement>, kind: "material" | "receipt") {
@@ -492,6 +528,11 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
             {stockRows.length === 0 && <tr><td colSpan={6}>{stockLotId ? "No stock balances recorded for this lot." : "No matching stock balances."}</td></tr>}
           </tbody></table></div>
         </> : view === "lots" ? <>
+          <form className="admin-form" aria-label="Find lot by barcode" onSubmit={event => void findLotByBarcode(event)}>
+            <label>Scan or enter barcode<input name="barcode" required maxLength={240} autoComplete="off"
+              readOnly={saving || loading || loadError} /></label>
+            <button type="submit" className="secondary-button" disabled={saving || loading || loadError}>Find lot by barcode</button>
+          </form>
           <div className="admin-form">
             <label>Search lots<input type="search" placeholder="Lot number, material number, or name" value={query}
               onChange={event => updateLotFilters({ query: event.target.value })} /></label>
@@ -558,6 +599,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
                 lot.id === recordLot.id ? { ...lot, barcodeValue } : lot) }));
             }} />}
           <p role="status">Showing {pageLots.length} of {visibleLots.length} matching lots</p>
+          {barcodeMatch && pageLots.length === 1 && <p>Filtered by barcode <strong>{barcodeMatch.barcodeValue}</strong></p>}
           <div className="table-wrap"><table aria-label="Lot register">
             <thead><tr>{["Lot number", "Material", "Status", "Received", "Receipt location", "Expires", "Quantity received", "Receipt evidence", "Actions"].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
             <tbody>
@@ -599,7 +641,8 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
                   </td>
                 </tr>;
               })}
-              {pageLots.length === 0 && <tr><td colSpan={9}>{inventory.lots.length === 0 ? "No lots have been received." : "No lots match these filters."}</td></tr>}
+              {pageLots.length === 0 && <tr><td colSpan={9}>{barcodeMatch && loading ? "Refreshing the matched lot…"
+                : inventory.lots.length === 0 ? "No lots have been received." : "No lots match these filters."}</td></tr>}
             </tbody>
           </table></div>
           {pageCount > 1 && <div className="section-nav" aria-label="Lot register pages">

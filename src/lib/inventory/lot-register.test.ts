@@ -17,6 +17,15 @@ const lots = [received, quarantined];
 const filters = { query: "", status: "", materialId: "", receiptSiteId: "" } as const;
 
 describe("inventory lot register", () => {
+  it("shows only the exact lot whose current barcode matches the lookup", () => {
+    const matched = { ...received, barcodeValue: "B-001" };
+    const similar = { ...quarantined, barcodeValue: "B-0010" };
+    const view = { ...filters, query: "tips", barcodeMatch: { lotId: received.id, barcodeValue: "B-001" } };
+    expect(filterLotRegister([matched, similar], materials, view)).toEqual([matched]);
+    expect(filterLotRegister([{ ...matched, barcodeValue: "b-001" }, similar], materials, view)).toEqual([]);
+    expect(filterLotRegister([{ ...matched, id: "different-lot" }, similar], materials, view)).toEqual([]);
+  });
+
   it.each(["  tUbEs-01  ", "mat-101", "sample tubes"])("finds a lot by %s", query => {
     expect(filterLotRegister(lots, materials, { ...filters, query })).toEqual([received]);
   });
