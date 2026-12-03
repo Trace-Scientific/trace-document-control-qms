@@ -212,7 +212,7 @@ describe.skipIf(!enabled)("inventory receiving in migrated PostgreSQL", () => {
       INSERT INTO "InventoryTransaction" ("organizationId", "materialLotId", "transactionType", quantity,
         "unitOfMeasure", reason, "actorUserId", "occurredAt")
       VALUES
-        (${organizationId}::uuid, ${lot.id}::uuid, 'ADJUSTMENT_IN', 1,
+        (${organizationId}::uuid, ${lot.id}::uuid, 'ADJUSTMENT_OUT', 1,
           'box', 'Synthetic newer entry', ${userId}::uuid, '2026-11-28T00:00:00Z'::timestamptz),
         (${organizationId}::uuid, ${secondLot.id}::uuid, 'ADJUSTMENT_IN', 1,
           'box', 'Synthetic entry for another lot', ${userId}::uuid, '2026-11-26T00:00:00Z'::timestamptz)
@@ -221,6 +221,17 @@ describe.skipIf(!enabled)("inventory receiving in migrated PostgreSQL", () => {
     const olderPage = await listStockHistory(reader, scope, firstPage.nextCursor!);
     expect(olderPage.entries.map(row => row.id)).toEqual(orderedIds.slice(50));
     expect(olderPage.nextCursor).toBeNull();
+    const day = { from: "2026-11-27", through: "2026-11-27" };
+    const filtered = await listStockHistory(reader, scope, undefined, day);
+    expect(filtered).toEqual(firstPage);
+    await expect(listStockHistory(reader, scope, filtered.nextCursor!, day)).resolves.toEqual(olderPage);
+    const decreases = { type: "ADJUSTMENT_OUT" } as const;
+    expect((await listStockHistory(reader, scope, undefined, decreases)).entries)
+      .toMatchObject([{ transactionType: "ADJUSTMENT_OUT", occurredAt: "2026-11-28T00:00:00.000Z" }]);
+    await expect(listStockHistory(reader, scope, undefined, { ...day, ...decreases }))
+      .resolves.toEqual({ entries: [], hasMore: false, nextCursor: null });
+    await expect(listStockHistory(reader, scope, firstPage.nextCursor!, decreases))
+      .resolves.toEqual({ entries: [], hasMore: false, nextCursor: null });
     const otherLotScope = { ...scope, materialLotId: secondLot.id };
     expect((await listStockHistory(reader, otherLotScope)).entries).toHaveLength(1);
     await expect(listStockHistory(reader, otherLotScope, firstPage.nextCursor!))

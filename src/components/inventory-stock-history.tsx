@@ -2,15 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { StockHistoryPage, StockLocation } from "@/lib/inventory/stock-history";
-
-const transactionLabels: Readonly<Record<string, string>> = {
-  RECEIPT: "Receipt",
-  CONSUMPTION: "Consumption",
-  ADJUSTMENT_IN: "Stock increase",
-  ADJUSTMENT_OUT: "Stock decrease",
-  TRANSFER_IN: "Transfer in",
-  TRANSFER_OUT: "Transfer out",
-};
+import { stockHistoryFiltersSchema, stockTransactionLabels, type StockHistoryFilters } from "@/lib/inventory/stock-history-filters";
 
 export function InventoryStockHistory({ balance, lotNumber, location, revision, locationName, onOpenLocation, onClose }: {
   balance: StockLocation;
@@ -25,11 +17,16 @@ export function InventoryStockHistory({ balance, lotNumber, location, revision, 
   const [retry, setRetry] = useState(0);
   const [result, setResult] = useState<{ key: string; data: StockHistoryPage | null }>();
   const [pagination, setPagination] = useState<{ revision: number; cursors: string[] }>();
+  const [filters, setFilters] = useState<StockHistoryFilters>({});
+  const [filterError, setFilterError] = useState<string>();
   const cursors = pagination?.revision === revision ? pagination.cursors : [];
   const before = cursors.at(-1);
   const params = new URLSearchParams();
   if (balance.siteId) params.set("siteId", balance.siteId);
   if (balance.departmentId) params.set("departmentId", balance.departmentId);
+  if (filters.type) params.set("type", filters.type);
+  if (filters.from) params.set("from", filters.from);
+  if (filters.through) params.set("through", filters.through);
   if (before) params.set("before", before);
   const path = `/api/inventory/lots/${encodeURIComponent(balance.materialLotId)}/transactions?${params}`;
   const key = JSON.stringify([path, revision, retry]);
@@ -37,7 +34,7 @@ export function InventoryStockHistory({ balance, lotNumber, location, revision, 
 
   useEffect(() => {
     heading.current?.focus();
-  }, [path]);
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -55,12 +52,51 @@ export function InventoryStockHistory({ balance, lotNumber, location, revision, 
     <h3 id="inventory-stock-history-heading" ref={heading} tabIndex={-1}>Stock transaction history</h3>
     <p>Lot {lotNumber} · {location}</p>
     <div><button type="button" className="secondary-button" onClick={onClose}>Close history</button></div>
+    <form className="form-stack" aria-label="Filter stock transactions" onSubmit={event => {
+      event.preventDefault();
+      const fields = new FormData(event.currentTarget);
+      const parsed = stockHistoryFiltersSchema.safeParse({
+        type: fields.get("type") || undefined,
+        from: fields.get("from") || undefined,
+        through: fields.get("through") || undefined,
+      });
+      if (!parsed.success) {
+        setFilterError(parsed.error.issues[0].message);
+        return;
+      }
+      setFilterError(undefined);
+      setPagination(undefined);
+      setFilters(parsed.data);
+    }} onReset={() => {
+      setFilterError(undefined);
+      setPagination(undefined);
+      setFilters({});
+    }}>
+      <div className="admin-form">
+        <label>Transaction type
+          <select name="type" defaultValue="">
+            <option value="">All transactions</option>
+            {Object.entries(stockTransactionLabels).map(([type, label]) =>
+              <option key={type} value={type}>{label}</option>)}
+          </select>
+        </label>
+        <label>From date (UTC)<input name="from" type="date" /></label>
+        <label>Through date (UTC)<input name="through" type="date" /></label>
+      </div>
+      {filterError && <p role="alert">{filterError}</p>}
+      <div className="section-nav">
+        <button type="submit" className="secondary-button">Apply filters</button>
+        <button type="reset" className="secondary-button">Clear filters</button>
+      </div>
+    </form>
     {!current && <p role="status">Loading stock history…</p>}
     {current && !current.data && <>
       <p role="alert">Unable to load stock history.</p>
       <div><button type="button" className="secondary-button" onClick={() => setRetry(value => value + 1)}>Retry</button></div>
     </>}
-    {current?.data?.entries.length === 0 && <p>No stock transactions recorded at this location.</p>}
+    {current?.data?.entries.length === 0 && <p role="status">{filters.type || filters.from || filters.through
+      ? "No stock transactions match these filters."
+      : "No stock transactions recorded at this location."}</p>}
     {current?.data && current.data.entries.length > 0 && <>
       <div className="table-wrap"><table aria-label="Stock transaction history">
         <thead><tr><th scope="col">Occurred (UTC)</th><th scope="col">Transaction</th>
@@ -71,7 +107,7 @@ export function InventoryStockHistory({ balance, lotNumber, location, revision, 
           return <tr key={entry.id}>
             <td><time dateTime={entry.occurredAt}>{entry.occurredAt.slice(0, 19).replace("T", " ")}</time></td>
             <td>
-              {transactionLabels[entry.transactionType] ?? entry.transactionType}
+              {stockTransactionLabels[entry.transactionType] ?? entry.transactionType}
               {pairedLocation && <div>
                 {entry.transactionType === "TRANSFER_OUT" ? "To" : "From"}{" "}
                 <button type="button" className="link-button" aria-label={`View stock history at ${pairedName}`}

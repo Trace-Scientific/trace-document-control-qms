@@ -27,3 +27,5 @@ Managers can attach supporting files through the Inventory evidence picker. New 
 Inventory managers open **Record usage / adjustment** on the exact stock balance row. The form shows the lot, location, unit, and current on-hand quantity. An empty balance offers only an increase. Consumption and decreases require enough stock at that location, and every transaction requires a reason. The existing transaction service validates the lot and balance and writes the ledger and audit records together.
 
 Staff with inventory read access can open **View history** from a stock balance. Ledger entries are shown newest first, 50 at a time, for that lot and exact site and department. **Older transactions** and **Newer transactions** let staff review earlier entries without leaving the balance. Saving a stock transaction opens the latest history so staff can confirm the entry in place. The view includes the recorded reason and actor and uses the existing append-only ledger.
+
+Staff can narrow stock history by transaction type or either date bound. Dates are inclusive UTC calendar dates. Applying or clearing filters returns to the first page.
