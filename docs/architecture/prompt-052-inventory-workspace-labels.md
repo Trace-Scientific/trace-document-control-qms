@@ -22,6 +22,8 @@ Users who also have `inventory.manage` can register materials and record receipt
 
 Managers can attach supporting files through the Inventory evidence picker. New lots enter **Received** status. The receipt service validates the location and records it in the receipt audit event. A receipt with a positive quantity posts stock at that recorded location when the lot is accepted with a governed acceptance certificate.
 
+To accept a lot, choose **Review lot → Accepted**. If the lot needs a certificate, select an available evidence file and enter the acceptance reason. The reason also becomes the certificate summary. Trace QMS saves the certificate, lot disposition, receipt posting, and audit events in a single transaction. When the lot already has a certificate, the review uses the existing record.
+
 **Download evidence** in the lot register serves the available attachment linked to the selected lot. The endpoint requires `inventory.read` and matches both the lot and the file to the current tenant. Files with verified Inventory upload provenance can be downloaded with `inventory.read`. Legacy attachments without that provenance also require `document.read`. The server verifies the stored checksum and records a download audit event linked to the lot before releasing the file.
 
 ## Stock transactions

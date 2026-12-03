@@ -186,6 +186,63 @@ describe.skipIf(!enabled)("inventory receiving in migrated PostgreSQL", () => {
     ]);
   });
 
+  it("accepts a lot with evidence and posts the receipt once when reviewers submit concurrently", async () => {
+    const service = new InventoryService(new PrismaInventoryStore());
+    const manager = await createContext("inventory.read", "inventory.manage");
+    const other = await createContext("inventory.manage");
+    const { organizationId, userId } = manager;
+    const material = await service.createMaterial(manager, { organizationId, materialNumber: "MAT-CERT", name: "Synthetic supplies" });
+    const receipt = { organizationId, materialId: material.id, receivedAt: new Date("2026-11-27"), quantityReceived: 3, unitOfMeasure: "box" };
+    const lot = await service.receiveLot(manager, { ...receipt, lotNumber: "CERT-001" });
+    const file = await db.fileObject.create({ data: {
+      organizationId, storageKey: `synthetic/${randomUUID()}`, originalName: "acceptance.txt", mimeType: "text/plain",
+      sizeBytes: 8, sha256: "a".repeat(64), status: "PENDING_SCAN", uploadedByUserId: userId,
+    } });
+    const acceptance = {
+      organizationId, lotId: lot.id, status: "ACCEPTED", reason: "Receipt inspected",
+      acceptanceEvidenceFileId: file.id,
+    } as const;
+    expect(() => service.transitionLot(manager, { ...acceptance, status: "REJECTED" })).toThrow("only be submitted when accepting");
+    await expect(service.transitionLot(other, { ...acceptance, organizationId: other.organizationId })).rejects.toThrow("Material lot not found");
+    await expect(service.transitionLot(manager, acceptance)).rejects.toThrow("Available acceptance evidence file not found");
+    expect(await service.listLots(manager, organizationId)).toMatchObject([{ status: "RECEIVED", hasAcceptanceCertificate: false }]);
+    await expect(service.listBalances(manager, organizationId, lot.id)).resolves.toEqual([]);
+
+    await db.fileObject.update({ where: { id: file.id }, data: { status: "AVAILABLE" } });
+    const results = await Promise.allSettled([
+      service.transitionLot(manager, acceptance),
+      service.transitionLot(manager, acceptance),
+    ]);
+    expect(results.map(result => result.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect(await service.listLots(manager, organizationId)).toMatchObject([{ status: "ACCEPTED", hasAcceptanceCertificate: true }]);
+    const [balance] = await service.listBalances(manager, organizationId, lot.id);
+    expect(balance.quantityOnHand.toString()).toBe("3");
+    const [certificate] = await db.$queryRaw<{ evidenceFileId: string; summary: string }[]>`
+      SELECT "evidenceFileId", summary FROM "MaterialLotAcceptanceCertificate"
+      WHERE "organizationId" = ${organizationId}::uuid AND "materialLotId" = ${lot.id}::uuid
+    `;
+    expect(certificate).toEqual({ evidenceFileId: file.id, summary: acceptance.reason });
+    const audit = await db.auditEvent.findMany({ where: { organizationId, entityId: lot.id } });
+    expect(audit.map(event => event.action).sort()).toEqual([
+      "MATERIAL_LOT_ACCEPTANCE_CERTIFICATE_CREATED", "MATERIAL_LOT_RECEIPT_POSTED", "MATERIAL_LOT_RECEIVED", "MATERIAL_LOT_STATUS_CHANGED",
+    ]);
+
+    const blockedLot = await service.receiveLot(manager, { ...receipt, lotNumber: "CERT-002" });
+    // Force the stock posting to fail after the certificate and disposition have been written.
+    await db.$executeRaw`
+      INSERT INTO "InventoryTransaction" ("organizationId", "materialLotId", "transactionType", quantity,
+        "unitOfMeasure", reason, "referenceKey", "actorUserId")
+      VALUES (${organizationId}::uuid, ${blockedLot.id}::uuid, 'ADJUSTMENT_IN', 1,
+        'box', 'Synthetic conflicting reference', ${`lot-receipt:${blockedLot.id}`}, ${userId}::uuid)
+    `;
+    await expect(service.transitionLot(manager, { ...acceptance, lotId: blockedLot.id })).rejects.toThrow();
+    const lots = await service.listLots(manager, organizationId);
+    expect(lots.find(item => item.id === blockedLot.id)).toMatchObject({ status: "RECEIVED", hasAcceptanceCertificate: false });
+    await expect(service.listBalances(manager, organizationId, blockedLot.id)).resolves.toEqual([]);
+    const blockedAudit = await db.auditEvent.findMany({ where: { organizationId, entityId: blockedLot.id } });
+    expect(blockedAudit.map(event => event.action)).toEqual(["MATERIAL_LOT_RECEIVED"]);
+  });
+
   it("finds only available receipt evidence for the selected lot and tenant", async () => {
     const service = new InventoryService(new PrismaInventoryStore());
     const manager = await createContext("inventory.read", "inventory.manage");
