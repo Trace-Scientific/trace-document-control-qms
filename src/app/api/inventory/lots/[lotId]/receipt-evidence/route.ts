@@ -1,6 +1,6 @@
 import { type NextRequest } from "next/server";
 import { z } from "zod";
-import { findReceiptEvidenceFile } from "@/lib/inventory/receipt-evidence-download";
+import { findReceiptEvidenceFile } from "@/lib/inventory/lot-evidence-download";
 import { authenticateRequest, AuthenticationRequiredError } from "@/lib/security/authenticated-request";
 import { evaluateAuthorization, requireAuthorization } from "@/lib/security/authorization";
 import { downloadAuditedEvidence, evidenceDownloadError as fail } from "@/lib/storage/audited-evidence-download";

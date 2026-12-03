@@ -24,6 +24,8 @@ Managers can attach supporting files through the Inventory evidence picker. New 
 
 To accept a lot, choose **Review lot → Accepted**. If the lot needs a certificate, select an available evidence file and enter the acceptance reason. The reason also becomes the certificate summary. Trace QMS saves the certificate, lot disposition, receipt posting, and audit events in a single transaction. When the lot already has a certificate, the review uses the existing record.
 
+**View certificate** opens the recorded summary, reviewer, and time for the selected lot. **Download acceptance evidence** retrieves the certificate attachment using the same permission and integrity checks as receipt evidence. The download audit entry references both the lot and its certificate.
+
 **Download evidence** in the lot register serves the available attachment linked to the selected lot. The endpoint requires `inventory.read` and matches both the lot and the file to the current tenant. Files with verified Inventory upload provenance can be downloaded with `inventory.read`. Legacy attachments without that provenance also require `document.read`. The server verifies the stored checksum and records a download audit event linked to the lot before releasing the file.
 
 ## Stock transactions

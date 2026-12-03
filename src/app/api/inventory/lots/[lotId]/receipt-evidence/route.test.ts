@@ -11,7 +11,7 @@ vi.mock("@/lib/security/authenticated-request", () => ({
   authenticateRequest: mocks.authenticate,
   AuthenticationRequiredError: class extends Error {},
 }));
-vi.mock("@/lib/inventory/receipt-evidence-download", () => ({ findReceiptEvidenceFile: mocks.find }));
+vi.mock("@/lib/inventory/lot-evidence-download", () => ({ findReceiptEvidenceFile: mocks.find }));
 vi.mock("@/lib/storage/s3", () => ({ PrivateObjectStorage: class { get = mocks.get; } }));
 vi.mock("@/lib/db", () => ({ db: { auditEvent: { create: mocks.audit } } }));
 
