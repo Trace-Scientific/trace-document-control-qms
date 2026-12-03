@@ -6,6 +6,7 @@ import { InventoryService } from "./inventory";
 import { PrismaInventoryStore } from "./inventory-store";
 import { InventoryTraceabilityService } from "./inventory-traceability";
 import { listReceiptLocations } from "./receipt-location-directory";
+import { listStockHistory } from "./stock-history";
 
 const enabled = process.env.RUN_DEMO_FIXTURE_INTEGRATION === "1";
 const disposableUrl = "postgresql://trace_qms_test:local_integration_test_only@127.0.0.1:5433/trace_qms_integration_test?schema=public";
@@ -126,6 +127,25 @@ describe.skipIf(!enabled)("inventory receiving in migrated PostgreSQL", () => {
       expect.objectContaining({ transactionType: "ADJUSTMENT_IN", siteId: site.id, departmentId: department.id }),
     ]));
     expect(stockAudit).toHaveLength(2);
+    await service.transact(manager, {
+      ...stockAction, siteId: null, departmentId: null, transactionType: "ADJUSTMENT_IN", quantity: 1,
+      reason: "Synthetic unassigned stock",
+    });
+    const selectedLocation = { materialLotId: lot.id, siteId: site.id, departmentId: department.id };
+    const history = await listStockHistory(manager, selectedLocation);
+    expect(history.hasMore).toBe(false);
+    expect(history.entries).toHaveLength(3);
+    expect(history.entries).toEqual(expect.arrayContaining([
+      expect.objectContaining({ transactionType: "RECEIPT", actorName: "Synthetic Operator" }),
+      expect.objectContaining({ transactionType: "CONSUMPTION", reason: stockAction.reason }),
+      expect.objectContaining({ transactionType: "ADJUSTMENT_IN", reason: stockAction.reason }),
+    ]));
+    expect(history.entries.map(entry => entry.occurredAt)).toEqual(history.entries.map(entry => entry.occurredAt).sort().reverse());
+    await expect(listStockHistory(manager, { ...selectedLocation, siteId: null, departmentId: null })).resolves.toMatchObject({
+      entries: [expect.objectContaining({ reason: "Synthetic unassigned stock" })],
+    });
+    await expect(listStockHistory(other, selectedLocation)).resolves.toEqual({ entries: [], hasMore: false });
+    await expect(listStockHistory({ ...manager, grants: [] }, selectedLocation)).rejects.toThrow("Access denied");
     const unassignedLot = await service.receiveLot(manager, { ...receipt, lotNumber: "L-002", siteId: null, departmentId: null });
     await traceability.createAcceptanceCertificate(manager, { ...certificate, lotId: unassignedLot.id });
     await service.transitionLot(manager, { ...transition, lotId: unassignedLot.id, status: "ACCEPTED" });

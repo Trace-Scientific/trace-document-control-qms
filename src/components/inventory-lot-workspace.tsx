@@ -6,6 +6,7 @@ import { type CatalogMaterial, type RegisterLot, filterLotRegister, receiptDispo
 import { availableReceiptDepartments, type ReceiptLocations } from "@/lib/inventory/receipt-locations";
 import { stockAvailabilityLabel } from "@/lib/inventory/stock-availability";
 import { GovernedEvidenceFilePicker } from "./governed-evidence-file-picker";
+import { InventoryStockHistory } from "./inventory-stock-history";
 
 const pageSize = 25;
 const materialsUrl = "/api/inventory/materials";
@@ -46,6 +47,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   const [view, setView] = useState<"lots" | "materials" | "stock">("lots");
   const [stockAction, setStockAction] = useState<InventoryBalanceRecord | null>(null);
   const stockActionHeading = useRef<HTMLHeadingElement>(null);
+  const [stockHistory, setStockHistory] = useState<{ balance: InventoryBalanceRecord; selection: number } | null>(null);
   const [stockQuery, setStockQuery] = useState("");
   const [stockSite, setStockSite] = useState("");
   const [stockAvailability, setStockAvailability] = useState("");
@@ -141,9 +143,16 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
     try {
       const response = await fetch("/api/inventory/transactions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lotId: current.materialLotId, siteId: current.siteId, departmentId: current.departmentId, unitOfMeasure: current.unitOfMeasure, transactionType, quantity, reason, occurredAt: new Date().toISOString() }) });
       if (!response.ok) { const body = await response.json().catch(() => null); setError(body?.error ?? "Stock transaction failed."); refresh(); return; }
-      setStockAction(null); setNotice("Stock transaction recorded."); refresh();
+      setStockAction(null);
+      openStockHistory(current);
+      setNotice("Stock transaction recorded.");
+      refresh();
     } catch { setError("Transaction could not be confirmed. Refresh and verify before retrying."); setStockAction(null); setLoadError(true); }
     finally { setSaving(false); }
+  }
+
+  function openStockHistory(balance: InventoryBalanceRecord) {
+    setStockHistory(previous => ({ balance, selection: (previous?.selection ?? 0) + 1 }));
   }
 
   function refresh() {
@@ -302,10 +311,36 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
             </fieldset>
             <div><button type="button" className="secondary-button" disabled={saving} onClick={() => setStockAction(null)}>Cancel</button></div>
           </form>}
+          {stockHistory && <InventoryStockHistory
+            key={stockHistory.selection}
+            balance={stockHistory.balance}
+            lotNumber={lotsById.get(stockHistory.balance.materialLotId)?.lotNumber ?? "unavailable"}
+            location={stockLocation(stockHistory.balance)}
+            revision={revision}
+            onClose={() => setStockHistory(null)}
+          />}
           <p role="status">{stockRows.length} matching stock balances{loading || loadError ? " (last loaded; refresh required)" : ""}</p>
-          <div className="table-wrap"><table aria-label="Stock balances"><thead><tr>{["Material", "Lot", "Location", "On hand", "Availability", ...(canManage ? ["Actions"] : [])].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead><tbody>
-            {stockRows.map(({ balance, lot, material, availability }) => <tr key={JSON.stringify([balance.materialLotId, balance.siteId, balance.departmentId])}><td>{material ? `${material.materialNumber} · ${material.name}` : "Unknown material"}</td><th scope="row">{lot?.lotNumber ?? "Unknown lot"}</th><td>{stockLocation(balance)}</td><td>{String(balance.quantityOnHand)} {balance.unitOfMeasure}</td><td>{availability}</td>{canManage && <td>{(availability === "Available" || availability === "Empty") && <button type="button" disabled={saving || loading || loadError} onClick={() => { setStockAction(balance); setError(""); setNotice(""); }}>Record usage / adjustment</button>}</td>}</tr>)}
-            {stockRows.length === 0 && <tr><td colSpan={canManage ? 6 : 5}>No matching stock balances.</td></tr>}
+          <div className="table-wrap"><table aria-label="Stock balances"><thead><tr>
+            {["Material", "Lot", "Location", "On hand", "Availability", "Actions"].map(label => <th key={label} scope="col">{label}</th>)}
+          </tr></thead><tbody>
+            {stockRows.map(({ balance, lot, material, availability }) => {
+              const location = stockLocation(balance);
+              return <tr key={JSON.stringify([balance.materialLotId, balance.siteId, balance.departmentId])}>
+                <td>{material ? `${material.materialNumber} · ${material.name}` : "Unknown material"}</td>
+                <th scope="row">{lot?.lotNumber ?? "Unknown lot"}</th>
+                <td>{location}</td><td>{String(balance.quantityOnHand)} {balance.unitOfMeasure}</td><td>{availability}</td>
+                <td>
+                  <button type="button" className="secondary-button"
+                    aria-label={`View history for lot ${lot?.lotNumber ?? "unavailable"} at ${location}`}
+                    onClick={() => openStockHistory(balance)}>View history</button>
+                  {canManage && (availability === "Available" || availability === "Empty") &&
+                    <button type="button" disabled={saving || loading || loadError} onClick={() => {
+                      setStockAction(balance); setError(""); setNotice("");
+                    }}>Record usage / adjustment</button>}
+                </td>
+              </tr>;
+            })}
+            {stockRows.length === 0 && <tr><td colSpan={6}>No matching stock balances.</td></tr>}
           </tbody></table></div>
         </> : view === "lots" ? <>
           <div className="admin-form">
