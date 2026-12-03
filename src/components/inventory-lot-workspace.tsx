@@ -68,6 +68,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   const [status, setStatus] = useState<MaterialLotStatus | "">("");
   const [materialId, setMaterialId] = useState("");
   const [siteFilter, setSiteFilter] = useState("");
+  const [departmentFilter, setDepartmentFilter] = useState("");
   const [expirationFilter, setExpirationFilter] = useState<LotExpirationFilter | "">("");
   const [page, setPage] = useState(1);
   const materialsById = useMemo(() => new Map(inventory?.materials.map(material => [material.id, material])), [inventory]);
@@ -119,6 +120,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   const locationUnavailable = siteUnavailable || departmentUnavailable;
   const visibleLots = inventory ? filterLotRegister(inventory.lots, materialsById, {
     query, status, materialId, receiptSiteId: siteFilter === "unassigned" ? null : siteFilter,
+    receiptDepartmentId: departmentFilter === "unassigned" ? null : departmentFilter || undefined,
     expiration: expirationFilter ? { kind: expirationFilter, today } : undefined,
   }) : [];
   const pageCount = Math.max(1, Math.ceil(visibleLots.length / pageSize));
@@ -494,6 +496,19 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
               {inventory.locations.sites.map(site => <option key={site.id} value={site.id}>
                 {site.active ? site.name : `${site.name} (inactive)`}
               </option>)}
+            </select></label>
+            <label>Receipt department<select value={departmentFilter} onChange={event => {
+              setDepartmentFilter(event.target.value);
+              setPage(1);
+            }}>
+              <option value="">All departments</option>
+              <option value="unassigned">No department assigned</option>
+              {inventory.locations.departments.map(department => {
+                const site = department.siteId ? sitesById.get(department.siteId)?.name ?? "Unknown site" : "No site";
+                return <option key={department.id} value={department.id}>
+                  {department.name} · {site}{department.active ? "" : " (inactive)"}
+                </option>;
+              })}
             </select></label>
             <label>Expiration date<select value={expirationFilter} onChange={event => {
               setExpirationFilter(event.target.value as LotExpirationFilter | "");

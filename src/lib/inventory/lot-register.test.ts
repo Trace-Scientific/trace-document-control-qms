@@ -35,6 +35,16 @@ describe("inventory lot register", () => {
     expect(filterLotRegister(lots, materials, { ...filters, receiptSiteId: "site-1", status: "QUARANTINED" })).toEqual([]);
   });
 
+  it("combines the recorded department with the recorded site and finds lots without a department", () => {
+    const otherSite = { ...received, id: "lot-3", siteId: "site-2" };
+    const siteOnly = { ...received, id: "lot-4", departmentId: null };
+    const records = [...lots, otherSite, siteOnly];
+
+    expect(filterLotRegister(records, materials, { ...filters, receiptDepartmentId: "department-1" })).toEqual([received, otherSite]);
+    expect(filterLotRegister(records, materials, { ...filters, receiptSiteId: "site-1", receiptDepartmentId: "department-1" })).toEqual([received]);
+    expect(filterLotRegister(records, materials, { ...filters, receiptSiteId: "site-1", receiptDepartmentId: null })).toEqual([siteOnly]);
+  });
+
   it("filters recorded expiration dates across a year boundary and combines them with lot filters", () => {
     const past = { ...received, id: "past", expirationDate: "2026-12-02T00:00:00.000Z" };
     const today = { ...received, id: "today", expirationDate: "2026-12-03" };
