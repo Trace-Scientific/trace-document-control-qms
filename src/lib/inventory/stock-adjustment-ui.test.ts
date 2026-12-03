@@ -12,4 +12,10 @@ describe("stock adjustment UI wiring", () => {
     expect(ui).toContain("quantity <= 0 || !reason");
     expect(ui).toContain('transactionType !== "ADJUSTMENT_IN" && quantity > Number(current.quantityOnHand)');
   });
+  it("opens stock across all locations for the selected lot before applying general stock filters", () => {
+    expect(ui).toContain("openStockBalances(lot.id)");
+    const exactMatch = ui.indexOf("if (stockLotId) return balance.materialLotId === stockLotId;");
+    expect(exactMatch).toBeGreaterThan(-1);
+    expect(exactMatch).toBeLessThan(ui.indexOf("const matchesSite"));
+  });
 });

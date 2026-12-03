@@ -51,6 +51,10 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   const [stockMode, setStockMode] = useState<"transaction" | "transfer">("transaction");
   const stockActionHeading = useRef<HTMLHeadingElement>(null);
   const [stockHistory, setStockHistory] = useState<{ balance: StockLocation; selection: number } | null>(null);
+  const [stockLotId, setStockLotId] = useState<string | null>(null);
+  const stockLotHeading = useRef<HTMLHeadingElement>(null);
+  const lotRegisterTab = useRef<HTMLButtonElement>(null);
+  const stockBalancesTab = useRef<HTMLButtonElement>(null);
   const [stockQuery, setStockQuery] = useState("");
   const [stockSite, setStockSite] = useState("");
   const [stockAvailability, setStockAvailability] = useState("");
@@ -63,6 +67,8 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   const sitesById = useMemo(() => new Map(inventory?.locations.sites.map(site => [site.id, site])), [inventory]);
   const departmentsById = useMemo(() => new Map(inventory?.locations.departments.map(department => [department.id, department])), [inventory]);
   const lotsById = useMemo(() => new Map(inventory?.lots.map(lot => [lot.id, lot])), [inventory]);
+  const stockLot = stockLotId ? lotsById.get(stockLotId) : undefined;
+  const stockLotMaterial = stockLot ? materialsById.get(stockLot.materialId) : undefined;
   const currentStock = stockAction && inventory?.balances.find(balance =>
     balance.materialLotId === stockAction.materialLotId &&
     balance.siteId === stockAction.siteId && balance.departmentId === stockAction.departmentId);
@@ -87,7 +93,14 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
     const material = lot ? materialsById.get(lot.materialId) : undefined;
     const availability = stockAvailabilityLabel(lot, balance.quantityOnHand, today);
     return { balance, lot, material, availability };
-  }).filter(({ balance, lot, material, availability }) => (!stockSite || (stockSite === "unassigned" ? !balance.siteId : balance.siteId === stockSite)) && (!stockAvailability || availability === stockAvailability) && [lot?.lotNumber, material?.name, material?.materialNumber].some(value => (value ?? "").toLowerCase().includes(stockQuery.trim().toLowerCase())));
+  }).filter(({ balance, lot, material, availability }) => {
+    if (stockLotId) return balance.materialLotId === stockLotId;
+    const matchesSite = !stockSite || (stockSite === "unassigned" ? !balance.siteId : balance.siteId === stockSite);
+    const matchesAvailability = !stockAvailability || availability === stockAvailability;
+    const matchesQuery = [lot?.lotNumber, material?.name, material?.materialNumber]
+      .some(value => (value ?? "").toLowerCase().includes(stockQuery.trim().toLowerCase()));
+    return matchesSite && matchesAvailability && matchesQuery;
+  });
   const activeMaterials = inventory?.materials.filter(material => material.status === "ACTIVE") ?? [];
   const activeSites = inventory?.locations.sites.filter(site => site.active) ?? [];
   const activeDepartments = inventory ? availableReceiptDepartments(inventory.locations, receiptSiteId || null) : [];
@@ -121,6 +134,10 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   useEffect(() => {
     if (view === "stock" && stockAction && stockMode === "transaction") stockActionHeading.current?.focus();
   }, [view, stockAction, stockMode]);
+
+  useEffect(() => {
+    if (view === "stock" && stockLotId) stockLotHeading.current?.focus();
+  }, [view, stockLotId]);
 
   const dispositionLot = inventory?.lots.find(lot => lot.id === dispositionLotId);
   const dispositionOptions = dispositionLot ? receiptDispositionOptions(dispositionLot.status, dispositionLot.expirationDate, today) : [];
@@ -203,6 +220,13 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
 
   function openStockHistory(balance: StockLocation) {
     setStockHistory(previous => ({ balance, selection: (previous?.selection ?? 0) + 1 }));
+  }
+
+  function openStockBalances(lotId: string | null) {
+    setStockLotId(lotId);
+    setStockAction(null);
+    setStockHistory(null);
+    setView("stock");
   }
 
   function refresh() {
@@ -333,16 +357,24 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
       </div>}
       {inventory && <div className="module-section-stack">
         <nav className="section-nav" aria-label="Inventory records">
-          <button type="button" aria-current={view === "lots" ? "page" : undefined} onClick={() => setView("lots")}>Lot register</button>
+          <button ref={lotRegisterTab} type="button" aria-current={view === "lots" ? "page" : undefined} onClick={() => setView("lots")}>Lot register</button>
           <button type="button" aria-current={view === "materials" ? "page" : undefined} onClick={() => setView("materials")}>Material catalog</button>
-          <button type="button" aria-current={view === "stock" ? "page" : undefined} onClick={() => setView("stock")}>Stock balances</button>
+          <button ref={stockBalancesTab} type="button" aria-current={view === "stock" ? "page" : undefined}
+            onClick={() => { if (stockLotId) openStockBalances(null); else setView("stock"); }}>Stock balances</button>
         </nav>
         {view === "stock" ? <>
-          <div className="admin-form">
+          {stockLotId ? <div className="card form-stack">
+            <h3 ref={stockLotHeading} tabIndex={-1}>Stock for lot {stockLot?.lotNumber ?? "unavailable"}</h3>
+            {stockLotMaterial && <p>{stockLotMaterial.materialNumber} · {stockLotMaterial.name}</p>}
+            <div className="section-nav">
+              <button type="button" onClick={() => { setView("lots"); lotRegisterTab.current?.focus(); }}>Back to lot register</button>
+              <button type="button" onClick={() => { openStockBalances(null); stockBalancesTab.current?.focus(); }}>Open stock search</button>
+            </div>
+          </div> : <div className="admin-form">
             <label>Search stock<input type="search" value={stockQuery} onChange={event => setStockQuery(event.target.value)} placeholder="Material or lot number" /></label>
             <label>Stock site<select value={stockSite} onChange={event => setStockSite(event.target.value)}><option value="">All sites</option><option value="unassigned">Unassigned</option>{inventory.locations.sites.map(site => <option key={site.id} value={site.id}>{site.name}</option>)}</select></label>
             <label>Availability<select value={stockAvailability} onChange={event => setStockAvailability(event.target.value)}><option value="">All stock</option>{["Available", "Restricted", "Expired", "Empty", "Unknown"].map(value => <option key={value}>{value}</option>)}</select></label>
-          </div>
+          </div>}
           {canManage && stockAction && stockMode === "transaction" && <form className="card form-stack" onSubmit={event => void saveStockAction(event)}
             key={JSON.stringify([stockAction.materialLotId, stockAction.siteId, stockAction.departmentId, currentStock?.unitOfMeasure])}>
             <h3 ref={stockActionHeading} tabIndex={-1}>Record stock transaction</h3>
@@ -407,7 +439,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
                 </td>
               </tr>;
             })}
-            {stockRows.length === 0 && <tr><td colSpan={6}>No matching stock balances.</td></tr>}
+            {stockRows.length === 0 && <tr><td colSpan={6}>{stockLotId ? "No stock balances recorded for this lot." : "No matching stock balances."}</td></tr>}
           </tbody></table></div>
         </> : view === "lots" ? <>
           <div className="admin-form">
@@ -444,7 +476,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
           </form>}
           <p role="status">Showing {pageLots.length} of {visibleLots.length} matching lots</p>
           <div className="table-wrap"><table aria-label="Lot register">
-            <thead><tr>{["Lot number", "Material", "Status", "Received", "Receipt location", "Expires", "Quantity received", "Receipt evidence", ...(canManage ? ["Disposition"] : [])].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
+            <thead><tr>{["Lot number", "Material", "Status", "Received", "Receipt location", "Expires", "Quantity received", "Receipt evidence", "Actions"].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
             <tbody>
               {pageLots.map(lot => {
                 const material = materialsById.get(lot.materialId);
@@ -459,10 +491,17 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
                   <td>{lot.expirationDate?.slice(0, 10) ?? "—"}</td>
                   <td>{lot.quantityReceived === null ? "—" : [lot.quantityReceived, lot.unitOfMeasure].filter(value => value !== null).join(" ")}</td>
                   <td>{lot.evidenceFileId ? "Attached" : "None"}</td>
-                  {canManage && <td>{receiptDispositionOptions(lot.status, lot.expirationDate, today).length > 0 && <button type="button" disabled={saving || loading || loadError} onClick={() => { setDispositionLotId(lot.id); setDispositionStatus(""); setDispositionReason(""); }}>Review lot</button>}</td>}
+                  <td>
+                    <button type="button" className="secondary-button" disabled={saving}
+                      aria-label={`View stock for lot ${lot.lotNumber}${material ? ` · ${material.materialNumber}` : ""}`}
+                      onClick={() => openStockBalances(lot.id)}>View stock</button>
+                    {canManage && receiptDispositionOptions(lot.status, lot.expirationDate, today).length > 0 &&
+                      <button type="button" disabled={saving || loading || loadError}
+                        onClick={() => { setDispositionLotId(lot.id); setDispositionStatus(""); setDispositionReason(""); }}>Review lot</button>}
+                  </td>
                 </tr>;
               })}
-              {pageLots.length === 0 && <tr><td colSpan={canManage ? 9 : 8}>{inventory.lots.length === 0 ? "No lots have been received." : "No lots match these filters."}</td></tr>}
+              {pageLots.length === 0 && <tr><td colSpan={9}>{inventory.lots.length === 0 ? "No lots have been received." : "No lots match these filters."}</td></tr>}
             </tbody>
           </table></div>
           {pageCount > 1 && <div className="section-nav" aria-label="Lot register pages">
