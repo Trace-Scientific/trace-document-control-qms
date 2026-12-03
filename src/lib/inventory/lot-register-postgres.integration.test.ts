@@ -146,6 +146,31 @@ describe.skipIf(!enabled)("inventory receiving in migrated PostgreSQL", () => {
     });
     await expect(listStockHistory(other, selectedLocation)).resolves.toEqual({ entries: [], hasMore: false });
     await expect(listStockHistory({ ...manager, grants: [] }, selectedLocation)).rejects.toThrow("Access denied");
+
+    const destination = await db.department.create({ data: { organizationId, name: "Secondary storage", siteId: site.id } });
+    const transfer = {
+      organizationId, lotId: lot.id, fromSiteId: site.id, fromDepartmentId: department.id,
+      toSiteId: site.id, toDepartmentId: destination.id, quantity: 2, unitOfMeasure: "box",
+      reason: "Synthetic department transfer", occurredAt: new Date(), transferKey: randomUUID(),
+    };
+    await expect(service.transfer(manager, { ...transfer, toSiteId: otherSite.id, toDepartmentId: null })).rejects.toThrow("Access denied");
+    await expect(service.transfer(manager, { ...transfer, quantity: 5 })).rejects.toThrow("Insufficient source inventory");
+    const moved = await service.transfer(manager, transfer);
+    expect(moved.outbound).toMatchObject({ transactionType: "TRANSFER_OUT", departmentId: department.id });
+    expect(moved.inbound).toMatchObject({ transactionType: "TRANSFER_IN", departmentId: destination.id });
+    await expect(service.transfer(manager, transfer)).rejects.toThrow();
+    const afterTransfer = await service.listBalances(manager, organizationId, lot.id);
+    expect(afterTransfer.find(balance => balance.departmentId === department.id)?.quantityOnHand.toString()).toBe("2");
+    expect(afterTransfer.find(balance => balance.departmentId === destination.id)?.quantityOnHand.toString()).toBe("2");
+    expect(afterTransfer.find(balance => balance.siteId === null && balance.departmentId === null)?.quantityOnHand.toString()).toBe("1");
+    const transfers = await db.auditEvent.findMany({ where: { organizationId, entityId: lot.id, action: "INVENTORY_TRANSFER_RECORDED" } });
+    expect(transfers).toHaveLength(1);
+    expect(transfers[0].metadata).toMatchObject({ outboundTransactionId: moved.outbound.id, inboundTransactionId: moved.inbound.id });
+    const sourceHistory = await listStockHistory(manager, selectedLocation);
+    expect(sourceHistory.entries.filter(entry => entry.transactionType === "TRANSFER_OUT").map(entry => entry.id)).toEqual([moved.outbound.id]);
+    const destinationHistory = await listStockHistory(manager, { ...selectedLocation, departmentId: destination.id });
+    expect(destinationHistory.entries).toEqual([expect.objectContaining({ id: moved.inbound.id, transactionType: "TRANSFER_IN" })]);
+
     const unassignedLot = await service.receiveLot(manager, { ...receipt, lotNumber: "L-002", siteId: null, departmentId: null });
     await traceability.createAcceptanceCertificate(manager, { ...certificate, lotId: unassignedLot.id });
     await service.transitionLot(manager, { ...transition, lotId: unassignedLot.id, status: "ACCEPTED" });

@@ -15,5 +15,9 @@ Extend governed inventory transactions with automatic receipt-to-stock posting a
 - unit-of-measure consistency is enforced at both locations;
 - negative source stock is impossible.
 
+## Inventory workspace
+
+Inventory managers choose **Transfer stock** from an available stock balance. The form uses that balance's lot, source site, department, and unit. The manager selects a different destination and records the quantity and reason. The request uses the governed transfer service, and the workspace reloads both balances and opens the source transaction history. If the outcome cannot be confirmed, the workspace opens that same history for verification before another transfer is attempted.
+
 ## Boundary
 Barcode scanning, reservations/allocation, low-stock thresholds, expiration/recall automation, equipment-to-lot traceability, inventory analytics, certificates/acceptance detail, and procurement remain subsequent Prompt 052 slices.
