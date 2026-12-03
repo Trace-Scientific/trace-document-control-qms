@@ -11,6 +11,7 @@ export type StockHistoryEntry = {
   reason: string;
   actorName: string;
   occurredAt: string;
+  transferLocation: StockLocation | null;
 };
 
 export async function listStockHistory(context: AuthorizationContext, location: StockLocation) {
@@ -18,9 +19,17 @@ export async function listStockHistory(context: AuthorizationContext, location: 
   requireAuthorization(context, { organizationId, permission: "inventory.read" });
   const rows = await db.$queryRaw<Array<Omit<StockHistoryEntry, "occurredAt"> & { occurredAt: Date }>>(Prisma.sql`
     SELECT t.id, t."transactionType"::text, t.quantity::text, t."unitOfMeasure", t.reason, t."occurredAt",
-      concat_ws(' ', actor."firstName", actor."lastName") AS "actorName"
+      concat_ws(' ', actor."firstName", actor."lastName") AS "actorName",
+      CASE WHEN other.id IS NOT NULL THEN jsonb_build_object(
+        'materialLotId', other."materialLotId", 'siteId', other."siteId", 'departmentId', other."departmentId"
+      ) END AS "transferLocation"
     FROM "InventoryTransaction" t
     JOIN "User" actor ON actor."organizationId" = t."organizationId" AND actor.id = t."actorUserId"
+    LEFT JOIN "InventoryTransaction" other ON other."organizationId" = t."organizationId"
+      AND other."materialLotId" = t."materialLotId" AND other."transferKey" = t."transferKey"
+      AND other."transactionType" IN ('TRANSFER_IN', 'TRANSFER_OUT')
+      AND t."transactionType" IN ('TRANSFER_IN', 'TRANSFER_OUT')
+      AND other."transactionType" <> t."transactionType"
     WHERE t."organizationId" = ${organizationId}::uuid
       AND t."materialLotId" = ${location.materialLotId}::uuid
       AND t."siteId" IS NOT DISTINCT FROM ${location.siteId}::uuid

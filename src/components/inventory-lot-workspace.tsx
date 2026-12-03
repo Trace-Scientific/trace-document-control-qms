@@ -7,6 +7,7 @@ import { availableReceiptDepartments, type ReceiptLocations } from "@/lib/invent
 import { stockAvailabilityLabel } from "@/lib/inventory/stock-availability";
 import { GovernedEvidenceFilePicker } from "./governed-evidence-file-picker";
 import { InventoryStockHistory } from "./inventory-stock-history";
+import type { StockLocation } from "@/lib/inventory/stock-history";
 import { InventoryStockTransfer, type StockTransferDestination } from "./inventory-stock-transfer";
 
 const pageSize = 25;
@@ -49,7 +50,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   const [stockAction, setStockAction] = useState<InventoryBalanceRecord | null>(null);
   const [stockMode, setStockMode] = useState<"transaction" | "transfer">("transaction");
   const stockActionHeading = useRef<HTMLHeadingElement>(null);
-  const [stockHistory, setStockHistory] = useState<{ balance: InventoryBalanceRecord; selection: number } | null>(null);
+  const [stockHistory, setStockHistory] = useState<{ balance: StockLocation; selection: number } | null>(null);
   const [stockQuery, setStockQuery] = useState("");
   const [stockSite, setStockSite] = useState("");
   const [stockAvailability, setStockAvailability] = useState("");
@@ -200,7 +201,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
     finally { setSaving(false); }
   }
 
-  function openStockHistory(balance: InventoryBalanceRecord) {
+  function openStockHistory(balance: StockLocation) {
     setStockHistory(previous => ({ balance, selection: (previous?.selection ?? 0) + 1 }));
   }
 
@@ -378,6 +379,8 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
             lotNumber={lotsById.get(stockHistory.balance.materialLotId)?.lotNumber ?? "unavailable"}
             location={stockLocation(stockHistory.balance)}
             revision={revision}
+            locationName={stockLocation}
+            onOpenLocation={openStockHistory}
             onClose={() => setStockHistory(null)}
           />}
           <p role="status">{stockRows.length} matching stock balances{loading || loadError ? " (last loaded; refresh required)" : ""}</p>

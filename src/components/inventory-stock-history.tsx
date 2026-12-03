@@ -14,11 +14,13 @@ const transactionLabels: Readonly<Record<string, string>> = {
 
 type History = { entries: StockHistoryEntry[]; hasMore: boolean };
 
-export function InventoryStockHistory({ balance, lotNumber, location, revision, onClose }: {
+export function InventoryStockHistory({ balance, lotNumber, location, revision, locationName, onOpenLocation, onClose }: {
   balance: StockLocation;
   lotNumber: string;
   location: string;
   revision: number;
+  locationName: (location: StockLocation) => string;
+  onOpenLocation: (location: StockLocation) => void;
   onClose: () => void;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
@@ -62,11 +64,22 @@ export function InventoryStockHistory({ balance, lotNumber, location, revision, 
       <div className="table-wrap"><table aria-label="Stock transaction history">
         <thead><tr><th scope="col">Occurred (UTC)</th><th scope="col">Transaction</th>
           <th scope="col">Quantity</th><th scope="col">Recorded by</th><th scope="col">Reason</th></tr></thead>
-        <tbody>{current.data.entries.map(entry => <tr key={entry.id}>
-          <td><time dateTime={entry.occurredAt}>{entry.occurredAt.slice(0, 19).replace("T", " ")}</time></td>
-          <td>{transactionLabels[entry.transactionType] ?? entry.transactionType}</td>
-          <td>{entry.quantity} {entry.unitOfMeasure}</td><td>{entry.actorName}</td><td>{entry.reason}</td>
-        </tr>)}</tbody>
+        <tbody>{current.data.entries.map(entry => {
+          const pairedLocation = entry.transferLocation;
+          const pairedName = pairedLocation ? locationName(pairedLocation) : "";
+          return <tr key={entry.id}>
+            <td><time dateTime={entry.occurredAt}>{entry.occurredAt.slice(0, 19).replace("T", " ")}</time></td>
+            <td>
+              {transactionLabels[entry.transactionType] ?? entry.transactionType}
+              {pairedLocation && <div>
+                {entry.transactionType === "TRANSFER_OUT" ? "To" : "From"}{" "}
+                <button type="button" className="link-button" aria-label={`View stock history at ${pairedName}`}
+                  onClick={() => onOpenLocation(pairedLocation)}>{pairedName}</button>
+              </div>}
+            </td>
+            <td>{entry.quantity} {entry.unitOfMeasure}</td><td>{entry.actorName}</td><td>{entry.reason}</td>
+          </tr>;
+        })}</tbody>
       </table></div>
     </>}
   </section>;

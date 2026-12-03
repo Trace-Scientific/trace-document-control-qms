@@ -19,5 +19,7 @@ Extend governed inventory transactions with automatic receipt-to-stock posting a
 
 Inventory managers choose **Transfer stock** from an available stock balance. The form uses that balance's lot, source site, department, and unit. The manager selects a different destination and records the quantity and reason. The request uses the governed transfer service, and the workspace reloads both balances and opens the source transaction history. If the outcome cannot be confirmed, the workspace opens that same history for verification before another transfer is attempted.
 
+Transfer entries show the other location and link to its recent history for the same lot. The link comes from the opposite ledger entry with the same transfer key, lot, and tenant. Historical records without a matching entry remain visible.
+
 ## Boundary
 Barcode scanning, reservations/allocation, low-stock thresholds, expiration/recall automation, equipment-to-lot traceability, inventory analytics, certificates/acceptance detail, and procurement remain subsequent Prompt 052 slices.
