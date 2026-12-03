@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { db } from "../db";
 import { InventoryValidationError } from "./inventory";
+import { findAttachableInventoryEvidence } from "./lot-evidence-policy";
 
 export type AcceptanceCertificateDetails = { summary: string; recordedBy: string; recordedAt: string };
 
@@ -18,19 +19,16 @@ export async function findAcceptanceCertificate(organizationId: string, lotId: s
 // The caller locks the lot and checks that its status permits certification.
 export async function recordAcceptanceCertificate(
   tx: Prisma.TransactionClient,
-  { organizationId, lotId, evidenceFileId, summary, actorUserId }: {
+  { organizationId, lotId, evidenceFileId, summary, actorUserId, canReadLegacyEvidence }: {
     organizationId: string;
     lotId: string;
     evidenceFileId: string;
     summary: string;
     actorUserId: string;
+    canReadLegacyEvidence: boolean;
   },
 ) {
-  const [file] = await tx.$queryRaw<{ id: string }[]>`
-    SELECT id FROM "FileObject"
-    WHERE "organizationId" = ${organizationId}::uuid AND id = ${evidenceFileId}::uuid AND status = 'AVAILABLE'
-    FOR SHARE
-  `;
+  const file = await findAttachableInventoryEvidence(tx, organizationId, evidenceFileId, canReadLegacyEvidence);
   if (!file) throw new InventoryValidationError("Available acceptance evidence file not found");
 
   const [certificate] = await tx.$queryRaw<{ id: string }[]>`

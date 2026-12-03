@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { db } from "../db";
 import { recordAcceptanceCertificate } from "./acceptance-certificate";
+import { findAttachableInventoryEvidence } from "./lot-evidence-policy";
 import type { ListedMaterialLot } from "./inventory";
 import { QmsNotificationRouter } from "../notifications/qms-router";
 import { InventoryValidationError,type InventoryBalanceRecord,type InventoryStore,type InventoryTransactionRecord,type InventoryTransferResult,type MaterialLotRecord,type MaterialLotStatus,type MaterialRecord } from "./inventory";
@@ -21,7 +22,55 @@ export class PrismaInventoryStore implements InventoryStore{
     ORDER BY lot."receivedAt" DESC, lot."createdAt" DESC
   `);
  }
- async receiveLot(input:Parameters<InventoryStore["receiveLot"]>[0]){return db.$transaction(async tx=>{const material=(await tx.$queryRaw<Array<{id:string;status:string}>>(Prisma.sql`SELECT id,status FROM "Material" WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.materialId}::uuid`))[0];if(!material||material.status!=="ACTIVE")throw new InventoryValidationError("Active material not found");if(input.siteId){const site=await tx.site.findFirst({where:{organizationId:input.organizationId,id:input.siteId,active:true},select:{id:true}});if(!site)throw new Error("Access denied");}if(input.departmentId){const department=await tx.department.findFirst({where:{organizationId:input.organizationId,id:input.departmentId,active:true},select:{id:true,siteId:true}});if(!department||input.siteId&&department.siteId!==input.siteId)throw new Error("Access denied");}if(input.evidenceFileId){const file=await tx.fileObject.findFirst({where:{organizationId:input.organizationId,id:input.evidenceFileId,status:"AVAILABLE"},select:{id:true}});if(!file)throw new Error("Access denied");}const lot=(await tx.$queryRaw<MaterialLotRecord[]>(Prisma.sql`INSERT INTO "MaterialLot" ("organizationId","materialId","lotNumber","receivedAt","expirationDate","quantityReceived","unitOfMeasure","siteId","departmentId","evidenceFileId","createdByUserId") VALUES (${input.organizationId}::uuid,${input.materialId}::uuid,${input.lotNumber},${input.receivedAt},${input.expirationDate},${input.quantityReceived},${input.unitOfMeasure},${input.siteId}::uuid,${input.departmentId}::uuid,${input.evidenceFileId}::uuid,${input.actorUserId}::uuid) RETURNING *`))[0];if(!lot)throw new InventoryValidationError("Material lot could not be received");await tx.auditEvent.create({data:{organizationId:input.organizationId,actorUserId:input.actorUserId,action:"MATERIAL_LOT_RECEIVED",entityType:"MaterialLot",entityId:lot.id,metadata:{materialId:lot.materialId,lotNumber:lot.lotNumber,expirationDate:lot.expirationDate?.toISOString()??null,siteId:lot.siteId,departmentId:lot.departmentId,evidenceFileId:lot.evidenceFileId}}});await notificationRouter.publishConfigured(tx,{organizationId:input.organizationId,topicKey:"inventory.material_lot.received",eventKey:`material-lot:${lot.id}:received`,payload:{materialLotId:lot.id,materialId:lot.materialId,lotNumber:lot.lotNumber,receivedAt:lot.receivedAt.toISOString(),expirationDate:lot.expirationDate?.toISOString()??null,siteId:lot.siteId,departmentId:lot.departmentId}});return lot;});}
+ async receiveLot(input: Parameters<InventoryStore["receiveLot"]>[0]) {
+  return db.$transaction(async tx => {
+   const { organizationId, siteId, departmentId, evidenceFileId, actorUserId } = input;
+   const [material] = await tx.$queryRaw<{ status: string }[]>`
+     SELECT status FROM "Material"
+     WHERE "organizationId" = ${organizationId}::uuid AND id = ${input.materialId}::uuid
+   `;
+   if (material?.status !== "ACTIVE") throw new InventoryValidationError("Active material not found");
+   if (siteId) {
+    const site = await tx.site.findFirst({ where: { organizationId, id: siteId, active: true }, select: { id: true } });
+    if (!site) throw new Error("Access denied");
+   }
+   if (departmentId) {
+    const department = await tx.department.findFirst({
+     where: { organizationId, id: departmentId, active: true }, select: { siteId: true },
+    });
+    if (!department || (siteId && department.siteId !== siteId)) throw new Error("Access denied");
+   }
+   if (evidenceFileId) {
+    const file = await findAttachableInventoryEvidence(tx, organizationId, evidenceFileId, input.canReadLegacyEvidence);
+    if (!file) throw new Error("Access denied");
+   }
+   const [lot] = await tx.$queryRaw<MaterialLotRecord[]>`
+     INSERT INTO "MaterialLot" ("organizationId", "materialId", "lotNumber", "receivedAt", "expirationDate",
+       "quantityReceived", "unitOfMeasure", "siteId", "departmentId", "evidenceFileId", "createdByUserId")
+     VALUES (${organizationId}::uuid, ${input.materialId}::uuid, ${input.lotNumber}, ${input.receivedAt},
+       ${input.expirationDate}, ${input.quantityReceived}, ${input.unitOfMeasure},
+       ${siteId}::uuid, ${departmentId}::uuid, ${evidenceFileId}::uuid, ${actorUserId}::uuid)
+     RETURNING *
+   `;
+   if (!lot) throw new InventoryValidationError("Material lot could not be received");
+   const expirationDate = lot.expirationDate?.toISOString() ?? null;
+   await tx.auditEvent.create({ data: {
+    organizationId, actorUserId, action: "MATERIAL_LOT_RECEIVED", entityType: "MaterialLot", entityId: lot.id,
+    metadata: {
+     materialId: lot.materialId, lotNumber: lot.lotNumber, expirationDate,
+     siteId: lot.siteId, departmentId: lot.departmentId, evidenceFileId: lot.evidenceFileId,
+    },
+   } });
+   await notificationRouter.publishConfigured(tx, {
+    organizationId, topicKey: "inventory.material_lot.received", eventKey: `material-lot:${lot.id}:received`,
+    payload: {
+     materialLotId: lot.id, materialId: lot.materialId, lotNumber: lot.lotNumber,
+     receivedAt: lot.receivedAt.toISOString(), expirationDate, siteId: lot.siteId, departmentId: lot.departmentId,
+    },
+   });
+   return lot;
+  });
+ }
  async transitionLot(input:Parameters<InventoryStore["transitionLot"]>[0]){return db.$transaction(async tx=>{const lot=(await tx.$queryRaw<MaterialLotRecord[]>(Prisma.sql`SELECT * FROM "MaterialLot" WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.lotId}::uuid FOR UPDATE`))[0];if(!lot)throw new InventoryValidationError("Material lot not found");if(!transitions[lot.status].includes(input.status))throw new InventoryValidationError(`Invalid material lot status transition from ${lot.status}`);if(input.status==="ACCEPTED"&&lot.expirationDate&&lot.expirationDate<new Date(new Date().toISOString().slice(0,10)))throw new InventoryValidationError("Expired material lot cannot be accepted");
   if (input.status === "ACCEPTED") {
    if (input.acceptanceEvidenceFileId) {

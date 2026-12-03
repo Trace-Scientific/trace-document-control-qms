@@ -13,10 +13,8 @@ describe("inventory receipt evidence UI boundary", () => {
     expect(route).toContain("organizationId: context.organizationId");
   });
 
-  it("limits inventory selections to inventory uploads or existing lot evidence", () => {
-    expect(route).toContain('AND "metadata"->>\'evidenceDomain\' = \'INVENTORY\'');
-    expect(route).toContain('SELECT "evidenceFileId" AS id FROM "MaterialLot"');
-    expect(route).toContain('id: { in: inventoryEvidenceIds.map(row => row.id) }');
+  it("uses the Inventory evidence policy and only offers available files for selection", () => {
+    expect(route).toContain('domain === "inventory" ? await listInventoryEvidence(context)');
     expect(picker).toContain('domain?: EvidenceDomain');
     expect(picker).toContain('file.status === "AVAILABLE"');
   });

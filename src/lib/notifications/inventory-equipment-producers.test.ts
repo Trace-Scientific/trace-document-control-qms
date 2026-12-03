@@ -6,8 +6,8 @@ const equipmentStore=readFileSync("src/lib/equipment/equipment-store.ts","utf8")
 
 describe("inventory and equipment governed notification producers",()=>{
   it("publishes inventory lot receipt and lifecycle status changes inside store transactions",()=>{
-    expect(inventoryStore).toContain('topicKey:"inventory.material_lot.received"');
-    expect(inventoryStore).toContain('eventKey:`material-lot:${lot.id}:received`');
+    expect(inventoryStore).toMatch(/topicKey:\s*"inventory\.material_lot\.received"/);
+    expect(inventoryStore).toMatch(/eventKey:\s*`material-lot:\$\{lot\.id\}:received`/);
     expect(inventoryStore).toContain('topicKey:"inventory.material_lot.status"');
     expect(inventoryStore).toContain('eventKey:`material-lot:${input.lotId}:status:${input.status}`');
     expect(inventoryStore).toContain("notificationRouter.publishConfigured(tx");
