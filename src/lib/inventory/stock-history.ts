@@ -1,11 +1,12 @@
 import { Prisma } from "@prisma/client";
 import { db } from "../db";
 import { requireAuthorization, type AuthorizationContext } from "../security/authorization";
+import type { StockHistoryFilters, StockTransactionType } from "./stock-history-filters";
 
 export type StockLocation = { materialLotId: string; siteId: string | null; departmentId: string | null };
 export type StockHistoryEntry = {
   id: string;
-  transactionType: string;
+  transactionType: StockTransactionType;
   quantity: string;
   unitOfMeasure: string;
   reason: string;
@@ -15,7 +16,12 @@ export type StockHistoryEntry = {
 };
 export type StockHistoryPage = { entries: StockHistoryEntry[]; hasMore: boolean; nextCursor: string | null };
 
-export async function listStockHistory(context: AuthorizationContext, location: StockLocation, before?: string): Promise<StockHistoryPage> {
+export async function listStockHistory(
+  context: AuthorizationContext,
+  location: StockLocation,
+  before?: string,
+  filters: StockHistoryFilters = {},
+): Promise<StockHistoryPage> {
   const { organizationId } = context;
   requireAuthorization(context, { organizationId, permission: "inventory.read" });
   const scope = Prisma.sql`
@@ -23,6 +29,9 @@ export async function listStockHistory(context: AuthorizationContext, location: 
     AND t."materialLotId" = ${location.materialLotId}::uuid
     AND t."siteId" IS NOT DISTINCT FROM ${location.siteId}::uuid
     AND t."departmentId" IS NOT DISTINCT FROM ${location.departmentId}::uuid
+    ${filters.type ? Prisma.sql`AND t."transactionType" = ${filters.type}::"InventoryTransactionType"` : Prisma.empty}
+    ${filters.from ? Prisma.sql`AND t."occurredAt" >= (${filters.from}::date::timestamp AT TIME ZONE 'UTC')` : Prisma.empty}
+    ${filters.through ? Prisma.sql`AND t."occurredAt" < ((${filters.through}::date + 1)::timestamp AT TIME ZONE 'UTC')` : Prisma.empty}
   `;
   const older = before ? Prisma.sql`
     AND (t."occurredAt", t."createdAt", t.id) < (
