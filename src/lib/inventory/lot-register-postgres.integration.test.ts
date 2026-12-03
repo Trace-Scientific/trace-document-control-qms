@@ -7,6 +7,7 @@ import { PrismaInventoryStore } from "./inventory-store";
 import { InventoryTraceabilityService } from "./inventory-traceability";
 import { InventoryControlsService } from "./inventory-controls";
 import { InventoryWorkspaceService } from "./inventory-workspace";
+import { listInventoryLabelHistory } from "./inventory-label-history";
 import { findAcceptanceCertificate } from "./acceptance-certificate";
 import { findAcceptanceEvidenceFile, findReceiptEvidenceFile } from "./lot-evidence-download";
 import { listLotDispositionHistory } from "./lot-disposition-history";
@@ -96,6 +97,28 @@ describe.skipIf(!enabled)("inventory receiving in migrated PostgreSQL", () => {
     expect(events.filter(event => event.action === "INVENTORY_LABEL_ISSUED")).toEqual([
       expect.objectContaining({ metadata: { labelIssueId: issued.id, barcodeValue: "SYNTHETIC-001", labelPayload: issued.labelPayload } }),
     ]);
+
+    const reader = { ...manager, grants: manager.grants.filter(grant => grant.permission === "inventory.read") };
+    await expect(listInventoryLabelHistory(reader, first.id)).rejects.toThrow("Access denied");
+    await expect(listInventoryLabelHistory(other, first.id)).resolves.toEqual({ entries: [], nextCursor: null });
+    await expect(listInventoryLabelHistory(manager, second.id)).resolves.toEqual({ entries: [], nextCursor: null });
+
+    await controls.assignBarcode(manager, { ...assignment, lotId: second.id, barcodeValue: "SYNTHETIC-002" });
+    const secondIssue = await workspace.issueLabel(manager, { organizationId, lotId: second.id });
+    await expect(listInventoryLabelHistory(manager, first.id, secondIssue.id)).resolves.toEqual({ entries: [], nextCursor: null });
+
+    const issues = [issued];
+    for (let index = 0; index < 25; index++) {
+      issues.push(await workspace.issueLabel(manager, exactLot));
+    }
+    const sorted = issues.toSorted((a, b) => b.issuedAt.getTime() - a.issuedAt.getTime() || b.id.localeCompare(a.id));
+    const latestPage = await listInventoryLabelHistory(manager, first.id);
+    expect(latestPage.entries.map(entry => entry.id)).toEqual(sorted.slice(0, 25).map(entry => entry.id));
+    expect(latestPage.entries[0]).toMatchObject({ issuedBy: "Synthetic Operator", barcodeValue: "SYNTHETIC-001", status: "RECEIVED" });
+    expect(latestPage.nextCursor).toBe(sorted[24].id);
+    const olderPage = await listInventoryLabelHistory(manager, first.id, latestPage.nextCursor!);
+    expect(olderPage.entries.map(entry => entry.id)).toEqual([sorted[25].id]);
+    expect(olderPage.nextCursor).toBeNull();
   });
 
   it("lists only tenant receipt locations and posts accepted stock to its recorded site and department", async () => {
