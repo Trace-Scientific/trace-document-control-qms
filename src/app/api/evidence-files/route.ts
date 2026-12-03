@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { Prisma } from "@prisma/client";
+import { listInventoryEvidence } from "@/lib/inventory/lot-evidence-policy";
 import { authenticateRequest, AuthenticationRequiredError } from "@/lib/security/authenticated-request";
 import { requireAuthorization } from "@/lib/security/authorization";
 import { PrivateObjectStorage } from "@/lib/storage/s3";
@@ -47,22 +47,8 @@ export async function GET(request: NextRequest) {
     const context = await authenticateRequest(request);
     const domain = getDomain(request);
     requireAuthorization(context, { organizationId: context.organizationId, permission: readPermission(domain) });
-    // Inventory lists only its own uploaded evidence and files already linked to its lots.
-    // Tenant and inventory.read checks are applied before this query; other domains are unchanged.
-    const inventoryEvidenceIds = domain === "inventory"
-      ? await db.$queryRaw<Array<{ id: string }>>(Prisma.sql`
-          SELECT "entityId" AS id FROM "AuditEvent"
-          WHERE "organizationId" = ${context.organizationId}::uuid
-            AND "entityType" = 'FileObject'
-            AND "action" = 'EVIDENCE_FILE_UPLOADED_PENDING_SCAN'
-            AND "metadata"->>'evidenceDomain' = 'INVENTORY'
-          UNION
-          SELECT "evidenceFileId" AS id FROM "MaterialLot"
-          WHERE "organizationId" = ${context.organizationId}::uuid AND "evidenceFileId" IS NOT NULL
-        `)
-      : null;
-    const rows = await db.fileObject.findMany({
-      where: { organizationId: context.organizationId, ...(inventoryEvidenceIds ? { id: { in: inventoryEvidenceIds.map(row => row.id) } } : {}) },
+    const rows = domain === "inventory" ? await listInventoryEvidence(context) : await db.fileObject.findMany({
+      where: { organizationId: context.organizationId },
       select: { id: true, originalName: true, mimeType: true, sizeBytes: true, sha256: true, status: true, createdAt: true },
       orderBy: { createdAt: "desc" },
       take: 100,

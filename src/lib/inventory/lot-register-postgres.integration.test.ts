@@ -9,6 +9,7 @@ import { findAcceptanceCertificate } from "./acceptance-certificate";
 import { findAcceptanceEvidenceFile, findReceiptEvidenceFile } from "./lot-evidence-download";
 import { listReceiptLocations } from "./receipt-location-directory";
 import { listStockHistory } from "./stock-history";
+import { listInventoryEvidence } from "./lot-evidence-policy";
 
 const enabled = process.env.RUN_DEMO_FIXTURE_INTEGRATION === "1";
 const disposableUrl = "postgresql://trace_qms_test:local_integration_test_only@127.0.0.1:5433/trace_qms_integration_test?schema=public";
@@ -99,6 +100,10 @@ describe.skipIf(!enabled)("inventory receiving in migrated PostgreSQL", () => {
     const file = await db.fileObject.create({ data: {
       organizationId, storageKey: `synthetic/${randomUUID()}`, originalName: "acceptance.pdf", mimeType: "application/pdf",
       sizeBytes: BigInt(128), sha256: "0".repeat(64), status: "AVAILABLE", uploadedByUserId: manager.userId,
+    } });
+    await db.auditEvent.create({ data: {
+      organizationId, actorUserId: manager.userId, entityType: "FileObject", entityId: file.id,
+      action: "EVIDENCE_FILE_UPLOADED_PENDING_SCAN", newHash: file.sha256, metadata: { evidenceDomain: "INVENTORY" },
     } });
     const certificate = { organizationId, evidenceFileId: file.id, summary: "Synthetic acceptance evidence" };
     const transition = { organizationId, lotId: lot.id, reason: "Synthetic status review" };
@@ -210,6 +215,15 @@ describe.skipIf(!enabled)("inventory receiving in migrated PostgreSQL", () => {
     await expect(service.listBalances(manager, organizationId, lot.id)).resolves.toEqual([]);
 
     await db.fileObject.update({ where: { id: file.id }, data: { status: "AVAILABLE" } });
+    await expect(service.transitionLot(manager, acceptance)).rejects.toThrow("Available acceptance evidence file not found");
+    await expect(new InventoryTraceabilityService().createAcceptanceCertificate(manager, {
+      organizationId, lotId: lot.id, evidenceFileId: file.id, summary: "Unrelated upload",
+    })).rejects.toThrow("Available acceptance evidence file not found");
+
+    await db.auditEvent.create({ data: {
+      organizationId, actorUserId: userId, entityType: "FileObject", entityId: file.id,
+      action: "EVIDENCE_FILE_UPLOADED_PENDING_SCAN", newHash: file.sha256, metadata: { evidenceDomain: "INVENTORY" },
+    } });
     const results = await Promise.allSettled([
       service.transitionLot(manager, acceptance),
       service.transitionLot(manager, acceptance),
@@ -228,14 +242,7 @@ describe.skipIf(!enabled)("inventory receiving in migrated PostgreSQL", () => {
     });
     await expect(findAcceptanceCertificate(other.organizationId, lot.id)).resolves.toBeNull();
     await expect(findAcceptanceEvidenceFile(other.organizationId, lot.id, true)).resolves.toBeNull();
-    await expect(findAcceptanceEvidenceFile(organizationId, lot.id, false)).resolves.toBeNull();
-    await expect(findAcceptanceEvidenceFile(organizationId, lot.id, true))
-      .resolves.toMatchObject({ id: file.id, certificateId: certificate.id });
     await expect(findReceiptEvidenceFile(organizationId, lot.id, true)).resolves.toBeNull();
-    await db.auditEvent.create({ data: {
-      organizationId, actorUserId: userId, entityType: "FileObject", entityId: file.id,
-      action: "EVIDENCE_FILE_UPLOADED_PENDING_SCAN", newHash: file.sha256, metadata: { evidenceDomain: "INVENTORY" },
-    } });
     await expect(findAcceptanceEvidenceFile(organizationId, lot.id, false))
       .resolves.toMatchObject({ id: file.id, certificateId: certificate.id });
     const audit = await db.auditEvent.findMany({ where: { organizationId, entityId: lot.id } });
@@ -289,10 +296,36 @@ describe.skipIf(!enabled)("inventory receiving in migrated PostgreSQL", () => {
         action: "EVIDENCE_FILE_UPLOADED_PENDING_SCAN", newHash, metadata: { evidenceDomain: "INVENTORY" },
       } });
     }
+    const documentReader: AuthorizationContext = {
+      ...manager, grants: [...manager.grants, { permission: "document.read", scopeType: "ORGANIZATION", scopeId: null }],
+    };
     const inventoryLot = await service.receiveLot(manager, { ...receipt, lotNumber: "EVIDENCE-001", evidenceFileId: inventoryFile.id });
-    const legacyLot = await service.receiveLot(manager, { ...receipt, lotNumber: "EVIDENCE-002", evidenceFileId: legacyFile.id });
+    const legacyLot = await service.receiveLot(manager, { ...receipt, lotNumber: "EVIDENCE-002" });
     const noFileLot = await service.receiveLot(manager, { ...receipt, lotNumber: "EVIDENCE-003" });
-    const wrongHashLot = await service.receiveLot(manager, { ...receipt, lotNumber: "EVIDENCE-004", evidenceFileId: wrongHashFile.id });
+    await expect(service.receiveLot(documentReader, {
+      ...receipt, lotNumber: "UNLINKED-LEGACY", evidenceFileId: legacyFile.id,
+    })).rejects.toThrow("Access denied");
+    await expect(service.receiveLot(manager, {
+      ...receipt, lotNumber: "MISMATCHED-HASH", evidenceFileId: wrongHashFile.id,
+    })).rejects.toThrow("Access denied");
+
+    // Seed the links as they could have existed before the server checked provenance.
+    await db.$executeRaw`
+      UPDATE "MaterialLot" SET "evidenceFileId" = ${legacyFile.id}::uuid WHERE id = ${legacyLot.id}::uuid
+    `;
+    const wrongHashLot = await service.receiveLot(manager, { ...receipt, lotNumber: "EVIDENCE-004" });
+    await db.$executeRaw`
+      UPDATE "MaterialLot" SET "evidenceFileId" = ${wrongHashFile.id}::uuid WHERE id = ${wrongHashLot.id}::uuid
+    `;
+    await expect(listInventoryEvidence(manager)).resolves.toEqual([expect.objectContaining({ id: inventoryFile.id })]);
+    expect((await listInventoryEvidence(documentReader)).map(file => file.id)).toEqual(expect.arrayContaining([legacyFile.id, inventoryFile.id]));
+    await expect(listInventoryEvidence(otherTenant)).resolves.toEqual([]);
+    await expect(service.receiveLot(manager, {
+      ...receipt, lotNumber: "LEGACY-DENIED", evidenceFileId: legacyFile.id,
+    })).rejects.toThrow("Access denied");
+    await expect(service.receiveLot(documentReader, {
+      ...receipt, lotNumber: "LEGACY-REUSED", evidenceFileId: legacyFile.id,
+    })).resolves.toMatchObject({ evidenceFileId: legacyFile.id });
 
     await expect(findReceiptEvidenceFile(organizationId, inventoryLot.id, false)).resolves.toMatchObject({ id: inventoryFile.id });
     await expect(findReceiptEvidenceFile(organizationId, legacyLot.id, false)).resolves.toBeNull();

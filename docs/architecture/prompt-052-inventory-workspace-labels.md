@@ -37,3 +37,7 @@ Inventory managers open **Record usage / adjustment** on the exact stock balance
 Staff with inventory read access can open **View history** from a stock balance. Ledger entries are shown newest first, 50 at a time, for that lot and exact site and department. **Older transactions** and **Newer transactions** let staff review earlier entries without leaving the balance. Saving a stock transaction opens the latest history so staff can confirm the entry in place. The view includes the recorded reason and actor and uses the existing append-only ledger.
 
 Staff can narrow stock history by transaction type or either date bound. Dates are inclusive UTC calendar dates. Applying or clearing filters returns to the first page.
+
+### Evidence selection for lot receipts and acceptance
+
+The picker and attachment writes use the same tenant-scoped evidence rules. Inventory uploads require an upload audit event with the file's current SHA-256 digest. Reuse of older evidence already linked to an Inventory receipt or acceptance certificate also requires organization-wide `document.read`. Only files marked `AVAILABLE` can be attached. The write transaction holds a shared lock on the file row while recording the link to guard against a concurrent scan-state change. Existing certificate and receipt download permissions continue to apply.

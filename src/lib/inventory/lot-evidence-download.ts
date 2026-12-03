@@ -1,20 +1,11 @@
 import { Prisma } from "@prisma/client";
 import { db } from "../db";
+import { inventoryUploadProvenance } from "./lot-evidence-policy";
 
 type AttachedFile = { id: string; storageKey: string; originalName: string; sha256: string };
 
 function availableInventoryEvidence(canReadDocuments: boolean) {
-  return Prisma.sql`
-    f."status" = 'AVAILABLE'
-    AND (${canReadDocuments} OR EXISTS (
-      SELECT 1 FROM "AuditEvent" uploaded
-      WHERE uploaded."organizationId" = f."organizationId"
-        AND uploaded."entityType" = 'FileObject' AND uploaded."entityId" = f."id"
-        AND uploaded."action" = 'EVIDENCE_FILE_UPLOADED_PENDING_SCAN'
-        AND uploaded."newHash" = f."sha256"
-        AND uploaded."metadata"->>'evidenceDomain' = 'INVENTORY'
-    ))
-  `;
+  return Prisma.sql`f."status" = 'AVAILABLE' AND (${canReadDocuments} OR ${inventoryUploadProvenance})`;
 }
 
 export async function findReceiptEvidenceFile(organizationId: string, lotId: string, canReadDocuments: boolean) {
