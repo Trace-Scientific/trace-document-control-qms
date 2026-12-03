@@ -24,6 +24,8 @@ Managers can attach supporting files through the Inventory evidence picker. New 
 
 Use **Receipt department** to filter by the department recorded on the lot, including inactive departments and lots without a department. Combine it with **Receipt site** to match both values as recorded at receipt.
 
+Use **Clear lot filters** to return to the first page of the unfiltered register. Saving a receipt also clears all lot filters so a previous search or filter does not hide the new receipt.
+
 Use **Expiration date** to find lots past their recorded expiration, expiring from today through 30 days ahead (inclusive, using UTC dates), or missing an expiration date. This filter combines with the other register filters and resets pagination. It reads the recorded dates independently of the disposition status and makes no inventory changes.
 
 To accept a lot, choose **Review lot → Accepted**. If the lot needs a certificate, select an available evidence file and enter the acceptance reason. The reason also becomes the certificate summary. Trace QMS saves the certificate, lot disposition, receipt posting, and audit events in a single transaction. When the lot already has a certificate, the review uses the existing record.

@@ -18,6 +18,15 @@ const materialsUrl = "/api/inventory/materials";
 const lotsUrl = "/api/inventory/lots";
 type LotRecordPanel = { lotId: string; kind: "certificate" | "history" };
 
+const defaultLotFilters = {
+  query: "",
+  status: "" as MaterialLotStatus | "",
+  materialId: "",
+  siteFilter: "",
+  departmentFilter: "",
+  expirationFilter: "" as LotExpirationFilter | "",
+};
+
 async function readList<T>(url: string, signal: AbortSignal): Promise<T[]> {
   const response = await fetch(url, { cache: "no-store", signal });
   if (!response.ok) throw new Error("Inventory list unavailable");
@@ -64,12 +73,8 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   const [stockQuery, setStockQuery] = useState("");
   const [stockSite, setStockSite] = useState("");
   const [stockAvailability, setStockAvailability] = useState("");
-  const [query, setQuery] = useState("");
-  const [status, setStatus] = useState<MaterialLotStatus | "">("");
-  const [materialId, setMaterialId] = useState("");
-  const [siteFilter, setSiteFilter] = useState("");
-  const [departmentFilter, setDepartmentFilter] = useState("");
-  const [expirationFilter, setExpirationFilter] = useState<LotExpirationFilter | "">("");
+  const [lotFilters, setLotFilters] = useState(defaultLotFilters);
+  const { query, status, materialId, siteFilter, departmentFilter, expirationFilter } = lotFilters;
   const [page, setPage] = useState(1);
   const materialsById = useMemo(() => new Map(inventory?.materials.map(material => [material.id, material])), [inventory]);
   const sitesById = useMemo(() => new Map(inventory?.locations.sites.map(site => [site.id, site])), [inventory]);
@@ -272,6 +277,16 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
     setRevision(current => current + 1);
   }
 
+  function updateLotFilters(changes: Partial<typeof defaultLotFilters>) {
+    setLotFilters(current => ({ ...current, ...changes }));
+    setPage(1);
+  }
+
+  function clearLotFilters() {
+    setLotFilters(defaultLotFilters);
+    setPage(1);
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>, kind: "material" | "receipt") {
     event.preventDefault();
     if (!canManage || saving || loading || loadError) return;
@@ -310,11 +325,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
         setReceiptSiteId("");
         setReceiptDepartmentId("");
         setView("lots");
-        setQuery("");
-        setStatus("");
-        setMaterialId("");
-        setSiteFilter("");
-        setPage(1);
+        clearLotFilters();
         setNotice("Lot receipt recorded with status Received.");
       }
       refresh();
@@ -481,26 +492,23 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
         </> : view === "lots" ? <>
           <div className="admin-form">
             <label>Search lots<input type="search" placeholder="Lot number, material number, or name" value={query}
-              onChange={event => { setQuery(event.target.value); setPage(1); }} /></label>
-            <label>Material<select value={materialId} onChange={event => { setMaterialId(event.target.value); setPage(1); }}>
+              onChange={event => updateLotFilters({ query: event.target.value })} /></label>
+            <label>Material<select value={materialId} onChange={event => updateLotFilters({ materialId: event.target.value })}>
               <option value="">All materials</option>
               {inventory.materials.map(material => <option key={material.id} value={material.id}>{material.materialNumber} · {material.name}</option>)}
             </select></label>
-            <label>Status<select value={status} onChange={event => { setStatus(event.target.value as MaterialLotStatus | ""); setPage(1); }}>
+            <label>Status<select value={status} onChange={event => updateLotFilters({ status: event.target.value as MaterialLotStatus | "" })}>
               <option value="">All statuses</option>
               {Object.entries(lotStatusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select></label>
-            <label>Receipt site<select value={siteFilter} onChange={event => { setSiteFilter(event.target.value); setPage(1); }}>
+            <label>Receipt site<select value={siteFilter} onChange={event => updateLotFilters({ siteFilter: event.target.value })}>
               <option value="">All sites</option>
               <option value="unassigned">No site assigned</option>
               {inventory.locations.sites.map(site => <option key={site.id} value={site.id}>
                 {site.active ? site.name : `${site.name} (inactive)`}
               </option>)}
             </select></label>
-            <label>Receipt department<select value={departmentFilter} onChange={event => {
-              setDepartmentFilter(event.target.value);
-              setPage(1);
-            }}>
+            <label>Receipt department<select value={departmentFilter} onChange={event => updateLotFilters({ departmentFilter: event.target.value })}>
               <option value="">All departments</option>
               <option value="unassigned">No department assigned</option>
               {inventory.locations.departments.map(department => {
@@ -510,15 +518,14 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
                 </option>;
               })}
             </select></label>
-            <label>Expiration date<select value={expirationFilter} onChange={event => {
-              setExpirationFilter(event.target.value as LotExpirationFilter | "");
-              setPage(1);
-            }}>
+            <label>Expiration date<select value={expirationFilter} onChange={event => updateLotFilters({ expirationFilter: event.target.value as LotExpirationFilter | "" })}>
               <option value="">Any expiration date</option>
               <option value="past">Past expiration date</option>
               <option value="next-30-days">Expires within 30 days</option>
               <option value="missing">No expiration date</option>
             </select></label>
+            <button type="button" className="secondary-button" disabled={!Object.values(lotFilters).some(Boolean)}
+              onClick={clearLotFilters}>Clear lot filters</button>
           </div>
           {canManage && dispositionLot && <form className="card form-stack" onSubmit={event => void saveDisposition(event)}>
             <h3>Disposition: {dispositionLot.lotNumber}</h3>
