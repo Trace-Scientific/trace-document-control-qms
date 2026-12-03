@@ -144,7 +144,7 @@ describe.skipIf(!enabled)("inventory receiving in migrated PostgreSQL", () => {
     await expect(listStockHistory(manager, { ...selectedLocation, siteId: null, departmentId: null })).resolves.toMatchObject({
       entries: [expect.objectContaining({ reason: "Synthetic unassigned stock" })],
     });
-    await expect(listStockHistory(other, selectedLocation)).resolves.toEqual({ entries: [], hasMore: false });
+    await expect(listStockHistory(other, selectedLocation)).resolves.toEqual({ entries: [], hasMore: false, nextCursor: null });
     await expect(listStockHistory({ ...manager, grants: [] }, selectedLocation)).rejects.toThrow("Access denied");
 
     const destination = await db.department.create({ data: { organizationId, name: "Secondary storage", siteId: site.id } });
@@ -175,7 +175,7 @@ describe.skipIf(!enabled)("inventory receiving in migrated PostgreSQL", () => {
     expect(destinationHistory.entries).toEqual([
       expect.objectContaining({ id: moved.inbound.id, transactionType: "TRANSFER_IN", transferLocation: selectedLocation }),
     ]);
-    await expect(listStockHistory(other, destinationLocation)).resolves.toEqual({ entries: [], hasMore: false });
+    await expect(listStockHistory(other, destinationLocation)).resolves.toEqual({ entries: [], hasMore: false, nextCursor: null });
 
     const unassignedLot = await service.receiveLot(manager, { ...receipt, lotNumber: "L-002", siteId: null, departmentId: null });
     await traceability.createAcceptanceCertificate(manager, { ...certificate, lotId: unassignedLot.id });
@@ -183,5 +183,47 @@ describe.skipIf(!enabled)("inventory receiving in migrated PostgreSQL", () => {
     await expect(service.listBalances(manager, organizationId, unassignedLot.id)).resolves.toEqual([
       expect.objectContaining({ siteId: null, departmentId: null, unitOfMeasure: "box" }),
     ]);
+  });
+
+  it("pages through a stock ledger with tied timestamps and a concurrent newer entry", async () => {
+    const service = new InventoryService(new PrismaInventoryStore());
+    const reader = await createContext("inventory.read", "inventory.manage");
+    const { organizationId, userId } = reader;
+    const material = await service.createMaterial(reader, { organizationId, materialNumber: "MAT-PAGED", name: "Synthetic rack" });
+    const receipt = { organizationId, materialId: material.id, receivedAt: new Date("2026-11-27") };
+    const lot = await service.receiveLot(reader, { ...receipt, lotNumber: "PAGED-001" });
+    const secondLot = await service.receiveLot(reader, { ...receipt, lotNumber: "PAGED-002" });
+    // Seed immutable ledger rows with identical timestamps to exercise the ID tiebreaker.
+    const rows = await db.$queryRaw<{ id: string }[]>`
+      INSERT INTO "InventoryTransaction" ("organizationId", "materialLotId", "transactionType", quantity,
+        "unitOfMeasure", reason, "actorUserId", "occurredAt")
+      SELECT ${organizationId}::uuid, ${lot.id}::uuid, 'ADJUSTMENT_IN'::"InventoryTransactionType", 1,
+        'box', 'Synthetic pagination', ${userId}::uuid, '2026-11-27T00:00:00Z'::timestamptz
+      FROM generate_series(1, 55)
+      RETURNING id
+    `;
+    const scope = { materialLotId: lot.id, siteId: null, departmentId: null };
+    const orderedIds = rows.map(row => row.id).sort().reverse();
+    const firstPage = await listStockHistory(reader, scope);
+    expect(firstPage.entries.map(row => row.id)).toEqual(orderedIds.slice(0, 50));
+    expect(firstPage.nextCursor).toBe(orderedIds[49]);
+
+    await db.$executeRaw`
+      INSERT INTO "InventoryTransaction" ("organizationId", "materialLotId", "transactionType", quantity,
+        "unitOfMeasure", reason, "actorUserId", "occurredAt")
+      VALUES
+        (${organizationId}::uuid, ${lot.id}::uuid, 'ADJUSTMENT_IN', 1,
+          'box', 'Synthetic newer entry', ${userId}::uuid, '2026-11-28T00:00:00Z'::timestamptz),
+        (${organizationId}::uuid, ${secondLot.id}::uuid, 'ADJUSTMENT_IN', 1,
+          'box', 'Synthetic entry for another lot', ${userId}::uuid, '2026-11-26T00:00:00Z'::timestamptz)
+    `;
+
+    const olderPage = await listStockHistory(reader, scope, firstPage.nextCursor!);
+    expect(olderPage.entries.map(row => row.id)).toEqual(orderedIds.slice(50));
+    expect(olderPage.nextCursor).toBeNull();
+    const otherLotScope = { ...scope, materialLotId: secondLot.id };
+    expect((await listStockHistory(reader, otherLotScope)).entries).toHaveLength(1);
+    await expect(listStockHistory(reader, otherLotScope, firstPage.nextCursor!))
+      .resolves.toEqual({ entries: [], hasMore: false, nextCursor: null });
   });
 });
