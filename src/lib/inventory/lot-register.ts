@@ -5,6 +5,7 @@ export type RegisterLot = Pick<MaterialLotRecord,
   "id" | "materialId" | "lotNumber" | "status" | "quantityReceived" | "unitOfMeasure" | "siteId" | "departmentId"
 > & {
   evidenceFileId?: string | null;
+  barcodeValue?: string | null;
   hasAcceptanceCertificate?: boolean;
   receivedAt: string;
   expirationDate: string | null;

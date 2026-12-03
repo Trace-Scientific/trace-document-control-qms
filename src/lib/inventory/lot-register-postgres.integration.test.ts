@@ -5,6 +5,8 @@ import type { AuthorizationContext } from "../security/authorization";
 import { InventoryService } from "./inventory";
 import { PrismaInventoryStore } from "./inventory-store";
 import { InventoryTraceabilityService } from "./inventory-traceability";
+import { InventoryControlsService } from "./inventory-controls";
+import { InventoryWorkspaceService } from "./inventory-workspace";
 import { findAcceptanceCertificate } from "./acceptance-certificate";
 import { findAcceptanceEvidenceFile, findReceiptEvidenceFile } from "./lot-evidence-download";
 import { listLotDispositionHistory } from "./lot-disposition-history";
@@ -60,6 +62,40 @@ describe.skipIf(!enabled)("inventory receiving in migrated PostgreSQL", () => {
     expect(() => service.listLots(other, organizationId)).toThrow("Access denied");
     const audit = await db.auditEvent.findMany({ where: { organizationId, actorUserId: userId, entityId: { in: [material.id, lot.id] } } });
     expect(audit.map(event => event.action).sort()).toEqual(["MATERIAL_CREATED", "MATERIAL_LOT_RECEIVED"]);
+  });
+
+  it("issues the expected barcode for the exact lot and preserves barcode and label audit history", async () => {
+    const inventory = new InventoryService(new PrismaInventoryStore());
+    const controls = new InventoryControlsService();
+    const workspace = new InventoryWorkspaceService();
+    const manager = await createContext("inventory.read", "inventory.manage");
+    const other = await createContext("inventory.manage");
+    const { organizationId, userId } = manager;
+    const material = await inventory.createMaterial(manager, { organizationId, materialNumber: "MAT-001", name: "Sample tubes" });
+    const receipt = { organizationId, materialId: material.id, receivedAt: new Date("2026-12-01"), expirationDate: new Date("2027-12-01") };
+    const first = await inventory.receiveLot(manager, { ...receipt, lotNumber: "L-001" });
+    const second = await inventory.receiveLot(manager, { ...receipt, lotNumber: "L-002" });
+    const exactLot = { organizationId, lotId: first.id };
+    const assignment = { ...exactLot, barcodeValue: " SYNTHETIC-001 ", onlyIfUnassigned: true };
+
+    await expect(workspace.issueLabel(manager, exactLot)).rejects.toThrow("requires an assigned barcode");
+    await expect(controls.assignBarcode(manager, assignment)).resolves.toEqual({ lotId: first.id, barcodeValue: "SYNTHETIC-001" });
+    await expect(controls.assignBarcode(manager, { ...assignment, barcodeValue: "REPLACEMENT" })).rejects.toThrow("already has a barcode");
+    await expect(controls.assignBarcode(manager, { ...assignment, lotId: second.id })).rejects.toThrow("already assigned to a lot");
+    await expect(workspace.issueLabel(other, { ...exactLot, organizationId: other.organizationId })).rejects.toThrow("Material lot not found");
+    await expect(workspace.issueLabel(manager, { ...exactLot, expectedBarcode: "REPLACEMENT" })).rejects.toThrow("barcode changed");
+
+    const issued = await workspace.issueLabel(manager, { ...exactLot, expectedBarcode: "SYNTHETIC-001" });
+    expect(issued.labelPayload).toEqual({ barcodeValue: "SYNTHETIC-001", materialNumber: "MAT-001", materialName: "Sample tubes", lotNumber: "L-001", status: "RECEIVED", expirationDate: "2027-12-01" });
+    const rows = await db.$queryRaw<{ id: string; labelPayload: unknown }[]>`
+      SELECT id, "labelPayload" FROM "InventoryLabelIssue" WHERE "organizationId" = ${organizationId}::uuid
+    `;
+    expect(rows).toEqual([{ id: issued.id, labelPayload: issued.labelPayload }]);
+    const events = await db.auditEvent.findMany({ where: { organizationId, actorUserId: userId, entityId: first.id } });
+    expect(events.filter(event => event.action === "MATERIAL_LOT_BARCODE_ASSIGNED")).toHaveLength(1);
+    expect(events.filter(event => event.action === "INVENTORY_LABEL_ISSUED")).toEqual([
+      expect.objectContaining({ metadata: { labelIssueId: issued.id, barcodeValue: "SYNTHETIC-001", labelPayload: issued.labelPayload } }),
+    ]);
   });
 
   it("lists only tenant receipt locations and posts accepted stock to its recorded site and department", async () => {

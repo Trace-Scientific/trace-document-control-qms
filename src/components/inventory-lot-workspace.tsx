@@ -9,6 +9,7 @@ import { GovernedEvidenceFilePicker } from "./governed-evidence-file-picker";
 import { EvidenceDownloadButton } from "./evidence-download-button";
 import { InventoryAcceptanceCertificate } from "./inventory-acceptance-certificate";
 import { InventoryLotDispositionHistory } from "./inventory-lot-disposition-history";
+import { InventoryLotLabel } from "./inventory-lot-label";
 import { InventoryStockHistory } from "./inventory-stock-history";
 import type { StockLocation } from "@/lib/inventory/stock-history";
 import { InventoryStockTransfer, type StockTransferDestination } from "./inventory-stock-transfer";
@@ -16,7 +17,8 @@ import { InventoryStockTransfer, type StockTransferDestination } from "./invento
 const pageSize = 25;
 const materialsUrl = "/api/inventory/materials";
 const lotsUrl = "/api/inventory/lots";
-type LotRecordPanel = { lotId: string; kind: "certificate" | "history" };
+const lotRecordHeadings = { certificate: "lot-acceptance-certificate", history: "lot-disposition-history", label: "lot-label-heading" };
+type LotRecordPanel = { lotId: string; kind: keyof typeof lotRecordHeadings };
 
 const defaultLotFilters = {
   query: "",
@@ -164,7 +166,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   function openLotRecord(lotId: string, kind: LotRecordPanel["kind"], trigger: HTMLButtonElement) {
     lotRecordButton.current = trigger;
     if (lotRecordPanel?.lotId === lotId && lotRecordPanel.kind === kind) {
-      document.getElementById(kind === "certificate" ? "lot-acceptance-certificate" : "lot-disposition-history")?.focus();
+      document.getElementById(lotRecordHeadings[kind])?.focus();
       return;
     }
     setLotRecordPanel({ lotId, kind });
@@ -549,6 +551,12 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
             lotId={recordLot.id} lotNumber={recordLot.lotNumber} material={recordMaterialLabel} close={closeLotRecord} />}
           {recordLot && lotRecordPanel?.kind === "history" && <InventoryLotDispositionHistory key={`${recordLot.id}:${revision}`}
             lotId={recordLot.id} lotNumber={recordLot.lotNumber} material={recordMaterialLabel} close={closeLotRecord} />}
+          {canManage && recordLot && lotRecordPanel?.kind === "label" && <InventoryLotLabel key={`${recordLot.id}:${revision}`}
+            lotId={recordLot.id} lotNumber={recordLot.lotNumber} material={recordMaterialLabel} barcode={recordLot.barcodeValue}
+            disabled={saving || loading || loadError} close={closeLotRecord} onBarcodeAssigned={barcodeValue => {
+              setInventory(current => current && ({ ...current, lots: current.lots.map(lot =>
+                lot.id === recordLot.id ? { ...lot, barcodeValue } : lot) }));
+            }} />}
           <p role="status">Showing {pageLots.length} of {visibleLots.length} matching lots</p>
           <div className="table-wrap"><table aria-label="Lot register">
             <thead><tr>{["Lot number", "Material", "Status", "Received", "Receipt location", "Expires", "Quantity received", "Receipt evidence", "Actions"].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
@@ -582,6 +590,9 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
                     <button type="button" className="secondary-button"
                       aria-label={`View disposition history for lot ${lot.lotNumber}${material ? ` · ${material.materialNumber}` : ""}`}
                       onClick={event => openLotRecord(lot.id, "history", event.currentTarget)}>Disposition history</button>
+                    {canManage && <button type="button" className="secondary-button" disabled={saving || loading || loadError}
+                      aria-label={`Manage label for lot ${lot.lotNumber}${material ? ` · ${material.materialNumber}` : ""}`}
+                      onClick={event => openLotRecord(lot.id, "label", event.currentTarget)}>Lot label</button>}
                     {canManage && receiptDispositionOptions(lot.status, lot.expirationDate, today).length > 0 &&
                       <button type="button" disabled={saving || loading || loadError}
                         onClick={() => { setDispositionLotId(lot.id); setDispositionStatus(""); setDispositionReason(""); }}>Review lot</button>}
