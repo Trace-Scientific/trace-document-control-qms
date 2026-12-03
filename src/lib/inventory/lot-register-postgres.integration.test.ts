@@ -6,6 +6,7 @@ import { InventoryService } from "./inventory";
 import { PrismaInventoryStore } from "./inventory-store";
 import { InventoryTraceabilityService } from "./inventory-traceability";
 import { listReceiptLocations } from "./receipt-location-directory";
+import { findReceiptEvidenceFile } from "./receipt-evidence-download";
 import { listStockHistory } from "./stock-history";
 
 const enabled = process.env.RUN_DEMO_FIXTURE_INTEGRATION === "1";
@@ -183,6 +184,46 @@ describe.skipIf(!enabled)("inventory receiving in migrated PostgreSQL", () => {
     await expect(service.listBalances(manager, organizationId, unassignedLot.id)).resolves.toEqual([
       expect.objectContaining({ siteId: null, departmentId: null, unitOfMeasure: "box" }),
     ]);
+  });
+
+  it("finds only available receipt evidence for the selected lot and tenant", async () => {
+    const service = new InventoryService(new PrismaInventoryStore());
+    const manager = await createContext("inventory.read", "inventory.manage");
+    const otherTenant = await createContext("inventory.read", "document.read");
+    const { organizationId, userId } = manager;
+    const material = await service.createMaterial(manager, { organizationId, materialNumber: "MAT-EVIDENCE", name: "Synthetic supplies" });
+    const receipt = { organizationId, materialId: material.id, receivedAt: new Date("2026-11-27") };
+
+    async function createFile(name: string) {
+      return db.fileObject.create({ data: {
+        organizationId, storageKey: `synthetic/${randomUUID()}/${name}`, originalName: name, mimeType: "text/plain",
+        sizeBytes: 8, sha256: "a".repeat(64), status: "AVAILABLE", uploadedByUserId: userId,
+      } });
+    }
+
+    const inventoryFile = await createFile("inventory.txt");
+    const legacyFile = await createFile("legacy.txt");
+    const wrongHashFile = await createFile("different-checksum.txt");
+    for (const [file, newHash] of [[inventoryFile, inventoryFile.sha256], [wrongHashFile, "b".repeat(64)]] as const) {
+      await db.auditEvent.create({ data: {
+        organizationId, actorUserId: userId, entityType: "FileObject", entityId: file.id,
+        action: "EVIDENCE_FILE_UPLOADED_PENDING_SCAN", newHash, metadata: { evidenceDomain: "INVENTORY" },
+      } });
+    }
+    const inventoryLot = await service.receiveLot(manager, { ...receipt, lotNumber: "EVIDENCE-001", evidenceFileId: inventoryFile.id });
+    const legacyLot = await service.receiveLot(manager, { ...receipt, lotNumber: "EVIDENCE-002", evidenceFileId: legacyFile.id });
+    const noFileLot = await service.receiveLot(manager, { ...receipt, lotNumber: "EVIDENCE-003" });
+    const wrongHashLot = await service.receiveLot(manager, { ...receipt, lotNumber: "EVIDENCE-004", evidenceFileId: wrongHashFile.id });
+
+    await expect(findReceiptEvidenceFile(organizationId, inventoryLot.id, false)).resolves.toMatchObject({ id: inventoryFile.id });
+    await expect(findReceiptEvidenceFile(organizationId, legacyLot.id, false)).resolves.toBeNull();
+    await expect(findReceiptEvidenceFile(organizationId, legacyLot.id, true)).resolves.toMatchObject({ id: legacyFile.id });
+    await expect(findReceiptEvidenceFile(organizationId, noFileLot.id, true)).resolves.toBeNull();
+    await expect(findReceiptEvidenceFile(organizationId, wrongHashLot.id, false)).resolves.toBeNull();
+    await expect(findReceiptEvidenceFile(otherTenant.organizationId, inventoryLot.id, true)).resolves.toBeNull();
+
+    await db.fileObject.update({ where: { id: inventoryFile.id }, data: { status: "QUARANTINED" } });
+    await expect(findReceiptEvidenceFile(organizationId, inventoryLot.id, true)).resolves.toBeNull();
   });
 
   it("pages through a stock ledger with tied timestamps and a concurrent newer entry", async () => {

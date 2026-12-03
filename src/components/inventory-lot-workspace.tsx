@@ -6,6 +6,7 @@ import { type CatalogMaterial, type RegisterLot, filterLotRegister, receiptDispo
 import { availableReceiptDepartments, type ReceiptLocations } from "@/lib/inventory/receipt-locations";
 import { stockAvailabilityLabel } from "@/lib/inventory/stock-availability";
 import { GovernedEvidenceFilePicker } from "./governed-evidence-file-picker";
+import { EvidenceDownloadButton } from "./evidence-download-button";
 import { InventoryStockHistory } from "./inventory-stock-history";
 import type { StockLocation } from "@/lib/inventory/stock-history";
 import { InventoryStockTransfer, type StockTransferDestination } from "./inventory-stock-transfer";
@@ -490,7 +491,13 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
                   <td>{[site, department].filter(Boolean).join(" · ") || "Unassigned"}</td>
                   <td>{lot.expirationDate?.slice(0, 10) ?? "—"}</td>
                   <td>{lot.quantityReceived === null ? "—" : [lot.quantityReceived, lot.unitOfMeasure].filter(value => value !== null).join(" ")}</td>
-                  <td>{lot.evidenceFileId ? "Attached" : "None"}</td>
+                  <td>{lot.evidenceFileId ? <EvidenceDownloadButton
+                    endpoint={`${lotsUrl}/${encodeURIComponent(lot.id)}/receipt-evidence`}
+                    label="Download evidence"
+                    accessibleLabel={`Download evidence for lot ${lot.lotNumber}${material ? ` · ${material.materialNumber}` : ""}`}
+                    fallbackName="receipt-evidence"
+                    errorMessage="Receipt evidence could not be downloaded."
+                  /> : "None"}</td>
                   <td>
                     <button type="button" className="secondary-button" disabled={saving}
                       aria-label={`View stock for lot ${lot.lotNumber}${material ? ` · ${material.materialNumber}` : ""}`}
