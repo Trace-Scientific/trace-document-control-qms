@@ -7,6 +7,7 @@ import { availableReceiptDepartments, type ReceiptLocations } from "@/lib/invent
 import { stockAvailabilityLabel } from "@/lib/inventory/stock-availability";
 import { GovernedEvidenceFilePicker } from "./governed-evidence-file-picker";
 import { InventoryStockHistory } from "./inventory-stock-history";
+import { InventoryStockTransfer, type StockTransferDestination } from "./inventory-stock-transfer";
 
 const pageSize = 25;
 const materialsUrl = "/api/inventory/materials";
@@ -46,6 +47,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   const [receiptEvidenceRevision, setReceiptEvidenceRevision] = useState(0);
   const [view, setView] = useState<"lots" | "materials" | "stock">("lots");
   const [stockAction, setStockAction] = useState<InventoryBalanceRecord | null>(null);
+  const [stockMode, setStockMode] = useState<"transaction" | "transfer">("transaction");
   const stockActionHeading = useRef<HTMLHeadingElement>(null);
   const [stockHistory, setStockHistory] = useState<{ balance: InventoryBalanceRecord; selection: number } | null>(null);
   const [stockQuery, setStockQuery] = useState("");
@@ -68,10 +70,16 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   );
   const canRecordStock = stockActionAvailability === "Available" || stockActionAvailability === "Empty";
 
-  function stockLocation(balance: InventoryBalanceRecord) {
+  function stockLocation(balance: StockTransferDestination) {
     const site = balance.siteId ? sitesById.get(balance.siteId)?.name ?? "Unknown site" : null;
     const department = balance.departmentId ? departmentsById.get(balance.departmentId)?.name ?? "Unknown department" : null;
     return [site, department].filter(Boolean).join(" · ") || "Unassigned";
+  }
+
+  function activeStockLocation(balance: StockTransferDestination) {
+    const department = balance.departmentId ? departmentsById.get(balance.departmentId) : undefined;
+    return (!balance.siteId || sitesById.get(balance.siteId)?.active === true) &&
+      (!balance.departmentId || (department?.active === true && (!balance.siteId || department.siteId === balance.siteId)));
   }
   const stockRows = (inventory?.balances ?? []).map(balance => {
     const lot = lotsById.get(balance.materialLotId);
@@ -110,8 +118,8 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   }, [revision]);
 
   useEffect(() => {
-    if (view === "stock" && stockAction) stockActionHeading.current?.focus();
-  }, [view, stockAction]);
+    if (view === "stock" && stockAction && stockMode === "transaction") stockActionHeading.current?.focus();
+  }, [view, stockAction, stockMode]);
 
   const dispositionLot = inventory?.lots.find(lot => lot.id === dispositionLotId);
   const dispositionOptions = dispositionLot ? receiptDispositionOptions(dispositionLot.status, dispositionLot.expirationDate, today) : [];
@@ -127,6 +135,47 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
       setNotice("Lot disposition recorded."); refresh();
     } catch { setError("The disposition could not be confirmed. Refresh the register before retrying."); setLoadError(true); }
     finally { setSaving(false); }
+  }
+
+  async function saveStockTransfer(destination: StockTransferDestination, quantity: number, reason: string) {
+    if (!canManage || saving || loading || loadError || !currentStock || stockActionAvailability !== "Available" || !activeStockLocation(currentStock)) return;
+    const source = currentStock;
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      const response = await fetch("/api/inventory/transfers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          lotId: source.materialLotId, fromSiteId: source.siteId, fromDepartmentId: source.departmentId,
+          toSiteId: destination.siteId, toDepartmentId: destination.departmentId, unitOfMeasure: source.unitOfMeasure,
+          quantity, reason, occurredAt: new Date().toISOString(), transferKey: crypto.randomUUID(),
+        }),
+      });
+      if (response.status >= 500) throw new Error("Transfer could not be confirmed");
+      if (!response.ok) {
+        const body = await response.json().catch(() => null);
+        setError(body?.error ?? "Stock transfer failed.");
+        refresh();
+        return;
+      }
+      setNotice(`Transferred ${quantity} ${source.unitOfMeasure} to ${stockLocation(destination)}.`);
+    } catch {
+      setError("The transfer could not be confirmed. Review the source history before trying again.");
+    } finally {
+      setSaving(false);
+    }
+    setStockAction(null);
+    openStockHistory(source);
+    refresh();
+  }
+
+  function openStockAction(balance: InventoryBalanceRecord, mode: "transaction" | "transfer") {
+    setStockAction(balance);
+    setStockMode(mode);
+    setError("");
+    setNotice("");
   }
 
   async function saveStockAction(event: FormEvent<HTMLFormElement>) {
@@ -293,7 +342,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
             <label>Stock site<select value={stockSite} onChange={event => setStockSite(event.target.value)}><option value="">All sites</option><option value="unassigned">Unassigned</option>{inventory.locations.sites.map(site => <option key={site.id} value={site.id}>{site.name}</option>)}</select></label>
             <label>Availability<select value={stockAvailability} onChange={event => setStockAvailability(event.target.value)}><option value="">All stock</option>{["Available", "Restricted", "Expired", "Empty", "Unknown"].map(value => <option key={value}>{value}</option>)}</select></label>
           </div>
-          {canManage && stockAction && <form className="card form-stack" onSubmit={event => void saveStockAction(event)}
+          {canManage && stockAction && stockMode === "transaction" && <form className="card form-stack" onSubmit={event => void saveStockAction(event)}
             key={JSON.stringify([stockAction.materialLotId, stockAction.siteId, stockAction.departmentId, currentStock?.unitOfMeasure])}>
             <h3 ref={stockActionHeading} tabIndex={-1}>Record stock transaction</h3>
             <p>Lot {lotsById.get(stockAction.materialLotId)?.lotNumber ?? "unavailable"} · {stockLocation(stockAction)}</p>
@@ -311,6 +360,18 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
             </fieldset>
             <div><button type="button" className="secondary-button" disabled={saving} onClick={() => setStockAction(null)}>Cancel</button></div>
           </form>}
+          {canManage && stockAction && stockMode === "transfer" && <InventoryStockTransfer
+            key={JSON.stringify([stockAction.materialLotId, stockAction.siteId, stockAction.departmentId, currentStock?.unitOfMeasure])}
+            source={currentStock ?? stockAction}
+            lotNumber={lotsById.get(stockAction.materialLotId)?.lotNumber ?? "unavailable"}
+            sourceLocation={stockLocation(stockAction)}
+            locations={inventory.locations}
+            available={stockActionAvailability === "Available" && Boolean(currentStock && activeStockLocation(currentStock))}
+            disabled={saving || loading || loadError}
+            saving={saving}
+            onTransfer={saveStockTransfer}
+            onCancel={() => setStockAction(null)}
+          />}
           {stockHistory && <InventoryStockHistory
             key={stockHistory.selection}
             balance={stockHistory.balance}
@@ -334,9 +395,12 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
                     aria-label={`View history for lot ${lot?.lotNumber ?? "unavailable"} at ${location}`}
                     onClick={() => openStockHistory(balance)}>View history</button>
                   {canManage && (availability === "Available" || availability === "Empty") &&
-                    <button type="button" disabled={saving || loading || loadError} onClick={() => {
-                      setStockAction(balance); setError(""); setNotice("");
-                    }}>Record usage / adjustment</button>}
+                    <button type="button" disabled={saving || loading || loadError}
+                      onClick={() => openStockAction(balance, "transaction")}>Record usage / adjustment</button>}
+                  {canManage && availability === "Available" && activeStockLocation(balance) &&
+                    <button type="button" disabled={saving || loading || loadError}
+                      aria-label={`Transfer stock for lot ${lot?.lotNumber ?? "unavailable"} from ${location}`}
+                      onClick={() => openStockAction(balance, "transfer")}>Transfer stock</button>}
                 </td>
               </tr>;
             })}
