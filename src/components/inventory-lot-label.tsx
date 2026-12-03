@@ -3,6 +3,7 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import type { IssuedInventoryLabel } from "@/lib/inventory/inventory-workspace";
 import { lotStatusLabels } from "@/lib/inventory/lot-register";
+import { InventoryLabelPrintLink, InventoryLotLabelHistory } from "./inventory-lot-label-history";
 
 export function InventoryLotLabel({ lotId, lotNumber, material, barcode, disabled, onBarcodeAssigned, close }: {
   lotId: string;
@@ -18,6 +19,7 @@ export function InventoryLotLabel({ lotId, lotNumber, material, barcode, disable
   const [saving, setSaving] = useState(false);
   const [unconfirmed, setUnconfirmed] = useState(false);
   const [error, setError] = useState("");
+  const [showHistory, setShowHistory] = useState(false);
 
   useEffect(() => { heading.current?.focus(); }, []);
 
@@ -52,8 +54,9 @@ export function InventoryLotLabel({ lotId, lotNumber, material, barcode, disable
       }
     } catch {
       setUnconfirmed(true);
+      if (barcode) setShowHistory(true);
       setError(barcode
-        ? "Label issuance could not be confirmed. Check the inventory audit history before issuing again."
+        ? "Label issuance could not be confirmed. Check label history before issuing again."
         : "Barcode assignment could not be confirmed. Refresh inventory before assigning again.");
     } finally {
       setSaving(false);
@@ -75,8 +78,7 @@ export function InventoryLotLabel({ lotId, lotNumber, material, barcode, disable
         <dt>Issued at (UTC)</dt><dd><time dateTime={issued.issuedAt}>{issued.issuedAt.slice(0, 19).replace("T", " ")}</time></dd>
         <dt>Issuance ID</dt><dd>{issued.id}</dd>
       </dl>
-      <p><a href={`/api/inventory/lots/${encodeURIComponent(lotId)}/labels/${encodeURIComponent(issued.id)}/print`}
-        target="_blank" rel="noopener noreferrer">Open printable label</a></p>
+      <p><InventoryLabelPrintLink lotId={lotId} issueId={issued.id} /></p>
     </> : <form onSubmit={event => void submit(event)}>
       <fieldset disabled={disabled || saving || unconfirmed} className="admin-form" aria-label="Lot label">
         {barcode ? <p>Assigned barcode <strong>{barcode}</strong></p>
@@ -84,6 +86,11 @@ export function InventoryLotLabel({ lotId, lotNumber, material, barcode, disable
         <button type="submit">{barcode ? "Issue label" : "Assign barcode"}</button>
       </fieldset>
     </form>}
+    <div><button type="button" className="secondary-button" aria-expanded={showHistory} aria-controls="lot-label-history"
+      onClick={() => setShowHistory(current => !current)}>Label history</button></div>
+    <div id="lot-label-history" hidden={!showHistory}>
+      {showHistory && <InventoryLotLabelHistory key={issued?.id ?? String(unconfirmed)} lotId={lotId} />}
+    </div>
     <div><button type="button" className="secondary-button" disabled={saving} onClick={close}>Close label</button></div>
   </section>;
 }

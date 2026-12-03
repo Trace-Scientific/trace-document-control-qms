@@ -38,6 +38,8 @@ Inventory managers can open **Lot label** from the register and assign a barcode
 
 After issuance, choose **Open printable label**, then **Print or save as PDF**. The printable view displays the saved issuance and a QR code containing the exact assigned barcode value. Opening the view records an audit event without creating another issuance. Use a QR-capable scanner and the browser’s print dialog. Dedicated label-printer integration is separate.
 
+To reopen an earlier issuance, choose **Lot label → Label history** and open the printable label from its row. History shows the issuer, UTC time, saved barcode, and status at issuance. It is limited to the selected lot and shows the newest 25 entries first, with older pages available. Reprinting uses the historical issuance and does not create another issuance.
+
 **Download evidence** in the lot register serves the available attachment linked to the selected lot. The endpoint requires `inventory.read` and matches both the lot and the file to the current tenant. Files with verified Inventory upload provenance can be downloaded with `inventory.read`. Legacy attachments without that provenance also require `document.read`. The server verifies the stored checksum and records a download audit event linked to the lot before releasing the file.
 
 ## Stock transactions
