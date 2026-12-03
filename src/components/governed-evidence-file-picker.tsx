@@ -67,11 +67,13 @@ export function watchEvidenceFiles(
 export function GovernedEvidenceFilePicker({
   name = "fileId",
   disabled = false,
+  required = false,
   domain = "personnel",
   onSelectionChange,
 }: {
   name?: string;
   disabled?: boolean;
+  required?: boolean;
   domain?: EvidenceDomain;
   onSelectionChange?: (fileId: string) => void;
 }) {
@@ -135,8 +137,9 @@ export function GovernedEvidenceFilePicker({
             onSelectionChange?.(event.target.value);
           }}
           disabled={disabled}
+          required={required}
         >
-          <option value="">No evidence file attached</option>
+          <option value="">{required ? "Select an available file" : "No evidence file attached"}</option>
           {available.map((file) => <option key={file.id} value={file.id}>{file.originalName}</option>)}
         </select>
       </label>

@@ -142,13 +142,20 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
 
   const dispositionLot = inventory?.lots.find(lot => lot.id === dispositionLotId);
   const dispositionOptions = dispositionLot ? receiptDispositionOptions(dispositionLot.status, dispositionLot.expirationDate, today) : [];
+  const needsAcceptanceEvidence = dispositionStatus === "ACCEPTED" && !dispositionLot?.hasAcceptanceCertificate;
 
   async function saveDisposition(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!canManage || saving || loading || loadError || !dispositionLot || !dispositionStatus || !dispositionOptions.includes(dispositionStatus) || !dispositionReason.trim()) return;
+    const selectedFileId = new FormData(event.currentTarget).get("acceptanceEvidenceFileId");
+    const acceptanceEvidenceFileId = needsAcceptanceEvidence && typeof selectedFileId === "string" ? selectedFileId : undefined;
+    if (needsAcceptanceEvidence && !acceptanceEvidenceFileId) return;
     setSaving(true); setError(""); setNotice("");
     try {
-      const response = await fetch(`${lotsUrl}/${encodeURIComponent(dispositionLot.id)}/status`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status: dispositionStatus, reason: dispositionReason.trim() }) });
+      const response = await fetch(`${lotsUrl}/${encodeURIComponent(dispositionLot.id)}/status`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: dispositionStatus, reason: dispositionReason.trim(), acceptanceEvidenceFileId }),
+      });
       if (!response.ok) { const body = await response.json().catch(() => null); setError(body?.error ?? "Could not record lot disposition."); return; }
       setDispositionLotId(""); setDispositionStatus(""); setDispositionReason("");
       setNotice("Lot disposition recorded."); refresh();
@@ -469,9 +476,14 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
                 <option value="">Select disposition</option>
                 {dispositionOptions.map(option => <option key={option} value={option}>{lotStatusLabels[option]}</option>)}
               </select></label>
-              <label>Reason<textarea required maxLength={2000} value={dispositionReason} onChange={event => setDispositionReason(event.target.value)} /></label>
+              <label>{needsAcceptanceEvidence ? "Acceptance reason and certificate summary" : "Reason"}<textarea required maxLength={2000} value={dispositionReason} onChange={event => setDispositionReason(event.target.value)} /></label>
+              {needsAcceptanceEvidence && <GovernedEvidenceFilePicker key={dispositionLot.id}
+                name="acceptanceEvidenceFileId" domain="inventory" required disabled={saving || loading || loadError} />}
+              {dispositionStatus === "ACCEPTED" && dispositionLot.hasAcceptanceCertificate && <p>Acceptance certificate already recorded.</p>}
               {dispositionStatus === "ACCEPTED" && <p>Acceptance posts the received quantity at its recorded location if not already posted.</p>}
-              <button type="submit" disabled={!dispositionStatus || !dispositionOptions.includes(dispositionStatus) || !dispositionReason.trim()}>Record disposition</button>
+              <button type="submit" disabled={!dispositionStatus || !dispositionOptions.includes(dispositionStatus) || !dispositionReason.trim()}>
+                {dispositionStatus === "ACCEPTED" ? "Accept lot" : "Record disposition"}
+              </button>
               <button type="button" className="secondary-button" onClick={() => { setDispositionLotId(""); setDispositionStatus(""); setDispositionReason(""); }}>Cancel</button>
             </fieldset>
           </form>}
