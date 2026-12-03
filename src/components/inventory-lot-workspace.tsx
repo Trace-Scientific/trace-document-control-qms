@@ -8,6 +8,7 @@ import { stockAvailabilityLabel } from "@/lib/inventory/stock-availability";
 import { GovernedEvidenceFilePicker } from "./governed-evidence-file-picker";
 import { EvidenceDownloadButton } from "./evidence-download-button";
 import { InventoryAcceptanceCertificate } from "./inventory-acceptance-certificate";
+import { InventoryLotDispositionHistory } from "./inventory-lot-disposition-history";
 import { InventoryStockHistory } from "./inventory-stock-history";
 import type { StockLocation } from "@/lib/inventory/stock-history";
 import { InventoryStockTransfer, type StockTransferDestination } from "./inventory-stock-transfer";
@@ -15,6 +16,7 @@ import { InventoryStockTransfer, type StockTransferDestination } from "./invento
 const pageSize = 25;
 const materialsUrl = "/api/inventory/materials";
 const lotsUrl = "/api/inventory/lots";
+type LotRecordPanel = { lotId: string; kind: "certificate" | "history" };
 
 async function readList<T>(url: string, signal: AbortSignal): Promise<T[]> {
   const response = await fetch(url, { cache: "no-store", signal });
@@ -44,8 +46,8 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   const [receiptSiteId, setReceiptSiteId] = useState("");
   const [receiptDepartmentId, setReceiptDepartmentId] = useState("");
   const [dispositionLotId, setDispositionLotId] = useState("");
-  const [certificateLotId, setCertificateLotId] = useState<string>();
-  const certificateButton = useRef<HTMLButtonElement>(null);
+  const [lotRecordPanel, setLotRecordPanel] = useState<LotRecordPanel>();
+  const lotRecordButton = useRef<HTMLButtonElement>(null);
   const [dispositionStatus, setDispositionStatus] = useState<MaterialLotStatus | "">("");
   const [dispositionReason, setDispositionReason] = useState("");
   const [quantity, setQuantity] = useState("");
@@ -71,8 +73,9 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   const sitesById = useMemo(() => new Map(inventory?.locations.sites.map(site => [site.id, site])), [inventory]);
   const departmentsById = useMemo(() => new Map(inventory?.locations.departments.map(department => [department.id, department])), [inventory]);
   const lotsById = useMemo(() => new Map(inventory?.lots.map(lot => [lot.id, lot])), [inventory]);
-  const certificateLot = certificateLotId ? lotsById.get(certificateLotId) : undefined;
-  const certificateMaterial = certificateLot ? materialsById.get(certificateLot.materialId) : undefined;
+  const recordLot = lotRecordPanel ? lotsById.get(lotRecordPanel.lotId) : undefined;
+  const recordMaterial = recordLot ? materialsById.get(recordLot.materialId) : undefined;
+  const recordMaterialLabel = recordMaterial && `${recordMaterial.materialNumber} · ${recordMaterial.name}`;
   const stockLot = stockLotId ? lotsById.get(stockLotId) : undefined;
   const stockLotMaterial = stockLot ? materialsById.get(stockLot.materialId) : undefined;
   const currentStock = stockAction && inventory?.balances.find(balance =>
@@ -149,6 +152,21 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   const dispositionOptions = dispositionLot ? receiptDispositionOptions(dispositionLot.status, dispositionLot.expirationDate, today) : [];
   const needsAcceptanceEvidence = dispositionStatus === "ACCEPTED" && !dispositionLot?.hasAcceptanceCertificate;
 
+  function openLotRecord(lotId: string, kind: LotRecordPanel["kind"], trigger: HTMLButtonElement) {
+    lotRecordButton.current = trigger;
+    if (lotRecordPanel?.lotId === lotId && lotRecordPanel.kind === kind) {
+      document.getElementById(kind === "certificate" ? "lot-acceptance-certificate" : "lot-disposition-history")?.focus();
+      return;
+    }
+    setLotRecordPanel({ lotId, kind });
+  }
+
+  function closeLotRecord() {
+    setLotRecordPanel(undefined);
+    const trigger = lotRecordButton.current;
+    (trigger?.isConnected ? trigger : lotRegisterTab.current)?.focus();
+  }
+
   async function saveDisposition(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!canManage || saving || loading || loadError || !dispositionLot || !dispositionStatus || !dispositionOptions.includes(dispositionStatus) || !dispositionReason.trim()) return;
@@ -162,6 +180,8 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
         body: JSON.stringify({ status: dispositionStatus, reason: dispositionReason.trim(), acceptanceEvidenceFileId }),
       });
       if (!response.ok) { const body = await response.json().catch(() => null); setError(body?.error ?? "Could not record lot disposition."); return; }
+      lotRecordButton.current = null;
+      setLotRecordPanel({ lotId: dispositionLot.id, kind: "history" });
       setDispositionLotId(""); setDispositionStatus(""); setDispositionReason("");
       setNotice("Lot disposition recorded."); refresh();
     } catch { setError("The disposition could not be confirmed. Refresh the register before retrying."); setLoadError(true); }
@@ -492,10 +512,10 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
               <button type="button" className="secondary-button" onClick={() => { setDispositionLotId(""); setDispositionStatus(""); setDispositionReason(""); }}>Cancel</button>
             </fieldset>
           </form>}
-          {certificateLot && <InventoryAcceptanceCertificate key={certificateLot.id}
-            lotId={certificateLot.id} lotNumber={certificateLot.lotNumber}
-            material={certificateMaterial && `${certificateMaterial.materialNumber} · ${certificateMaterial.name}`}
-            close={() => { setCertificateLotId(undefined); certificateButton.current?.focus(); }} />}
+          {recordLot && lotRecordPanel?.kind === "certificate" && <InventoryAcceptanceCertificate key={recordLot.id}
+            lotId={recordLot.id} lotNumber={recordLot.lotNumber} material={recordMaterialLabel} close={closeLotRecord} />}
+          {recordLot && lotRecordPanel?.kind === "history" && <InventoryLotDispositionHistory key={`${recordLot.id}:${revision}`}
+            lotId={recordLot.id} lotNumber={recordLot.lotNumber} material={recordMaterialLabel} close={closeLotRecord} />}
           <p role="status">Showing {pageLots.length} of {visibleLots.length} matching lots</p>
           <div className="table-wrap"><table aria-label="Lot register">
             <thead><tr>{["Lot number", "Material", "Status", "Received", "Receipt location", "Expires", "Quantity received", "Receipt evidence", "Actions"].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
@@ -525,11 +545,10 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
                       onClick={() => openStockBalances(lot.id)}>View stock</button>
                     {lot.hasAcceptanceCertificate && <button type="button" className="secondary-button"
                       aria-label={`View acceptance certificate for lot ${lot.lotNumber}${material ? ` · ${material.materialNumber}` : ""}`}
-                      onClick={event => {
-                        certificateButton.current = event.currentTarget;
-                        if (certificateLotId === lot.id) document.getElementById("lot-acceptance-certificate")?.focus();
-                        else setCertificateLotId(lot.id);
-                      }}>View certificate</button>}
+                      onClick={event => openLotRecord(lot.id, "certificate", event.currentTarget)}>View certificate</button>}
+                    <button type="button" className="secondary-button"
+                      aria-label={`View disposition history for lot ${lot.lotNumber}${material ? ` · ${material.materialNumber}` : ""}`}
+                      onClick={event => openLotRecord(lot.id, "history", event.currentTarget)}>Disposition history</button>
                     {canManage && receiptDispositionOptions(lot.status, lot.expirationDate, today).length > 0 &&
                       <button type="button" disabled={saving || loading || loadError}
                         onClick={() => { setDispositionLotId(lot.id); setDispositionStatus(""); setDispositionReason(""); }}>Review lot</button>}
