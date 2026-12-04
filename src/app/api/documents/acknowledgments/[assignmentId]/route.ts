@@ -17,13 +17,24 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     });
     if (!row) return NextResponse.json({ error: "Access denied" }, { status: 403 });
     const revision = row.documentVersion;
-    const file = revision.file;
+    const file = revision.file?.organizationId === context.organizationId ? revision.file : null;
     if (request.nextUrl.searchParams.get("download") === "1") {
-      if (!file || file.organizationId !== context.organizationId || file.status !== "AVAILABLE") return NextResponse.json({ error: "File unavailable" }, { status: 404 });
+      if (!file || file.status !== "AVAILABLE") return NextResponse.json({ error: "File unavailable" }, { status: 404 });
       const bytes = await new PrivateObjectStorage().get(file.storageKey);
       const hash = createHash("sha256").update(bytes).digest("hex");
       if (hash !== file.sha256) return NextResponse.json({ error: "File integrity check failed" }, { status: 409 });
-      await db.auditEvent.create({ data: { organizationId: context.organizationId, actorUserId: context.userId, action: "FILE_DOWNLOADED", entityType: "FileObject", entityId: file.id, newHash: hash } });
+      await db.auditEvent.create({
+        data: {
+          organizationId: context.organizationId,
+          actorUserId: context.userId,
+          action: "FILE_DOWNLOADED",
+          entityType: "FileObject",
+          entityId: file.id,
+          newHash: hash,
+          correlationId: id,
+          metadata: { purpose: "DOCUMENT_ACKNOWLEDGMENT", documentVersionId: revision.id },
+        },
+      });
       return new NextResponse(Buffer.from(bytes), { headers: { "content-type": "application/octet-stream", "content-disposition": "attachment; filename*=UTF-8''" + encodeURIComponent(file.originalName).replace(/['()*]/g, c => "%" + c.charCodeAt(0).toString(16)), "cache-control": "private, no-store", "x-content-type-options": "nosniff" } });
     }
     return NextResponse.json({ data: { id: revision.id, contentHash: revision.contentHash, contentText: revision.contentText, file: file ? { originalName: file.originalName, status: file.status } : null } }, { headers: { "cache-control": "private, no-store" } });

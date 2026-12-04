@@ -1,4 +1,5 @@
 import { db } from "../db";
+import { AcknowledgmentAttachmentRequiredError } from "./service";
 import { ACKNOWLEDGMENT_MEANING, type AcknowledgmentPayload } from "./payload";
 import type { AcknowledgmentStore, AssignmentEvidence, AcknowledgmentDueState } from "./service";
 
@@ -68,14 +69,103 @@ export class PrismaAcknowledgmentStore implements AcknowledgmentStore {
   async recentFailures(organizationId: string, userId: string, since: Date) { return db.authenticationEvent.count({ where: { organizationId, userId, eventType: "REAUTHENTICATION", outcome: "FAILURE", occurredAt: { gte: since }, metadata: { path: ["purpose"], equals: "DOCUMENT_ACKNOWLEDGMENT" } } }); }
   async recordFailure(e: AssignmentEvidence, at: Date) { await db.$transaction([db.authenticationEvent.create({ data: { organizationId:e.organizationId,userId:e.userId,eventType:"REAUTHENTICATION",outcome:"FAILURE",method:"PASSWORD",occurredAt:at,metadata:{purpose:"DOCUMENT_ACKNOWLEDGMENT"} } }),db.auditEvent.create({data:{organizationId:e.organizationId,actorUserId:e.userId,action:"DOCUMENT_ACKNOWLEDGMENT_REAUTHENTICATION_FAILED",entityType:"AcknowledgmentAssignment",entityId:e.assignmentId,occurredAt:at,metadata:{}}})]); }
   async complete(input: AcknowledgmentPayload & { payloadHash: string; authenticationValidUntil: Date }) {
-    try { return await db.$transaction(async tx => {
-      const changed=await tx.acknowledgmentAssignment.updateMany({where:{organizationId:input.organizationId,id:input.assignmentId,assignedToUserId:input.userId,documentId:input.documentId,documentVersionId:input.documentVersionId,status:"ASSIGNED",documentVersion:{status:"EFFECTIVE",revisionLabel:input.revisionLabel,contentHash:input.contentHash}},data:{status:"COMPLETED"}}); if(changed.count!==1) throw new CompletionConflict();
-      const auth=await tx.authenticationEvent.create({data:{organizationId:input.organizationId,userId:input.userId,eventType:"REAUTHENTICATION",outcome:"SUCCESS",method:"PASSWORD",occurredAt:input.signedAt,validUntil:input.authenticationValidUntil,metadata:{purpose:"DOCUMENT_ACKNOWLEDGMENT"}}});
-      const signature=await tx.electronicSignature.create({data:{organizationId:input.organizationId,signerUserId:input.userId,documentVersionId:input.documentVersionId,entityType:"DocumentVersion",entityId:input.documentVersionId,entityVersion:input.revisionLabel,meaning:"ACKNOWLEDGED",meaningText:ACKNOWLEDGMENT_MEANING,authenticationEventId:auth.id,payloadHash:input.payloadHash,signedAt:input.signedAt}});
-      const completion=await tx.acknowledgmentCompletion.create({data:{organizationId:input.organizationId,assignmentId:input.assignmentId,signatureId:signature.id,completedAt:input.signedAt}});
-      await tx.auditEvent.create({data:{organizationId:input.organizationId,actorUserId:input.userId,action:"DOCUMENT_VERSION_ACKNOWLEDGED",entityType:"AcknowledgmentAssignment",entityId:input.assignmentId,occurredAt:input.signedAt,metadata:{documentVersionId:input.documentVersionId,signatureId:signature.id,payloadHash:input.payloadHash}}}); return {completionId:completion.id};
-    }); } catch(error){if(error instanceof CompletionConflict)return null;throw error;}
+    return db.$transaction(async tx => {
+      const revision = {
+        status: "EFFECTIVE" as const,
+        revisionLabel: input.revisionLabel,
+        contentHash: input.contentHash,
+      };
+      const assignment = {
+        organizationId: input.organizationId,
+        id: input.assignmentId,
+        assignedToUserId: input.userId,
+        documentId: input.documentId,
+        documentVersionId: input.documentVersionId,
+        status: "ASSIGNED" as const,
+        recipient: { status: "ACTIVE" as const },
+        documentVersion: revision,
+      };
+      const current = await tx.acknowledgmentAssignment.findFirst({
+        where: assignment,
+        select: { documentVersion: { select: {
+          file: { select: { id: true, sha256: true, status: true } },
+        } } },
+      });
+      if (!current) return null;
+      const file = current.documentVersion.file;
+      let attachmentDownloadAuditEventId: string | undefined;
+      if (file) {
+        if (file.status !== "AVAILABLE") throw new AcknowledgmentAttachmentRequiredError();
+        const download = await tx.auditEvent.findFirst({
+          where: {
+            organizationId: input.organizationId,
+            actorUserId: input.userId,
+            action: "FILE_DOWNLOADED",
+            entityType: "FileObject",
+            entityId: file.id,
+            correlationId: input.assignmentId,
+            newHash: file.sha256,
+            AND: [
+              { metadata: { path: ["purpose"], equals: "DOCUMENT_ACKNOWLEDGMENT" } },
+              { metadata: { path: ["documentVersionId"], equals: input.documentVersionId } },
+            ],
+          },
+          select: { id: true },
+          orderBy: [{ occurredAt: "desc" }, { id: "desc" }],
+        });
+        if (!download) throw new AcknowledgmentAttachmentRequiredError();
+        attachmentDownloadAuditEventId = download.id;
+      }
+
+      const changed = await tx.acknowledgmentAssignment.updateMany({
+        where: {
+          ...assignment,
+          documentVersion: {
+            ...revision,
+            fileId: file?.id ?? null,
+            ...(file ? { file: { sha256: file.sha256, status: "AVAILABLE" } } : {}),
+          },
+        },
+        data: { status: "COMPLETED" },
+      });
+      if (changed.count !== 1) return null;
+
+      const auth = await tx.authenticationEvent.create({
+        data: {
+          organizationId: input.organizationId, userId: input.userId, eventType: "REAUTHENTICATION",
+          outcome: "SUCCESS", method: "PASSWORD", occurredAt: input.signedAt,
+          validUntil: input.authenticationValidUntil, metadata: { purpose: "DOCUMENT_ACKNOWLEDGMENT" },
+        },
+      });
+      const signature = await tx.electronicSignature.create({
+        data: {
+          organizationId: input.organizationId, signerUserId: input.userId,
+          documentVersionId: input.documentVersionId, entityType: "DocumentVersion",
+          entityId: input.documentVersionId, entityVersion: input.revisionLabel,
+          meaning: "ACKNOWLEDGED", meaningText: ACKNOWLEDGMENT_MEANING,
+          authenticationEventId: auth.id, payloadHash: input.payloadHash, signedAt: input.signedAt,
+        },
+      });
+      const completion = await tx.acknowledgmentCompletion.create({
+        data: {
+          organizationId: input.organizationId, assignmentId: input.assignmentId,
+          signatureId: signature.id, completedAt: input.signedAt,
+        },
+      });
+      await tx.auditEvent.create({
+        data: {
+          organizationId: input.organizationId, actorUserId: input.userId,
+          action: "DOCUMENT_VERSION_ACKNOWLEDGED", entityType: "AcknowledgmentAssignment",
+          entityId: input.assignmentId, occurredAt: input.signedAt,
+          metadata: {
+            documentVersionId: input.documentVersionId, signatureId: signature.id,
+            payloadHash: input.payloadHash,
+            ...(attachmentDownloadAuditEventId ? { attachmentDownloadAuditEventId } : {}),
+          },
+        },
+      });
+      return { completionId: completion.id };
+    });
   }
 }
-class CompletionConflict extends Error {}
 export class DistributionValidationError extends Error {}
