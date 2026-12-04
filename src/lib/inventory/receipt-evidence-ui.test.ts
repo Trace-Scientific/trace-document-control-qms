@@ -28,8 +28,14 @@ describe("inventory receipt evidence UI boundary", () => {
 
   it("resets every lot filter after a successful receipt and from the register", () => {
     expect(workspace).toMatch(/function clearLotFilters\(\)\s*\{\s*setLotFilters\(defaultLotFilters\);\s*setPage\(1\);/);
-    expect(workspace).toMatch(/setView\("lots"\);\s*clearLotFilters\(\);\s*setNotice\("Lot receipt recorded/);
+    expect(workspace).toMatch(/setView\("lots"\);\s*clearLotFilters\(\);\s*if \(typeof body\?\.data\?\.id/);
     expect(workspace).toContain('onClick={clearLotFilters}>Clear lot filters');
+  });
+
+  it("opens the exact lot returned by a successful receipt", () => {
+    expect(workspace).toContain("setReceivedReceipt({ lotId: body.data.id, lotNumber: body.data.lotNumber });");
+    expect(workspace).toContain("onClick={() => openReceivedLot(receivedReceipt.lotId)}>View received lot");
+    expect(workspace).toContain("setLotFilters({ ...defaultLotFilters, exactLotId: lotId });");
   });
 
   it("submits the optional receipt barcode without submitting the form on a scanner's Enter suffix", () => {

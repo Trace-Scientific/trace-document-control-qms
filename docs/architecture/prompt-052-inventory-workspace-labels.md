@@ -24,6 +24,8 @@ Managers can attach supporting files through the Inventory evidence picker. New 
 
 Use **Barcode (optional)** in **Receive lot** to assign a barcode as part of the receipt. A scanner can fill the field, and staff submit the receipt using the **Record receipt** button. The receipt and barcode assignment are recorded together with both audit events. If the barcode is already in use in the tenant, the receipt is rejected and the form remains available for correction.
 
+After recording a receipt, choose **View received lot** to open the exact lot from the confirmation. This also works for backdated receipts and lots without a barcode. Use the lot’s existing review, stock, evidence, or label actions, or clear the filters to return to the full register.
+
 Use **Receipt department** to filter by the department recorded on the lot, including inactive departments and lots without a department. Combine it with **Receipt site** to match both values as recorded at receipt.
 
 Use **Clear lot filters** to return to the first page of the unfiltered register. Saving a receipt also clears all lot filters so a previous search or filter does not hide the new receipt.

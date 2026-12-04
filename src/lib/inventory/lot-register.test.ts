@@ -17,6 +17,13 @@ const lots = [received, quarantined];
 const filters = { query: "", status: "", materialId: "", receiptSiteId: "" } as const;
 
 describe("inventory lot register", () => {
+  it("opens the saved receipt by lot ID even when another material has the same lot number", () => {
+    const sameNumber = { ...quarantined, lotNumber: received.lotNumber };
+    const view = { ...filters, exactLotId: received.id, query: "unrelated search" };
+    expect(filterLotRegister([sameNumber, received], materials, view)).toEqual([received]);
+    expect(filterLotRegister([sameNumber], materials, view)).toEqual([]);
+  });
+
   it("shows only the exact lot whose current barcode matches the lookup", () => {
     const matched = { ...received, barcodeValue: "B-001" };
     const similar = { ...quarantined, barcodeValue: "B-0010" };
