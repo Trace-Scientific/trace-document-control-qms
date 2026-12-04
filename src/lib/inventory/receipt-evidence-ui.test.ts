@@ -38,6 +38,11 @@ describe("inventory receipt evidence UI boundary", () => {
     expect(workspace).toContain("setLotFilters({ ...defaultLotFilters, exactLotId: lotId });");
   });
 
+  it("opens the saved receipt's existing label panel on explicit request", () => {
+    expect(workspace).toContain('onClick={event => openReceivedLot(receivedReceipt.lotId, event.currentTarget)}>Open lot label');
+    expect(workspace).toContain('openLotRecord(lotId, "label", labelTrigger)');
+  });
+
   it("submits the optional receipt barcode without submitting the form on a scanner's Enter suffix", () => {
     expect(workspace).toContain('barcodeValue: field("receiptBarcode") || null');
     expect(workspace).toMatch(/name="receiptBarcode"[^>]+onKeyDown=\{event => \{ if \(event\.key === "Enter"\) event\.preventDefault\(\); \}\}/);
