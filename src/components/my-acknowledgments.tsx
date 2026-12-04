@@ -23,6 +23,9 @@ export function MyAcknowledgments() {
   const [organizationId, setOrganizationId] = useState("");
   const [items, setItems] = useState<Assignment[]>([]);
   const [selected, setSelected] = useState<Assignment | null>(null);
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<"ALL" | Assignment["dueState"]>("ALL");
+  const [content, setContent] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -30,21 +33,22 @@ export function MyAcknowledgments() {
   async function loadQueue() {
     setBusy(true);
     setError("");
-    const workspace = await fetch("/api/workspace/dashboard", { credentials: "same-origin" });
-    const workspaceBody = await workspace.json().catch(() => null);
-    if (!workspace.ok) {
+    setItems([]);
+    const workspace = await fetch("/api/workspace/dashboard", { credentials: "same-origin" }).catch(() => null);
+    const workspaceBody = await workspace?.json().catch(() => null);
+    if (!workspace?.ok || !workspaceBody?.data?.organizationId) {
       setBusy(false);
       setError(workspaceBody?.error || "Unable to load acknowledgment workspace.");
       return;
     }
     const orgId = String(workspaceBody.data.organizationId);
     setOrganizationId(orgId);
-    const response = await fetch(`/api/documents/acknowledgments?organizationId=${encodeURIComponent(orgId)}&scope=mine`, { credentials: "same-origin" });
-    const body = await response.json().catch(() => null);
+    const response = await fetch(`/api/documents/acknowledgments?organizationId=${encodeURIComponent(orgId)}&scope=mine`, { credentials: "same-origin" }).catch(() => null);
+    const body = await response?.json().catch(() => null);
     setBusy(false);
-    if (!response.ok) {
+    if (!response?.ok || !Array.isArray(body?.data)) {
       setItems([]);
-      setError(response.status === 403 ? "Your account does not have acknowledgment access." : body?.error || "Unable to load acknowledgments.");
+      setError(response?.status === 403 ? "Your account does not have acknowledgment access." : body?.error || "Unable to load acknowledgments.");
       return;
     }
     setItems(body.data as Assignment[]);
@@ -57,9 +61,26 @@ export function MyAcknowledgments() {
     await loadQueue();
   }
 
+  async function selectAssignment(item: Assignment) {
+    setSelected(item);
+    setContent(null);
+    setError("");
+    setBusy(true);
+    const response = await fetch(`/api/documents/${encodeURIComponent(item.documentVersionId)}`, { credentials: "same-origin" }).catch(() => null);
+    const body = await response?.json().catch(() => null);
+    const revision = body?.data?.selected;
+    if (response?.ok && revision?.id === item.documentVersionId && revision.contentHash === item.contentHash && typeof revision.contentText === "string" && revision.contentText.trim()) {
+      setContent(revision.contentText);
+    } else {
+      setError("The exact assigned document content could not be loaded. Return to the queue and try again, or contact your document coordinator.");
+    }
+    setBusy(false);
+  }
+
   async function complete(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!selected || !organizationId) return;
+    if (!selected || !organizationId || busy || content === null) return;
+    const formElement = event.currentTarget;
     const form = new FormData(event.currentTarget);
     setBusy(true);
     setError("");
@@ -78,6 +99,13 @@ export function MyAcknowledgments() {
     });
     const body = await response.json().catch(() => null);
     setBusy(false);
+    formElement.reset();
+    if (!response || response.status >= 500 || (response.ok && !body?.data)) {
+      setSelected(null);
+      await loadQueue();
+      setError("Acknowledgment outcome could not be confirmed. Check the refreshed queue before retrying.");
+      return;
+    }
     if (!response.ok) {
       setError(body?.error || "Acknowledgment could not be completed.");
       return;
@@ -87,6 +115,7 @@ export function MyAcknowledgments() {
     await loadQueue();
   }
 
+  const visible = items.filter(item => (filter === "ALL" || item.dueState === filter) && `${item.documentNumber} ${item.title} v${item.revisionLabel}`.toLowerCase().includes(query.trim().toLowerCase()));
   return (
     <>
       <button type="button" style={{ position: "fixed", right: 24, bottom: 80, zIndex: 80 }} onClick={openPanel}>
@@ -100,7 +129,7 @@ export function MyAcknowledgments() {
                 <h2 id="my-acknowledgments-title">My acknowledgments</h2>
                 <p>Read and acknowledge the exact effective controlled-document version assigned to you.</p>
               </div>
-              <button aria-label="Close acknowledgments" onClick={() => setOpen(false)}>×</button>
+              <button aria-label="Close acknowledgments" disabled={busy} onClick={() => setOpen(false)}>×</button>
             </div>
             <div className="detail-body">
               {notice && <div className="notice" role="status"><span>{notice}</span></div>}
@@ -114,8 +143,12 @@ export function MyAcknowledgments() {
               )}
               {items.length > 0 && !selected && (
                 <div className="review-list">
-                  {items.map((item) => (
-                    <button key={item.assignmentId} type="button" className="review-row" onClick={() => { setError(""); setSelected(item); }}>
+                  <p>{items.length} outstanding · {items.filter(item => item.dueState === "OVERDUE").length} overdue</p>
+                  <label>Search assignments<input value={query} onChange={event => setQuery(event.target.value)} placeholder="Document number, title or revision" /></label>
+                  <label>Due status<select value={filter} onChange={event => setFilter(event.target.value as typeof filter)}><option value="ALL">All outstanding</option><option value="OVERDUE">Overdue</option><option value="DUE">Due</option><option value="UPCOMING">Upcoming</option></select></label>
+                  {!visible.length && <p>No assignments match your search or filter.</p>}
+                  {visible.map((item) => (
+                    <button key={item.assignmentId} type="button" className="review-row" disabled={busy} onClick={() => void selectAssignment(item)}>
                       <span>
                         <strong>{item.documentNumber} · v{item.revisionLabel}</strong>
                         <small>{item.title}</small>
@@ -130,7 +163,7 @@ export function MyAcknowledgments() {
               )}
               {selected && (
                 <form className="approval-box" onSubmit={complete}>
-                  <button type="button" onClick={() => { setSelected(null); setError(""); }}>← Back to queue</button>
+                  <button type="button" disabled={busy} onClick={() => { setSelected(null); setContent(null); setError(""); }}>← Back to queue</button>
                   <div>
                     <strong>{selected.documentNumber} · v{selected.revisionLabel}</strong>
                     <p>{selected.title}</p>
@@ -142,15 +175,17 @@ export function MyAcknowledgments() {
                     <dt>Version ID</dt><dd><code>{selected.documentVersionId}</code></dd>
                     <dt>Content SHA-256</dt><dd><code>{selected.contentHash}</code></dd>
                   </dl>
+                  {busy && content === null && <p role="status">Loading assigned revision…</p>}
+                  {content !== null && <section className="content-card"><h3>Assigned controlled content</h3><div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{content}</div></section>}
                   <p><strong>Electronic acknowledgment meaning</strong><br />{meaning}</p>
                   <label>
-                    <input name="confirmed" type="checkbox" required /> I confirm the acknowledgment meaning above.
+                    <input name="confirmed" type="checkbox" disabled={busy || content === null} required /> I confirm the acknowledgment meaning above.
                   </label>
                   <label>
                     Re-enter your password
-                    <input name="password" type="password" autoComplete="current-password" required maxLength={1024} />
+                    <input name="password" disabled={busy || content === null} type="password" autoComplete="current-password" required maxLength={1024} />
                   </label>
-                  <button className="primary-button" type="submit" disabled={busy}>Record acknowledgment</button>
+                  <button className="primary-button" type="submit" disabled={busy || content === null}>Record acknowledgment</button>
                 </form>
               )}
             </div>
