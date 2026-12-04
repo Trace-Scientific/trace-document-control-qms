@@ -33,7 +33,7 @@ export function ApprovalOperations({ embedded = false }: { embedded?: boolean })
     }
     const body = await response.json().catch(() => null);
     setBusy(false);
-    if (!response.ok) {
+    if (!response.ok || !Array.isArray(body?.data?.tasks) || !Array.isArray(body?.data?.approvers)) {
       setQueue(null);
       setError(response.status === 403 ? "Approval assignment requires review-management access." : body?.error || "Unable to load approval assignments.");
       return;
@@ -69,7 +69,12 @@ export function ApprovalOperations({ embedded = false }: { embedded?: boolean })
     }
     const body = await response.json().catch(() => null);
     setBusy(false);
-    if (!response.ok) {
+    if (!response.ok || !body?.data) {
+      if (response.status >= 500 || response.ok) {
+        setQueue(null);
+        setError("Assignment outcome could not be confirmed. Reload the queue and check the current approver before retrying.");
+        return;
+      }
       setError(body?.error || "The approval assignment could not be completed.");
       return;
     }
@@ -86,7 +91,7 @@ export function ApprovalOperations({ embedded = false }: { embedded?: boolean })
       {notice && <div className="notice" role="status"><span>{notice}</span></div>}
       {error && <div className="detail-error" role="alert">{error}</div>}
       {busy && !queue && <p>Loading approval assignments…</p>}
-      {!queue && !busy && embedded && <button type="button" className="secondary-button" onClick={loadQueue}>Load approval assignments</button>}
+      {!queue && !busy && <button type="button" className="secondary-button" onClick={loadQueue}>Load approval assignments</button>}
       {queue && queue.tasks.length === 0 && <div className="permission-state"><strong>No active approval tasks</strong><span>Documents appear here after all required review stages are completed.</span></div>}
       {queue && queue.tasks.length > 0 && (
         <form key={selectedTaskId} className="approval-box" onSubmit={assign}>
