@@ -1,6 +1,8 @@
 "use client";
 
 import { ReviewDecisionForm } from "./review-decision-form";
+import { DocumentRevisionAttachment } from "./document-revision-attachment";
+import type { DocumentDetailVersion } from "@/lib/documents/query";
 import { reviewOutcomeMessage } from "../lib/documents/review-outcome-message";
 
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
@@ -94,6 +96,7 @@ type DetailVersion = {
   owner: string;
   contentText: string | null;
   contentHash: string;
+  file: DocumentDetailVersion["file"];
   changeSummary: string;
   effectiveAt: string | null;
   reviewDueAt: string | null;
@@ -1362,13 +1365,16 @@ export function DocumentControlDashboard({
               ) : (
                 <section className="content-card">
                   <h3>Controlled content</h3>
-                  <pre>
-                    {detail.selected.contentText ||
-                      "No text content is stored for this legacy version."}
-                  </pre>
+                  {(detail.selected.contentText || !detail.selected.file) && (
+                    <pre>
+                      {detail.selected.contentText ||
+                        "No text content is stored for this legacy version."}
+                    </pre>
+                  )}
                   <small>{detail.selected.changeSummary}</small>
                 </section>
               )}
+              <DocumentRevisionAttachment key={detail.selected.id} file={detail.selected.file} />
               <section className="comparison">
                 <div className="comparison-head">
                   <div>
