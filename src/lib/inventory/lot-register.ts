@@ -22,6 +22,7 @@ export const lotStatusLabels: Record<MaterialLotStatus, string> = {
 };
 
 export type LotExpirationFilter = "past" | "next-30-days" | "missing";
+export type LotBarcodeMatch = { lotId: string; barcodeValue: string };
 
 export function filterLotRegister(
   lots: readonly RegisterLot[],
@@ -33,8 +34,13 @@ export function filterLotRegister(
     receiptSiteId: string | null;
     receiptDepartmentId?: string | null;
     expiration?: { kind: LotExpirationFilter; today: string };
+    barcodeMatch?: LotBarcodeMatch | null;
   },
 ) {
+  if (filters.barcodeMatch) {
+    const { lotId, barcodeValue } = filters.barcodeMatch;
+    return lots.filter(lot => lot.id === lotId && lot.barcodeValue === barcodeValue);
+  }
   const query = filters.query.trim().toLowerCase();
   const expiration = filters.expiration;
   let through = "";

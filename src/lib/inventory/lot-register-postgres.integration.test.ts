@@ -81,6 +81,8 @@ describe.skipIf(!enabled)("inventory receiving in migrated PostgreSQL", () => {
 
     await expect(workspace.issueLabel(manager, exactLot)).rejects.toThrow("requires an assigned barcode");
     await expect(controls.assignBarcode(manager, assignment)).resolves.toEqual({ lotId: first.id, barcodeValue: "SYNTHETIC-001" });
+    await expect(controls.resolveBarcode(manager, organizationId, "SYNTHETIC-001")).resolves.toMatchObject({ id: first.id, barcodeValue: "SYNTHETIC-001" });
+    await expect(controls.resolveBarcode(manager, organizationId, "synthetic-001")).rejects.toThrow("Barcode not found");
     await expect(controls.assignBarcode(manager, { ...assignment, barcodeValue: "REPLACEMENT" })).rejects.toThrow("already has a barcode");
     await expect(controls.assignBarcode(manager, { ...assignment, lotId: second.id })).rejects.toThrow("already assigned to a lot");
     await expect(workspace.issueLabel(other, { ...exactLot, organizationId: other.organizationId })).rejects.toThrow("Material lot not found");
@@ -99,6 +101,9 @@ describe.skipIf(!enabled)("inventory receiving in migrated PostgreSQL", () => {
     ]);
 
     const reader = { ...manager, grants: manager.grants.filter(grant => grant.permission === "inventory.read") };
+    await expect(controls.resolveBarcode(reader, organizationId, "SYNTHETIC-001")).resolves.toMatchObject({ id: first.id });
+    const otherReader = { ...other, grants: [{ permission: "inventory.read", scopeType: "ORGANIZATION" as const, scopeId: null }] };
+    await expect(controls.resolveBarcode(otherReader, other.organizationId, "SYNTHETIC-001")).rejects.toThrow("Barcode not found");
     await expect(listInventoryLabelHistory(reader, first.id)).rejects.toThrow("Access denied");
     await expect(listInventoryLabelHistory(other, first.id)).resolves.toEqual({ entries: [], nextCursor: null });
     await expect(listInventoryLabelHistory(manager, second.id)).resolves.toEqual({ entries: [], nextCursor: null });
