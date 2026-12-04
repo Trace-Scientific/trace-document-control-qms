@@ -16,9 +16,14 @@ type Assignment = {
   daysUntilDue: number | null;
 };
 
+type Completion = { completionId: string; completedAt: string; documentNumber: string; title: string; revisionLabel: string };
+
 const meaning = "I acknowledge that I have read and understand this controlled document.";
 
 export function MyAcknowledgments() {
+  const [history, setHistory] = useState<Completion[]>([]);
+  const [historyError, setHistoryError] = useState("");
+  const [tab, setTab] = useState<"outstanding" | "completed">("outstanding");
   const [open, setOpen] = useState(false);
   const [organizationId, setOrganizationId] = useState("");
   const [items, setItems] = useState<Assignment[]>([]);
@@ -34,6 +39,8 @@ export function MyAcknowledgments() {
     setBusy(true);
     setError("");
     setItems([]);
+    setHistory([]);
+    setHistoryError("");
     const workspace = await fetch("/api/workspace/dashboard", { credentials: "same-origin" }).catch(() => null);
     const workspaceBody = await workspace?.json().catch(() => null);
     if (!workspace?.ok || !workspaceBody?.data?.organizationId) {
@@ -45,6 +52,10 @@ export function MyAcknowledgments() {
     setOrganizationId(orgId);
     const response = await fetch(`/api/documents/acknowledgments?organizationId=${encodeURIComponent(orgId)}&scope=mine`, { credentials: "same-origin" }).catch(() => null);
     const body = await response?.json().catch(() => null);
+    const historyResponse = await fetch(`/api/documents/acknowledgments/history?organizationId=${encodeURIComponent(orgId)}`, { credentials: "same-origin" }).catch(() => null);
+    const historyBody = await historyResponse?.json().catch(() => null);
+    if (historyResponse?.ok && Array.isArray(historyBody?.data)) setHistory(historyBody.data as Completion[]);
+    else setHistoryError("Unable to load completed acknowledgments. Reopen the panel to retry.");
     setBusy(false);
     if (!response?.ok || !Array.isArray(body?.data)) {
       setItems([]);
@@ -56,6 +67,7 @@ export function MyAcknowledgments() {
 
   async function openPanel() {
     setOpen(true);
+    setTab("outstanding");
     setNotice("");
     setSelected(null);
     await loadQueue();
@@ -96,8 +108,8 @@ export function MyAcknowledgments() {
         password: String(form.get("password")),
         confirmed: form.get("confirmed") === "on",
       }),
-    });
-    const body = await response.json().catch(() => null);
+    }).catch(() => null);
+    const body = await response?.json().catch(() => null);
     setBusy(false);
     formElement.reset();
     if (!response || response.status >= 500 || (response.ok && !body?.data)) {
@@ -134,14 +146,29 @@ export function MyAcknowledgments() {
             <div className="detail-body">
               {notice && <div className="notice" role="status"><span>{notice}</span></div>}
               {error && <div className="detail-error" role="alert">{error}</div>}
-              {busy && items.length === 0 && <p>Loading acknowledgments…</p>}
-              {!busy && !error && items.length === 0 && (
+              {!selected && <div role="group" aria-label="Acknowledgment views">
+                <button type="button" disabled={busy} aria-pressed={tab === "outstanding"} onClick={() => setTab("outstanding")}>Outstanding</button>
+                <button type="button" disabled={busy} aria-pressed={tab === "completed"} onClick={() => setTab("completed")}>Completed</button>
+              </div>}
+              {!selected && tab === "completed" && <section className="review-list">
+                <h3>Recent completed acknowledgments</h3>
+                <p>Showing up to 100 most recent records.</p>
+                {historyError && <p role="alert">{historyError}</p>}
+                {!busy && !historyError && !history.length && <p>No completed acknowledgments.</p>}
+                {history.map(item => <div className="content-card" key={item.completionId}>
+                  <strong>{item.documentNumber} · v{item.revisionLabel}</strong>
+                  <p>{item.title}</p>
+                  <p>Completed {new Date(item.completedAt).toLocaleString()}</p>
+                </div>)}
+              </section>}
+              {tab === "outstanding" && busy && items.length === 0 && <p>Loading acknowledgments…</p>}
+              {tab === "outstanding" && !busy && !error && items.length === 0 && (
                 <div className="permission-state">
                   <strong>No outstanding acknowledgments</strong>
                   <span>You have no active read-and-understand assignments.</span>
                 </div>
               )}
-              {items.length > 0 && !selected && (
+              {tab === "outstanding" && items.length > 0 && !selected && (
                 <div className="review-list">
                   <p>{items.length} outstanding · {items.filter(item => item.dueState === "OVERDUE").length} overdue</p>
                   <label>Search assignments<input value={query} onChange={event => setQuery(event.target.value)} placeholder="Document number, title or revision" /></label>
