@@ -58,6 +58,6 @@
   "overrides": {
     "fast-glob": "3.3.3",
     "braces": "npm:@dieub/braces-depth-guard@3.0.3-pn.3",
-    "cross-spawn": "7.1.0"
+    "cross-spawn": "7.1.1"
   }
 }
