@@ -79,6 +79,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   const stockLotHeading = useRef<HTMLHeadingElement>(null);
   const lotRegisterTab = useRef<HTMLButtonElement>(null);
   const lotResults = useRef<HTMLParagraphElement>(null);
+  const focusCatalogLotResults = useRef(false);
   const stockBalancesTab = useRef<HTMLButtonElement>(null);
   const [stockQuery, setStockQuery] = useState("");
   const [stockSite, setStockSite] = useState("");
@@ -178,7 +179,10 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   }, [view, stockLotId]);
 
   useLayoutEffect(() => {
-    if (view === "lots" && exactLotId) lotResults.current?.focus();
+    if (view === "lots" && (exactLotId || focusCatalogLotResults.current)) {
+      focusCatalogLotResults.current = false;
+      lotResults.current?.focus();
+    }
   }, [view, exactLotId]);
 
   useLayoutEffect(() => {
@@ -333,6 +337,15 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   function clearLotFilters() {
     setLotFilters(defaultLotFilters);
     setPage(1);
+  }
+
+  function viewCatalogLots(catalogMaterialId: string) {
+    focusCatalogLotResults.current = true;
+    setView("lots");
+    setLotFilters({ ...defaultLotFilters, materialId: catalogMaterialId });
+    setPage(1);
+    setDispositionLotId("");
+    setLotRecordPanel(undefined);
   }
 
   function openReceivedLot(lotId: string, labelTrigger?: HTMLButtonElement) {
@@ -801,17 +814,23 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
           </p>}
           <div className="table-wrap"><table aria-label="Material catalog">
             <thead><tr>{["Material number", "Name", "Manufacturer", "Catalog number", "Status"].map(label => <th key={label} scope="col">{label}</th>)}
-              {canManage && <th scope="col">Actions</th>}</tr></thead>
+              <th scope="col">Actions</th></tr></thead>
             <tbody>
               {catalogMaterials.map(material => <tr key={material.id}>
                 <th scope="row">{material.materialNumber}</th><td>{material.name}</td><td>{material.manufacturer ?? "—"}</td>
                 <td>{material.catalogNumber ?? "—"}</td><td>{material.status === "ACTIVE" ? "Active" : "Inactive"}</td>
-                {canManage && <td>{material.status === "ACTIVE" && <button type="button" className="secondary-button"
-                  aria-label={`Receive lot for ${material.materialNumber} · ${material.name}`}
-                  disabled={saving || loading || loadError || Boolean(unconfirmedReceipt)}
-                  onClick={() => receiveCatalogMaterial(material)}>Receive lot</button>}</td>}
+                <td><div className="section-nav">
+                  <button type="button" className="secondary-button"
+                    aria-label={`View lots for ${material.materialNumber} · ${material.name}`}
+                    disabled={saving || loading || loadError}
+                    onClick={() => viewCatalogLots(material.id)}>View lots</button>
+                  {canManage && material.status === "ACTIVE" && <button type="button" className="secondary-button"
+                    aria-label={`Receive lot for ${material.materialNumber} · ${material.name}`}
+                    disabled={saving || loading || loadError || Boolean(unconfirmedReceipt)}
+                    onClick={() => receiveCatalogMaterial(material)}>Receive lot</button>}
+                </div></td>
               </tr>)}
-              {catalogMaterials.length === 0 && <tr><td colSpan={canManage ? 6 : 5}>
+              {catalogMaterials.length === 0 && <tr><td colSpan={6}>
                 {inventory.materials.length === 0 ? "No materials have been registered." : "No materials match this search."}
               </td></tr>}
             </tbody>
