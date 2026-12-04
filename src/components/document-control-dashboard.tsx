@@ -466,31 +466,41 @@ export function DocumentControlDashboard({
   }
   async function approve(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!detail) return;
-    const form = new FormData(event.currentTarget);
+    if (!detail || submitting) return;
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
+    const revisionId = detail.selected.id;
     setSubmitting(true);
+    setDetailError("");
     const response = await fetch("/api/documents/signatures/approve", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          versionId: detail.selected.id,
-          expectedLockVersion: detail.selected.lockVersion,
-          password: String(form.get("password")),
-          confirmed: true,
-        }),
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        versionId: revisionId,
+        expectedLockVersion: detail.selected.lockVersion,
+        password: String(form.get("password")),
+        confirmed: true,
       }),
-      body = await response.json().catch(() => null);
-    setSubmitting(false);
+    }).catch(() => null);
+    const body = await response?.json().catch(() => null);
+    formElement.reset();
+    setShowApprovalPassword(false);
+    if (!response || response.status >= 500 || (response.ok && !body?.data)) {
+      setApprovalOpen(false);
+      setSubmitting(false);
+      setDetailError("Signature outcome could not be confirmed. Reopen this revision and verify its status before signing again.");
+      return;
+    }
     if (!response.ok) {
-      setDetailError(body?.error || "Approval signature failed.");
+      setSubmitting(false);
+      setDetailError(response.status === 401 ? "Password verification failed or your session expired. Verify your credentials before retrying." : body?.error || "Approval signature failed.");
       return;
     }
     setApprovalOpen(false);
-    await loadDetail(detail.selected.id);
+    await loadDetail(revisionId);
     setDocumentReload((value) => value + 1);
-    setNotice(
-      "Approval signature was recorded and bound to the document content.",
-    );
+    setSubmitting(false);
+    setNotice("Approval signature recorded and bound to the document content. Making the revision effective is a separate controlled action.");
   }
   async function createRevision(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -1540,7 +1550,7 @@ export function DocumentControlDashboard({
                       <button
                         className="primary-button"
                         disabled={submitting}
-                        onClick={() => setApprovalOpen(true)}
+                        onClick={() => { setShowApprovalPassword(false); setApprovalOpen(true); }}
                       >
                         Approve with signature
                       </button>
@@ -1607,18 +1617,24 @@ export function DocumentControlDashboard({
                   </div>
                 </form>
               )}
-              {approvalOpen && (
-                <form className="approval-box" onSubmit={approve}>
+              {approvalOpen && detail.selected.status === "IN_REVIEW" && live?.capabilities.canApproveDocuments && detail.assignments.some(item => item.versionId === detail.selected.id && item.stepKey === "APPROVAL" && item.status === "IN_PROGRESS" && item.assignee?.id === live.userId) && (
+                <form key={detail.selected.id} className="approval-box" onSubmit={approve}>
                   <strong>Electronic approval signature</strong>
                   <p>
-                    Re-enter your password and confirm that you approve this
-                    exact document content.
+                    You are signing approval of this exact controlled revision. Approval does not make the revision effective.
                   </p>
+                  <strong>{detail.selected.documentNumber} · v{detail.selected.revisionLabel} · {detail.selected.title}</strong>
+                  <div>
+                    <strong>Technical review evidence</strong>
+                    {detail.assignments.filter(item => item.versionId === detail.selected.id && item.stepKey.startsWith("REVIEW_") && item.status === "COMPLETED" && item.decision === "ACCEPT").map(item => <p key={item.id}>{item.assignee?.name || "Reviewer"} · Accepted{item.comments ? ` · ${item.comments}` : ""}</p>)}
+                    {!detail.assignments.some(item => item.versionId === detail.selected.id && item.stepKey.startsWith("REVIEW_") && item.status === "COMPLETED" && item.decision === "ACCEPT") && <small>No accepted technical review stages recorded for this revision. See revision review history for routing details.</small>}
+                  </div>
                   <label>
-                    Password
+                    Re-enter your password to sign
                     <span style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
                       <input
                         name="password"
+                        disabled={submitting}
                         type={showApprovalPassword ? "text" : "password"}
                         required
                         maxLength={1024}
@@ -1639,7 +1655,8 @@ export function DocumentControlDashboard({
                   <div>
                     <button
                       type="button"
-                      onClick={() => setApprovalOpen(false)}
+                      disabled={submitting}
+                      onClick={() => { setShowApprovalPassword(false); setApprovalOpen(false); }}
                     >
                       Cancel
                     </button>
@@ -1648,7 +1665,7 @@ export function DocumentControlDashboard({
                       type="submit"
                       disabled={submitting}
                     >
-                      {submitting ? "Signing…" : "Confirm approval"}
+                      {submitting ? "Signing…" : "Sign and approve revision"}
                     </button>
                   </div>
                 </form>
