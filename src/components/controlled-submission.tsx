@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { buildSubmissionReceipt } from "../lib/documents/submission-receipt";
+import { reviewerOptionIsAvailable, approverOptionIsAvailable } from "../lib/documents/workflow-ui";
 import { suggestPriorReviewers } from "../lib/documents/prior-review-routing";
 
 type DraftRow = {
@@ -147,6 +148,7 @@ export function ControlledSubmission() {
   }, []);
 
   function updateStage(index: number, patch: Partial<Stage>) {
+    setConfirmDirectApproval(false);
     setStages((current) =>
       current.map((stage, position) =>
         position === index ? { ...stage, ...patch } : stage,
@@ -156,16 +158,18 @@ export function ControlledSubmission() {
 
   function addStage() {
     if (stages.length >= 10) return;
+    setConfirmDirectApproval(false);
     setStages((current) => [...current, { reviewerUserId: "", dueAt: "" }]);
   }
 
   function removeStage(index: number) {
+    setConfirmDirectApproval(false);
     setStages((current) => current.filter((_, position) => position !== index));
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!detail || busy) return;
+    if (!detail || busy || detail.selected.id !== selectedId) return;
     const form = new FormData(event.currentTarget);
     const approverUserId = String(form.get("approverUserId"));
     const comment = String(form.get("comment"));
@@ -302,7 +306,7 @@ export function ControlledSubmission() {
                   </label>
                   <div>
                     <strong>Ordered review stages</strong>
-                    <small>Select a reviewer and due date for each stage. Direct-to-approval routing requires explicit confirmation below.</small>
+                    <small>Select a different reviewer and due date for each stage. Reviewers cannot also be the final approver. Direct-to-approval routing requires explicit confirmation below.</small>
                   </div>
                   {stages.map((stage, index) => (
                     <div key={`review-stage-${index}`} className="approval-box">
@@ -317,7 +321,7 @@ export function ControlledSubmission() {
                         >
                           <option value="">No reviewer</option>
                           {detail.reviewers.map((reviewer) => (
-                            <option key={reviewer.id} value={reviewer.id}>{reviewer.name}</option>
+                            <option key={reviewer.id} value={reviewer.id} disabled={!reviewerOptionIsAvailable(stages, index, reviewer.id, approverId)}>{reviewer.name}</option>
                           ))}
                         </select>
                       </label>
@@ -346,7 +350,7 @@ export function ControlledSubmission() {
                     <select name="approverUserId" required value={approverId} onChange={(event) => setApproverId(event.target.value)}>
                       <option value="" disabled>Select an eligible approver</option>
                       {approvers.map((approver) => (
-                        <option key={approver.id} value={approver.id}>{approver.name}</option>
+                        <option key={approver.id} value={approver.id} disabled={!approverOptionIsAvailable(stages, approver.id, approverId)}>{approver.name}</option>
                       ))}
                     </select>
                   </label>
