@@ -23,6 +23,7 @@ const meaning = "I acknowledge that I have read and understand this controlled d
 export function MyAcknowledgments() {
   const [history, setHistory] = useState<Completion[]>([]);
   const [historyError, setHistoryError] = useState("");
+  const [historyCursor, setHistoryCursor] = useState<string | null>(null);
   const [tab, setTab] = useState<"outstanding" | "completed">("outstanding");
   const [open, setOpen] = useState(false);
   const [organizationId, setOrganizationId] = useState("");
@@ -37,11 +38,41 @@ export function MyAcknowledgments() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
+  async function loadHistoryPage(orgId: string, cursor?: string) {
+    setHistoryError("");
+    const params = new URLSearchParams({ organizationId: orgId });
+    if (cursor) params.set("cursor", cursor);
+    const response = await fetch(`/api/documents/acknowledgments/history?${params}`, {
+      credentials: "same-origin",
+    }).catch(() => null);
+    const body = await response?.json().catch(() => null);
+    if (!response?.ok || !Array.isArray(body?.data)) {
+      setHistoryError(cursor
+        ? "Unable to load older acknowledgments. Try again."
+        : "Unable to load completed acknowledgments. Reopen the panel to retry.");
+      return;
+    }
+    const page = body.data as Completion[];
+    setHistory(previous => cursor ? [...previous, ...page] : page);
+    setHistoryCursor(typeof body.nextCursor === "string" ? body.nextCursor : null);
+  }
+
+  async function loadOlderHistory() {
+    if (!organizationId || !historyCursor || busy) return;
+    setBusy(true);
+    try {
+      await loadHistoryPage(organizationId, historyCursor);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function loadQueue() {
     setBusy(true);
     setError("");
     setItems([]);
     setHistory([]);
+    setHistoryCursor(null);
     setHistoryError("");
     const workspace = await fetch("/api/workspace/dashboard", { credentials: "same-origin" }).catch(() => null);
     const workspaceBody = await workspace?.json().catch(() => null);
@@ -52,12 +83,13 @@ export function MyAcknowledgments() {
     }
     const orgId = String(workspaceBody.data.organizationId);
     setOrganizationId(orgId);
-    const response = await fetch(`/api/documents/acknowledgments?organizationId=${encodeURIComponent(orgId)}&scope=mine`, { credentials: "same-origin" }).catch(() => null);
+    const [response] = await Promise.all([
+      fetch(`/api/documents/acknowledgments?organizationId=${encodeURIComponent(orgId)}&scope=mine`, {
+        credentials: "same-origin",
+      }).catch(() => null),
+      loadHistoryPage(orgId),
+    ]);
     const body = await response?.json().catch(() => null);
-    const historyResponse = await fetch(`/api/documents/acknowledgments/history?organizationId=${encodeURIComponent(orgId)}`, { credentials: "same-origin" }).catch(() => null);
-    const historyBody = await historyResponse?.json().catch(() => null);
-    if (historyResponse?.ok && Array.isArray(historyBody?.data)) setHistory(historyBody.data as Completion[]);
-    else setHistoryError("Unable to load completed acknowledgments. Reopen the panel to retry.");
     setBusy(false);
     if (!response?.ok || !Array.isArray(body?.data)) {
       setItems([]);
@@ -180,8 +212,7 @@ export function MyAcknowledgments() {
                 <button type="button" disabled={busy} aria-pressed={tab === "completed"} onClick={() => setTab("completed")}>Completed</button>
               </div>}
               {!selected && tab === "completed" && <section className="review-list">
-                <h3>Recent completed acknowledgments</h3>
-                <p>Showing up to 100 most recent records.</p>
+                <h3>Completed acknowledgments</h3>
                 {historyError && <p role="alert">{historyError}</p>}
                 {!busy && !historyError && !history.length && <p>No completed acknowledgments.</p>}
                 {history.map(item => <div className="content-card" key={item.completionId}>
@@ -189,6 +220,10 @@ export function MyAcknowledgments() {
                   <p>{item.title}</p>
                   <p>Completed {new Date(item.completedAt).toLocaleString()}</p>
                 </div>)}
+                {historyCursor && <button type="button" className="secondary-button" disabled={busy}
+                  onClick={() => void loadOlderHistory()}>
+                  {busy ? "Loading older acknowledgments…" : "Load older acknowledgments"}
+                </button>}
               </section>}
               {tab === "outstanding" && busy && items.length === 0 && <p>Loading acknowledgments…</p>}
               {tab === "outstanding" && !busy && !error && items.length === 0 && (
