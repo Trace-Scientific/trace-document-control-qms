@@ -31,4 +31,9 @@ describe("inventory receipt evidence UI boundary", () => {
     expect(workspace).toMatch(/setView\("lots"\);\s*clearLotFilters\(\);\s*setNotice\("Lot receipt recorded/);
     expect(workspace).toContain('onClick={clearLotFilters}>Clear lot filters');
   });
+
+  it("submits the optional receipt barcode without submitting the form on a scanner's Enter suffix", () => {
+    expect(workspace).toContain('barcodeValue: field("receiptBarcode") || null');
+    expect(workspace).toMatch(/name="receiptBarcode"[^>]+onKeyDown=\{event => \{ if \(event\.key === "Enter"\) event\.preventDefault\(\); \}\}/);
+  });
 });

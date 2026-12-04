@@ -4,7 +4,7 @@ import { evaluateAuthorization, requireAuthorization } from "../security/authori
 export class InventoryValidationError extends Error {}
 export type MaterialRecord={id:string;organizationId:string;materialNumber:string;name:string;manufacturer:string|null;catalogNumber:string|null;description:string|null;status:"ACTIVE"|"INACTIVE";createdByUserId:string;createdAt:Date;updatedAt:Date};
 export type MaterialLotStatus="RECEIVED"|"ACCEPTED"|"QUARANTINED"|"REJECTED"|"EXPIRED"|"RECALLED"|"DEPLETED";
-export type MaterialLotRecord={id:string;organizationId:string;materialId:string;lotNumber:string;status:MaterialLotStatus;receivedAt:Date;expirationDate:Date|null;quantityReceived:string|null;unitOfMeasure:string|null;siteId:string|null;departmentId:string|null;evidenceFileId:string|null;receiptPostedAt:Date|null;createdByUserId:string;createdAt:Date;updatedAt:Date};
+export type MaterialLotRecord={id:string;organizationId:string;materialId:string;lotNumber:string;status:MaterialLotStatus;receivedAt:Date;expirationDate:Date|null;quantityReceived:string|null;unitOfMeasure:string|null;siteId:string|null;departmentId:string|null;evidenceFileId:string|null;barcodeValue?:string|null;receiptPostedAt:Date|null;createdByUserId:string;createdAt:Date;updatedAt:Date};
 export type LotDisposition = {
   organizationId: string;
   lotId: string;
@@ -21,7 +21,7 @@ export interface InventoryStore{
  listMaterials(organizationId:string):Promise<MaterialRecord[]>;
  createMaterial(input:{organizationId:string;materialNumber:string;name:string;manufacturer:string|null;catalogNumber:string|null;description:string|null;actorUserId:string}):Promise<MaterialRecord>;
  listLots(organizationId:string,materialId?:string):Promise<ListedMaterialLot[]>;
- receiveLot(input:{organizationId:string;materialId:string;lotNumber:string;receivedAt:Date;expirationDate:Date|null;quantityReceived:number|null;unitOfMeasure:string|null;siteId:string|null;departmentId:string|null;evidenceFileId:string|null;actorUserId:string;canReadLegacyEvidence:boolean}):Promise<MaterialLotRecord>;
+ receiveLot(input:{organizationId:string;materialId:string;lotNumber:string;receivedAt:Date;expirationDate:Date|null;quantityReceived:number|null;unitOfMeasure:string|null;siteId:string|null;departmentId:string|null;evidenceFileId:string|null;barcodeValue:string|null;actorUserId:string;canReadLegacyEvidence:boolean}):Promise<MaterialLotRecord>;
  transitionLot(input:LotDisposition & {actorUserId:string;canReadLegacyEvidence:boolean}):Promise<MaterialLotRecord>;
  listBalances(organizationId:string,lotId?:string):Promise<InventoryBalanceRecord[]>;
  transact(input:{organizationId:string;lotId:string;transactionType:InventoryTransactionType;quantity:number;unitOfMeasure:string;siteId:string|null;departmentId:string|null;reason:string;referenceKey:string|null;occurredAt:Date;actorUserId:string}):Promise<InventoryTransactionRecord>;
@@ -35,11 +35,13 @@ export class InventoryService{
  receiveLot(context: AuthorizationContext, input: {
    organizationId: string; materialId: string; lotNumber: string; receivedAt: Date;
    expirationDate?: Date | null; quantityReceived?: number | null; unitOfMeasure?: string | null;
-   siteId?: string | null; departmentId?: string | null; evidenceFileId?: string | null;
+   siteId?: string | null; departmentId?: string | null; evidenceFileId?: string | null; barcodeValue?: string | null;
  }) {
    requireAuthorization(context, { organizationId: input.organizationId, permission: "inventory.manage" });
    const lotNumber = input.lotNumber.trim();
    if (!lotNumber || lotNumber.length > 120) throw new InventoryValidationError("Lot number is required and must not exceed 120 characters");
+   const barcodeValue = input.barcodeValue?.trim() || null;
+   if (barcodeValue && barcodeValue.length > 240) throw new InventoryValidationError("Barcode must not exceed 240 characters");
    if (Number.isNaN(input.receivedAt.getTime())) throw new InventoryValidationError("Received date is invalid");
    if (input.expirationDate && Number.isNaN(input.expirationDate.getTime())) throw new InventoryValidationError("Expiration date is invalid");
    if (input.quantityReceived != null && input.quantityReceived < 0) throw new InventoryValidationError("Quantity received cannot be negative");
@@ -49,7 +51,7 @@ export class InventoryService{
    return this.store.receiveLot({
      ...input, lotNumber, expirationDate: input.expirationDate ?? null, quantityReceived: input.quantityReceived ?? null,
      unitOfMeasure, siteId: input.siteId ?? null, departmentId: input.departmentId ?? null,
-     evidenceFileId: input.evidenceFileId ?? null, actorUserId: context.userId, canReadLegacyEvidence,
+     evidenceFileId: input.evidenceFileId ?? null, barcodeValue, actorUserId: context.userId, canReadLegacyEvidence,
    });
  }
  transitionLot(context: AuthorizationContext, input: LotDisposition) {

@@ -65,6 +65,36 @@ describe.skipIf(!enabled)("inventory receiving in migrated PostgreSQL", () => {
     expect(audit.map(event => event.action).sort()).toEqual(["MATERIAL_CREATED", "MATERIAL_LOT_RECEIVED"]);
   });
 
+  it("receives a lot with its barcode atomically and rejects a concurrent duplicate in the same tenant", async () => {
+    const inventory = new InventoryService(new PrismaInventoryStore());
+    const manager = await createContext("inventory.read", "inventory.manage");
+    const other = await createContext("inventory.read", "inventory.manage");
+    const { organizationId, userId } = manager;
+    const material = await inventory.createMaterial(manager, { organizationId, materialNumber: "MAT-001", name: "Sample tubes" });
+    const receipt = { organizationId, materialId: material.id, receivedAt: new Date("2026-12-01"), barcodeValue: " SYNTHETIC-RECEIPT " };
+    const results = await Promise.allSettled([
+      inventory.receiveLot(manager, { ...receipt, lotNumber: "L-001" }),
+      inventory.receiveLot(manager, { ...receipt, lotNumber: "L-002" }),
+    ]);
+    const savedLots = await inventory.listLots(manager, organizationId, material.id);
+    expect(savedLots).toHaveLength(1);
+    const [saved] = savedLots;
+    expect(saved).toMatchObject({ barcodeValue: "SYNTHETIC-RECEIPT", status: "RECEIVED" });
+    expect(results).toContainEqual({ status: "fulfilled", value: expect.objectContaining({ id: saved.id, barcodeValue: saved.barcodeValue }) });
+    expect(results).toContainEqual({ status: "rejected", reason: expect.objectContaining({ message: "That barcode is already assigned to a lot." }) });
+
+    const events = await db.auditEvent.findMany({ where: { organizationId, actorUserId: userId, entityType: "MaterialLot" } });
+    expect(events).toHaveLength(2);
+    expect(events).toEqual(expect.arrayContaining([
+      expect.objectContaining({ action: "MATERIAL_LOT_RECEIVED", entityId: saved.id }),
+      expect.objectContaining({ action: "MATERIAL_LOT_BARCODE_ASSIGNED", entityId: saved.id, metadata: { barcodeValue: "SYNTHETIC-RECEIPT" } }),
+    ]));
+
+    const otherMaterial = await inventory.createMaterial(other, { organizationId: other.organizationId, materialNumber: "MAT-001", name: "Sample tubes" });
+    await expect(inventory.receiveLot(other, { ...receipt, organizationId: other.organizationId, materialId: otherMaterial.id, lotNumber: "L-001" }))
+      .resolves.toMatchObject({ barcodeValue: "SYNTHETIC-RECEIPT" });
+  });
+
   it("issues the expected barcode for the exact lot and preserves barcode and label audit history", async () => {
     const inventory = new InventoryService(new PrismaInventoryStore());
     const controls = new InventoryControlsService();
