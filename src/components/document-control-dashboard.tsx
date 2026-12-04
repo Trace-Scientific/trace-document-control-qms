@@ -1,6 +1,7 @@
 "use client";
 
-import { ReviewDecisionForm, reviewOutcomeMessage } from "./review-decision-form";
+import { ReviewDecisionForm } from "./review-decision-form";
+import { reviewOutcomeMessage } from "../lib/documents/review-outcome-message";
 
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
