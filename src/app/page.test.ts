@@ -26,7 +26,6 @@ vi.mock("@/components/my-training-workspace", () => ({
   MyTrainingWorkspace: ({ primaryHeading }: { primaryHeading?: boolean }) =>
     React.createElement(primaryHeading ? "h1" : "h2", null, "My Training"),
 }));
-vi.mock("@/components/dashboard-visibility-gate", () => ({ DashboardVisibilityGate: () => null }));
 
 const token = "synthetic-training-home-session";
 const organizationId = "b11d8713-5f75-4d98-a510-01b0d0547974";
