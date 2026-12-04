@@ -16,3 +16,12 @@ export function reviewStageSelectionsAreValid(
     (templateSelected || stages.every((stage) => Boolean(stage.dueAt)))
   );
 }
+
+export function reviewerOptionIsAvailable(stages: ReviewStageSelection[], index: number, reviewerId: string, approverId: string) {
+  return stages[index]?.reviewerUserId === reviewerId ||
+    (reviewerId !== approverId && !stages.some((stage, position) => position !== index && stage.reviewerUserId === reviewerId));
+}
+
+export function approverOptionIsAvailable(stages: ReviewStageSelection[], candidateId: string, currentApproverId: string) {
+  return candidateId === currentApproverId || !stages.some((stage) => stage.reviewerUserId === candidateId);
+}
