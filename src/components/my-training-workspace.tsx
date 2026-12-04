@@ -10,7 +10,8 @@ type Completion = { id: string; assignmentId: string; courseCode: string; course
 type PublishedLessons = { version: number; lessons: { heading: string; content: string }[]; assessment: { passingScorePercent: number; questions: { prompt: string; choices: string[] }[] } };
 type Assignment = { id: string; courseCode: string; courseTitle: string; assignedAt: string; dueAt: string | null; status: string; publishedVersion?: number | null };
 
-export function MyTrainingWorkspace() {
+export function MyTrainingWorkspace({ primaryHeading = false }: { primaryHeading?: boolean } = {}) {
+  const Heading = primaryHeading ? "h1" : "h2";
   const [assignments, setAssignments] = useState<Assignment[]>([]);
   const [selectedId, setSelectedId] = useState("");
   const [published, setPublished] = useState<PublishedLessons | null>(null);
@@ -98,7 +99,7 @@ export function MyTrainingWorkspace() {
   const nextPractice = orderedAssignments.find((assignment) => assignment.status === "ASSIGNED" && !assignment.publishedVersion && ["DEMO-HIPAA", "DEMO-BBP"].includes(assignment.courseCode));
   const formatDate = (value: string | null) => value ? value.slice(0, 10) : "Not set";
   return <section className="module-section-stack" aria-labelledby="my-training-heading">
-    <div className="section-heading"><div><h2 id="my-training-heading">My Training</h2><p>Your assigned training, based on your signed-in employee account.</p></div></div>
+    <div className="section-heading"><div><Heading id="my-training-heading">My Training</Heading><p>Your assigned training, based on your signed-in employee account.</p></div></div>
     <p>Demonstration lessons and quizzes are for practice only. They do not create completion records or training credentials.</p>
     {!loading && !error && assignments.length > 0 && <p role="status">{pendingCount} assigned course{pendingCount === 1 ? "" : "s"} remaining; {overdueCount} overdue. Active assignments appear first, with the earliest due dates at the top.</p>}
     {!loading && !error && nextPractice && <div className="module-action-row"><button type="button" aria-expanded={selectedId === nextPractice.id} onClick={() => selectPractice(selectedId === nextPractice.id ? "" : nextPractice.id)}>{selectedId === nextPractice.id ? "Close next practice" : `Start next practice: ${nextPractice.courseTitle}`}</button></div>}

@@ -71,6 +71,8 @@ Keep the exercise in the demo tenant. Verify the completion in Trace QMS using i
 
 For the live walkthrough, open Taylor Demo's **Bloodborne Pathogens Safety (Demo)** certificate from **My Training → Official training completion history**. Use the prerecorded completion to show the certificate immediately. If the session includes printing or saving a PDF, rehearse desktop print preview beforehand.
 
+An account linked to an active employee with no assigned workspace permissions opens **My Training** directly after sign-in. The learner still has access to sign-out, notifications, and the Help Center. Employee links and certificate access are checked against the signed-in tenant and account.
+
 ## Demo acceptance checklist
 
 - [ ] Synthetic organization is isolated from every other tenant.
