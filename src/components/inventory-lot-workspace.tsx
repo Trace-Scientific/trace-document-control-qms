@@ -339,7 +339,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
       : { materialId: field("materialId"), lotNumber: field("lotNumber"), receivedAt: field("receivedAt"),
           expirationDate: field("expirationDate") || null, quantityReceived: quantity === "" ? null : Number(quantity),
           unitOfMeasure: field("unitOfMeasure") || null, siteId: receiptSiteId || null, departmentId: receiptDepartmentId || null,
-          evidenceFileId: field("evidenceFileId") || null };
+          evidenceFileId: field("evidenceFileId") || null, barcodeValue: field("receiptBarcode") || null };
     setSaving(true);
     setError("");
     setNotice("");
@@ -410,6 +410,8 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
                 </select>
               </label>
               <label>Lot number<input name="lotNumber" required maxLength={120} /></label>
+              <label>Barcode (optional)<input name="receiptBarcode" maxLength={240} autoComplete="off"
+                onKeyDown={event => { if (event.key === "Enter") event.preventDefault(); }} /></label>
               <label>Received date<input name="receivedAt" type="date" defaultValue={today} required /></label>
               <label>Expiration date<input name="expirationDate" type="date" /></label>
               <label>Receipt site

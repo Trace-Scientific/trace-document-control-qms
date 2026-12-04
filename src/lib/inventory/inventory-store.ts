@@ -24,7 +24,7 @@ export class PrismaInventoryStore implements InventoryStore{
  }
  async receiveLot(input: Parameters<InventoryStore["receiveLot"]>[0]) {
   return db.$transaction(async tx => {
-   const { organizationId, siteId, departmentId, evidenceFileId, actorUserId } = input;
+   const { organizationId, siteId, departmentId, evidenceFileId, barcodeValue, actorUserId } = input;
    const [material] = await tx.$queryRaw<{ status: string }[]>`
      SELECT status FROM "Material"
      WHERE "organizationId" = ${organizationId}::uuid AND id = ${input.materialId}::uuid
@@ -46,13 +46,14 @@ export class PrismaInventoryStore implements InventoryStore{
    }
    const [lot] = await tx.$queryRaw<MaterialLotRecord[]>`
      INSERT INTO "MaterialLot" ("organizationId", "materialId", "lotNumber", "receivedAt", "expirationDate",
-       "quantityReceived", "unitOfMeasure", "siteId", "departmentId", "evidenceFileId", "createdByUserId")
+       "quantityReceived", "unitOfMeasure", "siteId", "departmentId", "evidenceFileId", "barcodeValue", "createdByUserId")
      VALUES (${organizationId}::uuid, ${input.materialId}::uuid, ${input.lotNumber}, ${input.receivedAt},
        ${input.expirationDate}, ${input.quantityReceived}, ${input.unitOfMeasure},
-       ${siteId}::uuid, ${departmentId}::uuid, ${evidenceFileId}::uuid, ${actorUserId}::uuid)
+       ${siteId}::uuid, ${departmentId}::uuid, ${evidenceFileId}::uuid, ${barcodeValue}, ${actorUserId}::uuid)
+     ON CONFLICT ("organizationId", "barcodeValue") WHERE "barcodeValue" IS NOT NULL DO NOTHING
      RETURNING *
    `;
-   if (!lot) throw new InventoryValidationError("Material lot could not be received");
+   if (!lot) throw new InventoryValidationError(barcodeValue ? "That barcode is already assigned to a lot." : "Material lot could not be received");
    const expirationDate = lot.expirationDate?.toISOString() ?? null;
    await tx.auditEvent.create({ data: {
     organizationId, actorUserId, action: "MATERIAL_LOT_RECEIVED", entityType: "MaterialLot", entityId: lot.id,
@@ -61,6 +62,12 @@ export class PrismaInventoryStore implements InventoryStore{
      siteId: lot.siteId, departmentId: lot.departmentId, evidenceFileId: lot.evidenceFileId,
     },
    } });
+   if (barcodeValue) {
+    await tx.auditEvent.create({ data: {
+     organizationId, actorUserId, action: "MATERIAL_LOT_BARCODE_ASSIGNED", entityType: "MaterialLot", entityId: lot.id,
+     metadata: { barcodeValue },
+    } });
+   }
    await notificationRouter.publishConfigured(tx, {
     organizationId, topicKey: "inventory.material_lot.received", eventKey: `material-lot:${lot.id}:received`,
     payload: {

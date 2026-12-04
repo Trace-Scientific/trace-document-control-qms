@@ -2,10 +2,9 @@ import type { MaterialLotRecord, MaterialLotStatus, MaterialRecord } from "./inv
 
 export type CatalogMaterial = Pick<MaterialRecord, "id" | "materialNumber" | "name" | "manufacturer" | "catalogNumber" | "status">;
 export type RegisterLot = Pick<MaterialLotRecord,
-  "id" | "materialId" | "lotNumber" | "status" | "quantityReceived" | "unitOfMeasure" | "siteId" | "departmentId"
+  "id" | "materialId" | "lotNumber" | "status" | "quantityReceived" | "unitOfMeasure" | "siteId" | "departmentId" | "barcodeValue"
 > & {
   evidenceFileId?: string | null;
-  barcodeValue?: string | null;
   hasAcceptanceCertificate?: boolean;
   receivedAt: string;
   expirationDate: string | null;
