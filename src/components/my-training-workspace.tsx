@@ -29,6 +29,7 @@ export function MyTrainingWorkspace({ primaryHeading = false }: { primaryHeading
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const completionSearch = completionQuery.trim().toLowerCase();
+  const hasCompletions = !completionLoading && !completionError && completions.length > 0;
   const visibleCompletions = completions.filter(({ courseTitle, courseCode }) =>
     courseTitle.toLowerCase().includes(completionSearch) || courseCode.toLowerCase().includes(completionSearch),
   );
@@ -105,6 +106,7 @@ export function MyTrainingWorkspace({ primaryHeading = false }: { primaryHeading
   const formatDate = (value: string | null) => value ? value.slice(0, 10) : "Not set";
   return <section className="module-section-stack" aria-labelledby="my-training-heading">
     <div className="section-heading"><div><Heading id="my-training-heading">My Training</Heading><p>Your assigned training, based on your signed-in employee account.</p></div></div>
+    {hasCompletions && <div><a href="#training-completion-search">Find a certificate</a></div>}
     <p>Demonstration lessons and quizzes are for practice only. They do not create completion records or training credentials.</p>
     {!loading && !error && assignments.length > 0 && <p role="status">{pendingCount} assigned course{pendingCount === 1 ? "" : "s"} remaining; {overdueCount} overdue. Active assignments appear first, with the earliest due dates at the top.</p>}
     {!loading && !error && nextPractice && <div className="module-action-row"><button type="button" aria-expanded={selectedId === nextPractice.id} onClick={() => selectPractice(selectedId === nextPractice.id ? "" : nextPractice.id)}>{selectedId === nextPractice.id ? "Close next practice" : `Start next practice: ${nextPractice.courseTitle}`}</button></div>}
@@ -150,13 +152,13 @@ export function MyTrainingWorkspace({ primaryHeading = false }: { primaryHeading
       {completionLoading && <p role="status">Loading completion history…</p>}
       {completionError && <p role="alert">{completionError}</p>}
       {!completionLoading && !completionError && completions.length === 0 && <p>No official training completions are recorded for your employee account.</p>}
-      {!completionLoading && !completionError && completions.length > 0 && <div className="admin-form">
+      {hasCompletions && <div className="admin-form">
         <label>Search completions
-          <input type="search" value={completionQuery} onChange={(event) => setCompletionQuery(event.target.value)} placeholder="Course title or code" />
+          <input id="training-completion-search" type="search" value={completionQuery} onChange={(event) => setCompletionQuery(event.target.value)} placeholder="Course title or code" />
         </label>
       </div>}
-      {!completionLoading && !completionError && completions.length > 0 && visibleCompletions.length === 0 && <p role="status">No completions match your search.</p>}
-      {!completionLoading && !completionError && visibleCompletions.length > 0 && <div className="table-wrap"><table>
+      {hasCompletions && visibleCompletions.length === 0 && <p role="status">No completions match your search.</p>}
+      {hasCompletions && visibleCompletions.length > 0 && <div className="table-wrap"><table>
         <thead><tr><th>Course</th><th>Completed</th><th>Result</th><th>Certificate</th></tr></thead>
         <tbody>{visibleCompletions.map((completion) => <tr key={completion.id}>
           <td>{completion.courseTitle} ({completion.courseCode})</td>
