@@ -52,4 +52,11 @@ describe("inventory receipt evidence UI boundary", () => {
     expect(workspace).toContain('barcodeValue: field("receiptBarcode") || null');
     expect(workspace).toMatch(/name="receiptBarcode"[^>]+onKeyDown=\{event => \{ if \(event\.key === "Enter"\) event\.preventDefault\(\); \}\}/);
   });
+
+  it("checks a failed receipt by its submitted material and lot number before allowing another submission", () => {
+    expect(workspace).toContain('if (!material && response.status >= 500)');
+    expect(workspace).toContain('if (kind === "receipt" && (locationUnavailable || unconfirmedReceipt)) return');
+    expect(workspace).toContain('lot.materialId === materialId && lot.lotNumber === lotNumber');
+    expect(workspace).toContain('openReceivedLot(match.id)');
+  });
 });

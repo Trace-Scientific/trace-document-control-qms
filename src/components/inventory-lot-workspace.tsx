@@ -31,7 +31,7 @@ const defaultLotFilters = {
   exactLotId: null as string | null,
 };
 
-async function readList<T>(url: string, signal: AbortSignal): Promise<T[]> {
+async function readList<T>(url: string, signal?: AbortSignal): Promise<T[]> {
   const response = await fetch(url, { cache: "no-store", signal });
   if (!response.ok) throw new Error("Inventory list unavailable");
   const { data } = await response.json();
@@ -56,6 +56,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [receivedReceipt, setReceivedReceipt] = useState<{ lotId: string; lotNumber: string }>();
+  const [unconfirmedReceipt, setUnconfirmedReceipt] = useState<{ materialId: string; lotNumber: string }>();
   const [receiptMaterialId, setReceiptMaterialId] = useState("");
   const [receiptSiteId, setReceiptSiteId] = useState("");
   const [receiptDepartmentId, setReceiptDepartmentId] = useState("");
@@ -375,10 +376,34 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
     }
   }
 
+  async function checkUnconfirmedReceipt() {
+    if (!canManage || saving || loading || !unconfirmedReceipt) return;
+    const { materialId, lotNumber } = unconfirmedReceipt;
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      const lots = await readList<RegisterLot>(`${lotsUrl}?materialId=${encodeURIComponent(materialId)}`);
+      const match = lots.find(lot => lot.materialId === materialId && lot.lotNumber === lotNumber);
+      setUnconfirmedReceipt(undefined);
+      if (match) {
+        openReceivedLot(match.id);
+        refresh();
+        setNotice("A matching lot exists. Review its details before submitting another receipt.");
+      } else {
+        setNotice("No matching lot was found. Check the receipt details before retrying.");
+      }
+    } catch {
+      setError("Could not check the receipt. Try checking again.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>, kind: "material" | "receipt") {
     event.preventDefault();
     if (!canManage || saving || loading || loadError) return;
-    if (kind === "receipt" && locationUnavailable) return;
+    if (kind === "receipt" && (locationUnavailable || unconfirmedReceipt)) return;
     const form = event.currentTarget;
     const data = new FormData(form);
     const field = (name: string) => String(data.get(name) ?? "").trim();
@@ -398,6 +423,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
       const response = await fetch(material ? materialsUrl : lotsUrl, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
       });
+      if (!material && response.status >= 500) throw new Error("The receipt could not be confirmed");
       if (!response.ok) {
         const body = await response.json().catch(() => null);
         setError(body?.error ?? (material ? "Could not register the material." : "Could not record the receipt."));
@@ -423,7 +449,11 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
       }
       refresh();
     } catch {
-      setError("The save could not be confirmed. Refresh the register and check for the record before retrying.");
+      if (material) {
+        setError("The save could not be confirmed. Refresh the register and check for the record before retrying.");
+      } else {
+        setUnconfirmedReceipt({ materialId: field("materialId"), lotNumber: field("lotNumber") });
+      }
     } finally {
       setSaving(false);
     }
@@ -491,10 +521,15 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
               <label>Unit of measure<input name="unitOfMeasure" maxLength={80} required={quantity !== ""} /></label>
               <GovernedEvidenceFilePicker key={receiptEvidenceRevision} name="evidenceFileId" domain="inventory" disabled={saving || loading || loadError} />
               {locationUnavailable && <p role="alert">The selected receipt location is unavailable. Select a current site and department or clear the selection.</p>}
-              <button type="submit" disabled={locationUnavailable}>Record receipt</button>
+              <button type="submit" disabled={locationUnavailable || Boolean(unconfirmedReceipt)}>Record receipt</button>
             </fieldset>
           </form>
         </details>
+        {unconfirmedReceipt && <div className="form-stack">
+          <p role="status">The receipt for lot {unconfirmedReceipt.lotNumber} could not be confirmed.</p>
+          <div><button type="button" className="secondary-button" disabled={saving || loading}
+            onClick={() => void checkUnconfirmedReceipt()}>Check receipt</button></div>
+        </div>}
         {receivedReceipt && <div className="form-stack">
           <p role="status">Lot {receivedReceipt.lotNumber} recorded as Received.</p>
           <div className="section-nav">

@@ -24,6 +24,8 @@ Managers can attach supporting files through the Inventory evidence picker. New 
 
 Use **Barcode (optional)** in **Receive lot** to assign a barcode as part of the receipt. A scanner can fill the field, and staff submit the receipt using the **Record receipt** button. The receipt and barcode assignment are recorded together with both audit events. If the barcode is already in use in the tenant, the receipt is rejected and the form remains available for correction.
 
+If a connection or server error leaves the receipt unconfirmed, choose **Check receipt** before resubmitting. Trace QMS looks up the submitted material and exact lot number. A matching record opens in the register for review. If the check finds nothing, the original form entries are still available. The check makes no inventory changes.
+
 After recording a receipt, choose **View received lot** to open the exact lot from the confirmation. This also works for backdated receipts and lots without a barcode. Use the lot’s existing review, stock, evidence, or label actions, or clear the filters to return to the full register.
 
 Choose **Open lot label** in the receipt confirmation to open the label panel for that same lot. Staff can assign a barcode if needed or explicitly issue a label when a barcode is already assigned. Opening the panel does not create a barcode assignment or label issuance.
