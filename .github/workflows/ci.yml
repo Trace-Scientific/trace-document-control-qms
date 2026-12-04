@@ -42,6 +42,8 @@ jobs:
         run: npx vitest run src/lib/equipment/worklist-postgres.integration.test.ts
       - name: Verify inventory receiving and tenant isolation
         run: npx vitest run src/lib/inventory/lot-register-postgres.integration.test.ts
+      - name: Verify assigned acknowledgment retrieval and signing
+        run: npx vitest run 'src/app/api/documents/acknowledgments/[assignmentId]/route-postgres.integration.test.ts'
 
   verify:
     # Keep browser PDF verification on a stable runner image.

@@ -37,6 +37,7 @@ required when those later controls are in the candidate scope.
 | UAT-10 | Administrator | Create a workflow-template version and activate it | Prior version is preserved; one version for the key is active |
 | UAT-11 | Reviewer/manager | Delegate an active stage and reassign another with reasons | Only eligible tenant users are accepted; notifications and audit events exist |
 | UAT-12 | Acknowledgment recipient | Complete an assigned acknowledgment with reauthentication | Completion and signature bind the exact effective version |
+| UAT-12a | Acknowledgment recipient | Use synthetic text-only, attachment-only and combined documents. For either attached document, attempt completion before verified retrieval, then retrieve the assignment attachment and complete with reauthentication. | Completion requires an assignment-scoped SHA-256-verified retrieval event for the current attachment. The completion audit links to that event. The employee’s separate acknowledgment is the signed reading attestation. |
 | UAT-13 | Administrator | Run overdue and notification recovery controls twice | Notifications are idempotent; recovery action is auditable |
 | UAT-14 | Cross-tenant user | Attempt document, task, and notification access by known identifiers | No tenant data is returned or changed |
 | UAT-15 | Auditor | Review lifecycle, workflow, signature, acknowledgment, and transfer history | Chronology and attribution are complete and immutable |

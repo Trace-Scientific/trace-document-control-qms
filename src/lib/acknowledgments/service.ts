@@ -63,6 +63,11 @@ export class AcknowledgmentService {
   }
 }
 export class AcknowledgmentValidationError extends Error {}
-export class AcknowledgmentConflictError extends Error { constructor() { super("The assignment changed; reload before acknowledging"); } }
+export class AcknowledgmentConflictError extends Error { constructor(message = "The assignment changed; reload before acknowledging") { super(message); } }
+export class AcknowledgmentAttachmentRequiredError extends AcknowledgmentConflictError {
+  constructor() {
+    super("Download the assigned attachment before acknowledging.");
+  }
+}
 export class AcknowledgmentReauthenticationError extends Error { constructor() { super("Reauthentication failed"); } }
 export class AcknowledgmentThrottledError extends Error { constructor() { super("Too many reauthentication attempts"); } }
