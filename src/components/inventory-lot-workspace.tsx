@@ -1,6 +1,6 @@
 "use client";
 
-import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type FormEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { InventoryBalanceRecord, MaterialLotStatus } from "@/lib/inventory/inventory";
 import { type CatalogMaterial, type LotBarcodeMatch, type LotExpirationFilter, type RegisterLot, filterLotRegister, receiptDispositionOptions, lotStatusLabels } from "@/lib/inventory/lot-register";
 import { availableReceiptDepartments, type ReceiptLocations } from "@/lib/inventory/receipt-locations";
@@ -86,6 +86,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   const sitesById = useMemo(() => new Map(inventory?.locations.sites.map(site => [site.id, site])), [inventory]);
   const departmentsById = useMemo(() => new Map(inventory?.locations.departments.map(department => [department.id, department])), [inventory]);
   const lotsById = useMemo(() => new Map(inventory?.lots.map(lot => [lot.id, lot])), [inventory]);
+  const receiptActionsDisabled = saving || loading || loadError || !receivedReceipt || !lotsById.has(receivedReceipt.lotId);
   const recordLot = lotRecordPanel ? lotsById.get(lotRecordPanel.lotId) : undefined;
   const recordMaterial = recordLot ? materialsById.get(recordLot.materialId) : undefined;
   const recordMaterialLabel = recordMaterial && `${recordMaterial.materialNumber} · ${recordMaterial.name}`;
@@ -166,7 +167,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
     if (view === "stock" && stockLotId) stockLotHeading.current?.focus();
   }, [view, stockLotId]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (view === "lots" && exactLotId) lotResults.current?.focus();
   }, [view, exactLotId]);
 
@@ -300,13 +301,17 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
     setPage(1);
   }
 
-  function openReceivedLot(lotId: string) {
+  function openReceivedLot(lotId: string, labelTrigger?: HTMLButtonElement) {
     setView("lots");
     setLotFilters({ ...defaultLotFilters, exactLotId: lotId });
     setPage(1);
     setDispositionLotId(current => current === lotId ? current : "");
-    setLotRecordPanel(current => current?.lotId === lotId ? current : undefined);
-    if (view === "lots" && exactLotId === lotId) lotResults.current?.focus();
+    if (labelTrigger) {
+      openLotRecord(lotId, "label", labelTrigger);
+    } else {
+      setLotRecordPanel(current => current?.lotId === lotId ? current : undefined);
+      if (view === "lots" && exactLotId === lotId) lotResults.current?.focus();
+    }
   }
 
   async function findLotByBarcode(event: FormEvent<HTMLFormElement>) {
@@ -465,9 +470,12 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
         </details>
         {receivedReceipt && <div className="form-stack">
           <p role="status">Lot {receivedReceipt.lotNumber} recorded as Received.</p>
-          <div><button type="button" className="secondary-button"
-            disabled={saving || loading || loadError || !lotsById.has(receivedReceipt.lotId)}
-            onClick={() => openReceivedLot(receivedReceipt.lotId)}>View received lot</button></div>
+          <div className="section-nav">
+            <button type="button" className="secondary-button" disabled={receiptActionsDisabled}
+              onClick={() => openReceivedLot(receivedReceipt.lotId)}>View received lot</button>
+            <button type="button" className="secondary-button" disabled={receiptActionsDisabled}
+              onClick={event => openReceivedLot(receivedReceipt.lotId, event.currentTarget)}>Open lot label</button>
+          </div>
         </div>}
         {notice && <p role="status">{notice}</p>}
         {error && <p role="alert">{error}</p>}

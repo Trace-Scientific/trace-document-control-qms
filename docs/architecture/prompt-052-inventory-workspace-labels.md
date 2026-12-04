@@ -26,6 +26,8 @@ Use **Barcode (optional)** in **Receive lot** to assign a barcode as part of the
 
 After recording a receipt, choose **View received lot** to open the exact lot from the confirmation. This also works for backdated receipts and lots without a barcode. Use the lot’s existing review, stock, evidence, or label actions, or clear the filters to return to the full register.
 
+Choose **Open lot label** in the receipt confirmation to open the label panel for that same lot. Staff can assign a barcode if needed or explicitly issue a label when a barcode is already assigned. Opening the panel does not create a barcode assignment or label issuance.
+
 Use **Receipt department** to filter by the department recorded on the lot, including inactive departments and lots without a department. Combine it with **Receipt site** to match both values as recorded at receipt.
 
 Use **Clear lot filters** to return to the first page of the unfiltered register. Saving a receipt also clears all lot filters so a previous search or filter does not hide the new receipt.
