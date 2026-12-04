@@ -30,6 +30,8 @@ export function MyAcknowledgments() {
   const [selected, setSelected] = useState<Assignment | null>(null);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"ALL" | Assignment["dueState"]>("ALL");
+  const [attachment, setAttachment] = useState<{ originalName: string; status: string } | null>(null);
+  const [downloaded, setDownloaded] = useState(false);
   const [content, setContent] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -75,23 +77,50 @@ export function MyAcknowledgments() {
 
   async function selectAssignment(item: Assignment) {
     setSelected(item);
+    setAttachment(null);
+    setDownloaded(false);
     setContent(null);
     setError("");
     setBusy(true);
-    const response = await fetch(`/api/documents/${encodeURIComponent(item.documentVersionId)}`, { credentials: "same-origin" }).catch(() => null);
+    const response = await fetch(`/api/documents/acknowledgments/${encodeURIComponent(item.assignmentId)}`, { credentials: "same-origin" }).catch(() => null);
     const body = await response?.json().catch(() => null);
-    const revision = body?.data?.selected;
-    if (response?.ok && revision?.id === item.documentVersionId && revision.contentHash === item.contentHash && typeof revision.contentText === "string" && revision.contentText.trim()) {
-      setContent(revision.contentText);
+    const revision = body?.data;
+    if (response?.ok && revision?.id === item.documentVersionId && revision.contentHash === item.contentHash && ((typeof revision.contentText === "string" && revision.contentText.trim()) || revision.file)) {
+      setContent(typeof revision.contentText === "string" ? revision.contentText : "");
+      setAttachment(revision.file ?? null);
     } else {
       setError("The exact assigned document content could not be loaded. Return to the queue and try again, or contact your document coordinator.");
     }
     setBusy(false);
   }
 
+  async function downloadAttachment() {
+    if (!selected || !attachment || busy) return;
+    setBusy(true);
+    setError("");
+    setDownloaded(false);
+    try {
+      const response = await fetch(`/api/documents/acknowledgments/${encodeURIComponent(selected.assignmentId)}?download=1`, { credentials: "same-origin" });
+      if (!response.ok) throw new Error("Download failed");
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = attachment.originalName;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+      setDownloaded(true);
+    } catch {
+      setError("The assigned attachment could not be downloaded. Retry or contact your document coordinator.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const canAcknowledge = content !== null && (!attachment || downloaded);
+
   async function complete(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!selected || !organizationId || busy || content === null) return;
+    if (!selected || !organizationId || busy || !canAcknowledge) return;
     const formElement = event.currentTarget;
     const form = new FormData(event.currentTarget);
     setBusy(true);
@@ -203,16 +232,23 @@ export function MyAcknowledgments() {
                     <dt>Content SHA-256</dt><dd><code>{selected.contentHash}</code></dd>
                   </dl>
                   {busy && content === null && <p role="status">Loading assigned revision…</p>}
-                  {content !== null && <section className="content-card"><h3>Assigned controlled content</h3><div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{content}</div></section>}
+                  {content !== null && content.trim() && <section className="content-card"><h3>Assigned controlled content</h3><div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{content}</div></section>}
+                  {attachment && <section className="content-card">
+                    <h3>Assigned controlled attachment</h3>
+                    <p>{attachment.originalName}</p>
+                    <button type="button" disabled={busy || attachment.status !== "AVAILABLE"} onClick={() => void downloadAttachment()}>Download assigned attachment</button>
+                    {attachment.status !== "AVAILABLE" && <p role="alert">Attachment unavailable. Contact your document coordinator.</p>}
+                    {downloaded && <p role="status">Attachment retrieved. Open and read the downloaded file before acknowledging.</p>}
+                  </section>}
                   <p><strong>Electronic acknowledgment meaning</strong><br />{meaning}</p>
                   <label>
-                    <input name="confirmed" type="checkbox" disabled={busy || content === null} required /> I confirm the acknowledgment meaning above.
+                    <input name="confirmed" type="checkbox" disabled={busy || !canAcknowledge} required /> I confirm the acknowledgment meaning above.
                   </label>
                   <label>
                     Re-enter your password
-                    <input name="password" disabled={busy || content === null} type="password" autoComplete="current-password" required maxLength={1024} />
+                    <input name="password" disabled={busy || !canAcknowledge} type="password" autoComplete="current-password" required maxLength={1024} />
                   </label>
-                  <button className="primary-button" type="submit" disabled={busy || content === null}>Record acknowledgment</button>
+                  <button className="primary-button" type="submit" disabled={busy || !canAcknowledge}>Record acknowledgment</button>
                 </form>
               )}
             </div>
