@@ -19,6 +19,7 @@ export function MyTrainingWorkspace({ primaryHeading = false }: { primaryHeading
   const [lessonLoading, setLessonLoading] = useState(false);
   const [lessonError, setLessonError] = useState("");
   const [completions, setCompletions] = useState<Completion[]>([]);
+  const [completionQuery, setCompletionQuery] = useState("");
   const [attempts, setAttempts] = useState<AssessmentAttempt[]>([]);
   const [historyRefresh, setHistoryRefresh] = useState(0);
   const [attemptLoading, setAttemptLoading] = useState(true);
@@ -27,6 +28,10 @@ export function MyTrainingWorkspace({ primaryHeading = false }: { primaryHeading
   const [completionError, setCompletionError] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const completionSearch = completionQuery.trim().toLowerCase();
+  const visibleCompletions = completions.filter(({ courseTitle, courseCode }) =>
+    courseTitle.toLowerCase().includes(completionSearch) || courseCode.toLowerCase().includes(completionSearch),
+  );
   useEffect(() => {
     const controller = new AbortController();
     void fetch("/api/training/my-assignments", { credentials: "same-origin", cache: "no-store", signal: controller.signal })
@@ -145,9 +150,15 @@ export function MyTrainingWorkspace({ primaryHeading = false }: { primaryHeading
       {completionLoading && <p role="status">Loading completion history…</p>}
       {completionError && <p role="alert">{completionError}</p>}
       {!completionLoading && !completionError && completions.length === 0 && <p>No official training completions are recorded for your employee account.</p>}
-      {!completionLoading && !completionError && completions.length > 0 && <div className="table-wrap"><table>
+      {!completionLoading && !completionError && completions.length > 0 && <div className="admin-form">
+        <label>Search completions
+          <input type="search" value={completionQuery} onChange={(event) => setCompletionQuery(event.target.value)} placeholder="Course title or code" />
+        </label>
+      </div>}
+      {!completionLoading && !completionError && completions.length > 0 && visibleCompletions.length === 0 && <p role="status">No completions match your search.</p>}
+      {!completionLoading && !completionError && visibleCompletions.length > 0 && <div className="table-wrap"><table>
         <thead><tr><th>Course</th><th>Completed</th><th>Result</th><th>Certificate</th></tr></thead>
-        <tbody>{completions.map((completion) => <tr key={completion.id}>
+        <tbody>{visibleCompletions.map((completion) => <tr key={completion.id}>
           <td>{completion.courseTitle} ({completion.courseCode})</td>
           <td>{formatDate(completion.completedAt)}</td>
           <td>{completion.result || "Not specified"}</td>
