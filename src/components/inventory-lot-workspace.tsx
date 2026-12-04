@@ -28,6 +28,7 @@ const defaultLotFilters = {
   departmentFilter: "",
   expirationFilter: "" as LotExpirationFilter | "",
   barcodeMatch: null as LotBarcodeMatch | null,
+  exactLotId: null as string | null,
 };
 
 async function readList<T>(url: string, signal: AbortSignal): Promise<T[]> {
@@ -54,6 +55,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [receivedReceipt, setReceivedReceipt] = useState<{ lotId: string; lotNumber: string }>();
   const [receiptMaterialId, setReceiptMaterialId] = useState("");
   const [receiptSiteId, setReceiptSiteId] = useState("");
   const [receiptDepartmentId, setReceiptDepartmentId] = useState("");
@@ -72,12 +74,13 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   const [stockLotId, setStockLotId] = useState<string | null>(null);
   const stockLotHeading = useRef<HTMLHeadingElement>(null);
   const lotRegisterTab = useRef<HTMLButtonElement>(null);
+  const lotResults = useRef<HTMLParagraphElement>(null);
   const stockBalancesTab = useRef<HTMLButtonElement>(null);
   const [stockQuery, setStockQuery] = useState("");
   const [stockSite, setStockSite] = useState("");
   const [stockAvailability, setStockAvailability] = useState("");
   const [lotFilters, setLotFilters] = useState(defaultLotFilters);
-  const { query, status, materialId, siteFilter, departmentFilter, expirationFilter, barcodeMatch } = lotFilters;
+  const { query, status, materialId, siteFilter, departmentFilter, expirationFilter, barcodeMatch, exactLotId } = lotFilters;
   const [page, setPage] = useState(1);
   const materialsById = useMemo(() => new Map(inventory?.materials.map(material => [material.id, material])), [inventory]);
   const sitesById = useMemo(() => new Map(inventory?.locations.sites.map(site => [site.id, site])), [inventory]);
@@ -126,11 +129,13 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   const siteUnavailable = Boolean(receiptSiteId && !sitesById.get(receiptSiteId)?.active);
   const departmentUnavailable = Boolean(receiptDepartmentId && !activeDepartments.some(department => department.id === receiptDepartmentId));
   const locationUnavailable = siteUnavailable || departmentUnavailable;
-  const visibleLots = inventory && !(barcodeMatch && (loading || loadError)) ? filterLotRegister(inventory.lots, materialsById, {
+  const exactLotSearch = Boolean(barcodeMatch || exactLotId);
+  const visibleLots = inventory && !(exactLotSearch && (loading || loadError)) ? filterLotRegister(inventory.lots, materialsById, {
     query, status, materialId, receiptSiteId: siteFilter === "unassigned" ? null : siteFilter,
     receiptDepartmentId: departmentFilter === "unassigned" ? null : departmentFilter || undefined,
     expiration: expirationFilter ? { kind: expirationFilter, today } : undefined,
     barcodeMatch,
+    exactLotId,
   }) : [];
   const pageCount = Math.max(1, Math.ceil(visibleLots.length / pageSize));
   const currentPage = Math.min(page, pageCount);
@@ -160,6 +165,10 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   useEffect(() => {
     if (view === "stock" && stockLotId) stockLotHeading.current?.focus();
   }, [view, stockLotId]);
+
+  useEffect(() => {
+    if (view === "lots" && exactLotId) lotResults.current?.focus();
+  }, [view, exactLotId]);
 
   const dispositionLot = inventory?.lots.find(lot => lot.id === dispositionLotId);
   const dispositionOptions = dispositionLot ? receiptDispositionOptions(dispositionLot.status, dispositionLot.expirationDate, today) : [];
@@ -282,13 +291,22 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   }
 
   function updateLotFilters(changes: Partial<typeof defaultLotFilters>) {
-    setLotFilters(current => ({ ...current, barcodeMatch: null, ...changes }));
+    setLotFilters(current => ({ ...current, barcodeMatch: null, exactLotId: null, ...changes }));
     setPage(1);
   }
 
   function clearLotFilters() {
     setLotFilters(defaultLotFilters);
     setPage(1);
+  }
+
+  function openReceivedLot(lotId: string) {
+    setView("lots");
+    setLotFilters({ ...defaultLotFilters, exactLotId: lotId });
+    setPage(1);
+    setDispositionLotId(current => current === lotId ? current : "");
+    setLotRecordPanel(current => current?.lotId === lotId ? current : undefined);
+    if (view === "lots" && exactLotId === lotId) lotResults.current?.focus();
   }
 
   async function findLotByBarcode(event: FormEvent<HTMLFormElement>) {
@@ -298,7 +316,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
     const barcodeValue = String(new FormData(form).get("barcode") ?? "").trim();
     if (!barcodeValue) return;
 
-    if (barcodeMatch) clearLotFilters();
+    if (exactLotSearch) clearLotFilters();
     setSaving(true);
     setError("");
     setNotice("");
@@ -343,6 +361,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
     setSaving(true);
     setError("");
     setNotice("");
+    setReceivedReceipt(undefined);
     try {
       const response = await fetch(material ? materialsUrl : lotsUrl, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
@@ -352,9 +371,9 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
         setError(body?.error ?? (material ? "Could not register the material." : "Could not record the receipt."));
         return;
       }
+      const body = await response.json().catch(() => null);
       form.reset();
       if (material) {
-        const body = await response.json().catch(() => null);
         if (typeof body?.data?.id === "string" && !receiptMaterialId) setReceiptMaterialId(body.data.id);
         setNotice("Material registered.");
       } else {
@@ -364,7 +383,11 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
         setReceiptDepartmentId("");
         setView("lots");
         clearLotFilters();
-        setNotice("Lot receipt recorded with status Received.");
+        if (typeof body?.data?.id === "string" && typeof body.data.lotNumber === "string") {
+          setReceivedReceipt({ lotId: body.data.id, lotNumber: body.data.lotNumber });
+        } else {
+          setNotice("Lot receipt recorded with status Received.");
+        }
       }
       refresh();
     } catch {
@@ -440,6 +463,12 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
             </fieldset>
           </form>
         </details>
+        {receivedReceipt && <div className="form-stack">
+          <p role="status">Lot {receivedReceipt.lotNumber} recorded as Received.</p>
+          <div><button type="button" className="secondary-button"
+            disabled={saving || loading || loadError || !lotsById.has(receivedReceipt.lotId)}
+            onClick={() => openReceivedLot(receivedReceipt.lotId)}>View received lot</button></div>
+        </div>}
         {notice && <p role="status">{notice}</p>}
         {error && <p role="alert">{error}</p>}
       </div>}
@@ -600,7 +629,10 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
               setInventory(current => current && ({ ...current, lots: current.lots.map(lot =>
                 lot.id === recordLot.id ? { ...lot, barcodeValue } : lot) }));
             }} />}
-          <p role="status">Showing {pageLots.length} of {visibleLots.length} matching lots</p>
+          <p role="status" ref={lotResults} tabIndex={-1}>
+            {exactLotId && pageLots.length === 1 ? `Showing received lot ${pageLots[0].lotNumber}.`
+              : `Showing ${pageLots.length} of ${visibleLots.length} matching lots`}
+          </p>
           {barcodeMatch && pageLots.length === 1 && <p>Filtered by barcode <strong>{barcodeMatch.barcodeValue}</strong></p>}
           <div className="table-wrap"><table aria-label="Lot register">
             <thead><tr>{["Lot number", "Material", "Status", "Received", "Receipt location", "Expires", "Quantity received", "Receipt evidence", "Actions"].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
@@ -643,7 +675,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
                   </td>
                 </tr>;
               })}
-              {pageLots.length === 0 && <tr><td colSpan={9}>{barcodeMatch && loading ? "Refreshing the matched lot…"
+              {pageLots.length === 0 && <tr><td colSpan={9}>{exactLotSearch && loading ? "Refreshing the matched lot…"
                 : inventory.lots.length === 0 ? "No lots have been received." : "No lots match these filters."}</td></tr>}
             </tbody>
           </table></div>

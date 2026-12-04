@@ -34,12 +34,14 @@ export function filterLotRegister(
     receiptDepartmentId?: string | null;
     expiration?: { kind: LotExpirationFilter; today: string };
     barcodeMatch?: LotBarcodeMatch | null;
+    exactLotId?: string | null;
   },
 ) {
   if (filters.barcodeMatch) {
     const { lotId, barcodeValue } = filters.barcodeMatch;
     return lots.filter(lot => lot.id === lotId && lot.barcodeValue === barcodeValue);
   }
+  if (filters.exactLotId) return lots.filter(lot => lot.id === filters.exactLotId);
   const query = filters.query.trim().toLowerCase();
   const expiration = filters.expiration;
   let through = "";
