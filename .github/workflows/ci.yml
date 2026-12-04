@@ -44,7 +44,8 @@ jobs:
         run: npx vitest run src/lib/inventory/lot-register-postgres.integration.test.ts
 
   verify:
-    runs-on: ubuntu-latest
+    # Keep browser PDF verification on a stable runner image.
+    runs-on: ubuntu-24.04
     env:
       DATABASE_URL: postgresql://postgres:postgres@localhost:5432/trace_qms
     services:
