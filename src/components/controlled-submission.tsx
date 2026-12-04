@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
+import { buildRoutePreview } from "../lib/documents/submission-route-preview";
 import { buildSubmissionReceipt } from "../lib/documents/submission-receipt";
 import { reviewerOptionIsAvailable, approverOptionIsAvailable } from "../lib/documents/workflow-ui";
 import { suggestPriorReviewers } from "../lib/documents/prior-review-routing";
@@ -233,6 +234,8 @@ export function ControlledSubmission() {
     }));
   }
 
+  const route = buildRoutePreview(stages, detail?.reviewers ?? [], approverId, approvers, confirmDirectApproval);
+
   return (
     <>
       <button
@@ -358,6 +361,16 @@ export function ControlledSubmission() {
                     Submission comment
                     <textarea name="comment" maxLength={4000} required />
                   </label>
+                  <section className="approval-box" aria-label="Review and approval route">
+                    <strong>Review and approval route</strong>
+                    <small>{detail.selected.documentNumber} · v{detail.selected.revisionLabel}</small>
+                    {route.reviews.length > 0 ? <ol>{route.reviews.map((stage, index) => (
+                      <li key={index}>Technical review · {stage.name || "Reviewer not selected"} · Due {stage.dueAt || "Not set"}</li>
+                    ))}</ol> : <p>{confirmDirectApproval ? "Direct to final approval (confirmed)" : "No technical review selected"}</p>}
+                    <p>Final approval · {route.approver || "Approver not selected"}</p>
+                    <small>Controlled release follows successful approval and applicable release requirements.</small>
+                    <p>{route.next ? `Next recipient: ${route.next}` : "Complete the routing selections to identify the next recipient."}</p>
+                  </section>
                   <button className="primary-button" type="submit" disabled={busy}>{busy ? "Submitting…" : "Submit controlled revision"}</button>
                 </form>
               )}
