@@ -43,6 +43,11 @@ describe("inventory receipt evidence UI boundary", () => {
     expect(workspace).toContain('openLotRecord(lotId, "label", labelTrigger)');
   });
 
+  it("opens disposition for the saved receipt only when it has review options", () => {
+    expect(workspace).toMatch(/receivedLot && receiptDispositionOptions\(receivedLot\.status, receivedLot\.expirationDate, today\)\.length > 0[\s\S]*?openDisposition\(receivedReceipt\.lotId, event\.currentTarget\);\s*\}\}>Review received lot/);
+    expect(workspace).toContain('onClick={event => openDisposition(lot.id, event.currentTarget)}>Review lot');
+  });
+
   it("submits the optional receipt barcode without submitting the form on a scanner's Enter suffix", () => {
     expect(workspace).toContain('barcodeValue: field("receiptBarcode") || null');
     expect(workspace).toMatch(/name="receiptBarcode"[^>]+onKeyDown=\{event => \{ if \(event\.key === "Enter"\) event\.preventDefault\(\); \}\}/);

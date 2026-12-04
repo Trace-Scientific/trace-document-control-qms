@@ -60,6 +60,8 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   const [receiptSiteId, setReceiptSiteId] = useState("");
   const [receiptDepartmentId, setReceiptDepartmentId] = useState("");
   const [dispositionLotId, setDispositionLotId] = useState("");
+  const dispositionHeading = useRef<HTMLHeadingElement>(null);
+  const dispositionTrigger = useRef<HTMLButtonElement>(null);
   const [lotRecordPanel, setLotRecordPanel] = useState<LotRecordPanel>();
   const lotRecordButton = useRef<HTMLButtonElement>(null);
   const [dispositionStatus, setDispositionStatus] = useState<MaterialLotStatus | "">("");
@@ -86,7 +88,8 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   const sitesById = useMemo(() => new Map(inventory?.locations.sites.map(site => [site.id, site])), [inventory]);
   const departmentsById = useMemo(() => new Map(inventory?.locations.departments.map(department => [department.id, department])), [inventory]);
   const lotsById = useMemo(() => new Map(inventory?.lots.map(lot => [lot.id, lot])), [inventory]);
-  const receiptActionsDisabled = saving || loading || loadError || !receivedReceipt || !lotsById.has(receivedReceipt.lotId);
+  const receivedLot = receivedReceipt && lotsById.get(receivedReceipt.lotId);
+  const receiptActionsDisabled = saving || loading || loadError || !receivedLot;
   const recordLot = lotRecordPanel ? lotsById.get(lotRecordPanel.lotId) : undefined;
   const recordMaterial = recordLot ? materialsById.get(recordLot.materialId) : undefined;
   const recordMaterialLabel = recordMaterial && `${recordMaterial.materialNumber} · ${recordMaterial.name}`;
@@ -171,7 +174,12 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
     if (view === "lots" && exactLotId) lotResults.current?.focus();
   }, [view, exactLotId]);
 
-  const dispositionLot = inventory?.lots.find(lot => lot.id === dispositionLotId);
+  useLayoutEffect(() => {
+    if (view === "lots" && dispositionLotId) dispositionHeading.current?.focus();
+  }, [view, exactLotId, dispositionLotId]);
+
+  const dispositionLot = lotsById.get(dispositionLotId);
+  const dispositionMaterial = dispositionLot && materialsById.get(dispositionLot.materialId);
   const dispositionOptions = dispositionLot ? receiptDispositionOptions(dispositionLot.status, dispositionLot.expirationDate, today) : [];
   const needsAcceptanceEvidence = dispositionStatus === "ACCEPTED" && !dispositionLot?.hasAcceptanceCertificate;
 
@@ -187,6 +195,25 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   function closeLotRecord() {
     setLotRecordPanel(undefined);
     const trigger = lotRecordButton.current;
+    (trigger?.isConnected ? trigger : lotRegisterTab.current)?.focus();
+  }
+
+  function openDisposition(lotId: string, trigger: HTMLButtonElement) {
+    dispositionTrigger.current = trigger;
+    if (dispositionLotId === lotId) {
+      dispositionHeading.current?.focus();
+      return;
+    }
+    setDispositionLotId(lotId);
+    setDispositionStatus("");
+    setDispositionReason("");
+  }
+
+  function cancelDisposition() {
+    setDispositionLotId("");
+    setDispositionStatus("");
+    setDispositionReason("");
+    const trigger = dispositionTrigger.current;
     (trigger?.isConnected ? trigger : lotRegisterTab.current)?.focus();
   }
 
@@ -475,6 +502,13 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
               onClick={() => openReceivedLot(receivedReceipt.lotId)}>View received lot</button>
             <button type="button" className="secondary-button" disabled={receiptActionsDisabled}
               onClick={event => openReceivedLot(receivedReceipt.lotId, event.currentTarget)}>Open lot label</button>
+            {receivedLot && receiptDispositionOptions(receivedLot.status, receivedLot.expirationDate, today).length > 0 &&
+              <button type="button" className="secondary-button" disabled={receiptActionsDisabled}
+                onClick={event => {
+                  openReceivedLot(receivedReceipt.lotId);
+                  setLotRecordPanel(undefined);
+                  openDisposition(receivedReceipt.lotId, event.currentTarget);
+                }}>Review received lot</button>}
           </div>
         </div>}
         {notice && <p role="status">{notice}</p>}
@@ -609,8 +643,10 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
             <button type="button" className="secondary-button" disabled={!Object.values(lotFilters).some(Boolean)}
               onClick={clearLotFilters}>Clear lot filters</button>
           </div>
-          {canManage && dispositionLot && <form className="card form-stack" onSubmit={event => void saveDisposition(event)}>
-            <h3>Disposition: {dispositionLot.lotNumber}</h3>
+          {canManage && dispositionLot && <form className="card form-stack" aria-labelledby="inventory-disposition-heading"
+            onSubmit={event => void saveDisposition(event)}>
+            <h3 id="inventory-disposition-heading" ref={dispositionHeading} tabIndex={-1}>Disposition: {dispositionLot.lotNumber}</h3>
+            {dispositionMaterial && <p>{dispositionMaterial.materialNumber} · {dispositionMaterial.name}</p>}
             <fieldset className="admin-form" disabled={saving || loading || loadError}>
               <label>New status<select required value={dispositionStatus} onChange={event => setDispositionStatus(event.target.value as MaterialLotStatus | "")}>
                 <option value="">Select disposition</option>
@@ -624,7 +660,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
               <button type="submit" disabled={!dispositionStatus || !dispositionOptions.includes(dispositionStatus) || !dispositionReason.trim()}>
                 {dispositionStatus === "ACCEPTED" ? "Accept lot" : "Record disposition"}
               </button>
-              <button type="button" className="secondary-button" onClick={() => { setDispositionLotId(""); setDispositionStatus(""); setDispositionReason(""); }}>Cancel</button>
+              <button type="button" className="secondary-button" onClick={cancelDisposition}>Cancel</button>
             </fieldset>
           </form>}
           {recordLot && lotRecordPanel?.kind === "certificate" && <InventoryAcceptanceCertificate key={recordLot.id}
@@ -679,7 +715,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
                       onClick={event => openLotRecord(lot.id, "label", event.currentTarget)}>Lot label</button>}
                     {canManage && receiptDispositionOptions(lot.status, lot.expirationDate, today).length > 0 &&
                       <button type="button" disabled={saving || loading || loadError}
-                        onClick={() => { setDispositionLotId(lot.id); setDispositionStatus(""); setDispositionReason(""); }}>Review lot</button>}
+                        onClick={event => openDisposition(lot.id, event.currentTarget)}>Review lot</button>}
                   </td>
                 </tr>;
               })}
