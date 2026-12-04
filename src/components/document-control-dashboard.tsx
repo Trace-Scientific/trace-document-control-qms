@@ -413,7 +413,10 @@ export function DocumentControlDashboard({
     command: "SUBMIT" | "MAKE_EFFECTIVE",
     reason?: string,
   ) {
-    if (!detail) return;
+    if (!detail || submitting) return;
+    const revisionId = detail.selected.id;
+    if (command === "MAKE_EFFECTIVE" && (detail.selected.status !== "APPROVED" || detail.selected.effectiveAt)) return;
+    setDetailError("");
     setSubmitting(true);
     const response = await fetch("/api/documents/commands", {
         method: "POST",
@@ -425,17 +428,21 @@ export function DocumentControlDashboard({
           expectedLockVersion: detail.selected.lockVersion,
           reason,
         }),
-      }),
-      body = await response.json().catch(() => null);
+      }).catch(() => null),
+      body = await response?.json().catch(() => null);
     setSubmitting(false);
+    if (!response || response.status >= 500 || (response.ok && !body?.data)) {
+      setDetailError("Lifecycle outcome could not be confirmed. Reopen the revision and verify its status before retrying.");
+      return;
+    }
     if (!response.ok) {
       setDetailError(body?.error || "The lifecycle action failed.");
       return;
     }
-    await loadDetail(detail.selected.id);
+    await loadDetail(revisionId);
     setDocumentReload((value) => value + 1);
     setNotice(
-      `Document ${command.toLowerCase().replace("_", " ")} completed with audit evidence.`,
+      command === "MAKE_EFFECTIVE" ? "Revision made effective. Use acknowledgment distribution to assign employees who must read it." : "Document submitted with audit evidence.",
     );
   }
   async function saveDraft(event: FormEvent<HTMLFormElement>) {
@@ -1506,6 +1513,8 @@ export function DocumentControlDashboard({
                   </div>
                 )}
               </section>
+              {detail.selected.status === "APPROVED" && <div className="notice"><strong>{detail.selected.effectiveAt ? "Scheduled for release" : "Approved — awaiting controlled release"}</strong><p>{detail.selected.effectiveAt ? `Scheduled effective date: ${new Date(detail.selected.effectiveAt).toLocaleString()}` : "Making this revision effective releases it for operational use and supersedes any prior current revision. Employee acknowledgment distribution is a separate action."}</p></div>}
+              {detail.selected.status === "EFFECTIVE" && <div className="notice"><strong>Effective controlled revision</strong><p>Effective: {detail.selected.effectiveAt ? new Date(detail.selected.effectiveAt).toLocaleString() : "Date not recorded"}. Use acknowledgment distribution for required employee read-and-understand assignments.</p></div>}
               <div className="detail-actions">
                 <span>
                   Only actions valid for this state and your permissions are
@@ -1559,10 +1568,10 @@ export function DocumentControlDashboard({
                     live?.capabilities.canMakeDocumentsEffective && (
                       <button
                         className="primary-button"
-                        disabled={submitting}
+                        disabled={submitting || Boolean(detail.selected.effectiveAt)}
                         onClick={() => runCommand("MAKE_EFFECTIVE")}
                       >
-                        Make effective
+                        {detail.selected.effectiveAt ? "Effectiveness scheduled" : "Make effective now"}
                       </button>
                     )}
                 </div>

@@ -29,6 +29,7 @@ export function AcknowledgmentDistribution() {
       setError(response.status === 403 ? "Acknowledgment distribution requires document-distribution access." : body?.error || "Unable to load distribution options.");
       return;
     }
+    if (!Array.isArray(body?.data?.documents) || !Array.isArray(body?.data?.roles)) { setOptions(null); setError("Distribution options could not be loaded. Reopen the panel to retry."); return; }
     setOptions(body.data as Options);
   }
 
@@ -40,6 +41,7 @@ export function AcknowledgmentDistribution() {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy || !options) return;
     const form = new FormData(event.currentTarget);
     setBusy(true);
     setError("");
@@ -55,11 +57,12 @@ export function AcknowledgmentDistribution() {
     }).catch(() => null);
     if (!response) {
       setBusy(false);
-      setError("Unable to reach the server. Check your connection and try again.");
+      setError("Assignment outcome could not be confirmed. Check existing acknowledgment assignments before retrying.");
       return;
     }
     const body = await response.json().catch(() => null);
     setBusy(false);
+    if (response.status >= 500 || (response.ok && (!Number.isInteger(body?.data?.created) || !Number.isInteger(body?.data?.skippedExisting)))) { setError("Assignment outcome could not be confirmed. Check existing acknowledgment assignments before retrying."); return; }
     if (!response.ok) {
       setError(body?.error || "Unable to assign the acknowledgment audience.");
       return;
@@ -90,21 +93,21 @@ export function AcknowledgmentDistribution() {
                 <form className="approval-box" onSubmit={submit}>
                   <label>
                     Effective document version
-                    <select name="versionId" required defaultValue="">
+                    <select disabled={busy} name="versionId" required defaultValue="">
                       <option value="" disabled>Select an effective version</option>
                       {options.documents.map((doc) => <option key={doc.versionId} value={doc.versionId}>{doc.documentNumber} · v{doc.revisionLabel} · {doc.title}</option>)}
                     </select>
                   </label>
                   <label>
                     Role audience
-                    <select name="roleId" required defaultValue="">
+                    <select disabled={busy} name="roleId" required defaultValue="">
                       <option value="" disabled>Select a role</option>
                       {options.roles.map((role) => <option key={role.id} value={role.id}>{role.name} · {role.memberCount} active member{role.memberCount === 1 ? "" : "s"}</option>)}
                     </select>
                   </label>
                   <label>
                     Due date
-                    <input name="dueAt" type="datetime-local" required />
+                    <input disabled={busy} name="dueAt" type="datetime-local" required />
                   </label>
                   <button className="primary-button" type="submit" disabled={busy || !options.roles.length || !options.documents.length}>Assign role audience</button>
                 </form>
