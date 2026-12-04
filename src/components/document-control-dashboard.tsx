@@ -10,6 +10,8 @@ import {
 import { diffLines } from "@/lib/documents/diff";
 import { AccessAdministration } from "./access-administration";
 import { ControlledFiles } from "./controlled-files";
+import { ReviewQueueWorkspace } from "./review-queue-workspace";
+import { DashboardVisibilityGate } from "./dashboard-visibility-gate";
 
 type ApiStatus =
   | "DRAFT"
@@ -382,23 +384,27 @@ export function DocumentControlDashboard({
     setCursorHistory([]);
   }
   async function loadDetail(versionId: string) {
-    if (!live) return;
     setDetailLoading(true);
     setDetailError("");
-    const response = await fetch(`/api/documents/${versionId}`, {
+    try {
+      const response = await fetch(`/api/documents/${encodeURIComponent(versionId)}`, {
         credentials: "same-origin",
-      }),
-      body = await response.json().catch(() => null);
-    setDetailLoading(false);
-    if (!response.ok) {
-      setDetailError(body?.error || "Unable to load document detail");
-      return;
+      });
+      const body = await response.json().catch(() => null);
+      if (!response.ok || !body?.data) {
+        setDetailError(body?.error || "Unable to load document detail");
+        return;
+      }
+      setDetail(body.data);
+      setCompareId(
+        body.data.versions.find((row: DetailVersion) => row.id !== versionId)
+          ?.id || "",
+      );
+    } catch {
+      setDetailError("Unable to load document detail");
+    } finally {
+      setDetailLoading(false);
     }
-    setDetail(body.data);
-    setCompareId(
-      body.data.versions.find((row: DetailVersion) => row.id !== versionId)
-        ?.id || "",
-    );
   }
   async function runCommand(
     command: "SUBMIT" | "MAKE_EFFECTIVE",
@@ -743,6 +749,7 @@ export function DocumentControlDashboard({
       : [];
   return (
     <div className="app-shell">
+      {!trainingHome && <DashboardVisibilityGate activeView={view} />}
       <aside className={`sidebar ${mobileNav ? "sidebar-open" : ""}`}>
         <div className="brand">
           <div className="brand-mark">
@@ -1135,71 +1142,11 @@ export function DocumentControlDashboard({
             </section>
             </>
           )}
-          {view === "Review queue" && (
-            <section className="panel documents-panel">
-              <div className="panel-header">
-                <div>
-                  <h2>Periodic review queue</h2>
-                  <p>Only current effective versions are shown</p>
-                </div>
-                <span className="count-pill">{live?.reviews.length ?? 0}</span>
-              </div>
-              {live?.capabilities.canManageReviews ? (
-                <div className="table-wrap">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Document</th>
-                        <th>Version</th>
-                        <th>Review due</th>
-                        <th>Status</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {live.reviews.map((review) => (
-                        <tr key={review.id}>
-                          <td>
-                            <a href="#">{review.title}</a>
-                            <span>{review.documentNumber}</span>
-                          </td>
-                          <td>v{review.revisionLabel}</td>
-                          <td className={review.overdue ? "due" : ""}>
-                            {date(review.dueAt)}
-                          </td>
-                          <td>
-                            <span
-                              className={`status ${review.overdue ? "status-review-due" : "status-effective"}`}
-                            >
-                              <span />
-                              {review.overdue ? "Overdue" : "Scheduled"}
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                  {!live.reviews.length && (
-                    <div className="empty-state">
-                      <Icon name="check" />
-                      <strong>No outstanding reviews</strong>
-                      <span>
-                        All current effective versions are within schedule.
-                      </span>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="permission-state">
-                  <Icon name="shield" />
-                  <strong>Review management access required</strong>
-                  <span>
-                    Your account cannot view the organization-wide periodic
-                    review queue.
-                  </span>
-                </div>
-              )}
-            </section>
-          )}
+          <ReviewQueueWorkspace
+            active={view === "Review queue"}
+            documentLoading={detailLoading}
+            onOpenDocument={loadDetail}
+          />
           {view === "Administration" && (
             <div className="admin-stack">
             {live?.capabilities.canManageAccess && <AccessAdministration />}
@@ -1730,6 +1677,9 @@ export function DocumentControlDashboard({
             </div>
           </div>
         </div>
+      )}
+      {!detail && detailError && (
+        <div className="loading-toast" role="alert">{detailError}</div>
       )}
       {detailLoading && !detail && (
         <div className="loading-toast" role="status">

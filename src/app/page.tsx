@@ -1,7 +1,6 @@
 import { EquipmentOperationsWorkspace } from "@/components/equipment-operations-workspace";
 import { InventoryLotWorkspace } from "@/components/inventory-lot-workspace";
 import { DocumentControlDashboard } from "@/components/document-control-dashboard";
-import { DashboardVisibilityGate } from "@/components/dashboard-visibility-gate";
 import { LifecycleOperations } from "@/components/lifecycle-operations";
 import { ApprovalOperations } from "@/components/approval-operations";
 import { ControlledSubmission } from "@/components/controlled-submission";
@@ -263,7 +262,6 @@ export default async function HomePage() {
       <nav aria-label="Employee training" style={{ padding: "0.75rem 1.5rem" }}>
         <a href="/my-training">My Training — view my assigned courses</a>
       </nav>
-      <DashboardVisibilityGate />
       <DocumentControlDashboard
         developmentPreview={developmentPreview}
         operationalWorkspaces={operationalWorkspaces}
