@@ -246,8 +246,9 @@ function mapDocument(row: DocumentApiRow): DocumentRow {
 
 export function DocumentControlDashboard({
   developmentPreview = false,
+  trainingHome = false,
   operationalWorkspaces,
-}: Readonly<{ developmentPreview?: boolean; operationalWorkspaces?: ReactNode }>) {
+}: Readonly<{ developmentPreview?: boolean; trainingHome?: boolean; operationalWorkspaces?: ReactNode }>) {
   const router = useRouter();
   const [documents, setDocuments] = useState(initialDocuments),
     [documentTypes, setDocumentTypes] = useState<DocumentTypeOption[]>([]),
@@ -766,7 +767,7 @@ export function DocumentControlDashboard({
             <Icon name="chevron" />
           </button>
         </div>
-        <nav aria-label="Primary navigation">
+        {!trainingHome && <nav aria-label="Primary navigation">
           {nav.map((item) => (
             <button
               key={item.label}
@@ -781,11 +782,11 @@ export function DocumentControlDashboard({
               {item.label === "Review queue" && overdue > 0 && <b>{overdue}</b>}
             </button>
           ))}
-        </nav>
+        </nav>}
         <div className="sidebar-foot">
           <a
             className="sidebar-help-link"
-            href={`/help?context=${encodeURIComponent(view.toLowerCase().replaceAll(" ", "-"))}`}
+            href={`/help?context=${trainingHome ? "training" : encodeURIComponent(view.toLowerCase().replaceAll(" ", "-"))}`}
           >
             Help Center
           </a>
@@ -817,14 +818,14 @@ export function DocumentControlDashboard({
           >
             <Icon name="menu" />
           </button>
-          <div className="global-search">
+          {!trainingHome && <div className="global-search">
             <Icon name="search" />
             <input
               aria-label="Global search"
               placeholder="Search QMS records"
             />
             <kbd>⌘ K</kbd>
-          </div>
+          </div>}
           <button
             className="icon-button"
             aria-label={`${unread} unread notifications`}
@@ -885,6 +886,7 @@ export function DocumentControlDashboard({
               REGULATED USE
             </div>
           )}
+          {!trainingHome && <>
           <div className="preview-banner">
             <span>
               {live ? "AUTHENTICATED WORKSPACE" : "VALIDATION WORKSPACE"}
@@ -1316,6 +1318,7 @@ export function DocumentControlDashboard({
             </section>
             </div>
           )}
+          </>}
           {operationalWorkspaces}
         </main>
       </div>

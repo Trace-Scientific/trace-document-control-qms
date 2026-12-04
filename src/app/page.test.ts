@@ -1,0 +1,94 @@
+import React, { type ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { hashOpaqueToken } from "@/lib/security/crypto";
+import HomePage from "./page";
+
+const { getCookie, findSession, findEmployee } = vi.hoisted(() => ({
+  getCookie: vi.fn(),
+  findSession: vi.fn(),
+  findEmployee: vi.fn(),
+}));
+
+vi.mock("next/headers", () => ({ cookies: async () => ({ get: getCookie }) }));
+vi.mock("next/navigation", () => ({
+  redirect: (path: string) => { throw new Error(`Redirect to ${path}`); },
+  useRouter: () => ({ replace: vi.fn(), refresh: vi.fn() }),
+}));
+vi.mock("@/lib/db", () => ({ db: { session: { findUnique: findSession }, $queryRaw: findEmployee } }));
+vi.mock("@/components/document-control-dashboard", () => ({
+  DocumentControlDashboard: ({ trainingHome, operationalWorkspaces }: {
+    trainingHome?: boolean;
+    operationalWorkspaces: ReactNode;
+  }) => trainingHome ? operationalWorkspaces : React.createElement("h1", null, "Documents"),
+}));
+vi.mock("@/components/my-training-workspace", () => ({
+  MyTrainingWorkspace: ({ primaryHeading }: { primaryHeading?: boolean }) =>
+    React.createElement(primaryHeading ? "h1" : "h2", null, "My Training"),
+}));
+vi.mock("@/components/dashboard-visibility-gate", () => ({ DashboardVisibilityGate: () => null }));
+
+const token = "synthetic-training-home-session";
+const organizationId = "b11d8713-5f75-4d98-a510-01b0d0547974";
+const userId = "0e683beb-1fb0-4a80-b7b1-c955e45ba2ef";
+const session = {
+  organizationId,
+  userId,
+  tokenHash: hashOpaqueToken(token),
+  idleExpiresAt: new Date("2099-01-01"),
+  absoluteExpiresAt: new Date("2099-01-01"),
+  revokedAt: null,
+  user: { status: "ACTIVE", roles: [] },
+};
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  vi.stubGlobal("React", React);
+  getCookie.mockReturnValue({ value: token });
+  findSession.mockResolvedValue(session);
+  findEmployee.mockResolvedValue([{ id: "active-employee" }]);
+});
+
+afterEach(() => vi.unstubAllGlobals());
+
+it("shows My Training first for an active tenant-linked learner without workspace permissions", async () => {
+  expect(renderToStaticMarkup(await HomePage())).toContain("<h1>My Training</h1>");
+  expect(findEmployee).toHaveBeenCalledWith(expect.any(Array), organizationId, userId);
+});
+
+it("keeps the usual workspace for a linked user with another workspace permission", async () => {
+  findSession.mockResolvedValue({
+    ...session,
+    user: { ...session.user, roles: [{ role: { permissions: [{ permission: { key: "inventory.read" } }] } }] },
+  });
+  expect(renderToStaticMarkup(await HomePage())).toContain("<h1>Documents</h1>");
+  expect(findEmployee).not.toHaveBeenCalled();
+});
+
+it("keeps the usual workspace when there is no active employee link", async () => {
+  findEmployee.mockResolvedValue([]);
+  expect(renderToStaticMarkup(await HomePage())).toContain("<h1>Documents</h1>");
+});
+
+it("redirects unauthenticated sessions before checking employee links", async () => {
+  getCookie.mockReturnValue(undefined);
+  await expect(HomePage()).rejects.toThrow("Redirect to /login");
+  expect(findEmployee).not.toHaveBeenCalled();
+});
+
+it("renders training with account controls and excludes the document dashboard", async () => {
+  const { DocumentControlDashboard } = await vi.importActual<typeof import("@/components/document-control-dashboard")>(
+    "@/components/document-control-dashboard",
+  );
+  const markup = renderToStaticMarkup(React.createElement(DocumentControlDashboard, {
+    trainingHome: true,
+    operationalWorkspaces: React.createElement("h1", null, "My Training"),
+  }));
+  expect(markup).toContain("<h1>My Training</h1>");
+  expect(markup).toContain("Sign out");
+  expect(markup).toContain("unread notifications");
+  expect(markup).toContain("/help?context=training");
+  expect(markup).not.toContain("Controlled documents");
+  expect(markup).not.toContain("Workspace summary");
+  expect(markup).not.toContain("Primary navigation");
+});

@@ -53,9 +53,30 @@ export default async function HomePage() {
   });
   if (!session || !validateSession(token, session).valid || session.user.status !== "ACTIVE") redirect("/login");
 
-  const visibility = workspaceVisibility(
-    session.user.roles.flatMap(({ role }) => role.permissions.map(({ permission }) => permission.key)),
+  const permissionKeys = session.user.roles.flatMap(({ role }) => role.permissions.map(({ permission }) => permission.key));
+  const developmentPreview = process.env.DEPLOYMENT_TIER === "development-preview";
+  const securityNavigation = process.env.QMS_MFA_ENROLLMENT_ENABLED === "true" && (
+    <nav aria-label="Account security" style={{ padding: "0.75rem 1.5rem" }}>
+      <a href="/settings/security">Set up authenticator security</a>
+    </nav>
   );
+  if (permissionKeys.length === 0) {
+    const [employee] = await db.$queryRaw<{ id: string }[]>`
+      SELECT e."id"
+      FROM "TrainingEmployeeUserLink" l
+      JOIN "Employee" e ON e."organizationId" = l."organizationId" AND e."id" = l."employeeId"
+      WHERE l."organizationId" = ${session.organizationId}::uuid
+        AND l."userId" = ${session.userId}::uuid AND e."status" = 'ACTIVE'
+    `;
+    if (employee) {
+      return <>
+        {securityNavigation}
+        <DocumentControlDashboard developmentPreview={developmentPreview} trainingHome
+          operationalWorkspaces={<MyTrainingWorkspace primaryHeading />} />
+      </>;
+    }
+  }
+  const visibility = workspaceVisibility(permissionKeys);
   const today = new Date().toISOString().slice(0, 10);
 
   const documentLaunchers = (
@@ -238,17 +259,13 @@ export default async function HomePage() {
 
   return (
     <>
-      {process.env.QMS_MFA_ENROLLMENT_ENABLED === "true" && (
-        <nav aria-label="Account security" style={{ padding: "0.75rem 1.5rem" }}>
-          <a href="/settings/security">Set up authenticator security</a>
-        </nav>
-      )}
+      {securityNavigation}
       <nav aria-label="Employee training" style={{ padding: "0.75rem 1.5rem" }}>
         <a href="/my-training">My Training — view my assigned courses</a>
       </nav>
       <DashboardVisibilityGate />
       <DocumentControlDashboard
-        developmentPreview={process.env.DEPLOYMENT_TIER === "development-preview"}
+        developmentPreview={developmentPreview}
         operationalWorkspaces={operationalWorkspaces}
       />
     </>
