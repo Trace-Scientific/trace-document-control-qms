@@ -20,6 +20,8 @@ Open **Laboratory operations → Inventory** with `inventory.read` to browse the
 
 Users who also have `inventory.manage` can register materials and record receipts against active materials. The receipt form records the lot number, receipt date, optional expiration date, optional quantity and unit, and optional site and department. Active departments are filtered by the selected active site. When the site is blank, active departments without a site can be selected. The lot register shows the recorded location and can filter by site, including historical sites and lots with no site assigned.
 
+From **Material catalog**, choose **Receive lot** on an active material to open the receipt form with that material selected. If receipt details are already entered for a different material, the form keeps the current entries and asks staff to review them before changing the material.
+
 Managers can attach supporting files through the Inventory evidence picker. New lots enter **Received** status. The receipt service validates the location and records it in the receipt audit event. A receipt with a positive quantity posts stock at that recorded location when the lot is accepted with a governed acceptance certificate.
 
 Use **Barcode (optional)** in **Receive lot** to assign a barcode as part of the receipt. A scanner can fill the field, and staff submit the receipt using the **Record receipt** button. The receipt and barcode assignment are recorded together with both audit events. If the barcode is already in use in the tenant, the receipt is rejected and the form remains available for correction.

@@ -60,6 +60,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   const [receiptMaterialId, setReceiptMaterialId] = useState("");
   const [receiptSiteId, setReceiptSiteId] = useState("");
   const [receiptDepartmentId, setReceiptDepartmentId] = useState("");
+  const receiptForm = useRef<HTMLFormElement>(null);
   const [dispositionLotId, setDispositionLotId] = useState("");
   const dispositionHeading = useRef<HTMLHeadingElement>(null);
   const dispositionTrigger = useRef<HTMLButtonElement>(null);
@@ -400,6 +401,28 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
     }
   }
 
+  function receiveCatalogMaterial(material: CatalogMaterial) {
+    const form = receiptForm.current;
+    const disclosure = form?.closest("details");
+    if (!canManage || saving || loading || loadError || unconfirmedReceipt || material.status !== "ACTIVE" || !form || !disclosure) return;
+
+    disclosure.open = true;
+    const draft = new FormData(form);
+    const hasReceiptDetails = receiptSiteId || receiptDepartmentId || draft.get("receivedAt") !== today ||
+      ["lotNumber", "receiptBarcode", "expirationDate", "quantityReceived", "unitOfMeasure", "evidenceFileId"]
+        .some(field => Boolean(draft.get(field)));
+    if (receiptMaterialId !== material.id && hasReceiptDetails) {
+      setNotice("Receipt details are already entered. Review them before changing the material.");
+      form.querySelector<HTMLSelectElement>('[name="materialId"]')?.focus();
+      return;
+    }
+    setReceiptMaterialId(material.id);
+    setReceivedReceipt(undefined);
+    setNotice("");
+    setError("");
+    form.querySelector<HTMLInputElement>('[name="lotNumber"]')?.focus();
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>, kind: "material" | "receipt") {
     event.preventDefault();
     if (!canManage || saving || loading || loadError) return;
@@ -483,7 +506,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
         <details className="card">
           <summary>Receive lot</summary>
           {activeMaterials.length === 0 && <p>Register an active material before receiving a lot.</p>}
-          <form onSubmit={event => void submit(event, "receipt")}>
+          <form ref={receiptForm} onSubmit={event => void submit(event, "receipt")}>
             <fieldset className="admin-form" disabled={saving || loading || loadError || activeMaterials.length === 0}
               aria-label="Receive lot">
               <label>Material
@@ -764,13 +787,18 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
             <button type="button" disabled={currentPage === pageCount} onClick={() => setPage(currentPage + 1)}>Next</button>
           </div>}
         </> : <div className="table-wrap"><table aria-label="Material catalog">
-          <thead><tr>{["Material number", "Name", "Manufacturer", "Catalog number", "Status"].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
+          <thead><tr>{["Material number", "Name", "Manufacturer", "Catalog number", "Status"].map(label => <th key={label} scope="col">{label}</th>)}
+            {canManage && <th scope="col">Actions</th>}</tr></thead>
           <tbody>
             {inventory.materials.map(material => <tr key={material.id}>
               <th scope="row">{material.materialNumber}</th><td>{material.name}</td><td>{material.manufacturer ?? "—"}</td>
               <td>{material.catalogNumber ?? "—"}</td><td>{material.status === "ACTIVE" ? "Active" : "Inactive"}</td>
+              {canManage && <td>{material.status === "ACTIVE" && <button type="button" className="secondary-button"
+                aria-label={`Receive lot for ${material.materialNumber} · ${material.name}`}
+                disabled={saving || loading || loadError || Boolean(unconfirmedReceipt)}
+                onClick={() => receiveCatalogMaterial(material)}>Receive lot</button>}</td>}
             </tr>)}
-            {inventory.materials.length === 0 && <tr><td colSpan={5}>No materials have been registered.</td></tr>}
+            {inventory.materials.length === 0 && <tr><td colSpan={canManage ? 6 : 5}>No materials have been registered.</td></tr>}
           </tbody>
         </table></div>}
       </div>}
