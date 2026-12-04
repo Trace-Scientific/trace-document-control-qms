@@ -24,6 +24,8 @@ From **Material catalog**, choose **Receive lot** on an active material to open 
 
 Use **Search materials** in the catalog to find a material by number, name, manufacturer, or catalog number. The search includes active and inactive materials. Clear the search field to see the full catalog.
 
+Choose **View lots** on an active or inactive material to open the lot register filtered to that material. Use the register filters to narrow the results further. Returning to **Material catalog** keeps the catalog search.
+
 Managers can attach supporting files through the Inventory evidence picker. New lots enter **Received** status. The receipt service validates the location and records it in the receipt audit event. A receipt with a positive quantity posts stock at that recorded location when the lot is accepted with a governed acceptance certificate.
 
 Use **Barcode (optional)** in **Receive lot** to assign a barcode as part of the receipt. A scanner can fill the field, and staff submit the receipt using the **Record receipt** button. The receipt and barcode assignment are recorded together with both audit events. If the barcode is already in use in the tenant, the receipt is rejected and the form remains available for correction.
