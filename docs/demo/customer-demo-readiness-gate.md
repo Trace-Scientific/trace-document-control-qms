@@ -61,6 +61,8 @@ An administrator linked the fictional Taylor Demo account to its active employee
 
 **Automated PDF verification on November 23, 2026.** [GitHub Actions run 45248866166](https://github.com/Trace-Scientific/trace-document-control-qms/actions/runs/45248866166) printed a synthetic response from the certificate route through headless Chrome. The PDF had one page, included all completion fields and the record reference, and omitted the print control. The live desktop print check and the broader Stage C acceptance checks are still open.
 
+**Live completion search on December 4, 2026.** The deployed [PR #710](https://github.com/Trace-Scientific/trace-document-control-qms/pull/710) was verified in Taylor Demo’s account. In **My Training → Official training completion history**, searching `hipaa` by title or `demo-bbp` by course code left one matching completion with its **Print certificate** link. An unmatched search showed a no-results message, and clearing the search restored both rows. This check covered search and link visibility.
+
 ## Commercial launch gates (separate from demo)
 Complete release traceability, critical-workflow UAT, backup/restore exercise, documented residual risks, controlled User Manual release, customer onboarding and subscription verification, and final quality/security/product approvals. A Railway SUCCESS deployment is not validation approval.
 
