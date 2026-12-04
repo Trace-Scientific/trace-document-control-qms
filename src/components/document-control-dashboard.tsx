@@ -1,5 +1,8 @@
 "use client";
 
+import { ReviewDecisionForm } from "./review-decision-form";
+import { reviewOutcomeMessage } from "../lib/documents/review-outcome-message";
+
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { Icon, type IconName } from "./icon";
@@ -590,40 +593,30 @@ export function DocumentControlDashboard({
   async function decideReview(
     taskId: string,
     decision: "ACCEPT" | "REQUEST_CHANGES",
+    comment: string,
   ) {
-    if (!detail) return;
-    const comment = window.prompt(
-      decision === "ACCEPT"
-        ? "Enter your review comment"
-        : "Describe the required changes",
-    );
-    if (!comment?.trim()) return;
+    if (!detail || submitting || !comment.trim()) return;
+    const revisionId = detail.selected.id;
     setSubmitting(true);
+    setDetailError("");
     const response = await fetch("/api/documents/workflow", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          operation: "DECIDE",
-          taskId,
-          decision,
-          comment,
-        }),
-      }),
-      body = await response.json().catch(() => null);
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ operation: "DECIDE", taskId, decision, comment: comment.trim() }),
+    }).catch(() => null);
+    const body = await response?.json().catch(() => null);
     setSubmitting(false);
-    if (!response.ok) {
-      setDetailError(
-        body?.error || "The review decision could not be recorded.",
-      );
+    if (!response || response.status >= 500 || (response.ok && !body?.data?.result)) {
+      setDetailError("Review outcome could not be confirmed. Reopen the revision and check its review history before retrying.");
       return;
     }
-    await loadDetail(detail.selected.id);
+    if (!response.ok) {
+      setDetailError(body?.error || "The review decision could not be recorded.");
+      return;
+    }
+    await loadDetail(revisionId);
     setDocumentReload((value) => value + 1);
-    setNotice(
-      decision === "ACCEPT"
-        ? "Review stage accepted; the next stage is now active."
-        : "Revision returned to draft with the reviewer comment.",
-    );
+    setNotice(reviewOutcomeMessage(body.data.result));
   }
   async function correctLastReview(taskId: string) {
     if (!detail || !live?.capabilities.canManageReviews) return;
@@ -1454,21 +1447,7 @@ export function DocumentControlDashboard({
                               <option value="">Delegate…</option>
                               {detail.reviewers.filter((reviewer) => reviewer.id !== live?.userId).map((reviewer) => <option key={reviewer.id} value={reviewer.id}>{reviewer.name}</option>)}
                             </select>
-                            <button
-                              disabled={submitting}
-                              onClick={() =>
-                                decideReview(item.id, "REQUEST_CHANGES")
-                              }
-                            >
-                              Request changes
-                            </button>
-                            <button
-                              className="primary-button"
-                              disabled={submitting}
-                              onClick={() => decideReview(item.id, "ACCEPT")}
-                            >
-                              Complete technical review
-                            </button>
+                            <ReviewDecisionForm key={item.id} busy={submitting} onDecide={(decision, comment) => decideReview(item.id, decision, comment)} />
                           </div>
                         )}
                       {["PENDING", "IN_PROGRESS"].includes(item.status) &&
