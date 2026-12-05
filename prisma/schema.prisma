@@ -836,6 +836,7 @@ model TraceQmsCommercialAuditScan {
 }
 
 model PasswordResetToken {
+  scope AuthenticationScope @default(LABORATORY)
   id String @id @default(uuid()) @db.Uuid
   organizationId String @db.Uuid
   userId String @db.Uuid
