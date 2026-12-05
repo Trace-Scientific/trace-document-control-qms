@@ -37,3 +37,14 @@ export function configuredRecovery(input: {
     return createRecoveryHandler(null);
   }
 }
+
+export function restrictedAdministratorDelivery(env: Readonly<Record<string, string | undefined>>) {
+  if (env.RECOVERY_ENABLED !== "true" || env.RECOVERY_INGRESS_VERIFIED !== "true" ||
+      env.RECOVERY_RECIPIENT_MODE !== "restricted" || !env.RESEND_API_KEY ||
+      !env.RECOVERY_EMAIL_FROM || !env.RECOVERY_PUBLIC_ORIGIN) return null;
+  const allowedRecipients = (env.RECOVERY_ALLOWED_RECIPIENTS ?? "").split(",").map(x => x.trim().toLowerCase()).filter(Boolean);
+  if (!allowedRecipients.length) return null;
+  const transport = createResendTransport({ apiKey: env.RESEND_API_KEY, from: env.RECOVERY_EMAIL_FROM, allowedRecipients });
+  return createRecoveryEmailDelivery({ publicOrigin: env.RECOVERY_PUBLIC_ORIGIN, transport,
+    isVerifiedRecoveryAddress: async email => allowedRecipients.includes(email.toLowerCase()) });
+}
