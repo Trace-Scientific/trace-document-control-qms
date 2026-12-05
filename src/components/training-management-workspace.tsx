@@ -716,19 +716,17 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
       <div className="section-heading"><div><h3>Assign training</h3><p>Assign an active course to an eligible employee with governed dates.</p></div></div>
       {!eligibleEmployees.length && <p>No eligible employees are available. Check Personnel and your access to employee records.</p>}
       <form key={assignmentFormVersion} onSubmit={createAssignment} className="admin-form" aria-busy={busy}>
-        <fieldset disabled={busy} style={{ display: "contents" }}>
-        <label>Employee<select name="employeeId" defaultValue="" required><option value="" disabled>Select employee</option>{eligibleEmployees.map((employee) => (
+        <label>Employee<select disabled={busy} name="employeeId" defaultValue="" required><option value="" disabled>Select employee</option>{eligibleEmployees.map((employee) => (
           <option key={employee.id} value={employee.id}>{employee.employeeNumber} · {employee.lastName}, {employee.firstName}</option>
         ))}</select></label>
-        <label>Course<select name="courseId" defaultValue={preselectedCourseId} required><option value="" disabled>Select course</option>{activeCourses.map((course) => (
+        <label>Course<select disabled={busy} name="courseId" defaultValue={preselectedCourseId} required><option value="" disabled>Select course</option>{activeCourses.map((course) => (
           <option key={course.id} value={course.id}>{course.code} · {course.title}</option>
         ))}</select></label>
-        <label>Assigned date<input name="assignedAt" type="date" defaultValue={today.slice(0, 10)} required /></label>
-        <label>Due date<input name="dueAt" type="date" /></label>
+        <label>Assigned date<input disabled={busy} name="assignedAt" type="date" defaultValue={today.slice(0, 10)} required /></label>
+        <label>Due date<input disabled={busy} name="dueAt" type="date" /></label>
         <button type="submit" disabled={busy || overviewStatus !== "ready" || !eligibleEmployees.length || !activeCourses.length}>{busy ? "Assigning training…" : "Assign training"}</button>
-        </fieldset>
       </form>
-      <p role="status" aria-live="polite">{assignmentFeedback}</p>
+      <p role="status" aria-live="polite" style={assignmentFeedback ? undefined : { position: "absolute", width: 1, height: 1, overflow: "hidden", clipPath: "inset(50%)", padding: 0, border: 0, margin: 0 }}>{assignmentFeedback}</p>
     </div>}
 
     {section === "complete" && canManage && <div className="module-section-stack">
