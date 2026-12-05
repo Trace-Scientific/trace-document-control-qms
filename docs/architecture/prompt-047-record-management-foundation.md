@@ -29,3 +29,9 @@ Migration `0019_record_management_foundation` introduces:
 - `record.create`
 
 No existing regulated document, signature, acknowledgment, audit, retention, legal-hold, or controlled-copy data is rewritten.
+
+## Record workspace save feedback
+
+The record workspace displays pending, confirmed, rejected, and unconfirmed changes for record creation, record type configuration, and archival. Confirmed creation clears the form and refreshes the library. A rejected save preserves form entries and makes the last controlled reason available when retrying the same archive or export in the current workspace. If a successful change cannot refresh the library, the confirmation is displayed along with a reload instruction.
+
+The export workspace announces when a verified attachment has been handed to the browser for download. Record authorization, retention checks, file integrity verification, and audit writes remain in the existing endpoints.
