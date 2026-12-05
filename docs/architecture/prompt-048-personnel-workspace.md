@@ -31,3 +31,5 @@ The Personnel Management workspace announces progress and blocks repeated submis
 The existing personnel endpoints still enforce authorization, lifecycle rules, and audit recording. The feedback changes require no schema changes.
 
 An identical active job assignment is rejected when the employee, job, site, department, primary flag, and assigned date match. Assignment creation checks under an employee row lock, so parallel requests cannot create the same active assignment and audit event twice. Ended assignments stay in history and can be followed by a new assignment.
+
+Credential and qualification entry use the same confirmed-save behavior. A newly uploaded evidence file holds submission until the scan makes the file available or the user explicitly continues without it. Confirmed saves clear the form and evidence selection. Rejected saves retain both so the user can correct the entry.
