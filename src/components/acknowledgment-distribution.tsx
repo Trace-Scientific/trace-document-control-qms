@@ -1,74 +1,20 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useAcknowledgmentDistribution, type DistributionAudience, type DistributionDocument } from "./use-acknowledgment-distribution";
 
-type Role = { id: string; name: string; memberCount: number };
-type DocumentOption = { versionId: string; documentNumber: string; title: string; revisionLabel: string };
-type Options = { roles: Role[]; documents: DocumentOption[] };
+type Options = { roles: DistributionAudience[]; documents: DistributionDocument[] };
+
+function isRoleOptions(data: unknown): data is Options {
+  const options = data as Partial<Options> | null | undefined;
+  return Array.isArray(options?.documents) && Array.isArray(options?.roles);
+}
 
 export function AcknowledgmentDistribution() {
-  const [open, setOpen] = useState(false);
-  const [options, setOptions] = useState<Options | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
-
-  async function load() {
-    setBusy(true);
-    setError("");
-    const response = await fetch("/api/documents/acknowledgment-role-audience", { credentials: "same-origin" }).catch(() => null);
-    if (!response) {
-      setBusy(false);
-      setError("Unable to reach the server. Check your connection and try again.");
-      return;
-    }
-    const body = await response.json().catch(() => null);
-    setBusy(false);
-    if (!response.ok) {
-      setOptions(null);
-      setError(response.status === 403 ? "Acknowledgment distribution requires document-distribution access." : body?.error || "Unable to load distribution options.");
-      return;
-    }
-    if (!Array.isArray(body?.data?.documents) || !Array.isArray(body?.data?.roles)) { setOptions(null); setError("Distribution options could not be loaded. Reopen the panel to retry."); return; }
-    setOptions(body.data as Options);
-  }
-
-  async function openPanel() {
-    setOpen(true);
-    setNotice("");
-    await load();
-  }
-
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (busy || !options) return;
-    const form = new FormData(event.currentTarget);
-    setBusy(true);
-    setError("");
-    setNotice("");
-    const response = await fetch("/api/documents/acknowledgment-role-audience", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        roleId: String(form.get("roleId")),
-        versionId: String(form.get("versionId")),
-        dueAt: String(form.get("dueAt")),
-      }),
-    }).catch(() => null);
-    if (!response) {
-      setBusy(false);
-      setError("Assignment outcome could not be confirmed. Check existing acknowledgment assignments before retrying.");
-      return;
-    }
-    const body = await response.json().catch(() => null);
-    setBusy(false);
-    if (response.status >= 500 || (response.ok && (!Number.isInteger(body?.data?.created) || !Number.isInteger(body?.data?.skippedExisting)))) { setError("Assignment outcome could not be confirmed. Check existing acknowledgment assignments before retrying."); return; }
-    if (!response.ok) {
-      setError(body?.error || "Unable to assign the acknowledgment audience.");
-      return;
-    }
-    setNotice(`Created ${body.data.created} assignments; ${body.data.skippedExisting} users were already assigned this version.`);
-  }
+  const { open, options, pending, error, notice, openPanel, closePanel, submit } = useAcknowledgmentDistribution(
+    "/api/documents/acknowledgment-role-audience",
+    isRoleOptions,
+  );
+  const busy = Boolean(pending);
 
   return (
     <>
@@ -83,14 +29,17 @@ export function AcknowledgmentDistribution() {
                 <h2 id="ack-distribution-title">Acknowledgment distribution</h2>
                 <p>Assign an exact effective version to all active members of an acknowledgment-enabled role.</p>
               </div>
-              <button aria-label="Close acknowledgment distribution" onClick={() => setOpen(false)}>×</button>
+              <button aria-label="Close acknowledgment distribution" disabled={busy} onClick={closePanel}>×</button>
             </div>
             <div className="detail-body">
-              {notice && <div className="notice" role="status"><span>{notice}</span></div>}
+              <div className={notice ? "notice" : undefined} role="status">{pending || notice}</div>
               {error && <div className="detail-error" role="alert">{error}</div>}
-              {busy && !options && <p>Loading distribution options…</p>}
+              {!busy && !options && <button type="button" onClick={openPanel}>Retry loading options</button>}
+              {!busy && options && (!options.roles.length || !options.documents.length) && (
+                <p>An effective document and a role with eligible members are required.</p>
+              )}
               {options && (
-                <form className="approval-box" onSubmit={submit}>
+                <form className="approval-box" onSubmit={(event) => void submit(event, (data) => ({ roleId: String(data.get("roleId")) }))}>
                   <label>
                     Effective document version
                     <select disabled={busy} name="versionId" required defaultValue="">

@@ -3,7 +3,7 @@ type SubmissionResult =
   | { status: "rejected"; message: string }
   | { status: "unconfirmed" };
 
-export async function submitPersonnelChange(
+export async function submitWorkspaceChange(
   path: string,
   input: object,
   fallbackError: string,
@@ -27,4 +27,12 @@ export async function submitPersonnelChange(
   } catch {
     return { status: "unconfirmed" };
   }
+}
+
+export async function loadWorkspaceRecords<T>(path: string, signal?: AbortSignal): Promise<T[]> {
+  const response = await fetch(path, { credentials: "same-origin", cache: "no-store", signal });
+  if (!response.ok) throw new Error("Workspace records unavailable.");
+  const body = await response.json();
+  if (!Array.isArray(body?.data)) throw new Error("Workspace data unavailable.");
+  return body.data;
 }
