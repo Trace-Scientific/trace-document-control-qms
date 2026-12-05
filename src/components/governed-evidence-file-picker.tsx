@@ -103,6 +103,7 @@ export function GovernedEvidenceFilePicker({
       setUploadedFile(undefined);
       setAttachNewUpload(true);
       onAttachmentPendingChange(true);
+      onSelectionChange?.("");
     }
     setUploading(true);
     setUploadError("");
@@ -134,7 +135,8 @@ export function GovernedEvidenceFilePicker({
   const attachmentPending = attachNewUpload && !uploadedAvailableFile;
   useEffect(() => {
     onAttachmentPendingChange?.(attachmentPending);
-  }, [attachmentPending, onAttachmentPendingChange]);
+    if (attachNewUpload) onSelectionChange?.(selection);
+  }, [attachNewUpload, attachmentPending, onAttachmentPendingChange, onSelectionChange, selection]);
   const uploadedStatus = files.find((file) => file.id === uploadedFile?.id)?.status;
   const awaitingUpload = uploadedFile && (!uploadedStatus || uploadedStatus === "PENDING_SCAN");
 
@@ -181,7 +183,7 @@ export function GovernedEvidenceFilePicker({
         <p className={uploadedStatus === "AVAILABLE" ? styles.notice : styles.pending} role="status">
           {uploadedStatus === "AVAILABLE"
             ? (attachNewUpload
-              ? `${uploadedFile.name} passed the malware scan and is selected for this receipt.`
+              ? `${uploadedFile.name} passed the malware scan and is selected as supporting evidence.`
               : `${uploadedFile.name} passed the malware scan and is available to select.`)
             : awaitingUpload
               ? `${uploadedFile.name} was uploaded and will become selectable after it passes the malware scan.`
@@ -189,9 +191,11 @@ export function GovernedEvidenceFilePicker({
         </p>
       )}
       {attachmentPending && <div className={styles.upload}>
-        <small role="status">Record the receipt after the file passes its scan, or choose to continue without this upload.</small>
+        <small role="status">{required
+          ? "Wait for the scan to pass or select another available evidence file."
+          : "Record the receipt after the file passes its scan, or choose to continue without this upload."}</small>
         <button type="button" disabled={uploading} onClick={() => setAttachNewUpload(false)}>
-          Continue without this upload
+          {required ? "Clear this upload selection" : "Continue without this upload"}
         </button>
       </div>}
       {uploadError && <p className={styles.pending} role="alert">{uploadError}</p>}
