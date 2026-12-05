@@ -1,14 +1,7 @@
-import { NextResponse } from "next/server";
-import { createRecoveryHandler } from "@/lib/security/password-recovery-handler";
+import { NextRequest } from "next/server";
+import { handleRecoveryRoute } from "@/lib/security/recovery-route";
 
 export const runtime = "nodejs";
-
-// Intentionally disabled until verified recipient eligibility, trusted client
-// identification, shared throttling and email configuration are integrated.
-export async function POST() {
-  const result = await createRecoveryHandler(null).request(null);
-  return NextResponse.json({ message: result.message }, {
-    status: result.status,
-    headers: { "Cache-Control": "no-store" },
-  });
+export async function POST(request: NextRequest) {
+  return handleRecoveryRoute(request, "request");
 }
