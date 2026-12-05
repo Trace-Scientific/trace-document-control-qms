@@ -35,6 +35,33 @@ export function PlatformCustomersPanel({
   const [error,setError]=useState<string|null>(null);
   const [notice,setNotice]=useState<string|null>(null);
 
+  const [linking,setLinking]=useState<CommercialCustomerAccount|null>(null);
+  const [choices,setChoices]=useState<Array<{id:string;displayName:string;loginCode:string}>>([]);
+  const [organizationId,setOrganizationId]=useState("");
+  const [linkReason,setLinkReason]=useState("");
+  const [confirmed,setConfirmed]=useState(false);
+  async function openLink(customer:CommercialCustomerAccount){
+    setBusy(true);setError(null);setNotice(null);setChoices([]);setOrganizationId("");setLinkReason("");setConfirmed(false);
+    try{
+      const r=await fetch("/api/platform/customers/available-organizations",{cache:"no-store"});
+      const p=await r.json().catch(()=>null);
+      if(!r.ok)throw new Error(p?.error||"Available organizations could not be loaded.");
+      setChoices(p.data);setLinking(customer);
+    }catch(e){setError(e instanceof Error?e.message:"Available organizations could not be loaded.");}
+    finally{setBusy(false);}
+  }
+  async function saveLink(){
+    if(!linking||busy||!canManage||!confirmed||!linkReason.trim()||!choices.some(o=>o.id===organizationId))return;
+    setBusy(true);setError(null);setNotice(null);
+    try{
+      const r=await fetch("/api/platform/customers/"+encodeURIComponent(linking.id),{method:"PATCH",headers:{"content-type":"application/json"},body:JSON.stringify({organizationId,expectedLockVersion:linking.lockVersion,reason:linkReason.trim()})});
+      const p=await r.json().catch(()=>null);
+      if(!r.ok)throw new Error(p?.error||"Organization could not be linked.");
+      setLinking(null);setNotice("Organization linked with platform audit evidence. No subscription or user access was activated.");
+      try{await onReload();}catch{setError("Link saved, but the list could not refresh. Reload before further changes.");}
+    }catch(e){setError(e instanceof Error?e.message:"Organization could not be linked.");}
+    finally{setBusy(false);}
+  }
   const [creating,setCreating]=useState(false);
   const [draft,setDraft]=useState({accountCode:"",legalName:"",displayName:"",reason:""});
   async function createCustomer(){
@@ -101,7 +128,7 @@ export function PlatformCustomersPanel({
 
 
   return <div className={styles.grid}>
-    {canManage&&!creating?<button type="button" disabled={busy||editing!==null} onClick={()=>{setDraft({accountCode:"",legalName:"",displayName:"",reason:""});setError(null);setNotice(null);setCreating(true);}}>Create customer prospect</button>:null}
+    {canManage&&!creating?<button type="button" disabled={busy||linking!==null||editing!==null} onClick={()=>{setDraft({accountCode:"",legalName:"",displayName:"",reason:""});setError(null);setNotice(null);setCreating(true);}}>Create customer prospect</button>:null}
     {creating&&canManage?<article className={styles.card}>
       <h3>Create customer prospect</h3>
       <p>This creates a commercial account only. Tenant provisioning and subscription activation are separate actions.</p>
@@ -124,8 +151,22 @@ export function PlatformCustomersPanel({
       <p>Contract: {customer.contractAt?new Date(customer.contractAt).toLocaleDateString():"Not set"} · Renewal: {customer.renewalAt?new Date(customer.renewalAt).toLocaleDateString():"Not set"}</p>
       <p>Onboarding charge: {money(customer.onboardingAmountCents)} · Discount: {discount(customer.discountBasisPoints)}</p>
       <p>Plan, billing cadence, subscription amount, enabled modules, and subscription status remain governed in Subscriptions & entitlements rather than duplicated here.</p>
-      {canManage&&customer.status!=="TERMINATED"?<button type="button" disabled={busy||creating||editing!==null} onClick={()=>editProfile(customer)}>Edit commercial profile</button>:null}
+      {canManage&&customer.status!=="TERMINATED"?<button type="button" disabled={busy||linking!==null||creating||editing!==null} onClick={()=>editProfile(customer)}>Edit commercial profile</button>:null}
+      {canManage&&!customer.organizationId&&customer.status!=="TERMINATED"?<button type="button" disabled={busy||creating||editing!==null||linking!==null} onClick={()=>void openLink(customer)}>Link existing organization</button>:null}
     </article>)}
+    {linking&&canManage?<article className={styles.card}>
+      <h3>Link organization — {linking.displayName}</h3>
+      <p>This binding cannot be reassigned or cleared through customer administration. Verify the exact organization before saving.</p>
+      <form onSubmit={e=>{e.preventDefault();void saveLink();}}>
+        <fieldset disabled={busy} style={{display:"grid",gap:12,border:0,padding:0}}>
+          <label>Available organization<select required value={organizationId} onChange={e=>{setOrganizationId(e.target.value);setConfirmed(false);}}><option value="">Select organization</option>{choices.map(o=><option key={o.id} value={o.id}>{o.displayName} · {o.loginCode}</option>)}</select></label>
+          {choices.length===0?<p>No active unbound organizations are available.</p>:null}
+          <label>Reason for linking<textarea required maxLength={1000} value={linkReason} onChange={e=>setLinkReason(e.target.value)}/></label>
+          <label><input type="checkbox" required checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I verified the organization and understand the binding cannot be reassigned.</label>
+          <div><button type="submit" disabled={!organizationId||!confirmed||!linkReason.trim()}>{busy?"Linking…":"Link organization"}</button>{" "}<button type="button" onClick={()=>{setLinking(null);setError(null);}}>Cancel</button></div>
+        </fieldset>
+      </form>
+    </article>:null}
     {editing&&canManage?<article className={styles.card}>
       <h3>Edit commercial profile — {editing.displayName}</h3>
       <form onSubmit={event=>{event.preventDefault();void saveProfile();}}>
