@@ -37,6 +37,15 @@ export async function authenticateRequest(request: NextRequest, expectedScope: "
     throw new AuthenticationRequiredError();
   }
 
+  if (expectedScope === "PLATFORM") {
+    const refreshed = await db.session.updateMany({
+      where: { id: record.id, organizationId: record.organizationId, revokedAt: null },
+      data: { lastSeenAt: now, idleExpiresAt: nextIdleExpiration(now, record.absoluteExpiresAt, IDLE_TIMEOUT_MS) },
+    });
+    if (refreshed.count !== 1) throw new AuthenticationRequiredError();
+    return { userId: record.userId, organizationId: record.organizationId, userState: "ACTIVE", grants: [] };
+  }
+
   const scopedAssignments = await db.$queryRaw<Array<{ roleId: string; scopeType: ScopeType; scopeId: string | null }>>(Prisma.sql`
     SELECT "roleId", "scopeType", "scopeId"
     FROM "UserRole"
@@ -44,7 +53,7 @@ export async function authenticateRequest(request: NextRequest, expectedScope: "
   `);
   const scopeByRole = new Map(scopedAssignments.map((row) => [row.roleId, row]));
 
-  await db.session.updateMany({
+  const refreshed = await db.session.updateMany({
     where: { id: record.id, organizationId: record.organizationId, revokedAt: null },
     data: {
       lastSeenAt: now,
@@ -52,6 +61,7 @@ export async function authenticateRequest(request: NextRequest, expectedScope: "
     },
   });
 
+  if (refreshed.count !== 1) throw new AuthenticationRequiredError();
   return {
     userId: record.userId,
     organizationId: record.organizationId,
