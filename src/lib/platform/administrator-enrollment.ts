@@ -41,3 +41,28 @@ export async function issueAdministratorEnrollment(context:PlatformAuthorization
     return {id:rows[0].id,email,token:invitation.token,expiresAt:invitation.expiresAt};
   },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable});
 }
+
+export async function revokeAdministratorEnrollment(context:PlatformAuthorizationContext,input:{customerAccountId:string;invitationId:string;reason:string}){
+  requirePlatformAuthorization(context,{permission:"platform.organization.manage"});
+  const reason=input.reason.trim();
+  if(!reason||reason.length>1000)throw new Error("A revocation reason is required");
+  return db.$transaction(async tx=>{
+    const accounts=await tx.$queryRaw<Array<{organizationId:string|null}>>(Prisma.sql`
+      SELECT "organizationId" FROM "CustomerAccount" WHERE "id"=${input.customerAccountId}::uuid FOR UPDATE
+    `);
+    const organizationId=accounts[0]?.organizationId;
+    if(!organizationId)throw new Error("Customer organization not found");
+    const rows=await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`
+      UPDATE "AdministratorEnrollment" SET "revokedAt"=CURRENT_TIMESTAMP
+      WHERE "id"=${input.invitationId}::uuid AND "customerAccountId"=${input.customerAccountId}::uuid
+        AND "organizationId"=${organizationId}::uuid AND "consumedAt" IS NULL AND "revokedAt" IS NULL
+      RETURNING "id"
+    `);
+    if(rows.length!==1)throw new Error("Invitation is not eligible for revocation");
+    await tx.$executeRaw(Prisma.sql`
+      INSERT INTO "PlatformAuditEvent" ("id","actorIdentityId","actorMembershipId","action","entityType","entityId","entityVersion","reason","metadata")
+      VALUES (gen_random_uuid(),${context.platformIdentityId}::uuid,${context.platformMembershipId}::uuid,'administrator_enrollment.revoked','AdministratorEnrollment',${rows[0].id}::uuid,'2',${reason},${JSON.stringify({customerAccountId:input.customerAccountId,organizationId})}::jsonb)
+    `);
+    return {id:rows[0].id,status:"REVOKED" as const};
+  },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable});
+}
