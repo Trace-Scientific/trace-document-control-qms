@@ -3,6 +3,10 @@ import type { AuthorizationContext } from "../security/authorization";
 import { requireAuthorization } from "../security/authorization";
 
 export class QualityCapaValidationError extends Error {}
+
+export function canCreateCapaInStatus(status: string): boolean {
+  return status === "ACTION_REQUIRED" || status === "VERIFICATION";
+}
 export type CapaActionType="CORRECTIVE"|"PREVENTIVE";
 export type CapaActionStatus="OPEN"|"COMPLETED";
 export type EffectivenessResult="PASS"|"FAIL";
