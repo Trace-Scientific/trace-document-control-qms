@@ -33,6 +33,7 @@ export async function issueAccountRecovery(input: {
         include: { credential: true },
       });
       if (!user || user.status !== "ACTIVE" || !user.credential || user.credential.disabledAt ||
+          !user.recoveryEmailVerifiedAt || user.recoveryVerifiedEmail !== user.email ||
           (context.scope === "PLATFORM" && user.id !== actors[0].userId)) return null;
       const subject = { organizationId: org.id, userId: user.id };
       const recent = await tx.passwordResetToken.count({
