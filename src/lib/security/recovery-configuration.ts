@@ -4,7 +4,7 @@ import { createResendTransport } from "./resend-transport";
 import { allowRecoveryRequest } from "./recovery-rate-limit";
 
 export function configuredRecovery(input: {
-  env: NodeJS.ProcessEnv;
+  env: Readonly<Record<string, string | undefined>>;
   trustedClientKey: string | null;
   isVerifiedRecoveryAddress: (email: string) => Promise<boolean>;
   reportFailure: (operation: "request" | "complete") => void;
