@@ -6,6 +6,7 @@ import styles from "./page.module.css";
 
 export function LoginForm({ environmentLabel }: { environmentLabel?: string }) {
   const router = useRouter();
+  const [recovering, setRecovering] = useState(false);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
@@ -78,6 +79,16 @@ export function LoginForm({ environmentLabel }: { environmentLabel?: string }) {
     setError("");
   }
 
+  if (recovering) return (
+    <section className={styles.loginCard}>
+      <div className={styles.loginHeading}>
+        <h2>Password recovery</h2>
+        <p>Self-service password recovery is not yet available. Contact your authorized administrator for assistance.</p>
+      </div>
+      <button type="button" onClick={() => setRecovering(false)}>Return to login</button>
+    </section>
+  );
+
   return challengeToken ? (
     <form className={styles.loginCard} id="login" onSubmit={verifyMfa}>
       <div className={styles.loginHeading}>
@@ -108,6 +119,7 @@ export function LoginForm({ environmentLabel }: { environmentLabel?: string }) {
       </div>
       {error && <p className={styles.error} role="alert">{error}</p>}
       <button type="submit" disabled={submitting}>{submitting ? "Signing in…" : "Log in securely"}</button>
+      <button type="button" disabled={submitting} onClick={() => { setError(""); setRecovering(true); }}>Forgot password?</button>
       {environmentLabel && <small className={styles.previewNote}>{environmentLabel} · Synthetic data only</small>}
     </form>
   );
