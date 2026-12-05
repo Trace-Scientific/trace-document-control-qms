@@ -9,6 +9,7 @@ export function LoginForm({ environmentLabel }: { environmentLabel?: string }) {
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  const [destination, setDestination] = useState<"/" | "/platform">("/");
   const [challengeToken, setChallengeToken] = useState<string | null>(null);
   const [challengeExpiresAt, setChallengeExpiresAt] = useState<string | null>(null);
 
@@ -16,6 +17,8 @@ export function LoginForm({ environmentLabel }: { environmentLabel?: string }) {
     event.preventDefault();
     if (submitting) return;
     const form = new FormData(event.currentTarget);
+    const target = String(form.get("organizationCode") ?? "").trim().toLowerCase() === "trace-qms" ? "/platform" : "/";
+    setDestination(target);
     setSubmitting(true);
     setError("");
     try {
@@ -35,7 +38,7 @@ export function LoginForm({ environmentLabel }: { environmentLabel?: string }) {
         setChallengeExpiresAt(body.data.expiresAt);
         return;
       }
-      router.replace("/");
+      router.replace(target);
       router.refresh();
     } catch {
       setError("Unable to connect. Please try again.");
@@ -59,7 +62,7 @@ export function LoginForm({ environmentLabel }: { environmentLabel?: string }) {
       });
       const body = await response.json().catch(() => null);
       if (!response.ok) return setError(body?.error ?? "Verification failed.");
-      router.replace("/");
+      router.replace(destination);
       router.refresh();
     } catch {
       setError("Unable to connect. Please try again.");
@@ -69,6 +72,7 @@ export function LoginForm({ environmentLabel }: { environmentLabel?: string }) {
   }
 
   function restartLogin() {
+    setDestination("/");
     setChallengeToken(null);
     setChallengeExpiresAt(null);
     setError("");
@@ -95,7 +99,7 @@ export function LoginForm({ environmentLabel }: { environmentLabel?: string }) {
       <div className={styles.loginHeading}>
         <p className={styles.eyebrow}>Secure workspace access</p>
         <h2>Log in to Trace QMS</h2>
-        <p>Use your assigned organization and account credentials.</p>
+        <p>Use your assigned organization and account credentials. Platform administrators use the trace-qms organization code.</p>
       </div>
       <div className={styles.loginFields}>
         <label><span>Organization code</span><input name="organizationCode" placeholder="Enter your organization code" autoComplete="organization" required /></label>
