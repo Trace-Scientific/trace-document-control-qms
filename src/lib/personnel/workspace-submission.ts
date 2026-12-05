@@ -28,3 +28,11 @@ export async function submitPersonnelChange(
     return { status: "unconfirmed" };
   }
 }
+
+export async function loadPersonnelRecords<T>(path: string, signal?: AbortSignal): Promise<T[]> {
+  const response = await fetch(path, { credentials: "same-origin", cache: "no-store", signal });
+  if (!response.ok) throw new Error("Personnel records unavailable.");
+  const body = await response.json();
+  if (!Array.isArray(body?.data)) throw new Error("Personnel data unavailable.");
+  return body.data;
+}

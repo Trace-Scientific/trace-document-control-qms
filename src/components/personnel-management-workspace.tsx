@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { submitPersonnelChange } from "@/lib/personnel/workspace-submission";
+import { loadPersonnelRecords, submitPersonnelChange } from "@/lib/personnel/workspace-submission";
 
 type Employee = { id: string; employeeNumber: string; firstName: string; lastName: string; status: "ACTIVE" | "INACTIVE" | "TERMINATED"; hireDate: string | null; terminationDate: string | null };
 type Job = { id: string; code: string; title: string; summary: string | null; active: boolean };
@@ -15,14 +15,6 @@ function formatDateOnly(value: string | null) {
   if (!match) return datePart;
   const [, year, month, day] = match;
   return `${Number(month)}/${Number(day)}/${year}`;
-}
-
-async function loadRecords<T>(path: string, signal?: AbortSignal): Promise<T[]> {
-  const response = await fetch(path, { credentials: "same-origin", cache: "no-store", signal });
-  if (!response.ok) throw new Error("Personnel records unavailable.");
-  const body = await response.json();
-  if (!Array.isArray(body?.data)) throw new Error("Personnel data unavailable.");
-  return body.data;
 }
 
 export function PersonnelManagementWorkspace({ canManage }: { canManage: boolean }) {
@@ -44,9 +36,9 @@ export function PersonnelManagementWorkspace({ canManage }: { canManage: boolean
   const load = useCallback(async (signal?: AbortSignal) => {
     try {
       const [people, descriptions, jobAssignments] = await Promise.allSettled([
-        loadRecords<Employee>("/api/personnel", signal),
-        loadRecords<Job>("/api/personnel/jobs", signal),
-        loadRecords<Assignment>("/api/personnel/assignments", signal),
+        loadPersonnelRecords<Employee>("/api/personnel", signal),
+        loadPersonnelRecords<Job>("/api/personnel/jobs", signal),
+        loadPersonnelRecords<Assignment>("/api/personnel/assignments", signal),
       ]);
       if (signal?.aborted) return false;
       if (people.status === "fulfilled") setEmployees(people.value);

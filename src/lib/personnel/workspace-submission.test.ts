@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { submitPersonnelChange } from "./workspace-submission";
+import { loadPersonnelRecords, submitPersonnelChange } from "./workspace-submission";
 
 const path = "/api/personnel/assignments";
 const input = { employeeId: "test-employee" };
@@ -48,5 +48,24 @@ describe("Personnel workspace submission", () => {
 
     await expect(submitPersonnelChange(path, input, fallback)).resolves.toEqual({ status: "unconfirmed" });
     expect(fetch).toHaveBeenCalledOnce();
+  });
+});
+
+describe("Personnel workspace refresh", () => {
+  const listPath = "/api/personnel/credentials";
+
+  it("returns the confirmed record list, including an empty list", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ data: [] })));
+    await expect(loadPersonnelRecords(listPath)).resolves.toEqual([]);
+  });
+
+  it("distinguishes a missing record list from a confirmed empty list", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({})));
+    await expect(loadPersonnelRecords(listPath)).rejects.toThrow("Personnel data unavailable.");
+  });
+
+  it("rejects unsuccessful refresh responses", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 503 })));
+    await expect(loadPersonnelRecords(listPath)).rejects.toThrow("Personnel records unavailable.");
   });
 });
