@@ -151,6 +151,18 @@ export function PlatformCustomersPanel({
   }
 
 
+  const [enrollmentCustomer,setEnrollmentCustomer]=useState<CommercialCustomerAccount|null>(null);
+  const [enrollments,setEnrollments]=useState<Array<{id:string;email:string;firstName:string;lastName:string;issuedAt:string;expiresAt:string;status:string}>>([]);
+  async function loadEnrollment(customer:CommercialCustomerAccount){
+    setBusy(true);setError(null);setNotice(null);setEnrollments([]);setEnrollmentCustomer(customer);
+    try{
+      const response=await fetch("/api/platform/customers/"+encodeURIComponent(customer.id)+"/administrator-enrollment",{cache:"no-store"});
+      const payload=await response.json();
+      if(!response.ok||!Array.isArray(payload.data))throw new Error("Enrollment history could not be loaded.");
+      setEnrollments(payload.data);
+    }catch{setEnrollmentCustomer(null);setError("Enrollment history could not be loaded.");}
+    finally{setBusy(false);}
+  }
   return <div className={styles.grid}>
     {canManage&&!creating?<button type="button" disabled={busy||refreshRequired||provisioning!==null||linking!==null||editing!==null} onClick={()=>{setDraft({accountCode:"",legalName:"",displayName:"",reason:""});setError(null);setNotice(null);setCreating(true);}}>Create customer prospect</button>:null}
     {creating&&canManage?<article className={styles.card}>
@@ -178,7 +190,14 @@ export function PlatformCustomersPanel({
       {canManage&&customer.status!=="TERMINATED"?<button type="button" disabled={busy||refreshRequired||provisioning!==null||linking!==null||creating||editing!==null} onClick={()=>editProfile(customer)}>Edit commercial profile</button>:null}
       {canManage&&!customer.organizationId&&customer.status!=="TERMINATED"?<button type="button" disabled={busy||refreshRequired||provisioning!==null||creating||editing!==null||linking!==null} onClick={()=>void openLink(customer)}>Link existing organization</button>:null}
       {canManage&&!customer.organizationId&&["PROSPECT","ONBOARDING"].includes(customer.status)?<button type="button" disabled={busy||refreshRequired||creating||editing!==null||linking!==null||provisioning!==null} onClick={()=>openProvision(customer)}>Create laboratory organization</button>:null}
+      {canManage&&customer.organizationId?<button type="button" disabled={busy||creating||editing!==null||linking!==null||provisioning!==null} onClick={()=>void loadEnrollment(customer)}>Administrator enrollment history</button>:null}
     </article>)}
+    {enrollmentCustomer&&canManage?<article className={styles.card}>
+      <h3>Administrator enrollment — {enrollmentCustomer.displayName}</h3>
+      {busy?<p role="status">Loading enrollment history…</p>:enrollments.length===0?<p>No administrator invitations recorded.</p>:<ul>{enrollments.map(item=><li key={item.id}><strong>{item.firstName} {item.lastName} — {item.status}</strong><p>{item.email}</p><p>Issued: {new Date(item.issuedAt).toLocaleString()} · Expires: {new Date(item.expiresAt).toLocaleString()}</p></li>)}</ul>}
+      <p>Invitation sending is not yet enabled.</p>
+      <button type="button" disabled={busy} onClick={()=>void loadEnrollment(enrollmentCustomer)}>Refresh history</button>{" "}<button type="button" disabled={busy} onClick={()=>{setEnrollmentCustomer(null);setEnrollments([]);}}>Close</button>
+    </article>:null}
     {provisioning&&canManage?<article className={styles.card}>
       <h3>Create laboratory organization — {provisioning.displayName}</h3>
       <p>The organization will use the customer's legal and display names, remain inactive, and be permanently linked to this account. Administrator setup and activation are separate steps.</p>
