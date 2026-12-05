@@ -35,6 +35,30 @@ export function PlatformCustomersPanel({
   const [error,setError]=useState<string|null>(null);
   const [notice,setNotice]=useState<string|null>(null);
 
+  const [provisioning,setProvisioning]=useState<CommercialCustomerAccount|null>(null);
+  const [tenantCode,setTenantCode]=useState("");
+  const [tenantReason,setTenantReason]=useState("");
+  const [tenantConfirmed,setTenantConfirmed]=useState(false);
+  const [refreshRequired,setRefreshRequired]=useState(false);
+  function openProvision(customer:CommercialCustomerAccount){
+    setTenantCode("");setTenantReason("");setTenantConfirmed(false);setError(null);setNotice(null);setProvisioning(customer);
+  }
+  async function provision(){
+    if(!provisioning||busy||refreshRequired||!canManage||!tenantConfirmed)return;
+    if(!/^[a-z0-9][a-z0-9-]{2,62}$/.test(tenantCode)||tenantCode==="trace-qms"||!tenantReason.trim()){
+      setError("Enter a valid non-reserved login code and reason.");return;
+    }
+    setBusy(true);setError(null);setNotice(null);
+    try{
+      const r=await fetch("/api/platform/customers/"+encodeURIComponent(provisioning.id)+"/provision-organization",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({loginCode:tenantCode,expectedLockVersion:provisioning.lockVersion,reason:tenantReason.trim(),confirmation:"CREATE_INACTIVE_TENANT"})});
+      const p=await r.json().catch(()=>null);
+      if(!r.ok)throw new Error(p?.error||"Laboratory organization could not be created.");
+      setProvisioning(null);setTenantCode("");setTenantReason("");setTenantConfirmed(false);
+      setNotice("Inactive laboratory organization created and linked. No users or credentials were created.");
+      try{await onReload();}catch{setRefreshRequired(true);setError("Organization created, but the list could not refresh. Reload before further changes.");}
+    }catch(e){setError(e instanceof Error?e.message:"Laboratory organization could not be created.");}
+    finally{setBusy(false);}
+  }
   const [linking,setLinking]=useState<CommercialCustomerAccount|null>(null);
   const [choices,setChoices]=useState<Array<{id:string;displayName:string;loginCode:string}>>([]);
   const [organizationId,setOrganizationId]=useState("");
@@ -58,7 +82,7 @@ export function PlatformCustomersPanel({
       const p=await r.json().catch(()=>null);
       if(!r.ok)throw new Error(p?.error||"Organization could not be linked.");
       setLinking(null);setNotice("Organization linked with platform audit evidence. No subscription or user access was activated.");
-      try{await onReload();}catch{setError("Link saved, but the list could not refresh. Reload before further changes.");}
+      try{await onReload();}catch{setRefreshRequired(true);setError("Link saved, but the list could not refresh. Reload before further changes.");}
     }catch(e){setError(e instanceof Error?e.message:"Organization could not be linked.");}
     finally{setBusy(false);}
   }
@@ -74,7 +98,7 @@ export function PlatformCustomersPanel({
       if(!r.ok)throw new Error(p?.error||"Customer account could not be created.");
       setCreating(false);setDraft({accountCode:"",legalName:"",displayName:"",reason:""});
       setNotice("Customer prospect created. No tenant or user has been provisioned.");
-      try{await onReload();}catch{setError("Customer saved, but the list could not refresh. Reload before creating another account.");}
+      try{await onReload();}catch{setRefreshRequired(true);setError("Customer saved, but the list could not refresh. Reload before creating another account.");}
     }catch(e){setError(e instanceof Error?e.message:"Customer account could not be created.");}
     finally{setBusy(false);}
   }
@@ -118,7 +142,7 @@ export function PlatformCustomersPanel({
       if(!r.ok) throw new Error(p?.error||"Customer commercial profile could not be updated.");
       setEditing(null);
       setNotice("Customer commercial profile updated with platform audit evidence.");
-      try{await onReload();}catch{setError("Profile saved, but the customer list could not refresh. Reload before editing again.");}
+      try{await onReload();}catch{setRefreshRequired(true);setError("Profile saved, but the customer list could not refresh. Reload before editing again.");}
     }catch(e){
       setError(e instanceof Error?e.message:"Customer commercial profile could not be updated.");
     }finally{
@@ -128,7 +152,7 @@ export function PlatformCustomersPanel({
 
 
   return <div className={styles.grid}>
-    {canManage&&!creating?<button type="button" disabled={busy||linking!==null||editing!==null} onClick={()=>{setDraft({accountCode:"",legalName:"",displayName:"",reason:""});setError(null);setNotice(null);setCreating(true);}}>Create customer prospect</button>:null}
+    {canManage&&!creating?<button type="button" disabled={busy||refreshRequired||provisioning!==null||linking!==null||editing!==null} onClick={()=>{setDraft({accountCode:"",legalName:"",displayName:"",reason:""});setError(null);setNotice(null);setCreating(true);}}>Create customer prospect</button>:null}
     {creating&&canManage?<article className={styles.card}>
       <h3>Create customer prospect</h3>
       <p>This creates a commercial account only. Tenant provisioning and subscription activation are separate actions.</p>
@@ -151,9 +175,23 @@ export function PlatformCustomersPanel({
       <p>Contract: {customer.contractAt?new Date(customer.contractAt).toLocaleDateString():"Not set"} · Renewal: {customer.renewalAt?new Date(customer.renewalAt).toLocaleDateString():"Not set"}</p>
       <p>Onboarding charge: {money(customer.onboardingAmountCents)} · Discount: {discount(customer.discountBasisPoints)}</p>
       <p>Plan, billing cadence, subscription amount, enabled modules, and subscription status remain governed in Subscriptions & entitlements rather than duplicated here.</p>
-      {canManage&&customer.status!=="TERMINATED"?<button type="button" disabled={busy||linking!==null||creating||editing!==null} onClick={()=>editProfile(customer)}>Edit commercial profile</button>:null}
-      {canManage&&!customer.organizationId&&customer.status!=="TERMINATED"?<button type="button" disabled={busy||creating||editing!==null||linking!==null} onClick={()=>void openLink(customer)}>Link existing organization</button>:null}
+      {canManage&&customer.status!=="TERMINATED"?<button type="button" disabled={busy||refreshRequired||provisioning!==null||linking!==null||creating||editing!==null} onClick={()=>editProfile(customer)}>Edit commercial profile</button>:null}
+      {canManage&&!customer.organizationId&&customer.status!=="TERMINATED"?<button type="button" disabled={busy||refreshRequired||provisioning!==null||creating||editing!==null||linking!==null} onClick={()=>void openLink(customer)}>Link existing organization</button>:null}
+      {canManage&&!customer.organizationId&&["PROSPECT","ONBOARDING"].includes(customer.status)?<button type="button" disabled={busy||refreshRequired||creating||editing!==null||linking!==null||provisioning!==null} onClick={()=>openProvision(customer)}>Create laboratory organization</button>:null}
     </article>)}
+    {provisioning&&canManage?<article className={styles.card}>
+      <h3>Create laboratory organization — {provisioning.displayName}</h3>
+      <p>The organization will use the customer's legal and display names, remain inactive, and be permanently linked to this account. Administrator setup and activation are separate steps.</p>
+      <form onSubmit={e=>{e.preventDefault();void provision();}}>
+        <fieldset disabled={busy||refreshRequired} style={{display:"grid",gap:12,border:0,padding:0}}>
+          <label>Organization login code<input required minLength={3} maxLength={63} pattern="[a-z0-9][a-z0-9\\-]{2,62}" value={tenantCode} onChange={e=>{setTenantCode(e.target.value);setTenantConfirmed(false);}}/></label>
+          <p>Use lowercase letters, numbers and hyphens. This code identifies the laboratory at sign-in.</p>
+          <label>Reason for provisioning<textarea required maxLength={1000} value={tenantReason} onChange={e=>setTenantReason(e.target.value)}/></label>
+          <label><input type="checkbox" required checked={tenantConfirmed} onChange={e=>setTenantConfirmed(e.target.checked)}/> I verified the customer and login code and authorize creation of an inactive organization.</label>
+          <div><button type="submit" disabled={!tenantConfirmed||!tenantReason.trim()||!tenantCode}>{busy?"Creating…":"Create inactive organization"}</button>{" "}<button type="button" onClick={()=>{setProvisioning(null);setError(null);}}>Cancel</button></div>
+        </fieldset>
+      </form>
+    </article>:null}
     {linking&&canManage?<article className={styles.card}>
       <h3>Link organization — {linking.displayName}</h3>
       <p>This binding cannot be reassigned or cleared through customer administration. Verify the exact organization before saving.</p>
