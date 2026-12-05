@@ -298,6 +298,6 @@ export function QualityEventWorkspace({canManage,today,userId}:{canManage:boolea
       <QualityEventLifecycleHistory key={`${selected.id}:${historyRevision}`} eventId={selected.id} />
     </div>}
 
-    {section==="governed"&&selected&&<QualityEventGovernedActions key={selected.id} initialActionId={capaSelection?.id} event={{id:selected.id,eventNumber:selected.eventNumber,status:selected.status}} canManage={canManage} onChanged={load}/>}
+    {section==="governed"&&selected&&<QualityEventGovernedActions key={selected.id} initialActionId={capaSelection?.id} event={{id:selected.id,eventNumber:selected.eventNumber,status:selected.status}} canManage={canManage} onChanged={async () => { await load(); }}/>}
   </section>;
 }
