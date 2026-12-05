@@ -8,6 +8,7 @@ datasource db {
 }
 
 model Organization {
+  passwordResetTokens PasswordResetToken[]
   id                   String                     @id @default(uuid()) @db.Uuid
   loginCode            String                     @unique
   legalName            String
@@ -75,6 +76,7 @@ model Department {
 }
 
 model User {
+  passwordResetTokens PasswordResetToken[]
   id                       String                     @id @default(uuid()) @db.Uuid
   organizationId           String                     @db.Uuid
   email                    String
@@ -829,4 +831,19 @@ model TraceQmsCommercialAuditScan {
   trigger               String   @default("MANUAL")
 
   @@index([checkedAt])
+}
+
+model PasswordResetToken {
+  id String @id @default(uuid()) @db.Uuid
+  organizationId String @db.Uuid
+  userId String @db.Uuid
+  tokenHash String @unique
+  credentialVersion Int
+  issuedAt DateTime @default(now()) @db.Timestamptz(3)
+  expiresAt DateTime @db.Timestamptz(3)
+  consumedAt DateTime? @db.Timestamptz(3)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  user User @relation(fields: [organizationId, userId], references: [organizationId, id], onDelete: Restrict)
+  @@index([organizationId, userId, issuedAt])
+  @@index([expiresAt])
 }
