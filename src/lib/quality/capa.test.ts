@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AuthorizationContext } from "../security/authorization";
-import { QualityCapaService, QualityCapaValidationError, type CapaRecord, type EffectivenessCheckRecord, type QualityCapaStore } from "./capa";
+import { canCreateCapaInStatus, QualityCapaService, QualityCapaValidationError, type CapaRecord, type EffectivenessCheckRecord, type QualityCapaStore } from "./capa";
 
 const organizationId="00000000-0000-0000-0000-000000000001";const userId="00000000-0000-0000-0000-000000000002";const eventId="00000000-0000-0000-0000-000000000003";const actionId="00000000-0000-0000-0000-000000000004";
 const context=(permissions:string[]):AuthorizationContext=>({organizationId,userId,userState:"ACTIVE",grants:permissions.map(permission=>({permission,scopeType:"ORGANIZATION" as const,scopeId:null}))});
@@ -47,4 +47,16 @@ describe("QualityCapaService",()=>{
   it("requires completion evidence",()=>{const service=new QualityCapaService(store());expect(()=>service.complete(context(["quality_event.manage"]),{organizationId,eventId,capaActionId:actionId,completionEvidence:"  "})).toThrow(QualityCapaValidationError);});
   it("requires effectiveness evidence",()=>{const service=new QualityCapaService(store());expect(()=>service.verify(context(["quality_event.manage"]),{organizationId,eventId,capaActionId:actionId,result:"PASS",evidence:"  "})).toThrow(QualityCapaValidationError);});
   it("normalizes governed evidence before persistence",async()=>{const s=store();const service=new QualityCapaService(s);await service.complete(context(["quality_event.manage"]),{organizationId,eventId,capaActionId:actionId,completionEvidence:"  Implemented and reviewed  "});expect(s.complete).toHaveBeenCalledWith(expect.objectContaining({completionEvidence:"Implemented and reviewed",completionEvidenceFileId:null,actorUserId:userId}));});
+});
+
+describe("CAPA creation lifecycle", () => {
+  it.each([
+    ["OPEN", false],
+    ["INVESTIGATING", false],
+    ["ACTION_REQUIRED", true],
+    ["VERIFICATION", true],
+    ["CLOSED", false],
+  ])("allows creation in %s only when eligible", (status, allowed) => {
+    expect(canCreateCapaInStatus(status)).toBe(allowed);
+  });
 });

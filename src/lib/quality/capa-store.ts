@@ -1,8 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { db } from "../db";
-import { QualityCapaValidationError, type CapaEffectivenessHistoryEntry, type CapaRecord, type CapaWorkItem, type EffectivenessCheckRecord, type QualityCapaStore } from "./capa";
-
-const allowedStatuses=new Set(["ACTION_REQUIRED","VERIFICATION"]);
+import { canCreateCapaInStatus, QualityCapaValidationError, type CapaEffectivenessHistoryEntry, type CapaRecord, type CapaWorkItem, type EffectivenessCheckRecord, type QualityCapaStore } from "./capa";
 
 // Closure takes the same event lock. Acquire it before any CAPA action lock.
 async function lockOpenQualityEvent(tx: Prisma.TransactionClient, organizationId: string, eventId: string) {
@@ -70,7 +68,7 @@ export class PrismaQualityCapaStore implements QualityCapaStore{
   async create(input:Parameters<QualityCapaStore["create"]>[0]){
     return db.$transaction(async tx=>{
       const event = await lockOpenQualityEvent(tx, input.organizationId, input.eventId);
-      if (!allowedStatuses.has(event.status)) {
+      if (!canCreateCapaInStatus(event.status)) {
         throw new QualityCapaValidationError("CAPA actions require an ACTION_REQUIRED or VERIFICATION quality event");
       }
       const owner=await tx.user.findFirst({where:{organizationId:input.organizationId,id:input.ownerUserId,status:"ACTIVE"},select:{id:true}});if(!owner)throw new Error("Access denied");
