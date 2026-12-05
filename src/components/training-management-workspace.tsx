@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { GovernedEvidenceFilePicker } from "./governed-evidence-file-picker";
 import { DemoTrainingLesson } from "./demo-training-lesson";
 import { TrainingAssessmentReport } from "./training-assessment-report";
@@ -64,6 +64,9 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
   const [assessmentReportStatus, setAssessmentReportStatus] = useState<"loading" | "ready" | "error">("loading");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const submissionLock = useRef(false);
+  const [assignmentFeedback, setAssignmentFeedback] = useState("");
+  const [assignmentFormVersion, setAssignmentFormVersion] = useState(0);
   const [section, setSection] = useState<Section>("assignments");
   const [preselectedCourseId, setPreselectedCourseId] = useState("");
   const [completionAssignmentId, setCompletionAssignmentId] = useState("");
@@ -141,7 +144,7 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
     setCoverageRevision((revision) => revision + 1);
   }
 
-  async function load() {
+  async function load(preserveNotice = false) {
     setOverviewStatus("loading");
     try {
     const [employeeResponse, courseResponse, assignmentResponse, completionResponse] = await Promise.all([
@@ -152,8 +155,8 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
     ]);
     if ((!employeeResponse.ok && employeeResponse.status !== 403) || !courseResponse.ok || !assignmentResponse.ok || !completionResponse.ok) {
       setOverviewStatus("error");
-      setNotice("Training data could not be refreshed. Reload before making governed changes.");
-      return;
+      if (!preserveNotice) setNotice("Training data could not be refreshed. Reload before making governed changes.");
+      return false;
     }
     const [employeeBody, courseBody, assignmentBody, completionBody] = await Promise.all([
       employeeResponse.ok ? employeeResponse.json() : { data: [] }, courseResponse.json(), assignmentResponse.json(), completionResponse.json(),
@@ -163,7 +166,8 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
     setAssignments(assignmentBody.data ?? []);
     setCompletions(completionBody.data ?? []);
     setOverviewStatus("ready");
-    } catch { setOverviewStatus("error"); setNotice("Training data could not be refreshed."); }
+    return true;
+    } catch { setOverviewStatus("error"); if (!preserveNotice) setNotice("Training data could not be refreshed."); return false; }
   }
 
   useEffect(() => {
@@ -500,6 +504,7 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
 
   function startAssignment(course: Course) {
     setPreselectedCourseId(course.id);
+    setAssignmentFeedback("");
     setNotice("");
     setSection("assign");
   }
@@ -518,21 +523,36 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
   }
 
   async function submit(path: string, payload: unknown, form: HTMLFormElement) {
+    if (submissionLock.current || busy) return;
+    submissionLock.current = true;
+    const assigning = path === "/api/training/assignments";
+    if (assigning) setAssignmentFeedback("Assigning training…");
     setBusy(true); setNotice("");
     try {
       const response = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
       const body = await response.json().catch(() => null);
       if (!response.ok) {
-        setNotice(body?.error || "Training operation failed.");
+        const message = body?.error || "Training operation failed.";
+        if (assigning) setAssignmentFeedback(message); else setNotice(message);
         return;
       }
       form.reset();
       if (path === "/api/training/completions") selectCompletionAssignment("");
-      setNotice("Training operation recorded with audit evidence.");
-      await load();
+      if (assigning) {
+        setPreselectedCourseId("");
+        setAssignmentFormVersion(version => version + 1);
+        setAssignmentFeedback("Training successfully assigned.");
+      } else setNotice("Training operation recorded with audit evidence.");
+      const refreshed = await load(true);
+      if (!refreshed) {
+        const message = "Saved successfully, but the register could not be refreshed. Reload before making further changes.";
+        if (assigning) setAssignmentFeedback(message); else setNotice(message);
+      }
     } catch {
-      setNotice("Unable to reach the training service. Check your connection and retry.");
+      const message = "Unable to confirm the save. Check the assignment register before retrying.";
+      if (assigning) setAssignmentFeedback(message); else setNotice(message);
     } finally {
+      submissionLock.current = false;
       setBusy(false);
     }
   }
@@ -695,7 +715,8 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
     {section === "assign" && canManage && <div className="module-section-stack">
       <div className="section-heading"><div><h3>Assign training</h3><p>Assign an active course to an eligible employee with governed dates.</p></div></div>
       {!eligibleEmployees.length && <p>No eligible employees are available. Check Personnel and your access to employee records.</p>}
-      <form onSubmit={createAssignment} className="admin-form">
+      <form key={assignmentFormVersion} onSubmit={createAssignment} className="admin-form" aria-busy={busy}>
+        <fieldset disabled={busy} style={{ display: "contents" }}>
         <label>Employee<select name="employeeId" defaultValue="" required><option value="" disabled>Select employee</option>{eligibleEmployees.map((employee) => (
           <option key={employee.id} value={employee.id}>{employee.employeeNumber} · {employee.lastName}, {employee.firstName}</option>
         ))}</select></label>
@@ -704,8 +725,10 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
         ))}</select></label>
         <label>Assigned date<input name="assignedAt" type="date" defaultValue={today.slice(0, 10)} required /></label>
         <label>Due date<input name="dueAt" type="date" /></label>
-        <button type="submit" disabled={busy || !eligibleEmployees.length || !activeCourses.length}>Assign training</button>
+        <button type="submit" disabled={busy || overviewStatus !== "ready" || !eligibleEmployees.length || !activeCourses.length}>{busy ? "Assigning training…" : "Assign training"}</button>
+        </fieldset>
       </form>
+      <p role="status" aria-live="polite">{assignmentFeedback}</p>
     </div>}
 
     {section === "complete" && canManage && <div className="module-section-stack">
