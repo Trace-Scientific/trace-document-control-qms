@@ -193,7 +193,7 @@ export function GovernedEvidenceFilePicker({
       {attachmentPending && <div className={styles.upload}>
         <small role="status">{required
           ? "Wait for the scan to pass or select another available evidence file."
-          : "Record the receipt after the file passes its scan, or choose to continue without this upload."}</small>
+          : "Wait for the scan to pass, or continue without this upload."}</small>
         <button type="button" disabled={uploading} onClick={() => setAttachNewUpload(false)}>
           {required ? "Clear this upload selection" : "Continue without this upload"}
         </button>
