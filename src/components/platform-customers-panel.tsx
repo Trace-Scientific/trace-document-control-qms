@@ -170,7 +170,25 @@ export function PlatformCustomersPanel({
     }catch(e){setError(e instanceof Error?e.message:"Invitation could not be revoked.");}
     finally{setBusy(false);}
   }
+  const [invitationDraft,setInvitationDraft]=useState({firstName:"",lastName:"",email:"",reason:""});
+  const [invitationConfirmed,setInvitationConfirmed]=useState(false);
+  const [sendingForm,setSendingForm]=useState(false);
+  const outstanding=enrollments.find(item=>["PENDING","EXPIRED"].includes(item.status));
+  async function sendInvitation(){
+    if(!enrollmentCustomer||busy||!canManage||!invitationConfirmed||Object.values(invitationDraft).some(v=>!v.trim()))return;
+    const customer=enrollmentCustomer;
+    setBusy(true);setError(null);setNotice(null);
+    try{
+      const response=await fetch("/api/platform/customers/"+encodeURIComponent(customer.id)+"/administrator-enrollment",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({...invitationDraft,expectedLockVersion:customer.lockVersion,expectedInvitationId:outstanding?.id??null,replaceOutstanding:!!outstanding,confirmation:"SEND_ADMINISTRATOR_INVITATION"})});
+      const payload=await response.json().catch(()=>null);
+      await loadEnrollment(customer);
+      if(!response.ok)throw new Error(typeof payload?.error==="string"?payload.error:"Invitation delivery could not be confirmed.");
+      setNotice("Invitation accepted by the email provider. Inbox delivery is not confirmed.");
+    }catch(e){setSendingForm(false);setInvitationConfirmed(false);setError(e instanceof Error?e.message:"Invitation delivery could not be confirmed. Refresh history before retrying.");}
+    finally{setBusy(false);}
+  }
   async function loadEnrollment(customer:CommercialCustomerAccount){
+    setSendingForm(false);setInvitationConfirmed(false);setInvitationDraft({firstName:"",lastName:"",email:"",reason:""});
     setRevoking(null);setRevokeReason("");setRevokeConfirmed(false);
     setBusy(true);setError(null);setNotice(null);setEnrollments([]);setEnrollmentCustomer(customer);
     try{
@@ -213,7 +231,16 @@ export function PlatformCustomersPanel({
     {enrollmentCustomer&&canManage?<article className={styles.card}>
       <h3>Administrator enrollment — {enrollmentCustomer.displayName}</h3>
       {busy?<p role="status">Loading enrollment history…</p>:enrollments.length===0?<p>No administrator invitations recorded.</p>:<ul>{enrollments.map(item=><li key={item.id}><strong>{item.firstName} {item.lastName} — {item.status}</strong><p>{item.email}</p><p>Issued: {new Date(item.issuedAt).toLocaleString()} · Expires: {new Date(item.expiresAt).toLocaleString()}</p>{["PENDING","EXPIRED"].includes(item.status)&&<button type="button" disabled={busy||revoking!==null} onClick={()=>{setRevoking(item.id);setRevokeReason("");setRevokeConfirmed(false);setError(null);setNotice(null);}}>Revoke invitation</button>}{revoking===item.id&&<form onSubmit={event=>{event.preventDefault();void revokeInvitation();}}><fieldset disabled={busy} style={{display:"grid",gap:12,border:0,padding:0}}><label>Reason for revocation<textarea required maxLength={1000} value={revokeReason} onChange={event=>setRevokeReason(event.target.value)}/></label><label><input type="checkbox" required checked={revokeConfirmed} onChange={event=>setRevokeConfirmed(event.target.checked)}/> Invalidate this invitation permanently.</label><div><button type="submit" disabled={!revokeConfirmed||!revokeReason.trim()}>{busy?"Revoking…":"Confirm revocation"}</button>{" "}<button type="button" onClick={()=>{setRevoking(null);setRevokeReason("");setRevokeConfirmed(false);}}>Cancel</button></div></fieldset></form>}</li>)}</ul>}
-      <p>Invitation sending is not yet enabled.</p>
+      {["PROSPECT","ONBOARDING"].includes(enrollmentCustomer.status)&&!enrollments.some(item=>item.status==="COMPLETED")&&!sendingForm&&<button type="button" disabled={busy||revoking!==null} onClick={()=>{setSendingForm(true);setInvitationConfirmed(false);setInvitationDraft({firstName:"",lastName:"",email:"",reason:""});setError(null);setNotice(null);}}>{outstanding?"Replace outstanding invitation":"Send administrator invitation"}</button>}
+      {sendingForm&&<form onSubmit={event=>{event.preventDefault();void sendInvitation();}}><fieldset disabled={busy} style={{display:"grid",gap:12,border:0,padding:0}}>
+        <p>Delivery requires configured email service and an allowed recipient. {outstanding?"The existing invitation will be invalidated before the new email is sent.":""}</p>
+        <label>First name<input required maxLength={120} value={invitationDraft.firstName} onChange={event=>{setInvitationDraft({...invitationDraft,firstName:event.target.value});setInvitationConfirmed(false);}}/></label>
+        <label>Last name<input required maxLength={120} value={invitationDraft.lastName} onChange={event=>{setInvitationDraft({...invitationDraft,lastName:event.target.value});setInvitationConfirmed(false);}}/></label>
+        <label>Email<input type="email" required maxLength={320} value={invitationDraft.email} onChange={event=>{setInvitationDraft({...invitationDraft,email:event.target.value});setInvitationConfirmed(false);}}/></label>
+        <label>Reason<textarea required maxLength={1000} value={invitationDraft.reason} onChange={event=>setInvitationDraft({...invitationDraft,reason:event.target.value})}/></label>
+        <label><input type="checkbox" required checked={invitationConfirmed} onChange={event=>setInvitationConfirmed(event.target.checked)}/> I verified the recipient and authorize {outstanding?"replacement and delivery":"invitation delivery"}.</label>
+        <div><button type="submit" disabled={!invitationConfirmed}>{busy?"Sending…":"Confirm and send"}</button>{" "}<button type="button" onClick={()=>{setSendingForm(false);setInvitationConfirmed(false);}}>Cancel</button></div>
+      </fieldset></form>}
       <button type="button" disabled={busy} onClick={()=>void loadEnrollment(enrollmentCustomer)}>Refresh history</button>{" "}<button type="button" disabled={busy} onClick={()=>{setEnrollmentCustomer(null);setEnrollments([]);setRevoking(null);setRevokeReason("");setRevokeConfirmed(false);}}>Close</button>
     </article>:null}
     {provisioning&&canManage?<article className={styles.card}>
