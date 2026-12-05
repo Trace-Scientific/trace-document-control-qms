@@ -1,3 +1,4 @@
+import type { AuthenticationScope } from "@prisma/client";
 import { issuePendingMfaChallenge } from "./mfa-challenge-token";
 
 // Call only after password verification and confirmation that an enrolled,
@@ -6,7 +7,7 @@ export interface PendingMfaChallengeStore {
   pendingMfaChallenge: {
     create(args: { data: {
       organizationId: string; userId: string; tokenHash: string;
-      issuedAt: Date; expiresAt: Date;
+      issuedAt: Date; expiresAt: Date; scope?: AuthenticationScope;
     } }): Promise<unknown>;
   };
   authenticationEvent: {
@@ -23,6 +24,7 @@ export async function startMfaChallenge(input: {
   organizationId: string;
   userId: string;
   now: Date;
+  scope?: AuthenticationScope;
 }): Promise<{ challengeToken: string; expiresAt: Date }> {
   const { transaction, organizationId, userId, now } = input;
   if (!organizationId || !userId || !Number.isFinite(now.getTime())) {
@@ -31,7 +33,8 @@ export async function startMfaChallenge(input: {
   const challenge = issuePendingMfaChallenge(now);
   await transaction.pendingMfaChallenge.create({
     data: { organizationId, userId, tokenHash: challenge.tokenHash,
-      issuedAt: now, expiresAt: challenge.expiresAt },
+      issuedAt: now, expiresAt: challenge.expiresAt,
+      ...(input.scope ? { scope: input.scope } : {}) },
   });
   await transaction.authenticationEvent.create({
     data: { organizationId, userId, eventType: "MFA_CHALLENGE",
