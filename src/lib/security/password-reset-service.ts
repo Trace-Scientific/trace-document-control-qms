@@ -21,6 +21,12 @@ export async function completePasswordReset(input: { token: string; password: st
           !reset.user.recoveryEmailVerifiedAt || reset.user.recoveryVerifiedEmail !== reset.user.email ||
           !reset.user.credential || reset.user.credential.disabledAt ||
           reset.user.credential.version !== reset.credentialVersion) return false;
+      const linked = await tx.$queryRaw<Array<{ id: string; active: boolean }>>(Prisma.sql`
+        SELECT pi.id, (pi.status = 'ACTIVE' AND EXISTS (
+          SELECT 1 FROM "PlatformMembership" pm WHERE pm."identityId" = pi.id AND pm.status = 'ACTIVE'
+        )) AS active FROM "PlatformIdentity" pi WHERE pi."sourceUserId" = ${reset.userId}::uuid LIMIT 2
+      `);
+      if (reset.scope === "PLATFORM" ? linked.length !== 1 || !linked[0].active : linked.length !== 0) return false;
       const subject = { organizationId: reset.organizationId, userId: reset.userId };
       const claimed = await tx.passwordResetToken.updateMany({
         where: { id: reset.id, ...subject, consumedAt: null, expiresAt: { gt: now } },
