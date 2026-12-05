@@ -35,41 +35,27 @@ export function PlatformCustomersPanel({
   const [error,setError]=useState<string|null>(null);
   const [notice,setNotice]=useState<string|null>(null);
 
-  async function editProfile(customer:CommercialCustomerAccount){
-    const leadSource=window.prompt("Lead/source",customer.leadSource??"");
-    if(leadSource===null) return;
-
-    const contractInput=window.prompt("Contract date/time (ISO, optional)",customer.contractAt??"");
-    if(contractInput===null) return;
-    let contractAt:string|null=null;
-    if(contractInput.trim()){
-      const parsed=new Date(contractInput);
-      if(Number.isNaN(parsed.getTime())){setError("Contract date/time is invalid.");return;}
-      contractAt=parsed.toISOString();
-    }
-
-    const renewalInput=window.prompt("Renewal date/time (ISO, optional)",customer.renewalAt??"");
-    if(renewalInput===null) return;
-    let renewalAt:string|null=null;
-    if(renewalInput.trim()){
-      const parsed=new Date(renewalInput);
-      if(Number.isNaN(parsed.getTime())){setError("Renewal date/time is invalid.");return;}
-      renewalAt=parsed.toISOString();
-    }
-
-    const onboardingRaw=window.prompt("Onboarding charge in cents (optional)",customer.onboardingAmountCents===null?"":String(customer.onboardingAmountCents));
-    if(onboardingRaw===null) return;
-    const onboardingAmountCents=onboardingRaw.trim()===""?null:Number(onboardingRaw);
-    if(onboardingAmountCents!==null&&(!Number.isInteger(onboardingAmountCents)||onboardingAmountCents<0)){setError("Onboarding charge must be a non-negative integer number of cents.");return;}
-
-    const discountRaw=window.prompt("Discount in basis points (100 = 1%, optional)",customer.discountBasisPoints===null?"":String(customer.discountBasisPoints));
-    if(discountRaw===null) return;
-    const discountBasisPoints=discountRaw.trim()===""?null:Number(discountRaw);
-    if(discountBasisPoints!==null&&(!Number.isInteger(discountBasisPoints)||discountBasisPoints<0||discountBasisPoints>10000)){setError("Discount must be between 0 and 10000 basis points.");return;}
-
-    const reason=window.prompt("Reason for updating customer commercial profile");
-    if(!reason?.trim()) return;
-
+  const [editing,setEditing]=useState<CommercialCustomerAccount|null>(null);
+  const [form,setForm]=useState({leadSource:"",contractAt:"",renewalAt:"",onboarding:"",discount:"",reason:""});
+  function editProfile(customer:CommercialCustomerAccount){
+    setError(null);setNotice(null);
+    setForm({leadSource:customer.leadSource??"",contractAt:customer.contractAt??"",renewalAt:customer.renewalAt??"",onboarding:customer.onboardingAmountCents===null?"":(customer.onboardingAmountCents/100).toFixed(2),discount:customer.discountBasisPoints===null?"":(customer.discountBasisPoints/100).toFixed(2),reason:""});
+    setEditing(customer);
+  }
+  async function saveProfile(){
+    if(!editing||busy||!canManage)return;
+    const customer=editing;
+    const {leadSource,reason}=form;
+    if(!reason.trim()){setError("Enter a reason for the change.");return;}
+    const contractAt=form.contractAt.trim()?new Date(form.contractAt):null;
+    const renewalAt=form.renewalAt.trim()?new Date(form.renewalAt):null;
+    if((contractAt&&Number.isNaN(contractAt.getTime()))||(renewalAt&&Number.isNaN(renewalAt.getTime()))){setError("Enter valid contract and renewal dates.");return;}
+    if(contractAt&&renewalAt&&renewalAt<=contractAt){setError("Renewal must follow the contract date.");return;}
+    const parseMinor=(value:string)=>value.trim()===""?null:/^\d+(\.\d{1,2})?$/.test(value.trim())?Math.round(Number(value)*100):NaN;
+    const onboardingAmountCents=parseMinor(form.onboarding);
+    const discountBasisPoints=parseMinor(form.discount);
+    if(onboardingAmountCents!==null&&(!Number.isSafeInteger(onboardingAmountCents)||onboardingAmountCents>2147483647)){setError("Enter a valid non-negative onboarding charge in dollars.");return;}
+    if(discountBasisPoints!==null&&(!Number.isInteger(discountBasisPoints)||discountBasisPoints>10000)){setError("Enter a discount between 0 and 100 percent.");return;}
     setBusy(true);setError(null);setNotice(null);
     try{
       const r=await fetch("/api/platform/customers/"+encodeURIComponent(customer.id),{
@@ -77,8 +63,8 @@ export function PlatformCustomersPanel({
         headers:{"content-type":"application/json"},
         body:JSON.stringify({
           leadSource:leadSource.trim()||null,
-          contractAt,
-          renewalAt,
+          contractAt:contractAt?.toISOString()??null,
+          renewalAt:renewalAt?.toISOString()??null,
           onboardingAmountCents,
           discountBasisPoints,
           expectedLockVersion:customer.lockVersion,
@@ -87,8 +73,9 @@ export function PlatformCustomersPanel({
       });
       const p=await r.json().catch(()=>null);
       if(!r.ok) throw new Error(p?.error||"Customer commercial profile could not be updated.");
+      setEditing(null);
       setNotice("Customer commercial profile updated with platform audit evidence.");
-      await onReload();
+      try{await onReload();}catch{setError("Profile saved, but the customer list could not refresh. Reload before editing again.");}
     }catch(e){
       setError(e instanceof Error?e.message:"Customer commercial profile could not be updated.");
     }finally{
@@ -107,8 +94,22 @@ export function PlatformCustomersPanel({
       <p>Contract: {customer.contractAt?new Date(customer.contractAt).toLocaleDateString():"Not set"} · Renewal: {customer.renewalAt?new Date(customer.renewalAt).toLocaleDateString():"Not set"}</p>
       <p>Onboarding charge: {money(customer.onboardingAmountCents)} · Discount: {discount(customer.discountBasisPoints)}</p>
       <p>Plan, billing cadence, subscription amount, enabled modules, and subscription status remain governed in Subscriptions & entitlements rather than duplicated here.</p>
-      {canManage&&customer.status!=="TERMINATED"?<button type="button" disabled={busy} onClick={()=>void editProfile(customer)}>Edit commercial profile</button>:null}
+      {canManage&&customer.status!=="TERMINATED"?<button type="button" disabled={busy||editing!==null} onClick={()=>editProfile(customer)}>Edit commercial profile</button>:null}
     </article>)}
+    {editing&&canManage?<article className={styles.card}>
+      <h3>Edit commercial profile — {editing.displayName}</h3>
+      <form onSubmit={event=>{event.preventDefault();void saveProfile();}}>
+        <fieldset disabled={busy} style={{display:"grid",gap:12,border:0,padding:0}}>
+          <label>Lead/source<input value={form.leadSource} onChange={e=>setForm({...form,leadSource:e.target.value})}/></label>
+          <label>Contract date/time (ISO or YYYY-MM-DD)<input value={form.contractAt} onChange={e=>setForm({...form,contractAt:e.target.value})}/></label>
+          <label>Renewal date/time (ISO or YYYY-MM-DD)<input value={form.renewalAt} onChange={e=>setForm({...form,renewalAt:e.target.value})}/></label>
+          <label>Onboarding charge (USD)<input inputMode="decimal" value={form.onboarding} onChange={e=>setForm({...form,onboarding:e.target.value})}/></label>
+          <label>Discount (%)<input inputMode="decimal" value={form.discount} onChange={e=>setForm({...form,discount:e.target.value})}/></label>
+          <label>Reason for change<textarea required value={form.reason} onChange={e=>setForm({...form,reason:e.target.value})}/></label>
+          <div><button type="submit" disabled={busy}>{busy?"Saving…":"Save commercial profile"}</button>{" "}<button type="button" onClick={()=>{setEditing(null);setError(null);}}>Cancel</button></div>
+        </fieldset>
+      </form>
+    </article>:null}
     {error?<div className={styles.error} role="alert">{error}</div>:null}
     {notice?<div className={styles.notice} role="status">{notice}</div>:null}
   </div>;
