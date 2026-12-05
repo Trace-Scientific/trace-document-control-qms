@@ -153,7 +153,25 @@ export function PlatformCustomersPanel({
 
   const [enrollmentCustomer,setEnrollmentCustomer]=useState<CommercialCustomerAccount|null>(null);
   const [enrollments,setEnrollments]=useState<Array<{id:string;email:string;firstName:string;lastName:string;issuedAt:string;expiresAt:string;status:string}>>([]);
+  const [revoking,setRevoking]=useState<string|null>(null);
+  const [revokeReason,setRevokeReason]=useState("");
+  const [revokeConfirmed,setRevokeConfirmed]=useState(false);
+  async function revokeInvitation(){
+    if(!enrollmentCustomer||!revoking||!revokeConfirmed||!revokeReason.trim()||busy||!canManage)return;
+    const customer=enrollmentCustomer;
+    setBusy(true);setError(null);setNotice(null);
+    try{
+      const response=await fetch("/api/platform/customers/"+encodeURIComponent(customer.id)+"/administrator-enrollment",{method:"PATCH",headers:{"content-type":"application/json"},body:JSON.stringify({invitationId:revoking,reason:revokeReason.trim(),confirmation:"REVOKE_INVITATION"})});
+      if(!response.ok)throw new Error("Invitation could not be revoked. Refresh history before retrying.");
+      setEnrollments(items=>items.map(item=>item.id===revoking?{...item,status:"REVOKED"}:item));
+      setRevoking(null);setRevokeReason("");setRevokeConfirmed(false);
+      await loadEnrollment(customer);
+      setNotice("Administrator invitation revoked. The previous link is no longer valid.");
+    }catch(e){setError(e instanceof Error?e.message:"Invitation could not be revoked.");}
+    finally{setBusy(false);}
+  }
   async function loadEnrollment(customer:CommercialCustomerAccount){
+    setRevoking(null);setRevokeReason("");setRevokeConfirmed(false);
     setBusy(true);setError(null);setNotice(null);setEnrollments([]);setEnrollmentCustomer(customer);
     try{
       const response=await fetch("/api/platform/customers/"+encodeURIComponent(customer.id)+"/administrator-enrollment",{cache:"no-store"});
@@ -194,9 +212,9 @@ export function PlatformCustomersPanel({
     </article>)}
     {enrollmentCustomer&&canManage?<article className={styles.card}>
       <h3>Administrator enrollment — {enrollmentCustomer.displayName}</h3>
-      {busy?<p role="status">Loading enrollment history…</p>:enrollments.length===0?<p>No administrator invitations recorded.</p>:<ul>{enrollments.map(item=><li key={item.id}><strong>{item.firstName} {item.lastName} — {item.status}</strong><p>{item.email}</p><p>Issued: {new Date(item.issuedAt).toLocaleString()} · Expires: {new Date(item.expiresAt).toLocaleString()}</p></li>)}</ul>}
+      {busy?<p role="status">Loading enrollment history…</p>:enrollments.length===0?<p>No administrator invitations recorded.</p>:<ul>{enrollments.map(item=><li key={item.id}><strong>{item.firstName} {item.lastName} — {item.status}</strong><p>{item.email}</p><p>Issued: {new Date(item.issuedAt).toLocaleString()} · Expires: {new Date(item.expiresAt).toLocaleString()}</p>{["PENDING","EXPIRED"].includes(item.status)&&<button type="button" disabled={busy||revoking!==null} onClick={()=>{setRevoking(item.id);setRevokeReason("");setRevokeConfirmed(false);setError(null);setNotice(null);}}>Revoke invitation</button>}{revoking===item.id&&<form onSubmit={event=>{event.preventDefault();void revokeInvitation();}}><fieldset disabled={busy} style={{display:"grid",gap:12,border:0,padding:0}}><label>Reason for revocation<textarea required maxLength={1000} value={revokeReason} onChange={event=>setRevokeReason(event.target.value)}/></label><label><input type="checkbox" required checked={revokeConfirmed} onChange={event=>setRevokeConfirmed(event.target.checked)}/> Invalidate this invitation permanently.</label><div><button type="submit" disabled={!revokeConfirmed||!revokeReason.trim()}>{busy?"Revoking…":"Confirm revocation"}</button>{" "}<button type="button" onClick={()=>{setRevoking(null);setRevokeReason("");setRevokeConfirmed(false);}}>Cancel</button></div></fieldset></form>}</li>)}</ul>}
       <p>Invitation sending is not yet enabled.</p>
-      <button type="button" disabled={busy} onClick={()=>void loadEnrollment(enrollmentCustomer)}>Refresh history</button>{" "}<button type="button" disabled={busy} onClick={()=>{setEnrollmentCustomer(null);setEnrollments([]);}}>Close</button>
+      <button type="button" disabled={busy} onClick={()=>void loadEnrollment(enrollmentCustomer)}>Refresh history</button>{" "}<button type="button" disabled={busy} onClick={()=>{setEnrollmentCustomer(null);setEnrollments([]);setRevoking(null);setRevokeReason("");setRevokeConfirmed(false);}}>Close</button>
     </article>:null}
     {provisioning&&canManage?<article className={styles.card}>
       <h3>Create laboratory organization — {provisioning.displayName}</h3>
