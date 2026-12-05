@@ -3,6 +3,7 @@ import { issuePasswordResetToken } from "./password-reset-token";
 
 const { tx, transaction } = vi.hoisted(() => {
   const tx = {
+    $queryRaw: vi.fn(),
     passwordResetToken: { findUnique: vi.fn(), updateMany: vi.fn() },
     credential: { updateMany: vi.fn() },
     pendingMfaChallenge: { updateMany: vi.fn() },
@@ -19,7 +20,7 @@ const { token } = issuePasswordResetToken(now);
 const input = { token, password: "synthetic-new-password", now };
 const subject = { organizationId: "synthetic-org", userId: "synthetic-user" };
 const record = {
-  ...subject, id: "synthetic-reset", consumedAt: null,
+  ...subject, scope: "LABORATORY", id: "synthetic-reset", consumedAt: null,
   expiresAt: new Date(now.getTime() + 60000), credentialVersion: 1,
   organization: { active: true },
   user: { email: "demo@example.invalid", recoveryVerifiedEmail: "demo@example.invalid", recoveryEmailVerifiedAt: now, status: "ACTIVE", credential: { version: 1, disabledAt: null } },
@@ -28,6 +29,7 @@ const record = {
 beforeEach(() => {
   vi.resetAllMocks();
   transaction.mockImplementation(async (fn) => fn(tx));
+  tx.$queryRaw.mockResolvedValue([]);
   tx.passwordResetToken.findUnique.mockResolvedValue(record);
   tx.passwordResetToken.updateMany.mockResolvedValue({ count: 1 });
   tx.credential.updateMany.mockResolvedValue({ count: 1 });
@@ -46,6 +48,22 @@ describe("password reset service", () => {
     tx.passwordResetToken.findUnique.mockResolvedValue(value);
     expect(await completePasswordReset(input)).toBe(false);
     expect(tx.credential.updateMany).not.toHaveBeenCalled();
+  });
+  it("rejects laboratory token after platform linkage", async () => {
+    tx.$queryRaw.mockResolvedValue([{ id: "platform", active: true }]);
+    expect(await completePasswordReset(input)).toBe(false);
+    expect(tx.credential.updateMany).not.toHaveBeenCalled();
+  });
+  it.each([[], [{ id: "platform", active: false }], [{ id: "one", active: true }, { id: "two", active: true }]])("rejects invalid platform membership", async (...rows) => {
+    tx.passwordResetToken.findUnique.mockResolvedValue({ ...record, scope: "PLATFORM" });
+    tx.$queryRaw.mockResolvedValue(rows);
+    expect(await completePasswordReset(input)).toBe(false);
+    expect(tx.credential.updateMany).not.toHaveBeenCalled();
+  });
+  it("accepts an active unique platform identity", async () => {
+    tx.passwordResetToken.findUnique.mockResolvedValue({ ...record, scope: "PLATFORM" });
+    tx.$queryRaw.mockResolvedValue([{ id: "platform", active: true }]);
+    expect(await completePasswordReset(input)).toBe(true);
   });
   it("rejects a token that another request has already claimed", async () => {
     tx.passwordResetToken.updateMany.mockResolvedValue({ count: 0 });
