@@ -76,6 +76,8 @@ model Department {
 }
 
 model User {
+  recoveryVerifiedEmail String?
+  recoveryEmailVerifiedAt DateTime? @db.Timestamptz(3)
   passwordResetTokens PasswordResetToken[]
   id                       String                     @id @default(uuid()) @db.Uuid
   organizationId           String                     @db.Uuid
