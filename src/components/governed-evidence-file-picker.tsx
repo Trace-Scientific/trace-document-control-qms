@@ -70,17 +70,20 @@ export function GovernedEvidenceFilePicker({
   required = false,
   domain = "personnel",
   onSelectionChange,
+  onAttachmentPendingChange,
 }: {
   name?: string;
   disabled?: boolean;
   required?: boolean;
   domain?: EvidenceDomain;
   onSelectionChange?: (fileId: string) => void;
+  onAttachmentPendingChange?: (pending: boolean) => void;
 }) {
   const [files, setFiles] = useState<EvidenceFile[]>([]);
   const [selected, setSelected] = useState("");
   const [uploadError, setUploadError] = useState("");
   const [uploading, setUploading] = useState(false);
+  const [attachNewUpload, setAttachNewUpload] = useState(false);
   const [uploadedFile, setUploadedFile] = useState<{ id: string; name: string }>();
   const [scanChecksStopped, setScanChecksStopped] = useState(false);
   const [refreshRequest, setRefreshRequest] = useState(0);
@@ -95,6 +98,12 @@ export function GovernedEvidenceFilePicker({
     const file = input.files?.[0];
     if (!file) return;
 
+    if (onAttachmentPendingChange) {
+      setSelected("");
+      setUploadedFile(undefined);
+      setAttachNewUpload(true);
+      onAttachmentPendingChange(true);
+    }
     setUploading(true);
     setUploadError("");
     const form = new FormData();
@@ -119,7 +128,13 @@ export function GovernedEvidenceFilePicker({
 
   const available = files.filter((file) => file.status === "AVAILABLE");
   const pending = files.filter((file) => file.status === "PENDING_SCAN");
-  const selectedFile = available.find((file) => file.id === selected);
+  const uploadedAvailableFile = available.find((file) => file.id === uploadedFile?.id);
+  const selection = attachNewUpload ? uploadedAvailableFile?.id ?? "" : selected;
+  const selectedFile = available.find((file) => file.id === selection);
+  const attachmentPending = attachNewUpload && !uploadedAvailableFile;
+  useEffect(() => {
+    onAttachmentPendingChange?.(attachmentPending);
+  }, [attachmentPending, onAttachmentPendingChange]);
   const uploadedStatus = files.find((file) => file.id === uploadedFile?.id)?.status;
   const awaitingUpload = uploadedFile && (!uploadedStatus || uploadedStatus === "PENDING_SCAN");
 
@@ -131,12 +146,13 @@ export function GovernedEvidenceFilePicker({
         <span>Select existing file</span>
         <select
           name={name}
-          value={selected}
+          value={selection}
           onChange={(event) => {
+            setAttachNewUpload(false);
             setSelected(event.target.value);
             onSelectionChange?.(event.target.value);
           }}
-          disabled={disabled}
+          disabled={disabled || (attachNewUpload && uploading)}
           required={required}
         >
           <option value="">{required ? "Select an available file" : "No evidence file attached"}</option>
@@ -164,12 +180,20 @@ export function GovernedEvidenceFilePicker({
       {uploadedFile && (
         <p className={uploadedStatus === "AVAILABLE" ? styles.notice : styles.pending} role="status">
           {uploadedStatus === "AVAILABLE"
-            ? `${uploadedFile.name} passed the malware scan and is available to select.`
+            ? (attachNewUpload
+              ? `${uploadedFile.name} passed the malware scan and is selected for this receipt.`
+              : `${uploadedFile.name} passed the malware scan and is available to select.`)
             : awaitingUpload
               ? `${uploadedFile.name} was uploaded and will become selectable after it passes the malware scan.`
               : `${uploadedFile.name} is unavailable for selection.`}
         </p>
       )}
+      {attachmentPending && <div className={styles.upload}>
+        <small role="status">Record the receipt after the file passes its scan, or choose to continue without this upload.</small>
+        <button type="button" disabled={uploading} onClick={() => setAttachNewUpload(false)}>
+          Continue without this upload
+        </button>
+      </div>}
       {uploadError && <p className={styles.pending} role="alert">{uploadError}</p>}
       {(scanChecksStopped || uploadError) && (
         <div className={styles.upload}>
