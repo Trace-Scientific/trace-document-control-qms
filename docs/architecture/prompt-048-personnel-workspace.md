@@ -23,3 +23,9 @@ It adds:
 - employee qualifications and evidence;
 - controlled personnel-file attachments/export as needed;
 - links into Training and Competency.
+
+## Personnel save feedback
+
+The Personnel Management workspace announces progress and blocks repeated submissions through the list refresh. Employee, job description, and assignment creation forms reset after a confirmed save. Rejected requests preserve entered values for correction. A saved change with a failed refresh still shows its success confirmation. If the response cannot confirm the outcome, the workspace directs the user to reload and review the records before retrying.
+
+The existing personnel endpoints still enforce authorization, lifecycle rules, and audit recording. The feedback changes require no schema changes.
