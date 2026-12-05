@@ -7,6 +7,7 @@ import styles from "./page.module.css";
 export function LoginForm({ environmentLabel }: { environmentLabel?: string }) {
   const router = useRouter();
   const [recovering, setRecovering] = useState(false);
+  const [recoveryNotice, setRecoveryNotice] = useState("");
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
@@ -79,14 +80,39 @@ export function LoginForm({ environmentLabel }: { environmentLabel?: string }) {
     setError("");
   }
 
+  async function requestRecovery(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (submitting) return;
+    const form = new FormData(event.currentTarget);
+    setSubmitting(true);
+    setError("");
+    setRecoveryNotice("");
+    try {
+      const response = await fetch("/api/auth/password-reset/request", {
+        method: "POST", cache: "no-store", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ organizationCode: form.get("organizationCode"), email: form.get("email") }),
+      });
+      if (response.status === 202) setRecoveryNotice("If the account is eligible, password recovery instructions will be sent.");
+      else setError("Password recovery is unavailable. Contact your authorized administrator or try again later.");
+    } catch { setError("Unable to connect. Please try again."); }
+    finally { setSubmitting(false); }
+  }
+
   if (recovering) return (
-    <section className={styles.loginCard}>
+    <form className={styles.loginCard} onSubmit={requestRecovery}>
       <div className={styles.loginHeading}>
         <h2>Password recovery</h2>
-        <p>Self-service password recovery is not yet available. Contact your authorized administrator for assistance.</p>
+        <p>Enter your organization code and account email to request recovery instructions.</p>
       </div>
-      <button type="button" onClick={() => setRecovering(false)}>Return to login</button>
-    </section>
+      <div className={styles.loginFields}>
+        <label><span>Organization code</span><input name="organizationCode" autoComplete="organization" required maxLength={50} /></label>
+        <label><span>Email address</span><input name="email" type="email" autoComplete="username" required maxLength={254} /></label>
+      </div>
+      {error && <p className={styles.error} role="alert">{error}</p>}
+      {recoveryNotice && <p role="status">{recoveryNotice}</p>}
+      <button type="submit" disabled={submitting}>{submitting ? "Requesting…" : "Request recovery link"}</button>
+      <button type="button" disabled={submitting} onClick={() => { setError(""); setRecoveryNotice(""); setRecovering(false); }}>Return to login</button>
+    </form>
   );
 
   return challengeToken ? (
