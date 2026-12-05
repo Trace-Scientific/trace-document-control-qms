@@ -26,3 +26,9 @@ The live Library and Files panels remain owned by `DocumentControlDashboard`; do
 ## Visual acceptance
 
 Railway product-review acceptance should confirm that Library/Files are presented as focused document content, Document tools/Controlled copies remain clearly grouped as document operations, and no duplicated Review Management workspace is exposed in the Documents module shell.
+
+## Acknowledgment distribution feedback
+
+Role, site, and department distribution forms announce pending assignments and count the new and existing assignments in the confirmed receipt. A confirmed distribution clears the form and refreshes available options. A rejection or unconfirmed response retains inputs. Deadlines entered in the browser's local time are sent as explicit UTC timestamps.
+
+The existing endpoints continue to enforce document version, audience eligibility, authorization, and duplicate-assignment rules. The workspace does not automatically retry a write.
