@@ -1,3 +1,4 @@
+import type { AuthenticationScope } from "@prisma/client";
 import { generateOpaqueToken, hashOpaqueToken } from "./crypto";
 import { consumeVerifiedMfaChallenge, type MfaChallengeUpdateStore } from "./mfa-challenge-consumption";
 
@@ -18,7 +19,7 @@ export interface VerifiedMfaSessionTransaction extends MfaChallengeUpdateStore {
     create(args: { data: {
       organizationId: string; userId: string; authenticationEventId: string;
       tokenHash: string; createdAt: Date; lastSeenAt: Date;
-      idleExpiresAt: Date; absoluteExpiresAt: Date;
+      idleExpiresAt: Date; absoluteExpiresAt: Date; scope?: AuthenticationScope;
     } }): Promise<unknown>;
   };
   user: { update(args: { where: { id: string }; data: { lastLoginAt: Date } }): Promise<unknown> };
@@ -31,6 +32,7 @@ export async function createVerifiedMfaSession(input: {
   userId: string;
   now: Date;
   factorVerified: boolean;
+  scope?: AuthenticationScope;
 }): Promise<{ token: string; absoluteExpiresAt: Date } | null> {
   const { transaction, challengeToken, organizationId, userId, now, factorVerified } = input;
   if (!factorVerified) return null;
@@ -48,7 +50,8 @@ export async function createVerifiedMfaSession(input: {
   await transaction.session.create({
     data: { organizationId, userId, authenticationEventId: event.id,
       tokenHash: hashOpaqueToken(token), createdAt: now, lastSeenAt: now,
-      idleExpiresAt: new Date(now.getTime() + IDLE_MS), absoluteExpiresAt },
+      idleExpiresAt: new Date(now.getTime() + IDLE_MS), absoluteExpiresAt,
+      ...(input.scope ? { scope: input.scope } : {}) },
   });
   await transaction.user.update({ where: { id: userId }, data: { lastLoginAt: now } });
   return { token, absoluteExpiresAt };

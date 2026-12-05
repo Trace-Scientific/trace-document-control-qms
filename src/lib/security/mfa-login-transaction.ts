@@ -1,3 +1,4 @@
+import type { AuthenticationScope } from "@prisma/client";
 import { hashOpaqueToken } from "./crypto";
 import { pendingMfaTokenMatches } from "./mfa-challenge-token";
 import { MFA_CHALLENGE_MAX_ATTEMPTS } from "./mfa-challenge-policy";
@@ -10,7 +11,7 @@ export interface MfaLoginTransaction extends VerifiedMfaSessionTransaction, Totp
   pendingMfaChallenge: VerifiedMfaSessionTransaction["pendingMfaChallenge"] & {
     findUnique(args: { where: { tokenHash: string } }): Promise<{
       organizationId: string; userId: string; consumedAt: Date | null;
-      expiresAt: Date; failedAttempts: number;
+      expiresAt: Date; failedAttempts: number; scope?: AuthenticationScope;
     } | null>;
     updateMany(args: {
       where: { tokenHash: string; organizationId: string; userId: string;
@@ -60,7 +61,7 @@ export async function completeMfaLoginInTransaction(input: {
     return null;
   }
   const session = await createVerifiedMfaSession({
-    transaction, challengeToken, organizationId, userId, now, factorVerified: true,
+    transaction, challengeToken, organizationId, userId, now, factorVerified: true, scope: challenge.scope,
   });
   // If challenge consumption lost a race, abort the transaction so the TOTP
   // replay reservation cannot be committed independently.
