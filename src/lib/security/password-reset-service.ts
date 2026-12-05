@@ -18,6 +18,7 @@ export async function completePasswordReset(input: { token: string; password: st
       });
       if (!reset || reset.consumedAt || reset.expiresAt <= now ||
           !reset.organization.active || reset.user.status !== "ACTIVE" ||
+          !reset.user.recoveryEmailVerifiedAt || reset.user.recoveryVerifiedEmail !== reset.user.email ||
           !reset.user.credential || reset.user.credential.disabledAt ||
           reset.user.credential.version !== reset.credentialVersion) return false;
       const subject = { organizationId: reset.organizationId, userId: reset.userId };
