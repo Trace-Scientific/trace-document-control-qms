@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { loadPersonnelRecords, submitPersonnelChange } from "@/lib/personnel/workspace-submission";
+import { loadWorkspaceRecords, submitWorkspaceChange } from "@/lib/workspace-submission";
 
 type Employee = { id: string; employeeNumber: string; firstName: string; lastName: string; status: "ACTIVE" | "INACTIVE" | "TERMINATED"; hireDate: string | null; terminationDate: string | null };
 type Job = { id: string; code: string; title: string; summary: string | null; active: boolean };
@@ -36,9 +36,9 @@ export function PersonnelManagementWorkspace({ canManage }: { canManage: boolean
   const load = useCallback(async (signal?: AbortSignal) => {
     try {
       const [people, descriptions, jobAssignments] = await Promise.allSettled([
-        loadPersonnelRecords<Employee>("/api/personnel", signal),
-        loadPersonnelRecords<Job>("/api/personnel/jobs", signal),
-        loadPersonnelRecords<Assignment>("/api/personnel/assignments", signal),
+        loadWorkspaceRecords<Employee>("/api/personnel", signal),
+        loadWorkspaceRecords<Job>("/api/personnel/jobs", signal),
+        loadWorkspaceRecords<Assignment>("/api/personnel/assignments", signal),
       ]);
       if (signal?.aborted) return false;
       if (people.status === "fulfilled") setEmployees(people.value);
@@ -80,7 +80,7 @@ export function PersonnelManagementWorkspace({ canManage }: { canManage: boolean
     setNotice("");
     setSaveError("");
     try {
-      const result = await submitPersonnelChange(path, input, failure);
+      const result = await submitWorkspaceChange(path, input, failure);
       if (result.status === "rejected") {
         setSaveError(result.message);
         return;

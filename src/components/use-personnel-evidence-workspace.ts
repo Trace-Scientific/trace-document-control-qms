@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { loadPersonnelRecords, submitPersonnelChange } from "@/lib/personnel/workspace-submission";
+import { loadWorkspaceRecords, submitWorkspaceChange } from "@/lib/workspace-submission";
 
 type Employee = {
   id: string;
@@ -30,8 +30,8 @@ export function usePersonnelEvidenceWorkspace<RecordType>(
   const writesDisabled = Boolean(pending) || loading || loadError || refreshRequired;
 
   const load = useCallback((signal?: AbortSignal) => Promise.allSettled([
-    loadPersonnelRecords<Employee>("/api/personnel", signal),
-    loadPersonnelRecords<RecordType>(endpoint, signal),
+    loadWorkspaceRecords<Employee>("/api/personnel", signal),
+    loadWorkspaceRecords<RecordType>(endpoint, signal),
   ]).then(([people, evidence]) => {
     if (signal?.aborted) return false;
     if (people.status === "fulfilled") setEmployees(people.value);
@@ -61,7 +61,7 @@ export function usePersonnelEvidenceWorkspace<RecordType>(
     setNotice("");
     setError("");
     try {
-      const result = await submitPersonnelChange(endpoint, input, `The ${kind} could not be recorded.`);
+      const result = await submitWorkspaceChange(endpoint, input, `The ${kind} could not be recorded.`);
       if (result.status === "rejected") {
         setError(result.message);
         return;
