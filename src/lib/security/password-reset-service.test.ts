@@ -54,7 +54,7 @@ describe("password reset service", () => {
     expect(await completePasswordReset(input)).toBe(false);
     expect(tx.credential.updateMany).not.toHaveBeenCalled();
   });
-  it.each([[], [{ id: "platform", active: false }], [{ id: "one", active: true }, { id: "two", active: true }]])("rejects invalid platform membership", async (...rows) => {
+  it.each([{ rows: [] }, { rows: [{ id: "platform", active: false }] }, { rows: [{ id: "one", active: true }, { id: "two", active: true }] }])("rejects invalid platform membership", async ({ rows }) => {
     tx.passwordResetToken.findUnique.mockResolvedValue({ ...record, scope: "PLATFORM" });
     tx.$queryRaw.mockResolvedValue(rows);
     expect(await completePasswordReset(input)).toBe(false);
