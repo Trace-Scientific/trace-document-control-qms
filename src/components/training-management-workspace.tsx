@@ -66,9 +66,9 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
   const [busy, setBusy] = useState(false);
   const [section, setSection] = useState<Section>("assignments");
   const [preselectedCourseId, setPreselectedCourseId] = useState("");
-  const [preselectedAssignmentId, setPreselectedAssignmentId] = useState("");
   const [completionAssignmentId, setCompletionAssignmentId] = useState("");
   const [completionEvidenceFileId, setCompletionEvidenceFileId] = useState("");
+  const [completionEvidencePending, setCompletionEvidencePending] = useState(false);
   const [employeeOverviewQuery, setEmployeeOverviewQuery] = useState("");
   const [competencyCoverage, setCompetencyCoverage] = useState<{
     data: (CompetencyCoverage & { employeeId: string })[];
@@ -504,11 +504,15 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
     setSection("assign");
   }
 
-  function startCompletion(assignment: Assignment) {
-    setPreselectedAssignmentId(assignment.id);
-    setCompletionAssignmentId(assignment.id);
+  function selectCompletionAssignment(assignmentId: string) {
+    setCompletionAssignmentId(assignmentId);
     setCompletionEvidenceFileId("");
+    setCompletionEvidencePending(false);
     setNotice("");
+  }
+
+  function startCompletion(assignment: Assignment) {
+    selectCompletionAssignment(assignment.id);
     setAssessmentReportStatus("loading");
     setSection("complete");
   }
@@ -523,6 +527,7 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
         return;
       }
       form.reset();
+      if (path === "/api/training/completions") selectCompletionAssignment("");
       setNotice("Training operation recorded with audit evidence.");
       await load();
     } catch {
@@ -551,7 +556,9 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
   }
 
   async function complete(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); const form = new FormData(event.currentTarget);
+    event.preventDefault();
+    if (busy || completionEvidencePending || !activeAssignments.some(assignment => assignment.id === completionAssignmentId)) return;
+    const form = new FormData(event.currentTarget);
     const fileId = String(form.get("fileId") || "");
     if (demoCompletionEvidenceRequired && !fileId) {
       setNotice("Select an AVAILABLE governed evidence file before recording this demo training completion.");
@@ -571,7 +578,7 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
 
   return <section className="workspace-section" aria-labelledby="training-heading">
     <div className="section-heading"><div><p className="eyebrow">Training & competency</p><h2 id="training-heading">Training management</h2><p>Open one governed training function at a time while preserving assignment, completion, and lifecycle history.</p></div></div>
-    <nav className="module-subnav" aria-label="Training management sections">{sections.map((item) => <button key={item.id} type="button" className={section === item.id ? "active" : ""} aria-current={section === item.id ? "page" : undefined} onClick={() => { setPreselectedCourseId(""); setPreselectedAssignmentId(""); setAssessmentReportStatus("loading"); setSection(item.id); setNotice(""); if (item.id === "assignments") refreshCompetencyCoverage(); void load(); }}><strong>{item.label}</strong><span>{item.description}</span></button>)}</nav>
+    <nav className="module-subnav" aria-label="Training management sections">{sections.map((item) => <button key={item.id} type="button" className={section === item.id ? "active" : ""} aria-current={section === item.id ? "page" : undefined} onClick={() => { setPreselectedCourseId(""); selectCompletionAssignment(""); setAssessmentReportStatus("loading"); setSection(item.id); setNotice(""); if (item.id === "assignments") refreshCompetencyCoverage(); void load(); }}><strong>{item.label}</strong><span>{item.description}</span></button>)}</nav>
     {notice && <p role="status">{notice}</p>}
 
     {section === "assignments" && <div className="module-section-stack">
@@ -701,7 +708,32 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
       </form>
     </div>}
 
-    {section === "complete" && canManage && <div className="module-section-stack"><div className="section-heading"><div><h3>Record completion</h3><p>Record completion results with governed supporting evidence. Demo HIPAA and Bloodborne Pathogens assignments require an available evidence file. Practice quiz scores do not qualify as official completion evidence.</p></div></div><form onSubmit={complete} className="admin-form"><label>Assignment<select name="assignmentId" value={completionAssignmentId} onChange={(event) => { setCompletionAssignmentId(event.target.value); setNotice(""); }} required><option value="" disabled>Select active assignment</option>{activeAssignments.map((assignment) => <option key={assignment.id} value={assignment.id}>{employeeById.get(assignment.employeeId)?.employeeNumber ?? assignment.employeeId} · {courseById.get(assignment.courseId)?.code ?? assignment.courseId}</option>)}</select></label>{completionAssignmentId && <p role="status"><strong>Assessment evidence:</strong> {completionAssessmentStatus}</p>}<label>Completed at<input name="completedAt" type="datetime-local" defaultValue={localDateTimeInputValue(new Date())} required /></label><label>Result<input name="result" maxLength={500} /></label>{demoCompletionEvidenceRequired && <p role="status"><strong>Evidence required for {completionCourseCode}:</strong> Select an AVAILABLE governed training evidence file before recording this completion. The administrator must independently verify that the evidence supports completion; a practice score alone is insufficient.</p>}<GovernedEvidenceFilePicker domain="training" disabled={busy} onSelectionChange={setCompletionEvidenceFileId} /><button type="submit" disabled={busy || (demoCompletionEvidenceRequired && !completionEvidenceFileId)}>Record completion</button></form></div>}
+    {section === "complete" && canManage && <div className="module-section-stack">
+      <div className="section-heading"><div>
+        <h3>Record completion</h3>
+        <p>Record completion results with governed supporting evidence. Demo HIPAA and Bloodborne Pathogens assignments require an available evidence file. Practice quiz scores do not qualify as official completion evidence.</p>
+      </div></div>
+      <form key={completionAssignmentId} onSubmit={complete} className="admin-form">
+        <label>Assignment
+          <select name="assignmentId" value={completionAssignmentId}
+            onChange={(event) => selectCompletionAssignment(event.target.value)} disabled={busy} required>
+            <option value="" disabled>Select active assignment</option>
+            {activeAssignments.map((assignment) => <option key={assignment.id} value={assignment.id}>
+              {employeeById.get(assignment.employeeId)?.employeeNumber ?? assignment.employeeId} · {courseById.get(assignment.courseId)?.code ?? assignment.courseId}
+            </option>)}
+          </select>
+        </label>
+        {completionAssignmentId && <p role="status"><strong>Assessment evidence:</strong> {completionAssessmentStatus}</p>}
+        <label>Completed at<input name="completedAt" type="datetime-local" defaultValue={localDateTimeInputValue(new Date())} required /></label>
+        <label>Result<input name="result" maxLength={500} /></label>
+        {demoCompletionEvidenceRequired && <p role="status"><strong>Evidence required for {completionCourseCode}:</strong> Select an AVAILABLE governed training evidence file before recording this completion. The administrator must independently verify that the evidence supports completion; a practice score alone is insufficient.</p>}
+        {completionAssignmentId && <GovernedEvidenceFilePicker domain="training" disabled={busy}
+          required={demoCompletionEvidenceRequired} onSelectionChange={setCompletionEvidenceFileId}
+          onAttachmentPendingChange={setCompletionEvidencePending} />}
+        <button type="submit" disabled={busy || !completionAssignmentId || completionEvidencePending ||
+          (demoCompletionEvidenceRequired && !completionEvidenceFileId)}>Record completion</button>
+      </form>
+    </div>}
 
     {section === "history" && <div className="module-section-stack"><div className="section-heading"><div><h3>Completion history</h3><p>Review immutable training completion results, event timestamps, and governed evidence references.</p></div></div><div className="admin-form"><label>Search completions<input type="search" value={completionQuery} onChange={(event) => setCompletionQuery(event.target.value)} placeholder="Employee, course, or result" /></label><label>Evidence attachment<select value={completionEvidence} onChange={(event) => setCompletionEvidence(event.target.value)}><option value="ALL">All records</option><option value="ATTACHED">With attached evidence</option><option value="MISSING">Without attached evidence</option></select></label></div><p>Attachment status is informational. An attached file does not by itself establish verified competency or approval.</p><div className="table-wrap"><table><thead><tr><th>Employee</th><th>Course</th><th>Completed at</th><th>Result</th><th>Evidence</th></tr></thead><tbody>{visibleCompletions.map((completion) => {
       const employee = employeeById.get(completion.employeeId); const course = courseById.get(completion.courseId);

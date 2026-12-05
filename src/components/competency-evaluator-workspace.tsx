@@ -39,6 +39,9 @@ function ProgramEvaluators({ programId }: { programId: string }) {
   const [revokeId, setRevokeId] = useState("");
   const [refresh, setRefresh] = useState(0);
   const [formVersion, setFormVersion] = useState(0);
+  const [evaluatorId, setEvaluatorId] = useState("");
+  const [authorizationFileId, setAuthorizationFileId] = useState("");
+  const [authorizationEvidencePending, setAuthorizationEvidencePending] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -59,7 +62,9 @@ function ProgramEvaluators({ programId }: { programId: string }) {
 
   async function submit(event: FormEvent<HTMLFormElement>, operation: "AUTHORIZE" | "REVOKE") {
     event.preventDefault();
+    if (busy || loading) return;
     const form = new FormData(event.currentTarget);
+    if (operation === "AUTHORIZE" && (authorizationEvidencePending || !form.get("fileId"))) return;
     const input = operation === "AUTHORIZE"
       ? { employeeId: form.get("employeeId"), basis: form.get("basis"), fileId: form.get("fileId") }
       : { authorizationId: revokeId, reason: form.get("reason") };
@@ -76,7 +81,12 @@ function ProgramEvaluators({ programId }: { programId: string }) {
         return;
       }
       setRevokeId("");
-      setFormVersion((version) => version + 1);
+      if (operation === "AUTHORIZE") {
+        setEvaluatorId("");
+        setAuthorizationFileId("");
+        setAuthorizationEvidencePending(false);
+        setFormVersion((version) => version + 1);
+      }
       setNotice(operation === "AUTHORIZE" ? "Evaluator authorization recorded." : "Evaluator authorization revoked.");
       setLoading(true);
       setRefresh((version) => version + 1);
@@ -113,14 +123,22 @@ function ProgramEvaluators({ programId }: { programId: string }) {
       </ul> : <p>No active evaluator designations.</p>}
       <h4>Authorize an evaluator</h4>
       {view.candidates.length ? <form key={formVersion} className="admin-form" onSubmit={(event) => void submit(event, "AUTHORIZE")}>
-        <label>Evaluator<select name="employeeId" defaultValue="" required>
+        <label>Evaluator<select name="employeeId" value={evaluatorId} required disabled={busy || loading}
+          onChange={(event) => {
+            setEvaluatorId(event.target.value);
+            setAuthorizationFileId("");
+            setAuthorizationEvidencePending(false);
+          }}>
           <option value="">Select an employee with an active account</option>
           {view.candidates.map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.label}</option>)}
         </select></label>
-        <label>Qualification and delegation basis<textarea name="basis" maxLength={1000} required /></label>
+        <label key={evaluatorId}>Qualification and delegation basis<textarea name="basis" maxLength={1000} required /></label>
         <p>Choose the available file that documents the written authorization.</p>
-        <GovernedEvidenceFilePicker domain="training" disabled={busy || loading} />
-        <button type="submit" disabled={busy || loading}>Authorize evaluator</button>
+        {evaluatorId && <GovernedEvidenceFilePicker key={evaluatorId} domain="training" required disabled={busy || loading}
+          onSelectionChange={setAuthorizationFileId} onAttachmentPendingChange={setAuthorizationEvidencePending} />}
+        <button type="submit" disabled={busy || loading || !evaluatorId || !authorizationFileId || authorizationEvidencePending}>
+          Authorize evaluator
+        </button>
       </form> : <p>Link an active employee to an active user account to designate an evaluator.</p>}
     </>}
   </>;
