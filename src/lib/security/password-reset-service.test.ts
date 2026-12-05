@@ -22,7 +22,7 @@ const record = {
   ...subject, id: "synthetic-reset", consumedAt: null,
   expiresAt: new Date(now.getTime() + 60000), credentialVersion: 1,
   organization: { active: true },
-  user: { status: "ACTIVE", credential: { version: 1, disabledAt: null } },
+  user: { email: "demo@example.invalid", recoveryVerifiedEmail: "demo@example.invalid", recoveryEmailVerifiedAt: now, status: "ACTIVE", credential: { version: 1, disabledAt: null } },
 };
 
 beforeEach(() => {
@@ -36,6 +36,8 @@ beforeEach(() => {
 describe("password reset service", () => {
   it.each([
     null,
+    { ...record, user: { ...record.user, recoveryEmailVerifiedAt: null } },
+    { ...record, user: { ...record.user, email: "changed@example.invalid" } },
     { ...record, consumedAt: now },
     { ...record, expiresAt: now },
     { ...record, organization: { active: false } },
