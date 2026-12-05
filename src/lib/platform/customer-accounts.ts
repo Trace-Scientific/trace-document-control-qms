@@ -345,7 +345,7 @@ async function lockAccount(
   const rows = await tx.$queryRaw<CustomerAccountRow[]>(Prisma.sql`
     SELECT
       "id", "organizationId", "accountCode", "legalName", "displayName",
-      "status"::text AS "status", "commercialMetadata", "lockVersion", "createdAt", "updatedAt"
+      "status"::text AS "status", "commercialMetadata", "leadSource", "contractAt", "renewalAt", "onboardingAmountCents", "discountBasisPoints", "lockVersion", "createdAt", "updatedAt"
     FROM "CustomerAccount"
     WHERE "id" = ${customerAccountId}::uuid
     FOR UPDATE
