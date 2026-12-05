@@ -365,10 +365,10 @@ async function ensureOrganizationAvailable(
       ca."id" AS "assignedCustomerAccountId"
     FROM "Organization" o
     LEFT JOIN "CustomerAccount" ca ON ca."organizationId" = o."id"
-    WHERE o."id" = ${organizationId}::uuid
+    WHERE o."id" = ${organizationId}::uuid AND o."active" = TRUE
     LIMIT 1
   `);
-  if (rows.length !== 1) throw new CustomerAccountValidationError("Tenant organization does not exist");
+  if (rows.length !== 1) throw new CustomerAccountValidationError("Tenant organization does not exist or is inactive");
   const assigned = rows[0].assignedCustomerAccountId;
   if (assigned !== null && assigned !== currentCustomerAccountId) {
     throw new CustomerAccountConflictError("Tenant organization is already bound to another customer account");
