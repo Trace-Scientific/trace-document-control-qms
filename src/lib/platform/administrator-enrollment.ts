@@ -4,7 +4,7 @@ import { requirePlatformAuthorization, type PlatformAuthorizationContext } from 
 import { createAdministratorEnrollmentToken } from "./administrator-enrollment-token";
 
 export async function issueAdministratorEnrollment(context:PlatformAuthorizationContext,input:{
-  customerAccountId:string;expectedLockVersion:number;email:string;firstName:string;lastName:string;reason:string;replaceOutstanding:boolean;
+  customerAccountId:string;expectedLockVersion:number;email:string;firstName:string;lastName:string;reason:string;replaceOutstanding:boolean;expectedInvitationId:string|null;
 }){
   requirePlatformAuthorization(context,{permission:"platform.organization.manage"});
   const email=input.email.trim().toLowerCase(),firstName=input.firstName.trim(),lastName=input.lastName.trim(),reason=input.reason.trim();
@@ -24,6 +24,7 @@ export async function issueAdministratorEnrollment(context:PlatformAuthorization
     const open=await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`
       SELECT "id" FROM "AdministratorEnrollment" WHERE "organizationId"=${account.organizationId}::uuid AND "consumedAt" IS NULL AND "revokedAt" IS NULL FOR UPDATE
     `);
+    if((open[0]?.id??null)!==input.expectedInvitationId)throw new Error("Invitation history has changed; refresh before issuing");
     if(open.length&&!input.replaceOutstanding)throw new Error("An outstanding invitation exists; explicit replacement is required");
     if(open.length)await tx.$executeRaw(Prisma.sql`
       UPDATE "AdministratorEnrollment" SET "revokedAt"=CURRENT_TIMESTAMP WHERE "organizationId"=${account.organizationId}::uuid AND "consumedAt" IS NULL AND "revokedAt" IS NULL
