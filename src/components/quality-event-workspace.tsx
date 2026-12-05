@@ -4,7 +4,7 @@ import type { QualityEventSeverity } from "@/lib/quality/events";
 import type { CapaWorkItem } from "@/lib/quality/capa";
 import { getLifecycleAssignmentChanges } from "@/lib/quality/lifecycle-assignment";
 import { filterQualityEvents, isQualityEventOverdue, type QualityEventSort, type QualityEventView } from "@/lib/quality/event-register";
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { QualityCapaWorklist } from "./quality-capa-worklist";
 import { QualityEventOriginalReport } from "./quality-event-original-report";
 import { QualityEventLifecycleHistory } from "./quality-event-lifecycle-history";
@@ -62,6 +62,7 @@ export function QualityEventWorkspace({canManage,today,userId}:{canManage:boolea
   const [error,setError]=useState("");
   const [notice,setNotice]=useState("");
   const [busy,setBusy]=useState(false);
+  const submissionLock = useRef(false);
   const [historyRevision, setHistoryRevision] = useState(0);
 
   const applyRegister = useCallback(({
@@ -79,7 +80,9 @@ export function QualityEventWorkspace({canManage,today,userId}:{canManage:boolea
   }, []);
 
   async function load() {
-    applyRegister(await readRegister(canManage));
+    const data = await readRegister(canManage);
+    applyRegister(data);
+    return Boolean(data.eventsResponse?.ok && Array.isArray(data.eventsBody?.data));
   }
 
   useEffect(() => {
@@ -115,13 +118,24 @@ export function QualityEventWorkspace({canManage,today,userId}:{canManage:boolea
   }
 
   async function createEvent(event:FormEvent<HTMLFormElement>){
-    event.preventDefault();const formElement=event.currentTarget;const form=new FormData(formElement);setBusy(true);setError("");setNotice("");
+    event.preventDefault();
+    if (submissionLock.current || busy) return;
+    const formElement=event.currentTarget;const form=new FormData(formElement);
+    submissionLock.current = true;setBusy(true);setError("");setNotice("");
+    try {
     const response=await fetch("/api/quality/events",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({
       type:String(form.get("type")),severity:String(form.get("severity")),summary:String(form.get("summary")),description:String(form.get("description"))||null,discoveredAt:new Date(String(form.get("discoveredAt"))).toISOString(),dueAt:String(form.get("dueAt"))||null,ownerUserId:null,
     })});
-    const body=await response.json().catch(()=>null);setBusy(false);
+    const body=await response.json().catch(()=>null);
     if(!response.ok){setError(body?.error??"Quality event could not be created");return;}
-    formElement.reset();openEvent(body.data.id, "lifecycle");setNotice(`Quality event ${body.data.eventNumber} created with audit evidence.`);await load();
+    if (!body?.data?.id || !body.data.eventNumber) throw new Error("Invalid creation response");
+    formElement.reset();openEvent(body.data.id, "lifecycle");
+    const confirmation = `Quality event ${body.data.eventNumber} created with audit evidence.`;
+    setNotice(confirmation);
+    try { if (!await load()) setNotice(`${confirmation} Register refresh failed; reload before retrying.`); }
+    catch { setNotice(`${confirmation} Register refresh failed; reload before retrying.`); }
+    } catch { setError("Quality event creation could not be confirmed. Check the register before retrying."); }
+    finally { submissionLock.current = false; setBusy(false); }
   }
 
   const assignmentChanges = selectedRecord ? getLifecycleAssignmentChanges(selectedRecord, assignmentDraft) : {};
@@ -130,7 +144,8 @@ export function QualityEventWorkspace({canManage,today,userId}:{canManage:boolea
   const selectedDueDate = assignmentDraft.dueAt === undefined ? currentDueDate : assignmentDraft.dueAt ?? "";
 
   async function update(payload: { status?: Status; ownerUserId?: string | null; dueAt?: string | null }) {
-    if (!selected || busy) return;
+    if (!selected || busy || submissionLock.current) return;
+    submissionLock.current = true;
     setBusy(true);
     setError("");
     setNotice("");
@@ -150,10 +165,12 @@ export function QualityEventWorkspace({canManage,today,userId}:{canManage:boolea
       setAssignmentDraft({});
       setNotice("Quality event lifecycle update recorded with audit evidence.");
       setHistoryRevision(revision => revision + 1);
-      await load();
+      try { if (!await load()) setNotice("Quality event update saved. Register refresh failed; reload before retrying."); }
+      catch { setNotice("Quality event update saved. Register refresh failed; reload before retrying."); }
     } catch {
       setError("Quality event update could not be confirmed. Refresh the event before retrying.");
     } finally {
+      submissionLock.current = false;
       setBusy(false);
     }
   }
@@ -175,7 +192,7 @@ export function QualityEventWorkspace({canManage,today,userId}:{canManage:boolea
     <div className="section-heading"><div><p className="eyebrow">Quality</p><h2 id="quality-event-workspace-heading">Quality event management</h2><p>Open one governed quality function at a time while preserving event lifecycle, investigation, CAPA, effectiveness, and closure history.</p></div></div>
     <nav className="module-subnav" aria-label="Quality event sections">{sections.map(item=><button key={item.id} type="button" className={section===item.id?"active":""} onClick={()=>setSection(item.id)}><strong>{item.label}</strong><span>{item.description}</span></button>)}</nav>
     {selected&&<p><strong>Selected event:</strong> {selected.eventNumber} · {selected.summary} · {selected.status}</p>}
-    {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
+    {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}{busy&&<p role="status">Saving quality event changes…</p>}
 
     {section==="register"&&<div className="module-section-stack">
       {analytics&&<div><h3>12-month quality event rollup</h3><p>Total: <strong>{analytics.total}</strong> · Open: <strong>{analytics.open}</strong> · Overdue: <strong>{analytics.overdue}</strong> · Closed: <strong>{analytics.closed}</strong></p>{analytics.byType.length>0&&<p>Leading event types: {analytics.byType.slice(0,5).map(item=>`${item.type} (${item.count})`).join(" · ")}</p>}{analytics.monthly.length>0&&<p>Monthly trend: {analytics.monthly.map(item=>`${item.month}: ${item.count}`).join(" · ")}</p>}</div>}
@@ -235,10 +252,10 @@ export function QualityEventWorkspace({canManage,today,userId}:{canManage:boolea
     {section === "capa-worklist" && <QualityCapaWorklist userId={userId} today={today}
       onOpen={item => openEvent(item.eventId, "governed", item)} />}
 
-    {section==="create"&&canManage&&<div className="module-section-stack"><div className="section-heading"><div><h3>Create quality event</h3><p>Record a manually discovered quality event. Ownership may be assigned after creation.</p></div></div><form onSubmit={createEvent} className="admin-form">
-      <label>Event type<select name="type" defaultValue="NONCONFORMANCE" required>{eventTypes.map(type=><option key={type} value={type}>{type.replaceAll("_"," ")}</option>)}</select></label>
-      <label>Severity<select name="severity" defaultValue="MEDIUM" required>{severities.map(severity=><option key={severity} value={severity}>{severity}</option>)}</select></label>
-      <label>Summary<input name="summary" maxLength={240} required /></label><label>Description<textarea name="description" maxLength={5000}/></label><label>Discovered at<input name="discoveredAt" type="datetime-local" required/></label><label>Due date<input name="dueAt" type="date"/></label><button type="submit" disabled={busy}>Create quality event</button>
+    {section==="create"&&canManage&&<div className="module-section-stack"><div className="section-heading"><div><h3>Create quality event</h3><p>Record a manually discovered quality event. Ownership may be assigned after creation.</p></div></div><form onSubmit={createEvent} className="admin-form" aria-busy={busy}>
+      <label>Event type<select disabled={busy} name="type" defaultValue="NONCONFORMANCE" required>{eventTypes.map(type=><option key={type} value={type}>{type.replaceAll("_"," ")}</option>)}</select></label>
+      <label>Severity<select disabled={busy} name="severity" defaultValue="MEDIUM" required>{severities.map(severity=><option key={severity} value={severity}>{severity}</option>)}</select></label>
+      <label>Summary<input disabled={busy} name="summary" maxLength={240} required /></label><label>Description<textarea disabled={busy} name="description" maxLength={5000}/></label><label>Discovered at<input disabled={busy} name="discoveredAt" type="datetime-local" required/></label><label>Due date<input disabled={busy} name="dueAt" type="date"/></label><button type="submit" disabled={busy}>{busy ? "Creating quality event…" : "Create quality event"}</button>
     </form></div>}
 
     {section==="lifecycle"&&selected&&<div className="module-section-stack"><div className="section-heading"><div><h3>Governed lifecycle — {selected.eventNumber}</h3><p>Advance the regulated event status or update assignment and due date with a required reason.</p></div></div>
