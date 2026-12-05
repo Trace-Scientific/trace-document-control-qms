@@ -35,6 +35,22 @@ export function PlatformCustomersPanel({
   const [error,setError]=useState<string|null>(null);
   const [notice,setNotice]=useState<string|null>(null);
 
+  const [creating,setCreating]=useState(false);
+  const [draft,setDraft]=useState({accountCode:"",legalName:"",displayName:"",reason:""});
+  async function createCustomer(){
+    if(busy||!canManage)return;
+    if(Object.values(draft).some(v=>!v.trim())){setError("Complete all required customer fields.");return;}
+    setBusy(true);setError(null);setNotice(null);
+    try{
+      const r=await fetch("/api/platform/customers",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({accountCode:draft.accountCode.trim(),legalName:draft.legalName.trim(),displayName:draft.displayName.trim(),reason:draft.reason.trim()})});
+      const p=await r.json().catch(()=>null);
+      if(!r.ok)throw new Error(p?.error||"Customer account could not be created.");
+      setCreating(false);setDraft({accountCode:"",legalName:"",displayName:"",reason:""});
+      setNotice("Customer prospect created. No tenant or user has been provisioned.");
+      try{await onReload();}catch{setError("Customer saved, but the list could not refresh. Reload before creating another account.");}
+    }catch(e){setError(e instanceof Error?e.message:"Customer account could not be created.");}
+    finally{setBusy(false);}
+  }
   const [editing,setEditing]=useState<CommercialCustomerAccount|null>(null);
   const [form,setForm]=useState({leadSource:"",contractAt:"",renewalAt:"",onboarding:"",discount:"",reason:""});
   function editProfile(customer:CommercialCustomerAccount){
@@ -83,9 +99,23 @@ export function PlatformCustomersPanel({
     }
   }
 
-  if(customers.length===0) return <div className={styles.notice}>No customer accounts are configured.</div>;
 
   return <div className={styles.grid}>
+    {canManage&&!creating?<button type="button" disabled={busy||editing!==null} onClick={()=>{setDraft({accountCode:"",legalName:"",displayName:"",reason:""});setError(null);setNotice(null);setCreating(true);}}>Create customer prospect</button>:null}
+    {creating&&canManage?<article className={styles.card}>
+      <h3>Create customer prospect</h3>
+      <p>This creates a commercial account only. Tenant provisioning and subscription activation are separate actions.</p>
+      <form onSubmit={e=>{e.preventDefault();void createCustomer();}}>
+        <fieldset disabled={busy} style={{display:"grid",gap:12,border:0,padding:0}}>
+          <label>Account code<input required maxLength={120} value={draft.accountCode} onChange={e=>setDraft({...draft,accountCode:e.target.value})}/></label>
+          <label>Legal name<input required maxLength={300} value={draft.legalName} onChange={e=>setDraft({...draft,legalName:e.target.value})}/></label>
+          <label>Display name<input required maxLength={300} value={draft.displayName} onChange={e=>setDraft({...draft,displayName:e.target.value})}/></label>
+          <label>Reason for creation<textarea required maxLength={1000} value={draft.reason} onChange={e=>setDraft({...draft,reason:e.target.value})}/></label>
+          <div><button type="submit">{busy?"Creating…":"Create prospect"}</button>{" "}<button type="button" onClick={()=>{setCreating(false);setError(null);}}>Cancel</button></div>
+        </fieldset>
+      </form>
+    </article>:null}
+    {customers.length===0?<div className={styles.notice}>No customer accounts are configured.</div>:null}
     {customers.map(customer=><article className={styles.card} key={customer.id}>
       <h3>{customer.displayName}</h3>
       <p>{customer.accountCode} · {customer.status}</p>
@@ -94,7 +124,7 @@ export function PlatformCustomersPanel({
       <p>Contract: {customer.contractAt?new Date(customer.contractAt).toLocaleDateString():"Not set"} · Renewal: {customer.renewalAt?new Date(customer.renewalAt).toLocaleDateString():"Not set"}</p>
       <p>Onboarding charge: {money(customer.onboardingAmountCents)} · Discount: {discount(customer.discountBasisPoints)}</p>
       <p>Plan, billing cadence, subscription amount, enabled modules, and subscription status remain governed in Subscriptions & entitlements rather than duplicated here.</p>
-      {canManage&&customer.status!=="TERMINATED"?<button type="button" disabled={busy||editing!==null} onClick={()=>editProfile(customer)}>Edit commercial profile</button>:null}
+      {canManage&&customer.status!=="TERMINATED"?<button type="button" disabled={busy||creating||editing!==null} onClick={()=>editProfile(customer)}>Edit commercial profile</button>:null}
     </article>)}
     {editing&&canManage?<article className={styles.card}>
       <h3>Edit commercial profile — {editing.displayName}</h3>
@@ -105,7 +135,7 @@ export function PlatformCustomersPanel({
           <label>Renewal date/time (ISO or YYYY-MM-DD)<input value={form.renewalAt} onChange={e=>setForm({...form,renewalAt:e.target.value})}/></label>
           <label>Onboarding charge (USD)<input inputMode="decimal" value={form.onboarding} onChange={e=>setForm({...form,onboarding:e.target.value})}/></label>
           <label>Discount (%)<input inputMode="decimal" value={form.discount} onChange={e=>setForm({...form,discount:e.target.value})}/></label>
-          <label>Reason for change<textarea required value={form.reason} onChange={e=>setForm({...form,reason:e.target.value})}/></label>
+          <label>Reason for updating customer commercial profile<textarea required maxLength={1000} value={form.reason} onChange={e=>setForm({...form,reason:e.target.value})}/></label>
           <div><button type="submit" disabled={busy}>{busy?"Saving…":"Save commercial profile"}</button>{" "}<button type="button" onClick={()=>{setEditing(null);setError(null);}}>Cancel</button></div>
         </fieldset>
       </form>
