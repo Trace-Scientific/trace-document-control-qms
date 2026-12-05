@@ -48,7 +48,7 @@ export async function issueAccountRecovery(input: {
       if (recent >= 3) return null;
       const reset = issuePasswordResetToken(now);
       await tx.passwordResetToken.create({
-        data: { ...subject, tokenHash: reset.tokenHash, credentialVersion: user.credential.version,
+        data: { ...subject, scope: context.scope, tokenHash: reset.tokenHash, credentialVersion: user.credential.version,
           issuedAt: now, expiresAt: reset.expiresAt },
       });
       return { token: reset.token, email: user.email, expiresAt: reset.expiresAt };
