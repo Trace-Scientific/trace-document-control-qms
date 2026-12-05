@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { loadWorkspaceRecords, submitWorkspaceChange } from "@/lib/workspace-submission";
+import { GovernedEvidenceFilePicker } from "./governed-evidence-file-picker";
 
 type RecordType = { id: string; code: string; name: string; description: string | null; active: boolean };
 type QualityRecord = { id: string; recordTypeId: string; recordNumber: string; title: string; status: "ACTIVE" | "ARCHIVED"; occurredAt: string | null; fileId: string | null; createdAt: string };
@@ -17,6 +18,8 @@ export function RecordManagementWorkspace({ canCreate, canArchive, canExport, ca
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [refreshRequired, setRefreshRequired] = useState(false);
+  const [pickerVersion, setPickerVersion] = useState(0);
+  const [attachmentPending, setAttachmentPending] = useState(false);
   const [section, setSection] = useState<Section>("library");
   const operationInProgress = useRef(false);
   const archiveDraft = useRef<{ id: string; reason: string } | null>(null);
@@ -115,7 +118,7 @@ export function RecordManagementWorkspace({ canCreate, canArchive, canExport, ca
 
   async function createRecord(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!canCreate || actionsDisabled || operationInProgress.current) return;
+    if (!canCreate || actionsDisabled || attachmentPending || operationInProgress.current) return;
     const form = event.currentTarget;
     const data = new FormData(form);
     const recordNumber = String(data.get("recordNumber"));
@@ -126,17 +129,17 @@ export function RecordManagementWorkspace({ canCreate, canArchive, canExport, ca
       setError("Enter a valid date and time in Occurred at.");
       return;
     }
-    await saveChange("/api/records", {
+    if (await saveChange("/api/records", {
       recordTypeId: String(data.get("recordTypeId")),
       recordNumber,
       title: String(data.get("title")),
       occurredAt: occurredDate?.toISOString() ?? null,
-      fileId: null,
+      fileId: String(data.get("fileId") ?? "") || null,
     }, {
       saving: "Creating regulated record…",
       success: `Record ${recordNumber.trim()} created with audit evidence.`,
       failure: "Record could not be created.",
-    }, form);
+    }, form)) setPickerVersion((current) => current + 1);
   }
 
   async function archiveRecord(record: QualityRecord) {
@@ -230,7 +233,14 @@ export function RecordManagementWorkspace({ canCreate, canArchive, canExport, ca
 
     {section === "create" && canCreate && <div className="module-section-stack"><div className="section-heading"><div><h3>Create record</h3><p>Create a governed record using an active approved record type.</p></div></div>{!loading && !loadError && !activeTypes.length && <p>Configure an active record type before creating a regulated record.</p>}<form onSubmit={createRecord} className="admin-form">
       <label>Record type<select name="recordTypeId" disabled={actionsDisabled} defaultValue="" required><option value="" disabled>Select a record type</option>{activeTypes.map((type) => <option key={type.id} value={type.id}>{type.code} · {type.name}</option>)}</select></label>
-      <label>Record number<input name="recordNumber" disabled={actionsDisabled} maxLength={120} required /></label><label>Title<input name="title" disabled={actionsDisabled} maxLength={300} required /></label><label>Occurred at<input name="occurredAt" disabled={actionsDisabled} type="datetime-local" /></label><button type="submit" disabled={actionsDisabled || !activeTypes.length}>Create regulated record</button>
+      <label>Record number<input name="recordNumber" disabled={actionsDisabled} maxLength={120} required /></label><label>Title<input name="title" disabled={actionsDisabled} maxLength={300} required /></label><label>Occurred at<input name="occurredAt" disabled={actionsDisabled} type="datetime-local" /></label>
+      <GovernedEvidenceFilePicker
+        domain="records"
+        key={pickerVersion}
+        disabled={actionsDisabled || !activeTypes.length}
+        onAttachmentPendingChange={setAttachmentPending}
+      />
+      <button type="submit" disabled={actionsDisabled || attachmentPending || !activeTypes.length}>Create regulated record</button>
     </form></div>}
 
     {section === "types" && canConfigureTypes && <div className="module-section-stack"><div className="section-heading"><div><h3>Record types</h3><p>Configure the governed types available for future regulated records.</p></div></div><form onSubmit={createType} className="admin-form">

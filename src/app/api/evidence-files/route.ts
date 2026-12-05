@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { listInventoryEvidence } from "@/lib/inventory/lot-evidence-policy";
+import { listRecordEvidence } from "@/lib/records/record-evidence-policy";
 import { authenticateRequest, AuthenticationRequiredError } from "@/lib/security/authenticated-request";
 import { requireAuthorization } from "@/lib/security/authorization";
 import { PrivateObjectStorage } from "@/lib/storage/s3";
@@ -21,10 +22,10 @@ const allowedTypes = new Set([
 ]);
 const safeName = (name: string) => name.replace(/[^a-zA-Z0-9._-]+/g, "-").slice(0, 180) || "evidence";
 
-type EvidenceDomain = "personnel" | "training" | "quality" | "equipment" | "inventory";
+type EvidenceDomain = "personnel" | "training" | "quality" | "equipment" | "inventory" | "records";
 function getDomain(request: NextRequest): EvidenceDomain {
   const value = request.nextUrl.searchParams.get("domain");
-  if (value === "training" || value === "quality" || value === "equipment" || value === "inventory") return value;
+  if (value === "training" || value === "quality" || value === "equipment" || value === "inventory" || value === "records") return value;
   return "personnel";
 }
 function readPermission(domain: EvidenceDomain) {
@@ -32,6 +33,7 @@ function readPermission(domain: EvidenceDomain) {
   if (domain === "quality") return "quality_event.read";
   if (domain === "equipment") return "equipment.read";
   if (domain === "inventory") return "inventory.read";
+  if (domain === "records") return "record.create";
   return "personnel.read";
 }
 function managePermission(domain: EvidenceDomain) {
@@ -39,6 +41,7 @@ function managePermission(domain: EvidenceDomain) {
   if (domain === "quality") return "quality_event.manage";
   if (domain === "equipment") return "equipment.manage";
   if (domain === "inventory") return "inventory.manage";
+  if (domain === "records") return "record.create";
   return "personnel.manage";
 }
 
@@ -47,7 +50,9 @@ export async function GET(request: NextRequest) {
     const context = await authenticateRequest(request);
     const domain = getDomain(request);
     requireAuthorization(context, { organizationId: context.organizationId, permission: readPermission(domain) });
-    const rows = domain === "inventory" ? await listInventoryEvidence(context) : await db.fileObject.findMany({
+    const rows = domain === "records" ? await listRecordEvidence(context)
+      : domain === "inventory" ? await listInventoryEvidence(context)
+      : await db.fileObject.findMany({
       where: { organizationId: context.organizationId },
       select: { id: true, originalName: true, mimeType: true, sizeBytes: true, sha256: true, status: true, createdAt: true },
       orderBy: { createdAt: "desc" },
@@ -107,6 +112,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ data: { id: row.id, status: row.status, sha256: row.sha256 } }, { status: 201 });
   } catch (error) {
     if (error instanceof AuthenticationRequiredError) return NextResponse.json({ error: "Authentication required" }, { status: 401 });
+    if (error instanceof Error && error.message === "Access denied") return NextResponse.json({ error: "Access denied" }, { status: 403 });
     return NextResponse.json({ error: "Evidence file upload could not be completed" }, { status: 503 });
   }
 }
