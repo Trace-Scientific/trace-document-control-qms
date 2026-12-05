@@ -35,6 +35,12 @@ export async function issueAccountRecovery(input: {
       if (!user || user.status !== "ACTIVE" || !user.credential || user.credential.disabledAt ||
           !user.recoveryEmailVerifiedAt || user.recoveryVerifiedEmail !== user.email ||
           (context.scope === "PLATFORM" && user.id !== actors[0].userId)) return null;
+      if (context.scope === "LABORATORY") {
+        const linked = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+          SELECT id FROM "PlatformIdentity" WHERE "sourceUserId" = ${user.id}::uuid LIMIT 1
+        `);
+        if (linked.length) return null;
+      }
       const subject = { organizationId: org.id, userId: user.id };
       const recent = await tx.passwordResetToken.count({
         where: { ...subject, issuedAt: { gte: new Date(now.getTime() - 30 * 60 * 1000) } },
