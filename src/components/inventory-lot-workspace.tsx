@@ -70,6 +70,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   const [dispositionReason, setDispositionReason] = useState("");
   const [quantity, setQuantity] = useState("");
   const [receiptEvidenceRevision, setReceiptEvidenceRevision] = useState(0);
+  const [receiptEvidencePending, setReceiptEvidencePending] = useState(false);
   const [view, setView] = useState<"lots" | "materials" | "stock">("lots");
   const [stockAction, setStockAction] = useState<InventoryBalanceRecord | null>(null);
   const [stockMode, setStockMode] = useState<"transaction" | "transfer">("transaction");
@@ -426,7 +427,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
 
     disclosure.open = true;
     const draft = new FormData(form);
-    const hasReceiptDetails = receiptSiteId || receiptDepartmentId || draft.get("receivedAt") !== today ||
+    const hasReceiptDetails = receiptEvidencePending || receiptSiteId || receiptDepartmentId || draft.get("receivedAt") !== today ||
       ["lotNumber", "receiptBarcode", "expirationDate", "quantityReceived", "unitOfMeasure", "evidenceFileId"]
         .some(field => Boolean(draft.get(field)));
     if (receiptMaterialId !== material.id && hasReceiptDetails) {
@@ -444,7 +445,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   async function submit(event: FormEvent<HTMLFormElement>, kind: "material" | "receipt") {
     event.preventDefault();
     if (!canManage || saving || loading || loadError) return;
-    if (kind === "receipt" && (locationUnavailable || unconfirmedReceipt)) return;
+    if (kind === "receipt" && (locationUnavailable || unconfirmedReceipt || receiptEvidencePending)) return;
     const form = event.currentTarget;
     const data = new FormData(form);
     const field = (name: string) => String(data.get(name) ?? "").trim();
@@ -560,9 +561,10 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
               <label>Quantity received<input name="quantityReceived" type="number" min={0} step="0.0001" value={quantity}
                 onChange={event => setQuantity(event.target.value)} /></label>
               <label>Unit of measure<input name="unitOfMeasure" maxLength={80} required={quantity !== ""} /></label>
-              <GovernedEvidenceFilePicker key={receiptEvidenceRevision} name="evidenceFileId" domain="inventory" disabled={saving || loading || loadError} />
+              <GovernedEvidenceFilePicker key={receiptEvidenceRevision} name="evidenceFileId" domain="inventory" disabled={saving || loading || loadError}
+                onAttachmentPendingChange={setReceiptEvidencePending} />
               {locationUnavailable && <p role="alert">The selected receipt location is unavailable. Select a current site and department or clear the selection.</p>}
-              <button type="submit" disabled={locationUnavailable || Boolean(unconfirmedReceipt)}>Record receipt</button>
+              <button type="submit" disabled={locationUnavailable || Boolean(unconfirmedReceipt) || receiptEvidencePending}>Record receipt</button>
             </fieldset>
           </form>
         </details>

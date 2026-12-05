@@ -26,6 +26,16 @@ describe("inventory receipt evidence UI boundary", () => {
     expect(workspace).toContain('setReceiptEvidenceRevision(current => current + 1)');
   });
 
+  it("waits for the requested upload and keeps evidence optional when the user continues without it", () => {
+    expect(workspace).toContain("onAttachmentPendingChange={setReceiptEvidencePending}");
+    expect(workspace).toContain("Boolean(unconfirmedReceipt) || receiptEvidencePending}>Record receipt");
+    expect(workspace).toContain("const hasReceiptDetails = receiptEvidencePending ||");
+    expect(picker).toContain("onAttachmentPendingChange(true)");
+    expect(picker).toContain('const selection = attachNewUpload ? uploadedAvailableFile?.id ?? "" : selected');
+    expect(picker).toContain("const attachmentPending = attachNewUpload && !uploadedAvailableFile");
+    expect(picker).toContain("Continue without this upload");
+  });
+
   it("resets every lot filter after a successful receipt and from the register", () => {
     expect(workspace).toMatch(/function clearLotFilters\(\)\s*\{\s*setLotFilters\(defaultLotFilters\);\s*setPage\(1\);/);
     expect(workspace).toMatch(/setView\("lots"\);\s*clearLotFilters\(\);\s*if \(typeof body\?\.data\?\.id/);
@@ -55,7 +65,7 @@ describe("inventory receipt evidence UI boundary", () => {
 
   it("checks a failed receipt by its submitted material and lot number before allowing another submission", () => {
     expect(workspace).toContain('if (!material && response.status >= 500)');
-    expect(workspace).toContain('if (kind === "receipt" && (locationUnavailable || unconfirmedReceipt)) return');
+    expect(workspace).toContain('if (kind === "receipt" && (locationUnavailable || unconfirmedReceipt || receiptEvidencePending)) return');
     expect(workspace).toContain('lot.materialId === materialId && lot.lotNumber === lotNumber');
     expect(workspace).toContain('openReceivedLot(match.id)');
   });
