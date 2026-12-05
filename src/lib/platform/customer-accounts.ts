@@ -274,6 +274,32 @@ export class CustomerAccountService {
     return mapRow(updated);
   }
 
+  async provisionInactiveOrganization(context: PlatformAuthorizationContext, input: {
+    customerAccountId:string; expectedLockVersion:number; loginCode:string; reason:string;
+  }): Promise<CustomerAccount> {
+    requirePlatformAuthorization(context,{permission:"platform.organization.manage"});
+    validateReason(input.reason);
+    if(!/^[a-z0-9][a-z0-9-]{2,62}$/.test(input.loginCode)||input.loginCode==="trace-qms") {
+      throw new CustomerAccountValidationError("Invalid or reserved organization login code");
+    }
+    return db.$transaction(async tx=>{
+      const existing=await lockAccount(tx,input.customerAccountId);
+      if(existing.lockVersion!==input.expectedLockVersion)throw new CustomerAccountConflictError();
+      if(existing.organizationId!==null||!["PROSPECT","ONBOARDING"].includes(existing.status))throw new CustomerAccountValidationError("Only unbound prospect or onboarding accounts can provision a tenant");
+      const organization=await tx.organization.create({data:{loginCode:input.loginCode,legalName:existing.legalName,displayName:existing.displayName,active:false},select:{id:true}});
+      const rows=await tx.$queryRaw<CustomerAccountRow[]>(Prisma.sql`
+        UPDATE "CustomerAccount" SET "organizationId"=${organization.id}::uuid,
+          "lockVersion"="lockVersion"+1,"updatedAt"=CURRENT_TIMESTAMP
+        WHERE "id"=${existing.id}::uuid AND "lockVersion"=${input.expectedLockVersion}
+        RETURNING "id","organizationId","accountCode","legalName","displayName","status"::text AS "status",
+          "commercialMetadata","leadSource","contractAt","renewalAt","onboardingAmountCents","discountBasisPoints","lockVersion","createdAt","updatedAt"
+      `);
+      if(rows.length!==1)throw new CustomerAccountConflictError();
+      await writePlatformAudit(tx,context,{action:"customer_account.organization_provisioned",entityId:existing.id,entityVersion:String(rows[0].lockVersion),reason:input.reason,metadata:{organizationId:organization.id,loginCode:input.loginCode,active:false}});
+      return mapRow(rows[0]);
+    });
+  }
+
   async transitionStatus(
     context: PlatformAuthorizationContext,
     input: TransitionCustomerAccountInput,
