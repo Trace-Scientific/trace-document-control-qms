@@ -29,3 +29,5 @@ It adds:
 The Personnel Management workspace announces progress and blocks repeated submissions through the list refresh. Employee, job description, and assignment creation forms reset after a confirmed save. Rejected requests preserve entered values for correction. A saved change with a failed refresh still shows its success confirmation. If the response cannot confirm the outcome, the workspace directs the user to reload and review the records before retrying.
 
 The existing personnel endpoints still enforce authorization, lifecycle rules, and audit recording. The feedback changes require no schema changes.
+
+An identical active job assignment is rejected when the employee, job, site, department, primary flag, and assigned date match. Assignment creation checks under an employee row lock, so parallel requests cannot create the same active assignment and audit event twice. Ended assignments stay in history and can be followed by a new assignment.

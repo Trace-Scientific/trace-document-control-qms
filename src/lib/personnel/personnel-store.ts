@@ -176,16 +176,16 @@ export class PrismaPersonnelStore implements PersonnelStore {
 
   async createAssignment(input: { organizationId: string; employeeId: string; jobDescriptionId: string; siteId: string | null; departmentId: string | null; isPrimary: boolean; assignedAt: Date; actorUserId: string }): Promise<EmployeeJobAssignmentRecord> {
     return db.$transaction(async (tx) => {
-      const [employee, jobs] = await Promise.all([
-        tx.$queryRaw<Array<{ id: string; status: string }>>(Prisma.sql`
-          SELECT "id", "status"::text AS "status" FROM "Employee"
-          WHERE "organizationId" = ${input.organizationId}::uuid AND "id" = ${input.employeeId}::uuid
-        `),
-        tx.$queryRaw<Array<{ id: string; active: boolean }>>(Prisma.sql`
-          SELECT "id", "active" FROM "JobDescription"
-          WHERE "organizationId" = ${input.organizationId}::uuid AND "id" = ${input.jobDescriptionId}::uuid
-        `),
-      ]);
+      // Serialize assignment creation and employee status changes on the employee row.
+      const employee = await tx.$queryRaw<Array<{ id: string; status: string }>>(Prisma.sql`
+        SELECT "id", "status"::text AS "status" FROM "Employee"
+        WHERE "organizationId" = ${input.organizationId}::uuid AND "id" = ${input.employeeId}::uuid
+        FOR UPDATE
+      `);
+      const jobs = await tx.$queryRaw<Array<{ id: string; active: boolean }>>(Prisma.sql`
+        SELECT "id", "active" FROM "JobDescription"
+        WHERE "organizationId" = ${input.organizationId}::uuid AND "id" = ${input.jobDescriptionId}::uuid
+      `);
       if (!employee[0] || !jobs[0]) throw new Error("Access denied");
       if (employee[0].status !== "ACTIVE") throw new PersonnelEligibilityError("Only active employees can receive new job assignments");
       if (!jobs[0].active) throw new PersonnelEligibilityError("Inactive job descriptions cannot receive new assignments");
@@ -199,6 +199,22 @@ export class PrismaPersonnelStore implements PersonnelStore {
         if (!department) throw new Error("Access denied");
         if (input.siteId && department.siteId && department.siteId !== input.siteId) throw new PersonnelValidationError("Department does not belong to the selected site");
       }
+      const duplicate = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+        SELECT "id" FROM "EmployeeJobAssignment"
+        WHERE "organizationId" = ${input.organizationId}::uuid
+          AND "employeeId" = ${input.employeeId}::uuid
+          AND "jobDescriptionId" = ${input.jobDescriptionId}::uuid
+          AND "siteId" IS NOT DISTINCT FROM ${input.siteId}::uuid
+          AND "departmentId" IS NOT DISTINCT FROM ${input.departmentId}::uuid
+          AND "isPrimary" = ${input.isPrimary}
+          AND "assignedAt" = ${input.assignedAt}::date
+          AND "endedAt" IS NULL
+        LIMIT 1
+      `);
+      if (duplicate.length) {
+        throw new PersonnelEligibilityError("This employee already has an identical active job assignment. Check the Personnel library.");
+      }
+
       if (input.isPrimary) {
         const existing = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
           SELECT "id" FROM "EmployeeJobAssignment"
@@ -235,7 +251,7 @@ export class PrismaPersonnelStore implements PersonnelStore {
         },
       }});
       return assignment;
-    });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
   }
 
   async endAssignment(input: { organizationId: string; assignmentId: string; endedAt: Date; reason: string; actorUserId: string }): Promise<EmployeeJobAssignmentRecord> {
