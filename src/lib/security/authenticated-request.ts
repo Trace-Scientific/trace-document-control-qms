@@ -7,7 +7,7 @@ import type { AuthorizationContext, ScopeType } from "./authorization";
 
 const IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 
-export async function authenticateRequest(request: NextRequest): Promise<AuthorizationContext> {
+export async function authenticateRequest(request: NextRequest, expectedScope: "LABORATORY" | "PLATFORM" = "LABORATORY"): Promise<AuthorizationContext> {
   const token = request.cookies.get("qms_session")?.value;
   if (!token) throw new AuthenticationRequiredError();
 
@@ -29,7 +29,7 @@ export async function authenticateRequest(request: NextRequest): Promise<Authori
       },
     },
   });
-  if (!record) throw new AuthenticationRequiredError();
+  if (!record || record.scope !== expectedScope) throw new AuthenticationRequiredError();
 
   const now = new Date();
   const validation = validateSession(token, record, now);
