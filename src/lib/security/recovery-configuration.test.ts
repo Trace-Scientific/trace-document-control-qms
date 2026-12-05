@@ -14,7 +14,7 @@ const baseline = {
   RECOVERY_RECIPIENT_MODE: "restricted",
   RECOVERY_ALLOWED_RECIPIENTS: "demo@example.invalid",
 };
-function handler(env: NodeJS.ProcessEnv, trustedClientKey: string | null = "synthetic-client") {
+function handler(env: Readonly<Record<string, string | undefined>>, trustedClientKey: string | null = "synthetic-client") {
   return configuredRecovery({
     env, trustedClientKey,
     isVerifiedRecoveryAddress: async () => false,
