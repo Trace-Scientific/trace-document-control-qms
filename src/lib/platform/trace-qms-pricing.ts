@@ -4,6 +4,8 @@
  * Currency amounts are integer USD cents to avoid floating point rounding.
  */
 export const TRACE_QMS_PRICE_VERSION = "2026-10-14-v1.0" as const;
+const additionalSiteRateCents = 9900;
+const annualPrepayDiscountPercent = 10;
 export const TRACE_QMS_MODULES = {
   document_control: 14900,
   personnel: 4900,
@@ -74,13 +76,15 @@ export function calculateTraceQmsQuote(input: TraceQmsQuoteInput): TraceQmsQuote
   if (!tier) throw new RangeError("Enterprise quote required.");
   const optionalModulesCents = modules.reduce<number>((sum, module) => sum + TRACE_QMS_MODULES[module], 0);
   const usersCents = input.users * tier.cents;
-  const additionalSitesCents = additionalSites * 9900;
+  const additionalSitesCents = additionalSites * additionalSiteRateCents;
   const listSubtotalCents = TRACE_QMS_MODULES.document_control + optionalModulesCents + usersCents + additionalSitesCents;
   // Preserve the approved Enterprise bundle price ($872) without changing module list prices.
   const packageDiscountCents = input.package === "enterprise" ? 5000 : 0;
   const monthlySubtotalCents = listSubtotalCents - packageDiscountCents;
   const annualPrepay = input.annualPrepay === true;
-  const annualContractCents = annualPrepay ? monthlySubtotalCents * 12 * 9 / 10 : monthlySubtotalCents * 12;
+  const annualContractCents = annualPrepay
+    ? monthlySubtotalCents * 12 * (100 - annualPrepayDiscountPercent) / 100
+    : monthlySubtotalCents * 12;
   return {
     priceVersion: TRACE_QMS_PRICE_VERSION,
     users: input.users,
@@ -96,5 +100,34 @@ export function calculateTraceQmsQuote(input: TraceQmsQuoteInput): TraceQmsQuote
     setupCents: pkg ? pkg.setupCents : null,
     annualPrepay,
     packageDiscountCents,
+  };
+}
+
+export function traceQmsPackageTerms(packageCode: TraceQmsPackage, billingCadence: "MONTHLY" | "ANNUAL") {
+  const quote = calculateTraceQmsQuote({
+    package: packageCode,
+    users: TRACE_QMS_PACKAGES[packageCode].users,
+    annualPrepay: billingCadence === "ANNUAL",
+  });
+  return {
+    billingCadence,
+    currency: "USD",
+    baseAmountCents: billingCadence === "ANNUAL" ? quote.annualContractCents : quote.monthlySubtotalCents,
+    includedFullUsers: quote.users,
+    additionalUserRateCents: null,
+    storageAllowanceGb: null,
+    commercialMetadata: {
+      traceQmsPricing: {
+        priceVersion: quote.priceVersion,
+        packageCode,
+        moduleKeys: ["document_control", ...quote.modules],
+        moduleRateCents: TRACE_QMS_MODULES,
+        namedUserTiers: TRACE_QMS_USER_TIERS,
+        additionalSiteRateCents,
+        annualPrepayDiscountPercent,
+        setupCents: quote.setupCents,
+        packageDiscountCents: quote.packageDiscountCents,
+      },
+    },
   };
 }
