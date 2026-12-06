@@ -26,7 +26,7 @@ const money = (cents: number) => new Intl.NumberFormat("en-US", {
 }).format(cents / 100);
 
 /** Read-only quote preview: never creates subscriptions or modifies entitlements. */
-export function TraceQmsQuotePanel() {
+export function TraceQmsQuotePanel({ onUseApprovedProposal }: { onUseApprovedProposal?: (id: string) => void } = {}) {
   const [packageCode, setPackageCode] = useState<"custom" | TraceQmsPackage>("essential");
   const [users, setUsers] = useState(10);
   const [modules, setModules] = useState<OptionalTraceQmsModule[]>([]);
@@ -220,6 +220,9 @@ export function TraceQmsQuotePanel() {
       {saveMessage?<p role="status">{saveMessage}</p>:null}
       {savedProposals.length>0?<ul>{savedProposals.map(item=><li key={item.id}>
         <strong>{item.customerName}</strong> · {item.status} · revision {item.revision} · {item.priceVersion}
+        {item.status === "APPROVED" && onUseApprovedProposal && (
+          <a href="#pending-subscription" onClick={() => onUseApprovedProposal(item.id)}>Use in subscription</a>
+        )}
         <button type="button" onClick={()=>void viewHistory(item.id)}>View approval history</button>
         {historyId===item.id?<div><p>Recorded approval events:</p>{history.length===0?<p>No transitions recorded.</p>:<ol>{history.map(event=><li key={event.revision}>
           Revision {event.revision}: {event.fromStatus} → {event.toStatus} ({event.action}) · {new Date(event.occurredAt).toLocaleString()} · Actor ID: {event.actorIdentityId} · Reason: {event.reason}
