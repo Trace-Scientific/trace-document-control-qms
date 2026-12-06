@@ -245,7 +245,7 @@ export function PlatformCustomersPanel({
     </article>:null}
     {provisioning&&canManage?<article className={styles.card}>
       <h3>Create laboratory organization — {provisioning.displayName}</h3>
-      <p>The organization will use the customer's legal and display names, remain inactive, and be permanently linked to this account. Administrator setup and activation are separate steps.</p>
+      <p>The organization will use the customer&apos;s legal and display names, remain inactive, and be permanently linked to this account. Administrator setup and activation are separate steps.</p>
       <form onSubmit={e=>{e.preventDefault();void provision();}}>
         <fieldset disabled={busy||refreshRequired} style={{display:"grid",gap:12,border:0,padding:0}}>
           <label>Organization login code<input required minLength={3} maxLength={63} pattern="[a-z0-9][a-z0-9\\-]{2,62}" value={tenantCode} onChange={e=>{setTenantCode(e.target.value);setTenantConfirmed(false);}}/></label>
