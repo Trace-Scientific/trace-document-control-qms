@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { calculateTraceQmsQuote, traceQmsPackageTerms, TRACE_QMS_PACKAGES, TRACE_QMS_PRICE_VERSION } from "./trace-qms-pricing";
+import { calculateTraceQmsQuote, traceQmsDraftTerms, traceQmsPackageTerms, TRACE_QMS_PACKAGES, TRACE_QMS_PRICE_VERSION } from "./trace-qms-pricing";
 
 describe("approved Trace QMS v1 quotation math", () => {
   it("prices approved packages", () => {
@@ -36,5 +36,20 @@ describe("approved Trace QMS v1 quotation math", () => {
     expect(() => calculateTraceQmsQuote({users:10.5})).toThrow();
     expect(() => calculateTraceQmsQuote({users:10,modules:["training","training"]})).toThrow();
     expect(() => calculateTraceQmsQuote({users:10,additionalSites:-1})).toThrow();
+  });
+
+  it("records custom modules, the named-user tier, sites, and the annual billing amount", () => {
+    expect(traceQmsDraftTerms({
+      packageCode: "custom", billingCadence: "ANNUAL", users: 26, modules: ["training"], additionalSites: 1,
+    })).toMatchObject({
+      baseAmountCents: 538920, includedFullUsers: 26,
+      commercialMetadata: { traceQmsPricing: {
+        packageCode: "custom", moduleKeys: ["document_control", "training"], users: 26,
+        userRateCents: 700, additionalSites: 1, setupCents: null,
+      } },
+    });
+    expect(() => traceQmsDraftTerms({
+      packageCode: "custom", billingCadence: "ANNUAL", users: 26, modules: [], additionalSites: 100000,
+    })).toThrow("recurring price exceeds the plan limit");
   });
 });

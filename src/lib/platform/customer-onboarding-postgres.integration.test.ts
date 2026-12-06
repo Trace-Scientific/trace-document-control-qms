@@ -224,9 +224,32 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
       planVersionId: packageVersion.id, featureId: documentControl.id, enabled: true, reason,
     });
     await expect(catalog.activatePlanVersion(context, approval))
-      .rejects.toThrow("Enable exactly the approved package modules using active catalog features before activation");
+      .rejects.toThrow("Enable exactly the selected modules using active catalog features before activation");
     await activateFeature(context, { featureId: documentControl.id, reason });
     await expect(catalog.activatePlanVersion(context, approval)).resolves.toMatchObject({ status: "ACTIVE" });
+
+    const customVersion = await catalog.createPlanVersion(context, { planId: plan.id, reason });
+    const customPath = `/api/platform/catalog/plan-versions/${customVersion.id}/commercial-terms`;
+    const customRequest = request(customPath, session, {
+      packageCode: "custom", billingCadence: "ANNUAL", users: 26, modules: ["training"], additionalSites: 1, reason,
+    }, "PATCH");
+    const customTerms = await dataFrom(await saveCommercialTerms(customRequest, {
+      params: Promise.resolve({ planVersionId: customVersion.id }),
+    }), 200);
+    expect(customTerms).toMatchObject({
+      status: "DRAFT", baseAmountCents: 538920, includedFullUsers: 26,
+      commercialMetadata: { traceQmsPricing: { packageCode: "custom", moduleKeys: ["document_control", "training"] } },
+    });
+    const customApproval = { ...approval, planVersionId: customVersion.id };
+    await catalog.setDraftPlanFeature(context, {
+      planVersionId: customVersion.id, featureId: documentControl.id, enabled: true, reason,
+    });
+    await expect(catalog.activatePlanVersion(context, customApproval))
+      .rejects.toThrow("Enable exactly the selected modules using active catalog features before activation");
+    const training = await catalog.createFeature(context, { productId: product.id, key: "training", name: "Synthetic Training", reason });
+    await activateFeature(context, { featureId: training.id, reason });
+    await catalog.setDraftPlanFeature(context, { planVersionId: customVersion.id, featureId: training.id, enabled: true, reason });
+    await expect(catalog.activatePlanVersion(context, customApproval)).resolves.toMatchObject({ status: "ACTIVE" });
     const [legacy] = await db.$queryRaw<{ planVersionId: string }[]>`
       SELECT "planVersionId" FROM "Subscription" WHERE "id" = ${subscription.id}::uuid
     `;

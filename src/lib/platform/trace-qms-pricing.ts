@@ -18,6 +18,9 @@ export const TRACE_QMS_MODULES = {
 } as const;
 export type TraceQmsModule = keyof typeof TRACE_QMS_MODULES;
 export type OptionalTraceQmsModule = Exclude<TraceQmsModule, "document_control">;
+export const TRACE_QMS_OPTIONAL_MODULES = [
+  "personnel", "training", "competency", "quality_events", "laboratory_operations", "records", "reporting_analytics",
+] as const satisfies readonly OptionalTraceQmsModule[];
 export const TRACE_QMS_USER_TIERS = [
   { max: 10, cents: 900 },
   { max: 25, cents: 800 },
@@ -32,6 +35,10 @@ export const TRACE_QMS_PACKAGES = {
   enterprise: { users: 50, modules: ["personnel", "training", "competency", "quality_events", "laboratory_operations", "records", "reporting_analytics"] as OptionalTraceQmsModule[], setupCents: 99900 },
 } as const;
 export type TraceQmsPackage = keyof typeof TRACE_QMS_PACKAGES;
+export type TraceQmsDraftPricing = { billingCadence: "MONTHLY" | "ANNUAL" } & (
+  { packageCode: TraceQmsPackage } |
+  { packageCode: "custom"; users: number; modules: readonly OptionalTraceQmsModule[]; additionalSites: number }
+);
 export interface TraceQmsQuoteInput {
   users: number;
   modules?: readonly OptionalTraceQmsModule[];
@@ -69,7 +76,7 @@ export function calculateTraceQmsQuote(input: TraceQmsQuoteInput): TraceQmsQuote
     throw new RangeError("Package users and modules are fixed; use a custom quote for variations.");
   }
   const modules = pkg ? [...pkg.modules] : [...(input.modules ?? [])];
-  if (new Set(modules).size !== modules.length || modules.some(m => !(m in TRACE_QMS_MODULES))) {
+  if (new Set(modules).size !== modules.length || modules.some(m => !TRACE_QMS_OPTIONAL_MODULES.includes(m))) {
     throw new RangeError("Modules must be unique, valid optional modules.");
   }
   const tier = TRACE_QMS_USER_TIERS.find(t => input.users <= t.max);
@@ -104,15 +111,26 @@ export function calculateTraceQmsQuote(input: TraceQmsQuoteInput): TraceQmsQuote
 }
 
 export function traceQmsPackageTerms(packageCode: TraceQmsPackage, billingCadence: "MONTHLY" | "ANNUAL") {
+  return traceQmsDraftTerms({ packageCode, billingCadence });
+}
+
+export function traceQmsDraftTerms(input: TraceQmsDraftPricing) {
+  const { packageCode, billingCadence } = input;
+  const configuration = input.packageCode === "custom"
+    ? { users: input.users, modules: input.modules, additionalSites: input.additionalSites }
+    : { package: input.packageCode, users: TRACE_QMS_PACKAGES[input.packageCode].users, additionalSites: 0 };
   const quote = calculateTraceQmsQuote({
-    package: packageCode,
-    users: TRACE_QMS_PACKAGES[packageCode].users,
+    ...configuration,
     annualPrepay: billingCadence === "ANNUAL",
   });
+  const baseAmountCents = billingCadence === "ANNUAL" ? quote.annualContractCents : quote.monthlySubtotalCents;
+  if (!Number.isSafeInteger(baseAmountCents) || baseAmountCents > 2_147_483_647) {
+    throw new RangeError("The recurring price exceeds the plan limit. Reduce the additional-site count.");
+  }
   return {
     billingCadence,
     currency: "USD",
-    baseAmountCents: billingCadence === "ANNUAL" ? quote.annualContractCents : quote.monthlySubtotalCents,
+    baseAmountCents,
     includedFullUsers: quote.users,
     additionalUserRateCents: null,
     storageAllowanceGb: null,
@@ -121,6 +139,9 @@ export function traceQmsPackageTerms(packageCode: TraceQmsPackage, billingCadenc
         priceVersion: quote.priceVersion,
         packageCode,
         moduleKeys: ["document_control", ...quote.modules],
+        users: quote.users,
+        additionalSites: configuration.additionalSites,
+        userRateCents: quote.userRateCents,
         moduleRateCents: TRACE_QMS_MODULES,
         namedUserTiers: TRACE_QMS_USER_TIERS,
         additionalSiteRateCents,
