@@ -42,45 +42,36 @@ export function PlatformPricingAnalysisPanel({canManage}:{canManage:boolean}){
 
   useEffect(()=>{void Promise.resolve().then(()=>load()).catch(e=>setError(e instanceof Error?e.message:"Commercial pricing analysis could not be loaded."));},[]);
 
-  async function setCosts(item:Analysis){
-    const current=item.cost;
-    const ask=(label:string,value:number)=>window.prompt(label,String(value));
-    const infra=ask("Monthly infrastructure cost in cents",current?.infrastructureMonthlyCents??0); if(infra===null)return;
-    const support=ask("Monthly support cost in cents",current?.supportMonthlyCents??0); if(support===null)return;
-    const ops=ask("Monthly operations cost in cents",current?.operationsMonthlyCents??0); if(ops===null)return;
-    const bps=ask("Payment fee in basis points (100 = 1%)",current?.paymentFeeBasisPoints??0); if(bps===null)return;
-    const fixed=ask("Payment fixed fee in cents",current?.paymentFixedFeeCents??0); if(fixed===null)return;
-    const onboarding=ask("One-time onboarding cost in cents",current?.onboardingCostCents??0); if(onboarding===null)return;
-    const date=window.prompt("Assumption date (YYYY-MM-DD)",current?.assumptionDate?.slice(0,10)??new Date().toISOString().slice(0,10)); if(!date)return;
-    const notes=window.prompt("Assumption notes (optional)",current?.notes??"");
-    const values=[infra,support,ops,bps,fixed,onboarding].map(Number);
-    if(values.some(v=>!Number.isInteger(v)||v<0)||values[3]>10000){setError("Costs must be non-negative integers and payment basis points must be 0-10000.");return;}
-    const reason=window.prompt("Reason for saving pricing cost assumptions"); if(!reason?.trim())return;
-    await post("/api/platform/pricing-analysis/costs",{
-      planVersionId:item.planVersionId,infrastructureMonthlyCents:values[0],supportMonthlyCents:values[1],
-      operationsMonthlyCents:values[2],paymentFeeBasisPoints:values[3],paymentFixedFeeCents:values[4],
-      onboardingCostCents:values[5],assumptionDate:date,notes:notes?.trim()||null,
-      expectedLockVersion:current?.lockVersion??null,reason
-    },"Cost assumptions saved with platform audit evidence.");
+  const [editor,setEditor]=useState<{kind:"cost";item:Analysis}|{kind:"competitor"}|null>(null);
+  const [fields,setFields]=useState<Record<string,string>>({});
+  const today=()=>new Date().toISOString().slice(0,10);
+  const major=(n:number)=> (n/100).toFixed(2);
+  function setCosts(item:Analysis){
+    const c=item.cost;
+    setFields({infra:major(c?.infrastructureMonthlyCents??0),support:major(c?.supportMonthlyCents??0),ops:major(c?.operationsMonthlyCents??0),bps:major(c?.paymentFeeBasisPoints??0),fixed:major(c?.paymentFixedFeeCents??0),onboarding:major(c?.onboardingCostCents??0),date:c?.assumptionDate?.slice(0,10)??today(),notes:c?.notes??"",reason:""});
+    setError(null);setNotice(null);setEditor({kind:"cost",item});
   }
-
-  async function addCompetitor(){
-    const competitorName=window.prompt("Competitor name"); if(!competitorName?.trim())return;
-    const offeringName=window.prompt("Offering / plan name (optional)","");
-    const cadence=(window.prompt("Billing cadence: MONTHLY, ANNUAL, CUSTOM, or blank","MONTHLY")||"").toUpperCase();
-    if(cadence&&!["MONTHLY","ANNUAL","CUSTOM"].includes(cadence)){setError("Billing cadence is invalid.");return;}
-    const currency=(window.prompt("Currency (optional)","USD")||"").toUpperCase();
-    if(currency&&!/^[A-Z]{3}$/.test(currency)){setError("Currency must be a 3-letter code.");return;}
-    const amountRaw=window.prompt("Observed price in cents (optional)",""); if(amountRaw===null)return;
-    const usersRaw=window.prompt("Included users (optional)",""); if(usersRaw===null)return;
-    const amount=amountRaw.trim()===""?null:Number(amountRaw),includedUsers=usersRaw.trim()===""?null:Number(usersRaw);
-    if((amount!==null&&(!Number.isInteger(amount)||amount<0))||(includedUsers!==null&&(!Number.isInteger(includedUsers)||includedUsers<0))){setError("Observed amount/users must be non-negative integers.");return;}
-    const sourceLabel=window.prompt("Source label (required, e.g. vendor pricing page)"); if(!sourceLabel?.trim())return;
-    const sourceUrl=window.prompt("Source URL (optional)","");
-    const observedOn=window.prompt("Date observed (YYYY-MM-DD)",new Date().toISOString().slice(0,10)); if(!observedOn)return;
-    const notes=window.prompt("Observation notes (optional)","");
-    const reason=window.prompt("Reason for recording this competitive pricing observation"); if(!reason?.trim())return;
-    await post("/api/platform/pricing-analysis/competitors",{competitorName,offeringName:offeringName?.trim()||null,billingCadence:cadence||null,currency:currency||null,amountCents:amount,includedUsers,sourceLabel,sourceUrl:sourceUrl?.trim()||null,observedOn,notes:notes?.trim()||null,reason},"Competitive pricing observation recorded.");
+  function addCompetitor(){
+    setFields({name:"",offering:"",cadence:"MONTHLY",currency:"USD",amount:"",users:"",source:"",url:"",date:today(),notes:"",reason:""});
+    setError(null);setNotice(null);setEditor({kind:"competitor"});
+  }
+  const minor=(v:string)=>/^\d+(\.\d{1,2})?$/.test(v.trim())?Math.round(Number(v)*100):NaN;
+  const valid=(n:number)=>Number.isSafeInteger(n)&&n>=0&&n<=2147483647;
+  async function save(){
+    if(!editor||busy||!canManage)return;
+    if(!fields.reason.trim()){setError("Enter a reason for the change.");return;}
+    if(editor.kind==="cost"){
+      const values=["infra","support","ops","bps","fixed","onboarding"].map(k=>minor(fields[k]));
+      if(values.some(v=>!valid(v))||values[3]>10000){setError("Enter valid non-negative costs and a payment fee of 0–100%.");return;}
+      await post("/api/platform/pricing-analysis/costs",{planVersionId:editor.item.planVersionId,infrastructureMonthlyCents:values[0],supportMonthlyCents:values[1],operationsMonthlyCents:values[2],paymentFeeBasisPoints:values[3],paymentFixedFeeCents:values[4],onboardingCostCents:values[5],assumptionDate:fields.date,notes:fields.notes.trim()||null,expectedLockVersion:editor.item.cost?.lockVersion??null,reason:fields.reason},"Cost assumptions saved with platform audit evidence.");
+    }else{
+      const amount=fields.amount.trim()?minor(fields.amount):null;
+      const users=fields.users.trim()?(/^\d+$/.test(fields.users.trim())?Number(fields.users):NaN):null;
+      const currency=fields.currency.trim().toUpperCase();
+      if((amount!==null&&!valid(amount))||(users!==null&&!valid(users))||(currency&&!/^[A-Z]{3}$/.test(currency))){setError("Enter valid price, user count and currency.");return;}
+      if(!fields.name.trim()||!fields.source.trim()){setError("Competitor and source are required.");return;}
+      await post("/api/platform/pricing-analysis/competitors",{competitorName:fields.name,offeringName:fields.offering.trim()||null,billingCadence:fields.cadence||null,currency:currency||null,amountCents:amount,includedUsers:users,sourceLabel:fields.source,sourceUrl:fields.url.trim()||null,observedOn:fields.date,notes:fields.notes.trim()||null,reason:fields.reason},"Competitive pricing observation recorded.");
+    }
   }
 
   async function post(url:string,body:Record<string,unknown>,success:string){
@@ -88,7 +79,7 @@ export function PlatformPricingAnalysisPanel({canManage}:{canManage:boolean}){
     try{
       const r=await fetch(url,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)});
       const p=await r.json().catch(()=>null);if(!r.ok)throw new Error(p?.error||"Pricing analysis action failed.");
-      setNotice(success);await load();
+      setEditor(null);setNotice(success);try{await load();}catch{setError("Saved, but the list could not refresh. Reload before making further changes.");}
     }catch(e){setError(e instanceof Error?e.message:"Pricing analysis action failed.");}
     finally{setBusy(false);}
   }
@@ -102,18 +93,29 @@ export function PlatformPricingAnalysisPanel({canManage}:{canManage:boolean}){
       <p>Normalized monthly revenue: {money(item.currency,item.normalizedMonthlyRevenueCents)} · estimated monthly cost: {money(item.currency,item.estimatedMonthlyCostCents)}</p>
       <p>Estimated monthly gross margin: {money(item.currency,item.estimatedMonthlyGrossMarginCents)}{item.estimatedGrossMarginPercent===null?"":" · "+item.estimatedGrossMarginPercent.toFixed(2)+"%"}</p>
       <p>Assumptions: {item.cost?new Date(item.cost.assumptionDate).toLocaleDateString()+" · onboarding cost "+money(item.currency,item.cost.onboardingCostCents):"Not entered"}</p>
-      {canManage?<button type="button" disabled={busy} onClick={()=>void setCosts(item)}>{item.cost?"Update cost assumptions":"Add cost assumptions"}</button>:null}
+      {canManage?<button type="button" disabled={busy||editor!==null} onClick={()=>void setCosts(item)}>{item.cost?"Update cost assumptions":"Add cost assumptions"}</button>:null}
     </div>)}
 
     <h4>Competitive pricing observations</h4>
     <p>Observations are dated and source-attributed because competitor pricing changes.</p>
-    {canManage?<button type="button" disabled={busy} onClick={()=>void addCompetitor()}>Record competitor observation</button>:null}
+    {canManage?<button type="button" disabled={busy||editor!==null} onClick={()=>void addCompetitor()}>Record competitor observation</button>:null}
     {competitors.length===0?<p>No competitor observations recorded.</p>:competitors.map(item=><div key={item.id}>
       <strong>{item.competitorName}{item.offeringName?" · "+item.offeringName:""}</strong>
       <p>{item.billingCadence??"Cadence not recorded"} · {money(item.currency,item.amountCents)}{item.includedUsers===null?"":" · "+item.includedUsers+" users"}</p>
       <p>Observed {new Date(item.observedOn).toLocaleDateString()} · Source: {item.sourceLabel}</p>
       {item.sourceUrl?<p><a href={item.sourceUrl} target="_blank" rel="noreferrer">Open recorded source</a></p>:null}
     </div>)}
+    {editor&&canManage?<form onSubmit={e=>{e.preventDefault();void save();}}>
+      <h4>{editor.kind==="cost"?"Cost assumptions — "+editor.item.planName:"Record competitor observation"}</h4>
+      <fieldset disabled={busy} style={{display:"grid",gap:12,border:0,padding:0}}>
+        {(editor.kind==="cost"?[["infra","Monthly infrastructure cost"],["support","Monthly support cost"],["ops","Monthly operations cost"],["bps","Payment fee (%)"],["fixed","Fixed payment fee"],["onboarding","One-time onboarding cost"]]:[["name","Competitor name"],["offering","Offering / plan"],["currency","Currency code"],["amount","Observed price (major currency units)"],["users","Included users"],["source","Source label"],["url","Source URL"]]).map(([key,label])=><label key={key}>{label}<input value={fields[key]} onChange={e=>setFields({...fields,[key]:e.target.value})}/></label>)}
+        {editor.kind==="cost"?<p>Enter monetary amounts in major currency units ({editor.item.currency??"plan currency"}), not cents.</p>:<label>Billing cadence<select value={fields.cadence} onChange={e=>setFields({...fields,cadence:e.target.value})}><option value="">Not recorded</option><option value="MONTHLY">Monthly</option><option value="ANNUAL">Annual</option><option value="CUSTOM">Custom</option></select></label>}
+        <label>Date<input type="date" required value={fields.date} onChange={e=>setFields({...fields,date:e.target.value})}/></label>
+        <label>Notes<textarea value={fields.notes} onChange={e=>setFields({...fields,notes:e.target.value})}/></label>
+        <label>Reason for change<textarea required value={fields.reason} onChange={e=>setFields({...fields,reason:e.target.value})}/></label>
+        <div><button type="submit">{busy?"Saving…":"Save"}</button>{" "}<button type="button" onClick={()=>{setEditor(null);setError(null);}}>Cancel</button></div>
+      </fieldset>
+    </form>:null}
     {error?<div className={styles.error} role="alert">{error}</div>:null}
     {notice?<div className={styles.notice} role="status">{notice}</div>:null}
   </article>;

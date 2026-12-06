@@ -6,9 +6,12 @@ import styles from "./page.module.css";
 
 export function LoginForm({ environmentLabel }: { environmentLabel?: string }) {
   const router = useRouter();
+  const [recovering, setRecovering] = useState(false);
+  const [recoveryNotice, setRecoveryNotice] = useState("");
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  const [destination, setDestination] = useState<"/" | "/platform">("/");
   const [challengeToken, setChallengeToken] = useState<string | null>(null);
   const [challengeExpiresAt, setChallengeExpiresAt] = useState<string | null>(null);
 
@@ -16,6 +19,8 @@ export function LoginForm({ environmentLabel }: { environmentLabel?: string }) {
     event.preventDefault();
     if (submitting) return;
     const form = new FormData(event.currentTarget);
+    const target = String(form.get("organizationCode") ?? "").trim().toLowerCase() === "trace-qms" ? "/platform" : "/";
+    setDestination(target);
     setSubmitting(true);
     setError("");
     try {
@@ -35,7 +40,7 @@ export function LoginForm({ environmentLabel }: { environmentLabel?: string }) {
         setChallengeExpiresAt(body.data.expiresAt);
         return;
       }
-      router.replace("/");
+      router.replace(target);
       router.refresh();
     } catch {
       setError("Unable to connect. Please try again.");
@@ -59,7 +64,7 @@ export function LoginForm({ environmentLabel }: { environmentLabel?: string }) {
       });
       const body = await response.json().catch(() => null);
       if (!response.ok) return setError(body?.error ?? "Verification failed.");
-      router.replace("/");
+      router.replace(destination);
       router.refresh();
     } catch {
       setError("Unable to connect. Please try again.");
@@ -69,10 +74,46 @@ export function LoginForm({ environmentLabel }: { environmentLabel?: string }) {
   }
 
   function restartLogin() {
+    setDestination("/");
     setChallengeToken(null);
     setChallengeExpiresAt(null);
     setError("");
   }
+
+  async function requestRecovery(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (submitting) return;
+    const form = new FormData(event.currentTarget);
+    setSubmitting(true);
+    setError("");
+    setRecoveryNotice("");
+    try {
+      const response = await fetch("/api/auth/password-reset/request", {
+        method: "POST", cache: "no-store", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ organizationCode: form.get("organizationCode"), email: form.get("email") }),
+      });
+      if (response.status === 202) setRecoveryNotice("If the account is eligible, password recovery instructions will be sent.");
+      else setError("Password recovery is unavailable. Contact your authorized administrator or try again later.");
+    } catch { setError("Unable to connect. Please try again."); }
+    finally { setSubmitting(false); }
+  }
+
+  if (recovering) return (
+    <form className={styles.loginCard} onSubmit={requestRecovery}>
+      <div className={styles.loginHeading}>
+        <h2>Password recovery</h2>
+        <p>Enter your organization code and account email to request recovery instructions.</p>
+      </div>
+      <div className={styles.loginFields}>
+        <label><span>Organization code</span><input name="organizationCode" autoComplete="organization" required maxLength={50} /></label>
+        <label><span>Email address</span><input name="email" type="email" autoComplete="username" required maxLength={254} /></label>
+      </div>
+      {error && <p className={styles.error} role="alert">{error}</p>}
+      {recoveryNotice && <p role="status">{recoveryNotice}</p>}
+      <button type="submit" disabled={submitting}>{submitting ? "Requesting…" : "Request recovery link"}</button>
+      <button type="button" disabled={submitting} onClick={() => { setError(""); setRecoveryNotice(""); setRecovering(false); }}>Return to login</button>
+    </form>
+  );
 
   return challengeToken ? (
     <form className={styles.loginCard} id="login" onSubmit={verifyMfa}>
@@ -95,7 +136,7 @@ export function LoginForm({ environmentLabel }: { environmentLabel?: string }) {
       <div className={styles.loginHeading}>
         <p className={styles.eyebrow}>Secure workspace access</p>
         <h2>Log in to Trace QMS</h2>
-        <p>Use your assigned organization and account credentials.</p>
+        <p>Use your assigned organization and account credentials. Platform administrators use the trace-qms organization code.</p>
       </div>
       <div className={styles.loginFields}>
         <label><span>Organization code</span><input name="organizationCode" placeholder="Enter your organization code" autoComplete="organization" required /></label>
@@ -104,6 +145,7 @@ export function LoginForm({ environmentLabel }: { environmentLabel?: string }) {
       </div>
       {error && <p className={styles.error} role="alert">{error}</p>}
       <button type="submit" disabled={submitting}>{submitting ? "Signing in…" : "Log in securely"}</button>
+      <button type="button" disabled={submitting} onClick={() => { setError(""); setRecovering(true); }}>Forgot password?</button>
       {environmentLabel && <small className={styles.previewNote}>{environmentLabel} · Synthetic data only</small>}
     </form>
   );
