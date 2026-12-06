@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { submitWorkspaceChange } from "@/lib/workspace-submission";
 import styles from "./platform-administration-shell.module.css";
 import { PlatformCatalogAdministrationPanel } from "./platform-catalog-administration-panel";
 import { PlatformPricingAnalysisPanel } from "./platform-pricing-analysis-panel";
@@ -11,17 +12,39 @@ type Plan={planVersionId:string;planId:string;planCode:string;planName:string;ve
 type Subscription={id:string;customerAccountId:string;planVersionId:string;status:"PENDING"|"ACTIVE"|"SUSPENDED"|"CANCELLED"|"EXPIRED";startsAt:string;endsAt:string|null;lockVersion:number;customerCode:string;customerName:string;planCode:string;planName:string;planVersion:number;contractBillingCadence:"MONTHLY"|"ANNUAL"|"CUSTOM"|null;contractCurrency:string|null;contractBaseAmountCents:number|null;contractIncludedFullUsers:number|null;contractAdditionalUserRateCents:number|null;contractStorageAllowanceGb:number|null;contractTermsNote:string|null;effectiveBillingCadence:"MONTHLY"|"ANNUAL"|"CUSTOM"|null;effectiveCurrency:string|null;effectiveBaseAmountCents:number|null;effectiveIncludedFullUsers:number|null;effectiveAdditionalUserRateCents:number|null;effectiveStorageAllowanceGb:number|null};
 type Override={id:string;customerAccountId:string;customerCode:string;customerName:string;featureKey:string;featureName:string;decision:"ENABLE"|"DISABLE";effectiveFrom:string;effectiveTo:string|null;reason:string;createdAt:string};
 type ActiveFeature={id:string;key:string;name:string;productId:string};
+type SubscriptionStatus = Subscription["status"];
+
+const statusActions = {
+  ACTIVE: "Activate",
+  SUSPENDED: "Suspend",
+  CANCELLED: "Cancel subscription",
+  EXPIRED: "Mark expired",
+} as const;
 
 function money(currency:string|null,cents:number|null){
   if(!currency||cents===null) return "Not set";
   try{return new Intl.NumberFormat(undefined,{style:"currency",currency}).format(cents/100);}catch{return currency+" "+(cents/100).toFixed(2);}
 }
 
-function nextStatuses(status:Subscription["status"]):Subscription["status"][]{
+function nextStatuses(status: SubscriptionStatus): (keyof typeof statusActions)[] {
   if(status==="PENDING") return ["ACTIVE","CANCELLED"];
   if(status==="ACTIVE") return ["SUSPENDED","CANCELLED","EXPIRED"];
   if(status==="SUSPENDED") return ["ACTIVE","CANCELLED","EXPIRED"];
   return [];
+}
+
+function contractedTerms(form: FormData) {
+  const value = (name: string) => form.get(name)?.toString().trim() ?? "";
+  const optionalInteger = (name: string) => value(name) === "" ? null : Number(value(name));
+  return {
+    contractBillingCadence: value("contractBillingCadence"),
+    contractCurrency: value("contractCurrency").toUpperCase(),
+    contractBaseAmountCents: Number(value("contractBaseAmountCents")),
+    contractIncludedFullUsers: Number(value("contractIncludedFullUsers")),
+    contractAdditionalUserRateCents: optionalInteger("contractAdditionalUserRateCents"),
+    contractStorageAllowanceGb: optionalInteger("contractStorageAllowanceGb"),
+    contractTermsNote: value("contractTermsNote") || null,
+  };
 }
 
 export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitlements}:{customers:Customer[];canManage:boolean;canManageEntitlements:boolean}){
@@ -34,11 +57,20 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
   const [busy,setBusy]=useState(false);
   const [selectedCustomerId, setSelectedCustomerId] = useState("");
   const [selectedPlanVersionId, setSelectedPlanVersionId] = useState("");
+  const [customTerms, setCustomTerms] = useState(false);
+  const [statusDraft, setStatusDraft] = useState<{
+    id: string; lockVersion: number; toStatus: keyof typeof statusActions;
+  } | null>(null);
+  const [refreshRequired, setRefreshRequired] = useState(false);
+  const savingSubscription = useRef(false);
   const eligibleCustomers = customers.filter((customer) =>
     customer.organizationId && (customer.status === "ONBOARDING" || customer.status === "ACTIVE"),
   );
-  const customerId = eligibleCustomers.some((customer) => customer.id === selectedCustomerId) ? selectedCustomerId : "";
+  const selectedCustomer = eligibleCustomers.find((customer) => customer.id === selectedCustomerId);
   const selectedPlan = plans.find((plan) => plan.planVersionId === selectedPlanVersionId);
+  const statusChange = subscriptions.some((subscription) =>
+    subscription.id === statusDraft?.id && subscription.lockVersion === statusDraft.lockVersion,
+  ) ? statusDraft : null;
 
   async function load(){
     const r=await fetch("/api/platform/subscriptions/workspace",{cache:"no-store"});
@@ -49,53 +81,85 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
 
   useEffect(()=>{void Promise.resolve().then(()=>load()).catch(e=>setError(e instanceof Error?e.message:"Subscriptions workspace could not be loaded."));},[]);
 
-  async function createSubscription(){
-    if (busy || !canManage || !customerId || !selectedPlan) return;
-    const plan = selectedPlan;
-    const planVersionId = plan.planVersionId;
-    const reason=window.prompt("Reason for assigning this subscription");
-    if(!reason?.trim()) return;
-    setBusy(true);setError(null);setNotice(null);
-    try{
-      const custom=window.confirm("Use customer-specific contracted terms instead of inheriting all terms from the selected plan version?");
-      let contracted:Record<string,unknown>={};
-      if(custom){
-        const cadence=(window.prompt("Contract billing cadence: MONTHLY, ANNUAL, or CUSTOM",plan?.billingCadence??"MONTHLY")||"").toUpperCase();
-        if(!["MONTHLY","ANNUAL","CUSTOM"].includes(cadence)){setError("Contract billing cadence is invalid.");setBusy(false);return;}
-        const currency=(window.prompt("Contract currency",plan?.currency??"USD")||"").toUpperCase();
-        if(!/^[A-Z]{3}$/.test(currency)){setError("Contract currency must be a 3-letter code.");setBusy(false);return;}
-        const baseRaw=window.prompt("Contract base amount in cents",String(plan?.baseAmountCents??0)); if(baseRaw===null){setBusy(false);return;}
-        const usersRaw=window.prompt("Contract included full users",String(plan?.includedFullUsers??0)); if(usersRaw===null){setBusy(false);return;}
-        const addRaw=window.prompt("Contract additional user rate in cents (optional)",plan?.additionalUserRateCents==null?"":String(plan.additionalUserRateCents)); if(addRaw===null){setBusy(false);return;}
-        const storageRaw=window.prompt("Contract storage allowance GB (optional)",plan?.storageAllowanceGb==null?"":String(plan.storageAllowanceGb)); if(storageRaw===null){setBusy(false);return;}
-        const note=window.prompt("Contract / grandfathering note (optional)","");
-        const base=Number(baseRaw),users=Number(usersRaw),add=addRaw.trim()===""?null:Number(addRaw),storage=storageRaw.trim()===""?null:Number(storageRaw);
-        if(!Number.isInteger(base)||base<0||!Number.isInteger(users)||users<0||(add!==null&&(!Number.isInteger(add)||add<0))||(storage!==null&&(!Number.isInteger(storage)||storage<0))){setError("Contract amounts and allowances must be non-negative integers.");setBusy(false);return;}
-        contracted={contractBillingCadence:cadence,contractCurrency:currency,contractBaseAmountCents:base,contractIncludedFullUsers:users,contractAdditionalUserRateCents:add,contractStorageAllowanceGb:storage,contractTermsNote:note?.trim()||null};
+  async function saveSubscription(change: {
+    path: string; method: "POST" | "PATCH"; input: object;
+    confirmation: string; onSaved: () => void;
+  }) {
+    if (!canManage || busy || refreshRequired || savingSubscription.current) return;
+    savingSubscription.current = true;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await submitWorkspaceChange(change.path, change.input, "Subscription could not be saved.", change.method);
+      if (result.status === "rejected") {
+        setError(result.message);
+      } else if (result.status === "unconfirmed") {
+        setRefreshRequired(true);
+        setError("The save could not be confirmed. Refresh subscriptions and check the list before retrying.");
+      } else {
+        change.onSaved();
+        setNotice(change.confirmation);
+        try {
+          await load();
+        } catch {
+          setRefreshRequired(true);
+          setError("Refresh subscriptions to see the saved change.");
+        }
       }
-      const r=await fetch("/api/platform/subscriptions",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({customerAccountId:customerId,planVersionId,startsAt:new Date().toISOString(),...contracted,reason})});
-      const p=await r.json().catch(()=>null);
-      if(!r.ok) throw new Error(p?.error||"Subscription could not be created.");
-      setSelectedCustomerId("");
-      setSelectedPlanVersionId("");
-      setNotice("Subscription created in PENDING state. Activate it only after commercial review.");
-      await load();
-    }catch(e){setError(e instanceof Error?e.message:"Subscription could not be created.");}
-    finally{setBusy(false);}
+    } finally {
+      savingSubscription.current = false;
+      setBusy(false);
+    }
   }
 
-  async function transition(subscription:Subscription,toStatus:Subscription["status"]){
-    const reason=window.prompt("Reason for changing "+subscription.customerName+" from "+subscription.status+" to "+toStatus);
-    if(!reason?.trim()) return;
-    setBusy(true);setError(null);setNotice(null);
-    try{
-      const r=await fetch("/api/platform/subscriptions/"+encodeURIComponent(subscription.id),{method:"PATCH",headers:{"content-type":"application/json"},body:JSON.stringify({toStatus,expectedLockVersion:subscription.lockVersion,reason})});
-      const p=await r.json().catch(()=>null);
-      if(!r.ok) throw new Error(p?.error||"Subscription status could not be changed.");
-      setNotice("Subscription changed to "+toStatus+". Historical subscription-change evidence was preserved.");
+  function createSubscription(form: HTMLFormElement) {
+    const data = new FormData(form);
+    const reason = data.get("reason")?.toString().trim();
+    if (!reason) { setError("Enter a reason for creating the subscription."); return; }
+    if (!selectedCustomer || !selectedPlan) return;
+    void saveSubscription({
+      path: "/api/platform/subscriptions",
+      method: "POST",
+      input: {
+        customerAccountId: selectedCustomer.id, planVersionId: selectedPlan.planVersionId,
+        startsAt: new Date().toISOString(), reason,
+        ...(customTerms && contractedTerms(data)),
+      },
+      confirmation: `Pending subscription created for ${selectedCustomer.displayName}.`,
+      onSaved: () => {
+        form.reset();
+        setSelectedCustomerId("");
+        setSelectedPlanVersionId("");
+        setCustomTerms(false);
+      },
+    });
+  }
+
+  function transition(subscription: Subscription, form: HTMLFormElement) {
+    const reason = new FormData(form).get("reason")?.toString().trim();
+    if (!reason) { setError("Enter a reason for changing the subscription status."); return; }
+    if (!statusChange || statusChange.id !== subscription.id) return;
+    void saveSubscription({
+      path: `/api/platform/subscriptions/${encodeURIComponent(subscription.id)}`,
+      method: "PATCH",
+      input: { toStatus: statusChange.toStatus, expectedLockVersion: subscription.lockVersion, reason },
+      confirmation: `${subscription.customerName} subscription changed to ${statusChange.toStatus.toLowerCase()}.`,
+      onSaved: () => setStatusDraft(null),
+    });
+  }
+
+  async function refreshSubscriptions() {
+    setBusy(true);
+    try {
       await load();
-    }catch(e){setError(e instanceof Error?e.message:"Subscription status could not be changed.");}
-    finally{setBusy(false);}
+      setRefreshRequired(false);
+      setError(null);
+    } catch {
+      setError("Subscriptions could not be refreshed. Try again.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function createOverride(){
@@ -141,12 +205,12 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
         <p>{plan.billingCadence??"Cadence not set"} · {money(plan.currency,plan.baseAmountCents)} · {plan.includedFullUsers??0} included full users</p>
       </div>)}
       {canManage && (
-        <form onSubmit={(event) => { event.preventDefault(); void createSubscription(); }}>
-          <fieldset disabled={busy || eligibleCustomers.length === 0 || plans.length === 0}
+        <form onSubmit={(event) => { event.preventDefault(); createSubscription(event.currentTarget); }}>
+          <fieldset disabled={busy || refreshRequired || statusChange !== null || eligibleCustomers.length === 0 || plans.length === 0}
             style={{ display: "grid", gap: 12, border: 0, padding: 0 }}>
             <label>
               Customer account
-              <select required value={customerId} onChange={(event) => setSelectedCustomerId(event.target.value)}>
+              <select required value={selectedCustomer?.id ?? ""} onChange={(event) => setSelectedCustomerId(event.target.value)}>
                 <option value="">Select a customer</option>
                 {eligibleCustomers.map((customer) => (
                   <option key={customer.id} value={customer.id}>
@@ -167,9 +231,60 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
                 ))}
               </select>
             </label>
+            <label>
+              <input type="checkbox" checked={customTerms} disabled={!selectedPlan}
+                onChange={(event) => setCustomTerms(event.target.checked)} />
+              Use customer-specific contract terms
+            </label>
+            {customTerms && selectedPlan && (
+              <fieldset key={selectedPlan.planVersionId} style={{ display: "grid", gap: 12 }}>
+                <legend>Contract terms</legend>
+                <label>
+                  Billing cadence
+                  <select name="contractBillingCadence" defaultValue={selectedPlan.billingCadence ?? "MONTHLY"} required>
+                    <option value="MONTHLY">Monthly</option>
+                    <option value="ANNUAL">Annual</option>
+                    <option value="CUSTOM">Custom</option>
+                  </select>
+                </label>
+                <label>
+                  Currency code
+                  <input name="contractCurrency" defaultValue={selectedPlan.currency ?? "USD"}
+                    pattern="[A-Za-z]{3}" maxLength={3} required />
+                </label>
+                <label>
+                  Base amount (cents)
+                  <input name="contractBaseAmountCents" type="number" min={0} max={2147483647} step={1}
+                    defaultValue={selectedPlan.baseAmountCents ?? 0} required />
+                </label>
+                <label>
+                  Included full users
+                  <input name="contractIncludedFullUsers" type="number" min={0} max={2147483647} step={1}
+                    defaultValue={selectedPlan.includedFullUsers ?? 0} required />
+                </label>
+                <label>
+                  Additional user rate (cents)
+                  <input name="contractAdditionalUserRateCents" type="number" min={0} max={2147483647} step={1}
+                    defaultValue={selectedPlan.additionalUserRateCents ?? ""} />
+                </label>
+                <label>
+                  Storage allowance (GB)
+                  <input name="contractStorageAllowanceGb" type="number" min={0} max={2147483647} step={1}
+                    defaultValue={selectedPlan.storageAllowanceGb ?? ""} />
+                </label>
+                <label>
+                  Contract note
+                  <textarea name="contractTermsNote" maxLength={1000} />
+                </label>
+              </fieldset>
+            )}
+            <label>
+              Reason for creating the subscription
+              <textarea name="reason" required maxLength={1000} />
+            </label>
             <div>
-              <button type="submit" disabled={!customerId || !selectedPlan}>
-                {busy ? "Working…" : "Create pending subscription"}
+              <button type="submit" disabled={!selectedCustomer || !selectedPlan}>
+                {busy && !statusChange ? "Working…" : "Create pending subscription"}
               </button>
             </div>
           </fieldset>
@@ -186,7 +301,31 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
         <p>{item.status} · starts {new Date(item.startsAt).toLocaleDateString()}</p>
         <p>Effective terms: {item.effectiveBillingCadence??"Cadence not set"} · {money(item.effectiveCurrency,item.effectiveBaseAmountCents)} · {item.effectiveIncludedFullUsers??0} included full users</p>
         <p>{item.contractBaseAmountCents!==null||item.contractBillingCadence!==null||item.contractCurrency!==null?"Customer-specific contracted / grandfathered terms":"Inherits immutable plan-version terms"}{item.contractTermsNote?" · "+item.contractTermsNote:""}</p>
-        {canManage?nextStatuses(item.status).map(status=><button key={status} type="button" disabled={busy} onClick={()=>void transition(item,status)}>{status}</button>):null}
+        {canManage && (statusChange?.id === item.id ? (
+          <form onSubmit={(event) => { event.preventDefault(); transition(item, event.currentTarget); }}>
+            <fieldset disabled={busy} style={{ display: "grid", gap: 12, border: 0, padding: 0 }}>
+              <label>
+                Reason to change this subscription from {item.status.toLowerCase()} to {statusChange.toStatus.toLowerCase()}
+                <textarea name="reason" required maxLength={1000} />
+              </label>
+              <div>
+                <button type="submit" disabled={refreshRequired}>
+                  {busy ? "Updating subscription…" : statusActions[statusChange.toStatus]}
+                </button>{" "}
+                <button type="button" onClick={() => setStatusDraft(null)}>Back</button>
+              </div>
+            </fieldset>
+          </form>
+        ) : nextStatuses(item.status).map((status) => (
+          <button key={status} type="button" disabled={busy || refreshRequired || statusChange !== null}
+            onClick={() => {
+              setError(null);
+              setNotice(null);
+              setStatusDraft({ id: item.id, lockVersion: item.lockVersion, toStatus: status });
+            }}>
+            {statusActions[status]}
+          </button>
+        )))}
       </div>)}
     </article>
 
@@ -203,5 +342,8 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
 
     {error?<div className={styles.error} role="alert">{error}</div>:null}
     {notice?<div className={styles.notice} role="status">{notice}</div>:null}
+    {refreshRequired && <button type="button" disabled={busy} onClick={() => void refreshSubscriptions()}>
+      Refresh subscriptions
+    </button>}
   </div>;
 }
