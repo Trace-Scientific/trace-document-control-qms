@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import { Prisma } from "@prisma/client";
 import { db } from "../db";
-import { authenticateRequest } from "../security/authenticated-request";
+import { authenticateRequest, AuthenticationRequiredError } from "../security/authenticated-request";
 import type { PlatformAuthorizationContext, PlatformPrincipalStatus } from "./authorization";
 import type { PlatformPermissionKey } from "./permissions";
 
@@ -22,7 +22,10 @@ export async function authenticatePlatformRequest(
   // Reuse tenant authentication only to establish the authenticated human actor.
   // Tenant organization and tenant grants are intentionally not copied into the
   // platform authorization context.
-  const tenantActor = await authenticateRequest(request, "PLATFORM");
+  const tenantActor = await authenticateRequest(request, "PLATFORM").catch((error: unknown) => {
+    if (error instanceof AuthenticationRequiredError) throw new PlatformAuthenticationRequiredError();
+    throw error;
+  });
 
   const principals = await db.$queryRaw<PlatformPrincipalRow[]>(Prisma.sql`
     SELECT
