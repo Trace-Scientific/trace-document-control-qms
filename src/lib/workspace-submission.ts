@@ -7,10 +7,11 @@ export async function submitWorkspaceChange(
   path: string,
   input: object,
   fallbackError: string,
+  method: "POST" | "PATCH" = "POST",
 ): Promise<SubmissionResult> {
   try {
     const response = await fetch(path, {
-      method: "POST",
+      method,
       credentials: "same-origin",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(input),
