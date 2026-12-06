@@ -74,6 +74,31 @@ describe("customer account foundation", () => {
     })).rejects.toBeInstanceOf(PlatformAuthorizationError);
   });
 
+  it("starts onboarding for an unbound prospect and records the commercial transition", async () => {
+    const customerAccountId = "00000000-0000-4000-8000-000000000004";
+    const prospect = { id: customerAccountId, organizationId: null, status: "PROSPECT", lockVersion: 1 };
+    const queryRaw = vi.fn()
+      .mockResolvedValueOnce([prospect])
+      .mockResolvedValueOnce([{ ...prospect, status: "ONBOARDING", lockVersion: 2 }]);
+    const executeRaw = vi.fn().mockResolvedValue(1);
+    transaction.mockImplementationOnce((work) => work({ $queryRaw: queryRaw, $executeRaw: executeRaw }));
+
+    const service = new CustomerAccountService();
+    await expect(service.transitionStatus(context(["platform.organization.manage"]), {
+      customerAccountId,
+      toStatus: "ONBOARDING",
+      expectedLockVersion: 1,
+      reason: "Synthetic customer onboarding test",
+    })).resolves.toMatchObject({ organizationId: null, status: "ONBOARDING", lockVersion: 2 });
+
+    expect(queryRaw).toHaveBeenCalledTimes(2);
+    expect(queryRaw.mock.calls[1][0].sql).toContain('UPDATE "CustomerAccount"');
+    expect(executeRaw.mock.calls.map(([statement]) => statement.sql)).toEqual([
+      expect.stringContaining('INSERT INTO "CustomerAccountStatusEvent"'),
+      expect.stringContaining('INSERT INTO "PlatformAuditEvent"'),
+    ]);
+  });
+
   it.each([
     {
       name: "an unbound customer",

@@ -26,6 +26,10 @@ A `Subscription` references a specific activated `PlanVersion`. Activated plan v
 
 Changing the customer plan uses the existing governed subscription-transition path and preserves append-only `SubscriptionChange` history.
 
+## Customer onboarding
+
+In Customers, a platform user with organization management permission can move a prospect to `ONBOARDING` by recording a reason. Once a laboratory organization is linked, a platform user with subscription management permission can select the customer and an active plan version in Subscriptions & entitlements. The new subscription starts in `PENDING`. Customer status, laboratory activation, and subscription activation have their own controls.
+
 ## Boundaries
 
 Commercial terms do not alter tenant RBAC, signatures, regulated records, or historical QMS data. Feature entitlements remain a separate commercial layer resolved through plan features and effective-dated overrides.

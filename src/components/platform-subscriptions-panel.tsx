@@ -32,6 +32,13 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
   const [error,setError]=useState<string|null>(null);
   const [notice,setNotice]=useState<string|null>(null);
   const [busy,setBusy]=useState(false);
+  const [selectedCustomerId, setSelectedCustomerId] = useState("");
+  const [selectedPlanVersionId, setSelectedPlanVersionId] = useState("");
+  const eligibleCustomers = customers.filter((customer) =>
+    customer.organizationId && (customer.status === "ONBOARDING" || customer.status === "ACTIVE"),
+  );
+  const customerId = eligibleCustomers.some((customer) => customer.id === selectedCustomerId) ? selectedCustomerId : "";
+  const selectedPlan = plans.find((plan) => plan.planVersionId === selectedPlanVersionId);
 
   async function load(){
     const r=await fetch("/api/platform/subscriptions/workspace",{cache:"no-store"});
@@ -43,18 +50,13 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
   useEffect(()=>{void Promise.resolve().then(()=>load()).catch(e=>setError(e instanceof Error?e.message:"Subscriptions workspace could not be loaded."));},[]);
 
   async function createSubscription(){
-    const eligible=customers.filter(c=>c.status==="ACTIVE"&&c.organizationId);
-    if(!eligible.length){setError("No active tenant-linked customer is available.");return;}
-    if(!plans.length){setError("No active plan version is available.");return;}
-    const customerId=window.prompt("Customer account ID",eligible[0].id);
-    if(!customerId) return;
-    const planVersionId=window.prompt("Active plan version ID",plans[0].planVersionId);
-    if(!planVersionId) return;
+    if (busy || !canManage || !customerId || !selectedPlan) return;
+    const plan = selectedPlan;
+    const planVersionId = plan.planVersionId;
     const reason=window.prompt("Reason for assigning this subscription");
     if(!reason?.trim()) return;
     setBusy(true);setError(null);setNotice(null);
     try{
-      const plan=plans.find(p=>p.planVersionId===planVersionId);
       const custom=window.confirm("Use customer-specific contracted terms instead of inheriting all terms from the selected plan version?");
       let contracted:Record<string,unknown>={};
       if(custom){
@@ -74,6 +76,8 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
       const r=await fetch("/api/platform/subscriptions",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({customerAccountId:customerId,planVersionId,startsAt:new Date().toISOString(),...contracted,reason})});
       const p=await r.json().catch(()=>null);
       if(!r.ok) throw new Error(p?.error||"Subscription could not be created.");
+      setSelectedCustomerId("");
+      setSelectedPlanVersionId("");
       setNotice("Subscription created in PENDING state. Activate it only after commercial review.");
       await load();
     }catch(e){setError(e instanceof Error?e.message:"Subscription could not be created.");}
@@ -136,7 +140,42 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
         <strong>{plan.planName} · v{plan.version}</strong>
         <p>{plan.billingCadence??"Cadence not set"} · {money(plan.currency,plan.baseAmountCents)} · {plan.includedFullUsers??0} included full users</p>
       </div>)}
-      {canManage?<button type="button" disabled={busy} onClick={()=>void createSubscription()}>{busy?"Working…":"Assign customer to active plan"}</button>:null}
+      {canManage && (
+        <form onSubmit={(event) => { event.preventDefault(); void createSubscription(); }}>
+          <fieldset disabled={busy || eligibleCustomers.length === 0 || plans.length === 0}
+            style={{ display: "grid", gap: 12, border: 0, padding: 0 }}>
+            <label>
+              Customer account
+              <select required value={customerId} onChange={(event) => setSelectedCustomerId(event.target.value)}>
+                <option value="">Select a customer</option>
+                {eligibleCustomers.map((customer) => (
+                  <option key={customer.id} value={customer.id}>
+                    {customer.displayName} · {customer.accountCode} · {customer.status}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Active plan version
+              <select required value={selectedPlan?.planVersionId ?? ""}
+                onChange={(event) => setSelectedPlanVersionId(event.target.value)}>
+                <option value="">Select a plan version</option>
+                {plans.map((plan) => (
+                  <option key={plan.planVersionId} value={plan.planVersionId}>
+                    {plan.planName} · {plan.planCode} · v{plan.version}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div>
+              <button type="submit" disabled={!customerId || !selectedPlan}>
+                {busy ? "Working…" : "Create pending subscription"}
+              </button>
+            </div>
+          </fieldset>
+          {eligibleCustomers.length === 0 && <p>Link a laboratory to an onboarding or active customer before preparing a subscription.</p>}
+        </form>
+      )}
     </article>
 
     <article className={styles.card}>
