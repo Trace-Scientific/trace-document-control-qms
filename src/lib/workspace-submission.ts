@@ -1,5 +1,5 @@
 type SubmissionResult =
-  | { status: "saved" }
+  | { status: "saved"; data: { id: string } & Record<string, unknown> }
   | { status: "rejected"; message: string }
   | { status: "unconfirmed" };
 
@@ -21,7 +21,7 @@ export async function submitWorkspaceChange(
       return { status: "rejected", message: typeof error === "string" && error.trim() ? error : fallbackError };
     }
     if (response.ok && typeof body?.data?.id === "string" && body.data.id) {
-      return { status: "saved" };
+      return { status: "saved", data: body.data };
     }
     return { status: "unconfirmed" };
   } catch {

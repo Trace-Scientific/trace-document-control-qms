@@ -16,6 +16,7 @@ export function AcknowledgmentDistribution() {
   );
   const busy = Boolean(pending);
 
+  const hasEligibleAudience = options?.roles.some((role) => role.memberCount > 0);
   return (
     <>
       <button type="button" style={{ position: "fixed", right: 630, bottom: 24, zIndex: 80 }} onClick={openPanel}>
@@ -35,7 +36,7 @@ export function AcknowledgmentDistribution() {
               <div className={notice ? "notice" : undefined} role="status">{pending || notice}</div>
               {error && <div className="detail-error" role="alert">{error}</div>}
               {!busy && !options && <button type="button" onClick={openPanel}>Retry loading options</button>}
-              {!busy && options && (!options.roles.length || !options.documents.length) && (
+              {!busy && options && (!hasEligibleAudience || !options.documents.length) && (
                 <p>An effective document and a role with eligible members are required.</p>
               )}
               {options && (
@@ -51,14 +52,14 @@ export function AcknowledgmentDistribution() {
                     Role audience
                     <select disabled={busy} name="roleId" required defaultValue="">
                       <option value="" disabled>Select a role</option>
-                      {options.roles.map((role) => <option key={role.id} value={role.id}>{role.name} · {role.memberCount} active member{role.memberCount === 1 ? "" : "s"}</option>)}
+                      {options.roles.map((role) => <option key={role.id} value={role.id} disabled={role.memberCount === 0}>{role.name} · {role.memberCount} active member{role.memberCount === 1 ? "" : "s"}</option>)}
                     </select>
                   </label>
                   <label>
                     Due date
                     <input disabled={busy} name="dueAt" type="datetime-local" required />
                   </label>
-                  <button className="primary-button" type="submit" disabled={busy || !options.roles.length || !options.documents.length}>Assign role audience</button>
+                  <button className="primary-button" type="submit" disabled={busy || !hasEligibleAudience || !options.documents.length}>Assign role audience</button>
                 </form>
               )}
             </div>
