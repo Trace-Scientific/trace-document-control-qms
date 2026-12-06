@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { calculateTraceQmsQuote, TRACE_QMS_PACKAGES } from "./trace-qms-pricing";
+import { calculateTraceQmsQuote, traceQmsPackageTerms, TRACE_QMS_PACKAGES, TRACE_QMS_PRICE_VERSION } from "./trace-qms-pricing";
 
 describe("approved Trace QMS v1 quotation math", () => {
   it("prices approved packages", () => {
@@ -16,6 +16,19 @@ describe("approved Trace QMS v1 quotation math", () => {
     expect(quote.monthlySubtotalCents).toBe(33800);
     expect(quote.annualContractCents).toBe(365040);
     expect(quote.monthlyEquivalentCents).toBe(30420);
+  });
+  it("records the approved package schedule with the amount for the selected billing cadence", () => {
+    expect(traceQmsPackageTerms("professional", "MONTHLY")).toMatchObject({
+      baseAmountCents: 61500,
+      includedFullUsers: 25,
+      additionalUserRateCents: null,
+      commercialMetadata: { traceQmsPricing: {
+        priceVersion: TRACE_QMS_PRICE_VERSION, packageCode: "professional",
+        moduleKeys: ["document_control", "personnel", "training", "competency", "quality_events"],
+        setupCents: 49900, annualPrepayDiscountPercent: 10, additionalSiteRateCents: 9900,
+      } },
+    });
+    expect(traceQmsPackageTerms("professional", "ANNUAL").baseAmountCents).toBe(664200);
   });
   it("rejects custom-quote range, duplicates and invalid counts", () => {
     expect(() => calculateTraceQmsQuote({users:501})).toThrow();

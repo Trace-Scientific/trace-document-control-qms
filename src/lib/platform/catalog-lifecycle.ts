@@ -13,12 +13,21 @@ export async function activateFeature(
   }
 
   await db.$transaction(async (tx) => {
-    const changed = await tx.$executeRaw(Prisma.sql`
-      UPDATE "Feature"
-      SET "status" = 'ACTIVE', "updatedAt" = CURRENT_TIMESTAMP
-      WHERE "id" = ${input.featureId}::uuid AND "status" = 'DRAFT'
+    await tx.$queryRaw(Prisma.sql`
+      SELECT "id" FROM "Feature" WHERE "id" = ${input.featureId}::uuid FOR UPDATE
     `);
-    if (changed !== 1) throw new SubscriptionValidationError("Only a draft feature can be activated");
+    const changed = await tx.$executeRaw(Prisma.sql`
+      UPDATE "Feature" f
+      SET "status" = 'ACTIVE', "updatedAt" = CURRENT_TIMESTAMP
+      WHERE f."id" = ${input.featureId}::uuid AND f."status" = 'DRAFT'
+        AND NOT EXISTS (
+          SELECT 1 FROM "PlanFeature" pf JOIN "PlanVersion" pv ON pv."id" = pf."planVersionId"
+          WHERE pf."featureId" = f."id" AND pf."enabled" AND pv."status" = 'ACTIVE'
+        )
+    `);
+    if (changed !== 1) {
+      throw new SubscriptionValidationError("Only a draft feature with no enabled references on active plan versions can be activated");
+    }
 
     await tx.$executeRaw(Prisma.sql`
       INSERT INTO "PlatformAuditEvent" (

@@ -4,6 +4,7 @@ import {
   requirePlatformAuthorization,
   type PlatformAuthorizationContext,
 } from "./authorization";
+import { traceQmsPackageTerms, type TraceQmsPackage } from "./trace-qms-pricing";
 
 export type CatalogRecordStatus = "DRAFT" | "ACTIVE" | "RETIRED";
 export type SubscriptionStatus = "PENDING" | "ACTIVE" | "SUSPENDED" | "CANCELLED" | "EXPIRED";
@@ -203,8 +204,7 @@ export class SubscriptionCatalogService {
 
   async setDraftCommercialTerms(
     context: PlatformAuthorizationContext,
-    input: {
-      planVersionId: string;
+    input: { planVersionId: string; reason: string } & ({
       billingCadence: BillingCadence;
       currency: string;
       baseAmountCents: number;
@@ -212,29 +212,40 @@ export class SubscriptionCatalogService {
       additionalUserRateCents?: number | null;
       storageAllowanceGb?: number | null;
       commercialMetadata?: Record<string, unknown>;
-      reason: string;
-    },
+    } | { packageCode: TraceQmsPackage; billingCadence: "MONTHLY" | "ANNUAL" }),
   ): Promise<PlanVersionRecord> {
     requirePlatformAuthorization(context, { permission: "platform.subscription.manage" });
     validateReason(input.reason);
-    validateCommercialTerms(input);
+    const configuration = "packageCode" in input
+      ? { package: true, terms: traceQmsPackageTerms(input.packageCode, input.billingCadence) } as const
+      : { package: false, terms: input } as const;
+    const { terms } = configuration;
+    validateCommercialTerms(terms);
+    if (!configuration.package && Object.hasOwn(terms.commercialMetadata ?? {}, "traceQmsPricing")) {
+      throw new SubscriptionValidationError("Apply the approved package to record Trace QMS pricing");
+    }
 
     return db.$transaction(async (tx) => {
       const rows = await tx.$queryRaw<PlanVersionRecord[]>(Prisma.sql`
         UPDATE "PlanVersion"
-        SET "billingCadence"=${input.billingCadence}::"BillingCadence",
-            "currency"=${input.currency.trim().toUpperCase()},
-            "baseAmountCents"=${input.baseAmountCents},
-            "includedFullUsers"=${input.includedFullUsers},
-            "additionalUserRateCents"=${input.additionalUserRateCents ?? null},
-            "storageAllowanceGb"=${input.storageAllowanceGb ?? null},
-            "commercialMetadata"=${JSON.stringify(input.commercialMetadata ?? {})}::jsonb
+        SET "billingCadence"=${terms.billingCadence}::"BillingCadence",
+            "currency"=${terms.currency.trim().toUpperCase()},
+            "baseAmountCents"=${terms.baseAmountCents},
+            "includedFullUsers"=${terms.includedFullUsers},
+            "additionalUserRateCents"=${terms.additionalUserRateCents ?? null},
+            "storageAllowanceGb"=CASE WHEN ${configuration.package} THEN "storageAllowanceGb" ELSE ${terms.storageAllowanceGb ?? null}::integer END,
+            "commercialMetadata"=CASE WHEN ${configuration.package}
+              THEN "commercialMetadata" || ${JSON.stringify(terms.commercialMetadata ?? {})}::jsonb
+              ELSE ${JSON.stringify(terms.commercialMetadata ?? {})}::jsonb END
         WHERE "id"=${input.planVersionId}::uuid AND "status"='DRAFT'
+          AND (${configuration.package} OR NOT ("commercialMetadata" ? 'traceQmsPricing'))
         RETURNING "id","planId","version","status"::text AS "status","effectiveFrom","effectiveTo","activatedAt",
           "billingCadence"::text AS "billingCadence","currency","baseAmountCents","includedFullUsers",
           "additionalUserRateCents","storageAllowanceGb","commercialMetadata"
       `);
-      if (rows.length !== 1) throw new SubscriptionValidationError("Commercial terms can only be changed on a draft plan version");
+      if (rows.length !== 1) {
+        throw new SubscriptionValidationError("Commercial terms can only be changed on a draft plan version. Reapply approved pricing to edit a package draft.");
+      }
       await writePlatformAudit(tx, context, "catalog.plan_version.commercial_terms.set", "PlanVersion", rows[0].id, input.reason, {
         billingCadence: rows[0].billingCadence,
         currency: rows[0].currency,
@@ -242,6 +253,7 @@ export class SubscriptionCatalogService {
         includedFullUsers: rows[0].includedFullUsers,
         additionalUserRateCents: rows[0].additionalUserRateCents,
         storageAllowanceGb: rows[0].storageAllowanceGb,
+        ...(configuration.package && { traceQmsPricing: configuration.terms.commercialMetadata.traceQmsPricing }),
       });
       return rows[0];
     });
@@ -264,6 +276,7 @@ export class SubscriptionCatalogService {
           AND pv."status" = 'DRAFT'
           AND f."productId" = p."productId"
           AND f."status" <> 'RETIRED'
+        FOR UPDATE OF pv
       `);
       if (compatible.length !== 1) throw new SubscriptionValidationError("Feature is not compatible with the draft plan version");
 
@@ -288,6 +301,26 @@ export class SubscriptionCatalogService {
     validateReason(input.businessApprovalReason);
 
     return db.$transaction(async (tx) => {
+      const [version] = await tx.$queryRaw<{ moduleKeys: unknown; governedPackage: boolean }[]>(Prisma.sql`
+        SELECT "commercialMetadata" ? 'traceQmsPricing' AS "governedPackage",
+          "commercialMetadata"->'traceQmsPricing'->'moduleKeys' AS "moduleKeys"
+        FROM "PlanVersion" WHERE "id" = ${input.planVersionId}::uuid AND "status" = 'DRAFT' FOR UPDATE
+      `);
+      if (version) {
+        const moduleKeys = version.moduleKeys;
+        const features = await tx.$queryRaw<{ key: string; active: boolean }[]>(Prisma.sql`
+          SELECT f."key", f."status" = 'ACTIVE' AND f."productId" = p."productId" AS "active"
+          FROM "PlanFeature" pf JOIN "Feature" f ON f."id" = pf."featureId"
+          JOIN "PlanVersion" pv ON pv."id" = pf."planVersionId" JOIN "Plan" p ON p."id" = pv."planId"
+          WHERE pf."planVersionId" = ${input.planVersionId}::uuid AND pf."enabled"
+          FOR SHARE OF f
+        `);
+        if (version.governedPackage && (!Array.isArray(moduleKeys) || moduleKeys.length === 0 ||
+            features.length !== moduleKeys.length ||
+            !features.every(({ key, active }) => active && moduleKeys.includes(key)))) {
+          throw new SubscriptionValidationError("Enable exactly the approved package modules using active catalog features before activation");
+        }
+      }
       const rows = await tx.$queryRaw<PlanVersionRecord[]>(Prisma.sql`
         UPDATE "PlanVersion"
         SET "status" = 'ACTIVE', "activatedAt" = CURRENT_TIMESTAMP,
