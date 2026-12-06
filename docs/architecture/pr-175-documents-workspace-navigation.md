@@ -32,3 +32,5 @@ Railway product-review acceptance should confirm that Library/Files are presente
 Role, site, and department distribution forms announce pending assignments and count the new and existing assignments in the confirmed receipt. A confirmed distribution clears the form and refreshes available options. A rejection or unconfirmed response retains inputs. Deadlines entered in the browser's local time are sent as explicit UTC timestamps.
 
 The existing endpoints continue to enforce document version, audience eligibility, authorization, and duplicate-assignment rules. The workspace does not automatically retry a write.
+
+The distribution forms show ineligible audiences with their member counts and disable assignment when there is no eligible choice. The Controlled copies workspace confirms issue, recall, return, and destruction with the copy number. Issue clears its form after a confirmed save. A rejected transition retains the last reason for that copy and action, and an unconfirmed result directs the user to check the register before retrying.

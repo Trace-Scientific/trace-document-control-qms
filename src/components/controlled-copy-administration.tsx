@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { loadWorkspaceRecords, submitWorkspaceChange } from "@/lib/workspace-submission";
 
 type CopyRecord = {
   id: string;
@@ -20,89 +21,133 @@ type EffectiveVersion = {
   revisionLabel: string;
 };
 
+const copiesEndpoint = "/api/documents/controlled-copies";
+const transitionFeedback = {
+  RECALL: { pending: "Requesting recall…", confirmed: "recall requested" },
+  RETURN: { pending: "Recording return…", confirmed: "return recorded" },
+  DESTROY: { pending: "Recording destruction…", confirmed: "destruction recorded" },
+} as const;
+type CopyOperation = keyof typeof transitionFeedback;
+
+async function loadEffectiveVersions(signal?: AbortSignal): Promise<EffectiveVersion[]> {
+  const response = await fetch("/api/documents?status=EFFECTIVE&limit=100", {
+    credentials: "same-origin", cache: "no-store", signal,
+  });
+  if (!response.ok) throw new Error("Effective revisions unavailable.");
+  const body = await response.json();
+  if (!Array.isArray(body?.data?.items)) throw new Error("Effective revisions unavailable.");
+  return body.data.items;
+}
+
 export function ControlledCopyAdministration() {
   const [copies, setCopies] = useState<CopyRecord[]>([]);
   const [versions, setVersions] = useState<EffectiveVersion[]>([]);
   const [notice, setNotice] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  const [refreshRequired, setRefreshRequired] = useState(false);
+  const operationInProgress = useRef(false);
+  const reasonDraft = useRef<{ copyId: string; operation: CopyOperation; reason: string } | null>(null);
+  const actionsDisabled = Boolean(pending) || loading || loadError || refreshRequired;
 
-  async function load() {
-    const [copiesResponse, versionsResponse] = await Promise.all([
-      fetch("/api/documents/controlled-copies", { credentials: "same-origin" }),
-      fetch("/api/documents?status=EFFECTIVE&limit=100", { credentials: "same-origin" }),
-    ]);
-    if (copiesResponse.ok) {
-      const body = await copiesResponse.json();
-      setCopies(body.data ?? []);
-    }
-    if (versionsResponse.ok) {
-      const body = await versionsResponse.json();
-      setVersions(body.data?.items ?? []);
-    }
-  }
+  const load = useCallback((signal?: AbortSignal) => Promise.allSettled([
+    loadWorkspaceRecords<CopyRecord>(copiesEndpoint, signal),
+    loadEffectiveVersions(signal),
+  ]).then(([copyList, versionList]) => {
+    if (signal?.aborted) return false;
+    if (copyList.status === "fulfilled") setCopies(copyList.value);
+    if (versionList.status === "fulfilled") setVersions(versionList.value);
+    const loaded = copyList.status === "fulfilled" && versionList.status === "fulfilled";
+    setLoadError(!loaded);
+    setLoading(false);
+    return loaded;
+  }), []);
 
   useEffect(() => {
-    let cancelled = false;
-    void Promise.all([
-      fetch("/api/documents/controlled-copies", { credentials: "same-origin" }),
-      fetch("/api/documents?status=EFFECTIVE&limit=100", { credentials: "same-origin" }),
-    ]).then(async ([copiesResponse, versionsResponse]) => {
-      if (cancelled) return;
-      if (copiesResponse.ok) {
-        const body = await copiesResponse.json();
-        if (!cancelled) setCopies(body.data ?? []);
+    const request = new AbortController();
+    void load(request.signal);
+    return () => request.abort();
+  }, [load]);
+
+  function retryLoad() {
+    setLoading(true);
+    setLoadError(false);
+    void load();
+  }
+
+  async function save(
+    input: object,
+    saving: string,
+    failure: string,
+    confirmation: (data: Record<string, unknown>) => string,
+    form?: HTMLFormElement,
+  ) {
+    if (actionsDisabled || operationInProgress.current) return false;
+    operationInProgress.current = true;
+    setPending(saving);
+    setNotice("");
+    setError("");
+    try {
+      const result = await submitWorkspaceChange(copiesEndpoint, input, failure);
+      if (result.status === "rejected") {
+        setError(result.message);
+        return false;
       }
-      if (versionsResponse.ok) {
-        const body = await versionsResponse.json();
-        if (!cancelled) setVersions(body.data?.items ?? []);
+      if (result.status === "unconfirmed") {
+        setRefreshRequired(true);
+        setError("The change could not be confirmed. Reload the page and check the controlled copy register before retrying.");
+        return false;
       }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+
+      form?.reset();
+      const receipt = confirmation(result.data);
+      setPending("Refreshing the controlled copy register…");
+      if (await load()) {
+        setNotice(receipt);
+      } else {
+        setRefreshRequired(true);
+        setNotice(`${receipt} The register could not be refreshed. Reload the page to see the saved change.`);
+      }
+      return true;
+    } finally {
+      operationInProgress.current = false;
+      setPending("");
+    }
+  }
 
   async function issue(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    setBusy(true);
-    setNotice("");
-    const response = await fetch("/api/documents/controlled-copies", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        operation: "ISSUE",
-        documentVersionId: String(form.get("documentVersionId")),
-        recipientName: String(form.get("recipientName")),
-        location: String(form.get("location")) || null,
-        purpose: String(form.get("purpose")),
-      }),
-    });
-    const body = await response.json().catch(() => null);
-    setBusy(false);
-    if (!response.ok) {
-      setNotice(body?.error || "Controlled copy could not be issued.");
-      return;
-    }
-    event.currentTarget.reset();
-    setNotice(`Controlled copy #${body.data.copyNumber} issued with audit evidence.`);
-    await load();
+    if (actionsDisabled || operationInProgress.current) return;
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    await save({
+      operation: "ISSUE",
+      documentVersionId: String(data.get("documentVersionId")),
+      recipientName: String(data.get("recipientName")),
+      location: String(data.get("location")) || null,
+      purpose: String(data.get("purpose")),
+    }, "Issuing controlled copy…", "Controlled copy could not be issued.", (receipt) => {
+      const number = typeof receipt.copyNumber === "number" ? ` #${receipt.copyNumber}` : "";
+      return `Controlled copy${number} issued with audit evidence.`;
+    }, form);
   }
 
-  async function transition(copyId: string, operation: "RECALL" | "RETURN" | "DESTROY") {
-    const reason = window.prompt(`Reason for ${operation.toLowerCase()} action`);
+  async function transition(copy: CopyRecord, operation: CopyOperation) {
+    if (actionsDisabled || operationInProgress.current) return;
+    const draft = reasonDraft.current;
+    const previousReason = draft?.copyId === copy.id && draft.operation === operation ? draft.reason : "";
+    const reason = window.prompt(`Reason for ${operation.toLowerCase()} action on copy #${copy.copyNumber}`, previousReason);
     if (!reason?.trim()) return;
-    setBusy(true);
-    setNotice("");
-    const response = await fetch("/api/documents/controlled-copies", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ operation, copyId, reason }),
-    });
-    const body = await response.json().catch(() => null);
-    setBusy(false);
-    setNotice(response.ok ? `Controlled copy ${operation.toLowerCase()} recorded with audit evidence.` : body?.error || "Controlled copy action failed.");
-    if (response.ok) await load();
+    reasonDraft.current = { copyId: copy.id, operation, reason };
+    const feedback = transitionFeedback[operation];
+    if (await save(
+      { operation, copyId: copy.id, reason },
+      feedback.pending,
+      "Controlled copy action failed.",
+      () => `Controlled copy #${copy.copyNumber} ${feedback.confirmed} with audit evidence.`,
+    )) reasonDraft.current = null;
   }
 
   return (
@@ -115,23 +160,28 @@ export function ControlledCopyAdministration() {
         </div>
       </div>
 
+      <div role="status">{pending || (loading ? "Loading controlled copies…" : notice)}</div>
+      {error && <p role="alert">{error}</p>}
+      {loadError && !refreshRequired && (
+        <div><p role="alert">The controlled copy register or effective revisions could not be loaded.</p><button type="button" onClick={retryLoad}>Retry loading</button></div>
+      )}
+      {!loading && !loadError && !versions.length && <p>Make a document revision effective before issuing a controlled copy.</p>}
+
       <form onSubmit={issue} className="admin-form">
         <label>
           Effective document version
-          <select name="documentVersionId" required defaultValue="">
+          <select name="documentVersionId" disabled={actionsDisabled} required defaultValue="">
             <option value="" disabled>Select an effective revision</option>
             {versions.map((version) => (
               <option key={version.id} value={version.id}>{version.documentNumber} · {version.title} · {version.revisionLabel}</option>
             ))}
           </select>
         </label>
-        <label>Recipient / holder<input name="recipientName" maxLength={200} required /></label>
-        <label>Location<input name="location" maxLength={300} /></label>
-        <label>Purpose<textarea name="purpose" maxLength={500} required /></label>
-        <button type="submit" disabled={busy}>Issue numbered controlled copy</button>
+        <label>Recipient / holder<input name="recipientName" disabled={actionsDisabled} maxLength={200} required /></label>
+        <label>Location<input name="location" disabled={actionsDisabled} maxLength={300} /></label>
+        <label>Purpose<textarea name="purpose" disabled={actionsDisabled} maxLength={500} required /></label>
+        <button type="submit" disabled={actionsDisabled || !versions.length}>Issue numbered controlled copy</button>
       </form>
-
-      {notice && <p role="status">{notice}</p>}
 
       <div className="table-wrap">
         <table>
@@ -145,13 +195,13 @@ export function ControlledCopyAdministration() {
                 <td>{copy.status.replaceAll("_", " ")}</td>
                 <td>{new Date(copy.issuedAt).toLocaleString()}</td>
                 <td>
-                  {copy.status === "ISSUED" && <button type="button" disabled={busy} onClick={() => transition(copy.id, "RECALL")}>Recall</button>}
-                  {(copy.status === "ISSUED" || copy.status === "RECALL_REQUESTED") && <button type="button" disabled={busy} onClick={() => transition(copy.id, "RETURN")}>Return</button>}
-                  {(copy.status === "ISSUED" || copy.status === "RECALL_REQUESTED") && <button type="button" disabled={busy} onClick={() => transition(copy.id, "DESTROY")}>Destroy</button>}
+                  {copy.status === "ISSUED" && <button type="button" disabled={actionsDisabled} onClick={() => void transition(copy, "RECALL")}>Recall</button>}
+                  {(copy.status === "ISSUED" || copy.status === "RECALL_REQUESTED") && <button type="button" disabled={actionsDisabled} onClick={() => void transition(copy, "RETURN")}>Return</button>}
+                  {(copy.status === "ISSUED" || copy.status === "RECALL_REQUESTED") && <button type="button" disabled={actionsDisabled} onClick={() => void transition(copy, "DESTROY")}>Destroy</button>}
                 </td>
               </tr>
             ))}
-            {!copies.length && <tr><td colSpan={6}>No controlled copies have been issued.</td></tr>}
+            {!loading && !loadError && !copies.length && <tr><td colSpan={6}>No controlled copies have been issued.</td></tr>}
           </tbody>
         </table>
       </div>
