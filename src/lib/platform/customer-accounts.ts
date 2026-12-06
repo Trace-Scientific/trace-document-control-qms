@@ -313,8 +313,17 @@ export class CustomerAccountService {
       if (!TRANSITIONS[existing.status].includes(input.toStatus)) {
         throw new CustomerAccountTransitionError(existing.status, input.toStatus);
       }
-      if (input.toStatus === "ACTIVE" && existing.organizationId === null) {
-        throw new CustomerAccountValidationError("An active customer account must be bound to a tenant organization");
+      if (input.toStatus === "ACTIVE") {
+        if (existing.organizationId === null) {
+          throw new CustomerAccountValidationError("An active customer account must be bound to a tenant organization");
+        }
+        const organizations = await tx.$queryRaw<{ active: boolean }[]>(Prisma.sql`
+          SELECT "active" FROM "Organization"
+          WHERE "id" = ${existing.organizationId}::uuid FOR UPDATE
+        `);
+        if (organizations.length !== 1 || !organizations[0].active) {
+          throw new CustomerAccountValidationError("Activate the laboratory organization before marking its customer account active");
+        }
       }
 
       const rows = await tx.$queryRaw<CustomerAccountRow[]>(Prisma.sql`
