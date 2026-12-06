@@ -27,6 +27,26 @@ function discount(basisPoints:number|null){
   return basisPoints===null ? "Not set" : (basisPoints/100).toFixed(2)+"%";
 }
 
+function customerStatusAction(customer: CommercialCustomerAccount) {
+  if (customer.status === "PROSPECT") return {
+    toStatus: "ONBOARDING",
+    label: "Start onboarding",
+    confirmLabel: "Confirm onboarding",
+    pendingLabel: "Starting onboarding…",
+    reasonLabel: "Reason for starting onboarding",
+    confirmation: `Onboarding started for ${customer.displayName}.`,
+  } as const;
+  if (customer.status === "ONBOARDING" && customer.organizationId) return {
+    toStatus: "ACTIVE",
+    label: "Activate customer",
+    confirmLabel: "Confirm activation",
+    pendingLabel: "Activating customer…",
+    reasonLabel: "Reason for activating customer",
+    confirmation: `${customer.displayName} is active.`,
+  } as const;
+  return null;
+}
+
 export function PlatformCustomersPanel({
   customers,
   canManage,
@@ -35,12 +55,12 @@ export function PlatformCustomersPanel({
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState<string|null>(null);
   const [notice,setNotice]=useState<string|null>(null);
-  const [onboardingDraftId, setOnboardingId] = useState<string | null>(null);
-  const [onboardingReason, setOnboardingReason] = useState("");
-  const startingOnboarding = useRef(false);
-  const onboardingId = customers.some((customer) =>
-    customer.id === onboardingDraftId && customer.status === "PROSPECT",
-  ) ? onboardingDraftId : null;
+  const [statusDraft, setStatusDraft] = useState<{ id: string; status: string } | null>(null);
+  const [statusReason, setStatusReason] = useState("");
+  const updatingStatus = useRef(false);
+  const statusId = customers.find((customer) =>
+    customer.id === statusDraft?.id && customer.status === statusDraft.status,
+  )?.id ?? null;
 
   const [provisioning,setProvisioning]=useState<CommercialCustomerAccount|null>(null);
   const [tenantCode,setTenantCode]=useState("");
@@ -48,30 +68,34 @@ export function PlatformCustomersPanel({
   const [tenantConfirmed,setTenantConfirmed]=useState(false);
   const [refreshRequired,setRefreshRequired]=useState(false);
 
-  async function startOnboarding(customer: CommercialCustomerAccount) {
-    const reason = onboardingReason.trim();
-    if (!canManage || busy || refreshRequired || !reason || customer.status !== "PROSPECT" ||
-        customer.id !== onboardingId || startingOnboarding.current) return;
+  async function updateCustomerStatus(customer: CommercialCustomerAccount) {
+    const reason = statusReason.trim();
+    const action = customerStatusAction(customer);
+    if (!canManage || busy || refreshRequired || !reason || !action ||
+        customer.id !== statusId || updatingStatus.current) return;
 
-    startingOnboarding.current = true;
+    updatingStatus.current = true;
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
       const result = await submitWorkspaceChange(
         `/api/platform/customers/${encodeURIComponent(customer.id)}/status`,
-        { toStatus: "ONBOARDING", expectedLockVersion: customer.lockVersion, reason },
-        "Customer onboarding could not be started.",
+        {
+          toStatus: action.toStatus, expectedLockVersion: customer.lockVersion, reason,
+          ...(action.toStatus === "ACTIVE" && { activateOrganization: true }),
+        },
+        "Customer status could not be updated.",
       );
       if (result.status === "rejected") {
         setError(result.message);
       } else if (result.status === "unconfirmed") {
         setRefreshRequired(true);
-        setError("The onboarding status could not be confirmed. Refresh customer accounts before trying again.");
+        setError("The customer status could not be confirmed. Refresh customer accounts before trying again.");
       } else {
-        setOnboardingId(null);
-        setOnboardingReason("");
-        setNotice(`Onboarding started for ${customer.displayName}.`);
+        setStatusDraft(null);
+        setStatusReason("");
+        setNotice(action.confirmation);
         try {
           await onReload();
         } catch {
@@ -80,7 +104,7 @@ export function PlatformCustomersPanel({
         }
       }
     } finally {
-      startingOnboarding.current = false;
+      updatingStatus.current = false;
       setBusy(false);
     }
   }
@@ -257,7 +281,7 @@ export function PlatformCustomersPanel({
     finally{setBusy(false);}
   }
   return <div className={styles.grid}>
-    {canManage&&!creating?<button type="button" disabled={busy||refreshRequired||onboardingId!==null||provisioning!==null||linking!==null||editing!==null} onClick={()=>{setDraft({accountCode:"",legalName:"",displayName:"",reason:""});setError(null);setNotice(null);setCreating(true);}}>Create customer prospect</button>:null}
+    {canManage&&!creating?<button type="button" disabled={busy||refreshRequired||statusId!==null||provisioning!==null||linking!==null||editing!==null} onClick={()=>{setDraft({accountCode:"",legalName:"",displayName:"",reason:""});setError(null);setNotice(null);setCreating(true);}}>Create customer prospect</button>:null}
     {creating&&canManage?<article className={styles.card}>
       <h3>Create customer prospect</h3>
       <p>This creates a commercial account only. Tenant provisioning and subscription activation are separate actions.</p>
@@ -272,7 +296,9 @@ export function PlatformCustomersPanel({
       </form>
     </article>:null}
     {customers.length===0?<div className={styles.notice}>No customer accounts are configured.</div>:null}
-    {customers.map(customer=><article className={styles.card} key={customer.id}>
+    {customers.map(customer => {
+      const action = customerStatusAction(customer);
+      return <article className={styles.card} key={customer.id}>
       <h3>{customer.displayName}</h3>
       <p>{customer.accountCode} · {customer.status}</p>
       <p>{customer.organizationId?"Tenant organization linked":"Prospect / no tenant linked"}</p>
@@ -280,41 +306,45 @@ export function PlatformCustomersPanel({
       <p>Contract: {customer.contractAt?new Date(customer.contractAt).toLocaleDateString():"Not set"} · Renewal: {customer.renewalAt?new Date(customer.renewalAt).toLocaleDateString():"Not set"}</p>
       <p>Onboarding charge: {money(customer.onboardingAmountCents)} · Discount: {discount(customer.discountBasisPoints)}</p>
       <p>Plan, billing cadence, subscription amount, enabled modules, and subscription status remain governed in Subscriptions & entitlements rather than duplicated here.</p>
-      {canManage&&customer.status!=="TERMINATED"?<button type="button" disabled={busy||refreshRequired||onboardingId!==null||provisioning!==null||linking!==null||creating||editing!==null} onClick={()=>editProfile(customer)}>Edit commercial profile</button>:null}
-      {canManage&&!customer.organizationId&&customer.status!=="TERMINATED"?<button type="button" disabled={busy||refreshRequired||onboardingId!==null||provisioning!==null||creating||editing!==null||linking!==null} onClick={()=>void openLink(customer)}>Link existing organization</button>:null}
-      {canManage&&!customer.organizationId&&["PROSPECT","ONBOARDING"].includes(customer.status)?<button type="button" disabled={busy||refreshRequired||onboardingId!==null||creating||editing!==null||linking!==null||provisioning!==null} onClick={()=>openProvision(customer)}>Create laboratory organization</button>:null}
-      {canManage&&customer.organizationId?<button type="button" disabled={busy||onboardingId!==null||creating||editing!==null||linking!==null||provisioning!==null} onClick={()=>void loadEnrollment(customer)}>Administrator enrollment history</button>:null}
-      {canManage && customer.status === "PROSPECT" && onboardingId !== customer.id && (
+      {canManage&&customer.status!=="TERMINATED"?<button type="button" disabled={busy||refreshRequired||statusId!==null||provisioning!==null||linking!==null||creating||editing!==null} onClick={()=>editProfile(customer)}>Edit commercial profile</button>:null}
+      {canManage&&!customer.organizationId&&customer.status!=="TERMINATED"?<button type="button" disabled={busy||refreshRequired||statusId!==null||provisioning!==null||creating||editing!==null||linking!==null} onClick={()=>void openLink(customer)}>Link existing organization</button>:null}
+      {canManage&&!customer.organizationId&&["PROSPECT","ONBOARDING"].includes(customer.status)?<button type="button" disabled={busy||refreshRequired||statusId!==null||creating||editing!==null||linking!==null||provisioning!==null} onClick={()=>openProvision(customer)}>Create laboratory organization</button>:null}
+      {canManage&&customer.organizationId?<button type="button" disabled={busy||statusId!==null||creating||editing!==null||linking!==null||provisioning!==null} onClick={()=>void loadEnrollment(customer)}>Administrator enrollment history</button>:null}
+      {canManage && action && statusId !== customer.id && (
         <button type="button"
-          disabled={busy || refreshRequired || onboardingId !== null || creating || editing !== null ||
+          disabled={busy || refreshRequired || statusId !== null || creating || editing !== null ||
             linking !== null || provisioning !== null || enrollmentCustomer !== null}
           onClick={() => {
-            setOnboardingId(customer.id);
-            setOnboardingReason("");
+            setStatusDraft({ id: customer.id, status: customer.status });
+            setStatusReason("");
             setError(null);
             setNotice(null);
           }}>
-          Start onboarding
+          {action.label}
         </button>
       )}
-      {canManage && customer.status === "PROSPECT" && onboardingId === customer.id && (
-        <form onSubmit={(event) => { event.preventDefault(); void startOnboarding(customer); }}>
+      {canManage && action && statusId === customer.id && (
+        <form onSubmit={(event) => { event.preventDefault(); void updateCustomerStatus(customer); }}>
           <fieldset disabled={busy} style={{ display: "grid", gap: 12, border: 0, padding: 0 }}>
+            {action.toStatus === "ACTIVE" && (
+              <p>A newly provisioned lab needs a completed administrator enrollment. Activation enables lab sign-in.</p>
+            )}
             <label>
-              Reason for starting onboarding
-              <textarea required maxLength={1000} value={onboardingReason}
-                onChange={(event) => setOnboardingReason(event.target.value)} />
+              {action.reasonLabel}
+              <textarea required maxLength={1000} value={statusReason}
+                onChange={(event) => setStatusReason(event.target.value)} />
             </label>
             <div>
-              <button type="submit" disabled={refreshRequired || !onboardingReason.trim()}>
-                {busy ? "Starting onboarding…" : "Confirm onboarding"}
+              <button type="submit" disabled={refreshRequired || !statusReason.trim()}>
+                {busy ? action.pendingLabel : action.confirmLabel}
               </button>{" "}
-              <button type="button" onClick={() => { setOnboardingId(null); setOnboardingReason(""); }}>Cancel</button>
+              <button type="button" onClick={() => { setStatusDraft(null); setStatusReason(""); }}>Cancel</button>
             </div>
           </fieldset>
         </form>
       )}
-    </article>)}
+    </article>;
+    })}
     {enrollmentCustomer&&canManage?<article className={styles.card}>
       <h3>Administrator enrollment — {enrollmentCustomer.displayName}</h3>
       {busy?<p role="status">Loading enrollment history…</p>:enrollments.length===0?<p>No administrator invitations recorded.</p>:<ul>{enrollments.map(item=><li key={item.id}><strong>{item.firstName} {item.lastName} — {item.status}</strong><p>{item.email}</p><p>Issued: {new Date(item.issuedAt).toLocaleString()} · Expires: {new Date(item.expiresAt).toLocaleString()}</p>{["PENDING","EXPIRED"].includes(item.status)&&<button type="button" disabled={busy||revoking!==null} onClick={()=>{setRevoking(item.id);setRevokeReason("");setRevokeConfirmed(false);setError(null);setNotice(null);}}>Revoke invitation</button>}{revoking===item.id&&<form onSubmit={event=>{event.preventDefault();void revokeInvitation();}}><fieldset disabled={busy} style={{display:"grid",gap:12,border:0,padding:0}}><label>Reason for revocation<textarea required maxLength={1000} value={revokeReason} onChange={event=>setRevokeReason(event.target.value)}/></label><label><input type="checkbox" required checked={revokeConfirmed} onChange={event=>setRevokeConfirmed(event.target.checked)}/> Invalidate this invitation permanently.</label><div><button type="submit" disabled={!revokeConfirmed||!revokeReason.trim()}>{busy?"Revoking…":"Confirm revocation"}</button>{" "}<button type="button" onClick={()=>{setRevoking(null);setRevokeReason("");setRevokeConfirmed(false);}}>Cancel</button></div></fieldset></form>}</li>)}</ul>}
