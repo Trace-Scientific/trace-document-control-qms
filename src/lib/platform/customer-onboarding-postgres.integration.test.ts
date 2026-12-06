@@ -125,11 +125,16 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
       loginCode: `customer-${suffix}`, expectedLockVersion: onboarding.lockVersion,
       confirmation: "CREATE_INACTIVE_TENANT", reason,
     }), params), 201);
-    const linkedOrganization = await db.organization.findUniqueOrThrow({ where: { id: linked.organizationId! } });
+    if (!linked.organizationId) throw new Error("Provisioning did not link a laboratory");
+    const linkedOrganization = await db.organization.findUniqueOrThrow({ where: { id: linked.organizationId } });
     expect(linkedOrganization.active).toBe(false);
-    expect((await changeStatus(request(`${path}/status`, session, {
+    const rejectedActivation = await changeStatus(request(`${path}/status`, session, {
       toStatus: "ACTIVE", expectedLockVersion: linked.lockVersion, reason,
-    }), params)).status).toBe(422);
+    }), params);
+    expect(rejectedActivation.status).toBe(409);
+    await expect(rejectedActivation.json()).resolves.toEqual({
+      error: "Activate the laboratory organization before marking its customer account active",
+    });
 
     const context = await authenticatePlatformRequest(platformRequest);
     const catalog = new SubscriptionCatalogService();
