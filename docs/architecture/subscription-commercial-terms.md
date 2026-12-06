@@ -38,6 +38,8 @@ In the product catalog, apply Essential, Professional, or Enterprise pricing to 
 
 Release each catalog feature through its explicit activation action and include the matching feature keys in the draft. Package activation requires exactly the approved module keys, each from an active feature for the plan's product, and still needs a recorded business approval. A feature already enabled on an active version cannot be activated retroactively. Existing subscriptions keep their assigned plan version.
 
+**Custom quote** uses the same approved rate schedule with selected modules, 1–500 named users, and additional sites. The current user tier sets the rate for all named users. Document Control is included in every custom quote. The draft records the inputs and computed recurring amount so an operator can reopen the selection. Custom onboarding fees and configurations above 500 users need a separately approved quote. Activation requires the selected modules and the same explicit business approval used for fixed packages.
+
 ## Boundaries
 
 Commercial terms do not alter tenant RBAC, signatures, regulated records, or historical QMS data. Feature entitlements remain a separate commercial layer resolved through plan features and effective-dated overrides.
