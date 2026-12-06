@@ -9,7 +9,9 @@ import { GET as getPlatformContext } from "@/app/api/platform/me/route";
 import { POST as createSubscription } from "@/app/api/platform/subscriptions/route";
 import { db } from "@/lib/db";
 import { hashPassword } from "@/lib/security/crypto";
+import { issueAdministratorEnrollment } from "./administrator-enrollment";
 import { authenticatePlatformRequest } from "./authenticated-request";
+import { redeemAdministratorEnrollment } from "./redeem-administrator-enrollment";
 import { SubscriptionCatalogService } from "./subscriptions";
 
 const enabled = process.env.RUN_DEMO_FIXTURE_INTEGRATION === "1";
@@ -48,7 +50,7 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
 
   afterAll(async () => db.$disconnect());
 
-  it("isolates lab sessions and records a pending subscription for a linked onboarding customer", async () => {
+  it("isolates lab sessions and activates an onboarded customer after administrator enrollment", async () => {
     const suffix = randomUUID();
     const organization = await db.organization.create({ data: {
       loginCode: `uat-${suffix}`, legalName: "Synthetic operator lab", displayName: "Synthetic operator lab",
@@ -135,6 +137,14 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
     await expect(rejectedActivation.json()).resolves.toEqual({
       error: "Activate the laboratory organization before marking its customer account active",
     });
+    const activationInput = {
+      toStatus: "ACTIVE", activateOrganization: true as const, expectedLockVersion: linked.lockVersion, reason,
+    };
+    const missingEnrollment = await changeStatus(request(`${path}/status`, session, activationInput), params);
+    expect(missingEnrollment.status).toBe(409);
+    await expect(missingEnrollment.json()).resolves.toEqual({
+      error: "Complete first administrator enrollment before activating the laboratory",
+    });
 
     const context = await authenticatePlatformRequest(platformRequest);
     const catalog = new SubscriptionCatalogService();
@@ -150,13 +160,43 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
     })), 201);
     expect(subscription).toMatchObject({ status: "PENDING", customerAccountId: customer.id, planVersionId: version.id });
 
+    const administratorEmail = `admin-${suffix}@example.invalid`;
+    const administratorPassword = randomUUID();
+    const invitation = await issueAdministratorEnrollment(context, {
+      customerAccountId: customer.id, expectedLockVersion: linked.lockVersion, email: administratorEmail,
+      firstName: "Synthetic", lastName: "Administrator", reason, replaceOutstanding: false, expectedInvitationId: null,
+    });
+    expect(await redeemAdministratorEnrollment(invitation.token, administratorPassword)).toBe(true);
+    const administratorLogin = {
+      organizationCode: linkedOrganization.loginCode, email: administratorEmail, password: administratorPassword,
+    };
+    expect((await login(request("/api/auth/login", undefined, administratorLogin))).status).toBe(401);
+
+    const activation = await dataFrom<Customer>(
+      await changeStatus(request(`${path}/status`, session, activationInput), params), 200,
+    );
+    expect(activation).toMatchObject({
+      status: "ACTIVE", lockVersion: linked.lockVersion + 1, organizationId: linkedOrganization.id,
+    });
+    expect((await login(request("/api/auth/login", undefined, administratorLogin))).status).toBe(200);
+    const [persistedSubscription] = await db.$queryRaw<{ status: string }[]>`
+      SELECT "status"::text AS "status" FROM "Subscription" WHERE "id" = ${subscription.id}::uuid
+    `;
+    expect(persistedSubscription.status).toBe("PENDING");
+
     const audit = await db.$queryRaw<{ action: string }[]>`
       SELECT "action" FROM "PlatformAuditEvent" WHERE "actorMembershipId" = ${membership.id}::uuid
         AND "entityId" IN (${customer.id}::uuid, ${subscription.id}::uuid)
     `;
     expect(audit.map((event) => event.action).sort()).toEqual([
       "customer_account.created", "customer_account.organization_provisioned",
-      "customer_account.status_changed", "subscription.created",
+      "customer_account.status_changed", "customer_account.status_changed", "subscription.created",
     ]);
+    const [activationAudit] = await db.$queryRaw<{ organizationId: string }[]>`
+      SELECT "metadata"->>'activatedOrganizationId' AS "organizationId" FROM "PlatformAuditEvent"
+      WHERE "entityId" = ${customer.id}::uuid AND "action" = 'customer_account.status_changed'
+        AND "metadata"->>'toStatus' = 'ACTIVE'
+    `;
+    expect(activationAudit.organizationId).toBe(linkedOrganization.id);
   });
 });
