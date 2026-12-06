@@ -24,7 +24,7 @@ The foundation does not add subscription, entitlement, support-access, sales, co
 
 A `PROSPECT` may exist before a QMS tenant is provisioned, so `organizationId` is nullable. When linked, the database enforces a unique relationship to one `Organization` and uses `ON DELETE RESTRICT`.
 
-Once a customer account has been linked to an organization, normal customer-account operations do not permit the tenant link to be reassigned or cleared. A customer account must be linked to a tenant organization before entering `ACTIVE` status.
+Once a customer account has been linked to an organization, normal customer-account operations do not permit the tenant link to be reassigned or cleared. A customer account can enter `ACTIVE` status only when its linked laboratory organization is active. The service checks the organization inside the status transition transaction before updating the account or writing history.
 
 This preserves the distinction between commercial lifecycle management and regulated tenant identity.
 
