@@ -374,7 +374,7 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
 
     <article className={styles.card}>
       <h3>Customer commercial accounts</h3>
-      <CommercialInvoiceRegister />
+      <CommercialInvoiceRegister canManage={canManage} />
       <details>
         <summary>Preview contract billing schedules</summary>
         <p>Planning only. Scheduled dates are not issued invoices or payment due dates. No taxes, usage charges or payments are included.</p>
@@ -683,9 +683,14 @@ function BillingSchedulePreview({item, canCreate}: {item: Subscription; canCreat
   </details>;
 }
 
-type InvoiceRegisterRow = {id:string;invoiceNumber:string;customerName:string;customerCode:string;subscriptionId:string;periodStartsAt:string;periodEndsAt:string;currency:string;baseAmountCents:number;status:string;createdAt:string};
+type InvoiceRegisterRow = {id:string;invoiceNumber:string;customerName:string;customerCode:string;subscriptionId:string;periodStartsAt:string;periodEndsAt:string;currency:string;baseAmountCents:number;status:string;createdAt:string;issuedAt:string|null;dueAt:string|null;voidedAt:string|null};
 
-function CommercialInvoiceRegister() {
+function CommercialInvoiceRegister({canManage}:{canManage:boolean}) {
+  const [action,setAction] = useState<{id:string;kind:"ISSUE"|"VOID"}|null>(null);
+  const [reason,setReason] = useState("");
+  const [due,setDue] = useState("");
+  const [notice,setNotice] = useState("");
+  const [asOf,setAsOf] = useState(0);
   const [search,setSearch] = useState("");
   const [applied,setApplied] = useState("");
   const [offset,setOffset] = useState(0);
@@ -698,14 +703,14 @@ function CommercialInvoiceRegister() {
   async function load(term:string, nextOffset:number) {
     if (inFlight.current) return;
     inFlight.current = true;
-    setBusy(true);setError("");setRows([]);setLoaded(false);setMore(false);
+    setBusy(true);setError("");setAction(null);setRows([]);setLoaded(false);setMore(false);
     try {
       const query = new URLSearchParams({search:term,offset:String(nextOffset)});
       const response = await fetch("/api/platform/invoices?" + query.toString(), {credentials:"same-origin",cache:"no-store"});
       if (!response.ok) throw new Error("Invoice register unavailable.");
       const body = await response.json();
       if (!Array.isArray(body.data)) throw new Error("Invoice register unavailable.");
-      setRows(body.data);setMore(body.hasMore === true);setApplied(term);setOffset(nextOffset);setLoaded(true);
+      setAsOf(Date.now());setRows(body.data);setMore(body.hasMore === true);setApplied(term);setOffset(nextOffset);setLoaded(true);
     } catch {setError("Invoice register unavailable. Refresh to retry.");}
     finally {inFlight.current = false;setBusy(false);}
   }
@@ -717,6 +722,7 @@ function CommercialInvoiceRegister() {
       <button type="submit" disabled={busy}>{busy ? "Loading…" : "Search / refresh invoices"}</button>
     </form>
     {error && <p role="alert">{error}</p>}
+    {notice && <p role="status">{notice}</p>}
     {loaded && <div>
       <p role="status">{rows.length ? "Showing invoices " + (offset+1) + "–" + (offset+rows.length) : "No matching invoices."}</p>
       {rows.map(row => <div key={row.id}>
@@ -724,6 +730,36 @@ function CommercialInvoiceRegister() {
         <p>{row.customerName} ({row.customerCode}) · {money(row.currency,row.baseAmountCents)}</p>
         <p>Period: {row.periodStartsAt} – {row.periodEndsAt} · Created: {row.createdAt}</p>
         <p>Subscription: {row.subscriptionId}</p>
+        {row.issuedAt && <p>Issued: {row.issuedAt}</p>}
+        {row.dueAt && <p>Payment due: {row.dueAt}{row.status === "ISSUED" && Date.parse(row.dueAt) < asOf ? " · Due date passed (payment tracking not yet available)" : ""}</p>}
+        {row.voidedAt && <p>Voided: {row.voidedAt}</p>}
+        {canManage && (row.status === "DRAFT" || row.status === "ISSUED") && (action?.id === row.id ?
+          <form onSubmit={async event => {
+            event.preventDefault();
+            if (!canManage || inFlight.current || !reason.trim() || !action || (row.status !== "DRAFT" && row.status !== "ISSUED")) return;
+            const dueDate = action.kind === "ISSUE" ? new Date(due) : null;
+            if (action.kind === "ISSUE" && (!dueDate || !Number.isFinite(dueDate.getTime()) || dueDate.getTime() <= Date.now())) {setNotice("Select a future payment due date.");return;}
+            inFlight.current = true;setBusy(true);setNotice("");
+            try {
+              const result = await submitWorkspaceChange("/api/platform/invoices",{invoiceId:row.id,action:action.kind,expectedStatus:row.status,reason:reason.trim(),...(dueDate ? {dueAt:dueDate.toISOString()} : {})},"Invoice transition rejected.","PATCH");
+              if (result.status === "rejected") {setNotice(result.message);return;}
+              setNotice(result.status === "saved" ? "Invoice status saved. No payment collected or email sent." : "Status change unconfirmed. Verify refreshed records before retrying.");
+              setAction(null);setReason("");setDue("");
+            } finally {inFlight.current=false;setBusy(false);}
+            await load(applied,offset);
+          }}>
+            <fieldset disabled={busy}>
+              <legend>{action.kind === "ISSUE" ? "Issue invoice" : "Void invoice"} {row.invoiceNumber}</legend>
+              {action.kind === "ISSUE" && <label>Payment due (local time) <input type="datetime-local" required value={due} onChange={event=>setDue(event.target.value)} /></label>}
+              <label>Reason <textarea required maxLength={1000} value={reason} onChange={event=>setReason(event.target.value)} /></label>
+              <p>{action.kind === "ISSUE" ? "Issuance records a financial obligation; no email or payment is processed." : "Voiding is permanent and preserves the invoice record."}</p>
+              <button type="submit" disabled={!reason.trim() || (action.kind === "ISSUE" && !due)}>Confirm {action.kind === "ISSUE" ? "issuance" : "void"}</button>
+              <button type="button" onClick={()=>setAction(null)}>Cancel</button>
+            </fieldset>
+          </form> : <div>
+            {row.status === "DRAFT" && <button type="button" disabled={busy || action !== null} onClick={()=>{setAction({id:row.id,kind:"ISSUE"});setReason("");setDue("");setNotice("");}}>Issue invoice</button>}
+            <button type="button" disabled={busy || action !== null} onClick={()=>{setAction({id:row.id,kind:"VOID"});setReason("");setDue("");setNotice("");}}>Void invoice</button>
+          </div>)} 
       </div>)}
       <button type="button" disabled={busy || offset === 0} onClick={()=>void load(applied,Math.max(0,offset-50))}>Previous</button>
       <button type="button" disabled={busy || !more} onClick={()=>void load(applied,offset+50)}>Next</button>
