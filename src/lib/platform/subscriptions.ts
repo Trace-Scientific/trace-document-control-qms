@@ -64,6 +64,7 @@ export interface SubscriptionRecord {
   customerAccountId: string;
   planVersionId: string;
   commercialProposalId: string | null;
+  predecessorSubscriptionId?: string | null;
   status: SubscriptionStatus;
   startsAt: Date;
   endsAt: Date | null;
@@ -385,7 +386,7 @@ export class SubscriptionCatalogService {
         ORDER BY p."name",pv."version" DESC
       `),
       db.$queryRaw<Array<SubscriptionRecord & { customerCode:string; customerName:string; planCode:string; planName:string; planVersion:number }>>(Prisma.sql`
-        SELECT s."id",s."customerAccountId",s."planVersionId",s."commercialProposalId",s."status"::text AS "status",s."startsAt",s."endsAt",
+        SELECT s."id",s."customerAccountId",s."planVersionId",s."commercialProposalId",s."predecessorSubscriptionId",s."status"::text AS "status",s."startsAt",s."endsAt",
           s."lockVersion",s."createdAt",s."updatedAt",s."contractBillingCadence"::text AS "contractBillingCadence",
           s."contractCurrency",s."contractBaseAmountCents",s."contractIncludedFullUsers",s."contractAdditionalUserRateCents",
           s."contractStorageAllowanceGb",s."contractTermsNote",
@@ -511,7 +512,7 @@ export class SubscriptionCatalogService {
           ${terms.contractTermsNote?.trim() || null}
         )
         ON CONFLICT ("commercialProposalId") DO NOTHING
-        RETURNING "id", "customerAccountId", "planVersionId", "commercialProposalId", "status"::text AS "status",
+        RETURNING "id", "customerAccountId", "planVersionId", "commercialProposalId", "predecessorSubscriptionId", "status"::text AS "status",
           "startsAt", "endsAt", "lockVersion", "createdAt", "updatedAt",
           "contractBillingCadence"::text AS "contractBillingCadence", "contractCurrency", "contractBaseAmountCents",
           "contractIncludedFullUsers", "contractAdditionalUserRateCents", "contractStorageAllowanceGb", "contractTermsNote"
@@ -565,7 +566,7 @@ export class SubscriptionCatalogService {
 
     return db.$transaction(async (tx) => {
       const existingRows = await tx.$queryRaw<SubscriptionRecord[]>(Prisma.sql`
-        SELECT "id", "customerAccountId", "planVersionId", "commercialProposalId", "status"::text AS "status", "startsAt", "endsAt", "lockVersion", "createdAt", "updatedAt"
+        SELECT "id", "customerAccountId", "planVersionId", "commercialProposalId", "predecessorSubscriptionId", "status"::text AS "status", "startsAt", "endsAt", "lockVersion", "createdAt", "updatedAt"
         FROM "Subscription" WHERE "id" = ${input.subscriptionId}::uuid FOR UPDATE
       `);
       if (existingRows.length !== 1) throw new SubscriptionNotFoundError();
@@ -591,7 +592,7 @@ export class SubscriptionCatalogService {
             "lockVersion" = "lockVersion" + 1,
             "updatedAt" = CURRENT_TIMESTAMP
         WHERE "id" = ${existing.id}::uuid AND "lockVersion" = ${input.expectedLockVersion}
-        RETURNING "id", "customerAccountId", "planVersionId", "commercialProposalId", "status"::text AS "status", "startsAt", "endsAt", "lockVersion", "createdAt", "updatedAt"
+        RETURNING "id", "customerAccountId", "planVersionId", "commercialProposalId", "predecessorSubscriptionId", "status"::text AS "status", "startsAt", "endsAt", "lockVersion", "createdAt", "updatedAt"
       `);
       if (rows.length !== 1) throw new SubscriptionConflictError();
       await insertSubscriptionChange(tx, context, rows[0], existing, input.reason, { operation: "TRANSITION" });
