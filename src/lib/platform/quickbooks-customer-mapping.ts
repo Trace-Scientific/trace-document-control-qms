@@ -15,7 +15,10 @@ export async function inspectQuickBooksCustomer(context:PlatformAuthorizationCon
  `;
  const realm=externalId.parse(rows[0]?.realmId);
  const token=await getQuickBooksSandboxAccessToken(context,connectionId);
- const response=await fetch("https://sandbox-quickbooks.api.intuit.com/v3/company/"+realm+"/customer/"+customerId,{
+ if(!/^[0-9]{1,200}$/.test(realm)||!/^[0-9]{1,200}$/.test(customerId))throw new Error("Invalid QuickBooks identifier");
+ const url=new URL("https://sandbox-quickbooks.api.intuit.com");
+ url.pathname="/v3/company/"+encodeURIComponent(realm)+"/customer/"+encodeURIComponent(customerId);
+ const response=await fetch(url,{
  headers:{Authorization:"Bearer "+token,Accept:"application/json"},redirect:"error",cache:"no-store",signal:AbortSignal.timeout(15000)
  });
  if(!response.ok)throw new Error("QuickBooks customer lookup unavailable");
@@ -59,7 +62,9 @@ export async function searchQuickBooksCustomers(context:PlatformAuthorizationCon
  `;
  const realm=externalId.parse(rows[0]?.realmId);
  const token=await getQuickBooksSandboxAccessToken(context,connectionId);
- const url=new URL("https://sandbox-quickbooks.api.intuit.com/v3/company/"+realm+"/query");
+ if(!/^[0-9]{1,200}$/.test(realm))throw new Error("Invalid QuickBooks company identifier");
+ const url=new URL("https://sandbox-quickbooks.api.intuit.com");
+ url.pathname="/v3/company/"+encodeURIComponent(realm)+"/query";
  url.searchParams.set("query","SELECT * FROM Customer WHERE Active = true AND DisplayName LIKE '%"+term+"%' MAXRESULTS 51");
  const response=await fetch(url,{headers:{Authorization:"Bearer "+token,Accept:"application/json"},redirect:"error",cache:"no-store",signal:AbortSignal.timeout(15000)});
  if(!response.ok)throw new Error("QuickBooks customer search unavailable");
