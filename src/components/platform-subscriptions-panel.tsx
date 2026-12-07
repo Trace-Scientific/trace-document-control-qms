@@ -1091,6 +1091,7 @@ function QuickBooksConnectionPanel({canManage,customers}:{canManage:boolean;cust
     {canManage&&row.environment==="SANDBOX"&&row.status!=="DISCONNECTED"&&<button type="button" disabled={busy} onClick={()=>{setSelected(row.id);setReason("");}}>Disconnect company</button>}
     {row.environment==="SANDBOX"&&<QuickBooksCustomerMappingPanel connectionId={row.id} customers={customers} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     {row.environment==="SANDBOX"&&<QuickBooksInvoiceReadinessPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
+    {row.environment==="SANDBOX"&&<QuickBooksTaxCodePanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     {row.environment==="SANDBOX"&&<QuickBooksTaxPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     {row.environment==="SANDBOX"&&<QuickBooksInvoiceExportRegister key={row.id} connectionId={row.id} />}
     {row.environment==="SANDBOX"&&<QuickBooksItemPanel connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
@@ -1508,5 +1509,75 @@ function QuickBooksInvoiceExportRegister({connectionId}:{connectionId:string}){
    <p>Approved: {row.approvedAt} · Updated: {row.updatedAt}</p>
    <p>Request: {row.requestId}{row.lastErrorCode?" · "+row.lastErrorCode:""}</p>
   </div>)}</div>}
+ </details>;
+}
+
+type TaxCodeCandidate={id:string;name:string;taxable:boolean|null;nonTaxableCandidate:boolean};
+type TaxCodeMapping={externalTaxCodeId:string;externalTaxCodeName:string;reason:string;createdAt:string};
+function QuickBooksTaxCodePanel({connectionId,canManage}:{connectionId:string;canManage:boolean}){
+ const [mapping,setMapping]=useState<TaxCodeMapping[]|null>(null);
+ const [codes,setCodes]=useState<TaxCodeCandidate[]>([]);
+ const [selected,setSelected]=useState("");
+ const [reason,setReason]=useState("");
+ const [confirmed,setConfirmed]=useState(false);
+ const [truncated,setTruncated]=useState(false);
+ const [busy,setBusy]=useState(false);
+ const [notice,setNotice]=useState("");
+ const inFlight=useRef(false);
+ const endpoint="/api/platform/accounting/quickbooks/tax-codes";
+ const chosen=codes.find(c=>c.id===selected&&c.taxable===false);
+ function clear(){setCodes([]);setSelected("");setReason("");setConfirmed(false);setTruncated(false);}
+ async function load(){
+  setMapping(null);clear();
+  const response=await fetch(endpoint+"?"+new URLSearchParams({connectionId}),{credentials:"same-origin",cache:"no-store"});
+  const body=await response.json();
+  if(!response.ok||!Array.isArray(body.data))throw new Error("Unavailable");
+  setMapping(body.data);
+ }
+ async function run(action:"load"|"discover"|"save"){
+  if(inFlight.current||action!=="load"&&(!canManage||mapping?.length!==0))return;
+  inFlight.current=true;setBusy(true);setNotice("");
+  try{
+   if(action==="load")await load();
+   if(action==="discover"){
+    clear();
+    const response=await fetch(endpoint+"?"+new URLSearchParams({connectionId,discover:"true"}),{credentials:"same-origin",cache:"no-store"});
+    const body=await response.json();
+    if(!response.ok||!Array.isArray(body.data))throw new Error("Unavailable");
+    const candidates=(body.data as TaxCodeCandidate[]).filter(c=>c.taxable===false&&c.nonTaxableCandidate===true);
+    setCodes(candidates);setTruncated(body.truncated===true);
+    if(!candidates.length)setNotice("No explicitly non-taxable active codes found.");
+   }
+   if(action==="save"&&chosen&&confirmed&&reason.trim()){
+    const result=await submitWorkspaceChange(endpoint,{connectionId,externalTaxCodeId:chosen.id,expectedName:chosen.name,reason:reason.trim()},"Tax code mapping not confirmed.");
+    setNotice(result.status==="saved"?"Sandbox tax code mapping saved.":"Mapping not confirmed. Review saved configuration before retrying.");
+    await load();
+   }
+  }catch{setMapping(null);clear();setNotice("Tax code configuration unavailable or unconfirmed. Refresh before retrying.");}
+  finally{inFlight.current=false;setBusy(false);}
+ }
+ return <details>
+  <summary>QuickBooks tax code mapping</summary>
+  <p>Requires a confirmed non-taxable sandbox tax decision. Code selection does not establish legal tax treatment.</p>
+  <button type="button" disabled={busy} onClick={()=>void run("load")}>Refresh tax code mapping</button>
+  {notice&&<p role="status">{notice}</p>}
+  {mapping&&<div>
+   {mapping.length===0?<p>No tax code mapped.</p>:mapping.map(m=><div key={m.externalTaxCodeId}><strong>{m.externalTaxCodeName} · Code {m.externalTaxCodeId}</strong><p>Reason: {m.reason}</p><p>Recorded: {m.createdAt}. Replacement is not yet available.</p></div>)}
+   {canManage&&mapping.length===0&&<div>
+    <button type="button" disabled={busy} onClick={()=>void run("discover")}>Discover non-taxable codes</button>
+    {truncated&&<p>Discovery limited to the first 500 tax codes.</p>}
+    {codes.length>0&&<form onSubmit={e=>{e.preventDefault();void run("save");}}>
+     <fieldset disabled={busy}>
+      <label>Non-taxable code <select required value={selected} onChange={e=>{setSelected(e.target.value);setReason("");setConfirmed(false);}}>
+       <option value="">Select code</option>
+       {codes.map(c=><option key={c.id} value={c.id}>{c.name} · Code {c.id}</option>)}
+      </select></label>
+      {chosen&&<><label>Mapping justification <textarea required maxLength={1000} value={reason} onChange={e=>{setReason(e.target.value);setConfirmed(false);}}/></label>
+       <label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> Confirm this sandbox mapping and understand replacement is not yet available.</label>
+       <button type="submit" disabled={!confirmed||!reason.trim()}>Save tax code mapping</button></>}
+     </fieldset>
+    </form>}
+   </div>}
+  </div>}
  </details>;
 }
