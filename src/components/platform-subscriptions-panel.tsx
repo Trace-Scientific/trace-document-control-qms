@@ -683,7 +683,7 @@ function BillingSchedulePreview({item, canCreate}: {item: Subscription; canCreat
   </details>;
 }
 
-type InvoiceRegisterRow = {id:string;invoiceNumber:string;customerName:string;customerCode:string;subscriptionId:string;periodStartsAt:string;periodEndsAt:string;currency:string;baseAmountCents:number;status:string;createdAt:string;issuedAt:string|null;dueAt:string|null;voidedAt:string|null};
+type InvoiceRegisterRow = {id:string;invoiceNumber:string;customerName:string;customerCode:string;subscriptionId:string;periodStartsAt:string;periodEndsAt:string;currency:string;baseAmountCents:number;status:string;createdAt:string;issuedAt:string|null;dueAt:string|null;voidedAt:string|null;paidCents:number};
 
 function CommercialInvoiceRegister({canManage}:{canManage:boolean}) {
   const [action,setAction] = useState<{id:string;kind:"ISSUE"|"VOID"}|null>(null);
@@ -730,8 +730,10 @@ function CommercialInvoiceRegister({canManage}:{canManage:boolean}) {
         <p>{row.customerName} ({row.customerCode}) · {money(row.currency,row.baseAmountCents)}</p>
         <p>Period: {row.periodStartsAt} – {row.periodEndsAt} · Created: {row.createdAt}</p>
         <p>Subscription: {row.subscriptionId}</p>
+        {row.status === "ISSUED" && <p>Received: {money(row.currency,row.paidCents)} · Remaining: {money(row.currency,row.baseAmountCents-row.paidCents)} · {row.paidCents >= row.baseAmountCents ? "Paid in full" : row.paidCents > 0 ? "Partially paid" : "Unpaid"}</p>}
+        <InvoicePaymentPanel row={row} canManage={canManage && !busy && action === null} onRefresh={()=>load(applied,offset)} />
         {row.issuedAt && <p>Issued: {row.issuedAt}</p>}
-        {row.dueAt && <p>Payment due: {row.dueAt}{row.status === "ISSUED" && Date.parse(row.dueAt) < asOf ? " · Due date passed (payment tracking not yet available)" : ""}</p>}
+        {row.dueAt && <p>Payment due: {row.dueAt}{row.status === "ISSUED" && row.paidCents < row.baseAmountCents && Date.parse(row.dueAt) < asOf ? " · Overdue" : ""}</p>}
         {row.voidedAt && <p>Voided: {row.voidedAt}</p>}
         {canManage && (row.status === "DRAFT" || row.status === "ISSUED") && (action?.id === row.id ?
           <form onSubmit={async event => {
@@ -758,11 +760,65 @@ function CommercialInvoiceRegister({canManage}:{canManage:boolean}) {
             </fieldset>
           </form> : <div>
             {row.status === "DRAFT" && <button type="button" disabled={busy || action !== null} onClick={()=>{setAction({id:row.id,kind:"ISSUE"});setReason("");setDue("");setNotice("");}}>Issue invoice</button>}
-            <button type="button" disabled={busy || action !== null} onClick={()=>{setAction({id:row.id,kind:"VOID"});setReason("");setDue("");setNotice("");}}>Void invoice</button>
+            <button type="button" disabled={busy || action !== null || row.paidCents > 0} onClick={()=>{setAction({id:row.id,kind:"VOID"});setReason("");setDue("");setNotice("");}}>Void invoice</button>
           </div>)} 
       </div>)}
       <button type="button" disabled={busy || offset === 0} onClick={()=>void load(applied,Math.max(0,offset-50))}>Previous</button>
       <button type="button" disabled={busy || !more} onClick={()=>void load(applied,offset+50)}>Next</button>
     </div>}
+  </details>;
+}
+
+function InvoicePaymentPanel({row,canManage,onRefresh}:{row:InvoiceRegisterRow;canManage:boolean;onRefresh:()=>Promise<void>}) {
+  const [history,setHistory] = useState<Array<{id:string;amountCents:number;receivedAt:string;method:string;reference:string}>|null>(null);
+  const [message,setMessage] = useState("");
+  const [busy,setBusy] = useState(false);
+  const [truncated,setTruncated] = useState(false);
+  const [blocked,setBlocked] = useState(false);
+  const inFlight = useRef(false);
+  async function loadHistory() {
+    if(inFlight.current) return;
+    inFlight.current=true;setBusy(true);setMessage("");setHistory(null);
+    try {
+      const response=await fetch("/api/platform/invoices/payments?invoiceId="+encodeURIComponent(row.id),{credentials:"same-origin",cache:"no-store"});
+      const body=await response.json();
+      if(!response.ok || !Array.isArray(body.data)) throw new Error("Unavailable");
+      setHistory(body.data);setTruncated(body.truncated===true);
+    } catch {setMessage("Payment history unavailable.");}
+    finally {inFlight.current=false;setBusy(false);}
+  }
+  return <details>
+    <summary>Payment history and recording</summary>
+    <button type="button" disabled={busy} onClick={()=>void loadHistory()}>Load payment history</button>
+    {history && <div>{history.length===0 && <p>No recorded payments.</p>}{history.map(payment=><p key={payment.id}>{payment.receivedAt} · {money(row.currency,payment.amountCents)} · {payment.method} · {payment.reference}</p>)}{truncated && <p>Showing latest 500 payments.</p>}</div>}
+    {canManage && row.status==="ISSUED" && row.paidCents<row.baseAmountCents && <form onSubmit={async event=>{
+      event.preventDefault();
+      if(inFlight.current || blocked || !canManage) return;
+      const form=event.currentTarget;
+      const data=new FormData(form);
+      const raw=String(data.get("amount")??"");
+      const receivedAt=new Date(String(data.get("receivedAt")??""));
+      const amountCents=Math.round(Number(raw)*100);
+      if(!/^\d+(\.\d{1,2})?$/.test(raw)||!Number.isSafeInteger(amountCents)||amountCents<=0||amountCents>row.baseAmountCents-row.paidCents||!Number.isFinite(receivedAt.getTime())||receivedAt.getTime()>Date.now()){setMessage("Enter a valid received payment within the remaining balance.");return;}
+      inFlight.current=true;setBusy(true);setMessage("");
+      try {
+        const result=await submitWorkspaceChange("/api/platform/invoices/payments",{invoiceId:row.id,amountCents,receivedAt:receivedAt.toISOString(),method:data.get("method"),reference:data.get("reference"),reason:data.get("reason")},"Payment could not be recorded.");
+        if(result.status==="rejected"){setMessage(result.message);return;}
+        setBlocked(true);form.reset();
+        setMessage(result.status==="saved"?"Payment recorded.":"Payment unconfirmed; verify history before retrying.");
+        await onRefresh();
+      } finally {inFlight.current=false;setBusy(false);}
+    }}>
+      <fieldset disabled={busy||blocked}>
+        <legend>Record external payment ({row.currency})</legend>
+        <label>Amount <input name="amount" inputMode="decimal" required /></label>
+        <label>Received at (local time) <input name="receivedAt" type="datetime-local" required /></label>
+        <label>Method <select name="method">{["ACH","CHECK","WIRE","CARD","OTHER"].map(method=><option key={method}>{method}</option>)}</select></label>
+        <label>External reference (no card or bank account numbers) <input name="reference" required maxLength={200}/></label>
+        <label>Reason <textarea name="reason" required maxLength={1000}/></label>
+        <button type="submit">Record received payment</button>
+      </fieldset>
+    </form>}
+    {message && <p role="status">{message}</p>}
   </details>;
 }
