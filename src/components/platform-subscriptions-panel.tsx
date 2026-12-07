@@ -365,6 +365,12 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
     </article>
 
     <article className={styles.card}>
+      <h3>Contracted recurring revenue</h3>
+      <p>Current base subscription commitments only. Excludes taxes, one-time charges, usage, collections and pending contracts. Currency totals are separate.</p>
+      {asOf !== null && <CommercialRevenueSummary subscriptions={subscriptions} customers={customers} asOf={asOf} />}
+    </article>
+
+    <article className={styles.card}>
       <h3>Customer commercial accounts</h3>
       <p>Review contracted terms and subscription history by customer. These summaries do not calculate invoices or grant tenant permissions.</p>
       {customers.length === 0 && <p>No customer accounts are configured.</p>}
@@ -534,5 +540,39 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
     {refreshRequired && <button type="button" disabled={busy} onClick={() => void refreshSubscriptions()}>
       Refresh subscriptions
     </button>}
+  </div>;
+}
+
+function CommercialRevenueSummary({ subscriptions, customers, asOf }: {
+  subscriptions: Subscription[]; customers: Customer[]; asOf: number;
+}) {
+  const activeCustomers = new Set(customers.filter(c => c.status === "ACTIVE" && c.organizationId).map(c => c.id));
+  const current = subscriptions.filter(s => activeCustomers.has(s.customerAccountId) && s.status === "ACTIVE" &&
+    Date.parse(s.startsAt) <= asOf && (!s.endsAt || Date.parse(s.endsAt) > asOf));
+  const counts = new Map<string, number>();
+  for (const item of current) counts.set(item.customerAccountId, (counts.get(item.customerAccountId) ?? 0) + 1);
+  const totals = new Map<string, number>();
+  let excluded = 0;
+  const packages = new Map<string, number>();
+  for (const item of current) {
+    packages.set(item.planName, (packages.get(item.planName) ?? 0) + 1);
+    if (counts.get(item.customerAccountId) !== 1 || !item.effectiveCurrency ||
+      item.effectiveBaseAmountCents === null || !["MONTHLY", "ANNUAL"].includes(item.effectiveBillingCadence ?? "")) {
+      excluded++; continue;
+    }
+    const annualCents = item.effectiveBaseAmountCents * (item.effectiveBillingCadence === "MONTHLY" ? 12 : 1);
+    totals.set(item.effectiveCurrency, (totals.get(item.effectiveCurrency) ?? 0) + annualCents);
+  }
+  return <div>
+    <p>As of {new Date(asOf).toLocaleString()} · {counts.size} customers with current contracts · {current.length} current subscriptions</p>
+    {excluded > 0 && <p role="status">{excluded} current contracts excluded from revenue totals because of overlapping contracts or unsupported/missing pricing terms.</p>}
+    {totals.size === 0 && <p>No eligible recurring base commitments to report.</p>}
+    {Array.from(totals).map(([currency, annualCents]) => <div key={currency}>
+      <strong>{currency}</strong>
+      <p>Contracted MRR: {money(currency, annualCents / 12)} · Contracted ARR: {money(currency, annualCents)}</p>
+    </div>)}
+    <h4>Current subscription distribution</h4>
+    {Array.from(packages).map(([name, count]) => <p key={name}>{name}: {count}</p>)}
+    <p>These are normalized contract values, not recognized revenue or confirmed payments.</p>
   </div>;
 }
