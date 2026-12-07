@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { downloadCommercialCsv } from "@/lib/platform/commercial-csv";
 import { submitWorkspaceChange } from "@/lib/workspace-submission";
 import styles from "./platform-administration-shell.module.css";
 import { PlatformCatalogAdministrationPanel } from "./platform-catalog-administration-panel";
@@ -372,6 +373,10 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
 
     <article className={styles.card}>
       <h3>Customer commercial accounts</h3>
+      <button type="button" disabled={asOf === null || busy || refreshRequired} onClick={() => downloadCommercialCsv("trace-qms-subscriptions.csv", [
+        ["Customer code","Customer name","Subscription ID","Plan","Version","Status","Starts","Ends","Currency","Cadence","Base amount cents","Included users","Additional user rate cents","Storage GB","Proposal ID","Predecessor ID","Snapshot UTC"],
+        ...subscriptions.map(item => [item.customerCode,item.customerName,item.id,item.planName,item.planVersion,item.status,item.startsAt,item.endsAt,item.effectiveCurrency,item.effectiveBillingCadence,item.effectiveBaseAmountCents,item.effectiveIncludedFullUsers,item.effectiveAdditionalUserRateCents,item.effectiveStorageAllowanceGb,item.commercialProposalId,item.predecessorSubscriptionId,asOf === null ? "" : new Date(asOf).toISOString()])
+      ])}>Download subscription history CSV</button>
       <p>Review contracted terms and subscription history by customer. These summaries do not calculate invoices or grant tenant permissions.</p>
       {customers.length === 0 && <p>No customer accounts are configured.</p>}
       {customers.map(customer => {
@@ -571,6 +576,10 @@ function CommercialRevenueSummary({ subscriptions, customers, asOf }: {
       <strong>{currency}</strong>
       <p>Contracted MRR: {money(currency, annualCents / 12)} · Contracted ARR: {money(currency, annualCents)}</p>
     </div>)}
+    <button type="button" onClick={() => downloadCommercialCsv("trace-qms-contracted-revenue.csv", [
+      ["Snapshot UTC","Currency","Contracted MRR cents","Contracted ARR cents","Excluded contracts (all currencies)"],
+      ...Array.from(totals).map(([currency,annual]) => [new Date(asOf).toISOString(),currency,Math.round(annual/12),annual,excluded])
+    ])}>Download contracted revenue CSV</button>
     <h4>Current subscription distribution</h4>
     {Array.from(packages).map(([name, count]) => <p key={name}>{name}: {count}</p>)}
     <p>These are normalized contract values, not recognized revenue or confirmed payments.</p>
@@ -601,6 +610,10 @@ function RenewalValueSummary({ subscriptions, customers, asOf }: {
   }
   return <section aria-label="Upcoming contract renewals">
     <h4>Upcoming contract renewals</h4>
+    <button type="button" onClick={() => downloadCommercialCsv("trace-qms-renewals.csv", [
+      ["Snapshot UTC","Horizon days","Customer code","Customer name","Subscription ID","Plan","Ends","Currency","Cadence","Base amount cents","Successor status"],
+      ...due.map(item => [new Date(asOf).toISOString(),windowDays,item.customerCode,item.customerName,item.id,item.planName,item.endsAt,item.effectiveCurrency,item.effectiveBillingCadence,item.effectiveBaseAmountCents,successors.get(item.id)?.status ?? "No linked successor"])
+    ])}>Download renewal CSV</button>
     <label>Renewal horizon<select value={windowDays} onChange={event => setWindowDays(Number(event.target.value))}>
       <option value={30}>Next 30 days</option><option value={60}>Next 60 days</option><option value={90}>Next 90 days</option>
     </select></label>
