@@ -950,7 +950,7 @@ function CustomerBillingDashboard({customers}:{customers:Array<{id:string;displa
   function formatTotal(currency:string,cents:string){
     const amount=BigInt(cents);
     const absolute=amount<BigInt(0)?-amount:amount;
-    return currency+" "+(amount<BigInt(0)?"-":"")+(absolute/10BigInt(0)).toLocaleString()+"."+(absolute%10BigInt(0)).toString().padStart(2,"0");
+    return currency+" "+(amount<BigInt(0)?"-":"")+(absolute/BigInt(100)).toLocaleString()+"."+(absolute%BigInt(100)).toString().padStart(2,"0");
   }
   return <section>
     <h4>Customer billing dashboard</h4>
