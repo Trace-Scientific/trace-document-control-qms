@@ -101,12 +101,41 @@ const SUBSCRIPTION_TRANSITIONS: Readonly<Record<SubscriptionStatus, readonly Sub
 import { billingSchedule } from "./billing-schedule";
 
 export class SubscriptionCatalogService {
+  async transitionInvoice(context: PlatformAuthorizationContext, input: {invoiceId:string; action:"ISSUE"|"VOID"; expectedStatus:"DRAFT"|"ISSUED"; dueAt?:Date; reason:string}) {
+    requirePlatformAuthorization(context, {permission:"platform.subscription.manage"});
+    validateReason(input.reason);
+    return db.$transaction(async tx => {
+      const rows = await tx.$queryRaw<Array<{id:string;status:string;subscriptionId:string}>>(Prisma.sql`
+        SELECT "id","status","subscriptionId" FROM "CommercialInvoice" WHERE "id" = ${input.invoiceId}::uuid FOR UPDATE
+      `);
+      const invoice = rows[0];
+      if (!invoice || invoice.status !== input.expectedStatus) throw new SubscriptionValidationError("Invoice status changed; refresh before retrying");
+      const now = new Date();
+      if (input.action === "ISSUE") {
+        if (invoice.status !== "DRAFT" || !input.dueAt || !Number.isFinite(input.dueAt.getTime()) || input.dueAt < now) throw new SubscriptionValidationError("Draft invoice and future payment due date required");
+        const eligible = await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`
+          SELECT s."id" FROM "Subscription" s JOIN "CustomerAccount" ca ON ca."id" = s."customerAccountId"
+          WHERE s."id" = ${invoice.subscriptionId}::uuid AND s."status" = 'ACTIVE' AND ca."status" = 'ACTIVE' AND ca."organizationId" IS NOT NULL
+          FOR UPDATE OF s,ca
+        `);
+        if (!eligible.length) throw new SubscriptionValidationError("Active linked customer subscription required");
+        await tx.$executeRaw(Prisma.sql`UPDATE "CommercialInvoice" SET "status" = 'ISSUED', "issuedAt" = ${now}, "dueAt" = ${input.dueAt} WHERE "id" = ${invoice.id}::uuid`);
+      } else {
+        if (input.dueAt) throw new SubscriptionValidationError("Void does not accept a due date");
+        await tx.$executeRaw(Prisma.sql`UPDATE "CommercialInvoice" SET "status" = 'VOIDED', "voidedAt" = ${now} WHERE "id" = ${invoice.id}::uuid`);
+      }
+      const status = input.action === "ISSUE" ? "ISSUED" : "VOIDED";
+      await writePlatformAudit(tx,context,"invoice." + status.toLowerCase(),"CommercialInvoice",invoice.id,input.reason,{previousStatus:invoice.status,status,dueAt:input.dueAt?.toISOString() ?? null});
+      return {id:invoice.id,status};
+    });
+  }
+
   async listInvoices(context: PlatformAuthorizationContext, search: string, offset: number) {
     requirePlatformAuthorization(context, { permission: "platform.subscription.read" });
     const pattern = "%" + search.replace(/[\\%_]/g, value => "\\" + value) + "%";
     return db.$queryRaw<Array<{id:string;invoiceNumber:string;customerName:string;customerCode:string;subscriptionId:string;periodStartsAt:Date;periodEndsAt:Date;currency:string;baseAmountCents:number;status:string;createdAt:Date}>>(Prisma.sql`
       SELECT i."id", i."invoiceNumber"::text, ca."displayName" AS "customerName", ca."accountCode" AS "customerCode",
-        i."subscriptionId", i."periodStartsAt", i."periodEndsAt", i."currency", i."baseAmountCents", i."status", i."createdAt"
+        i."subscriptionId", i."periodStartsAt", i."periodEndsAt", i."currency", i."baseAmountCents", i."status", i."createdAt", i."issuedAt", i."dueAt", i."voidedAt"
       FROM "CommercialInvoice" i JOIN "CustomerAccount" ca ON ca."id" = i."customerAccountId"
       WHERE ca."displayName" ILIKE ${pattern} OR ca."accountCode" ILIKE ${pattern} OR i."invoiceNumber"::text ILIKE ${pattern}
       ORDER BY i."invoiceNumber" DESC LIMIT 51 OFFSET ${offset}
