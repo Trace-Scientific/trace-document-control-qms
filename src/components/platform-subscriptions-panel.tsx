@@ -1090,6 +1090,7 @@ function QuickBooksConnectionPanel({canManage,customers}:{canManage:boolean;cust
     <p>Access expiry: {row.accessExpiresAt?new Date(row.accessExpiresAt).toLocaleString():"—"}; refresh expiry: {row.refreshExpiresAt?new Date(row.refreshExpiresAt).toLocaleString():"—"}</p>
     {canManage&&row.environment==="SANDBOX"&&row.status!=="DISCONNECTED"&&<button type="button" disabled={busy} onClick={()=>{setSelected(row.id);setReason("");}}>Disconnect company</button>}
     {row.environment==="SANDBOX"&&<QuickBooksCustomerMappingPanel connectionId={row.id} customers={customers} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
+    {row.environment==="SANDBOX"&&<QuickBooksInvoiceReadinessPanel key={row.id} connectionId={row.id} />}
     {row.environment==="SANDBOX"&&<QuickBooksItemPanel connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     {row.environment==="SANDBOX"&&<QuickBooksCustomerExportPanel connectionId={row.id} customers={customers} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     {selected===row.id&&<form onSubmit={event=>{event.preventDefault();void run("disconnect");}}>
@@ -1316,6 +1317,71 @@ function QuickBooksItemPanel({connectionId,canManage}:{connectionId:string;canMa
      <button type="button" disabled={busy} onClick={()=>{setSelected("");setReason("");}}>Cancel</button>
     </form>}
    </div>}
+  </div>}
+ </details>;
+}
+
+type InvoiceExportReadiness={id:string;preparationEligible:boolean;blockers:string[];executionEnabled:boolean;executionBlockers:string[];invoice:{invoiceNumber:string;externalInvoiceId:string|null;jobStatus:string|null}};
+function QuickBooksInvoiceReadinessPanel({connectionId}:{connectionId:string}){
+ const [search,setSearch]=useState("");
+ const [applied,setApplied]=useState("");
+ const [offset,setOffset]=useState(0);
+ const [more,setMore]=useState(false);
+ const [rows,setRows]=useState<InvoiceRegisterRow[]|null>(null);
+ const [selected,setSelected]=useState("");
+ const [result,setResult]=useState<InvoiceExportReadiness|null>(null);
+ const [busy,setBusy]=useState(false);
+ const [error,setError]=useState("");
+ const inFlight=useRef(false);
+ async function load(term:string,nextOffset:number){
+  if(inFlight.current)return;
+  inFlight.current=true;setBusy(true);setError("");setRows(null);setSelected("");setResult(null);setMore(false);
+  try{
+   const response=await fetch("/api/platform/invoices?"+new URLSearchParams({search:term,offset:String(nextOffset)}),{credentials:"same-origin",cache:"no-store"});
+   const body=await response.json();
+   if(!response.ok||!Array.isArray(body.data))throw new Error("Unavailable");
+   setRows(body.data);setMore(body.hasMore===true);setApplied(term);setOffset(nextOffset);
+  }catch{setError("Invoice search unavailable. Refresh to retry.");}
+  finally{inFlight.current=false;setBusy(false);}
+ }
+ async function inspect(){
+  if(inFlight.current||!selected)return;
+  inFlight.current=true;setBusy(true);setError("");setResult(null);
+  try{
+   const response=await fetch("/api/platform/accounting/quickbooks/invoice-readiness?"+new URLSearchParams({connectionId,invoiceId:selected}),{credentials:"same-origin",cache:"no-store"});
+   const body=await response.json();
+   if(!response.ok||body.data?.id!==selected||!Array.isArray(body.data.blockers)||!Array.isArray(body.data.executionBlockers))throw new Error("Unavailable");
+   setResult(body.data);
+  }catch{setError("Readiness inspection unavailable. Refresh to retry.");}
+  finally{inFlight.current=false;setBusy(false);}
+ }
+ const labels:Record<string,string>={ISSUED_INVOICE_REQUIRED:"Invoice must be issued",UNSUPPORTED_CURRENCY:"Only USD is supported",POSITIVE_AMOUNT_REQUIRED:"Positive invoice amount required",CUSTOMER_MAPPING_REQUIRED:"Customer mapping required",SERVICE_ITEM_MAPPING_REQUIRED:"Subscription service item required",CONNECTION_AUTHORIZATION_REQUIRED:"Connection authorization required",ALREADY_MAPPED:"Invoice already mapped",EXPORT_REQUEST_EXISTS:"Export request already exists",HISTORICAL_SETTLEMENT_REVIEW_REQUIRED:"Historical payments or credits require review",TAX_TREATMENT_NOT_CONFIGURED:"Tax treatment not configured",EXTERNAL_EXPORT_NOT_ENABLED:"External export not enabled"};
+ return <details>
+  <summary>Invoice export readiness</summary>
+  <p>Read-only inspection. No invoice is created or transmitted to QuickBooks.</p>
+  <form onSubmit={event=>{event.preventDefault();void load(search.trim(),0);}}>
+   <label>Search invoice number or customer <input disabled={busy} maxLength={120} value={search} onChange={event=>{setSearch(event.target.value);setResult(null);}}/></label>
+   <button type="submit" disabled={busy}>Search / refresh invoices</button>
+  </form>
+  {error&&<p role="alert">{error}</p>}
+  {rows&&<div>
+   <p>{rows.length?"Showing invoices "+(offset+1)+"–"+(offset+rows.length):"No matching invoices."}</p>
+   <label>Invoice <select disabled={busy} value={selected} onChange={event=>{setSelected(event.target.value);setResult(null);setError("");}}>
+    <option value="">Select invoice</option>
+    {rows.map(row=><option key={row.id} value={row.id}>{row.invoiceNumber} · {row.customerName} · {row.status} · {money(row.currency,row.baseAmountCents)}</option>)}
+   </select></label>
+   <button type="button" disabled={busy||!selected} onClick={()=>void inspect()}>Inspect export readiness</button>
+   <button type="button" disabled={busy||offset===0} onClick={()=>void load(applied,Math.max(0,offset-50))}>Previous invoices</button>
+   <button type="button" disabled={busy||!more} onClick={()=>void load(applied,offset+50)}>Next invoices</button>
+  </div>}
+  {result&&result.id===selected&&<div role="status">
+   <strong>Invoice {result.invoice.invoiceNumber}: {result.preparationEligible?"Eligible for preparation":"Preparation blocked"}</strong>
+   {result.blockers.length>0&&<ul>{result.blockers.map(code=><li key={code}>{labels[code]??code}</li>)}</ul>}
+   {result.invoice.externalInvoiceId&&<p>Mapped QuickBooks invoice: {result.invoice.externalInvoiceId}</p>}
+   {result.invoice.jobStatus&&<p>Export request status: {result.invoice.jobStatus}</p>}
+   <p>External execution: {result.executionEnabled?"Enabled":"Disabled"}</p>
+   <ul>{result.executionBlockers.map(code=><li key={code}>{labels[code]??code}</li>)}</ul>
+   <p>Point-in-time inspection; refresh before any future export approval.</p>
   </div>}
  </details>;
 }
