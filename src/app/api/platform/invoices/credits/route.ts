@@ -19,3 +19,11 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({data:rows.slice(0,500),truncated:rows.length>500},{headers:{"Cache-Control":"no-store"}});
   } catch(error) {return respondSubscriptionError(error);}
 }
+
+export async function PATCH(request: NextRequest) {
+  try {
+    const context=await authenticatePlatformRequest(request);
+    const input=z.object({creditId:z.string().uuid(),reason:z.string().trim().min(1).max(1000)}).strict().parse(await request.json());
+    return NextResponse.json({data:await new SubscriptionCatalogService().reverseInvoiceCredit(context,input)});
+  } catch(error) {return respondSubscriptionError(error);}
+}
