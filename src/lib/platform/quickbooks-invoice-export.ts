@@ -2,7 +2,7 @@ import { z } from "zod";
 import { db } from "../db";
 import { requirePlatformAuthorization, type PlatformAuthorizationContext } from "./authorization";
 
-const approval=z.object({connectionId:z.string().uuid(),invoiceId:z.string().uuid(),expectedInvoiceNumber:z.string().regex(/^[0-9]{1,19}$/),expectedAmountCents:z.number().int().positive().max(2147483647),expectedCustomerId:z.string().regex(/^[0-9]{1,200}$/),expectedItemId:z.string().regex(/^[0-9]{1,200}$/),taxVerificationReason:z.string().trim().min(1).max(1000),approvalReason:z.string().trim().min(1).max(1000)}).strict();
+const approval=z.object({connectionId:z.string().uuid(),invoiceId:z.string().uuid(),expectedInvoiceNumber:z.string().regex(/^[0-9]{1,19}$/),expectedAmountCents:z.number().int().positive().max(2147483647),expectedCustomerId:z.string().regex(/^[0-9]{1,200}$/),expectedItemId:z.string().regex(/^[0-9]{1,200}$/),expectedTaxCodeId:z.string().regex(/^[0-9]{1,200}$/),taxVerificationReason:z.string().trim().min(1).max(1000),approvalReason:z.string().trim().min(1).max(1000)}).strict();
 export async function queueQuickBooksInvoiceExport(context:PlatformAuthorizationContext,input:z.infer<typeof approval>){
  requirePlatformAuthorization(context,{permission:"platform.subscription.manage"});
  if(process.env.QBO_SANDBOX_AUTHORIZATION_ENABLED!=="true")throw new Error("Sandbox authorization disabled");
@@ -25,8 +25,8 @@ export async function queueQuickBooksInvoiceExport(context:PlatformAuthorization
  const job=jobs[0];
  if(!job)throw new Error("Invoice export request already exists");
  const count=await tx.$executeRaw`
- INSERT INTO "CommercialAccountingInvoiceExportApproval" ("jobId","invoiceId","externalCustomerId","externalItemId","invoiceNumber","currency","amountCents","issuedAt","dueAt","taxTreatment","taxVerificationReason","approvalReason","approvedByIdentityId")
- SELECT ${job.id}::uuid,i."id",${v.expectedCustomerId},${v.expectedItemId},i."invoiceNumber",i."currency",i."baseAmountCents",i."issuedAt",i."dueAt",'NON_TAXABLE_CONFIRMED',${v.taxVerificationReason},${v.approvalReason},${context.platformIdentityId}::uuid
+ INSERT INTO "CommercialAccountingInvoiceExportApproval" ("jobId","invoiceId","externalCustomerId","externalItemId","externalTaxCodeId","invoiceNumber","currency","amountCents","issuedAt","dueAt","taxTreatment","taxVerificationReason","approvalReason","approvedByIdentityId")
+ SELECT ${job.id}::uuid,i."id",${v.expectedCustomerId},${v.expectedItemId},${v.expectedTaxCodeId},i."invoiceNumber",i."currency",i."baseAmountCents",i."issuedAt",i."dueAt",'NON_TAXABLE_CONFIRMED',${v.taxVerificationReason},${v.approvalReason},${context.platformIdentityId}::uuid
  FROM "CommercialInvoice" i WHERE i."id"=${v.invoiceId}::uuid AND i."invoiceNumber"::text=${v.expectedInvoiceNumber} AND i."baseAmountCents"=${v.expectedAmountCents}
  `;
  if(count!==1)throw new Error("Invoice changed since review");
