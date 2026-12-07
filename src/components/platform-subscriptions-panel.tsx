@@ -376,7 +376,7 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
       <h3>Customer commercial accounts</h3>
       <CustomerBillingDashboard customers={customers} />
       <AccountsReceivableAgingReport />
-      <QuickBooksConnectionPanel canManage={canManage} />
+      <QuickBooksConnectionPanel canManage={canManage} customers={customers} />
       <CommercialInvoiceRegister canManage={canManage} />
       <details>
         <summary>Preview contract billing schedules</summary>
@@ -1040,7 +1040,7 @@ function AccountsReceivableAgingReport(){
 }
 
 type QuickBooksConnection={id:string;environment:string;realmId:string;status:string;accessExpiresAt:string|null;refreshExpiresAt:string|null};
-function QuickBooksConnectionPanel({canManage}:{canManage:boolean}){
+function QuickBooksConnectionPanel({canManage,customers}:{canManage:boolean;customers:QuickBooksLocalCustomer[]}){
  const [rows,setRows]=useState<QuickBooksConnection[]|null>(null);
  const [enabled,setEnabled]=useState(false);
  const [busy,setBusy]=useState(false);
@@ -1089,6 +1089,7 @@ function QuickBooksConnectionPanel({canManage}:{canManage:boolean}){
     <p><strong>{row.environment} · Company {row.realmId}</strong> — {row.status.replaceAll("_"," ")}</p>
     <p>Access expiry: {row.accessExpiresAt?new Date(row.accessExpiresAt).toLocaleString():"—"}; refresh expiry: {row.refreshExpiresAt?new Date(row.refreshExpiresAt).toLocaleString():"—"}</p>
     {canManage&&row.environment==="SANDBOX"&&row.status!=="DISCONNECTED"&&<button type="button" disabled={busy} onClick={()=>{setSelected(row.id);setReason("");}}>Disconnect company</button>}
+    {row.environment==="SANDBOX"&&<QuickBooksCustomerMappingPanel connectionId={row.id} customers={customers} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     {selected===row.id&&<form onSubmit={event=>{event.preventDefault();void run("disconnect");}}>
      <p>Revoke authorization for this company. Historical mappings remain.</p>
      <label>Disconnection reason <textarea required maxLength={1000} value={reason} disabled={busy} onChange={event=>setReason(event.target.value)}/></label>
@@ -1098,4 +1099,85 @@ function QuickBooksConnectionPanel({canManage}:{canManage:boolean}){
    </div>)}
   </div>}
  </section>;
+}
+
+type QuickBooksLocalCustomer={id:string;displayName:string;accountCode:string};
+type QuickBooksExternalCustomer={id:string;displayName:string};
+type QuickBooksCustomerMapping={customerAccountId:string;externalCustomerId:string;createdAt:string};
+function QuickBooksCustomerMappingPanel({connectionId,customers,canManage}:{connectionId:string;customers:QuickBooksLocalCustomer[];canManage:boolean}){
+ const [local,setLocal]=useState("");
+ const [term,setTerm]=useState("");
+ const [results,setResults]=useState<QuickBooksExternalCustomer[]>([]);
+ const [chosen,setChosen]=useState("");
+ const [reason,setReason]=useState("");
+ const [mappings,setMappings]=useState<QuickBooksCustomerMapping[]|null>(null);
+ const [truncated,setTruncated]=useState(false);
+ const [searchTruncated,setSearchTruncated]=useState(false);
+ const [busy,setBusy]=useState(false);
+ const [notice,setNotice]=useState("");
+ const inFlight=useRef(false);
+ const endpoint="/api/platform/accounting/quickbooks/customers";
+ const match=results.find(item=>item.id===chosen);
+ const localCustomer=customers.find(item=>item.id===local);
+ function clearSelection(){setResults([]);setChosen("");setReason("");setSearchTruncated(false);}
+ async function loadMappings(){
+  setMappings(null);
+  const response=await fetch(endpoint+"?"+new URLSearchParams({connectionId}),{credentials:"same-origin",cache:"no-store"});
+  const body=await response.json();
+  if(!response.ok||!Array.isArray(body.data))throw new Error("Unavailable");
+  setMappings(body.data);setTruncated(body.truncated===true);
+ }
+ async function run(action:"history"|"search"|"map"){
+  if(inFlight.current)return;
+  inFlight.current=true;setBusy(true);setNotice("");
+  try{
+   if(action==="history"){clearSelection();await loadMappings();}
+   if(action==="search"&&canManage&&localCustomer&&term.trim().length>=2){
+    clearSelection();
+    const response=await fetch(endpoint+"?"+new URLSearchParams({connectionId,search:term.trim()}),{credentials:"same-origin",cache:"no-store"});
+    const body=await response.json();
+    if(!response.ok||!Array.isArray(body.data))throw new Error("Unavailable");
+    setResults(body.data);setSearchTruncated(body.truncated===true);
+    if(body.data.length===0)setNotice("No matching active QuickBooks customers.");
+   }
+   if(action==="map"&&canManage&&localCustomer&&match&&reason.trim()){
+    const result=await submitWorkspaceChange(endpoint,{connectionId,customerAccountId:local,externalCustomerId:match.id,expectedDisplayName:match.displayName,reason:reason.trim()},"Mapping not confirmed.");
+    clearSelection();setLocal("");
+    setNotice(result.status==="saved"?"Customer mapping saved.":"Mapping not confirmed. Review the register before retrying.");
+    await loadMappings();
+   }
+  }catch{clearSelection();setNotice("QuickBooks customer operation unavailable or unconfirmed. Refresh the mapping register before retrying.");}
+  finally{inFlight.current=false;setBusy(false);}
+ }
+ return <details>
+  <summary>Customer mappings</summary>
+  <button type="button" disabled={busy} onClick={()=>void run("history")}>Refresh mapping register</button>
+  {notice&&<p role="status">{notice}</p>}
+  {mappings&&<div>
+   {truncated&&<p>Showing the first 500 mappings.</p>}
+   {mappings.length===0&&<p>No saved mappings.</p>}
+   {mappings.map(item=><p key={item.customerAccountId}>{customers.find(c=>c.id===item.customerAccountId)?.displayName??item.customerAccountId} — QuickBooks customer {item.externalCustomerId}</p>)}
+  </div>}
+  {canManage&&<div>
+   <label>Trace QMS customer <select disabled={busy} value={local} onChange={event=>{setLocal(event.target.value);setTerm("");clearSelection();}}>
+    <option value="">Select customer</option>
+    {customers.map(c=><option key={c.id} value={c.id}>{c.displayName} · {c.accountCode}</option>)}
+   </select></label>
+   <form onSubmit={event=>{event.preventDefault();void run("search");}}>
+    <label>QuickBooks customer name <input disabled={busy||!local} value={term} maxLength={100} onChange={event=>{setTerm(event.target.value);clearSelection();}}/></label>
+    <button type="submit" disabled={busy||!local||term.trim().length<2}>Search QuickBooks customers</button>
+   </form>
+   {searchTruncated&&<p>More matches exist. Refine the search.</p>}
+   {results.length>0&&<label>Matching QuickBooks customer <select disabled={busy} value={chosen} onChange={event=>{setChosen(event.target.value);setReason("");}}>
+    <option value="">Select match</option>
+    {results.map(c=><option key={c.id} value={c.id}>{c.displayName} · {c.id}</option>)}
+   </select></label>}
+   {match&&localCustomer&&<form onSubmit={event=>{event.preventDefault();void run("map");}}>
+    <p>Confirm association: {localCustomer.displayName} ({localCustomer.accountCode}) → {match.displayName} ({match.id}). This does not create or edit a QuickBooks customer.</p>
+    <label>Mapping reason <textarea required maxLength={1000} disabled={busy} value={reason} onChange={event=>setReason(event.target.value)}/></label>
+    <button type="submit" disabled={busy||!reason.trim()}>Confirm customer mapping</button>
+    <button type="button" disabled={busy} onClick={clearSelection}>Cancel mapping</button>
+   </form>}
+  </div>}
+ </details>;
 }
