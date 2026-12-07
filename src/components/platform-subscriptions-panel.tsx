@@ -1093,7 +1093,7 @@ function QuickBooksConnectionPanel({canManage,customers}:{canManage:boolean;cust
     {row.environment==="SANDBOX"&&<QuickBooksInvoiceReadinessPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     {row.environment==="SANDBOX"&&<QuickBooksTaxCodePanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     {row.environment==="SANDBOX"&&<QuickBooksTaxPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
-    {row.environment==="SANDBOX"&&<QuickBooksInvoiceExportRegister key={row.id} connectionId={row.id} />}
+    {row.environment==="SANDBOX"&&<QuickBooksInvoiceExportRegister key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     {row.environment==="SANDBOX"&&<QuickBooksItemPanel connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     {row.environment==="SANDBOX"&&<QuickBooksCustomerExportPanel connectionId={row.id} customers={customers} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     {selected===row.id&&<form onSubmit={event=>{event.preventDefault();void run("disconnect");}}>
@@ -1479,27 +1479,43 @@ function QuickBooksInvoiceApproval({connectionId,readiness,disabled,onRefresh}:{
   {submitted&&<button type="button" disabled={disabled||busy} onClick={()=>void onRefresh()}>Refresh invoice readiness</button>}
  </form>;
 }
-type InvoiceExportRegisterRow={id:string;requestId:string;invoiceNumber:string;amountCents:number;currency:string;externalCustomerId:string;externalItemId:string;externalTaxCodeId:string|null;status:string;approvedAt:string;updatedAt:string;lastErrorCode:string|null};
-function QuickBooksInvoiceExportRegister({connectionId}:{connectionId:string}){
+type InvoiceExportRegisterRow={id:string;requestId:string;invoiceNumber:string;amountCents:number;currency:string;externalCustomerId:string;externalItemId:string;externalTaxCodeId:string|null;status:string;approvedAt:string;updatedAt:string;lastErrorCode:string|null;externalInvoiceId:string|null};
+function QuickBooksInvoiceExportRegister({connectionId,canManage}:{connectionId:string;canManage:boolean}){
  const [rows,setRows]=useState<InvoiceExportRegisterRow[]|null>(null);
  const [busy,setBusy]=useState(false);
  const [error,setError]=useState("");
  const [truncated,setTruncated]=useState(false);
+ const [enabled,setEnabled]=useState(false);
+ const [selected,setSelected]=useState("");
+ const [confirmed,setConfirmed]=useState(false);
+ const [notice,setNotice]=useState("");
  const inFlight=useRef(false);
  async function load(){
   if(inFlight.current)return;
-  inFlight.current=true;setBusy(true);setRows(null);setError("");setTruncated(false);
+  inFlight.current=true;setBusy(true);setRows(null);setError("");setTruncated(false);setEnabled(false);setSelected("");setConfirmed(false);
   try{
    const response=await fetch("/api/platform/accounting/quickbooks/invoice-exports?"+new URLSearchParams({connectionId}),{credentials:"same-origin",cache:"no-store"});
    const body=await response.json();
    if(!response.ok||!Array.isArray(body.data))throw new Error("Unavailable");
-   setRows(body.data);setTruncated(body.truncated===true);
+   setRows(body.data);setTruncated(body.truncated===true);setEnabled(body.executionEnabled===true);
   }catch{setError("Invoice export register unavailable. Refresh to retry.");}
   finally{inFlight.current=false;setBusy(false);}
  }
+ async function execute(){
+  if(inFlight.current||!canManage||!enabled||!confirmed||!rows?.some(r=>r.id===selected&&r.status==="PENDING"&&r.externalTaxCodeId&&!r.externalInvoiceId))return;
+  inFlight.current=true;setBusy(true);setNotice("");setConfirmed(false);setSelected("");setRows(null);setEnabled(false);
+  try{
+   const response=await fetch("/api/platform/accounting/quickbooks/invoice-exports",{method:"PATCH",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"EXECUTE",jobId:selected,confirmed:true})});
+   const body=await response.json();
+   setNotice(response.ok&&body.data?.status==="SUCCEEDED"?"Sandbox invoice created and mapped.":response.ok&&body.data?.status==="REVIEW_REQUIRED"?"Invoice requires manual review. Do not retry.":"Execution outcome not confirmed. Refresh and reconcile before any further action.");
+  }catch{setNotice("Execution outcome not confirmed. Refresh and reconcile before any further action.");}
+  finally{inFlight.current=false;setBusy(false);}
+  await load();
+ }
  return <details>
   <summary>Invoice export request register</summary>
-  <p>External execution is disabled. Approved requests are retained for future synchronization.</p>
+  <p>{enabled?"Sandbox execution enabled. Transmission creates an external sandbox invoice.":"External execution is disabled or status has not been loaded."}</p>
+  {notice&&<p role="status">{notice}</p>}
   <button type="button" disabled={busy} onClick={()=>void load()}>Refresh export requests</button>
   {error&&<p role="alert">{error}</p>}
   {truncated&&<p>Showing the latest 500 requests.</p>}
@@ -1508,6 +1524,14 @@ function QuickBooksInvoiceExportRegister({connectionId}:{connectionId:string}){
    <p>{money(row.currency,row.amountCents)} · Customer {row.externalCustomerId} · Service item {row.externalItemId} · Approved tax code {row.externalTaxCodeId??"Missing — review required"}</p>
    <p>Approved: {row.approvedAt} · Updated: {row.updatedAt}</p>
    <p>Request: {row.requestId}{row.lastErrorCode?" · "+row.lastErrorCode:""}</p>
+   {row.externalInvoiceId&&<p>QuickBooks invoice ID: {row.externalInvoiceId}</p>}
+   {row.status==="REVIEW_REQUIRED"&&<p>Manual reconciliation required. Do not retry.</p>}
+   {canManage&&enabled&&row.status==="PENDING"&&row.externalTaxCodeId&&!row.externalInvoiceId&&<div>
+    <button type="button" disabled={busy} onClick={()=>{setSelected(row.id);setConfirmed(false);}}>Review sandbox transmission</button>
+    {selected===row.id&&<div><label><input type="checkbox" checked={confirmed} disabled={busy} onChange={e=>setConfirmed(e.target.checked)}/> Confirm creation of this invoice in QuickBooks sandbox.</label>
+    <button type="button" disabled={busy||!confirmed} onClick={()=>void execute()}>Create sandbox invoice</button>
+    <button type="button" disabled={busy} onClick={()=>{setSelected("");setConfirmed(false);}}>Cancel</button></div>}
+   </div>}
   </div>)}</div>}
  </details>;
 }
