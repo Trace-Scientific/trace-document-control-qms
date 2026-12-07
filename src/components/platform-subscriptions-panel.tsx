@@ -514,7 +514,7 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
           <label>Decision<select name="decision" required defaultValue=""><option value="">Select decision</option><option value="ENABLE">Enable</option><option value="DISABLE">Disable</option></select></label>
           <label>Effective from (local time)<input name="effectiveFrom" type="datetime-local" required /></label>
           <label>Effective until (optional, local time)<input name="effectiveTo" type="datetime-local" /></label>
-          <label>Reason<textarea name="reason" required maxLength={1000} /></label>
+          <label>Reason for this entitlement override<textarea name="reason" required maxLength={1000} /></label>
           <button type="submit">Create entitlement override</button>
         </fieldset>
       </form>}
@@ -527,7 +527,7 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
           <form onSubmit={event => { event.preventDefault(); void revokeOverride(item, event.currentTarget); }}>
             <fieldset disabled={busy || refreshRequired}>
               <legend>Revoke {item.featureName} override</legend>
-              <label>Reason<textarea name="reason" required maxLength={1000} /></label>
+              <label>Reason for revoking this entitlement override<textarea name="reason" required maxLength={1000} /></label>
               <button type="submit">Confirm revocation</button>{" "}
               <button type="button" onClick={() => setRevokingOverrideId("")}>Back</button>
             </fieldset>
