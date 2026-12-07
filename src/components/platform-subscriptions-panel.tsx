@@ -1090,6 +1090,7 @@ function QuickBooksConnectionPanel({canManage,customers}:{canManage:boolean;cust
     <p>Access expiry: {row.accessExpiresAt?new Date(row.accessExpiresAt).toLocaleString():"—"}; refresh expiry: {row.refreshExpiresAt?new Date(row.refreshExpiresAt).toLocaleString():"—"}</p>
     {canManage&&row.environment==="SANDBOX"&&row.status!=="DISCONNECTED"&&<button type="button" disabled={busy} onClick={()=>{setSelected(row.id);setReason("");}}>Disconnect company</button>}
     {row.environment==="SANDBOX"&&<QuickBooksCustomerMappingPanel connectionId={row.id} customers={customers} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
+    {row.environment==="SANDBOX"&&<QuickBooksCustomerExportPanel connectionId={row.id} customers={customers} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     {selected===row.id&&<form onSubmit={event=>{event.preventDefault();void run("disconnect");}}>
      <p>Revoke authorization for this company. Historical mappings remain.</p>
      <label>Disconnection reason <textarea required maxLength={1000} value={reason} disabled={busy} onChange={event=>setReason(event.target.value)}/></label>
@@ -1178,6 +1179,75 @@ function QuickBooksCustomerMappingPanel({connectionId,customers,canManage}:{conn
     <button type="submit" disabled={busy||!reason.trim()}>Confirm customer mapping</button>
     <button type="button" disabled={busy} onClick={clearSelection}>Cancel mapping</button>
    </form>}
+  </div>}
+ </details>;
+}
+
+type CustomerExportJob={id:string;sourceKey:string;requestId:string;status:string;attemptCount:number;lastErrorCode:string|null;updatedAt:string};
+function QuickBooksCustomerExportPanel({connectionId,customers,canManage}:{connectionId:string;customers:QuickBooksLocalCustomer[];canManage:boolean}){
+ const [rows,setRows]=useState<CustomerExportJob[]|null>(null);
+ const [truncated,setTruncated]=useState(false);
+ const [customer,setCustomer]=useState("");
+ const [reason,setReason]=useState("");
+ const [confirm,setConfirm]=useState("");
+ const [busy,setBusy]=useState(false);
+ const [notice,setNotice]=useState("");
+ const inFlight=useRef(false);
+ const endpoint="/api/platform/accounting/quickbooks/customer-exports";
+ async function load(){
+  setRows(null);setConfirm("");
+  const response=await fetch(endpoint+"?"+new URLSearchParams({connectionId}),{credentials:"same-origin",cache:"no-store"});
+  const body=await response.json();
+  if(!response.ok||!Array.isArray(body.data))throw new Error("Unavailable");
+  setRows(body.data);setTruncated(body.truncated===true);
+ }
+ async function run(action:"refresh"|"queue"|"execute"){
+  if(inFlight.current)return;
+  if(action!=="refresh"&&!canManage)return;
+  inFlight.current=true;setBusy(true);setNotice("");
+  try{
+   if(action==="queue"&&customers.some(c=>c.id===customer)&&reason.trim()){
+    const result=await submitWorkspaceChange(endpoint,{action:"QUEUE",connectionId,customerAccountId:customer,reason:reason.trim()},"Export approval not confirmed.");
+    setNotice(result.status==="saved"?"Export request recorded. Execution requires separate confirmation.":"Approval not confirmed. Review the register before retrying.");
+    setCustomer("");setReason("");
+   }
+   if(action==="execute"&&rows?.some(row=>row.id===confirm&&row.status==="PENDING")){
+    const response=await fetch(endpoint,{method:"POST",credentials:"same-origin",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"EXECUTE",jobId:confirm})});
+    const body=await response.json();
+    setNotice(response.ok&&body.data?.status==="SUCCEEDED"?"Customer export completed. Refresh the mapping register.":response.ok&&body.data?.status==="REVIEW_REQUIRED"?"Review required. Do not repeat the external creation request.":"Execution not confirmed. Review the register before taking further action.");
+   }
+   await load();
+  }catch{setRows(null);setConfirm("");setNotice("Operation unavailable or unconfirmed. Refresh the register before taking further action.");}
+  finally{inFlight.current=false;setBusy(false);}
+ }
+ return <details>
+  <summary>Customer export requests</summary>
+  <p>Sandbox only. Approval records a request; execution separately sends the customer display name to QuickBooks.</p>
+  <button type="button" disabled={busy} onClick={()=>void run("refresh")}>Refresh export register</button>
+  {notice&&<p role="status">{notice}</p>}
+  {canManage&&<form onSubmit={event=>{event.preventDefault();void run("queue");}}>
+   <label>Customer to export <select required disabled={busy} value={customer} onChange={event=>{setCustomer(event.target.value);setReason("");setConfirm("");}}>
+    <option value="">Select customer</option>
+    {customers.map(c=><option key={c.id} value={c.id}>{c.displayName} · {c.accountCode}</option>)}
+   </select></label>
+   <label>Export approval reason <textarea required maxLength={1000} disabled={busy} value={reason} onChange={event=>setReason(event.target.value)}/></label>
+   <button type="submit" disabled={busy||!customer||!reason.trim()}>Approve export request</button>
+  </form>}
+  {rows&&<div>
+   {truncated&&<p>Showing the first 500 requests.</p>}
+   {rows.length===0&&<p>No customer export requests.</p>}
+   {rows.map(job=><div key={job.id}>
+    <p><strong>{customers.find(c=>c.id===job.sourceKey)?.displayName??job.sourceKey}</strong> — {job.status.replaceAll("_"," ")}</p>
+    <p>Request {job.requestId} · Attempts {job.attemptCount} · Updated {new Date(job.updatedAt).toLocaleString()}</p>
+    {job.lastErrorCode&&<p>{job.lastErrorCode.replaceAll("_"," ")}</p>}
+    {job.status==="REVIEW_REQUIRED"&&<p role="alert">Verify the customer in QuickBooks before any further action. Automatic retry is disabled.</p>}
+    {canManage&&job.status==="PENDING"&&<button type="button" disabled={busy} onClick={()=>setConfirm(job.id)}>Review execution</button>}
+    {canManage&&job.status==="PENDING"&&confirm===job.id&&<div>
+     <p>Confirm sending this customer to the connected QuickBooks sandbox. An existing customer candidate will require review.</p>
+     <button type="button" disabled={busy} onClick={()=>void run("execute")}>Confirm export execution</button>
+     <button type="button" disabled={busy} onClick={()=>setConfirm("")}>Cancel</button>
+    </div>}
+   </div>)}
   </div>}
  </details>;
 }
