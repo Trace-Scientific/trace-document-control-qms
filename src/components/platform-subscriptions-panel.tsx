@@ -1090,8 +1090,9 @@ function QuickBooksConnectionPanel({canManage,customers}:{canManage:boolean;cust
     <p>Access expiry: {row.accessExpiresAt?new Date(row.accessExpiresAt).toLocaleString():"—"}; refresh expiry: {row.refreshExpiresAt?new Date(row.refreshExpiresAt).toLocaleString():"—"}</p>
     {canManage&&row.environment==="SANDBOX"&&row.status!=="DISCONNECTED"&&<button type="button" disabled={busy} onClick={()=>{setSelected(row.id);setReason("");}}>Disconnect company</button>}
     {row.environment==="SANDBOX"&&<QuickBooksCustomerMappingPanel connectionId={row.id} customers={customers} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
-    {row.environment==="SANDBOX"&&<QuickBooksInvoiceReadinessPanel key={row.id} connectionId={row.id} />}
+    {row.environment==="SANDBOX"&&<QuickBooksInvoiceReadinessPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     {row.environment==="SANDBOX"&&<QuickBooksTaxPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
+    {row.environment==="SANDBOX"&&<QuickBooksInvoiceExportRegister key={row.id} connectionId={row.id} />}
     {row.environment==="SANDBOX"&&<QuickBooksItemPanel connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     {row.environment==="SANDBOX"&&<QuickBooksCustomerExportPanel connectionId={row.id} customers={customers} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     {selected===row.id&&<form onSubmit={event=>{event.preventDefault();void run("disconnect");}}>
@@ -1322,8 +1323,8 @@ function QuickBooksItemPanel({connectionId,canManage}:{connectionId:string;canMa
  </details>;
 }
 
-type InvoiceExportReadiness={id:string;preparationEligible:boolean;blockers:string[];executionEnabled:boolean;executionBlockers:string[];invoice:{invoiceNumber:string;externalInvoiceId:string|null;jobStatus:string|null}};
-function QuickBooksInvoiceReadinessPanel({connectionId}:{connectionId:string}){
+type InvoiceExportReadiness={id:string;preparationEligible:boolean;blockers:string[];executionEnabled:boolean;executionBlockers:string[];invoice:{invoiceNumber:string;externalInvoiceId:string|null;jobStatus:string|null;baseAmountCents:number;currency:string;externalCustomerId:string|null;externalItemId:string|null}};
+function QuickBooksInvoiceReadinessPanel({connectionId,canManage}:{connectionId:string;canManage:boolean}){
  const [search,setSearch]=useState("");
  const [applied,setApplied]=useState("");
  const [offset,setOffset]=useState(0);
@@ -1383,6 +1384,8 @@ function QuickBooksInvoiceReadinessPanel({connectionId}:{connectionId:string}){
    <p>External execution: {result.executionEnabled?"Enabled":"Disabled"}</p>
    <ul>{result.executionBlockers.map(code=><li key={code}>{labels[code]??code}</li>)}</ul>
    <p>Point-in-time inspection; refresh before any future export approval.</p>
+   {canManage&&result.preparationEligible&&<QuickBooksInvoiceApproval key={result.id} connectionId={connectionId} readiness={result} disabled={busy} onRefresh={inspect}/>}
+
   </div>}
  </details>;
 }
@@ -1440,5 +1443,70 @@ function QuickBooksTaxPanel({connectionId,canManage}:{connectionId:string;canMan
     </fieldset>
    </form>}
   </div>}
+ </details>;
+}
+
+function QuickBooksInvoiceApproval({connectionId,readiness,disabled,onRefresh}:{connectionId:string;readiness:InvoiceExportReadiness;disabled:boolean;onRefresh:()=>Promise<void>}){
+ const [tax,setTax]=useState("");
+ const [reason,setReason]=useState("");
+ const [confirmed,setConfirmed]=useState(false);
+ const [busy,setBusy]=useState(false);
+ const [notice,setNotice]=useState("");
+ const [submitted,setSubmitted]=useState(false);
+ const inFlight=useRef(false);
+ const i=readiness.invoice;
+ return <form onSubmit={async event=>{
+  event.preventDefault();
+  if(disabled||inFlight.current||submitted||!confirmed||!tax.trim()||!reason.trim()||!i.externalCustomerId||!i.externalItemId)return;
+  inFlight.current=true;setBusy(true);setNotice("");
+  try{
+   const result=await submitWorkspaceChange("/api/platform/accounting/quickbooks/invoice-exports",{connectionId,invoiceId:readiness.id,expectedInvoiceNumber:i.invoiceNumber,expectedAmountCents:i.baseAmountCents,expectedCustomerId:i.externalCustomerId,expectedItemId:i.externalItemId,taxVerificationReason:tax.trim(),approvalReason:reason.trim()},"Export approval not confirmed.");
+   setSubmitted(true);
+   setNotice(result.status==="saved"?"Export request queued. No external invoice created.":"Approval not confirmed. Inspect readiness and the export register before retrying.");
+  }catch{setSubmitted(true);setNotice("Approval outcome unconfirmed. Inspect readiness before retrying.");}
+  finally{inFlight.current=false;setBusy(false);}
+ }}>
+  <fieldset disabled={disabled||busy||submitted}>
+   <legend>Approve sandbox invoice export</legend>
+   <p>Invoice {i.invoiceNumber} · {money(i.currency,i.baseAmountCents)} · Customer {i.externalCustomerId} · Service item {i.externalItemId}</p>
+   <label>Invoice-level non-taxable verification and supporting basis <textarea required maxLength={1000} value={tax} onChange={e=>{setTax(e.target.value);setConfirmed(false);}}/></label>
+   <label>Approval reason <textarea required maxLength={1000} value={reason} onChange={e=>{setReason(e.target.value);setConfirmed(false);}}/></label>
+   <label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I confirm the invoice details and sandbox tax verification.</label>
+   <button type="submit" disabled={!confirmed||!tax.trim()||!reason.trim()}>Approve and queue export</button>
+  </fieldset>
+  {notice&&<p role="status">{notice}</p>}
+  {submitted&&<button type="button" disabled={disabled||busy} onClick={()=>void onRefresh()}>Refresh invoice readiness</button>}
+ </form>;
+}
+type InvoiceExportRegisterRow={id:string;requestId:string;invoiceNumber:string;amountCents:number;currency:string;externalCustomerId:string;externalItemId:string;status:string;approvedAt:string;updatedAt:string;lastErrorCode:string|null};
+function QuickBooksInvoiceExportRegister({connectionId}:{connectionId:string}){
+ const [rows,setRows]=useState<InvoiceExportRegisterRow[]|null>(null);
+ const [busy,setBusy]=useState(false);
+ const [error,setError]=useState("");
+ const [truncated,setTruncated]=useState(false);
+ const inFlight=useRef(false);
+ async function load(){
+  if(inFlight.current)return;
+  inFlight.current=true;setBusy(true);setRows(null);setError("");setTruncated(false);
+  try{
+   const response=await fetch("/api/platform/accounting/quickbooks/invoice-exports?"+new URLSearchParams({connectionId}),{credentials:"same-origin",cache:"no-store"});
+   const body=await response.json();
+   if(!response.ok||!Array.isArray(body.data))throw new Error("Unavailable");
+   setRows(body.data);setTruncated(body.truncated===true);
+  }catch{setError("Invoice export register unavailable. Refresh to retry.");}
+  finally{inFlight.current=false;setBusy(false);}
+ }
+ return <details>
+  <summary>Invoice export request register</summary>
+  <p>External execution is disabled. Approved requests are retained for future synchronization.</p>
+  <button type="button" disabled={busy} onClick={()=>void load()}>Refresh export requests</button>
+  {error&&<p role="alert">{error}</p>}
+  {truncated&&<p>Showing the latest 500 requests.</p>}
+  {rows&&<div>{rows.length===0?<p>No approved requests.</p>:rows.map(row=><div key={row.id}>
+   <strong>Invoice {row.invoiceNumber} · {row.status}</strong>
+   <p>{money(row.currency,row.amountCents)} · Customer {row.externalCustomerId} · Service item {row.externalItemId}</p>
+   <p>Approved: {row.approvedAt} · Updated: {row.updatedAt}</p>
+   <p>Request: {row.requestId}{row.lastErrorCode?" · "+row.lastErrorCode:""}</p>
+  </div>)}</div>}
  </details>;
 }
