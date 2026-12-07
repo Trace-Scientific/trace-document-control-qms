@@ -101,6 +101,27 @@ const SUBSCRIPTION_TRANSITIONS: Readonly<Record<SubscriptionStatus, readonly Sub
 import { billingSchedule } from "./billing-schedule";
 
 export class SubscriptionCatalogService {
+  async reverseInvoiceCredit(context:PlatformAuthorizationContext,input:{creditId:string;reason:string}) {
+    requirePlatformAuthorization(context,{permission:"platform.subscription.manage"});
+    validateReason(input.reason);
+    return db.$transaction(async tx=>{
+      const credits=await tx.$queryRaw<Array<{id:string;invoiceId:string;amountCents:number}>>(Prisma.sql`
+        SELECT c."id",c."invoiceId",c."amountCents" FROM "CommercialInvoiceCredit" c JOIN "CommercialInvoice" i ON i."id"=c."invoiceId"
+        WHERE c."id"=${input.creditId}::uuid AND i."status"='ISSUED' FOR UPDATE OF i
+      `);
+      if(!credits.length) throw new SubscriptionValidationError("Credit on issued invoice required");
+      const credit=credits[0];
+      const rows=await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`
+        INSERT INTO "CommercialCreditReversal" ("creditId","reason","createdByIdentityId")
+        VALUES (${credit.id}::uuid,${input.reason.trim()},${context.platformIdentityId}::uuid)
+        ON CONFLICT ("creditId") DO NOTHING RETURNING "id"
+      `);
+      if(!rows.length) throw new SubscriptionValidationError("Credit already reversed");
+      await writePlatformAudit(tx,context,"invoice.credit.reversed","CommercialCreditReversal",rows[0].id,input.reason,{creditId:credit.id,invoiceId:credit.invoiceId,amountCents:credit.amountCents});
+      return rows[0];
+    });
+  }
+
   async recordInvoiceCredit(context:PlatformAuthorizationContext,input:{invoiceId:string;amountCents:number;reference:string;reason:string}) {
     requirePlatformAuthorization(context,{permission:"platform.subscription.manage"});
     validateReason(input.reason);
@@ -124,7 +145,7 @@ export class SubscriptionCatalogService {
   async listInvoiceCredits(context:PlatformAuthorizationContext,invoiceId:string) {
     requirePlatformAuthorization(context,{permission:"platform.subscription.read"});
     return db.$queryRaw<Array<{id:string;amountCents:number;reference:string;reason:string;createdAt:Date}>>(Prisma.sql`
-      SELECT "id","amountCents","reference","reason","createdAt" FROM "CommercialInvoiceCredit" WHERE "invoiceId"=${invoiceId}::uuid ORDER BY "createdAt" DESC,"id" LIMIT 501
+      SELECT c."id",c."amountCents",c."reference",c."reason",c."createdAt",r."createdAt" AS "reversedAt",r."reason" AS "reversalReason" FROM "CommercialInvoiceCredit" c LEFT JOIN "CommercialCreditReversal" r ON r."creditId"=c."id" WHERE c."invoiceId"=${invoiceId}::uuid ORDER BY c."createdAt" DESC,c."id" LIMIT 501
     `);
   }
 
@@ -215,7 +236,7 @@ export class SubscriptionCatalogService {
     const pattern = "%" + search.replace(/[\\%_]/g, value => "\\" + value) + "%";
     return db.$queryRaw<Array<{id:string;invoiceNumber:string;customerName:string;customerCode:string;subscriptionId:string;periodStartsAt:Date;periodEndsAt:Date;currency:string;baseAmountCents:number;status:string;createdAt:Date}>>(Prisma.sql`
       SELECT i."id", i."invoiceNumber"::text, ca."displayName" AS "customerName", ca."accountCode" AS "customerCode",
-        i."subscriptionId", i."periodStartsAt", i."periodEndsAt", i."currency", i."baseAmountCents", i."status", i."createdAt", i."issuedAt", i."dueAt", i."voidedAt", COALESCE((SELECT SUM(p."amountCents") FROM "CommercialPayment" p WHERE p."invoiceId" = i."id" AND NOT EXISTS (SELECT 1 FROM "CommercialPaymentReversal" r WHERE r."paymentId" = p."id")),0)::integer AS "paidCents", COALESCE((SELECT SUM(c."amountCents") FROM "CommercialInvoiceCredit" c WHERE c."invoiceId"=i."id"),0)::integer AS "creditCents"
+        i."subscriptionId", i."periodStartsAt", i."periodEndsAt", i."currency", i."baseAmountCents", i."status", i."createdAt", i."issuedAt", i."dueAt", i."voidedAt", COALESCE((SELECT SUM(p."amountCents") FROM "CommercialPayment" p WHERE p."invoiceId" = i."id" AND NOT EXISTS (SELECT 1 FROM "CommercialPaymentReversal" r WHERE r."paymentId" = p."id")),0)::integer AS "paidCents", COALESCE((SELECT SUM(c."amountCents") FROM "CommercialInvoiceCredit" c WHERE c."invoiceId"=i."id" AND NOT EXISTS (SELECT 1 FROM "CommercialCreditReversal" r WHERE r."creditId"=c."id")),0)::integer AS "creditCents"
       FROM "CommercialInvoice" i JOIN "CustomerAccount" ca ON ca."id" = i."customerAccountId"
       WHERE ca."displayName" ILIKE ${pattern} OR ca."accountCode" ILIKE ${pattern} OR i."invoiceNumber"::text ILIKE ${pattern}
       ORDER BY i."invoiceNumber" DESC LIMIT 51 OFFSET ${offset}
