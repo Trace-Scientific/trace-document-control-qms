@@ -49,3 +49,29 @@ export async function mapQuickBooksCustomer(context:PlatformAuthorizationContext
  return {id:input.customerAccountId};
  });
 }
+
+export async function searchQuickBooksCustomers(context:PlatformAuthorizationContext,connectionId:string,search:string){
+ requirePlatformAuthorization(context,{permission:"platform.subscription.manage"});
+ uuid.parse(connectionId);
+ const term=z.string().trim().min(2).max(100).regex(/^[\p{L}\p{N} .,&-]+$/u).parse(search);
+ const rows=await db.$queryRaw<Array<{realmId:string}>>`
+ SELECT "realmId" FROM "CommercialAccountingConnection" WHERE "id"=${connectionId}::uuid AND "environment"='SANDBOX' AND "provider"='QUICKBOOKS_ONLINE'
+ `;
+ const realm=externalId.parse(rows[0]?.realmId);
+ const token=await getQuickBooksSandboxAccessToken(context,connectionId);
+ const url=new URL("https://sandbox-quickbooks.api.intuit.com/v3/company/"+realm+"/query");
+ url.searchParams.set("query","SELECT * FROM Customer WHERE Active = true AND DisplayName LIKE '%"+term+"%' MAXRESULTS 51");
+ const response=await fetch(url,{headers:{Authorization:"Bearer "+token,Accept:"application/json"},redirect:"error",cache:"no-store",signal:AbortSignal.timeout(15000)});
+ if(!response.ok)throw new Error("QuickBooks customer search unavailable");
+ const result=z.object({QueryResponse:z.object({Customer:z.array(z.object({Id:externalId,DisplayName:z.string(),Active:z.boolean()})).optional()})}).parse(await response.json());
+ const customers=result.QueryResponse.Customer??[];
+ return {data:customers.slice(0,50).filter(c=>c.Active).map(c=>({id:c.Id,displayName:c.DisplayName})),truncated:customers.length>50};
+}
+export async function listQuickBooksCustomerMappings(context:PlatformAuthorizationContext,connectionId:string){
+ requirePlatformAuthorization(context,{permission:"platform.subscription.read"});
+ uuid.parse(connectionId);
+ return db.$queryRaw<Array<{customerAccountId:string;externalCustomerId:string;createdAt:Date}>>`
+ SELECT "customerAccountId","externalCustomerId","createdAt" FROM "CommercialAccountingCustomerMap"
+ WHERE "connectionId"=${connectionId}::uuid ORDER BY "createdAt" DESC,"customerAccountId" LIMIT 501
+ `;
+}
