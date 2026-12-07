@@ -1090,6 +1090,7 @@ function QuickBooksConnectionPanel({canManage,customers}:{canManage:boolean;cust
     <p>Access expiry: {row.accessExpiresAt?new Date(row.accessExpiresAt).toLocaleString():"—"}; refresh expiry: {row.refreshExpiresAt?new Date(row.refreshExpiresAt).toLocaleString():"—"}</p>
     {canManage&&row.environment==="SANDBOX"&&row.status!=="DISCONNECTED"&&<button type="button" disabled={busy} onClick={()=>{setSelected(row.id);setReason("");}}>Disconnect company</button>}
     {row.environment==="SANDBOX"&&<QuickBooksCustomerMappingPanel connectionId={row.id} customers={customers} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
+    {row.environment==="SANDBOX"&&<QuickBooksItemPanel connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     {row.environment==="SANDBOX"&&<QuickBooksCustomerExportPanel connectionId={row.id} customers={customers} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     {selected===row.id&&<form onSubmit={event=>{event.preventDefault();void run("disconnect");}}>
      <p>Revoke authorization for this company. Historical mappings remain.</p>
@@ -1248,6 +1249,73 @@ function QuickBooksCustomerExportPanel({connectionId,customers,canManage}:{conne
      <button type="button" disabled={busy} onClick={()=>setConfirm("")}>Cancel</button>
     </div>}
    </div>)}
+  </div>}
+ </details>;
+}
+
+type AccountingServiceItem={id:string;name:string;incomeAccountId:string};
+type AccountingItemMapping={purpose:string;externalItemId:string;externalItemName:string;createdAt:string};
+function QuickBooksItemPanel({connectionId,canManage}:{connectionId:string;canManage:boolean}){
+ const [mapping,setMapping]=useState<AccountingItemMapping[]|null>(null);
+ const [items,setItems]=useState<AccountingServiceItem[]>([]);
+ const [selected,setSelected]=useState("");
+ const [reason,setReason]=useState("");
+ const [truncated,setTruncated]=useState(false);
+ const [busy,setBusy]=useState(false);
+ const [notice,setNotice]=useState("");
+ const inFlight=useRef(false);
+ const endpoint="/api/platform/accounting/quickbooks/items";
+ const chosen=items.find(item=>item.id===selected);
+ function clear(){setItems([]);setSelected("");setReason("");setTruncated(false);}
+ async function load(){
+  setMapping(null);clear();
+  const response=await fetch(endpoint+"?"+new URLSearchParams({connectionId}),{credentials:"same-origin",cache:"no-store"});
+  const body=await response.json();
+  if(!response.ok||!Array.isArray(body.data))throw new Error("Unavailable");
+  setMapping(body.data);
+ }
+ async function run(action:"load"|"discover"|"save"){
+  if(inFlight.current||action!=="load"&&!canManage)return;
+  inFlight.current=true;setBusy(true);setNotice("");
+  try{
+   if(action==="load")await load();
+   if(action==="discover"&&mapping?.length===0){
+    clear();
+    const response=await fetch(endpoint+"?"+new URLSearchParams({connectionId,discover:"true"}),{credentials:"same-origin",cache:"no-store"});
+    const body=await response.json();
+    if(!response.ok||!Array.isArray(body.data))throw new Error("Unavailable");
+    setItems(body.data);setTruncated(body.truncated===true);
+    if(!body.data.length)setNotice("No eligible active service items found.");
+   }
+   if(action==="save"&&mapping?.length===0&&chosen&&reason.trim()){
+    const result=await submitWorkspaceChange(endpoint,{connectionId,externalItemId:chosen.id,expectedName:chosen.name,reason:reason.trim()},"Configuration not confirmed.");
+    setNotice(result.status==="saved"?"Subscription service item saved.":"Configuration not confirmed. Review saved configuration before retrying.");
+    await load();
+   }
+  }catch{clear();setNotice("Accounting configuration unavailable or unconfirmed. Refresh before retrying.");}
+  finally{inFlight.current=false;setBusy(false);}
+ }
+ return <details>
+  <summary>Subscription accounting configuration</summary>
+  <p>Choose an existing QuickBooks service item for subscription charges. This does not create an income account or establish tax treatment.</p>
+  <button type="button" disabled={busy} onClick={()=>void run("load")}>Refresh accounting configuration</button>
+  {notice&&<p role="status">{notice}</p>}
+  {mapping&&<div>
+   {mapping.length===0?<p>No subscription service item configured.</p>:mapping.map(item=><p key={item.purpose}>{item.externalItemName} · QuickBooks item {item.externalItemId} · Configured {new Date(item.createdAt).toLocaleString()}</p>)}
+   {canManage&&mapping.length===0&&<div>
+    <button type="button" disabled={busy} onClick={()=>void run("discover")}>Discover active service items</button>
+    {truncated&&<p>Only the first 500 service items are shown.</p>}
+    {items.length>0&&<label>Subscription service item <select disabled={busy} value={selected} onChange={event=>{setSelected(event.target.value);setReason("");}}>
+     <option value="">Select service item</option>
+     {items.map(item=><option key={item.id} value={item.id}>{item.name} · Item {item.id} · Income account {item.incomeAccountId}</option>)}
+    </select></label>}
+    {chosen&&<form onSubmit={event=>{event.preventDefault();void run("save");}}>
+     <p>Confirm {chosen.name} (item {chosen.id}, income account {chosen.incomeAccountId}) for subscription charges. Verify the income account in QuickBooks before saving.</p>
+     <label>Configuration reason <textarea required maxLength={1000} disabled={busy} value={reason} onChange={event=>setReason(event.target.value)}/></label>
+     <button type="submit" disabled={busy||!reason.trim()}>Confirm subscription service item</button>
+     <button type="button" disabled={busy} onClick={()=>{setSelected("");setReason("");}}>Cancel</button>
+    </form>}
+   </div>}
   </div>}
  </details>;
 }
