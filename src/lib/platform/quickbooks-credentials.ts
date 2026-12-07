@@ -12,25 +12,34 @@ export async function registerQuickBooksSandboxConnection(context:PlatformAuthor
  const keyVersion=process.env.QBO_SANDBOX_KEY_VERSION;
  if(!encoded||!/^[A-Za-z0-9+/]{43}=$/.test(encoded)||!keyVersion||!/^[-A-Za-z0-9_.]{1,100}$/.test(keyVersion))throw new Error("QuickBooks encryption is not configured");
  const key=Buffer.from(encoded,"base64");
- const connectionId=randomUUID();
- const binding={environment:"SANDBOX" as const,connectionId,keyVersion};
- const access=encryptAccountingToken(tokens.accessToken,key,{...binding,kind:"access"});
- const refresh=encryptAccountingToken(tokens.refreshToken,key,{...binding,kind:"refresh"});
  if(!(tokens.accessExpiresAt.getTime()>Date.now()&&tokens.refreshExpiresAt.getTime()>=tokens.accessExpiresAt.getTime()))throw new Error("Invalid QuickBooks token expiry");
  return db.$transaction(async tx=>{
+  const candidate=randomUUID();
   const count=await tx.$executeRaw`
    INSERT INTO "CommercialAccountingConnection" ("id","provider","environment","realmId")
-   VALUES (${connectionId}::uuid,'QUICKBOOKS_ONLINE','SANDBOX',${realmId})
+   VALUES (${candidate}::uuid,'QUICKBOOKS_ONLINE','SANDBOX',${realmId})
    ON CONFLICT ("provider","environment","realmId") DO NOTHING
   `;
-  if(count!==1)throw new Error("QuickBooks company already registered; reconnect workflow required");
+  const rows=await tx.$queryRaw<Array<{id:string}>>`
+   SELECT "id" FROM "CommercialAccountingConnection"
+   WHERE "provider"='QUICKBOOKS_ONLINE' AND "environment"='SANDBOX' AND "realmId"=${realmId} FOR UPDATE
+  `;
+  const connectionId=rows[0]?.id;
+  if(!connectionId)throw new Error("QuickBooks company unavailable");
+  const existing=await tx.$queryRaw<Array<{connectionId:string}>>`
+   SELECT "connectionId" FROM "CommercialAccountingCredential" WHERE "connectionId"=${connectionId}::uuid FOR UPDATE
+  `;
+  if(existing.length)throw new Error("Disconnect existing credentials before reconnecting");
+  const binding={environment:"SANDBOX" as const,connectionId,keyVersion};
+  const access=encryptAccountingToken(tokens.accessToken,key,{...binding,kind:"access"});
+  const refresh=encryptAccountingToken(tokens.refreshToken,key,{...binding,kind:"refresh"});
   await tx.$executeRaw`
    INSERT INTO "CommercialAccountingCredential" ("connectionId","encryptedAccessToken","encryptedRefreshToken","keyVersion","accessExpiresAt","refreshExpiresAt")
    VALUES (${connectionId}::uuid,${access},${refresh},${keyVersion},${tokens.accessExpiresAt},${tokens.refreshExpiresAt})
   `;
   await tx.$executeRaw`
    INSERT INTO "PlatformAuditEvent" ("id","platformIdentityId","platformMembershipId","action","entityType","entityId","reason","metadata")
-   VALUES (gen_random_uuid(),${context.platformIdentityId}::uuid,${context.platformMembershipId}::uuid,'accounting.connection.registered','CommercialAccountingConnection',${connectionId}::uuid,'Sandbox OAuth authorization',${JSON.stringify({environment:"SANDBOX",provider:"QUICKBOOKS_ONLINE"})}::jsonb)
+   VALUES (gen_random_uuid(),${context.platformIdentityId}::uuid,${context.platformMembershipId}::uuid,${count===1?'accounting.connection.registered':'accounting.connection.reconnected'},'CommercialAccountingConnection',${connectionId}::uuid,'Sandbox OAuth authorization',${JSON.stringify({environment:"SANDBOX",provider:"QUICKBOOKS_ONLINE"})}::jsonb)
   `;
   return {id:connectionId};
  });
