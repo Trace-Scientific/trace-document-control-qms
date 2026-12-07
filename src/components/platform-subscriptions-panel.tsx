@@ -770,8 +770,10 @@ function CommercialInvoiceRegister({canManage}:{canManage:boolean}) {
 }
 
 function InvoicePaymentPanel({row,canManage,onRefresh}:{row:InvoiceRegisterRow;canManage:boolean;onRefresh:()=>Promise<void>}) {
-  const [history,setHistory] = useState<Array<{id:string;amountCents:number;receivedAt:string;method:string;reference:string}>|null>(null);
+  const [history,setHistory] = useState<Array<{id:string;amountCents:number;receivedAt:string;method:string;reference:string;reversedAt:string|null}>|null>(null);
   const [message,setMessage] = useState("");
+  const [reverseId,setReverseId] = useState<string|null>(null);
+  const [reverseReason,setReverseReason] = useState("");
   const [busy,setBusy] = useState(false);
   const [truncated,setTruncated] = useState(false);
   const [blocked,setBlocked] = useState(false);
@@ -790,8 +792,31 @@ function InvoicePaymentPanel({row,canManage,onRefresh}:{row:InvoiceRegisterRow;c
   return <details>
     <summary>Payment history and recording</summary>
     <button type="button" disabled={busy} onClick={()=>void loadHistory()}>Load payment history</button>
-    {history && <div>{history.length===0 && <p>No recorded payments.</p>}{history.map(payment=><p key={payment.id}>{payment.receivedAt} · {money(row.currency,payment.amountCents)} · {payment.method} · {payment.reference}</p>)}{truncated && <p>Showing latest 500 payments.</p>}</div>}
-    {canManage && row.status==="ISSUED" && row.paidCents<row.baseAmountCents && <form onSubmit={async event=>{
+    {history && <div>{history.length===0 && <p>No recorded payments.</p>}{history.map(payment=><div key={payment.id}>
+      <p>{payment.receivedAt} · {money(row.currency,payment.amountCents)} · {payment.method} · {payment.reference} · {payment.reversedAt ? "Reversed " + payment.reversedAt : "Recorded"}</p>
+      {canManage && row.status==="ISSUED" && !payment.reversedAt && (reverseId===payment.id ?
+        <form onSubmit={async event=>{
+          event.preventDefault();
+          if(inFlight.current || !canManage || blocked || !reverseReason.trim()) return;
+          inFlight.current=true;setBusy(true);setMessage("");
+          try {
+            const result=await submitWorkspaceChange("/api/platform/invoices/payments",{paymentId:payment.id,reason:reverseReason.trim()},"Payment reversal rejected.","PATCH");
+            if(result.status==="rejected"){setMessage(result.message);return;}
+            setBlocked(true);setReverseId(null);setReverseReason("");
+            setMessage(result.status==="saved"?"Payment reversed. No refund initiated.":"Reversal unconfirmed. Refresh and verify payment history.");
+            await onRefresh();
+          } finally {inFlight.current=false;setBusy(false);}
+        }}>
+          <fieldset disabled={busy||blocked}>
+            <legend>Reverse {money(row.currency,payment.amountCents)} payment</legend>
+            <p>This permanently reverses the full recorded payment. It does not send a refund.</p>
+            <label>Correction reason <textarea required maxLength={1000} value={reverseReason} onChange={event=>setReverseReason(event.target.value)}/></label>
+            <button type="submit" disabled={!reverseReason.trim()}>Confirm reversal</button>
+            <button type="button" onClick={()=>{setReverseId(null);setReverseReason("");}}>Cancel</button>
+          </fieldset>
+        </form> : <button type="button" disabled={busy||blocked||reverseId!==null} onClick={()=>{setReverseId(payment.id);setReverseReason("");setMessage("");}}>Reverse payment</button>)}
+      </div>)}{truncated && <p>Showing latest 500 payments.</p>}</div>}
+    {canManage && row.status==="ISSUED" && row.paidCents<row.baseAmountCents && reverseId===null && <form onSubmit={async event=>{
       event.preventDefault();
       if(inFlight.current || blocked || !canManage) return;
       const form=event.currentTarget;
