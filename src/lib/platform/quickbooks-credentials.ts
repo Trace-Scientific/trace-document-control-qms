@@ -72,3 +72,34 @@ export async function getQuickBooksSandboxAccessToken(context:PlatformAuthorizat
   return tokens.accessToken;
  },{maxWait:5000,timeout:25000});
 }
+
+export async function disconnectQuickBooksSandbox(context:PlatformAuthorizationContext,connectionId:string,reason:string){
+ requirePlatformAuthorization(context,{permission:"platform.subscription.manage"});
+ const explanation=reason.trim();
+ if(!explanation||explanation.length>1000)throw new Error("Disconnection reason required");
+ const encoded=process.env.QBO_SANDBOX_ENCRYPTION_KEY;
+ const keyVersion=process.env.QBO_SANDBOX_KEY_VERSION;
+ if(!encoded||!/^[A-Za-z0-9+/]{43}=$/.test(encoded)||!keyVersion)throw new Error("QuickBooks encryption is not configured");
+ const key=Buffer.from(encoded,"base64");
+ const {revokeQuickBooksToken}=await import("./quickbooks-oauth-client");
+ return db.$transaction(async tx=>{
+  const rows=await tx.$queryRaw<StoredCredential[]>`
+   SELECT c.* FROM "CommercialAccountingCredential" c JOIN "CommercialAccountingConnection" a ON a."id"=c."connectionId"
+   WHERE c."connectionId"=${connectionId}::uuid AND a."environment"='SANDBOX' AND a."provider"='QUICKBOOKS_ONLINE'
+   FOR UPDATE OF c
+  `;
+  const row=rows[0];
+  if(!row||row.keyVersion!==keyVersion)throw new Error("QuickBooks credentials unavailable");
+  const refresh=decryptAccountingToken(row.encryptedRefreshToken,key,{environment:"SANDBOX",connectionId,keyVersion,kind:"refresh"});
+  await revokeQuickBooksToken(refresh);
+  const count=await tx.$executeRaw`
+   DELETE FROM "CommercialAccountingCredential" WHERE "connectionId"=${connectionId}::uuid AND "lockVersion"=${row.lockVersion}
+  `;
+  if(count!==1)throw new Error("QuickBooks credential conflict");
+  await tx.$executeRaw`
+   INSERT INTO "PlatformAuditEvent" ("id","platformIdentityId","platformMembershipId","action","entityType","entityId","reason","metadata")
+   VALUES (gen_random_uuid(),${context.platformIdentityId}::uuid,${context.platformMembershipId}::uuid,'accounting.connection.disconnected','CommercialAccountingConnection',${connectionId}::uuid,${explanation},${JSON.stringify({environment:"SANDBOX",providerRevocationConfirmed:true})}::jsonb)
+  `;
+  return {id:connectionId};
+ },{maxWait:5000,timeout:25000});
+}
