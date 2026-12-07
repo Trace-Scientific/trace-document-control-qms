@@ -377,7 +377,7 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
       <details>
         <summary>Preview contract billing schedules</summary>
         <p>Planning only. Scheduled dates are not issued invoices or payment due dates. No taxes, usage charges or payments are included.</p>
-        {subscriptions.filter(item => item.status === "ACTIVE" || item.status === "PENDING").map(item => <BillingSchedulePreview key={item.id} item={item} />)}
+        {subscriptions.filter(item => item.status === "ACTIVE" || item.status === "PENDING").map(item => <BillingSchedulePreview key={item.id} item={item} canCreate={canManage && !busy && !refreshRequired && item.status === "ACTIVE" && customers.some(customer => customer.id === item.customerAccountId && customer.status === "ACTIVE" && !!customer.organizationId)} />)}
       </details>
       <button type="button" disabled={asOf === null || busy || refreshRequired} onClick={() => downloadCommercialCsv("trace-qms-subscriptions.csv", [
         ["Customer code","Customer name","Subscription ID","Plan","Version","Status","Starts","Ends","Currency","Cadence","Base amount cents","Included users","Additional user rate cents","Storage GB","Proposal ID","Predecessor ID","Snapshot UTC"],
@@ -636,12 +636,46 @@ function RenewalValueSummary({ subscriptions, customers, asOf }: {
   </section>;
 }
 
-function BillingSchedulePreview({item}: {item: Subscription}) {
+function BillingSchedulePreview({item, canCreate}: {item: Subscription; canCreate: boolean}) {
+  const [selected, setSelected] = useState("");
+  const [reason, setReason] = useState("");
+  const [message, setMessage] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [blocked, setBlocked] = useState<string[]>([]);
+  const inFlight = useRef(false);
   const schedule = billingSchedule({ startsAt: item.startsAt, endsAt: item.endsAt,
     cadence: item.effectiveBillingCadence, currency: item.effectiveCurrency, baseAmountCents: item.effectiveBaseAmountCents });
   return <details>
     <summary>{item.customerName} · {item.planName} · {item.status} · {schedule.periods.length} periods</summary>
     {schedule.reason && <p>{schedule.reason}</p>}
+    {canCreate && <form onSubmit={async event => {
+      event.preventDefault();
+      if (!canCreate || inFlight.current || blocked.includes(selected) || !reason.trim() || !schedule.periods.some(p => p.startsAt === selected && p.baseAmountCents !== null)) return;
+      inFlight.current = true;
+      setSaving(true);
+      setMessage("");
+      try {
+        const result = await submitWorkspaceChange("/api/platform/invoices", {subscriptionId:item.id,periodStartsAt:selected,reason:reason.trim()}, "Draft invoice could not be created.");
+        if (result.status === "rejected") setMessage(result.message);
+        else {
+          setBlocked(previous => [...previous, selected]);
+          setMessage(result.status === "saved" ? "Draft invoice created. No invoice was issued." : "Creation could not be confirmed. Verify invoice records before retrying.");
+          setSelected("");
+          setReason("");
+        }
+      } finally { inFlight.current = false; setSaving(false); }
+    }}>
+      <fieldset disabled={saving}>
+        <legend>Create draft invoice</legend>
+        <label>Billing period <select required value={selected} onChange={event => {setSelected(event.target.value);setReason("");setMessage("");}}>
+          <option value="">Select billing period</option>
+          {schedule.periods.filter(p => p.baseAmountCents !== null && !blocked.includes(p.startsAt)).map(p => <option key={p.startsAt} value={p.startsAt}>{p.startsAt.slice(0,10)} – {p.endsAt.slice(0,10)} · {money(p.currency,p.baseAmountCents)}</option>)}
+        </select></label>
+        <label>Reason for creating draft invoice <textarea required maxLength={1000} value={reason} onChange={event => setReason(event.target.value)} /></label>
+        <button type="submit" disabled={!selected || !reason.trim() || saving}>{saving ? "Creating draft…" : "Create draft invoice"}</button>
+      </fieldset>
+    </form>}
+    {message && <p role="status">{message}</p>}
     {schedule.periods.map(period => <p key={period.startsAt}>
       {period.startsAt} – {period.endsAt} · Scheduled {period.scheduledAt} · {period.baseAmountCents === null ? "Requires review" : money(period.currency,period.baseAmountCents)}
     </p>)}
