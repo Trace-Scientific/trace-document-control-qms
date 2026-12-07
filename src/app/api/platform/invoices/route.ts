@@ -17,3 +17,15 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ data: await new SubscriptionCatalogService().createDraftInvoice(context, input) }, { status: 201 });
   } catch (error) { return respondSubscriptionError(error); }
 }
+
+export async function GET(request: NextRequest) {
+  try {
+    const context = await authenticatePlatformRequest(request);
+    const query = z.object({ search: z.string().trim().max(120), offset: z.coerce.number().int().min(0).max(1000000) }).parse({
+      search: request.nextUrl.searchParams.get("search") ?? "",
+      offset: request.nextUrl.searchParams.get("offset") ?? "0",
+    });
+    const rows = await new SubscriptionCatalogService().listInvoices(context, query.search, query.offset);
+    return NextResponse.json({ data: rows.slice(0,50), hasMore: rows.length > 50 }, { headers: {"Cache-Control":"no-store"} });
+  } catch (error) { return respondSubscriptionError(error); }
+}
