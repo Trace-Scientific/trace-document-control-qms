@@ -27,6 +27,19 @@ const money = (cents: number) => new Intl.NumberFormat("en-US", {
 
 /** Read-only quote preview: never creates subscriptions or modifies entitlements. */
 export function TraceQmsQuotePanel({ onUseApprovedProposal }: { onUseApprovedProposal?: (id: string) => void } = {}) {
+  const [pipeline, setPipeline] = useState<{evaluatedAt:string;currency:string;stages:Array<{stage:string;proposalCount:number;annualRecurringCents:string;foundingDiscountMonthlyCents:string}>}|null>(null);
+  const [pipelineError, setPipelineError] = useState("");
+  const [pipelineLoading, setPipelineLoading] = useState(false);
+  async function loadPipeline() {
+    setPipelineLoading(true); setPipelineError(""); setPipeline(null);
+    try {
+      const response = await fetch("/api/platform/commercial-proposals/pipeline", {cache:"no-store"});
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error || "Pipeline unavailable");
+      setPipeline(payload.data);
+    } catch (error) { setPipelineError(error instanceof Error ? error.message : "Pipeline unavailable"); }
+    finally { setPipelineLoading(false); }
+  }
   const [packageCode, setPackageCode] = useState<"custom" | TraceQmsPackage>("essential");
   const [users, setUsers] = useState(10);
   const [modules, setModules] = useState<OptionalTraceQmsModule[]>([]);
@@ -143,6 +156,20 @@ export function TraceQmsQuotePanel({ onUseApprovedProposal }: { onUseApprovedPro
   }
   return <article style={{border:"1px solid var(--border, #d1d5db)",borderRadius:12,padding:20}}>
     <h3>Trace QMS subscription quote preview</h3>
+    <section aria-label="Commercial proposal pipeline">
+      <h4>Commercial proposal pipeline</h4>
+      <p>Unweighted quoted values by stage, not forecast revenue. Converted proposals include any linked subscription regardless of its status. Multiple proposals may represent the same customer.</p>
+      <button type="button" disabled={pipelineLoading} onClick={()=>void loadPipeline()}>{pipelineLoading ? "Loading…" : "Refresh proposal pipeline"}</button>
+      {pipelineError && <p role="alert">{pipelineError}</p>}
+      {pipeline && <div>
+        <p>As of {new Date(pipeline.evaluatedAt).toLocaleString()} · USD</p>
+        {pipeline.stages.length === 0 && <p>No saved proposals.</p>}
+        {pipeline.stages.map(row => <div key={row.stage}>
+          <strong>{row.stage} · {row.proposalCount} proposals</strong>
+          <p>Quoted 12-month recurring value: {money(Number(row.annualRecurringCents))} · Monthly founding discount: {money(Number(row.foundingDiscountMonthlyCents))}</p>
+        </div>)}
+      </div>}
+    </section>
     <p>Internal estimate · Pricing {TRACE_QMS_PRICE_VERSION} · USD. Does not create a customer subscription or authorize access.</p>
     <label>Prepared by <input value={preparedBy} maxLength={120} onChange={e=>setPreparedBy(e.target.value)} placeholder="Trace Scientific representative"/></label>
     <label>Customer / laboratory name <input value={customerName} maxLength={200} onChange={e=>setCustomerName(e.target.value)} placeholder="Prospective laboratory"/></label>
