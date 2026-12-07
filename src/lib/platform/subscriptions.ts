@@ -385,13 +385,16 @@ export class SubscriptionCatalogService {
         WHERE pv."status"='ACTIVE' AND p."status"='ACTIVE'
         ORDER BY p."name",pv."version" DESC
       `),
-      db.$queryRaw<Array<SubscriptionRecord & { customerCode:string; customerName:string; planCode:string; planName:string; planVersion:number }>>(Prisma.sql`
+      db.$queryRaw<Array<SubscriptionRecord & { customerCode:string; customerName:string; planCode:string; planName:string; planVersion:number; contractedModules: Array<{key:string; name:string; status:string}> }>>(Prisma.sql`
         SELECT s."id",s."customerAccountId",s."planVersionId",s."commercialProposalId",s."predecessorSubscriptionId",s."status"::text AS "status",s."startsAt",s."endsAt",
           s."lockVersion",s."createdAt",s."updatedAt",s."contractBillingCadence"::text AS "contractBillingCadence",
           s."contractCurrency",s."contractBaseAmountCents",s."contractIncludedFullUsers",s."contractAdditionalUserRateCents",
           s."contractStorageAllowanceGb",s."contractTermsNote",
           ca."accountCode" AS "customerCode",ca."displayName" AS "customerName",
           p."code" AS "planCode",p."name" AS "planName",pv."version" AS "planVersion",
+          COALESCE((SELECT jsonb_agg(jsonb_build_object('key', f."key", 'name', f."name", 'status', f."status"::text) ORDER BY f."key")
+            FROM "PlanFeature" pf JOIN "Feature" f ON f."id" = pf."featureId"
+            WHERE pf."planVersionId" = s."planVersionId" AND pf."enabled" = true), '[]'::jsonb) AS "contractedModules",
           COALESCE(s."contractBillingCadence",pv."billingCadence")::text AS "effectiveBillingCadence",
           COALESCE(s."contractCurrency",pv."currency") AS "effectiveCurrency",
           COALESCE(s."contractBaseAmountCents",pv."baseAmountCents") AS "effectiveBaseAmountCents",
