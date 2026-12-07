@@ -375,6 +375,7 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
     <article className={styles.card}>
       <h3>Customer commercial accounts</h3>
       <CustomerBillingDashboard customers={customers} />
+      <AccountsReceivableAgingReport />
       <CommercialInvoiceRegister canManage={canManage} />
       <details>
         <summary>Preview contract billing schedules</summary>
@@ -978,6 +979,61 @@ function CustomerBillingDashboard({customers}:{customers:Array<{id:string;displa
           <dt>Overdue invoices</dt><dd>{total.overdueCount}</dd>
         </dl>
       </div>)}
+    </div>}
+  </section>;
+}
+
+type AgingRow={customerAccountId:string;customerName:string;customerCode:string;currency:string;currentCents:string;days1to30Cents:string;days31to60Cents:string;days61to90Cents:string;over90Cents:string;totalCents:string;invoiceCount:string};
+const agingColumns=[["currentCents","Current"],["days1to30Cents","1–30 days"],["days31to60Cents","31–60 days"],["days61to90Cents","61–90 days"],["over90Cents","Over 90 days"],["totalCents","Total outstanding"]] as const;
+function agingDecimal(cents:string){
+  const value=BigInt(cents);
+  return (value/BigInt(100)).toString()+"."+(value%BigInt(100)).toString().padStart(2,"0");
+}
+function AccountsReceivableAgingReport(){
+  const [report,setReport]=useState<{rows:AgingRow[];asOf:string}|null>(null);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState("");
+  const [search,setSearch]=useState("");
+  const inFlight=useRef(false);
+  async function refresh(){
+    if(inFlight.current)return;
+    inFlight.current=true;setBusy(true);setReport(null);setError("");
+    try{
+      const response=await fetch("/api/platform/invoices/aging",{credentials:"same-origin",cache:"no-store"});
+      const body=await response.json();
+      if(!response.ok||!Array.isArray(body.data)||typeof body.asOf!=="string")throw new Error("Unavailable");
+      setReport({rows:body.data,asOf:body.asOf});
+    }catch{setError("Accounts receivable report unavailable.");}
+    finally{inFlight.current=false;setBusy(false);}
+  }
+  const term=search.trim().toLowerCase();
+  const visible=report?.rows.filter(row=>(row.customerName+" "+row.customerCode+" "+row.currency).toLowerCase().includes(term))??[];
+  const currencies=Array.from(new Set(visible.map(row=>row.currency))).sort();
+  return <section>
+    <h4>Accounts receivable aging</h4>
+    <p>Issued invoices with positive unpaid balances, net of payment and credit reversals. Aging uses elapsed 24-hour periods, rounded up after the due timestamp. Currency totals are separate.</p>
+    <button type="button" disabled={busy} onClick={()=>void refresh()}>{busy?"Loading…":"Refresh aging report"}</button>
+    {error&&<p role="alert">{error}</p>}
+    {report&&<div>
+      <p>Retrieved {new Date(report.asOf).toLocaleString()}. Refresh before exporting updated balances.</p>
+      <label>Filter customer or currency <input value={search} onChange={event=>setSearch(event.target.value)}/></label>
+      <button type="button" disabled={busy||visible.length===0} onClick={()=>downloadCommercialCsv("trace-qms-receivables-aging.csv",[
+        ["Retrieved UTC","Customer code","Customer","Currency","Open invoices",...agingColumns.map(([,label])=>label)],
+        ...visible.map(row=>[report.asOf,row.customerCode,row.customerName,row.currency,row.invoiceCount,...agingColumns.map(([key])=>agingDecimal(row[key]))])
+      ])}>Export displayed aging rows (CSV)</button>
+      {visible.length===0&&<p>No matching outstanding receivables.</p>}
+      {currencies.map(currency=>{
+        const rows=visible.filter(row=>row.currency===currency);
+        return <div key={currency} style={{overflowX:"auto"}}>
+          <h5>{currency}</h5>
+          <table>
+            <caption>Outstanding balances — {currency}</caption>
+            <thead><tr><th scope="col">Customer</th><th scope="col">Open invoices</th>{agingColumns.map(([key,label])=><th scope="col" key={key}>{label}</th>)}</tr></thead>
+            <tbody>{rows.map(row=><tr key={row.customerAccountId}><th scope="row">{row.customerName} · {row.customerCode}</th><td>{row.invoiceCount}</td>{agingColumns.map(([key])=><td key={key}>{agingDecimal(row[key])}</td>)}</tr>)}</tbody>
+            <tfoot><tr><th scope="row">Displayed total</th><td>{rows.reduce((sum,row)=>sum+BigInt(row.invoiceCount),BigInt(0)).toString()}</td>{agingColumns.map(([key])=><td key={key}>{agingDecimal(rows.reduce((sum,row)=>sum+BigInt(row[key]),BigInt(0)).toString())}</td>)}</tr></tfoot>
+          </table>
+        </div>;
+      })}
     </div>}
   </section>;
 }
