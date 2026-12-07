@@ -374,6 +374,7 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
 
     <article className={styles.card}>
       <h3>Customer commercial accounts</h3>
+      <CommercialInvoiceRegister />
       <details>
         <summary>Preview contract billing schedules</summary>
         <p>Planning only. Scheduled dates are not issued invoices or payment due dates. No taxes, usage charges or payments are included.</p>
@@ -679,5 +680,53 @@ function BillingSchedulePreview({item, canCreate}: {item: Subscription; canCreat
     {schedule.periods.map(period => <p key={period.startsAt}>
       {period.startsAt} – {period.endsAt} · Scheduled {period.scheduledAt} · {period.baseAmountCents === null ? "Requires review" : money(period.currency,period.baseAmountCents)}
     </p>)}
+  </details>;
+}
+
+type InvoiceRegisterRow = {id:string;invoiceNumber:string;customerName:string;customerCode:string;subscriptionId:string;periodStartsAt:string;periodEndsAt:string;currency:string;baseAmountCents:number;status:string;createdAt:string};
+
+function CommercialInvoiceRegister() {
+  const [search,setSearch] = useState("");
+  const [applied,setApplied] = useState("");
+  const [offset,setOffset] = useState(0);
+  const [rows,setRows] = useState<InvoiceRegisterRow[]>([]);
+  const [more,setMore] = useState(false);
+  const [busy,setBusy] = useState(false);
+  const [loaded,setLoaded] = useState(false);
+  const [error,setError] = useState("");
+  const inFlight = useRef(false);
+  async function load(term:string, nextOffset:number) {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);setError("");setRows([]);setLoaded(false);setMore(false);
+    try {
+      const query = new URLSearchParams({search:term,offset:String(nextOffset)});
+      const response = await fetch("/api/platform/invoices?" + query.toString(), {credentials:"same-origin",cache:"no-store"});
+      if (!response.ok) throw new Error("Invoice register unavailable.");
+      const body = await response.json();
+      if (!Array.isArray(body.data)) throw new Error("Invoice register unavailable.");
+      setRows(body.data);setMore(body.hasMore === true);setApplied(term);setOffset(nextOffset);setLoaded(true);
+    } catch {setError("Invoice register unavailable. Refresh to retry.");}
+    finally {inFlight.current = false;setBusy(false);}
+  }
+  return <details>
+    <summary>Invoice register</summary>
+    <p>Search invoice numbers, customer names or customer codes. Draft records are not issued invoices or outstanding balances.</p>
+    <form onSubmit={event => {event.preventDefault();void load(search.trim(),0);}}>
+      <label>Search invoices <input value={search} maxLength={120} onChange={event=>setSearch(event.target.value)} /></label>
+      <button type="submit" disabled={busy}>{busy ? "Loading…" : "Search / refresh invoices"}</button>
+    </form>
+    {error && <p role="alert">{error}</p>}
+    {loaded && <div>
+      <p role="status">{rows.length ? "Showing invoices " + (offset+1) + "–" + (offset+rows.length) : "No matching invoices."}</p>
+      {rows.map(row => <div key={row.id}>
+        <strong>Invoice {row.invoiceNumber} · {row.status}</strong>
+        <p>{row.customerName} ({row.customerCode}) · {money(row.currency,row.baseAmountCents)}</p>
+        <p>Period: {row.periodStartsAt} – {row.periodEndsAt} · Created: {row.createdAt}</p>
+        <p>Subscription: {row.subscriptionId}</p>
+      </div>)}
+      <button type="button" disabled={busy || offset === 0} onClick={()=>void load(applied,Math.max(0,offset-50))}>Previous</button>
+      <button type="button" disabled={busy || !more} onClick={()=>void load(applied,offset+50)}>Next</button>
+    </div>}
   </details>;
 }
