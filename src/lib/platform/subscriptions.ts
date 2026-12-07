@@ -101,6 +101,23 @@ const SUBSCRIPTION_TRANSITIONS: Readonly<Record<SubscriptionStatus, readonly Sub
 import { billingSchedule } from "./billing-schedule";
 
 export class SubscriptionCatalogService {
+  async customerBillingSummary(context:PlatformAuthorizationContext,customerAccountId:string) {
+    requirePlatformAuthorization(context,{permission:"platform.subscription.read"});
+    return db.$queryRaw<Array<{currency:string;invoiceCount:string;invoicedCents:string;paidCents:string;creditCents:string;outstandingCents:string;overdueCents:string;overdueCount:string}>>(Prisma.sql`
+      WITH balances AS (
+        SELECT i."currency",i."baseAmountCents",i."dueAt",
+          COALESCE((SELECT SUM(p."amountCents") FROM "CommercialPayment" p WHERE p."invoiceId"=i."id" AND NOT EXISTS (SELECT 1 FROM "CommercialPaymentReversal" r WHERE r."paymentId"=p."id")),0) AS paid,
+          COALESCE((SELECT SUM(c."amountCents") FROM "CommercialInvoiceCredit" c WHERE c."invoiceId"=i."id" AND NOT EXISTS (SELECT 1 FROM "CommercialCreditReversal" r WHERE r."creditId"=c."id")),0) AS credits
+        FROM "CommercialInvoice" i WHERE i."customerAccountId"=${customerAccountId}::uuid AND i."status"='ISSUED'
+      ), net AS (SELECT *, "baseAmountCents"-paid-credits AS remaining FROM balances)
+      SELECT "currency",COUNT(*)::text AS "invoiceCount",SUM("baseAmountCents")::text AS "invoicedCents",
+        SUM(paid)::text AS "paidCents",SUM(credits)::text AS "creditCents",SUM(remaining)::text AS "outstandingCents",
+        COALESCE(SUM(remaining) FILTER (WHERE "dueAt"<CURRENT_TIMESTAMP AND remaining>0),0)::text AS "overdueCents",
+        COUNT(*) FILTER (WHERE "dueAt"<CURRENT_TIMESTAMP AND remaining>0)::text AS "overdueCount"
+      FROM net GROUP BY "currency" ORDER BY "currency"
+    `);
+  }
+
   async reverseInvoiceCredit(context:PlatformAuthorizationContext,input:{creditId:string;reason:string}) {
     requirePlatformAuthorization(context,{permission:"platform.subscription.manage"});
     validateReason(input.reason);
