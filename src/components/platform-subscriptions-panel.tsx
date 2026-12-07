@@ -1091,6 +1091,7 @@ function QuickBooksConnectionPanel({canManage,customers}:{canManage:boolean;cust
     {canManage&&row.environment==="SANDBOX"&&row.status!=="DISCONNECTED"&&<button type="button" disabled={busy} onClick={()=>{setSelected(row.id);setReason("");}}>Disconnect company</button>}
     {row.environment==="SANDBOX"&&<QuickBooksCustomerMappingPanel connectionId={row.id} customers={customers} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     {row.environment==="SANDBOX"&&<QuickBooksInvoiceReadinessPanel key={row.id} connectionId={row.id} />}
+    {row.environment==="SANDBOX"&&<QuickBooksTaxPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     {row.environment==="SANDBOX"&&<QuickBooksItemPanel connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     {row.environment==="SANDBOX"&&<QuickBooksCustomerExportPanel connectionId={row.id} customers={customers} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     {selected===row.id&&<form onSubmit={event=>{event.preventDefault();void run("disconnect");}}>
@@ -1382,6 +1383,62 @@ function QuickBooksInvoiceReadinessPanel({connectionId}:{connectionId:string}){
    <p>External execution: {result.executionEnabled?"Enabled":"Disabled"}</p>
    <ul>{result.executionBlockers.map(code=><li key={code}>{labels[code]??code}</li>)}</ul>
    <p>Point-in-time inspection; refresh before any future export approval.</p>
+  </div>}
+ </details>;
+}
+
+type QuickBooksTaxRecord={treatment:string;reason:string;createdAt:string};
+function QuickBooksTaxPanel({connectionId,canManage}:{connectionId:string;canManage:boolean}){
+ const [records,setRecords]=useState<QuickBooksTaxRecord[]|null>(null);
+ const [treatment,setTreatment]=useState("");
+ const [reason,setReason]=useState("");
+ const [confirmed,setConfirmed]=useState(false);
+ const [busy,setBusy]=useState(false);
+ const [notice,setNotice]=useState("");
+ const inFlight=useRef(false);
+ const endpoint="/api/platform/accounting/quickbooks/tax-configuration";
+ const labels:Record<string,string>={NON_TAXABLE_CONFIRMED:"Non-taxable confirmed for sandbox",TAX_REVIEW_REQUIRED:"Tax review required"};
+ function clear(){setTreatment("");setReason("");setConfirmed(false);}
+ async function load(){
+  setRecords(null);clear();
+  const response=await fetch(endpoint+"?"+new URLSearchParams({connectionId}),{credentials:"same-origin",cache:"no-store"});
+  const body=await response.json();
+  if(!response.ok||!Array.isArray(body.data))throw new Error("Unavailable");
+  setRecords(body.data);
+ }
+ async function run(save:boolean){
+  if(inFlight.current||save&&(!canManage||records?.length!==0||!labels[treatment]||!reason.trim()||!confirmed))return;
+  inFlight.current=true;setBusy(true);setNotice("");
+  try{
+   if(save){
+    const result=await submitWorkspaceChange(endpoint,{connectionId,treatment,reason:reason.trim()},"Tax configuration not confirmed.");
+    setNotice(result.status==="saved"?"Sandbox tax configuration saved.":"Save not confirmed. Review saved configuration before retrying.");
+   }
+   await load();
+  }catch{setRecords(null);clear();setNotice("Tax configuration unavailable or unconfirmed. Refresh before retrying.");}
+  finally{inFlight.current=false;setBusy(false);}
+ }
+ return <details>
+  <summary>Invoice tax configuration</summary>
+  <p>Sandbox only. A recorded decision does not establish legal tax treatment or authorize invoice export. Verify applicable tax rules before production use.</p>
+  <button type="button" disabled={busy} onClick={()=>void run(false)}>Refresh tax configuration</button>
+  {notice&&<p role="status">{notice}</p>}
+  {records&&<div>
+   {records.length===0?<p>No tax decision recorded.</p>:records.map(record=><div key={record.createdAt}><strong>{labels[record.treatment]??record.treatment}</strong><p>Reason: {record.reason}</p><p>Recorded: {new Date(record.createdAt).toLocaleString()}</p><p>Replacement is not yet available.</p></div>)}
+   {canManage&&records.length===0&&<form onSubmit={event=>{event.preventDefault();void run(true);}}>
+    <fieldset disabled={busy}>
+     <legend>Record sandbox tax decision</legend>
+     <label>Tax treatment <select required value={treatment} onChange={event=>{setTreatment(event.target.value);setConfirmed(false);setReason("");}}>
+      <option value="">Select tax treatment</option>
+      <option value="TAX_REVIEW_REQUIRED">Tax review required</option>
+      <option value="NON_TAXABLE_CONFIRMED">Non-taxable confirmed for sandbox</option>
+     </select></label>
+     <label>Decision reason and supporting basis <textarea required maxLength={1000} value={reason} onChange={event=>{setReason(event.target.value);setConfirmed(false);}}/></label>
+     <label><input type="checkbox" checked={confirmed} onChange={event=>setConfirmed(event.target.checked)}/> I confirm this sandbox decision and understand it cannot currently be replaced.</label>
+     <button type="submit" disabled={!treatment||!reason.trim()||!confirmed}>Save tax configuration</button>
+     <button type="button" onClick={clear}>Cancel</button>
+    </fieldset>
+   </form>}
   </div>}
  </details>;
 }
