@@ -98,7 +98,39 @@ const SUBSCRIPTION_TRANSITIONS: Readonly<Record<SubscriptionStatus, readonly Sub
   EXPIRED: [],
 };
 
+import { billingSchedule } from "./billing-schedule";
+
 export class SubscriptionCatalogService {
+  async createDraftInvoice(context: PlatformAuthorizationContext, input: { subscriptionId: string; periodStartsAt: Date; reason: string }) {
+    requirePlatformAuthorization(context, { permission: "platform.subscription.manage" });
+    validateReason(input.reason);
+    return db.$transaction(async tx => {
+      const rows = await tx.$queryRaw<Array<{id:string;customerAccountId:string;startsAt:Date;endsAt:Date|null;cadence:string|null;currency:string|null;baseAmountCents:number|null}>>(Prisma.sql`
+        SELECT s."id", s."customerAccountId", s."startsAt", s."endsAt",
+          COALESCE(s."contractBillingCadence",pv."billingCadence")::text AS "cadence",
+          COALESCE(s."contractCurrency",pv."currency") AS "currency",
+          COALESCE(s."contractBaseAmountCents",pv."baseAmountCents") AS "baseAmountCents"
+        FROM "Subscription" s JOIN "PlanVersion" pv ON pv."id" = s."planVersionId"
+        JOIN "CustomerAccount" ca ON ca."id" = s."customerAccountId"
+        WHERE s."id" = ${input.subscriptionId}::uuid AND s."status" = 'ACTIVE'
+          AND ca."status" = 'ACTIVE' AND ca."organizationId" IS NOT NULL
+        FOR UPDATE OF s, ca
+      `);
+      const subscription = rows[0];
+      if (!subscription) throw new SubscriptionValidationError("Active linked customer subscription required");
+      const schedule = billingSchedule({ ...subscription, startsAt: subscription.startsAt.toISOString(), endsAt: subscription.endsAt?.toISOString() ?? null });
+      const period = schedule.periods.find(p => p.startsAt === input.periodStartsAt.toISOString());
+      if (!period || period.baseAmountCents === null) throw new SubscriptionValidationError("Select a complete scheduled billing period");
+      const invoices = await tx.$queryRaw<Array<{id:string;invoiceNumber:string;status:string}>>(Prisma.sql`
+        INSERT INTO "CommercialInvoice" ("subscriptionId","customerAccountId","periodStartsAt","periodEndsAt","currency","baseAmountCents","createdByIdentityId","reason")
+        VALUES (${subscription.id}::uuid,${subscription.customerAccountId}::uuid,${new Date(period.startsAt)},${new Date(period.endsAt)},${period.currency},${period.baseAmountCents},${context.platformIdentityId}::uuid,${input.reason.trim()})
+        RETURNING "id","invoiceNumber"::text,"status"
+      `);
+      await writePlatformAudit(tx, context, "invoice.draft.created", "CommercialInvoice", invoices[0].id, input.reason, {subscriptionId: subscription.id, customerAccountId: subscription.customerAccountId, ...period});
+      return invoices[0];
+    });
+  }
+
   async inspectCustomerEntitlements(context: PlatformAuthorizationContext, customerAccountId: string) {
     requirePlatformAuthorization(context, { permission: "platform.subscription.read" });
     const customers = await db.$queryRaw<{ organizationId: string | null }[]>(Prisma.sql`
