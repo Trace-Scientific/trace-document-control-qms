@@ -349,6 +349,36 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
     </article>
 
     <article className={styles.card}>
+      <h3>Customer commercial accounts</h3>
+      <p>Review contracted terms and subscription history by customer. These summaries do not calculate invoices or grant tenant permissions.</p>
+      {customers.length === 0 && <p>No customer accounts are configured.</p>}
+      {customers.map(customer => {
+        const history = subscriptions.filter(item => item.customerAccountId === customer.id);
+        const current = history.filter(item => ["ACTIVE", "DUE"].includes(lifecycle(item)));
+        const pending = history.filter(item => item.status === "PENDING");
+        return <details key={customer.id}>
+          <summary>{customer.displayName} · {customer.accountCode} · {customer.status} · {current.length} current / {pending.length} pending / {history.length} total</summary>
+          <p>{customer.legalName} · {customer.organizationId ? "Laboratory linked" : "No laboratory linked"}</p>
+          {current.length > 1 && <p role="status">Multiple current contracts: review each separately before interpreting commercial totals.</p>}
+          {history.length === 0 && <p>No subscription history.</p>}
+          {history.map(item => <div key={item.id}>
+            <strong>{item.planName} v{item.planVersion} · {item.status}</strong>
+            <p>{new Date(item.startsAt).toLocaleDateString()} – {item.endsAt ? new Date(item.endsAt).toLocaleDateString() : "Open-ended"}</p>
+            <p>{money(item.effectiveCurrency, item.effectiveBaseAmountCents)} · {item.effectiveBillingCadence ?? "Cadence not set"} · {item.effectiveIncludedFullUsers ?? "Not set"} included users</p>
+            <p>Additional user rate: {money(item.effectiveCurrency, item.effectiveAdditionalUserRateCents)} · Storage: {item.effectiveStorageAllowanceGb === null ? "Not set" : item.effectiveStorageAllowanceGb + " GB"}</p>
+            {item.commercialProposalId && <p>Approved proposal: {item.commercialProposalId}</p>}
+            {item.predecessorSubscriptionId && <p>Predecessor: {item.predecessorSubscriptionId}</p>}
+          </div>)}
+          <button type="button" onClick={() => {
+            setCustomerFilter(customer.id);
+            setLifecycleFilter("ALL");
+            document.getElementById("customer-subscription-history")?.scrollIntoView({ block: "start" });
+          }}>View customer subscription history</button>
+        </details>;
+      })}
+    </article>
+
+    <article className={styles.card} id="customer-subscription-history">
       <h3>Customer subscriptions</h3>
       <p>Commercial subscription state is separate from tenant QMS roles and does not rewrite governed historical records.</p>
       <div style={{ display: "grid", gap: 12 }}>
