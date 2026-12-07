@@ -101,6 +101,14 @@ const SUBSCRIPTION_TRANSITIONS: Readonly<Record<SubscriptionStatus, readonly Sub
 import { billingSchedule } from "./billing-schedule";
 
 export class SubscriptionCatalogService {
+  async listInvoicePayments(context: PlatformAuthorizationContext, invoiceId:string) {
+    requirePlatformAuthorization(context,{permission:"platform.subscription.read"});
+    return db.$queryRaw<Array<{id:string;amountCents:number;receivedAt:Date;method:string;reference:string}>>(Prisma.sql`
+      SELECT "id","amountCents","receivedAt","method","reference" FROM "CommercialPayment"
+      WHERE "invoiceId" = ${invoiceId}::uuid ORDER BY "receivedAt" DESC,"id" LIMIT 501
+    `);
+  }
+
   async recordInvoicePayment(context: PlatformAuthorizationContext, input:{invoiceId:string;amountCents:number;receivedAt:Date;method:"ACH"|"CHECK"|"WIRE"|"CARD"|"OTHER";reference:string;reason:string}) {
     requirePlatformAuthorization(context,{permission:"platform.subscription.manage"});
     validateReason(input.reason);
@@ -159,7 +167,7 @@ export class SubscriptionCatalogService {
     const pattern = "%" + search.replace(/[\\%_]/g, value => "\\" + value) + "%";
     return db.$queryRaw<Array<{id:string;invoiceNumber:string;customerName:string;customerCode:string;subscriptionId:string;periodStartsAt:Date;periodEndsAt:Date;currency:string;baseAmountCents:number;status:string;createdAt:Date}>>(Prisma.sql`
       SELECT i."id", i."invoiceNumber"::text, ca."displayName" AS "customerName", ca."accountCode" AS "customerCode",
-        i."subscriptionId", i."periodStartsAt", i."periodEndsAt", i."currency", i."baseAmountCents", i."status", i."createdAt", i."issuedAt", i."dueAt", i."voidedAt"
+        i."subscriptionId", i."periodStartsAt", i."periodEndsAt", i."currency", i."baseAmountCents", i."status", i."createdAt", i."issuedAt", i."dueAt", i."voidedAt", COALESCE((SELECT SUM(p."amountCents") FROM "CommercialPayment" p WHERE p."invoiceId" = i."id"),0)::integer AS "paidCents"
       FROM "CommercialInvoice" i JOIN "CustomerAccount" ca ON ca."id" = i."customerAccountId"
       WHERE ca."displayName" ILIKE ${pattern} OR ca."accountCode" ILIKE ${pattern} OR i."invoiceNumber"::text ILIKE ${pattern}
       ORDER BY i."invoiceNumber" DESC LIMIT 51 OFFSET ${offset}
