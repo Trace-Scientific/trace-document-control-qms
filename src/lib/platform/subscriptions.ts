@@ -101,11 +101,32 @@ const SUBSCRIPTION_TRANSITIONS: Readonly<Record<SubscriptionStatus, readonly Sub
 import { billingSchedule } from "./billing-schedule";
 
 export class SubscriptionCatalogService {
+  async reverseInvoicePayment(context:PlatformAuthorizationContext,input:{paymentId:string;reason:string}) {
+    requirePlatformAuthorization(context,{permission:"platform.subscription.manage"});
+    validateReason(input.reason);
+    return db.$transaction(async tx=>{
+      const rows=await tx.$queryRaw<Array<{id:string;invoiceId:string;amountCents:number}>>(Prisma.sql`
+        SELECT p."id",p."invoiceId",p."amountCents" FROM "CommercialPayment" p JOIN "CommercialInvoice" i ON i."id"=p."invoiceId"
+        WHERE p."id"=${input.paymentId}::uuid AND i."status"='ISSUED' FOR UPDATE OF i
+      `);
+      if(!rows.length) throw new SubscriptionValidationError("Payment on issued invoice required");
+      const payment=rows[0];
+      const reversals=await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`
+        INSERT INTO "CommercialPaymentReversal" ("paymentId","reason","createdByIdentityId")
+        VALUES (${payment.id}::uuid,${input.reason.trim()},${context.platformIdentityId}::uuid)
+        ON CONFLICT ("paymentId") DO NOTHING RETURNING "id"
+      `);
+      if(!reversals.length) throw new SubscriptionValidationError("Payment already reversed");
+      await writePlatformAudit(tx,context,"invoice.payment.reversed","CommercialPaymentReversal",reversals[0].id,input.reason,{paymentId:payment.id,invoiceId:payment.invoiceId,amountCents:payment.amountCents});
+      return reversals[0];
+    });
+  }
+
   async listInvoicePayments(context: PlatformAuthorizationContext, invoiceId:string) {
     requirePlatformAuthorization(context,{permission:"platform.subscription.read"});
     return db.$queryRaw<Array<{id:string;amountCents:number;receivedAt:Date;method:string;reference:string}>>(Prisma.sql`
-      SELECT "id","amountCents","receivedAt","method","reference" FROM "CommercialPayment"
-      WHERE "invoiceId" = ${invoiceId}::uuid ORDER BY "receivedAt" DESC,"id" LIMIT 501
+      SELECT p."id",p."amountCents",p."receivedAt",p."method",p."reference",r."createdAt" AS "reversedAt" FROM "CommercialPayment" p LEFT JOIN "CommercialPaymentReversal" r ON r."paymentId" = p."id"
+      WHERE p."invoiceId" = ${invoiceId}::uuid ORDER BY p."receivedAt" DESC,p."id" LIMIT 501
     `);
   }
 
@@ -120,7 +141,7 @@ export class SubscriptionCatalogService {
       `);
       const invoice = invoices[0];
       if (!invoice || invoice.status !== "ISSUED") throw new SubscriptionValidationError("Issued invoice required");
-      const totals = await tx.$queryRaw<Array<{paid:string}>>(Prisma.sql`SELECT COALESCE(SUM("amountCents"),0)::text AS paid FROM "CommercialPayment" WHERE "invoiceId" = ${invoice.id}::uuid`);
+      const totals = await tx.$queryRaw<Array<{paid:string}>>(Prisma.sql`SELECT COALESCE(SUM(p."amountCents"),0)::text AS paid FROM "CommercialPayment" p WHERE p."invoiceId" = ${invoice.id}::uuid AND NOT EXISTS (SELECT 1 FROM "CommercialPaymentReversal" r WHERE r."paymentId" = p."id")`);
       if (input.amountCents > invoice.baseAmountCents - Number(totals[0].paid)) throw new SubscriptionValidationError("Payment exceeds remaining invoice balance");
       const payments = await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`
         INSERT INTO "CommercialPayment" ("invoiceId","amountCents","receivedAt","method","reference","reason","createdByIdentityId")
@@ -167,7 +188,7 @@ export class SubscriptionCatalogService {
     const pattern = "%" + search.replace(/[\\%_]/g, value => "\\" + value) + "%";
     return db.$queryRaw<Array<{id:string;invoiceNumber:string;customerName:string;customerCode:string;subscriptionId:string;periodStartsAt:Date;periodEndsAt:Date;currency:string;baseAmountCents:number;status:string;createdAt:Date}>>(Prisma.sql`
       SELECT i."id", i."invoiceNumber"::text, ca."displayName" AS "customerName", ca."accountCode" AS "customerCode",
-        i."subscriptionId", i."periodStartsAt", i."periodEndsAt", i."currency", i."baseAmountCents", i."status", i."createdAt", i."issuedAt", i."dueAt", i."voidedAt", COALESCE((SELECT SUM(p."amountCents") FROM "CommercialPayment" p WHERE p."invoiceId" = i."id"),0)::integer AS "paidCents"
+        i."subscriptionId", i."periodStartsAt", i."periodEndsAt", i."currency", i."baseAmountCents", i."status", i."createdAt", i."issuedAt", i."dueAt", i."voidedAt", COALESCE((SELECT SUM(p."amountCents") FROM "CommercialPayment" p WHERE p."invoiceId" = i."id" AND NOT EXISTS (SELECT 1 FROM "CommercialPaymentReversal" r WHERE r."paymentId" = p."id")),0)::integer AS "paidCents"
       FROM "CommercialInvoice" i JOIN "CustomerAccount" ca ON ca."id" = i."customerAccountId"
       WHERE ca."displayName" ILIKE ${pattern} OR ca."accountCode" ILIKE ${pattern} OR i."invoiceNumber"::text ILIKE ${pattern}
       ORDER BY i."invoiceNumber" DESC LIMIT 51 OFFSET ${offset}
