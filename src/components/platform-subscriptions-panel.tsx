@@ -1094,6 +1094,7 @@ function QuickBooksConnectionPanel({canManage,customers}:{canManage:boolean;cust
     {row.environment==="SANDBOX"&&<QuickBooksTaxCodePanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     {row.environment==="SANDBOX"&&<QuickBooksTaxPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     {row.environment==="SANDBOX"&&<QuickBooksInvoiceExportRegister key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
+    {row.environment==="SANDBOX"&&<QuickBooksPaymentPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     {row.environment==="SANDBOX"&&<QuickBooksItemPanel connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     {row.environment==="SANDBOX"&&<QuickBooksCustomerExportPanel connectionId={row.id} customers={customers} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     {selected===row.id&&<form onSubmit={event=>{event.preventDefault();void run("disconnect");}}>
@@ -1603,5 +1604,63 @@ function QuickBooksTaxCodePanel({connectionId,canManage}:{connectionId:string;ca
     </form>}
    </div>}
   </div>}
+ </details>;
+}
+
+type PaymentCandidate={externalPaymentId:string;transactionDate:string;externalCustomerId:string;currency:string|null;totalAmount:number};
+type VerifiedPayment={payment:PaymentCandidate;externalVersion:string;matching:{preparationEligible:boolean;blockers:string[];matches:Array<{externalInvoiceId:string;invoiceId:string|null;amountCents:number;remainingCents:number|null;issues:string[]}>}};
+type PaymentApprovalRow={id:string;externalPaymentId:string;amountCents:number;currency:string;transactionDate:string;status:string;allocationCount:number;postedCount:number};
+function QuickBooksPaymentPanel({connectionId,canManage}:{connectionId:string;canManage:boolean}){
+ const endpoint="/api/platform/accounting/quickbooks/payments";
+ const [candidates,setCandidates]=useState<PaymentCandidate[]>([]);
+ const [next,setNext]=useState<number|null>(1);
+ const [verified,setVerified]=useState<VerifiedPayment|null>(null);
+ const [rows,setRows]=useState<PaymentApprovalRow[]|null>(null);
+ const [enabled,setEnabled]=useState(false);
+ const [reason,setReason]=useState("");
+ const [confirmed,setConfirmed]=useState(false);
+ const [selected,setSelected]=useState("");
+ const [executeConfirmed,setExecuteConfirmed]=useState(false);
+ const [busy,setBusy]=useState(false);
+ const [notice,setNotice]=useState("");
+ const [truncated,setTruncated]=useState(false);
+ const lock=useRef(false);
+ function clearReview(){setVerified(null);setReason("");setConfirmed(false);setSelected("");setExecuteConfirmed(false);}
+ async function request(method:string,input?:object){
+ const response=await fetch(endpoint+(method==="GET"?"?"+new URLSearchParams({connectionId}):""),{method,credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},...(input?{body:JSON.stringify(input)}:{})});
+ const body=await response.json();if(!response.ok)throw new Error("Request unavailable");return body;
+ }
+ async function run(action:"DISCOVER"|"VERIFY"|"APPROVE"|"EXECUTE"|"REGISTER",paymentId?:string,position=1){
+ if(lock.current||(action!=="REGISTER"&&!canManage))return;
+ const review=verified;const approvalId=selected;
+ if(action==="APPROVE"&&(!review?.matching.preparationEligible||!confirmed||!reason.trim()))return;
+ if(action==="EXECUTE"&&(!enabled||!executeConfirmed||!rows?.some(r=>r.id===approvalId&&r.status==="APPROVED")))return;
+ lock.current=true;setBusy(true);setNotice("");clearReview();
+ try{
+ if(action==="DISCOVER"){setCandidates([]);setNext(null);const body=await request("POST",{action,connectionId,startPosition:position});setCandidates(body.data);setNext(body.nextPosition);}
+ if(action==="VERIFY"){const body=await request("POST",{action,connectionId,externalPaymentId:paymentId});setVerified(body.data);}
+ if(action==="APPROVE"&&review){const body=await request("POST",{action,connectionId,externalPaymentId:review.payment.externalPaymentId,expectedVersion:review.externalVersion,expectedCustomerId:review.payment.externalCustomerId,expectedDate:review.payment.transactionDate,expectedAmountCents:Math.round(review.payment.totalAmount*100),expectedAllocations:review.matching.matches.map(m=>({externalInvoiceId:m.externalInvoiceId,invoiceId:m.invoiceId,amountCents:m.amountCents})),approvalReason:reason,confirmed:true});setNotice(body.data?.status==="APPROVED"?"Payment approved. No ledger posting yet.":"Approval outcome unconfirmed. Refresh register.");}
+ if(action==="EXECUTE"){const body=await request("PATCH",{action,approvalId,confirmed:true});setNotice(body.data?.status==="SUCCEEDED"?"Payment allocations posted to the local ledger.":"Posting outcome unconfirmed. Refresh register before further action.");}
+ if(action==="REGISTER"||action==="APPROVE"||action==="EXECUTE"){setRows(null);setEnabled(false);const body=await request("GET");setRows(body.data);setEnabled(body.executionEnabled===true);setTruncated(body.truncated===true);}
+ }catch{setNotice("Operation not confirmed. Refresh the register and verify payment status before further action.");setRows(null);setEnabled(false);}
+ finally{lock.current=false;setBusy(false);}
+ }
+ return <details><summary>QuickBooks payment reconciliation</summary>
+ <p>Sandbox only. Review and approve external payments before posting to the local invoice ledger. No funds are transferred.</p>
+ {notice&&<p role="status">{notice}</p>}
+ {canManage&&<div><button type="button" disabled={busy} onClick={()=>void run("DISCOVER")}>Discover payments</button>
+ {next!==null&&next>1&&<button type="button" disabled={busy} onClick={()=>void run("DISCOVER",undefined,next)}>Next payment page</button>}
+ {candidates.map(p=><div key={p.externalPaymentId}><p>Payment {p.externalPaymentId} · {p.transactionDate} · {money(p.currency,Math.round(p.totalAmount*100))} · Customer {p.externalCustomerId}</p><button type="button" disabled={busy} onClick={()=>void run("VERIFY",p.externalPaymentId)}>Verify payment</button></div>)}
+ {verified&&<div><strong>Verified payment {verified.payment.externalPaymentId}</strong><p>Version {verified.externalVersion} · {verified.payment.transactionDate} · Customer {verified.payment.externalCustomerId} · {money(verified.payment.currency,Math.round(verified.payment.totalAmount*100))}</p>
+ {verified.matching.blockers.map(b=><p key={b}>{b}</p>)}
+ {verified.matching.matches.map(m=><div key={m.externalInvoiceId}><p>QuickBooks invoice {m.externalInvoiceId} · Local invoice {m.invoiceId??"Not mapped"} · Allocation {money("USD",m.amountCents)} · Remaining {money("USD",m.remainingCents)}</p><p>{m.issues.join(", ")}</p></div>)}
+ {verified.matching.preparationEligible&&<div><label>Approval justification <textarea value={reason} maxLength={1000} disabled={busy} onChange={e=>setReason(e.target.value)}/></label><label><input type="checkbox" checked={confirmed} disabled={busy} onChange={e=>setConfirmed(e.target.checked)}/> I approve these verified payment allocations.</label><button type="button" disabled={busy||!confirmed||!reason.trim()} onClick={()=>void run("APPROVE")}>Approve payment</button></div>}
+ <button type="button" disabled={busy} onClick={clearReview}>Cancel review</button></div>}</div>}
+ <button type="button" disabled={busy} onClick={()=>void run("REGISTER")}>Refresh payment approval register</button>
+ <p>{enabled?"Sandbox ledger posting enabled.":"Ledger posting disabled or status not loaded."}</p>
+ {truncated&&<p>Showing latest 500 approvals.</p>}
+ {rows?.map(r=><div key={r.id}><strong>Payment {r.externalPaymentId} · {r.status}</strong><p>{money(r.currency,r.amountCents)} · {r.transactionDate} · {r.postedCount} of {r.allocationCount} allocations posted</p>
+ {canManage&&enabled&&r.status==="APPROVED"&&<div><button type="button" disabled={busy} onClick={()=>{clearReview();setSelected(r.id);}}>Review ledger posting</button>
+ {selected===r.id&&<div><label><input type="checkbox" checked={executeConfirmed} disabled={busy} onChange={e=>setExecuteConfirmed(e.target.checked)}/> Confirm posting this approved payment to the local ledger.</label><button type="button" disabled={busy||!executeConfirmed} onClick={()=>void run("EXECUTE")}>Post approved payment</button><button type="button" disabled={busy} onClick={clearReview}>Cancel</button></div>}</div>}</div>)}
  </details>;
 }
