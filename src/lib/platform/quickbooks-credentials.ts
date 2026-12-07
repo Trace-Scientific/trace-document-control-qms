@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { db } from "../db";
 import { requirePlatformAuthorization, type PlatformAuthorizationContext } from "./authorization";
-import { encryptAccountingToken } from "./quickbooks-crypto";
+import { encryptAccountingToken, decryptAccountingToken } from "./quickbooks-crypto";
 
 type Tokens={accessToken:string;refreshToken:string;accessExpiresAt:Date;refreshExpiresAt:Date};
 
@@ -34,4 +34,41 @@ export async function registerQuickBooksSandboxConnection(context:PlatformAuthor
   `;
   return {id:connectionId};
  });
+}
+
+type StoredCredential={encryptedAccessToken:string;encryptedRefreshToken:string;keyVersion:string;accessExpiresAt:Date;refreshExpiresAt:Date;lockVersion:number};
+
+// Internal server-side service. Never serialize the returned access token to a browser.
+export async function getQuickBooksSandboxAccessToken(context:PlatformAuthorizationContext,connectionId:string){
+ requirePlatformAuthorization(context,{permission:"platform.subscription.manage"});
+ if(process.env.QBO_SANDBOX_AUTHORIZATION_ENABLED!=="true")throw new Error("QuickBooks sandbox unavailable");
+ const encoded=process.env.QBO_SANDBOX_ENCRYPTION_KEY;
+ const keyVersion=process.env.QBO_SANDBOX_KEY_VERSION;
+ if(!encoded||!/^[A-Za-z0-9+/]{43}=$/.test(encoded)||!keyVersion)throw new Error("QuickBooks encryption is not configured");
+ const key=Buffer.from(encoded,"base64");
+ const {refreshQuickBooksTokens}=await import("./quickbooks-oauth-client");
+ return db.$transaction(async tx=>{
+  const rows=await tx.$queryRaw<StoredCredential[]>`
+   SELECT c."encryptedAccessToken",c."encryptedRefreshToken",c."keyVersion",c."accessExpiresAt",c."refreshExpiresAt",c."lockVersion"
+   FROM "CommercialAccountingCredential" c JOIN "CommercialAccountingConnection" a ON a."id"=c."connectionId"
+   WHERE c."connectionId"=${connectionId}::uuid AND a."environment"='SANDBOX' AND a."provider"='QUICKBOOKS_ONLINE'
+   FOR UPDATE OF c
+  `;
+  const row=rows[0];
+  if(!row||row.keyVersion!==keyVersion)throw new Error("QuickBooks credentials unavailable");
+  const binding={environment:"SANDBOX" as const,connectionId,keyVersion};
+  if(row.accessExpiresAt.getTime()>Date.now()+120000)return decryptAccountingToken(row.encryptedAccessToken,key,{...binding,kind:"access"});
+  if(row.refreshExpiresAt.getTime()<=Date.now()+30000)throw new Error("QuickBooks reauthorization required");
+  const refresh=decryptAccountingToken(row.encryptedRefreshToken,key,{...binding,kind:"refresh"});
+  const tokens=await refreshQuickBooksTokens(refresh);
+  const access=encryptAccountingToken(tokens.accessToken,key,{...binding,kind:"access"});
+  const replacement=encryptAccountingToken(tokens.refreshToken,key,{...binding,kind:"refresh"});
+  const count=await tx.$executeRaw`
+   UPDATE "CommercialAccountingCredential" SET "encryptedAccessToken"=${access},"encryptedRefreshToken"=${replacement},
+    "accessExpiresAt"=${tokens.accessExpiresAt},"refreshExpiresAt"=${tokens.refreshExpiresAt},"lockVersion"="lockVersion"+1,"updatedAt"=CURRENT_TIMESTAMP
+   WHERE "connectionId"=${connectionId}::uuid AND "lockVersion"=${row.lockVersion}
+  `;
+  if(count!==1)throw new Error("QuickBooks credential refresh conflict");
+  return tokens.accessToken;
+ },{maxWait:5000,timeout:25000});
 }
