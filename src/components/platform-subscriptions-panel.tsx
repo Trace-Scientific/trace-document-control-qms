@@ -376,6 +376,7 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
       <h3>Customer commercial accounts</h3>
       <CustomerBillingDashboard customers={customers} />
       <AccountsReceivableAgingReport />
+      <QuickBooksConnectionPanel canManage={canManage} />
       <CommercialInvoiceRegister canManage={canManage} />
       <details>
         <summary>Preview contract billing schedules</summary>
@@ -1036,4 +1037,65 @@ function AccountsReceivableAgingReport(){
       })}
     </div>}
   </section>;
+}
+
+type QuickBooksConnection={id:string;environment:string;realmId:string;status:string;accessExpiresAt:string|null;refreshExpiresAt:string|null};
+function QuickBooksConnectionPanel({canManage}:{canManage:boolean}){
+ const [rows,setRows]=useState<QuickBooksConnection[]|null>(null);
+ const [enabled,setEnabled]=useState(false);
+ const [busy,setBusy]=useState(false);
+ const [notice,setNotice]=useState("");
+ const [selected,setSelected]=useState("");
+ const [reason,setReason]=useState("");
+ const inFlight=useRef(false);
+ async function load(){
+  setRows(null);setEnabled(false);setSelected("");setReason("");
+  const response=await fetch("/api/platform/accounting/quickbooks/connections",{credentials:"same-origin",cache:"no-store"});
+  const body=await response.json();
+  if(!response.ok||!Array.isArray(body.data))throw new Error("Unavailable");
+  setRows(body.data);setEnabled(body.authorizationEnabled===true);
+ }
+ async function run(action:"load"|"authorize"|"disconnect"){
+  if(inFlight.current)return;
+  inFlight.current=true;setBusy(true);setNotice("");
+  try{
+   if(action==="load")await load();
+   if(action==="authorize"&&canManage&&enabled){
+    const response=await fetch("/api/platform/accounting/quickbooks/authorize",{method:"POST",credentials:"same-origin"});
+    const body=await response.json();
+    if(!response.ok||typeof body.authorizationUrl!=="string")throw new Error("Unavailable");
+    const url=new URL(body.authorizationUrl);
+    if(url.origin!=="https://appcenter.intuit.com"||url.pathname!=="/connect/oauth2")throw new Error("Invalid authorization destination");
+    window.location.assign(url.toString());
+   }
+   if(action==="disconnect"&&canManage&&selected&&reason.trim()){
+    const result=await submitWorkspaceChange("/api/platform/accounting/quickbooks/connections",{connectionId:selected,action:"DISCONNECT",reason:reason.trim()},"Disconnection not confirmed.","PATCH");
+    setNotice(result.status==="saved"?"Disconnection recorded.": "Disconnection not confirmed. Review connection status before retrying.");
+    await load();
+   }
+  }catch{setNotice("QuickBooks operation not confirmed. Refresh connection status before retrying.");}
+  finally{inFlight.current=false;setBusy(false);}
+ }
+ return <section>
+  <h4>QuickBooks Online connections</h4>
+  <p>Sandbox authorization only. Stored credential status does not establish live connectivity. No automatic accounting synchronization is enabled.</p>
+  <button type="button" disabled={busy} onClick={()=>void run("load")}>Refresh connections</button>
+  {notice&&<p role="status">{notice}</p>}
+  {rows&&<div>
+   <p>{enabled?"Sandbox authorization enabled.":"Sandbox authorization disabled."}</p>
+   {canManage&&<button type="button" disabled={busy||!enabled} onClick={()=>void run("authorize")}>Connect or reconnect QuickBooks sandbox</button>}
+   {rows.length===0&&<p>No registered companies.</p>}
+   {rows.map(row=><div key={row.id}>
+    <p><strong>{row.environment} · Company {row.realmId}</strong> — {row.status.replaceAll("_"," ")}</p>
+    <p>Access expiry: {row.accessExpiresAt?new Date(row.accessExpiresAt).toLocaleString():"—"}; refresh expiry: {row.refreshExpiresAt?new Date(row.refreshExpiresAt).toLocaleString():"—"}</p>
+    {canManage&&row.environment==="SANDBOX"&&row.status!=="DISCONNECTED"&&<button type="button" disabled={busy} onClick={()=>{setSelected(row.id);setReason("");}}>Disconnect company</button>}
+    {selected===row.id&&<form onSubmit={event=>{event.preventDefault();void run("disconnect");}}>
+     <p>Revoke authorization for this company. Historical mappings remain.</p>
+     <label>Disconnection reason <textarea required maxLength={1000} value={reason} disabled={busy} onChange={event=>setReason(event.target.value)}/></label>
+     <button type="submit" disabled={busy||!reason.trim()}>Confirm disconnection</button>
+     <button type="button" disabled={busy} onClick={()=>{setSelected("");setReason("");}}>Cancel</button>
+    </form>}
+   </div>)}
+  </div>}
+ </section>;
 }
