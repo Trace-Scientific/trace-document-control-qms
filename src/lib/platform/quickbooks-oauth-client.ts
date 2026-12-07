@@ -56,3 +56,14 @@ export async function refreshQuickBooksTokens(refreshToken:string){
  if(!parsed.success)throw new Error("Invalid QuickBooks token response");
  return {accessToken:parsed.data.access_token,refreshToken:parsed.data.refresh_token,accessExpiresAt:new Date(startedAt+parsed.data.expires_in*1000),refreshExpiresAt:new Date(startedAt+parsed.data.x_refresh_token_expires_in*1000)};
 }
+
+export async function revokeQuickBooksToken(token:string){
+ if(!token||token.length>16000)throw new Error("Invalid QuickBooks token");
+ const {clientId,clientSecret}=config();
+ const response=await fetch("https://developer.api.intuit.com/v2/oauth2/tokens/revoke",{
+ method:"POST",redirect:"error",cache:"no-store",signal:AbortSignal.timeout(15000),
+ headers:{Authorization:"Basic "+Buffer.from(clientId+":"+clientSecret).toString("base64"),Accept:"application/json","Content-Type":"application/json"},
+ body:JSON.stringify({token})
+ });
+ if(!response.ok)throw new Error("QuickBooks revocation not confirmed");
+}
