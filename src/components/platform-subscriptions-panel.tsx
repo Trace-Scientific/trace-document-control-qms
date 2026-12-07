@@ -61,6 +61,7 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
   const [useApprovedProposal, setUseApprovedProposal] = useState(false);
   const [approvedProposalId, setApprovedProposalId] = useState("");
   const [renewalId, setRenewalId] = useState("");
+  const [revokingOverrideId, setRevokingOverrideId] = useState("");
   const renewal = subscriptions.find(item => item.id === renewalId);
   const [statusDraft, setStatusDraft] = useState<{
     id: string; lockVersion: number; toStatus: keyof typeof statusActions;
@@ -88,8 +89,8 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
   async function saveSubscription(change: {
     path: string; method: "POST" | "PATCH"; input: object;
     confirmation: string; onSaved: () => void;
-  }) {
-    if (!canManage || busy || refreshRequired || savingSubscription.current) return;
+  }, permitted = canManage) {
+    if (!permitted || busy || refreshRequired || savingSubscription.current) return;
     savingSubscription.current = true;
     setBusy(true);
     setError(null);
@@ -174,35 +175,33 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
     }
   }
 
-  async function createOverride(){
-    const eligible=customers.filter(c=>c.status==="ACTIVE"&&c.organizationId);
-    if(!eligible.length){setError("No active tenant-linked customer is available.");return;}
-    if(!activeFeatures.length){setError("No active feature/module is available.");return;}
-    const customerId=window.prompt("Customer account ID",eligible[0].id); if(!customerId) return;
-    const featureId=window.prompt("Active feature/module ID",activeFeatures[0].id); if(!featureId) return;
-    const decision=(window.prompt("Override decision: ENABLE or DISABLE","ENABLE")||"").toUpperCase();
-    if(decision!=="ENABLE"&&decision!=="DISABLE"){setError("Decision must be ENABLE or DISABLE.");return;}
-    const reason=window.prompt("Reason for this entitlement override"); if(!reason?.trim()) return;
-    setBusy(true);setError(null);setNotice(null);
-    try{
-      const r=await fetch("/api/platform/entitlements/overrides",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({customerAccountId:customerId,featureId,decision,effectiveFrom:new Date().toISOString(),reason})});
-      const p=await r.json().catch(()=>null); if(!r.ok) throw new Error(p?.error||"Entitlement override could not be created.");
-      setNotice("Effective-dated entitlement override created. Tenant RBAC was not changed.");
-      await load();
-    }catch(e){setError(e instanceof Error?e.message:"Entitlement override could not be created.");}
-    finally{setBusy(false);}
+  async function createOverride(form: HTMLFormElement) {
+    if (!canManageEntitlements) return;
+    const data = new FormData(form);
+    const from = new Date(String(data.get("effectiveFrom")));
+    const end = String(data.get("effectiveTo") ?? "");
+    const to = end ? new Date(end) : null;
+    if (!Number.isFinite(from.getTime()) || (to && (!Number.isFinite(to.getTime()) || to <= from))) {
+      setError("Enter a valid effective date range."); return;
+    }
+    await saveSubscription({
+      path: "/api/platform/entitlements/overrides", method: "POST",
+      input: { customerAccountId: data.get("customerId"), featureId: data.get("featureId"),
+        decision: data.get("decision"), effectiveFrom: from.toISOString(), effectiveTo: to?.toISOString() ?? null,
+        reason: String(data.get("reason") ?? "").trim() },
+      confirmation: "Entitlement override created. Tenant RBAC was not changed.",
+      onSaved: () => form.reset(),
+    }, canManageEntitlements);
   }
 
-  async function revokeOverride(item:Override){
-    const reason=window.prompt("Reason for revoking this entitlement override"); if(!reason?.trim()) return;
-    setBusy(true);setError(null);setNotice(null);
-    try{
-      const r=await fetch("/api/platform/entitlements/overrides/"+encodeURIComponent(item.id)+"/revoke",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({reason})});
-      const p=await r.json().catch(()=>null); if(!r.ok) throw new Error(p?.error||"Entitlement override could not be revoked.");
-      setNotice("Entitlement override revoked with audit evidence preserved.");
-      await load();
-    }catch(e){setError(e instanceof Error?e.message:"Entitlement override could not be revoked.");}
-    finally{setBusy(false);}
+  async function revokeOverride(item: Override, form: HTMLFormElement) {
+    if (!canManageEntitlements) return;
+    await saveSubscription({
+      path: "/api/platform/entitlements/overrides/" + encodeURIComponent(item.id) + "/revoke",
+      method: "POST", input: { reason: String(new FormData(form).get("reason") ?? "").trim() },
+      confirmation: "Entitlement override revoked with audit evidence preserved.",
+      onSaved: () => setRevokingOverrideId(""),
+    }, canManageEntitlements);
   }
 
   return <div className={styles.grid}>
@@ -380,11 +379,36 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
     <article className={styles.card}>
       <h3>Active entitlement overrides</h3>
       <p>Overrides are effective-dated commercial feature decisions. They do not create tenant permissions.</p>
-      {canManageEntitlements?<button type="button" disabled={busy} onClick={()=>void createOverride()}>Create entitlement override</button>:null}
+      {canManageEntitlements && <form onSubmit={event => { event.preventDefault(); void createOverride(event.currentTarget); }}>
+        <fieldset disabled={busy || refreshRequired || !!revokingOverrideId} style={{ display: "grid", gap: 12 }}>
+          <legend>Create entitlement override</legend>
+          <label>Customer<select name="customerId" required defaultValue=""><option value="">Select customer</option>
+            {customers.filter(c => c.status === "ACTIVE" && c.organizationId).map(c => <option key={c.id} value={c.id}>{c.displayName} · {c.accountCode}</option>)}
+          </select></label>
+          <label>Module<select name="featureId" required defaultValue=""><option value="">Select module</option>
+            {activeFeatures.map(f => <option key={f.id} value={f.id}>{f.name} · {f.key}</option>)}
+          </select></label>
+          <label>Decision<select name="decision" required defaultValue=""><option value="">Select decision</option><option value="ENABLE">Enable</option><option value="DISABLE">Disable</option></select></label>
+          <label>Effective from (local time)<input name="effectiveFrom" type="datetime-local" required /></label>
+          <label>Effective until (optional, local time)<input name="effectiveTo" type="datetime-local" /></label>
+          <label>Reason<textarea name="reason" required maxLength={1000} /></label>
+          <button type="submit">Create entitlement override</button>
+        </fieldset>
+      </form>}
       {overrides.length===0?<p>No active entitlement overrides.</p>:overrides.map(item=><div key={item.id}>
         <strong>{item.customerName} · {item.featureName}</strong>
         <p>{item.decision} · effective {new Date(item.effectiveFrom).toLocaleDateString()}</p>
-        {canManageEntitlements?<button type="button" disabled={busy} onClick={()=>void revokeOverride(item)}>Revoke override</button>:null}
+        {item.effectiveTo && <p>Ends {new Date(item.effectiveTo).toLocaleString()}</p>}
+        <p>Reason: {item.reason}</p>
+        {canManageEntitlements && (revokingOverrideId === item.id ?
+          <form onSubmit={event => { event.preventDefault(); void revokeOverride(item, event.currentTarget); }}>
+            <fieldset disabled={busy || refreshRequired}>
+              <legend>Revoke {item.featureName} override</legend>
+              <label>Reason<textarea name="reason" required maxLength={1000} /></label>
+              <button type="submit">Confirm revocation</button>{" "}
+              <button type="button" onClick={() => setRevokingOverrideId("")}>Back</button>
+            </fieldset>
+          </form> : <button type="button" disabled={busy || refreshRequired || !!revokingOverrideId} onClick={() => setRevokingOverrideId(item.id)}>Revoke override</button>)}
       </div>)}
     </article>
 
