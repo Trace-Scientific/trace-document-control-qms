@@ -9,7 +9,7 @@ import { TraceQmsQuotePanel } from "./trace-qms-quote-panel";
 
 type Customer={id:string;accountCode:string;displayName:string;legalName:string;status:string;organizationId:string|null};
 type Plan={planVersionId:string;planId:string;planCode:string;planName:string;version:number;billingCadence:"MONTHLY"|"ANNUAL"|"CUSTOM"|null;currency:string|null;baseAmountCents:number|null;includedFullUsers:number|null;additionalUserRateCents:number|null;storageAllowanceGb:number|null};
-type Subscription={id:string;customerAccountId:string;planVersionId:string;commercialProposalId:string|null;status:"PENDING"|"ACTIVE"|"SUSPENDED"|"CANCELLED"|"EXPIRED";startsAt:string;endsAt:string|null;lockVersion:number;customerCode:string;customerName:string;planCode:string;planName:string;planVersion:number;contractBillingCadence:"MONTHLY"|"ANNUAL"|"CUSTOM"|null;contractCurrency:string|null;contractBaseAmountCents:number|null;contractIncludedFullUsers:number|null;contractAdditionalUserRateCents:number|null;contractStorageAllowanceGb:number|null;contractTermsNote:string|null;effectiveBillingCadence:"MONTHLY"|"ANNUAL"|"CUSTOM"|null;effectiveCurrency:string|null;effectiveBaseAmountCents:number|null;effectiveIncludedFullUsers:number|null;effectiveAdditionalUserRateCents:number|null;effectiveStorageAllowanceGb:number|null};
+type Subscription={id:string;customerAccountId:string;planVersionId:string;commercialProposalId:string|null;predecessorSubscriptionId:string|null;status:"PENDING"|"ACTIVE"|"SUSPENDED"|"CANCELLED"|"EXPIRED";startsAt:string;endsAt:string|null;lockVersion:number;customerCode:string;customerName:string;planCode:string;planName:string;planVersion:number;contractBillingCadence:"MONTHLY"|"ANNUAL"|"CUSTOM"|null;contractCurrency:string|null;contractBaseAmountCents:number|null;contractIncludedFullUsers:number|null;contractAdditionalUserRateCents:number|null;contractStorageAllowanceGb:number|null;contractTermsNote:string|null;effectiveBillingCadence:"MONTHLY"|"ANNUAL"|"CUSTOM"|null;effectiveCurrency:string|null;effectiveBaseAmountCents:number|null;effectiveIncludedFullUsers:number|null;effectiveAdditionalUserRateCents:number|null;effectiveStorageAllowanceGb:number|null};
 type Override={id:string;customerAccountId:string;customerCode:string;customerName:string;featureKey:string;featureName:string;decision:"ENABLE"|"DISABLE";effectiveFrom:string;effectiveTo:string|null;reason:string;createdAt:string};
 type ActiveFeature={id:string;key:string;name:string;productId:string};
 type SubscriptionStatus = Subscription["status"];
@@ -60,6 +60,8 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
   const [customTerms, setCustomTerms] = useState(false);
   const [useApprovedProposal, setUseApprovedProposal] = useState(false);
   const [approvedProposalId, setApprovedProposalId] = useState("");
+  const [renewalId, setRenewalId] = useState("");
+  const renewal = subscriptions.find(item => item.id === renewalId);
   const [statusDraft, setStatusDraft] = useState<{
     id: string; lockVersion: number; toStatus: keyof typeof statusActions;
   } | null>(null);
@@ -121,12 +123,14 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
     if (!reason) { setError("Enter a reason for creating the subscription."); return; }
     if (!selectedCustomer || !selectedPlan) return;
     if (useApprovedProposal && !approvedProposalId.trim()) return;
+    if (renewalId && (!renewal?.endsAt || renewal.customerAccountId !== selectedCustomer.id || !useApprovedProposal)) return;
     void saveSubscription({
       path: "/api/platform/subscriptions",
       method: "POST",
       input: {
         customerAccountId: selectedCustomer.id, planVersionId: selectedPlan.planVersionId,
-        startsAt: new Date().toISOString(), reason,
+        startsAt: renewal?.endsAt ?? new Date().toISOString(), reason,
+        ...(renewal && { predecessorSubscriptionId: renewal.id }),
         ...(useApprovedProposal
           ? { commercialProposalId: approvedProposalId.trim() }
           : customTerms && contractedTerms(data)),
@@ -139,6 +143,7 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
         setCustomTerms(false);
         setUseApprovedProposal(false);
         setApprovedProposalId("");
+        setRenewalId("");
       },
     });
   }
@@ -218,9 +223,14 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
         <form id="pending-subscription" onSubmit={(event) => { event.preventDefault(); createSubscription(event.currentTarget); }}>
           <fieldset disabled={busy || refreshRequired || statusChange !== null || eligibleCustomers.length === 0 || plans.length === 0}
             style={{ display: "grid", gap: 12, border: 0, padding: 0 }}>
+            {renewalId && <div>
+              <strong>Prepare successor subscription</strong>
+              <p>{renewal?.customerName} · Starts {renewal?.endsAt ? new Date(renewal.endsAt).toISOString() : "Unavailable"}</p>
+              <button type="button" onClick={() => { setRenewalId(""); setApprovedProposalId(""); }}>Cancel renewal</button>
+            </div>}
             <label>
               Customer account
-              <select required value={selectedCustomer?.id ?? ""} onChange={(event) => setSelectedCustomerId(event.target.value)}>
+              <select required disabled={!!renewalId} value={selectedCustomer?.id ?? ""} onChange={(event) => setSelectedCustomerId(event.target.value)}>
                 <option value="">Select a customer</option>
                 {eligibleCustomers.map((customer) => (
                   <option key={customer.id} value={customer.id}>
@@ -242,7 +252,7 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
               </select>
             </label>
             <label>
-              <input type="checkbox" checked={useApprovedProposal} onChange={(event) => setUseApprovedProposal(event.target.checked)} />
+              <input type="checkbox" checked={useApprovedProposal} disabled={!!renewalId} onChange={(event) => setUseApprovedProposal(event.target.checked)} />
               Use an approved commercial proposal
             </label>
             {useApprovedProposal && <label>
@@ -303,7 +313,7 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
             </label>
             <div>
               <button type="submit" disabled={!selectedCustomer || !selectedPlan}>
-                {busy && !statusChange ? "Working…" : "Create pending subscription"}
+                {busy && !statusChange ? "Working…" : renewalId ? "Create pending successor" : "Create pending subscription"}
               </button>
             </div>
           </fieldset>
@@ -323,6 +333,22 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
         {item.commercialProposalId && <p>Approved proposal {item.commercialProposalId}
           {item.endsAt && <> · Term ends {new Date(item.endsAt).toLocaleDateString()}</>}
         </p>}
+        {item.predecessorSubscriptionId && <p>Renews subscription {item.predecessorSubscriptionId}</p>}
+        {subscriptions.some(other => other.predecessorSubscriptionId === item.id) && <p>Successor subscription already prepared.</p>}
+        {canManage && item.commercialProposalId && item.endsAt &&
+          (item.status === "ACTIVE" || item.status === "EXPIRED") &&
+          !subscriptions.some(other => other.predecessorSubscriptionId === item.id) &&
+          eligibleCustomers.some(customer => customer.id === item.customerAccountId) &&
+          <button type="button" disabled={busy || refreshRequired || !!statusChange || !!renewalId}
+            onClick={() => {
+              setRenewalId(item.id);
+              setSelectedCustomerId(item.customerAccountId);
+              setSelectedPlanVersionId("");
+              setUseApprovedProposal(true);
+              setApprovedProposalId("");
+              setCustomTerms(false);
+              document.getElementById("pending-subscription")?.scrollIntoView({ block: "start" });
+            }}>Renew subscription</button>}
         {canManage && (statusChange?.id === item.id ? (
           <form onSubmit={(event) => { event.preventDefault(); transition(item, event.currentTarget); }}>
             <fieldset disabled={busy} style={{ display: "grid", gap: 12, border: 0, padding: 0 }}>
@@ -339,7 +365,7 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
             </fieldset>
           </form>
         ) : nextStatuses(item.status).map((status) => (
-          <button key={status} type="button" disabled={busy || refreshRequired || statusChange !== null}
+          <button key={status} type="button" disabled={busy || refreshRequired || statusChange !== null || !!renewalId}
             onClick={() => {
               setError(null);
               setNotice(null);
