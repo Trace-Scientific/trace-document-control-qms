@@ -101,6 +101,27 @@ const SUBSCRIPTION_TRANSITIONS: Readonly<Record<SubscriptionStatus, readonly Sub
 import { billingSchedule } from "./billing-schedule";
 
 export class SubscriptionCatalogService {
+  async accountsReceivableAging(context:PlatformAuthorizationContext) {
+    requirePlatformAuthorization(context,{permission:"platform.subscription.read"});
+    return db.$queryRaw<Array<{customerAccountId:string;customerName:string;customerCode:string;currency:string;currentCents:string;days1to30Cents:string;days31to60Cents:string;days61to90Cents:string;over90Cents:string;totalCents:string;invoiceCount:string}>>(Prisma.sql`
+      WITH balances AS (
+        SELECT i."customerAccountId",i."currency",commercial_invoice_remaining(i."id") AS remaining,
+          CASE WHEN i."dueAt">=CURRENT_TIMESTAMP THEN 0 ELSE CEIL(EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP-i."dueAt"))/86400) END AS days
+        FROM "CommercialInvoice" i WHERE i."status"='ISSUED'
+      )
+      SELECT b."customerAccountId",ca."displayName" AS "customerName",ca."accountCode" AS "customerCode",b."currency",
+        COALESCE(SUM(remaining) FILTER (WHERE days=0),0)::text AS "currentCents",
+        COALESCE(SUM(remaining) FILTER (WHERE days BETWEEN 1 AND 30),0)::text AS "days1to30Cents",
+        COALESCE(SUM(remaining) FILTER (WHERE days BETWEEN 31 AND 60),0)::text AS "days31to60Cents",
+        COALESCE(SUM(remaining) FILTER (WHERE days BETWEEN 61 AND 90),0)::text AS "days61to90Cents",
+        COALESCE(SUM(remaining) FILTER (WHERE days>90),0)::text AS "over90Cents",
+        SUM(remaining)::text AS "totalCents",COUNT(*)::text AS "invoiceCount"
+      FROM balances b JOIN "CustomerAccount" ca ON ca."id"=b."customerAccountId"
+      WHERE remaining>0 GROUP BY b."customerAccountId",ca."displayName",ca."accountCode",b."currency"
+      ORDER BY ca."displayName",b."customerAccountId",b."currency"
+    `);
+  }
+
   async customerBillingSummary(context:PlatformAuthorizationContext,customerAccountId:string) {
     requirePlatformAuthorization(context,{permission:"platform.subscription.read"});
     return db.$queryRaw<Array<{currency:string;invoiceCount:string;invoicedCents:string;paidCents:string;creditCents:string;outstandingCents:string;overdueCents:string;overdueCount:string}>>(Prisma.sql`
