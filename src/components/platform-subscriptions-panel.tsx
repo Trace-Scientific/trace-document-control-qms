@@ -1324,7 +1324,7 @@ function QuickBooksItemPanel({connectionId,canManage}:{connectionId:string;canMa
  </details>;
 }
 
-type InvoiceExportReadiness={id:string;preparationEligible:boolean;blockers:string[];executionEnabled:boolean;executionBlockers:string[];invoice:{invoiceNumber:string;externalInvoiceId:string|null;jobStatus:string|null;baseAmountCents:number;currency:string;externalCustomerId:string|null;externalItemId:string|null}};
+type InvoiceExportReadiness={id:string;preparationEligible:boolean;blockers:string[];executionEnabled:boolean;executionBlockers:string[];invoice:{invoiceNumber:string;externalInvoiceId:string|null;jobStatus:string|null;baseAmountCents:number;currency:string;externalCustomerId:string|null;externalItemId:string|null;externalTaxCodeId:string|null}};
 function QuickBooksInvoiceReadinessPanel({connectionId,canManage}:{connectionId:string;canManage:boolean}){
  const [search,setSearch]=useState("");
  const [applied,setApplied]=useState("");
@@ -1358,7 +1358,7 @@ function QuickBooksInvoiceReadinessPanel({connectionId,canManage}:{connectionId:
   }catch{setError("Readiness inspection unavailable. Refresh to retry.");}
   finally{inFlight.current=false;setBusy(false);}
  }
- const labels:Record<string,string>={ISSUED_INVOICE_REQUIRED:"Invoice must be issued",UNSUPPORTED_CURRENCY:"Only USD is supported",POSITIVE_AMOUNT_REQUIRED:"Positive invoice amount required",CUSTOMER_MAPPING_REQUIRED:"Customer mapping required",SERVICE_ITEM_MAPPING_REQUIRED:"Subscription service item required",CONNECTION_AUTHORIZATION_REQUIRED:"Connection authorization required",ALREADY_MAPPED:"Invoice already mapped",EXPORT_REQUEST_EXISTS:"Export request already exists",HISTORICAL_SETTLEMENT_REVIEW_REQUIRED:"Historical payments or credits require review",TAX_TREATMENT_NOT_CONFIGURED:"Tax treatment not configured",TAX_REVIEW_REQUIRED:"Tax review required before preparation",INVOICE_LEVEL_TAX_VERIFICATION_REQUIRED:"Invoice-level tax verification required",EXTERNAL_EXPORT_NOT_ENABLED:"External export not enabled"};
+ const labels:Record<string,string>={ISSUED_INVOICE_REQUIRED:"Invoice must be issued",UNSUPPORTED_CURRENCY:"Only USD is supported",POSITIVE_AMOUNT_REQUIRED:"Positive invoice amount required",CUSTOMER_MAPPING_REQUIRED:"Customer mapping required",SERVICE_ITEM_MAPPING_REQUIRED:"Subscription service item required",CONNECTION_AUTHORIZATION_REQUIRED:"Connection authorization required",ALREADY_MAPPED:"Invoice already mapped",EXPORT_REQUEST_EXISTS:"Export request already exists",HISTORICAL_SETTLEMENT_REVIEW_REQUIRED:"Historical payments or credits require review",TAX_TREATMENT_NOT_CONFIGURED:"Tax treatment not configured",TAX_REVIEW_REQUIRED:"Tax review required before preparation",TAX_CODE_MAPPING_REQUIRED:"Verified QuickBooks tax code mapping required",INVOICE_LEVEL_TAX_VERIFICATION_REQUIRED:"Invoice-level tax verification required",EXTERNAL_EXPORT_NOT_ENABLED:"External export not enabled"};
  return <details>
   <summary>Invoice export readiness</summary>
   <p>Read-only inspection. No invoice is created or transmitted to QuickBooks.</p>
@@ -1458,10 +1458,10 @@ function QuickBooksInvoiceApproval({connectionId,readiness,disabled,onRefresh}:{
  const i=readiness.invoice;
  return <form onSubmit={async event=>{
   event.preventDefault();
-  if(disabled||inFlight.current||submitted||!confirmed||!tax.trim()||!reason.trim()||!i.externalCustomerId||!i.externalItemId)return;
+  if(disabled||inFlight.current||submitted||!confirmed||!tax.trim()||!reason.trim()||!i.externalCustomerId||!i.externalItemId||!i.externalTaxCodeId)return;
   inFlight.current=true;setBusy(true);setNotice("");
   try{
-   const result=await submitWorkspaceChange("/api/platform/accounting/quickbooks/invoice-exports",{connectionId,invoiceId:readiness.id,expectedInvoiceNumber:i.invoiceNumber,expectedAmountCents:i.baseAmountCents,expectedCustomerId:i.externalCustomerId,expectedItemId:i.externalItemId,taxVerificationReason:tax.trim(),approvalReason:reason.trim()},"Export approval not confirmed.");
+   const result=await submitWorkspaceChange("/api/platform/accounting/quickbooks/invoice-exports",{connectionId,invoiceId:readiness.id,expectedInvoiceNumber:i.invoiceNumber,expectedAmountCents:i.baseAmountCents,expectedCustomerId:i.externalCustomerId,expectedItemId:i.externalItemId,expectedTaxCodeId:i.externalTaxCodeId,taxVerificationReason:tax.trim(),approvalReason:reason.trim()},"Export approval not confirmed.");
    setSubmitted(true);
    setNotice(result.status==="saved"?"Export request queued. No external invoice created.":"Approval not confirmed. Inspect readiness and the export register before retrying.");
   }catch{setSubmitted(true);setNotice("Approval outcome unconfirmed. Inspect readiness before retrying.");}
@@ -1469,17 +1469,17 @@ function QuickBooksInvoiceApproval({connectionId,readiness,disabled,onRefresh}:{
  }}>
   <fieldset disabled={disabled||busy||submitted}>
    <legend>Approve sandbox invoice export</legend>
-   <p>Invoice {i.invoiceNumber} · {money(i.currency,i.baseAmountCents)} · Customer {i.externalCustomerId} · Service item {i.externalItemId}</p>
+   <p>Invoice {i.invoiceNumber} · {money(i.currency,i.baseAmountCents)} · Customer {i.externalCustomerId} · Service item {i.externalItemId} · Tax code {i.externalTaxCodeId??"Not mapped"}</p>
    <label>Invoice-level non-taxable verification and supporting basis <textarea required maxLength={1000} value={tax} onChange={e=>{setTax(e.target.value);setConfirmed(false);}}/></label>
    <label>Approval reason <textarea required maxLength={1000} value={reason} onChange={e=>{setReason(e.target.value);setConfirmed(false);}}/></label>
    <label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I confirm the invoice details and sandbox tax verification.</label>
-   <button type="submit" disabled={!confirmed||!tax.trim()||!reason.trim()}>Approve and queue export</button>
+   <button type="submit" disabled={!confirmed||!tax.trim()||!reason.trim()||!i.externalTaxCodeId}>Approve and queue export</button>
   </fieldset>
   {notice&&<p role="status">{notice}</p>}
   {submitted&&<button type="button" disabled={disabled||busy} onClick={()=>void onRefresh()}>Refresh invoice readiness</button>}
  </form>;
 }
-type InvoiceExportRegisterRow={id:string;requestId:string;invoiceNumber:string;amountCents:number;currency:string;externalCustomerId:string;externalItemId:string;status:string;approvedAt:string;updatedAt:string;lastErrorCode:string|null};
+type InvoiceExportRegisterRow={id:string;requestId:string;invoiceNumber:string;amountCents:number;currency:string;externalCustomerId:string;externalItemId:string;externalTaxCodeId:string|null;status:string;approvedAt:string;updatedAt:string;lastErrorCode:string|null};
 function QuickBooksInvoiceExportRegister({connectionId}:{connectionId:string}){
  const [rows,setRows]=useState<InvoiceExportRegisterRow[]|null>(null);
  const [busy,setBusy]=useState(false);
@@ -1505,7 +1505,7 @@ function QuickBooksInvoiceExportRegister({connectionId}:{connectionId:string}){
   {truncated&&<p>Showing the latest 500 requests.</p>}
   {rows&&<div>{rows.length===0?<p>No approved requests.</p>:rows.map(row=><div key={row.id}>
    <strong>Invoice {row.invoiceNumber} · {row.status}</strong>
-   <p>{money(row.currency,row.amountCents)} · Customer {row.externalCustomerId} · Service item {row.externalItemId}</p>
+   <p>{money(row.currency,row.amountCents)} · Customer {row.externalCustomerId} · Service item {row.externalItemId} · Approved tax code {row.externalTaxCodeId??"Missing — review required"}</p>
    <p>Approved: {row.approvedAt} · Updated: {row.updatedAt}</p>
    <p>Request: {row.requestId}{row.lastErrorCode?" · "+row.lastErrorCode:""}</p>
   </div>)}</div>}
