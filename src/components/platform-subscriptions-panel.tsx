@@ -850,8 +850,10 @@ function InvoicePaymentPanel({row,canManage,onRefresh}:{row:InvoiceRegisterRow;c
 }
 
 function InvoiceCreditPanel({row,canManage,onRefresh}:{row:InvoiceRegisterRow;canManage:boolean;onRefresh:()=>Promise<void>}) {
-  const [history,setHistory]=useState<Array<{id:string;amountCents:number;reference:string;reason:string;createdAt:string}>|null>(null);
+  const [history,setHistory]=useState<Array<{id:string;amountCents:number;reference:string;reason:string;createdAt:string;reversedAt:string|null;reversalReason:string|null}>|null>(null);
   const [message,setMessage]=useState("");
+  const [reverseId,setReverseId]=useState<string|null>(null);
+  const [reverseReason,setReverseReason]=useState("");
   const [busy,setBusy]=useState(false);
   const [blocked,setBlocked]=useState(false);
   const [truncated,setTruncated]=useState(false);
@@ -871,8 +873,31 @@ function InvoiceCreditPanel({row,canManage,onRefresh}:{row:InvoiceRegisterRow;ca
   return <details>
     <summary>Invoice credits</summary>
     <button type="button" disabled={busy} onClick={()=>void loadHistory()}>Load credit history</button>
-    {history && <div>{history.length===0&&<p>No recorded credits.</p>}{history.map(credit=><p key={credit.id}>{credit.createdAt} · {money(row.currency,credit.amountCents)} · {credit.reference} · {credit.reason}</p>)}{truncated&&<p>Showing latest 500 credits.</p>}</div>}
-    {canManage&&row.status==="ISSUED"&&remaining>0&&<form onSubmit={async event=>{
+    {history && <div>{history.length===0&&<p>No recorded credits.</p>}{history.map(credit=><div key={credit.id}>
+      <p>{credit.createdAt} · {money(row.currency,credit.amountCents)} · {credit.reference} · {credit.reason}</p>
+      {credit.reversedAt ? <p>Reversed {credit.reversedAt} · {credit.reversalReason}</p> : canManage && row.status==="ISSUED" && (reverseId===credit.id ?
+        <form onSubmit={async event=>{
+          event.preventDefault();
+          if(inFlight.current||blocked||!canManage||!reverseReason.trim())return;
+          inFlight.current=true;setBusy(true);setMessage("");
+          try{
+            const result=await submitWorkspaceChange("/api/platform/invoices/credits",{creditId:credit.id,reason:reverseReason.trim()},"Credit reversal rejected.","PATCH");
+            if(result.status==="rejected"){setMessage(result.message);return;}
+            setBlocked(true);setReverseId(null);setReverseReason("");
+            setMessage(result.status==="saved"?"Credit reversed.":"Credit reversal unconfirmed. Verify refreshed history before retrying.");
+            await onRefresh();
+          }finally{inFlight.current=false;setBusy(false);}
+        }}>
+          <fieldset disabled={busy||blocked}>
+            <legend>Reverse {money(row.currency,credit.amountCents)} credit</legend>
+            <p>This restores the full credited amount to the invoice balance and preserves the original credit.</p>
+            <label>Correction reason <textarea required maxLength={1000} value={reverseReason} onChange={event=>setReverseReason(event.target.value)}/></label>
+            <button type="submit" disabled={!reverseReason.trim()}>Confirm credit reversal</button>
+            <button type="button" onClick={()=>{setReverseId(null);setReverseReason("");}}>Cancel</button>
+          </fieldset>
+        </form> : <button type="button" disabled={busy||blocked||reverseId!==null} onClick={()=>{setReverseId(credit.id);setReverseReason("");setMessage("");}}>Reverse credit</button>)}
+      </div>)}{truncated&&<p>Showing latest 500 credits.</p>}</div>}
+    {canManage&&row.status==="ISSUED"&&remaining>0&&reverseId===null&&<form onSubmit={async event=>{
       event.preventDefault();
       if(inFlight.current||blocked||!canManage)return;
       const form=event.currentTarget;
