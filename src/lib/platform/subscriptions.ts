@@ -99,6 +99,30 @@ const SUBSCRIPTION_TRANSITIONS: Readonly<Record<SubscriptionStatus, readonly Sub
 };
 
 export class SubscriptionCatalogService {
+  async inspectCustomerEntitlements(context: PlatformAuthorizationContext, customerAccountId: string) {
+    requirePlatformAuthorization(context, { permission: "platform.subscription.read" });
+    const customers = await db.$queryRaw<{ organizationId: string | null }[]>(Prisma.sql`
+      SELECT "organizationId" FROM "CustomerAccount" WHERE "id" = ${customerAccountId}::uuid
+    `);
+    if (customers.length !== 1 || !customers[0].organizationId) {
+      throw new SubscriptionValidationError("Select a customer with a linked laboratory");
+    }
+    const organizationId = customers[0].organizationId;
+    const at = new Date();
+    const features = await db.$queryRaw<{ key: string; name: string }[]>(Prisma.sql`
+      SELECT "key", "name" FROM "Feature" WHERE "status" = 'ACTIVE' ORDER BY "key"
+    `);
+    const modules = [];
+    for (const feature of features) {
+      const resolution = await resolveCustomerEntitlement(organizationId, feature.key, at);
+      if (resolution.customerAccountId && resolution.customerAccountId !== customerAccountId) {
+        throw new SubscriptionConflictError("Customer linkage changed; refresh and retry");
+      }
+      modules.push({ ...resolution, name: feature.name });
+    }
+    return { customerAccountId, evaluatedAt: at, modules };
+  }
+
   async listProducts(context: PlatformAuthorizationContext): Promise<ProductRecord[]> {
     requirePlatformAuthorization(context, { permission: "platform.subscription.read" });
     return db.$queryRaw<ProductRecord[]>(Prisma.sql`
