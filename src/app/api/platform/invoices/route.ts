@@ -1,0 +1,19 @@
+import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import { authenticatePlatformRequest } from "@/lib/platform/authenticated-request";
+import { SubscriptionCatalogService } from "@/lib/platform/subscriptions";
+import { respondSubscriptionError } from "@/lib/platform/subscription-api";
+
+const schema = z.object({
+  subscriptionId: z.string().uuid(),
+  periodStartsAt: z.string().datetime().transform(value => new Date(value)),
+  reason: z.string().trim().min(1).max(1000),
+}).strict();
+
+export async function POST(request: NextRequest) {
+  try {
+    const context = await authenticatePlatformRequest(request);
+    const input = schema.parse(await request.json());
+    return NextResponse.json({ data: await new SubscriptionCatalogService().createDraftInvoice(context, input) }, { status: 201 });
+  } catch (error) { return respondSubscriptionError(error); }
+}
