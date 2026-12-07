@@ -101,6 +101,30 @@ const SUBSCRIPTION_TRANSITIONS: Readonly<Record<SubscriptionStatus, readonly Sub
 import { billingSchedule } from "./billing-schedule";
 
 export class SubscriptionCatalogService {
+  async recordInvoicePayment(context: PlatformAuthorizationContext, input:{invoiceId:string;amountCents:number;receivedAt:Date;method:"ACH"|"CHECK"|"WIRE"|"CARD"|"OTHER";reference:string;reason:string}) {
+    requirePlatformAuthorization(context,{permission:"platform.subscription.manage"});
+    validateReason(input.reason);
+    validateText(input.reference,"Payment reference",200);
+    if (!Number.isSafeInteger(input.amountCents) || input.amountCents <= 0 || input.amountCents > 2147483647 || !Number.isFinite(input.receivedAt.getTime()) || input.receivedAt > new Date()) throw new SubscriptionValidationError("Positive payment amount and valid receipt date required");
+    return db.$transaction(async tx => {
+      const invoices = await tx.$queryRaw<Array<{id:string;status:string;baseAmountCents:number;currency:string}>>(Prisma.sql`
+        SELECT "id","status","baseAmountCents","currency" FROM "CommercialInvoice" WHERE "id" = ${input.invoiceId}::uuid FOR UPDATE
+      `);
+      const invoice = invoices[0];
+      if (!invoice || invoice.status !== "ISSUED") throw new SubscriptionValidationError("Issued invoice required");
+      const totals = await tx.$queryRaw<Array<{paid:string}>>(Prisma.sql`SELECT COALESCE(SUM("amountCents"),0)::text AS paid FROM "CommercialPayment" WHERE "invoiceId" = ${invoice.id}::uuid`);
+      if (input.amountCents > invoice.baseAmountCents - Number(totals[0].paid)) throw new SubscriptionValidationError("Payment exceeds remaining invoice balance");
+      const payments = await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`
+        INSERT INTO "CommercialPayment" ("invoiceId","amountCents","receivedAt","method","reference","reason","createdByIdentityId")
+        VALUES (${invoice.id}::uuid,${input.amountCents},${input.receivedAt},${input.method},${input.reference.trim()},${input.reason.trim()},${context.platformIdentityId}::uuid)
+        ON CONFLICT ("invoiceId","reference") DO NOTHING RETURNING "id"
+      `);
+      if (!payments.length) throw new SubscriptionValidationError("Payment reference already recorded for this invoice");
+      await writePlatformAudit(tx,context,"invoice.payment.recorded","CommercialPayment",payments[0].id,input.reason,{invoiceId:invoice.id,amountCents:input.amountCents,currency:invoice.currency,receivedAt:input.receivedAt.toISOString(),method:input.method});
+      return payments[0];
+    });
+  }
+
   async transitionInvoice(context: PlatformAuthorizationContext, input: {invoiceId:string; action:"ISSUE"|"VOID"; expectedStatus:"DRAFT"|"ISSUED"; dueAt?:Date; reason:string}) {
     requirePlatformAuthorization(context, {permission:"platform.subscription.manage"});
     validateReason(input.reason);
