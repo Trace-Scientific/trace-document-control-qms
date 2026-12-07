@@ -374,6 +374,7 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
 
     <article className={styles.card}>
       <h3>Customer commercial accounts</h3>
+      <CustomerBillingDashboard customers={customers} />
       <CommercialInvoiceRegister canManage={canManage} />
       <details>
         <summary>Preview contract billing schedules</summary>
@@ -925,4 +926,58 @@ function InvoiceCreditPanel({row,canManage,onRefresh}:{row:InvoiceRegisterRow;ca
     </form>}
     {message&&<p role="status">{message}</p>}
   </details>;
+}
+
+type CustomerBillingTotal = {currency:string;invoiceCount:string;invoicedCents:string;paidCents:string;creditCents:string;outstandingCents:string;overdueCents:string;overdueCount:string};
+
+function CustomerBillingDashboard({customers}:{customers:Array<{id:string;displayName:string;accountCode:string}>}) {
+  const [selected,setSelected]=useState("");
+  const [summary,setSummary]=useState<{customerId:string;rows:CustomerBillingTotal[];asOf:string}|null>(null);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState("");
+  const inFlight=useRef(false);
+  async function refresh(){
+    if(!selected||inFlight.current)return;
+    inFlight.current=true;setBusy(true);setError("");setSummary(null);
+    try{
+      const response=await fetch("/api/platform/invoices/customer-summary?customerAccountId="+encodeURIComponent(selected),{credentials:"same-origin",cache:"no-store"});
+      const body=await response.json();
+      if(!response.ok||!Array.isArray(body.data)||typeof body.asOf!=="string")throw new Error("Unavailable");
+      setSummary({customerId:selected,rows:body.data,asOf:body.asOf});
+    }catch{setError("Customer billing summary unavailable.");}
+    finally{inFlight.current=false;setBusy(false);}
+  }
+  function formatTotal(currency:string,cents:string){
+    const amount=BigInt(cents);
+    const absolute=amount<BigInt(0)?-amount:amount;
+    return currency+" "+(amount<BigInt(0)?"-":"")+(absolute/10BigInt(0)).toLocaleString()+"."+(absolute%10BigInt(0)).toString().padStart(2,"0");
+  }
+  return <section>
+    <h4>Customer billing dashboard</h4>
+    <p>Issued invoices only. Payments and credits are net of reversals. Totals are separated by currency and do not represent recognized revenue.</p>
+    <form onSubmit={event=>{event.preventDefault();void refresh();}}>
+      <label>Customer <select value={selected} disabled={busy} onChange={event=>{setSelected(event.target.value);setSummary(null);setError("");}}>
+        <option value="">Select customer</option>
+        {customers.map(customer=><option key={customer.id} value={customer.id}>{customer.displayName} · {customer.accountCode}</option>)}
+      </select></label>
+      <button type="submit" disabled={busy||!selected}>{busy?"Loading…":"Refresh billing summary"}</button>
+    </form>
+    {error&&<p role="alert">{error}</p>}
+    {summary&&summary.customerId===selected&&<div>
+      <p>Retrieved {new Date(summary.asOf).toLocaleString()}. Refresh after recording billing changes.</p>
+      {summary.rows.length===0&&<p>No issued invoices for this customer.</p>}
+      {summary.rows.map(total=><div key={total.currency}>
+        <h5>{total.currency}</h5>
+        <dl>
+          <dt>Issued invoices</dt><dd>{total.invoiceCount}</dd>
+          <dt>Total invoiced</dt><dd>{formatTotal(total.currency,total.invoicedCents)}</dd>
+          <dt>Net payments received</dt><dd>{formatTotal(total.currency,total.paidCents)}</dd>
+          <dt>Net credits applied</dt><dd>{formatTotal(total.currency,total.creditCents)}</dd>
+          <dt>Outstanding balance</dt><dd>{formatTotal(total.currency,total.outstandingCents)}</dd>
+          <dt>Overdue balance</dt><dd>{formatTotal(total.currency,total.overdueCents)}</dd>
+          <dt>Overdue invoices</dt><dd>{total.overdueCount}</dd>
+        </dl>
+      </div>)}
+    </div>}
+  </section>;
 }
