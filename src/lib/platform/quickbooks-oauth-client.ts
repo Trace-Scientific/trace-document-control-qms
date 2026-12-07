@@ -41,3 +41,18 @@ export async function exchangeQuickBooksAuthorizationCode(code:string){
  if(!parsed.success)throw new Error("Invalid QuickBooks token response");
  return {accessToken:parsed.data.access_token,refreshToken:parsed.data.refresh_token,accessExpiresAt:new Date(startedAt+parsed.data.expires_in*1000),refreshExpiresAt:new Date(startedAt+parsed.data.x_refresh_token_expires_in*1000)};
 }
+
+export async function refreshQuickBooksTokens(refreshToken:string){
+ if(!refreshToken||refreshToken.length>16000)throw new Error("Invalid QuickBooks refresh token");
+ const {clientId,clientSecret}=config();
+ const startedAt=Date.now();
+ const response=await fetch("https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer",{
+ method:"POST",redirect:"error",cache:"no-store",signal:AbortSignal.timeout(15000),
+ headers:{Authorization:"Basic "+Buffer.from(clientId+":"+clientSecret).toString("base64"),Accept:"application/json","Content-Type":"application/x-www-form-urlencoded"},
+ body:new URLSearchParams({grant_type:"refresh_token",refresh_token:refreshToken})
+ });
+ if(!response.ok)throw new Error("QuickBooks token refresh failed");
+ const parsed=tokenSchema.safeParse(await response.json());
+ if(!parsed.success)throw new Error("Invalid QuickBooks token response");
+ return {accessToken:parsed.data.access_token,refreshToken:parsed.data.refresh_token,accessExpiresAt:new Date(startedAt+parsed.data.expires_in*1000),refreshExpiresAt:new Date(startedAt+parsed.data.x_refresh_token_expires_in*1000)};
+}
