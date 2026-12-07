@@ -101,6 +101,18 @@ const SUBSCRIPTION_TRANSITIONS: Readonly<Record<SubscriptionStatus, readonly Sub
 import { billingSchedule } from "./billing-schedule";
 
 export class SubscriptionCatalogService {
+  async listInvoices(context: PlatformAuthorizationContext, search: string, offset: number) {
+    requirePlatformAuthorization(context, { permission: "platform.subscription.read" });
+    const pattern = "%" + search.replace(/[\\%_]/g, value => "\\" + value) + "%";
+    return db.$queryRaw<Array<{id:string;invoiceNumber:string;customerName:string;customerCode:string;subscriptionId:string;periodStartsAt:Date;periodEndsAt:Date;currency:string;baseAmountCents:number;status:string;createdAt:Date}>>(Prisma.sql`
+      SELECT i."id", i."invoiceNumber"::text, ca."displayName" AS "customerName", ca."accountCode" AS "customerCode",
+        i."subscriptionId", i."periodStartsAt", i."periodEndsAt", i."currency", i."baseAmountCents", i."status", i."createdAt"
+      FROM "CommercialInvoice" i JOIN "CustomerAccount" ca ON ca."id" = i."customerAccountId"
+      WHERE ca."displayName" ILIKE ${pattern} OR ca."accountCode" ILIKE ${pattern} OR i."invoiceNumber"::text ILIKE ${pattern}
+      ORDER BY i."invoiceNumber" DESC LIMIT 51 OFFSET ${offset}
+    `);
+  }
+
   async createDraftInvoice(context: PlatformAuthorizationContext, input: { subscriptionId: string; periodStartsAt: Date; reason: string }) {
     requirePlatformAuthorization(context, { permission: "platform.subscription.manage" });
     validateReason(input.reason);
