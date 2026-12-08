@@ -1742,7 +1742,8 @@ function QuickBooksOperationsPanel({connectionId,canManage}:{connectionId:string
  const [reviewConfirmed,setReviewConfirmed]=useState(false);
  const [reviewSubmitted,setReviewSubmitted]=useState(false);
  function resetReview(){setReviewReason("");setReviewConfirmed(false);setReviewSubmitted(false);}
- function clearSelection(){resetReview();setSelected("");setReason("");setConfirmed(false);setOutcome(null);setVerification(null);}
+ const [eligibility,setEligibility]=useState<{id:string;reviewId:string;externalInvoiceId:string;externalVersion:string;verifiedAt:string;matchingEvidence:boolean;blockers:string[];retryBlockers:string[]}|null>(null);
+ function clearSelection(){setEligibility(null);resetReview();setSelected("");setReason("");setConfirmed(false);setOutcome(null);setVerification(null);}
  async function load(){
  setSnapshot(null);clearSelection();
  const response=await fetch(endpoint+"?"+new URLSearchParams({connectionId}),{credentials:"same-origin",cache:"no-store"});
@@ -1797,6 +1798,17 @@ function QuickBooksOperationsPanel({connectionId,canManage}:{connectionId:string
  }catch{setNotice("Review recording outcome unconfirmed. Check audit history before another submission.");}
  finally{setReviewConfirmed(false);setBusy(false);lock.current=false;}
  }
+ async function inspectEligibility(jobId:string,reviewId:string){
+ if(lock.current||!canManage||!snapshot?.reviews.some(r=>r.id===reviewId&&r.jobId===jobId))return;
+ lock.current=true;setBusy(true);setNotice("");clearSelection();
+ try{
+ const response=await fetch(endpoint,{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"INSPECT_ELIGIBILITY",connectionId,jobId,reviewId})});
+ const body=await response.json();
+ if(!response.ok||body.data?.id!==jobId||body.data?.reviewId!==reviewId)throw new Error("Unavailable");
+ setEligibility(body.data);
+ }catch{setNotice("Recovery eligibility unavailable. Adoption and retry remain disabled.");}
+ finally{lock.current=false;setBusy(false);}
+ }
  const counts=snapshot?.counts??[];
  const chosen=snapshot?.jobs.find(j=>j.id===selected);
  return <details><summary>QuickBooks synchronization monitoring and recovery</summary>
@@ -1818,8 +1830,9 @@ function QuickBooksOperationsPanel({connectionId,canManage}:{connectionId:string
  <details><summary>Invoice reconciliation review history</summary>
  {snapshot.reviewsTruncated&&<p>Showing latest 500 reviews.</p>}
  {snapshot.reviews.length===0&&<p>No invoice reconciliation reviews recorded.</p>}
- {snapshot.reviews.map(r=><div key={r.id}><strong>{r.decision} · {r.reviewedAt}</strong><p>Review {r.id} · Job {r.jobId}</p><p>External invoice {r.externalInvoiceId} · Version {r.externalVersion} · Verified {r.verifiedAt}</p><p>Reviewer {r.reviewedByIdentityId} · Membership {r.reviewedByMembershipId}</p><p>Justification: {r.reviewReason}</p></div>)}
+ {snapshot.reviews.map(r=><div key={r.id}><strong>{r.decision} · {r.reviewedAt}</strong><p>Review {r.id} · Job {r.jobId}</p><p>External invoice {r.externalInvoiceId} · Version {r.externalVersion} · Verified {r.verifiedAt}</p><p>Reviewer {r.reviewedByIdentityId} · Membership {r.reviewedByMembershipId}</p><p>Justification: {r.reviewReason}</p>{canManage&&snapshot.jobs.some(j=>j.id===r.jobId&&j.status==="REVIEW_REQUIRED")&&<button type="button" disabled={busy} onClick={()=>void inspectEligibility(r.jobId,r.id)}>Inspect recovery eligibility</button>}</div>)}
  </details>
+ {canManage&&eligibility&&<div><strong>{eligibility.matchingEvidence?"Matching evidence confirmed":"Recovery evidence requires review"}</strong><p>Job {eligibility.id} · Review {eligibility.reviewId}</p><p>External invoice {eligibility.externalInvoiceId} · Version {eligibility.externalVersion} · Verified {eligibility.verifiedAt}</p><p>Adoption blockers:</p>{eligibility.blockers.map(b=><p key={b}>{b}</p>)}<p>Retry blockers:</p>{eligibility.retryBlockers.map(b=><p key={b}>{b}</p>)}<button type="button" disabled={busy} onClick={()=>setEligibility(null)}>Close eligibility inspection</button></div>}
  {canManage&&outcome&&<div><strong>External outcome inspection: {outcome.operation}</strong>
  <p>Job {outcome.id} · Request {outcome.requestId} · Attempts {outcome.attemptCount}</p>
  <p>Observed {outcome.observedAt} · Existing mapping {outcome.mappedId??"None"}</p>
