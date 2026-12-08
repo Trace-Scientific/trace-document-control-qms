@@ -103,10 +103,10 @@ import { billingSchedule } from "./billing-schedule";
 export class SubscriptionCatalogService {
   async accountsReceivableAging(context:PlatformAuthorizationContext) {
     requirePlatformAuthorization(context,{permission:"platform.subscription.read"});
-    return db.$queryRaw<Array<{customerAccountId:string;customerName:string;customerCode:string;currency:string;currentCents:string;days1to30Cents:string;days31to60Cents:string;days61to90Cents:string;over90Cents:string;totalCents:string;invoiceCount:string}>>(Prisma.sql`
+    return db.$queryRaw<Array<{customerAccountId:string;customerName:string;customerCode:string;currency:string;currentCents:string;days1to30Cents:string;days31to60Cents:string;days61to90Cents:string;days91to120Cents:string;over120Cents:string;over90Cents:string;totalCents:string;invoiceCount:string}>>(Prisma.sql`
       WITH balances AS (
         SELECT i."customerAccountId",i."currency",commercial_invoice_remaining(i."id") AS remaining,
-          CASE WHEN i."dueAt">=CURRENT_TIMESTAMP THEN 0 ELSE CEIL(EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP-i."dueAt"))/86400) END AS days
+          (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date-(i."dueAt" AT TIME ZONE 'UTC')::date AS days
         FROM "CommercialInvoice" i WHERE i."status"='ISSUED'
       )
       SELECT b."customerAccountId",ca."displayName" AS "customerName",ca."accountCode" AS "customerCode",b."currency",
@@ -114,6 +114,8 @@ export class SubscriptionCatalogService {
         COALESCE(SUM(remaining) FILTER (WHERE days BETWEEN 1 AND 30),0)::text AS "days1to30Cents",
         COALESCE(SUM(remaining) FILTER (WHERE days BETWEEN 31 AND 60),0)::text AS "days31to60Cents",
         COALESCE(SUM(remaining) FILTER (WHERE days BETWEEN 61 AND 90),0)::text AS "days61to90Cents",
+        COALESCE(SUM(remaining) FILTER (WHERE days BETWEEN 91 AND 120),0)::text AS "days91to120Cents",
+        COALESCE(SUM(remaining) FILTER (WHERE days>120),0)::text AS "over120Cents",
         COALESCE(SUM(remaining) FILTER (WHERE days>90),0)::text AS "over90Cents",
         SUM(remaining)::text AS "totalCents",COUNT(*)::text AS "invoiceCount"
       FROM balances b JOIN "CustomerAccount" ca ON ca."id"=b."customerAccountId"
