@@ -1726,7 +1726,7 @@ function QuickBooksCreditPanel({connectionId,canManage}:{connectionId:string;can
 }
 
 type AccountingOperationJob={id:string;operation:string;sourceKey:string;status:string;attemptCount:number;nextAttemptAt:string;leaseExpiresAt:string|null;updatedAt:string;lastErrorCode:string|null;expired:boolean};
-type AccountingOperations={reviews:Array<{id:string;jobId:string;externalInvoiceId:string;externalVersion:string;reviewedByIdentityId:string;reviewedByMembershipId:string;reviewReason:string;verifiedAt:string;reviewedAt:string;decision:string}>;reviewsTruncated:boolean;connection:{id:string;status:string;accessExpiresAt:string|null;refreshExpiresAt:string|null};counts:Array<{operation:string;status:string;count:number;expiredCount:number}>;jobs:AccountingOperationJob[];truncated:boolean;observedAt:string};
+type AccountingOperations={events:Array<{id:string;action:string;entityType:string;entityId:string;platformIdentityId:string;reason:string|null}>;eventsTruncated:boolean;reviews:Array<{id:string;jobId:string;externalInvoiceId:string;externalVersion:string;reviewedByIdentityId:string;reviewedByMembershipId:string;reviewReason:string;verifiedAt:string;reviewedAt:string;decision:string}>;reviewsTruncated:boolean;connection:{id:string;status:string;accessExpiresAt:string|null;refreshExpiresAt:string|null};counts:Array<{operation:string;status:string;count:number;expiredCount:number}>;jobs:AccountingOperationJob[];truncated:boolean;observedAt:string};
 function QuickBooksOperationsPanel({connectionId,canManage}:{connectionId:string;canManage:boolean}){
  const endpoint="/api/platform/accounting/quickbooks/operations";
  const [snapshot,setSnapshot]=useState<AccountingOperations|null>(null);
@@ -1827,6 +1827,12 @@ function QuickBooksOperationsPanel({connectionId,canManage}:{connectionId:string
  <p>Lease {j.leaseExpiresAt??"None"} · Next attempt {j.nextAttemptAt} · Error {j.lastErrorCode??"None"}</p>
  {canManage&&j.expired&&j.status==="PROCESSING"&&<button type="button" disabled={busy} onClick={()=>{clearSelection();setSelected(j.id);}}>Review expired job</button>}
  {canManage&&j.status==="REVIEW_REQUIRED"&&["CUSTOMER_EXPORT","INVOICE_EXPORT"].includes(j.operation)&&<button type="button" disabled={busy} onClick={()=>void inspectOutcome(j.id)}>Inspect external outcome</button>}</div>)}
+ <details><summary>Connection accounting audit events</summary>
+ <p>Events explicitly associated with this connection. This limited register is not a complete chronological audit export.</p>
+ {snapshot.eventsTruncated&&<p>More than 500 matching events exist; only 500 are displayed.</p>}
+ {snapshot.events.length===0&&<p>No connection-associated accounting events recorded.</p>}
+ {snapshot.events.map(e=><div key={e.id}><strong>{e.action}</strong><p>Event {e.id} · {e.entityType} {e.entityId}</p><p>Actor {e.platformIdentityId}</p><p>Justification: {e.reason??"Not recorded"}</p></div>)}
+ </details>
  <details><summary>Invoice reconciliation review history</summary>
  {snapshot.reviewsTruncated&&<p>Showing latest 500 reviews.</p>}
  {snapshot.reviews.length===0&&<p>No invoice reconciliation reviews recorded.</p>}
