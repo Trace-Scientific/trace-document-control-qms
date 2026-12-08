@@ -9,7 +9,7 @@ export async function GET(request:NextRequest,{params}:{params:Promise<{planId:s
  const context=await authenticateRequest(request);authorizeQa(context,"qa.read");
  const planId=z.string().uuid().parse((await params).planId);
  const data=await db.$transaction(async tx=>{
- const [plan]=await tx.$queryRaw<Array<Record<string,unknown>>>`SELECT "id","planNumber","title","periodStart"::text AS "periodStart","periodEnd"::text AS "periodEnd","ownerUserId","status","lockVersion" FROM "QaPlan" WHERE "organizationId"=${context.organizationId}::uuid AND id=${planId}::uuid`;
+ const [plan]=await tx.$queryRaw<Array<Record<string,unknown>>>`SELECT "id","planNumber","title","periodStart"::text AS "periodStart","periodEnd"::text AS "periodEnd","ownerUserId","periodType","annualPlanId","status","lockVersion" FROM "QaPlan" WHERE "organizationId"=${context.organizationId}::uuid AND id=${planId}::uuid`;
  if(!plan)return null;
  const objectives=await tx.$queryRaw`SELECT o.id,o.title,o.description,o.phase,o."ownerUserId",o."reviewDueOn"::text AS "reviewDueOn",u."firstName",u."lastName" FROM "QaObjective" o JOIN "User" u ON u."organizationId"=o."organizationId" AND u.id=o."ownerUserId" WHERE o."organizationId"=${context.organizationId}::uuid AND o."planId"=${planId}::uuid ORDER BY o."reviewDueOn",o.id`;
  return {...plan,objectives};
