@@ -28,10 +28,35 @@ export async function getClientSubscription(request:NextRequest){
  AND (s."endsAt" IS NULL OR s."endsAt">${at})
  ORDER BY s."startsAt" DESC,s."id" LIMIT 2
  `;
+ const effectiveModules=await tx.$queryRaw<Array<{key:string;name:string;entitled:boolean;source:string}>>`
+ SELECT f."key",f."name",
+ CASE WHEN o.decision IS NOT NULL THEN o.decision='ENABLE' ELSE COALESCE(p.enabled,false) END AS entitled,
+ CASE WHEN o.decision IS NOT NULL THEN 'OVERRIDE_'||o.decision WHEN p.enabled THEN 'PLAN' ELSE 'NONE' END AS source
+ FROM "Feature" f
+ LEFT JOIN LATERAL (
+ SELECT eo."decision"::text AS decision FROM "EntitlementOverride" eo
+ WHERE eo."customerAccountId"=${scope.customerAccountId}::uuid AND eo."featureId"=f."id"
+ AND eo."revokedAt" IS NULL AND eo."effectiveFrom"<=${at}
+ AND (eo."effectiveTo" IS NULL OR eo."effectiveTo">${at})
+ ORDER BY eo."createdAt" DESC LIMIT 1
+ ) o ON true
+ LEFT JOIN LATERAL (
+ SELECT true AS enabled FROM "Subscription" s
+ JOIN "PlanVersion" pv ON pv."id"=s."planVersionId"
+ JOIN "PlanFeature" pf ON pf."planVersionId"=pv."id"
+ WHERE s."customerAccountId"=${scope.customerAccountId}::uuid AND s."status"='ACTIVE'
+ AND s."startsAt"<=${at} AND (s."endsAt" IS NULL OR s."endsAt">${at})
+ AND pv."status"='ACTIVE' AND (pv."effectiveFrom" IS NULL OR pv."effectiveFrom"<=${at})
+ AND (pv."effectiveTo" IS NULL OR pv."effectiveTo">${at})
+ AND pf."featureId"=f."id" AND pf."enabled"=true LIMIT 1
+ ) p ON true
+ WHERE f."status"='ACTIVE' AND (o.decision IS NOT NULL OR p.enabled=true)
+ ORDER BY f."key"
+ `;
  const activeUsers=await tx.user.count({where:{organizationId:scope.organizationId,status:"ACTIVE"}});
  const activeSites=await tx.site.count({where:{organizationId:scope.organizationId,active:true}});
  const usage={activeUsers,activeSites,siteCapacity:null,userCountBasis:"ACTIVE_ORGANIZATION_USERS"};
- if(subscriptions.length!==1)return {subscription:null,usage,availability:subscriptions.length?"AMBIGUOUS":"NO_CURRENT_CONTRACT",observedAt:at.toISOString()};
+ if(subscriptions.length!==1)return {subscription:null,usage,effectiveModules,availability:subscriptions.length?"AMBIGUOUS":"NO_CURRENT_CONTRACT",observedAt:at.toISOString()};
  const {id,...subscription}=subscriptions[0];
  const schedule=billingSchedule({...subscription,startsAt:subscription.startsAt.toISOString(),endsAt:subscription.endsAt?.toISOString()??null});
  const next=subscription.status==="ACTIVE"?schedule.periods.find(p=>p.baseAmountCents!==null&&new Date(p.scheduledAt)>=at):undefined;
@@ -42,6 +67,6 @@ export async function getClientSubscription(request:NextRequest){
  `;
  return {subscription:{...subscription,nextScheduledBillingDate:next?.scheduledAt??null,
  renewalDate:successor.length===1?successor[0].startsAt:null,scheduleComplete:schedule.complete},
- usage,availability:"CURRENT_CONTRACT",observedAt:at.toISOString()};
+ usage,effectiveModules,availability:"CURRENT_CONTRACT",observedAt:at.toISOString()};
  });
 }
