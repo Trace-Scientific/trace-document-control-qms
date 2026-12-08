@@ -1736,7 +1736,8 @@ function QuickBooksOperationsPanel({connectionId,canManage}:{connectionId:string
  const [busy,setBusy]=useState(false);
  const [notice,setNotice]=useState("");
  const lock=useRef(false);
- function clearSelection(){setSelected("");setReason("");setConfirmed(false);}
+ const [outcome,setOutcome]=useState<{id:string;operation:string;requestId:string;attemptCount:number;mappedId:string|null;candidates:Array<{id:string;label:string}>;truncated:boolean;observedAt:string;limitations:string[]}|null>(null);
+ function clearSelection(){setSelected("");setReason("");setConfirmed(false);setOutcome(null);}
  async function load(){
  setSnapshot(null);clearSelection();
  const response=await fetch(endpoint+"?"+new URLSearchParams({connectionId}),{credentials:"same-origin",cache:"no-store"});
@@ -1760,6 +1761,16 @@ function QuickBooksOperationsPanel({connectionId,canManage}:{connectionId:string
  try{await load();}catch{setNotice(n=>n+" Register refresh unavailable.");}
  finally{lock.current=false;setBusy(false);}
  }
+ async function inspectOutcome(jobId:string){
+ if(lock.current||!canManage||!snapshot?.jobs.some(j=>j.id===jobId&&j.status==="REVIEW_REQUIRED"&&["CUSTOMER_EXPORT","INVOICE_EXPORT"].includes(j.operation)))return;
+ lock.current=true;setBusy(true);setNotice("");clearSelection();
+ try{
+ const response=await fetch(endpoint,{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"INSPECT_OUTCOME",connectionId,jobId})});
+ const body=await response.json();if(!response.ok||body.data?.id!==jobId)throw new Error("Unavailable");
+ setOutcome(body.data);
+ }catch{setNotice("External outcome inspection unavailable. Job remains subject to review.");}
+ finally{lock.current=false;setBusy(false);}
+ }
  const counts=snapshot?.counts??[];
  const chosen=snapshot?.jobs.find(j=>j.id===selected);
  return <details><summary>QuickBooks synchronization monitoring and recovery</summary>
@@ -1776,13 +1787,24 @@ function QuickBooksOperationsPanel({connectionId,canManage}:{connectionId:string
  {snapshot.jobs.map(j=><div key={j.id}><strong>{j.operation} · {j.status}{j.expired?" · Expired lease":""}</strong>
  <p>Job {j.id} · Source {j.sourceKey} · Attempts {j.attemptCount} · Updated {j.updatedAt}</p>
  <p>Lease {j.leaseExpiresAt??"None"} · Next attempt {j.nextAttemptAt} · Error {j.lastErrorCode??"None"}</p>
- {canManage&&j.expired&&j.status==="PROCESSING"&&<button type="button" disabled={busy} onClick={()=>{clearSelection();setSelected(j.id);}}>Review expired job</button>}</div>)}
+ {canManage&&j.expired&&j.status==="PROCESSING"&&<button type="button" disabled={busy} onClick={()=>{clearSelection();setSelected(j.id);}}>Review expired job</button>}
+ {canManage&&j.status==="REVIEW_REQUIRED"&&["CUSTOMER_EXPORT","INVOICE_EXPORT"].includes(j.operation)&&<button type="button" disabled={busy} onClick={()=>void inspectOutcome(j.id)}>Inspect external outcome</button>}</div>)}
+ {canManage&&outcome&&<div><strong>External outcome inspection: {outcome.operation}</strong>
+ <p>Job {outcome.id} · Request {outcome.requestId} · Attempts {outcome.attemptCount}</p>
+ <p>Observed {outcome.observedAt} · Existing mapping {outcome.mappedId??"None"}</p>
+ <p>Candidate records are not proof of successful creation. No candidates does not establish failure.</p>
+ {outcome.truncated&&<p>Search results may be incomplete.</p>}
+ {outcome.candidates.length===0&&<p>No candidates returned by this search.</p>}
+ {outcome.candidates.map((c,i)=><p key={c.id+":"+i}>External ID {c.id} · {c.label}</p>)}
+ {outcome.limitations.map(l=><p key={l}>{l}</p>)}
+ <p>Mapping, retry and completion remain disabled.</p>
+ <button type="button" disabled={busy} onClick={()=>setOutcome(null)}>Close inspection</button></div>}
  {canManage&&chosen&&<div><strong>Recover expired job {chosen.id}</strong><p>This action moves the job to review required. It does not retry or resend a transaction.</p>
  <label>Recovery justification <textarea value={reason} maxLength={1000} disabled={busy} onChange={e=>{setReason(e.target.value);setConfirmed(false);}}/></label>
  <label><input type="checkbox" checked={confirmed} disabled={busy} onChange={e=>setConfirmed(e.target.checked)}/> Confirm review-required transition</label>
  <button type="button" disabled={busy||!confirmed||!reason.trim()} onClick={()=>void recover()}>Move to review required</button>
  <button type="button" disabled={busy} onClick={clearSelection}>Cancel</button></div>}
  </div>}
- <p>Automatic retry and external outcome reconciliation are not available from this dashboard.</p>
+ <p>Automatic retry and external outcome resolution are not available. Candidate inspection is read-only.</p>
  </details>;
 }
