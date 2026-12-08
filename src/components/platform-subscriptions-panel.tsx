@@ -984,8 +984,8 @@ function CustomerBillingDashboard({customers}:{customers:Array<{id:string;displa
   </section>;
 }
 
-type AgingRow={customerAccountId:string;customerName:string;customerCode:string;currency:string;currentCents:string;days1to30Cents:string;days31to60Cents:string;days61to90Cents:string;over90Cents:string;totalCents:string;invoiceCount:string};
-const agingColumns=[["currentCents","Current"],["days1to30Cents","1–30 days"],["days31to60Cents","31–60 days"],["days61to90Cents","61–90 days"],["over90Cents","Over 90 days"],["totalCents","Total outstanding"]] as const;
+type AgingRow={customerAccountId:string;customerName:string;customerCode:string;currency:string;currentCents:string;days1to30Cents:string;days31to60Cents:string;days61to90Cents:string;days91to120Cents:string;over120Cents:string;totalCents:string;invoiceCount:string};
+const agingColumns=[["currentCents","Current"],["days1to30Cents","1–30 days"],["days31to60Cents","31–60 days"],["days61to90Cents","61–90 days"],["days91to120Cents","91–120 days"],["over120Cents","Over 120 days"],["totalCents","Total outstanding"]] as const;
 function agingDecimal(cents:string){
   const value=BigInt(cents);
   return (value/BigInt(100)).toString()+"."+(value%BigInt(100)).toString().padStart(2,"0");
