@@ -40,10 +40,29 @@ export async function revalidateCreditApprovalSnapshot(context:PlatformAuthoriza
  if(invoice.hasCredits)blockers.push("EXISTING_CREDIT_REVIEW_REQUIRED");
  if(invoice.alreadyMapped)blockers.push("CREDIT_ALREADY_MAPPED");
  }
- return {evidence,invoice,blockers:[...new Set(blockers)],preparationEligible:false,executionEnabled:false};
+ return {evidence,invoice,blockers:[...new Set(blockers)],preparationEligible:blockers.length===0&&evidence.preparationEligible,executionEnabled:false};
 }
 export async function approveQuickBooksCredit(context:PlatformAuthorizationContext,input:Input){
- const review=await revalidateCreditApprovalSnapshot(context,input);
- // No approval persistence until provider application semantics have been validated.
- return {status:"REVIEW_REQUIRED" as const,blockers:review.blockers};
+ const v=creditApprovalInput.parse(input);
+ const review=await revalidateCreditApprovalSnapshot(context,v);
+ if(!review.preparationEligible||review.evidence.providerValidationRequired)return {status:"REVIEW_REQUIRED" as const,blockers:review.blockers};
+ return db.$transaction(async tx=>{
+ const credentials=await tx.$queryRaw<Array<{id:string}>>`
+ SELECT a."id" FROM "CommercialAccountingConnection" a JOIN "CommercialAccountingCredential" c ON c."connectionId"=a."id"
+ WHERE a."id"=${v.connectionId}::uuid AND a."environment"='SANDBOX' AND a."provider"='QUICKBOOKS_ONLINE' AND c."refreshExpiresAt">clock_timestamp() FOR UPDATE OF c
+ `;
+ if(!credentials.length)throw new Error("Authorized sandbox connection required");
+ const approvals=await tx.$queryRaw<Array<{id:string}>>`
+ INSERT INTO "CommercialAccountingCreditApproval" ("connectionId","invoiceId","externalCreditMemoId","externalCreditVersion","externalApplicationId","externalApplicationVersion","externalInvoiceId","externalCustomerId","currency","amountCents","transactionDate","approvedByIdentityId","approvalReason","verifiedAt")
+ VALUES (${v.connectionId}::uuid,${v.expectedInvoiceId}::uuid,${v.externalCreditMemoId},${v.expectedCreditVersion},${v.externalApplicationId},${v.expectedApplicationVersion},${v.expectedExternalInvoiceId},${v.expectedCustomerId},'USD',${v.expectedAmountCents},${v.expectedDate}::date,${context.platformIdentityId}::uuid,${v.approvalReason},${review.evidence.verifiedAt}::timestamptz)
+ ON CONFLICT DO NOTHING RETURNING "id"
+ `;
+ const approved=approvals[0];if(!approved)throw new Error("Credit approval already exists");
+ await tx.$executeRaw`
+ INSERT INTO "PlatformAuditEvent" ("id","platformIdentityId","platformMembershipId","action","entityType","entityId","reason","metadata")
+ VALUES (gen_random_uuid(),${context.platformIdentityId}::uuid,${context.platformMembershipId}::uuid,'accounting.credit.reconciliation.approved','CommercialAccountingCreditApproval',${approved.id}::uuid,${v.approvalReason},${JSON.stringify({connectionId:v.connectionId,externalCreditMemoId:v.externalCreditMemoId,externalApplicationId:v.externalApplicationId,amountCents:v.expectedAmountCents})}::jsonb)
+ `;
+ return {id:approved.id,status:"APPROVED" as const};
+ });
+
 }
