@@ -1742,7 +1742,7 @@ function QuickBooksOperationsPanel({connectionId,canManage}:{connectionId:string
  const [reviewConfirmed,setReviewConfirmed]=useState(false);
  const [reviewSubmitted,setReviewSubmitted]=useState(false);
  function resetReview(){setReviewReason("");setReviewConfirmed(false);setReviewSubmitted(false);}
- const [eligibility,setEligibility]=useState<{id:string;reviewId:string;externalInvoiceId:string;externalVersion:string;verifiedAt:string;matchingEvidence:boolean;blockers:string[];retryBlockers:string[]}|null>(null);
+ const [eligibility,setEligibility]=useState<{id:string;reviewId:string;externalInvoiceId:string;externalVersion:string;verifiedAt:string;matchingEvidence:boolean;localSnapshotEligible:boolean;blockers:string[];retryBlockers:string[]}|null>(null);
  function clearSelection(){setEligibility(null);resetReview();setSelected("");setReason("");setConfirmed(false);setOutcome(null);setVerification(null);}
  async function load(){
  setSnapshot(null);clearSelection();
@@ -1838,7 +1838,7 @@ function QuickBooksOperationsPanel({connectionId,canManage}:{connectionId:string
  {snapshot.reviews.length===0&&<p>No invoice reconciliation reviews recorded.</p>}
  {snapshot.reviews.map(r=><div key={r.id}><strong>{r.decision} · {r.reviewedAt}</strong><p>Review {r.id} · Job {r.jobId}</p><p>External invoice {r.externalInvoiceId} · Version {r.externalVersion} · Verified {r.verifiedAt}</p><p>Reviewer {r.reviewedByIdentityId} · Membership {r.reviewedByMembershipId}</p><p>Justification: {r.reviewReason}</p>{canManage&&snapshot.jobs.some(j=>j.id===r.jobId&&j.status==="REVIEW_REQUIRED")&&<button type="button" disabled={busy} onClick={()=>void inspectEligibility(r.jobId,r.id)}>Inspect recovery eligibility</button>}</div>)}
  </details>
- {canManage&&eligibility&&<div><strong>{eligibility.matchingEvidence?"Matching evidence confirmed":"Recovery evidence requires review"}</strong><p>Job {eligibility.id} · Review {eligibility.reviewId}</p><p>External invoice {eligibility.externalInvoiceId} · Version {eligibility.externalVersion} · Verified {eligibility.verifiedAt}</p><p>Adoption blockers:</p>{eligibility.blockers.map(b=><p key={b}>{b}</p>)}<p>Retry blockers:</p>{eligibility.retryBlockers.map(b=><p key={b}>{b}</p>)}<button type="button" disabled={busy} onClick={()=>setEligibility(null)}>Close eligibility inspection</button></div>}
+ {canManage&&eligibility&&<div><strong>{eligibility.matchingEvidence?"Matching evidence confirmed":"Recovery evidence requires review"}</strong><p>Job {eligibility.id} · Review {eligibility.reviewId}</p><p>External invoice {eligibility.externalInvoiceId} · Version {eligibility.externalVersion} · Verified {eligibility.verifiedAt}</p><p>Transactional local preflight: {eligibility.localSnapshotEligible?"Passed at inspection":"Not eligible or not evaluated"}. This is not authorization to adopt an invoice.</p><p>Adoption blockers:</p>{eligibility.blockers.map(b=><p key={b}>{b}</p>)}<p>Retry blockers:</p>{eligibility.retryBlockers.map(b=><p key={b}>{b}</p>)}<button type="button" disabled={busy} onClick={()=>setEligibility(null)}>Close eligibility inspection</button></div>}
  {canManage&&outcome&&<div><strong>External outcome inspection: {outcome.operation}</strong>
  <p>Job {outcome.id} · Request {outcome.requestId} · Attempts {outcome.attemptCount}</p>
  <p>Observed {outcome.observedAt} · Existing mapping {outcome.mappedId??"None"}</p>
