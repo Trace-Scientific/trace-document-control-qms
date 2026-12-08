@@ -1765,3 +1765,26 @@ td.due {
 .training-lesson-button:focus-visible { outline: 3px solid #93c5fd; outline-offset: 2px; }
 
 .training-assignment-preview-action { margin-top: 10px; }
+
+.client-billing-navigation { padding: .75rem 1.5rem; }
+.client-billing-navigation a, .client-billing-center button, .client-billing-center a.billing-back { display:inline-block; background:var(--blue); color:white; border:1px solid var(--blue); border-radius:6px; padding:.55rem .85rem; font:inherit; text-decoration:none; cursor:pointer; }
+.client-billing-navigation a:hover, .client-billing-center button:hover:not(:disabled), .client-billing-center a.billing-back:hover { background:var(--navy); color:white; }
+.client-billing-center { max-width:1200px; margin:0 auto; padding:clamp(1rem,3vw,2rem); color:var(--ink); overflow-wrap:anywhere; }
+.client-billing-center h1,.client-billing-center h2,.client-billing-center h3 { color:var(--navy); }
+.client-billing-center section { background:var(--surface); border:1px solid var(--line); border-radius:10px; padding:1rem; margin:1rem 0; min-width:0; }
+.client-billing-center dl { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr)); gap:.5rem 1rem; }
+.client-billing-center dt { color:var(--muted); font-weight:600; }
+.client-billing-center dd { margin:0; font-weight:600; }
+.client-billing-center table { width:100%; border-collapse:collapse; font-size:.9rem; }
+.client-billing-center th,.client-billing-center td { padding:.7rem; text-align:left; border-bottom:1px solid var(--line); }
+.client-billing-center th { background:var(--surface-subtle); }
+.client-billing-center nav { display:flex; flex-wrap:wrap; gap:.5rem; }
+.client-billing-center button { margin:.25rem; }
+.client-billing-center button[aria-pressed="true"] { background:var(--navy); }
+.client-billing-center button:disabled { opacity:.5; cursor:not-allowed; }
+.client-billing-center label { display:inline-flex; flex-direction:column; gap:.3rem; margin:.5rem; max-width:100%; }
+.client-billing-center input,.client-billing-center select { padding:.5rem; border:1px solid var(--line); border-radius:6px; max-width:100%; font:inherit; }
+.client-billing-center fieldset { min-width:0; border:1px solid var(--line); border-radius:8px; margin:.5rem 0; }
+.client-billing-center [role="alert"] { color:#9b2424; }
+.client-billing-center [role="status"] { color:var(--muted); }
+.client-billing-center a:focus-visible,.client-billing-center button:focus-visible,.client-billing-center input:focus-visible,.client-billing-center select:focus-visible { outline:3px solid var(--blue); outline-offset:3px; }
