@@ -60,13 +60,17 @@ export async function getClientSubscription(request:NextRequest){
  const {id,...subscription}=subscriptions[0];
  const schedule=billingSchedule({...subscription,startsAt:subscription.startsAt.toISOString(),endsAt:subscription.endsAt?.toISOString()??null});
  const next=subscription.status==="ACTIVE"?schedule.periods.find(p=>p.baseAmountCents!==null&&new Date(p.scheduledAt)>=at):undefined;
+ const account=await tx.$queryRaw<Array<{renewalAt:Date|null}>>`
+ SELECT "renewalAt" FROM "CustomerAccount" WHERE "id"=${scope.customerAccountId}::uuid
+ `;
  const successor=await tx.$queryRaw<Array<{startsAt:Date}>>`
  SELECT "startsAt" FROM "Subscription" WHERE "customerAccountId"=${scope.customerAccountId}::uuid
  AND "predecessorSubscriptionId"=${id}::uuid AND "status" IN ('PENDING','ACTIVE')
  ORDER BY "startsAt" LIMIT 2
  `;
  return {subscription:{...subscription,nextScheduledBillingDate:next?.scheduledAt??null,
- renewalDate:successor.length===1?successor[0].startsAt:null,scheduleComplete:schedule.complete},
+ renewalDate:successor.length===1?successor[0].startsAt:successor.length===0?account[0]?.renewalAt??null:null,
+ renewalDateSource:successor.length===1?"SUCCESSOR_CONTRACT":successor.length===0&&account[0]?.renewalAt?"CUSTOMER_ACCOUNT":null,scheduleComplete:schedule.complete},
  usage,effectiveModules,availability:"CURRENT_CONTRACT",observedAt:at.toISOString()};
  });
 }
