@@ -5,7 +5,7 @@ import { billingSchedule } from "../platform/billing-schedule";
 type SubscriptionView={
  id:string;planName:string;status:string;startsAt:Date;endsAt:Date|null;
  cadence:string|null;currency:string|null;baseAmountCents:number|null;
- includedFullUsers:number|null;storageAllowanceGb:number|null;
+ includedFullUsers:number|null;storageAllowanceGb:number|null;includedSites:number|null;includedLimitedUsers:number|null;
  contractedModules:Array<{key:string;name:string}>;
 };
 export async function getClientSubscription(request:NextRequest){
@@ -17,6 +17,7 @@ export async function getClientSubscription(request:NextRequest){
  COALESCE(s."contractCurrency",pv."currency") AS currency,
  COALESCE(s."contractBaseAmountCents",pv."baseAmountCents") AS "baseAmountCents",
  COALESCE(s."contractIncludedFullUsers",pv."includedFullUsers") AS "includedFullUsers",
+ s."contractIncludedSites" AS "includedSites",s."contractIncludedLimitedUsers" AS "includedLimitedUsers",
  COALESCE(s."contractStorageAllowanceGb",pv."storageAllowanceGb") AS "storageAllowanceGb",
  COALESCE((SELECT jsonb_agg(jsonb_build_object('key',f."key",'name',f."name") ORDER BY f."key")
  FROM "PlanFeature" pf JOIN "Feature" f ON f."id"=pf."featureId"
@@ -55,7 +56,7 @@ export async function getClientSubscription(request:NextRequest){
  `;
  const activeUsers=await tx.user.count({where:{organizationId:scope.organizationId,status:"ACTIVE"}});
  const activeSites=await tx.site.count({where:{organizationId:scope.organizationId,active:true}});
- const usage={activeUsers,activeSites,siteCapacity:null,userCountBasis:"ACTIVE_ORGANIZATION_USERS"};
+ const usage={activeUsers,activeSites,siteCapacity:subscriptions.length===1?subscriptions[0].includedSites:null,userCountBasis:"ACTIVE_ORGANIZATION_USERS"};
  if(subscriptions.length!==1)return {subscription:null,usage,effectiveModules,availability:subscriptions.length?"AMBIGUOUS":"NO_CURRENT_CONTRACT",observedAt:at.toISOString()};
  const {id,...subscription}=subscriptions[0];
  const schedule=billingSchedule({...subscription,startsAt:subscription.startsAt.toISOString(),endsAt:subscription.endsAt?.toISOString()??null});
