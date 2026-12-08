@@ -64,7 +64,9 @@ export async function getClientSubscription(request:NextRequest){
  `;
  const {activeUsers,...licenseCounts}=counts[0];
  const activeSites=await tx.site.count({where:{organizationId:scope.organizationId,active:true}});
- const usage={activeUsers,...licenseCounts,activeSites,siteCapacity:subscriptions.length===1?subscriptions[0].includedSites:null,userCountBasis:"ACTIVE_ORGANIZATION_USERS"};
+ const storage=await tx.fileObject.aggregate({where:{organizationId:scope.organizationId},_sum:{sizeBytes:true}});
+ const recordedStorageBytes=(storage._sum.sizeBytes??0n).toString();
+ const usage={recordedStorageBytes,storageCountBasis:"ALL_FILE_OBJECT_RECORDS",activeUsers,...licenseCounts,activeSites,siteCapacity:subscriptions.length===1?subscriptions[0].includedSites:null,userCountBasis:"ACTIVE_ORGANIZATION_USERS"};
  if(subscriptions.length!==1)return {subscription:null,usage,effectiveModules,availability:subscriptions.length?"AMBIGUOUS":"NO_CURRENT_CONTRACT",observedAt:at.toISOString()};
  const {id,...subscription}=subscriptions[0];
  const schedule=billingSchedule({...subscription,startsAt:subscription.startsAt.toISOString(),endsAt:subscription.endsAt?.toISOString()??null});
