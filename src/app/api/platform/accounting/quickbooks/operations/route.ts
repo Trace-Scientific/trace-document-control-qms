@@ -1,3 +1,4 @@
+import { verifyInvoiceRecoveryCandidate,invoiceRecoveryVerificationInput } from "@/lib/platform/quickbooks-invoice-recovery-verification";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { authenticatePlatformRequest } from "@/lib/platform/authenticated-request";
@@ -31,7 +32,8 @@ export async function POST(request:NextRequest){
  let allowed=false;
  try{allowed=process.env.QBO_SANDBOX_AUTHORIZATION_ENABLED==="true"&&request.headers.get("origin")===new URL(process.env.QBO_SANDBOX_REDIRECT_URI??"").origin;}catch{}
  if(!allowed)return NextResponse.json({error:"Sandbox inspection unavailable"},{status:403,headers:{"Cache-Control":"no-store"}});
- const input=outcomeInspectionInput.extend({action:z.literal("INSPECT_OUTCOME")}).parse(await request.json());
+ const input=z.discriminatedUnion("action",[outcomeInspectionInput.extend({action:z.literal("INSPECT_OUTCOME")}),invoiceRecoveryVerificationInput.extend({action:z.literal("VERIFY_INVOICE")})]).parse(await request.json());
+ if(input.action==="VERIFY_INVOICE"){const {action:_,...details}=input;return NextResponse.json({data:await verifyInvoiceRecoveryCandidate(context,details)},{headers:{"Cache-Control":"no-store"}});}
  const {action:_,...details}=input;
  return NextResponse.json({data:await inspectQuickBooksExportOutcome(context,details)},{headers:{"Cache-Control":"no-store"}});
  }catch(error){return respondSubscriptionError(error);}
