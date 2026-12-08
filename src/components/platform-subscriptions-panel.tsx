@@ -7,6 +7,7 @@ import { submitWorkspaceChange } from "@/lib/workspace-submission";
 import styles from "./platform-administration-shell.module.css";
 import { PlatformCatalogAdministrationPanel } from "./platform-catalog-administration-panel";
 import { PlatformPricingAnalysisPanel } from "./platform-pricing-analysis-panel";
+import { PlatformCapacityEditor } from "./platform-capacity-editor";
 import { TraceQmsQuotePanel } from "./trace-qms-quote-panel";
 
 type Customer={id:string;accountCode:string;displayName:string;legalName:string;status:string;organizationId:string|null};
@@ -438,7 +439,7 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
         <p>{visibleSubscriptions.length} of {customerSubscriptions.length} subscriptions shown. Lifecycle indicators reflect the last workspace refresh and do not change stored status.</p>
         <button type="button" disabled={busy} onClick={() => void refreshSubscriptions()}>Refresh lifecycle summary</button>
       </div>
-      {visibleSubscriptions.length===0?<p>No subscriptions match the current filters.</p>:visibleSubscriptions.map(item=><div key={item.id}>
+      {visibleSubscriptions.length===0?<p>No subscriptions match the current filters.</p>:visibleSubscriptions.map(item=><div key={item.id}><PlatformCapacityEditor subscriptionId={item.id} canManage={canManage} onSaved={refreshSubscriptions}/>
         <strong>{item.customerName} · {item.planName} v{item.planVersion}</strong>
         <p>Stored status: {item.status} · {lifecycleOptions.find(([value]) => value === lifecycle(item))?.[1]} · starts {new Date(item.startsAt).toLocaleDateString()}</p>
         {item.endsAt && <p>Contract ends {new Date(item.endsAt).toLocaleString()}</p>}
