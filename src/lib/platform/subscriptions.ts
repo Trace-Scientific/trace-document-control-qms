@@ -135,8 +135,8 @@ export class SubscriptionCatalogService {
       ), net AS (SELECT *, "baseAmountCents"-paid-credits AS remaining FROM balances)
       SELECT "currency",COUNT(*)::text AS "invoiceCount",SUM("baseAmountCents")::text AS "invoicedCents",
         SUM(paid)::text AS "paidCents",SUM(credits)::text AS "creditCents",SUM(remaining)::text AS "outstandingCents",
-        COALESCE(SUM(remaining) FILTER (WHERE "dueAt"<CURRENT_TIMESTAMP AND remaining>0),0)::text AS "overdueCents",
-        COUNT(*) FILTER (WHERE "dueAt"<CURRENT_TIMESTAMP AND remaining>0)::text AS "overdueCount"
+        COALESCE(SUM(remaining) FILTER (WHERE ("dueAt" AT TIME ZONE 'UTC')::date<(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date AND remaining>0),0)::text AS "overdueCents",
+        COUNT(*) FILTER (WHERE ("dueAt" AT TIME ZONE 'UTC')::date<(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date AND remaining>0)::text AS "overdueCount"
       FROM net GROUP BY "currency" ORDER BY "currency"
     `);
   }
