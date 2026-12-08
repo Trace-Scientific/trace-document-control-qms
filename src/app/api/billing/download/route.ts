@@ -1,0 +1,39 @@
+import { NextResponse,type NextRequest } from "next/server";
+import { z,ZodError } from "zod";
+import { documentInput,getClientFinancialDocument } from "@/lib/billing/client-financial-document";
+import { getClientBillingOverview } from "@/lib/billing/client-overview";
+import { getClientBillingStatement,statementInput } from "@/lib/billing/client-statement";
+import { financialDownload } from "@/lib/billing/financial-download";
+import { ClientBillingAccessDenied } from "@/lib/billing/client-authorization";
+import { AuthenticationRequiredError } from "@/lib/security/authenticated-request";
+export const dynamic="force-dynamic";
+const inputSchema=z.discriminatedUnion("kind",[
+ documentInput.extend({kind:z.literal("invoice")}),
+ documentInput.extend({kind:z.literal("receipt")}),
+ z.object({kind:z.literal("aging")}).strict(),
+ z.object({kind:z.literal("statement"),start:z.string(),end:z.string(),page:z.coerce.number().int().min(1).max(100).default(1)}).strict()
+]);
+export async function GET(request:NextRequest){
+ const headers={"Cache-Control":"private, no-store"};
+ try{
+ const input=inputSchema.parse(Object.fromEntries(request.nextUrl.searchParams.entries()));
+ if(input.kind==="invoice"||input.kind==="receipt"){
+ const data=await getClientFinancialDocument(request,input);
+ if(!data)return NextResponse.json({error:"Document not found"},{status:404,headers});
+ const keys=input.kind==="invoice"?["customerName","invoiceNumber","currency","invoiceCents","status","issuedAt","dueAt","voidedAt","periodStartsAt","periodEndsAt","outstandingCents"]:["customerName","invoiceNumber","currency","paymentCents","receivedAt","method","reversedAt"];
+ return financialDownload("trace-qms-"+input.kind+".csv",[["Trace QMS",input.kind==="invoice"?"Invoice":"Payment receipt"],["Field","Value"],...keys.map(key=>[key,data[key]])]);
+ }
+ if(input.kind==="aging"){
+ const data=await getClientBillingOverview(request);
+ return financialDownload("trace-qms-aging.csv",[["Trace QMS","Accounts receivable aging (cents)"],["Observed at",data.observedAt],["Currency","Current","1-30","31-60","61-90","91-120","Over 120","Total"],...data.balances.map(r=>[r.currency,r.currentCents,r.days1to30Cents,r.days31to60Cents,r.days61to90Cents,r.days91to120Cents,r.over120Cents,r.outstandingCents])]);
+ }
+ const {start,end,page}=input;
+ const data=await getClientBillingStatement(request,statementInput.parse({start,end,page}));
+ return financialDownload("trace-qms-statement-page-"+page+".csv",[["Trace QMS","Customer statement (cents)"],["Start",start,"End",end,"Page",page,"More pages",data.hasMore?"Yes":"No"],["Generated",data.generatedAt,"Basis",data.accountingBasis],["Currency","Period opening","Period closing","Period change"],...data.currencyTotals.map(r=>[r.currency,r.openingCents,r.closingCents,r.periodChangeCents]),["Effective date","Recorded date","Invoice","Currency","Transaction","Amount","Running balance"],...data.transactions.map(r=>[r.effectiveAt,r.recordedAt,r.invoiceNumber,r.currency,r.kind,r.amountCents,r.runningBalanceCents])]);
+ }catch(error){
+ if(error instanceof AuthenticationRequiredError)return NextResponse.json({error:"Authentication required"},{status:401,headers});
+ if(error instanceof ClientBillingAccessDenied)return NextResponse.json({error:"Billing access denied"},{status:403,headers});
+ if(error instanceof ZodError)return NextResponse.json({error:"Invalid document request"},{status:400,headers});
+ return NextResponse.json({error:"Financial document unavailable"},{status:500,headers});
+ }
+}
