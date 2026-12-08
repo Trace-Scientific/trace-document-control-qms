@@ -1743,7 +1743,10 @@ function QuickBooksOperationsPanel({connectionId,canManage}:{connectionId:string
  const [reviewSubmitted,setReviewSubmitted]=useState(false);
  function resetReview(){setReviewReason("");setReviewConfirmed(false);setReviewSubmitted(false);}
  const [eligibility,setEligibility]=useState<{id:string;reviewId:string;externalInvoiceId:string;externalVersion:string;verifiedAt:string;matchingEvidence:boolean;localSnapshotEligible:boolean;blockers:string[];retryBlockers:string[]}|null>(null);
- function clearSelection(){setEligibility(null);resetReview();setSelected("");setReason("");setConfirmed(false);setOutcome(null);setVerification(null);}
+ const [intentReason,setIntentReason]=useState("");
+ const [intentConfirmed,setIntentConfirmed]=useState(false);
+ const [intentSubmitted,setIntentSubmitted]=useState(false);
+ function clearSelection(){setIntentReason("");setIntentConfirmed(false);setIntentSubmitted(false);setEligibility(null);resetReview();setSelected("");setReason("");setConfirmed(false);setOutcome(null);setVerification(null);}
  async function load(){
  setSnapshot(null);clearSelection();
  const response=await fetch(endpoint+"?"+new URLSearchParams({connectionId}),{credentials:"same-origin",cache:"no-store"});
@@ -1809,6 +1812,16 @@ function QuickBooksOperationsPanel({connectionId,canManage}:{connectionId:string
  }catch{setNotice("Recovery eligibility unavailable. Adoption and retry remain disabled.");}
  finally{lock.current=false;setBusy(false);}
  }
+ async function recordIntent(){
+ if(lock.current||!canManage||!eligibility?.matchingEvidence||!eligibility.localSnapshotEligible||!intentConfirmed||!intentReason.trim()||intentSubmitted)return;
+ lock.current=true;setBusy(true);setIntentSubmitted(true);setNotice("");
+ try{
+ const response=await fetch(endpoint,{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"RECORD_ADOPTION_INTENT",connectionId,jobId:eligibility.id,reviewId:eligibility.reviewId,reason:intentReason.trim(),confirmed:true})});
+ const body=await response.json();
+ setNotice(response.ok&&body.data?.decision==="ADOPTION_INTENT_EXECUTION_DISABLED"?"Adoption intent recorded. No mapping changed. Refresh audit history.":"Intent not confirmed. Refresh audit history before another submission.");
+ }catch{setNotice("Intent outcome unconfirmed. Refresh audit history before another submission.");}
+ finally{setIntentConfirmed(false);setBusy(false);lock.current=false;}
+ }
  const counts=snapshot?.counts??[];
  const chosen=snapshot?.jobs.find(j=>j.id===selected);
  return <details><summary>QuickBooks synchronization monitoring and recovery</summary>
@@ -1838,7 +1851,7 @@ function QuickBooksOperationsPanel({connectionId,canManage}:{connectionId:string
  {snapshot.reviews.length===0&&<p>No invoice reconciliation reviews recorded.</p>}
  {snapshot.reviews.map(r=><div key={r.id}><strong>{r.decision} · {r.reviewedAt}</strong><p>Review {r.id} · Job {r.jobId}</p><p>External invoice {r.externalInvoiceId} · Version {r.externalVersion} · Verified {r.verifiedAt}</p><p>Reviewer {r.reviewedByIdentityId} · Membership {r.reviewedByMembershipId}</p><p>Justification: {r.reviewReason}</p>{canManage&&snapshot.jobs.some(j=>j.id===r.jobId&&j.status==="REVIEW_REQUIRED")&&<button type="button" disabled={busy} onClick={()=>void inspectEligibility(r.jobId,r.id)}>Inspect recovery eligibility</button>}</div>)}
  </details>
- {canManage&&eligibility&&<div><strong>{eligibility.matchingEvidence?"Matching evidence confirmed":"Recovery evidence requires review"}</strong><p>Job {eligibility.id} · Review {eligibility.reviewId}</p><p>External invoice {eligibility.externalInvoiceId} · Version {eligibility.externalVersion} · Verified {eligibility.verifiedAt}</p><p>Transactional local preflight: {eligibility.localSnapshotEligible?"Passed at inspection":"Not eligible or not evaluated"}. This is not authorization to adopt an invoice.</p><p>Adoption blockers:</p>{eligibility.blockers.map(b=><p key={b}>{b}</p>)}<p>Retry blockers:</p>{eligibility.retryBlockers.map(b=><p key={b}>{b}</p>)}<button type="button" disabled={busy} onClick={()=>setEligibility(null)}>Close eligibility inspection</button></div>}
+ {canManage&&eligibility&&<div><strong>{eligibility.matchingEvidence?"Matching evidence confirmed":"Recovery evidence requires review"}</strong><p>Job {eligibility.id} · Review {eligibility.reviewId}</p><p>External invoice {eligibility.externalInvoiceId} · Version {eligibility.externalVersion} · Verified {eligibility.verifiedAt}</p><p>Transactional local preflight: {eligibility.localSnapshotEligible?"Passed at inspection":"Not eligible or not evaluated"}. This is not authorization to adopt an invoice.</p><p>Adoption blockers:</p>{eligibility.blockers.map(b=><p key={b}>{b}</p>)}<p>Retry blockers:</p>{eligibility.retryBlockers.map(b=><p key={b}>{b}</p>)}{eligibility.matchingEvidence&&eligibility.localSnapshotEligible&&<div><p>Record intent only. Execution remains disabled.</p><label>Authorization justification <textarea maxLength={1000} value={intentReason} disabled={busy||intentSubmitted} onChange={e=>{setIntentReason(e.target.value);setIntentConfirmed(false);}}/></label><label><input type="checkbox" checked={intentConfirmed} disabled={busy||intentSubmitted} onChange={e=>setIntentConfirmed(e.target.checked)}/> Confirm recording adoption intent only</label><button type="button" disabled={busy||intentSubmitted||!intentConfirmed||!intentReason.trim()} onClick={()=>void recordIntent()}>Record adoption intent</button></div>}<button type="button" disabled={busy} onClick={clearSelection}>Close eligibility inspection</button></div>}
  {canManage&&outcome&&<div><strong>External outcome inspection: {outcome.operation}</strong>
  <p>Job {outcome.id} · Request {outcome.requestId} · Attempts {outcome.attemptCount}</p>
  <p>Observed {outcome.observedAt} · Existing mapping {outcome.mappedId??"None"}</p>
