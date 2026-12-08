@@ -75,7 +75,7 @@ export default async function HomePage() {
       </>;
     }
   }
-  const billingGrants = await db.$queryRaw<Array<{id:string}>>`
+  const billingGrants = permissionKeys.some(key=>["billing.read","billing.contacts.manage","billing.payment.manage"].includes(key)) ? await db.$queryRaw<Array<{id:string}>>`
     SELECT u."id" FROM "User" u JOIN "Organization" o ON o."id"=u."organizationId"
     JOIN "UserRole" ur ON ur."organizationId"=u."organizationId" AND ur."userId"=u."id"
     JOIN "RolePermission" rp ON rp."roleId"=ur."roleId"
@@ -86,7 +86,7 @@ export default async function HomePage() {
     AND (SELECT COUNT(*) FROM "CustomerAccount" a WHERE a."organizationId"=u."organizationId")=1
     AND EXISTS (SELECT 1 FROM "CustomerAccount" a WHERE a."organizationId"=u."organizationId" AND a."status"='ACTIVE')
     LIMIT 1
-  `;
+  ` : [];
   const visibility = workspaceVisibility(permissionKeys);
   const today = new Date().toISOString().slice(0, 10);
 
