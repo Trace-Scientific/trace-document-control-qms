@@ -31,6 +31,12 @@ export async function inspectQuickBooksOperations(context:PlatformAuthorizationC
  FROM "CommercialAccountingInvoiceRecoveryReview" WHERE "connectionId"=${connectionId}::uuid
  ORDER BY "reviewedAt" DESC,"id" LIMIT 501
  `;
- return {reviews:reviews.slice(0,500),reviewsTruncated:reviews.length>500,connection,counts,jobs:jobs.slice(0,500),truncated:jobs.length>500,observedAt:new Date().toISOString(),liveProviderHealthVerified:false,retryEnabled:false};
+ const events=await tx.$queryRaw<Array<{id:string;action:string;entityType:string;entityId:string;platformIdentityId:string;reason:string|null}>>`
+ SELECT e."id",e."action",e."entityType",e."entityId",e."platformIdentityId",e."reason"
+ FROM "PlatformAuditEvent" e WHERE e."action" LIKE 'accounting.%'
+ AND e."metadata"->>'connectionId'=${connectionId}
+ ORDER BY e."id" LIMIT 501
+ `;
+ return {events:events.slice(0,500),eventsTruncated:events.length>500,reviews:reviews.slice(0,500),reviewsTruncated:reviews.length>500,connection,counts,jobs:jobs.slice(0,500),truncated:jobs.length>500,observedAt:new Date().toISOString(),liveProviderHealthVerified:false,retryEnabled:false};
  },{isolationLevel:"RepeatableRead"});
 }
