@@ -1737,7 +1737,8 @@ function QuickBooksOperationsPanel({connectionId,canManage}:{connectionId:string
  const [notice,setNotice]=useState("");
  const lock=useRef(false);
  const [outcome,setOutcome]=useState<{id:string;operation:string;requestId:string;attemptCount:number;mappedId:string|null;candidates:Array<{id:string;label:string}>;truncated:boolean;observedAt:string;limitations:string[]}|null>(null);
- function clearSelection(){setSelected("");setReason("");setConfirmed(false);setOutcome(null);}
+ const [verification,setVerification]=useState<{id:string;externalInvoiceId:string;externalVersion:string;documentNumber:string;amount:number;balance:number|null;blockers:string[];fieldsMatch:boolean;verifiedAt:string}|null>(null);
+ function clearSelection(){setSelected("");setReason("");setConfirmed(false);setOutcome(null);setVerification(null);}
  async function load(){
  setSnapshot(null);clearSelection();
  const response=await fetch(endpoint+"?"+new URLSearchParams({connectionId}),{credentials:"same-origin",cache:"no-store"});
@@ -1771,6 +1772,17 @@ function QuickBooksOperationsPanel({connectionId,canManage}:{connectionId:string
  }catch{setNotice("External outcome inspection unavailable. Job remains subject to review.");}
  finally{lock.current=false;setBusy(false);}
  }
+ async function verifyCandidate(externalInvoiceId:string){
+ if(lock.current||!canManage||outcome?.operation!=="INVOICE_EXPORT"||!outcome.candidates.some(c=>c.id===externalInvoiceId))return;
+ const jobId=outcome.id;
+ lock.current=true;setBusy(true);setNotice("");setVerification(null);
+ try{
+ const response=await fetch(endpoint,{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"VERIFY_INVOICE",connectionId,jobId,externalInvoiceId})});
+ const body=await response.json();if(!response.ok||body.data?.id!==jobId||body.data?.externalInvoiceId!==externalInvoiceId)throw new Error("Unavailable");
+ setVerification(body.data);
+ }catch{setNotice("Invoice verification unavailable. No reconciliation authorized.");}
+ finally{lock.current=false;setBusy(false);}
+ }
  const counts=snapshot?.counts??[];
  const chosen=snapshot?.jobs.find(j=>j.id===selected);
  return <details><summary>QuickBooks synchronization monitoring and recovery</summary>
@@ -1795,10 +1807,15 @@ function QuickBooksOperationsPanel({connectionId,canManage}:{connectionId:string
  <p>Candidate records are not proof of successful creation. No candidates does not establish failure.</p>
  {outcome.truncated&&<p>Search results may be incomplete.</p>}
  {outcome.candidates.length===0&&<p>No candidates returned by this search.</p>}
- {outcome.candidates.map((c,i)=><p key={c.id+":"+i}>External ID {c.id} · {c.label}</p>)}
+ {outcome.candidates.map((c,i)=><div key={c.id+":"+i}><p>External ID {c.id} · {c.label}</p>{outcome.operation==="INVOICE_EXPORT"&&<button type="button" disabled={busy} onClick={()=>void verifyCandidate(c.id)}>Verify invoice candidate</button>}</div>)}
+ {verification&&<div><strong>{verification.fieldsMatch?"Invoice fields match":"Invoice discrepancies require review"}</strong>
+ <p>External invoice {verification.externalInvoiceId} · Document {verification.documentNumber} · Version {verification.externalVersion}</p>
+ <p>Amount {verification.amount} · Outstanding {verification.balance??"Unverified"} · Verified {verification.verifiedAt}</p>
+ {verification.blockers.map(b=><p key={b}>{b}</p>)}
+ <p>Matching fields do not prove the original export succeeded. Adoption and retry remain disabled.</p></div>}
  {outcome.limitations.map(l=><p key={l}>{l}</p>)}
  <p>Mapping, retry and completion remain disabled.</p>
- <button type="button" disabled={busy} onClick={()=>setOutcome(null)}>Close inspection</button></div>}
+ <button type="button" disabled={busy} onClick={()=>{setOutcome(null);setVerification(null);}}>Close inspection</button></div>}
  {canManage&&chosen&&<div><strong>Recover expired job {chosen.id}</strong><p>This action moves the job to review required. It does not retry or resend a transaction.</p>
  <label>Recovery justification <textarea value={reason} maxLength={1000} disabled={busy} onChange={e=>{setReason(e.target.value);setConfirmed(false);}}/></label>
  <label><input type="checkbox" checked={confirmed} disabled={busy} onChange={e=>setConfirmed(e.target.checked)}/> Confirm review-required transition</label>
