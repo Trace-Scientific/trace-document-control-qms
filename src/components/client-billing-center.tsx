@@ -1,0 +1,27 @@
+"use client";
+import {useEffect,useState} from "react";
+type Balance={currency:string;outstandingCents:string;overdueCents:string;netPaidCents:string;currentCents:string;days1to30Cents:string;days31to60Cents:string;days61to90Cents:string;days91to120Cents:string;over120Cents:string};
+type Entry={id:string;invoiceNumber:string;currency:string;baseAmountCents?:number;amountCents?:number;remainingCents?:string;settlementStatus?:string;overdue?:boolean;issuedAt?:string;dueAt?:string;transactionAt?:string;reversedAt?:string|null};
+type History={rows:Entry[];hasMore:boolean};
+type Kind="INVOICES"|"PAYMENTS"|"CREDITS";
+function money(cents:string|number|undefined,currency:string){if(cents===undefined)return "—";try{return new Intl.NumberFormat(undefined,{style:"currency",currency}).format(Number(cents)/100);}catch{return currency+" "+cents+" cents";}}
+function date(value?:string|null){return value?value.slice(0,10):"—";}
+async function read<T>(url:string,signal:AbortSignal):Promise<T>{const response=await fetch(url,{cache:"no-store",signal});if(!response.ok)throw new Error(response.status===403?"Billing access denied":response.status===401?"Sign in to view billing":"Unable to load billing information");return (await response.json()).data as T;}
+export function ClientBillingCenter(){
+ const [balances,setBalances]=useState<Balance[]|null>(null);
+ const [overviewError,setOverviewError]=useState("");
+ const [kind,setKind]=useState<Kind>("INVOICES");
+ const [page,setPage]=useState(1);
+ const [history,setHistory]=useState<History|null>(null);
+ const [historyError,setHistoryError]=useState("");
+ useEffect(()=>{const c=new AbortController();read<{balances:Balance[]}>("/api/billing/overview",c.signal).then(v=>{if(!c.signal.aborted)setBalances(v.balances);}).catch(e=>{if(!c.signal.aborted)setOverviewError(e.message);});return()=>c.abort();},[]);
+ useEffect(()=>{const c=new AbortController();read<History>("/api/billing/history?kind="+kind+"&page="+page,c.signal).then(v=>{if(!c.signal.aborted)setHistory(v);}).catch(e=>{if(!c.signal.aborted)setHistoryError(e.message);});return()=>c.abort();},[kind,page]);
+ function navigate(nextKind:Kind,nextPage:number){if(nextKind===kind&&nextPage===page)return;setHistory(null);setHistoryError("");setKind(nextKind);setPage(nextPage);}
+ return <section className="client-billing-center"><h1>Billing &amp; subscription</h1><p>View your account balances, invoices and payment history.</p>
+ <h2>Account overview</h2>{overviewError?<p role="alert">{overviewError}</p>:balances===null?<p role="status">Loading balances…</p>:balances.length===0?<p>No issued invoices.</p>:balances.map(b=><section key={b.currency}><h3>{b.currency}</h3><dl><dt>Outstanding balance</dt><dd>{money(b.outstandingCents,b.currency)}</dd><dt>Past due</dt><dd>{money(b.overdueCents,b.currency)}</dd><dt>Payments received (net)</dt><dd>{money(b.netPaidCents,b.currency)}</dd></dl><h4>Accounts receivable aging</h4><table><thead><tr><th>Age</th><th>Balance</th></tr></thead><tbody>{([["Current",b.currentCents],["1–30 days",b.days1to30Cents],["31–60 days",b.days31to60Cents],["61–90 days",b.days61to90Cents],["91–120 days",b.days91to120Cents],["Over 120 days",b.over120Cents]]).map(([label,value])=><tr key={label}><th scope="row">{label}</th><td>{money(value,b.currency)}</td></tr>)}</tbody></table></section>)}
+ {balances!==null&&<p><a href="/api/billing/download?kind=aging">Download aging CSV</a></p>}
+ <h2>Financial history</h2><nav aria-label="Financial history">{(["INVOICES","PAYMENTS","CREDITS"] as const).map(k=><button type="button" key={k} aria-pressed={kind===k} onClick={()=>navigate(k,1)}>{k==="INVOICES"?"Invoices":k==="PAYMENTS"?"Payments":"Credits"}</button>)}</nav>
+ {historyError?<p role="alert">{historyError}</p>:history===null?<p role="status">Loading history…</p>:history.rows.length===0?<p>No records on this page.</p>:<div style={{overflowX:"auto"}}><table><thead><tr><th>Invoice</th><th>Date (UTC)</th><th>Amount</th><th>Status</th><th>Balance</th><th>Document</th></tr></thead><tbody>{history.rows.map(r=><tr key={r.id}><td>{r.invoiceNumber}</td><td>{date(r.issuedAt??r.transactionAt)}</td><td>{money(r.baseAmountCents??r.amountCents,r.currency)}</td><td>{kind==="INVOICES"?(r.settlementStatus??"—")+(r.overdue?" · Overdue":""):r.reversedAt?"Reversed":"Recorded"}</td><td>{money(r.remainingCents,r.currency)}</td><td>{kind!=="CREDITS"&&<a href={"/api/billing/download?kind="+(kind==="INVOICES"?"invoice":"receipt")+"&id="+encodeURIComponent(r.id)}>CSV</a>}</td></tr>)}</tbody></table></div>}
+ <p><button type="button" disabled={page===1} onClick={()=>navigate(kind,page-1)}>Previous</button> Page {page} <button type="button" disabled={!history?.hasMore||page>=10000} onClick={()=>navigate(kind,page+1)}>Next</button></p>
+ </section>;
+}
