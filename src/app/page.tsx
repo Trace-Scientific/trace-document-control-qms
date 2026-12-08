@@ -75,6 +75,18 @@ export default async function HomePage() {
       </>;
     }
   }
+  const billingGrants = await db.$queryRaw<Array<{id:string}>>`
+    SELECT u."id" FROM "User" u JOIN "Organization" o ON o."id"=u."organizationId"
+    JOIN "UserRole" ur ON ur."organizationId"=u."organizationId" AND ur."userId"=u."id"
+    JOIN "RolePermission" rp ON rp."roleId"=ur."roleId"
+    JOIN "Permission" p ON p."id"=rp."permissionId"
+    WHERE u."id"=${session.userId}::uuid AND u."organizationId"=${session.organizationId}::uuid
+    AND u."status"='ACTIVE' AND o."active"=true AND ur."scopeType"='ORGANIZATION' AND ur."scopeId" IS NULL
+    AND p."key" IN ('billing.read','billing.contacts.manage','billing.payment.manage')
+    AND (SELECT COUNT(*) FROM "CustomerAccount" a WHERE a."organizationId"=u."organizationId")=1
+    AND EXISTS (SELECT 1 FROM "CustomerAccount" a WHERE a."organizationId"=u."organizationId" AND a."status"='ACTIVE')
+    LIMIT 1
+  `;
   const visibility = workspaceVisibility(permissionKeys);
   const today = new Date().toISOString().slice(0, 10);
 
@@ -259,6 +271,7 @@ export default async function HomePage() {
   return (
     <>
       {securityNavigation}
+      {billingGrants.length===1 && <nav aria-label="Customer billing" className="client-billing-navigation"><a href="/billing">Billing &amp; subscription</a></nav>}
       <nav aria-label="Employee training" style={{ padding: "0.75rem 1.5rem" }}>
         <a href="/my-training">My Training — view my assigned courses</a>
       </nav>
