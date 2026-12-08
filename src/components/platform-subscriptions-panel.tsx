@@ -1726,7 +1726,7 @@ function QuickBooksCreditPanel({connectionId,canManage}:{connectionId:string;can
 }
 
 type AccountingOperationJob={id:string;operation:string;sourceKey:string;status:string;attemptCount:number;nextAttemptAt:string;leaseExpiresAt:string|null;updatedAt:string;lastErrorCode:string|null;expired:boolean};
-type AccountingOperations={connection:{id:string;status:string;accessExpiresAt:string|null;refreshExpiresAt:string|null};counts:Array<{operation:string;status:string;count:number;expiredCount:number}>;jobs:AccountingOperationJob[];truncated:boolean;observedAt:string};
+type AccountingOperations={reviews:Array<{id:string;jobId:string;externalInvoiceId:string;externalVersion:string;reviewedByIdentityId:string;reviewedByMembershipId:string;reviewReason:string;verifiedAt:string;reviewedAt:string;decision:string}>;reviewsTruncated:boolean;connection:{id:string;status:string;accessExpiresAt:string|null;refreshExpiresAt:string|null};counts:Array<{operation:string;status:string;count:number;expiredCount:number}>;jobs:AccountingOperationJob[];truncated:boolean;observedAt:string};
 function QuickBooksOperationsPanel({connectionId,canManage}:{connectionId:string;canManage:boolean}){
  const endpoint="/api/platform/accounting/quickbooks/operations";
  const [snapshot,setSnapshot]=useState<AccountingOperations|null>(null);
@@ -1815,6 +1815,11 @@ function QuickBooksOperationsPanel({connectionId,canManage}:{connectionId:string
  <p>Lease {j.leaseExpiresAt??"None"} · Next attempt {j.nextAttemptAt} · Error {j.lastErrorCode??"None"}</p>
  {canManage&&j.expired&&j.status==="PROCESSING"&&<button type="button" disabled={busy} onClick={()=>{clearSelection();setSelected(j.id);}}>Review expired job</button>}
  {canManage&&j.status==="REVIEW_REQUIRED"&&["CUSTOMER_EXPORT","INVOICE_EXPORT"].includes(j.operation)&&<button type="button" disabled={busy} onClick={()=>void inspectOutcome(j.id)}>Inspect external outcome</button>}</div>)}
+ <details><summary>Invoice reconciliation review history</summary>
+ {snapshot.reviewsTruncated&&<p>Showing latest 500 reviews.</p>}
+ {snapshot.reviews.length===0&&<p>No invoice reconciliation reviews recorded.</p>}
+ {snapshot.reviews.map(r=><div key={r.id}><strong>{r.decision} · {r.reviewedAt}</strong><p>Review {r.id} · Job {r.jobId}</p><p>External invoice {r.externalInvoiceId} · Version {r.externalVersion} · Verified {r.verifiedAt}</p><p>Reviewer {r.reviewedByIdentityId} · Membership {r.reviewedByMembershipId}</p><p>Justification: {r.reviewReason}</p></div>)}
+ </details>
  {canManage&&outcome&&<div><strong>External outcome inspection: {outcome.operation}</strong>
  <p>Job {outcome.id} · Request {outcome.requestId} · Attempts {outcome.attemptCount}</p>
  <p>Observed {outcome.observedAt} · Existing mapping {outcome.mappedId??"None"}</p>
