@@ -1096,6 +1096,7 @@ function QuickBooksConnectionPanel({canManage,customers}:{canManage:boolean;cust
     {row.environment==="SANDBOX"&&<QuickBooksInvoiceExportRegister key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     {row.environment==="SANDBOX"&&<QuickBooksPaymentPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     {row.environment==="SANDBOX"&&<QuickBooksCreditPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
+    {row.environment==="SANDBOX"&&<QuickBooksOperationsPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     {row.environment==="SANDBOX"&&<QuickBooksItemPanel connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     {row.environment==="SANDBOX"&&<QuickBooksCustomerExportPanel connectionId={row.id} customers={customers} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     {selected===row.id&&<form onSubmit={event=>{event.preventDefault();void run("disconnect");}}>
@@ -1721,5 +1722,67 @@ function QuickBooksCreditPanel({connectionId,canManage}:{connectionId:string;can
  {truncated&&<p>Showing latest 500 approvals.</p>}
  {rows?.length===0&&<p>No credit approvals recorded.</p>}
  {rows?.map(r=><div key={r.id}><strong>Credit memo {r.externalCreditMemoId} · {r.status}</strong><p>{money(r.currency,r.amountCents)} · {r.transactionDate} · Application {r.externalApplicationId}</p></div>)}
+ </details>;
+}
+
+type AccountingOperationJob={id:string;operation:string;sourceKey:string;status:string;attemptCount:number;nextAttemptAt:string;leaseExpiresAt:string|null;updatedAt:string;lastErrorCode:string|null;expired:boolean};
+type AccountingOperations={connection:{id:string;status:string;accessExpiresAt:string|null;refreshExpiresAt:string|null};counts:Array<{operation:string;status:string;count:number;expiredCount:number}>;jobs:AccountingOperationJob[];truncated:boolean;observedAt:string};
+function QuickBooksOperationsPanel({connectionId,canManage}:{connectionId:string;canManage:boolean}){
+ const endpoint="/api/platform/accounting/quickbooks/operations";
+ const [snapshot,setSnapshot]=useState<AccountingOperations|null>(null);
+ const [selected,setSelected]=useState("");
+ const [reason,setReason]=useState("");
+ const [confirmed,setConfirmed]=useState(false);
+ const [busy,setBusy]=useState(false);
+ const [notice,setNotice]=useState("");
+ const lock=useRef(false);
+ function clearSelection(){setSelected("");setReason("");setConfirmed(false);}
+ async function load(){
+ setSnapshot(null);clearSelection();
+ const response=await fetch(endpoint+"?"+new URLSearchParams({connectionId}),{credentials:"same-origin",cache:"no-store"});
+ const body=await response.json();if(!response.ok||!body.data)throw new Error("Unavailable");setSnapshot(body.data);
+ }
+ async function refresh(){
+ if(lock.current)return;lock.current=true;setBusy(true);setNotice("");
+ try{await load();}catch{setNotice("Synchronization register unavailable.");}
+ finally{lock.current=false;setBusy(false);}
+ }
+ async function recover(){
+ if(lock.current||!canManage||!confirmed||!reason.trim()||!snapshot?.jobs.some(j=>j.id===selected&&j.expired&&j.status==="PROCESSING"))return;
+ lock.current=true;setBusy(true);setNotice("");
+ const input={action:"RECOVER_EXPIRED",connectionId,jobId:selected,reason:reason.trim(),confirmed:true};
+ clearSelection();setSnapshot(null);
+ try{
+ const response=await fetch(endpoint,{method:"PATCH",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify(input)});
+ const body=await response.json();
+ setNotice(response.ok&&body.data?.status==="REVIEW_REQUIRED"?"Job moved to review required. No external transaction was retried.":"Recovery not confirmed. Review refreshed status before taking further action.");
+ }catch{setNotice("Recovery outcome unconfirmed. Review refreshed status before taking further action.");}
+ try{await load();}catch{setNotice(n=>n+" Register refresh unavailable.");}
+ finally{lock.current=false;setBusy(false);}
+ }
+ const counts=snapshot?.counts??[];
+ const chosen=snapshot?.jobs.find(j=>j.id===selected);
+ return <details><summary>QuickBooks synchronization monitoring and recovery</summary>
+ <p>Stored credential status and local synchronization jobs. Live provider availability is not verified here.</p>
+ <button type="button" disabled={busy} onClick={()=>void refresh()}>Refresh synchronization dashboard</button>
+ {notice&&<p role="status">{notice}</p>}
+ {snapshot&&<div>
+ <p>Connection: {snapshot.connection.status} · Observed {snapshot.observedAt}</p>
+ <p>Access expiry: {snapshot.connection.accessExpiresAt??"Unavailable"} · Refresh expiry: {snapshot.connection.refreshExpiresAt??"Unavailable"}</p>
+ <p>Total jobs: {counts.reduce((n,c)=>n+c.count,0)} · Review required: {counts.filter(c=>c.status==="REVIEW_REQUIRED").reduce((n,c)=>n+c.count,0)} · Failed: {counts.filter(c=>c.status==="FAILED").reduce((n,c)=>n+c.count,0)} · Expired: {counts.reduce((n,c)=>n+c.expiredCount,0)}</p>
+ {counts.map(c=><p key={c.operation+":"+c.status}>{c.operation} · {c.status}: {c.count}</p>)}
+ {snapshot.truncated&&<p>Showing the 500 highest-priority jobs.</p>}
+ {snapshot.jobs.length===0&&<p>No synchronization jobs recorded.</p>}
+ {snapshot.jobs.map(j=><div key={j.id}><strong>{j.operation} · {j.status}{j.expired?" · Expired lease":""}</strong>
+ <p>Job {j.id} · Source {j.sourceKey} · Attempts {j.attemptCount} · Updated {j.updatedAt}</p>
+ <p>Lease {j.leaseExpiresAt??"None"} · Next attempt {j.nextAttemptAt} · Error {j.lastErrorCode??"None"}</p>
+ {canManage&&j.expired&&j.status==="PROCESSING"&&<button type="button" disabled={busy} onClick={()=>{clearSelection();setSelected(j.id);}}>Review expired job</button>}</div>)}
+ {canManage&&chosen&&<div><strong>Recover expired job {chosen.id}</strong><p>This action moves the job to review required. It does not retry or resend a transaction.</p>
+ <label>Recovery justification <textarea value={reason} maxLength={1000} disabled={busy} onChange={e=>{setReason(e.target.value);setConfirmed(false);}}/></label>
+ <label><input type="checkbox" checked={confirmed} disabled={busy} onChange={e=>setConfirmed(e.target.checked)}/> Confirm review-required transition</label>
+ <button type="button" disabled={busy||!confirmed||!reason.trim()} onClick={()=>void recover()}>Move to review required</button>
+ <button type="button" disabled={busy} onClick={clearSelection}>Cancel</button></div>}
+ </div>}
+ <p>Automatic retry and external outcome reconciliation are not available from this dashboard.</p>
  </details>;
 }
