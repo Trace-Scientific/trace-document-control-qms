@@ -1,4 +1,5 @@
-import { inspectInvoiceRecoveryEligibility,recoveryEligibilityInput } from "@/lib/platform/quickbooks-invoice-recovery-eligibility";
+import { inspectTransactionalInvoiceAdoption } from "@/lib/platform/quickbooks-invoice-adoption-preflight";
+import { recoveryEligibilityInput } from "@/lib/platform/quickbooks-invoice-recovery-eligibility";
 import { recordInvoiceRecoveryReview,invoiceRecoveryReviewInput } from "@/lib/platform/quickbooks-invoice-recovery-review";
 import { verifyInvoiceRecoveryCandidate,invoiceRecoveryVerificationInput } from "@/lib/platform/quickbooks-invoice-recovery-verification";
 import { NextRequest, NextResponse } from "next/server";
@@ -35,7 +36,7 @@ export async function POST(request:NextRequest){
  try{allowed=process.env.QBO_SANDBOX_AUTHORIZATION_ENABLED==="true"&&request.headers.get("origin")===new URL(process.env.QBO_SANDBOX_REDIRECT_URI??"").origin;}catch{}
  if(!allowed)return NextResponse.json({error:"Sandbox inspection unavailable"},{status:403,headers:{"Cache-Control":"no-store"}});
  const input=z.discriminatedUnion("action",[outcomeInspectionInput.extend({action:z.literal("INSPECT_OUTCOME")}),invoiceRecoveryVerificationInput.extend({action:z.literal("VERIFY_INVOICE")}),invoiceRecoveryReviewInput.extend({action:z.literal("RECORD_REVIEW")}),recoveryEligibilityInput.extend({action:z.literal("INSPECT_ELIGIBILITY")})]).parse(await request.json());
- if(input.action==="INSPECT_ELIGIBILITY"){const {action:_,...details}=input;return NextResponse.json({data:await inspectInvoiceRecoveryEligibility(context,details)},{headers:{"Cache-Control":"no-store"}});}
+ if(input.action==="INSPECT_ELIGIBILITY"){const {action:_,...details}=input;return NextResponse.json({data:await inspectTransactionalInvoiceAdoption(context,details)},{headers:{"Cache-Control":"no-store"}});}
  if(input.action==="RECORD_REVIEW"){const {action:_,...details}=input;return NextResponse.json({data:await recordInvoiceRecoveryReview(context,details)},{status:201,headers:{"Cache-Control":"no-store"}});}
  if(input.action==="VERIFY_INVOICE"){const {action:_,...details}=input;return NextResponse.json({data:await verifyInvoiceRecoveryCandidate(context,details)},{headers:{"Cache-Control":"no-store"}});}
  const {action:_,...details}=input;
