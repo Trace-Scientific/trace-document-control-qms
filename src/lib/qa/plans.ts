@@ -8,15 +8,19 @@ export function authorizeQa(context:AuthorizationContext,permission:"qa.read"|"q
 }
 export async function listQaPlans(context:AuthorizationContext){
  authorizeQa(context,"qa.read");
- return db.$queryRaw`SELECT "id","planNumber","title","periodStart","periodEnd","ownerUserId","status","lockVersion" FROM "QaPlan" WHERE "organizationId"=${context.organizationId}::uuid ORDER BY "periodStart" DESC,"id" LIMIT 100`;
+ return db.$queryRaw`SELECT "id","planNumber","title","periodStart","periodEnd","periodType","annualPlanId","ownerUserId","status","lockVersion" FROM "QaPlan" WHERE "organizationId"=${context.organizationId}::uuid ORDER BY "periodStart" DESC,"id" LIMIT 100`;
 }
 export async function createQaPlan(context:AuthorizationContext,raw:unknown){
  authorizeQa(context,"qa.manage");const input=qaPlanInput.parse(raw);
  return db.$transaction(async tx=>{
  const owner=await tx.user.findFirst({where:{id:input.ownerUserId,organizationId:context.organizationId,status:"ACTIVE"},select:{id:true}});
  if(!owner)throw new QaConflict("Owner must be an active organization user");
- const [row]=await tx.$queryRaw<Array<{id:string}>>`INSERT INTO "QaPlan" ("organizationId","planNumber","title","periodStart","periodEnd","ownerUserId","createdByUserId") VALUES (${context.organizationId}::uuid,${input.planNumber},${input.title},${input.periodStart}::date,${input.periodEnd}::date,${owner.id}::uuid,${context.userId}::uuid) RETURNING "id"`;
- await tx.auditEvent.create({data:{organizationId:context.organizationId,actorUserId:context.userId,action:"QA_PLAN_CREATED",entityType:"QaPlan",entityId:row.id,metadata:{planNumber:input.planNumber}}});return row;
+ if(input.annualPlanId){
+ const [parent]=await tx.$queryRaw<Array<{id:string}>>`SELECT id FROM "QaPlan" WHERE "organizationId"=${context.organizationId}::uuid AND id=${input.annualPlanId}::uuid AND "periodType"='ANNUAL' AND "status" IN ('DRAFT','IN_REVIEW','APPROVED') AND "periodStart"<=${input.periodStart}::date AND "periodEnd">=${input.periodEnd}::date FOR UPDATE`;
+ if(!parent)throw new QaConflict("Annual parent unavailable or does not contain monthly period");
+ }
+ const [row]=await tx.$queryRaw<Array<{id:string}>>`INSERT INTO "QaPlan" ("organizationId","planNumber","title","periodStart","periodEnd","ownerUserId","createdByUserId","periodType","annualPlanId") VALUES (${context.organizationId}::uuid,${input.planNumber},${input.title},${input.periodStart}::date,${input.periodEnd}::date,${owner.id}::uuid,${context.userId}::uuid,${input.periodType},${input.annualPlanId}::uuid) RETURNING "id"`;
+ await tx.auditEvent.create({data:{organizationId:context.organizationId,actorUserId:context.userId,action:"QA_PLAN_CREATED",entityType:"QaPlan",entityId:row.id,metadata:{planNumber:input.planNumber,periodType:input.periodType,annualPlanId:input.annualPlanId}}});return row;
  });
 }
 export async function addQaObjective(context:AuthorizationContext,planId:string,raw:unknown){
