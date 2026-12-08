@@ -1095,6 +1095,7 @@ function QuickBooksConnectionPanel({canManage,customers}:{canManage:boolean;cust
     {row.environment==="SANDBOX"&&<QuickBooksTaxPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     {row.environment==="SANDBOX"&&<QuickBooksInvoiceExportRegister key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     {row.environment==="SANDBOX"&&<QuickBooksPaymentPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
+    {row.environment==="SANDBOX"&&<QuickBooksCreditPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     {row.environment==="SANDBOX"&&<QuickBooksItemPanel connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     {row.environment==="SANDBOX"&&<QuickBooksCustomerExportPanel connectionId={row.id} customers={customers} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     {selected===row.id&&<form onSubmit={event=>{event.preventDefault();void run("disconnect");}}>
@@ -1662,5 +1663,63 @@ function QuickBooksPaymentPanel({connectionId,canManage}:{connectionId:string;ca
  {rows?.map(r=><div key={r.id}><strong>Payment {r.externalPaymentId} · {r.status}</strong><p>{money(r.currency,r.amountCents)} · {r.transactionDate} · {r.postedCount} of {r.allocationCount} allocations posted</p>
  {canManage&&enabled&&r.status==="APPROVED"&&<div><button type="button" disabled={busy} onClick={()=>{clearReview();setSelected(r.id);}}>Review ledger posting</button>
  {selected===r.id&&<div><label><input type="checkbox" checked={executeConfirmed} disabled={busy} onChange={e=>setExecuteConfirmed(e.target.checked)}/> Confirm posting this approved payment to the local ledger.</label><button type="button" disabled={busy||!executeConfirmed} onClick={()=>void run("EXECUTE")}>Post approved payment</button><button type="button" disabled={busy} onClick={clearReview}>Cancel</button></div>}</div>}</div>)}
+ </details>;
+}
+
+type CreditCandidate={externalCreditMemoId:string;externalVersion:string;externalCustomerId:string;transactionDate:string;currency:string|null;totalAmount:number;remainingCredit:number|null};
+type CreditInspection={memo:CreditCandidate;invoice:{invoiceId:string;remainingCents:number}|null;externalInvoiceId:string|null;blockers:string[]};
+type CreditEvidence={memo:CreditCandidate;application:{externalPaymentId:string;externalVersion:string;links:Array<{type:string;id:string;amount:number}>};candidateInvoiceId:string|null;blockers:string[]};
+type CreditRegisterRow={id:string;externalCreditMemoId:string;externalApplicationId:string;amountCents:number;currency:string;transactionDate:string;status:string};
+function QuickBooksCreditPanel({connectionId,canManage}:{connectionId:string;canManage:boolean}){
+ const endpoint="/api/platform/accounting/quickbooks/credits";
+ const [candidates,setCandidates]=useState<CreditCandidate[]>([]);
+ const [next,setNext]=useState<number|null>(null);
+ const [inspection,setInspection]=useState<CreditInspection|null>(null);
+ const [evidence,setEvidence]=useState<CreditEvidence|null>(null);
+ const [application,setApplication]=useState("");
+ const [rows,setRows]=useState<CreditRegisterRow[]|null>(null);
+ const [truncated,setTruncated]=useState(false);
+ const [busy,setBusy]=useState(false);
+ const [notice,setNotice]=useState("");
+ const lock=useRef(false);
+ async function run(action:"DISCOVER"|"INSPECT"|"EVIDENCE"|"REGISTER",memoId?:string,position=1){
+ if(lock.current||(action!=="REGISTER"&&!canManage))return;
+ if(action==="EVIDENCE"&&(!inspection||!memoId||!/^[0-9]{1,200}$/.test(application)))return;
+ lock.current=true;setBusy(true);setNotice("");setEvidence(null);
+ if(action==="DISCOVER"||action==="INSPECT"){setInspection(null);setApplication("");}
+ if(action==="DISCOVER"){setCandidates([]);setNext(null);}
+ if(action==="REGISTER"){setRows(null);setTruncated(false);}
+ try{
+ const response=await fetch(endpoint+(action==="REGISTER"?"?"+new URLSearchParams({connectionId}):""),{method:action==="REGISTER"?"GET":"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},...(action==="REGISTER"?{}:{body:JSON.stringify({action,connectionId,...(action==="DISCOVER"?{startPosition:position}:{externalCreditMemoId:memoId}),...(action==="EVIDENCE"?{externalApplicationId:application}:{})})})});
+ const body=await response.json();if(!response.ok)throw new Error("Unavailable");
+ if(action==="DISCOVER"){setCandidates(body.data);setNext(body.nextPosition);if(body.data.length===0)setNotice("No credit memos found on this page.");}
+ if(action==="INSPECT")setInspection(body.data);
+ if(action==="EVIDENCE")setEvidence(body.data);
+ if(action==="REGISTER"){setRows(body.data);setTruncated(body.truncated===true);}
+ }catch{setNotice("Credit reconciliation information unavailable. Refresh or repeat inspection.");}
+ finally{lock.current=false;setBusy(false);}
+ }
+ return <details><summary>QuickBooks credit reconciliation</summary>
+ <p>Sandbox inspection only. Approval and posting remain disabled pending provider application validation.</p>
+ {notice&&<p role="status">{notice}</p>}
+ {canManage&&<div><button type="button" disabled={busy} onClick={()=>void run("DISCOVER")}>Discover credit memos</button>
+ {next!==null&&<button type="button" disabled={busy} onClick={()=>void run("DISCOVER",undefined,next)}>Next credit memo page</button>}
+ {candidates.map(c=><div key={c.externalCreditMemoId}><p>Credit memo {c.externalCreditMemoId} · {c.transactionDate} · {money(c.currency,Math.round(c.totalAmount*100))} · Customer {c.externalCustomerId}</p><button type="button" disabled={busy} onClick={()=>void run("INSPECT",c.externalCreditMemoId)}>Inspect credit memo</button></div>)}
+ {inspection&&<div><strong>Credit memo {inspection.memo.externalCreditMemoId} · Version {inspection.memo.externalVersion}</strong>
+ <p>Remaining credit: {money(inspection.memo.currency,inspection.memo.remainingCredit===null?null:Math.round(inspection.memo.remainingCredit*100))}</p>
+ <p>Candidate invoice: {inspection.externalInvoiceId??"Unverified"} · Local invoice: {inspection.invoice?.invoiceId??"Unverified"} · Outstanding: {money("USD",inspection.invoice?.remainingCents??null)}</p>
+ {inspection.blockers.map(b=><p key={b}>{b}</p>)}
+ <label>QuickBooks application payment ID <input value={application} maxLength={200} disabled={busy} onChange={e=>{setApplication(e.target.value);setEvidence(null);}}/></label>
+ <button type="button" disabled={busy||!/^[0-9]{1,200}$/.test(application)} onClick={()=>void run("EVIDENCE",inspection.memo.externalCreditMemoId)}>Inspect application evidence</button>
+ {evidence&&<div><strong>Application {evidence.application.externalPaymentId} · Version {evidence.application.externalVersion}</strong>
+ <p>Candidate invoice: {evidence.candidateInvoiceId??"Unverified"}</p>
+ {evidence.application.links.map((l,i)=><p key={i}>{l.type} {l.id} · {money(evidence.memo.currency,Math.round(l.amount*100))}</p>)}
+ {evidence.blockers.map(b=><p key={b}>{b}</p>)}
+ <p>Provider validation required. No approval or posting is available.</p></div>}
+ <button type="button" disabled={busy} onClick={()=>{setInspection(null);setEvidence(null);setApplication("");}}>Close inspection</button></div>}</div>}
+ <button type="button" disabled={busy} onClick={()=>void run("REGISTER")}>Refresh credit approval register</button>
+ {truncated&&<p>Showing latest 500 approvals.</p>}
+ {rows?.length===0&&<p>No credit approvals recorded.</p>}
+ {rows?.map(r=><div key={r.id}><strong>Credit memo {r.externalCreditMemoId} · {r.status}</strong><p>{money(r.currency,r.amountCents)} · {r.transactionDate} · Application {r.externalApplicationId}</p></div>)}
  </details>;
 }
