@@ -1,0 +1,31 @@
+import { z } from "zod";
+import { db } from "../db";
+import { requirePlatformAuthorization, type PlatformAuthorizationContext } from "./authorization";
+
+export async function inspectQuickBooksOperations(context:PlatformAuthorizationContext,connectionId:string){
+ requirePlatformAuthorization(context,{permission:"platform.subscription.read"});
+ z.string().uuid().parse(connectionId);
+ return db.$transaction(async tx=>{
+ const connections=await tx.$queryRaw<Array<{id:string;status:string;accessExpiresAt:Date|null;refreshExpiresAt:Date|null}>>`
+ SELECT a."id",c."accessExpiresAt",c."refreshExpiresAt",
+ CASE WHEN c."connectionId" IS NULL THEN 'DISCONNECTED'
+ WHEN c."refreshExpiresAt"<=CURRENT_TIMESTAMP THEN 'REAUTHORIZATION_REQUIRED'
+ WHEN c."accessExpiresAt"<=CURRENT_TIMESTAMP+interval '2 minutes' THEN 'REFRESH_REQUIRED'
+ ELSE 'CREDENTIALS_AVAILABLE' END AS "status"
+ FROM "CommercialAccountingConnection" a LEFT JOIN "CommercialAccountingCredential" c ON c."connectionId"=a."id"
+ WHERE a."id"=${connectionId}::uuid AND a."environment"='SANDBOX' AND a."provider"='QUICKBOOKS_ONLINE'
+ `;
+ const connection=connections[0];if(!connection)throw new Error("Sandbox connection unavailable");
+ const counts=await tx.$queryRaw<Array<{operation:string;status:string;count:number;expiredCount:number}>>`
+ SELECT "operation","status",count(*)::integer AS "count",count(*) FILTER (WHERE "status"='PROCESSING' AND "leaseExpiresAt"<=CURRENT_TIMESTAMP)::integer AS "expiredCount"
+ FROM "CommercialAccountingSyncJob" WHERE "connectionId"=${connectionId}::uuid GROUP BY "operation","status" ORDER BY "operation","status"
+ `;
+ const jobs=await tx.$queryRaw<Array<{id:string;operation:string;sourceKey:string;status:string;attemptCount:number;nextAttemptAt:Date;leaseExpiresAt:Date|null;updatedAt:Date;lastErrorCode:string|null;expired:boolean}>>`
+ SELECT "id","operation","sourceKey","status","attemptCount","nextAttemptAt","leaseExpiresAt","updatedAt","lastErrorCode",
+ COALESCE("status"='PROCESSING' AND "leaseExpiresAt"<=CURRENT_TIMESTAMP,false) AS "expired"
+ FROM "CommercialAccountingSyncJob" WHERE "connectionId"=${connectionId}::uuid
+ ORDER BY CASE WHEN "status"='REVIEW_REQUIRED' OR ("status"='PROCESSING' AND "leaseExpiresAt"<=CURRENT_TIMESTAMP) THEN 0 WHEN "status"='FAILED' THEN 1 ELSE 2 END,"updatedAt" DESC,"id" LIMIT 501
+ `;
+ return {connection,counts,jobs:jobs.slice(0,500),truncated:jobs.length>500,observedAt:new Date().toISOString(),liveProviderHealthVerified:false,retryEnabled:false};
+ },{isolationLevel:"RepeatableRead"});
+}
