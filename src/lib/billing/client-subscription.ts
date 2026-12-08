@@ -1,0 +1,47 @@
+import type { NextRequest } from "next/server";
+import { withClientBillingScope } from "./client-authorization";
+import { billingSchedule } from "../platform/billing-schedule";
+
+type SubscriptionView={
+ id:string;planName:string;status:string;startsAt:Date;endsAt:Date|null;
+ cadence:string|null;currency:string|null;baseAmountCents:number|null;
+ includedFullUsers:number|null;storageAllowanceGb:number|null;
+ contractedModules:Array<{key:string;name:string}>;
+};
+export async function getClientSubscription(request:NextRequest){
+ return withClientBillingScope(request,"billing.read",async(tx,scope)=>{
+ const at=new Date();
+ const subscriptions=await tx.$queryRaw<SubscriptionView[]>`
+ SELECT s."id",p."name" AS "planName",s."status"::text AS status,s."startsAt",s."endsAt",
+ COALESCE(s."contractBillingCadence",pv."billingCadence")::text AS cadence,
+ COALESCE(s."contractCurrency",pv."currency") AS currency,
+ COALESCE(s."contractBaseAmountCents",pv."baseAmountCents") AS "baseAmountCents",
+ COALESCE(s."contractIncludedFullUsers",pv."includedFullUsers") AS "includedFullUsers",
+ COALESCE(s."contractStorageAllowanceGb",pv."storageAllowanceGb") AS "storageAllowanceGb",
+ COALESCE((SELECT jsonb_agg(jsonb_build_object('key',f."key",'name',f."name") ORDER BY f."key")
+ FROM "PlanFeature" pf JOIN "Feature" f ON f."id"=pf."featureId"
+ WHERE pf."planVersionId"=pv."id" AND pf."enabled"=true),'[]'::jsonb) AS "contractedModules"
+ FROM "Subscription" s JOIN "PlanVersion" pv ON pv."id"=s."planVersionId"
+ JOIN "Plan" p ON p."id"=pv."planId"
+ WHERE s."customerAccountId"=${scope.customerAccountId}::uuid
+ AND s."status" IN ('ACTIVE','SUSPENDED') AND s."startsAt"<=${at}
+ AND (s."endsAt" IS NULL OR s."endsAt">${at})
+ ORDER BY s."startsAt" DESC,s."id" LIMIT 2
+ `;
+ const activeUsers=await tx.user.count({where:{organizationId:scope.organizationId,status:"ACTIVE"}});
+ const activeSites=await tx.site.count({where:{organizationId:scope.organizationId,active:true}});
+ const usage={activeUsers,activeSites,siteCapacity:null,userCountBasis:"ACTIVE_ORGANIZATION_USERS"};
+ if(subscriptions.length!==1)return {subscription:null,usage,availability:subscriptions.length?"AMBIGUOUS":"NO_CURRENT_CONTRACT",observedAt:at.toISOString()};
+ const {id,...subscription}=subscriptions[0];
+ const schedule=billingSchedule({...subscription,startsAt:subscription.startsAt.toISOString(),endsAt:subscription.endsAt?.toISOString()??null});
+ const next=subscription.status==="ACTIVE"?schedule.periods.find(p=>p.baseAmountCents!==null&&new Date(p.scheduledAt)>=at):undefined;
+ const successor=await tx.$queryRaw<Array<{startsAt:Date}>>`
+ SELECT "startsAt" FROM "Subscription" WHERE "customerAccountId"=${scope.customerAccountId}::uuid
+ AND "predecessorSubscriptionId"=${id}::uuid AND "status" IN ('PENDING','ACTIVE')
+ ORDER BY "startsAt" LIMIT 2
+ `;
+ return {subscription:{...subscription,nextScheduledBillingDate:next?.scheduledAt??null,
+ renewalDate:successor.length===1?successor[0].startsAt:null,scheduleComplete:schedule.complete},
+ usage,availability:"CURRENT_CONTRACT",observedAt:at.toISOString()};
+ });
+}
