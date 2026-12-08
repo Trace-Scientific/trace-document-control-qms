@@ -4,7 +4,7 @@ import { db } from "../db";
 import { requirePlatformAuthorization,type PlatformAuthorizationContext } from "./authorization";
 import { recoveryEligibilityInput,inspectInvoiceRecoveryEligibility } from "./quickbooks-invoice-recovery-eligibility";
 
-async function lockLocalAdoptionSnapshot(tx:Prisma.TransactionClient,v:z.infer<typeof recoveryEligibilityInput>,externalInvoiceId:string,externalVersion:string,verifiedAt:string){
+export async function lockLocalAdoptionSnapshot(tx:Prisma.TransactionClient,v:z.infer<typeof recoveryEligibilityInput>,externalInvoiceId:string,externalVersion:string,verifiedAt:string){
  await tx.$queryRaw`SELECT i."id" FROM "CommercialInvoice" i JOIN "CommercialAccountingInvoiceExportApproval" p ON p."invoiceId"=i."id" WHERE p."jobId"=${v.jobId}::uuid FOR UPDATE OF i`;
  const rows=await tx.$queryRaw<Array<{invoiceId:string;jobId:string;requestId:string}>>`
  SELECT i."id" AS "invoiceId",j."id" AS "jobId",j."requestId"
