@@ -1,3 +1,4 @@
+import { inspectSynchronizationRetryPolicy } from "./quickbooks-retry-policy";
 import { z } from "zod";
 import { db } from "../db";
 import { requirePlatformAuthorization, type PlatformAuthorizationContext } from "./authorization";
@@ -37,6 +38,6 @@ export async function inspectQuickBooksOperations(context:PlatformAuthorizationC
  AND e."metadata"->>'connectionId'=${connectionId}
  ORDER BY e."id" LIMIT 501
  `;
- return {events:events.slice(0,500),eventsTruncated:events.length>500,reviews:reviews.slice(0,500),reviewsTruncated:reviews.length>500,connection,counts,jobs:jobs.slice(0,500),truncated:jobs.length>500,observedAt:new Date().toISOString(),liveProviderHealthVerified:false,retryEnabled:false};
+ return {events:events.slice(0,500),eventsTruncated:events.length>500,reviews:reviews.slice(0,500),reviewsTruncated:reviews.length>500,connection,counts,jobs:jobs.slice(0,500).map(job=>({...job,retryPolicy:inspectSynchronizationRetryPolicy(job)})),truncated:jobs.length>500,observedAt:new Date().toISOString(),liveProviderHealthVerified:false,retryEnabled:false};
  },{isolationLevel:"RepeatableRead"});
 }
