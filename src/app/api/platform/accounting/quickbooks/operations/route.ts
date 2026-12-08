@@ -10,3 +10,16 @@ export async function GET(request:NextRequest){
  return NextResponse.json({data:await inspectQuickBooksOperations(context,connectionId)},{headers:{"Cache-Control":"no-store"}});
  }catch(error){return respondSubscriptionError(error);}
 }
+
+import { recoverExpiredQuickBooksJob,recoveryInput } from "@/lib/platform/quickbooks-operations-recovery";
+export async function PATCH(request:NextRequest){
+ try{
+ const context=await authenticatePlatformRequest(request);
+ let allowed=false;
+ try{allowed=process.env.QBO_SANDBOX_AUTHORIZATION_ENABLED==="true"&&request.headers.get("origin")===new URL(process.env.QBO_SANDBOX_REDIRECT_URI??"").origin;}catch{}
+ if(!allowed)return NextResponse.json({error:"Sandbox recovery unavailable"},{status:403,headers:{"Cache-Control":"no-store"}});
+ const input=recoveryInput.extend({action:z.literal("RECOVER_EXPIRED")}).parse(await request.json());
+ const {action:_,...details}=input;
+ return NextResponse.json({data:await recoverExpiredQuickBooksJob(context,details)},{headers:{"Cache-Control":"no-store"}});
+ }catch(error){return respondSubscriptionError(error);}
+}
