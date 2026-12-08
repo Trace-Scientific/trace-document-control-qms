@@ -7,6 +7,7 @@ import { financialDownload } from "@/lib/billing/financial-download";
 import { ClientBillingAccessDenied } from "@/lib/billing/client-authorization";
 import { AuthenticationRequiredError } from "@/lib/security/authenticated-request";
 import { printableFinancialDocument } from "@/lib/billing/financial-print";
+import {pdfFinancialDownload,UnsupportedPdfText} from "@/lib/billing/financial-pdf";
 export const dynamic="force-dynamic";
 const inputSchema=z.discriminatedUnion("kind",[
  documentInput.extend({kind:z.literal("invoice")}),
@@ -18,10 +19,10 @@ export async function GET(request:NextRequest){
  const headers={"Cache-Control":"private, no-store"};
  try{
  const params=Object.fromEntries(request.nextUrl.searchParams.entries());
- const format=z.enum(["csv","print"]).default("csv").parse(params.format);
+ const format=z.enum(["csv","print","pdf"]).default("csv").parse(params.format);
  delete params.format;
  const input=inputSchema.parse(params);
- const download=(filename:string,rows:readonly (readonly unknown[])[])=>format==="print"?printableFinancialDocument(rows):financialDownload(filename,rows);
+ const download=(filename:string,rows:readonly (readonly unknown[])[])=>format==="pdf"?pdfFinancialDownload(filename,rows):format==="print"?printableFinancialDocument(rows):financialDownload(filename,rows);
  if(input.kind==="invoice"||input.kind==="receipt"){
  const data=await getClientFinancialDocument(request,input);
  if(!data)return NextResponse.json({error:"Document not found"},{status:404,headers});
@@ -38,6 +39,7 @@ export async function GET(request:NextRequest){
  }catch(error){
  if(error instanceof AuthenticationRequiredError)return NextResponse.json({error:"Authentication required"},{status:401,headers});
  if(error instanceof ClientBillingAccessDenied)return NextResponse.json({error:"Billing access denied"},{status:403,headers});
+ if(error instanceof UnsupportedPdfText)return NextResponse.json({error:"PDF text encoding unsupported; use printable HTML"},{status:422,headers});
  if(error instanceof ZodError)return NextResponse.json({error:"Invalid document request"},{status:400,headers});
  return NextResponse.json({error:"Financial document unavailable"},{status:500,headers});
  }
