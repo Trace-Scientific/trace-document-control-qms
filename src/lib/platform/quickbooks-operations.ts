@@ -26,6 +26,11 @@ export async function inspectQuickBooksOperations(context:PlatformAuthorizationC
  FROM "CommercialAccountingSyncJob" WHERE "connectionId"=${connectionId}::uuid
  ORDER BY CASE WHEN "status"='REVIEW_REQUIRED' OR ("status"='PROCESSING' AND "leaseExpiresAt"<=CURRENT_TIMESTAMP) THEN 0 WHEN "status"='FAILED' THEN 1 ELSE 2 END,"updatedAt" DESC,"id" LIMIT 501
  `;
- return {connection,counts,jobs:jobs.slice(0,500),truncated:jobs.length>500,observedAt:new Date().toISOString(),liveProviderHealthVerified:false,retryEnabled:false};
+ const reviews=await tx.$queryRaw<Array<{id:string;jobId:string;externalInvoiceId:string;externalVersion:string;reviewedByIdentityId:string;reviewedByMembershipId:string;reviewReason:string;verifiedAt:Date;reviewedAt:Date;decision:string}>>`
+ SELECT "id","jobId","externalInvoiceId","externalVersion","reviewedByIdentityId","reviewedByMembershipId","reviewReason","verifiedAt","reviewedAt","decision"
+ FROM "CommercialAccountingInvoiceRecoveryReview" WHERE "connectionId"=${connectionId}::uuid
+ ORDER BY "reviewedAt" DESC,"id" LIMIT 501
+ `;
+ return {reviews:reviews.slice(0,500),reviewsTruncated:reviews.length>500,connection,counts,jobs:jobs.slice(0,500),truncated:jobs.length>500,observedAt:new Date().toISOString(),liveProviderHealthVerified:false,retryEnabled:false};
  },{isolationLevel:"RepeatableRead"});
 }
