@@ -1738,7 +1738,11 @@ function QuickBooksOperationsPanel({connectionId,canManage}:{connectionId:string
  const lock=useRef(false);
  const [outcome,setOutcome]=useState<{id:string;operation:string;requestId:string;attemptCount:number;mappedId:string|null;candidates:Array<{id:string;label:string}>;truncated:boolean;observedAt:string;limitations:string[]}|null>(null);
  const [verification,setVerification]=useState<{id:string;externalInvoiceId:string;externalVersion:string;documentNumber:string;amount:number;balance:number|null;blockers:string[];fieldsMatch:boolean;verifiedAt:string}|null>(null);
- function clearSelection(){setSelected("");setReason("");setConfirmed(false);setOutcome(null);setVerification(null);}
+ const [reviewReason,setReviewReason]=useState("");
+ const [reviewConfirmed,setReviewConfirmed]=useState(false);
+ const [reviewSubmitted,setReviewSubmitted]=useState(false);
+ function resetReview(){setReviewReason("");setReviewConfirmed(false);setReviewSubmitted(false);}
+ function clearSelection(){resetReview();setSelected("");setReason("");setConfirmed(false);setOutcome(null);setVerification(null);}
  async function load(){
  setSnapshot(null);clearSelection();
  const response=await fetch(endpoint+"?"+new URLSearchParams({connectionId}),{credentials:"same-origin",cache:"no-store"});
@@ -1775,13 +1779,23 @@ function QuickBooksOperationsPanel({connectionId,canManage}:{connectionId:string
  async function verifyCandidate(externalInvoiceId:string){
  if(lock.current||!canManage||outcome?.operation!=="INVOICE_EXPORT"||!outcome.candidates.some(c=>c.id===externalInvoiceId))return;
  const jobId=outcome.id;
- lock.current=true;setBusy(true);setNotice("");setVerification(null);
+ lock.current=true;setBusy(true);setNotice("");setVerification(null);resetReview();
  try{
  const response=await fetch(endpoint,{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"VERIFY_INVOICE",connectionId,jobId,externalInvoiceId})});
  const body=await response.json();if(!response.ok||body.data?.id!==jobId||body.data?.externalInvoiceId!==externalInvoiceId)throw new Error("Unavailable");
  setVerification(body.data);
  }catch{setNotice("Invoice verification unavailable. No reconciliation authorized.");}
  finally{lock.current=false;setBusy(false);}
+ }
+ async function recordReview(){
+ if(lock.current||!canManage||!verification?.fieldsMatch||!outcome||verification.id!==outcome.id||!reviewConfirmed||!reviewReason.trim()||reviewSubmitted)return;
+ lock.current=true;setBusy(true);setNotice("");setReviewSubmitted(true);
+ try{
+ const response=await fetch(endpoint,{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"RECORD_REVIEW",connectionId,jobId:verification.id,externalInvoiceId:verification.externalInvoiceId,expectedVersion:verification.externalVersion,reason:reviewReason.trim(),confirmed:true})});
+ const body=await response.json();
+ setNotice(response.ok&&body.data?.decision==="MATCH_RECORDED_NO_ADOPTION"?"Matching evidence recorded. Job remains review required; no invoice adopted.":"Review recording not confirmed. Check audit history before another submission.");
+ }catch{setNotice("Review recording outcome unconfirmed. Check audit history before another submission.");}
+ finally{setReviewConfirmed(false);setBusy(false);lock.current=false;}
  }
  const counts=snapshot?.counts??[];
  const chosen=snapshot?.jobs.find(j=>j.id===selected);
@@ -1812,7 +1826,8 @@ function QuickBooksOperationsPanel({connectionId,canManage}:{connectionId:string
  <p>External invoice {verification.externalInvoiceId} · Document {verification.documentNumber} · Version {verification.externalVersion}</p>
  <p>Amount {verification.amount} · Outstanding {verification.balance??"Unverified"} · Verified {verification.verifiedAt}</p>
  {verification.blockers.map(b=><p key={b}>{b}</p>)}
- <p>Matching fields do not prove the original export succeeded. Adoption and retry remain disabled.</p></div>}
+ <p>Matching fields do not prove the original export succeeded. Adoption and retry remain disabled.</p>
+ {verification.fieldsMatch&&<div><label>Review justification <textarea value={reviewReason} maxLength={1000} disabled={busy||reviewSubmitted} onChange={e=>{setReviewReason(e.target.value);setReviewConfirmed(false);}}/></label><label><input type="checkbox" checked={reviewConfirmed} disabled={busy||reviewSubmitted} onChange={e=>setReviewConfirmed(e.target.checked)}/> Confirm recording matching evidence only</label><button type="button" disabled={busy||reviewSubmitted||!reviewConfirmed||!reviewReason.trim()} onClick={()=>void recordReview()}>Record reconciliation review</button></div>}</div>}
  {outcome.limitations.map(l=><p key={l}>{l}</p>)}
  <p>Mapping, retry and completion remain disabled.</p>
  <button type="button" disabled={busy} onClick={()=>{setOutcome(null);setVerification(null);}}>Close inspection</button></div>}
