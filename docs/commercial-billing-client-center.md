@@ -1,0 +1,23 @@
+# Client Billing & Subscription Center
+
+Approved development scope; not a release or deployment authorization.
+
+## Client experience
+- Billing overview: current, outstanding, overdue and year-to-date net payments, separated by currency.
+- Issued and historical invoices, including voided records; exclude drafts from customer visibility.
+- Invoice detail, due dates, paid, partially paid, credited, open and overdue balances.
+- Aging based on due date: current, 1–30, 31–60, 61–90, 91–120 and over 120 days. Define UTC calendar-day semantics consistently across client and platform reports.
+- Payment history, credits, adjustments and reversals; never silently remove historical ledger events.
+- Downloadable invoices, receipts and account statements with server-side authorization on every download.
+- Subscription package, licensed modules, user capacity, renewal and next scheduled billing date when known.
+- Billing contact management, separately authorized from financial read access.
+- Online payments, automatic payment enrollment and reminders: separate provider configuration and acceptance; no live charges or messages by default.
+
+## Security and architecture
+Use the existing commercial ledger, not a second balance store. Resolve customer account from the authenticated laboratory organization and verified account association on the server. Never trust a customer account ID supplied by the browser. Deny ambiguous or missing associations. Require explicit billing permissions; ordinary laboratory employees have no default access. Platform and laboratory sessions remain separate. Billing viewer is read-only. Financial read access does not imply contact or payment-method management. No cross-tenant cache or document URLs. Do not expose provider credentials or internal synchronization metadata.
+
+## Acceptance
+Synthetic tenants only: verify cross-tenant denial, role denial, direct invoice and download access, draft exclusion, all aging boundaries, partial payments, credits, reversals, voids, currency separation, empty states, pagination and totals consistency. Verify subscription entitlements without exposing other customers. Provider payment and reminder functionality stays disabled until independently accepted and authorized.
+
+## Sequence
+Finish synchronization recovery foundation; build tenant billing authorization and read models; add dashboard and history; add controlled downloads and contacts; add provider-dependent payment and reminder capabilities; complete comprehensive acceptance. No production deployment without explicit approval.
