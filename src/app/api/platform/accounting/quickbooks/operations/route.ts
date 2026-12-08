@@ -23,3 +23,16 @@ export async function PATCH(request:NextRequest){
  return NextResponse.json({data:await recoverExpiredQuickBooksJob(context,details)},{headers:{"Cache-Control":"no-store"}});
  }catch(error){return respondSubscriptionError(error);}
 }
+
+import { inspectQuickBooksExportOutcome,outcomeInspectionInput } from "@/lib/platform/quickbooks-outcome-inspection";
+export async function POST(request:NextRequest){
+ try{
+ const context=await authenticatePlatformRequest(request);
+ let allowed=false;
+ try{allowed=process.env.QBO_SANDBOX_AUTHORIZATION_ENABLED==="true"&&request.headers.get("origin")===new URL(process.env.QBO_SANDBOX_REDIRECT_URI??"").origin;}catch{}
+ if(!allowed)return NextResponse.json({error:"Sandbox inspection unavailable"},{status:403,headers:{"Cache-Control":"no-store"}});
+ const input=outcomeInspectionInput.extend({action:z.literal("INSPECT_OUTCOME")}).parse(await request.json());
+ const {action:_,...details}=input;
+ return NextResponse.json({data:await inspectQuickBooksExportOutcome(context,details)},{headers:{"Cache-Control":"no-store"}});
+ }catch(error){return respondSubscriptionError(error);}
+}
