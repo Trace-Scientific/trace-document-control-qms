@@ -61,7 +61,7 @@ export function QaPerformance({ revision, onOpenPlan }: { revision: number; onOp
           <th scope="col">Program</th><th scope="col">Period</th><th scope="col">Status</th>
           <th scope="col">Indicators</th><th scope="col">Meets target</th><th scope="col">Warning</th>
           <th scope="col">Outside limit</th><th scope="col">Recorded with no data</th>
-          <th scope="col">Indicators without measurements</th>
+          <th scope="col">Indicators without measurements</th><th scope="col">Overdue objective reviews</th>
           {showQuality && <><th scope="col">Open events</th><th scope="col">Open CAPA</th><th scope="col">Overdue CAPA</th><th scope="col">Completed CAPA</th></>}
         </tr></thead>
         <tbody>{report.data.map(row => <tr key={row.id}>

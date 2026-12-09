@@ -3,6 +3,7 @@ import { Prisma } from "@prisma/client";
 import { db } from "../db";
 import { evaluateAuthorization, type AuthorizationContext } from "../security/authorization";
 import { measurementFollowUpColumn, measurementFollowUpJoins, type MeasurementFollowUp } from "./measurement-follow-up";
+import { listQaObjectiveRecords, objectiveReviewStatus } from "./objective-reviews";
 import { authorizeQa, QaAccessDenied } from "./plans";
 
 function escapeHtml(value: unknown) {
@@ -20,7 +21,6 @@ type Plan = {
   id: string; planNumber: string; title: string; status: string; periodType: string;
   periodStart: string; periodEnd: string; annualPlanId: string | null; lockVersion: number; owner: string;
 };
-type Objective = { title: string; description: string; phase: string; owner: string; reviewDueOn: string };
 type Indicator = {
   id: string; indicatorNumber: string; title: string; description: string; phase: string; owner: string;
   frequency: string; measurementType: string; numeratorDefinition: string; denominatorDefinition: string | null;
@@ -52,12 +52,7 @@ export async function exportQaInspectionEvidence(context: AuthorizationContext, 
     `;
     if (!plan) return null;
 
-    const objectives = await tx.$queryRaw<Objective[]>`
-      SELECT o.title, o.description, o.phase, o."reviewDueOn"::text, concat_ws(' ', u."firstName", u."lastName") AS owner
-      FROM "QaObjective" o JOIN "User" u ON u."organizationId" = o."organizationId" AND u.id = o."ownerUserId"
-      WHERE o."organizationId" = ${organizationId}::uuid AND o."planId" = ${planId}::uuid
-      ORDER BY o."reviewDueOn", o.id
-    `;
+    const objectives = await listQaObjectiveRecords(tx, organizationId, planId);
     const indicators = await tx.$queryRaw<Indicator[]>`
       SELECT i.id, i."indicatorNumber", i.title, i.description, i.phase, i.frequency, i."measurementType",
         i."numeratorDefinition", i."denominatorDefinition", i.direction, i.target::text, i."warningThreshold"::text,
@@ -119,8 +114,11 @@ export async function exportQaInspectionEvidence(context: AuthorizationContext, 
       table("Program", ["Status", "Period", "Dates", "Owner", "Annual parent ID", "Record version"], [[
         plan.status, plan.periodType, `${plan.periodStart} to ${plan.periodEnd}`, plan.owner, plan.annualPlanId, plan.lockVersion,
       ]]),
-      table("Quality objectives", ["Objective", "Description", "Phase", "Owner", "Review due"], objectives.map(o => [
-        o.title, o.description, o.phase, o.owner, o.reviewDueOn,
+      table("Quality objectives", ["Objective", "Description", "Phase", "Owner", "Review due", "Review status",
+        "Reviewed by", "Reviewed at", "Review notes"], objectives.map(o => [
+        o.title, o.description, o.phase, `${o.firstName} ${o.lastName}`, o.reviewDueOn,
+        objectiveReviewStatus(plan.status, o.reviewDueOn, generatedAt.slice(0, 10), o.review !== null),
+        o.review?.reviewer, o.review?.reviewedAt, o.review?.notes,
       ])),
       table("Indicator definitions", ["Indicator", "Description", "Phase and owner", "Frequency", "Type",
         "Numerator or value definition", "Denominator definition", "Direction", "Target", "Warning threshold"], indicators.map(i => [

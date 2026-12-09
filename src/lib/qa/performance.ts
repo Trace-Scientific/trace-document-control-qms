@@ -20,6 +20,7 @@ export type QaPerformanceRow = {
   outsideLimit: number;
   noData: number;
   indicatorsWithoutMeasurements: number;
+  overdueObjectiveReviews: number | null;
   quality: { openEvents: number; openActions: number; overdueActions: number; completedActions: number } | null;
 };
 
@@ -54,6 +55,14 @@ export async function listQaPerformance(
       to_char(plan."periodStart", 'YYYY-MM-DD') AS "periodStart",
       to_char(plan."periodEnd", 'YYYY-MM-DD') AS "periodEnd",
       performance.*,
+      CASE WHEN plan.status = 'APPROVED' THEN (
+        SELECT count(*)::int FROM "QaObjective" objective
+        WHERE objective."organizationId" = plan."organizationId" AND objective."planId" = plan.id
+          AND objective."reviewDueOn" < ${today}::date AND NOT EXISTS (
+            SELECT 1 FROM "QaObjectiveReview" review
+            WHERE review."organizationId" = objective."organizationId" AND review."objectiveId" = objective.id
+          )
+      ) END AS "overdueObjectiveReviews",
       ${canReadQuality ? Prisma.sql`quality.data` : Prisma.sql`NULL`} AS quality
     FROM plans plan
     CROSS JOIN LATERAL (

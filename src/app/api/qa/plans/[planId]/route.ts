@@ -1,5 +1,7 @@
 import {NextRequest,NextResponse} from "next/server";
 import {z} from "zod";
+import {listQaObjectiveRecords,objectiveReviewStatus} from "@/lib/qa/objective-reviews";
+import {evaluateAuthorization} from "@/lib/security/authorization";
 import {db} from "@/lib/db";
 import {authenticateRequest,AuthenticationRequiredError} from "@/lib/security/authenticated-request";
 import {authorizeQa,QaAccessDenied} from "@/lib/qa/plans";
@@ -9,10 +11,14 @@ export async function GET(request:NextRequest,{params}:{params:Promise<{planId:s
  const context=await authenticateRequest(request);authorizeQa(context,"qa.read");
  const planId=z.string().uuid().parse((await params).planId);
  const data=await db.$transaction(async tx=>{
- const [plan]=await tx.$queryRaw<Array<Record<string,unknown>>>`SELECT "id","planNumber","title","periodStart"::text AS "periodStart","periodEnd"::text AS "periodEnd","ownerUserId","periodType","annualPlanId","status","lockVersion" FROM "QaPlan" WHERE "organizationId"=${context.organizationId}::uuid AND id=${planId}::uuid`;
+ const [plan]=await tx.$queryRaw<Array<{status:string}&Record<string,unknown>>>`SELECT "id","planNumber","title","periodStart"::text AS "periodStart","periodEnd"::text AS "periodEnd","ownerUserId","periodType","annualPlanId","status","lockVersion" FROM "QaPlan" WHERE "organizationId"=${context.organizationId}::uuid AND id=${planId}::uuid`;
  if(!plan)return null;
- const objectives=await tx.$queryRaw`SELECT o.id,o.title,o.description,o.phase,o."ownerUserId",o."reviewDueOn"::text AS "reviewDueOn",u."firstName",u."lastName" FROM "QaObjective" o JOIN "User" u ON u."organizationId"=o."organizationId" AND u.id=o."ownerUserId" WHERE o."organizationId"=${context.organizationId}::uuid AND o."planId"=${planId}::uuid ORDER BY o."reviewDueOn",o.id`;
- return {...plan,objectives};
+ const asOf=new Date().toISOString().slice(0,10);
+ const objectives=await listQaObjectiveRecords(tx,context.organizationId,planId);
+ const canRecordObjectiveReviews=plan.status==="APPROVED"&&evaluateAuthorization(context,{organizationId:context.organizationId,permission:"qa.manage"}).allowed;
+ return {...plan,canRecordObjectiveReviews,objectives:objectives.map(objective=>({...objective,
+   reviewStatus:objectiveReviewStatus(plan.status,objective.reviewDueOn,asOf,objective.review!==null),
+ }))};
  },{isolationLevel:"RepeatableRead"});
  return data?reply({data}):reply({error:"Plan not found"},404);
  }catch(error){

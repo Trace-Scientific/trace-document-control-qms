@@ -1,3 +1,5 @@
+import { getQaMeasurementSchedule } from "../qa/schedule-records";
+import { listQaObjectiveRecords, recordQaObjectiveReview } from "../qa/objective-reviews";
 import { AuditAccreditationService } from "../audits/accreditation";
 import { getAuditRecord, listAccreditationWork, listProgramRequirements } from "../audits/accreditation-records";
 import { exportAccreditationCoverage } from "../audits/accreditation-coverage-export";
@@ -419,6 +421,68 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     expect(report?.csv).toContain("'=Synthetic title");
     const exportAudit = await db.auditEvent.findFirst({ where: { ...data, entityId: programId, action: "ACCREDITATION_COVERAGE_EXPORTED" } });
     expect(exportAudit?.metadata).toMatchObject({ requirementCount: 1, sha256: expect.stringMatching(/^[a-f0-9]{64}$/) });
+  });
+
+  it("derives QA measurement coverage and records an overdue objective review once", async () => {
+    const { organizationId, ownerId } = await createTenant();
+    const other = await createTenant();
+    const context: AuthorizationContext = { organizationId, userId: ownerId, userState: "ACTIVE",
+      grants: ["qa.read", "qa.manage", "report.export"].map(permission => ({
+        permission, scopeType: "ORGANIZATION", scopeId: null,
+      })) };
+    const [plan] = await db.$queryRaw<{ id: string }[]>`
+      INSERT INTO "QaPlan" ("organizationId", "planNumber", title, "periodStart", "periodEnd", "ownerUserId", "createdByUserId", status)
+      VALUES (${organizationId}::uuid, 'QA-SCHEDULE', 'Synthetic QA', '2020-02-15', '2020-03-31',
+        ${ownerId}::uuid, ${ownerId}::uuid, 'DRAFT') RETURNING id
+    `;
+    const [objective] = await db.$queryRaw<{ id: string }[]>`
+      INSERT INTO "QaObjective" ("organizationId", "planId", title, description, phase, "ownerUserId", "reviewDueOn")
+      VALUES (${organizationId}::uuid, ${plan.id}::uuid, 'Sample objective', 'Review the synthetic trend',
+        'SYSTEM', ${ownerId}::uuid, '2020-02-29') RETURNING id
+    `;
+    const [indicator] = await db.$queryRaw<{ id: string }[]>`
+      INSERT INTO "QaIndicator" ("organizationId", "planId", "indicatorNumber", title, description, phase,
+        "ownerUserId", frequency, "measurementType", "numeratorDefinition", direction, target, "warningThreshold")
+      VALUES (${organizationId}::uuid, ${plan.id}::uuid, 'QI-SCHEDULE', 'System QA', 'Scheduled count', 'SYSTEM',
+        ${ownerId}::uuid, 'MONTHLY', 'COUNT', 'Exceptions', 'LOWER_IS_BETTER', 1, 3) RETURNING id
+    `;
+    const notes = { notes: "Trend reviewed <script>example</script>" };
+    await expect(getQaMeasurementSchedule(context, indicator.id)).resolves.toBeNull();
+    await expect(recordQaObjectiveReview(context, plan.id, objective.id, notes)).rejects.toThrow(/approved plans/);
+    await db.$executeRaw`UPDATE "QaPlan" SET status = 'APPROVED' WHERE id = ${plan.id}::uuid`;
+    await expect(listQaPerformance(context, null, "2020-02-29")).resolves.toMatchObject([{ overdueObjectiveReviews: 0 }]);
+    await expect(listQaPerformance(context, null, "2020-03-01")).resolves.toMatchObject([{ overdueObjectiveReviews: 1 }]);
+    await recordQaMeasurement(context, indicator.id, {
+      periodStart: "2020-02-20", periodEnd: "2020-02-29", numerator: 1, denominator: null, sourceNote: "Legacy partial measurement",
+    });
+    await expect(getQaMeasurementSchedule(context, indicator.id)).resolves.toMatchObject({ year: 2020, windows: [
+      { start: "2020-02-15", end: "2020-02-29", status: "OVERDUE", firstGap: { start: "2020-02-15", end: "2020-02-19" } },
+      { start: "2020-03-01", end: "2020-03-31", status: "OVERDUE", missingDays: 31 },
+    ] });
+    await recordQaMeasurement(context, indicator.id, {
+      periodStart: "2020-02-15", periodEnd: "2020-02-19", numerator: 0, denominator: null, sourceNote: "Remaining days",
+    });
+    await expect(getQaMeasurementSchedule(context, indicator.id, 2020))
+      .resolves.toMatchObject({ windows: [{ status: "RECORDED", missingDays: 0 }, { status: "OVERDUE" }] });
+    const readOnly = { ...context, grants: context.grants.filter(grant => grant.permission === "qa.read") };
+    await expect(recordQaObjectiveReview(readOnly, plan.id, objective.id, notes)).rejects.toThrow();
+    const outsider = { ...context, organizationId: other.organizationId, userId: other.ownerId };
+    await expect(getQaMeasurementSchedule(outsider, indicator.id)).resolves.toBeNull();
+    await expect(recordQaObjectiveReview(outsider, plan.id, objective.id, notes)).rejects.toThrow(/unavailable/);
+    const results = await Promise.all([
+      recordQaObjectiveReview(context, plan.id, objective.id, notes),
+      recordQaObjectiveReview(context, plan.id, objective.id, notes),
+    ]);
+    expect(results.map(result => result.created).sort()).toEqual([false, true]);
+    await expect(recordQaObjectiveReview(context, plan.id, objective.id, { notes: "Different content" })).rejects.toThrow(/already/);
+    expect(await db.auditEvent.count({ where: { organizationId, entityId: plan.id, action: "QA_OBJECTIVE_REVIEW_RECORDED" } })).toBe(1);
+    await expect(listQaPerformance(context, null, "2020-03-01")).resolves.toMatchObject([{ overdueObjectiveReviews: 0 }]);
+    await expect(listQaObjectiveRecords(db, organizationId, plan.id)).resolves.toMatchObject([
+      { id: objective.id, review: { reviewer: "Synthetic Owner", notes: notes.notes } },
+    ]);
+    await expect(db.$executeRaw`UPDATE "QaObjectiveReview" SET notes = 'Altered' WHERE "objectiveId" = ${objective.id}::uuid`)
+      .rejects.toThrow(/append-only/);
+    expect((await exportQaInspectionEvidence(context, plan.id))?.html).toContain("Trend reviewed &lt;script&gt;example&lt;/script&gt;");
   });
 
   it("returns all recorded checks newest first only for the requested event and tenant", async () => {
