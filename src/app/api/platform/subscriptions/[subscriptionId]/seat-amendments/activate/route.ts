@@ -30,15 +30,12 @@ export async function POST(request:NextRequest,{params}:{params:Promise<{subscri
  const now=new Date();
  if(old.decision!=="APPROVED"||old.status!=="ACTIVE"||old.expectedLockVersion!==old.lockVersion||old.effectiveAt>now||old.startsAt>now||(old.endsAt&&old.endsAt<=now)||old.allowance!==old.currentAllowance||old.amount!==old.currentRecurringCents||old.actualCurrency!==old.currency||old.actualCadence!==old.cadence)throw new SubscriptionConflictError();
  const schedule=billingSchedule({startsAt:old.startsAt.toISOString(),endsAt:old.endsAt?.toISOString()??null,cadence:old.cadence,currency:old.currency,baseAmountCents:old.currentRecurringCents});
- // Only activate at a full billing period boundary; historical invoice generation
- // is not amendment-aware yet, so do not change recurring prices here.
- if(!schedule.periods.some(p=>p.startsAt===old.effectiveAt.toISOString()&&p.baseAmountCents!==null))throw new SubscriptionConflictError();
- // Capacity-only activation is safe only for zero-price amendments until
- // period-specific invoice pricing is implemented.
- if(old.revisedRecurringCents!==old.currentRecurringCents)throw new SubscriptionConflictError();
- await tx.$executeRaw`UPDATE "Subscription" SET "contractIncludedFullUsers"=${old.requestedAllowance},"lockVersion"="lockVersion"+1,"updatedAt"=now() WHERE "id"=${id}::uuid`;
+ if(!schedule.periods.some(p=>p.startsAt===old.effectiveAt.toISOString()&&p.baseAmountCents!==null))throw new SubscriptionConflictError("Select a complete billing period boundary");
+ const conflicts=await tx.$queryRaw<Array<{id:string}>>`SELECT "id" FROM "CommercialInvoice" WHERE "subscriptionId"=${id}::uuid AND "periodEndsAt">${old.effectiveAt} AND "status"<>'VOID' LIMIT 1`;
+ if(conflicts.length)throw new SubscriptionConflictError("Affected invoice already exists; reconcile before activation");
+ await tx.$executeRaw`UPDATE "Subscription" SET "contractIncludedFullUsers"=${old.requestedAllowance},"contractBaseAmountCents"=${old.revisedRecurringCents},"lockVersion"="lockVersion"+1,"updatedAt"=now() WHERE "id"=${id}::uuid`;
  await tx.$executeRaw`INSERT INTO "SubscriptionSeatAmendmentActivation" ("amendmentId","actorIdentityId","previousLockVersion","nextLockVersion") VALUES (${amendmentId}::uuid,${context.platformIdentityId}::uuid,${old.lockVersion},${old.lockVersion+1})`;
- return {amendmentId,status:"ACTIVATED",includedFullUsers:old.requestedAllowance};
+ return {amendmentId,status:"ACTIVATED",includedFullUsers:old.requestedAllowance,baseAmountCents:old.revisedRecurringCents};
  });
  return NextResponse.json({data},{headers});
  }catch(e){return respondSubscriptionError(e);}
