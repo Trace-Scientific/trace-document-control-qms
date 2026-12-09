@@ -7,6 +7,11 @@ export function moduleForPermission(permission: string): string | undefined {
   if (["qa.", "management_review.", "audit.", "accreditation."].some(prefix => permission.startsWith(prefix))) {
     return "quality_events";
   }
+  if (permission.startsWith("document.")) return "document_control";
+  if (permission.startsWith("personnel.")) return "personnel";
+  if (permission.startsWith("training.")) return "training";
+  if (permission.startsWith("record.")) return "records";
+  if (permission.startsWith("report.")) return "reporting_analytics";
   return undefined;
 }
 
