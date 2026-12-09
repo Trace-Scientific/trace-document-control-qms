@@ -20,6 +20,7 @@ import { CompetencyManagementWorkspace } from "@/components/competency-managemen
 import { QualityEventWorkspace } from "@/components/quality-event-workspace";
 import { ReportingWorkspace } from "@/components/reporting-workspace";
 import { QmsModuleShell } from "@/components/qms-module-shell";
+import { z } from "zod";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { db } from "@/lib/db";
@@ -29,7 +30,7 @@ import { workspaceVisibility } from "@/lib/security/workspace-visibility";
 
 export const dynamic = "force-dynamic";
 
-export default async function HomePage() {
+export default async function HomePage({ searchParams }: { searchParams: Promise<{ qualityEvent?: string | string[] }> }) {
   const token = (await cookies()).get("qms_session")?.value;
   if (!token) redirect("/login");
   const session = await db.session.findUnique({
@@ -150,8 +151,10 @@ export default async function HomePage() {
     />
   ) : null;
 
+  const linkedEvent = z.uuid().safeParse((await searchParams).qualityEvent).data?.toLowerCase();
   const quality = visibility.qualityEventManagement ? (
-    <QualityEventWorkspace canManage={visibility.qualityEventManage} today={today} userId={session.user.id} />
+    <QualityEventWorkspace key={linkedEvent} initialEventId={linkedEvent}
+      canManage={visibility.qualityEventManage} today={today} userId={session.user.id} />
   ) : null;
 
   const laboratory = visibility.equipmentManagement ? (
@@ -164,6 +167,8 @@ export default async function HomePage() {
 
   const operationalWorkspaces = (
     <QmsModuleShell
+      key={linkedEvent}
+      initialModule={linkedEvent && quality ? "quality" : undefined}
       modules={[
         {
           id: "documents",

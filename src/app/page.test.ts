@@ -51,7 +51,7 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 it("shows My Training first for an active tenant-linked learner without workspace permissions", async () => {
-  expect(renderToStaticMarkup(await HomePage())).toContain("<h1>My Training</h1>");
+  expect(renderToStaticMarkup(await HomePage({ searchParams: Promise.resolve({}) }))).toContain("<h1>My Training</h1>");
   expect(findEmployee).toHaveBeenCalledWith(expect.any(Array), organizationId, userId);
 });
 
@@ -60,18 +60,18 @@ it("keeps the usual workspace for a linked user with another workspace permissio
     ...session,
     user: { ...session.user, roles: [{ role: { permissions: [{ permission: { key: "inventory.read" } }] } }] },
   });
-  expect(renderToStaticMarkup(await HomePage())).toContain("<h1>Documents</h1>");
+  expect(renderToStaticMarkup(await HomePage({ searchParams: Promise.resolve({}) }))).toContain("<h1>Documents</h1>");
   expect(findEmployee).not.toHaveBeenCalled();
 });
 
 it("keeps the usual workspace when there is no active employee link", async () => {
   findEmployee.mockResolvedValue([]);
-  expect(renderToStaticMarkup(await HomePage())).toContain("<h1>Documents</h1>");
+  expect(renderToStaticMarkup(await HomePage({ searchParams: Promise.resolve({}) }))).toContain("<h1>Documents</h1>");
 });
 
 it("redirects unauthenticated sessions before checking employee links", async () => {
   getCookie.mockReturnValue(undefined);
-  await expect(HomePage()).rejects.toThrow("Redirect to /login");
+  await expect(HomePage({ searchParams: Promise.resolve({}) })).rejects.toThrow("Redirect to /login");
   expect(findEmployee).not.toHaveBeenCalled();
 });
 

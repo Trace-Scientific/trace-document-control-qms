@@ -48,15 +48,15 @@ async function readRegister(canManage: boolean, signal?: AbortSignal) {
   return { eventsResponse, analyticsResponse, ownersResponse, eventsBody, analyticsBody, ownersBody };
 }
 
-export function QualityEventWorkspace({canManage,today,userId}:{canManage:boolean;today:string;userId:string}){
+export function QualityEventWorkspace({canManage,today,userId,initialEventId}:{canManage:boolean;today:string;userId:string;initialEventId?:string}){
   const [filters, setFilters] = useState(emptyFilters);
   const [registerState, setRegisterState] = useState<"loading" | "ready" | "failed">("loading");
   const [events,setEvents]=useState<EventRecord[]>([]);
   const [owners,setOwners]=useState<OwnerOption[]>([]);
   const [analytics,setAnalytics]=useState<Analytics|null>(null);
-  const [selectedId,setSelectedId]=useState("");
+  const [selectedId,setSelectedId]=useState(initialEventId ?? "");
   const [capaSelection, setCapaSelection] = useState<CapaWorkItem | null>(null);
-  const [section,setSection]=useState<Section>("register");
+  const [section,setSection]=useState<Section>(initialEventId ? "governed" : "register");
   const [reason,setReason]=useState("");
   const [assignmentDraft, setAssignmentDraft] = useState<{ ownerUserId?: string | null; dueAt?: string | null }>({});
   const [error,setError]=useState("");
@@ -298,6 +298,8 @@ export function QualityEventWorkspace({canManage,today,userId}:{canManage:boolea
       <QualityEventLifecycleHistory key={`${selected.id}:${historyRevision}`} eventId={selected.id} />
     </div>}
 
+    {section === "governed" && !selected && registerState === "loading" && <p role="status">Loading quality event…</p>}
+    {section === "governed" && !selected && registerState === "ready" && <p role="status">Quality event unavailable.</p>}
     {section==="governed"&&selected&&<QualityEventGovernedActions key={selected.id} initialActionId={capaSelection?.id} event={{id:selected.id,eventNumber:selected.eventNumber,status:selected.status}} canManage={canManage} onChanged={async () => { await load(); }}/>}
   </section>;
 }

@@ -14,9 +14,9 @@ function FocusedModuleContent({ module }: { module: ModuleDefinition }) {
   return <><nav className="qms-subsection-nav" aria-label={`${module.label} sections`}>{sections.map((section) => <button type="button" key={section.id} className={activeSection?.id === section.id ? "active" : ""} aria-current={activeSection?.id === section.id ? "page" : undefined} onClick={() => setActiveSectionId(section.id)}><strong>{section.label}</strong><span>{section.description}</span></button>)}</nav><div className="qms-module-content" key={activeSection?.id}>{activeSection?.content}</div></>;
 }
 
-export function QmsModuleShell({ modules }: { modules: ModuleDefinition[] }) {
+export function QmsModuleShell({ modules, initialModule }: { modules: ModuleDefinition[]; initialModule?: ModuleId }) {
   const visibleModules = useMemo(() => modules.filter((module) => module.id !== "reviews" && (module.content || module.sections?.some((section) => section.content))), [modules]);
-  const [activeModule, setActiveModule] = useState<ModuleId>(visibleModules[0]?.id ?? "documents");
+  const [activeModule, setActiveModule] = useState<ModuleId>(initialModule ?? visibleModules[0]?.id ?? "documents");
   useEffect(() => {
     const openDocuments = () => {
       if (visibleModules.some(module => module.id === "documents")) setActiveModule("documents");

@@ -1,14 +1,48 @@
+import { Prisma } from "@prisma/client";
 import {z} from "zod";
 import {db} from "../db";
-import type {AuthorizationContext} from "../security/authorization";
+import {evaluateAuthorization, type AuthorizationContext} from "../security/authorization";
 import {authorizeQa,QaConflict} from "./plans";
 import {calculateQaMeasurement} from "./measurement";
+import { measurementFollowUpColumn, measurementFollowUpJoins, type MeasurementFollowUp } from "./measurement-follow-up";
+
+export type QaMeasurementHistoryEntry = {
+  id: string;
+  periodStart: string;
+  periodEnd: string;
+  numerator: string;
+  denominator: string | null;
+  value: string | null;
+  classification: string;
+  sourceNote: string;
+  recordedByUserId: string;
+  createdAt: string;
+  qualityEvent: MeasurementFollowUp | null;
+};
 const day=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(v=>{const d=new Date(v);return Number.isFinite(d.getTime())&&d.toISOString().slice(0,10)===v;});
 const input=z.object({periodStart:day,periodEnd:day,numerator:z.number().finite().min(0).max(999999999999),denominator:z.number().finite().min(0).max(999999999999).nullable(),sourceNote:z.string().trim().min(1).max(4000)}).strict().refine(v=>v.periodStart<=v.periodEnd);
 type Definition={measurementType:"COUNT"|"PERCENT"|"DURATION_MINUTES";target:string;warningThreshold:string;direction:"LOWER_IS_BETTER"|"HIGHER_IS_BETTER";periodStart:string;periodEnd:string;status:string};
 export async function listQaMeasurements(context:AuthorizationContext,indicatorId:string){
  authorizeQa(context,"qa.read");
- return db.$queryRaw`SELECT id,"periodStart"::text,"periodEnd"::text,numerator::text,denominator::text,value::text,classification,"sourceNote","recordedByUserId","createdAt" FROM "QaMeasurement" WHERE "organizationId"=${context.organizationId}::uuid AND "indicatorId"=${indicatorId}::uuid ORDER BY "periodStart" DESC,id LIMIT 500`;
+ const canReadQualityEvents = evaluateAuthorization(context, {
+   organizationId: context.organizationId, permission: "quality_event.read",
+ }).allowed;
+ const today = new Date().toISOString().slice(0, 10);
+ return db.$queryRaw<QaMeasurementHistoryEntry[]>(Prisma.sql`
+   WITH recent AS (
+     SELECT * FROM "QaMeasurement"
+     WHERE "organizationId" = ${context.organizationId}::uuid AND "indicatorId" = ${indicatorId}::uuid
+     ORDER BY "periodStart" DESC, id
+     LIMIT 500
+   )
+   SELECT measurement.id, measurement."periodStart"::text, measurement."periodEnd"::text,
+     measurement.numerator::text, measurement.denominator::text, measurement.value::text,
+     measurement.classification, measurement."sourceNote", measurement."recordedByUserId", measurement."createdAt",
+     ${canReadQualityEvents ? measurementFollowUpColumn : Prisma.sql`NULL AS "qualityEvent"`}
+   FROM recent measurement
+   ${canReadQualityEvents ? measurementFollowUpJoins(today) : Prisma.empty}
+   ORDER BY measurement."periodStart" DESC, measurement.id
+ `);
 }
 export async function recordQaMeasurement(context:AuthorizationContext,indicatorId:string,raw:unknown){
  authorizeQa(context,"qa.manage");const v=input.parse(raw);

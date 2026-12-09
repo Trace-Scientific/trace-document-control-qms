@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { listQaMeasurements, recordQaMeasurement } from "../qa/measurement-records";
+import { initiateQaMeasurementQualityEvent } from "../qa/measurement-quality-event";
+import type { AuthorizationContext } from "../security/authorization";
 import { db } from "../db";
 import { PrismaQualityCapaStore } from "./capa-store";
 import { findQualityEvidenceFile } from "./evidence-download";
@@ -92,6 +95,72 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     await recordCheck(tenant, secondEventId, failed, "PASS");
     await recordCheck(tenant, secondEventId, failed, "FAIL");
     expect((await store.listWorklist(tenant.organizationId)).map(item => item.id)).toEqual([open, pending]);
+  });
+
+  it("reloads a QA measurement's linked event and CAPA only for authorized same-tenant readers", async () => {
+    const { organizationId, ownerId } = await createTenant();
+    const other = await createTenant();
+    await db.user.update({ where: { id: ownerId }, data: { status: "ACTIVE" } });
+    const context: AuthorizationContext = {
+      organizationId, userId: ownerId, userState: "ACTIVE",
+      grants: ["qa.read", "qa.manage", "quality_event.read", "quality_event.manage"].map(permission => ({
+        permission, scopeType: "ORGANIZATION", scopeId: null,
+      })),
+    };
+    const [plan] = await db.$queryRaw<{ id: string }[]>`
+      INSERT INTO "QaPlan" ("organizationId", "planNumber", title, "periodStart", "periodEnd", "ownerUserId", "createdByUserId", status)
+      VALUES (${organizationId}::uuid, 'QA-1', 'Synthetic QA', '2020-01-01', '2020-12-31', ${ownerId}::uuid, ${ownerId}::uuid, 'APPROVED')
+      RETURNING id
+    `;
+    const [indicator] = await db.$queryRaw<{ id: string }[]>`
+      INSERT INTO "QaIndicator" ("organizationId", "planId", "indicatorNumber", title, description, phase,
+        "ownerUserId", frequency, "measurementType", "numeratorDefinition", direction, target, "warningThreshold")
+      VALUES (${organizationId}::uuid, ${plan.id}::uuid, 'QI-1', 'Synthetic indicator', 'Count exceptions', 'SYSTEM',
+        ${ownerId}::uuid, 'MONTHLY', 'COUNT', 'Exceptions', 'LOWER_IS_BETTER', 1, 3)
+      RETURNING id
+    `;
+    const measurement = await recordQaMeasurement(context, indicator.id, {
+      periodStart: "2020-01-01", periodEnd: "2020-01-31", numerator: 4, denominator: null, sourceNote: "Synthetic log",
+    });
+    await expect(listQaMeasurements(context, indicator.id)).resolves.toMatchObject([{ id: measurement.id, qualityEvent: null }]);
+    const event = await initiateQaMeasurementQualityEvent(context, measurement.id, { severity: "HIGH", reason: "Investigate exceptions" });
+    await expect(initiateQaMeasurementQualityEvent(context, measurement.id.toUpperCase(), {
+      severity: "LOW", reason: "Different retry details",
+    })).resolves.toEqual({ ...event, created: false });
+
+    await db.$executeRaw`
+      UPDATE "QualityEvent" SET "ownerUserId" = ${ownerId}::uuid, "dueAt" = '2020-03-01', "status" = 'VERIFICATION'
+      WHERE "organizationId" = ${organizationId}::uuid AND id = ${event.eventId}::uuid
+    `;
+    await new PrismaQualityInvestigationStore().create({
+      organizationId, eventId: event.eventId, investigatorUserId: ownerId, findings: "Synthetic finding",
+      affectedScope: "Synthetic scope", evidenceSummary: null, evidenceFileId: null, rootCauseMethod: "FIVE_WHYS",
+      rootCause: "Incomplete instructions", riskLikelihood: 1, riskImpact: 2,
+    });
+    const tenant = { organizationId, ownerId };
+    const open = await createAction(tenant, event.eventId, "Follow up", null);
+    const completed = await createAction(tenant, event.eventId, "Revise instructions", new Date("2020-02-20"));
+    await recordCheck(tenant, event.eventId, completed, "FAIL");
+    await recordCheck(tenant, event.eventId, completed, "PASS");
+    await expect(listQaMeasurements(context, indicator.id)).resolves.toMatchObject([{
+      id: measurement.id,
+      qualityEvent: {
+        id: event.eventId, eventNumber: event.eventNumber, ownerName: "Synthetic Owner", dueAt: "2020-03-01",
+        status: "VERIFICATION", severity: "HIGH", closedAt: null,
+        investigation: { method: "FIVE_WHYS", rootCause: "Incomplete instructions" },
+        actions: expect.arrayContaining([
+          expect.objectContaining({ id: open, status: "OPEN", overdue: true, effectiveness: null }),
+          expect.objectContaining({ id: completed, status: "COMPLETED", overdue: false, effectiveness: "PASS" }),
+        ]),
+      },
+    }]);
+    const qaOnly = { ...context, grants: context.grants.filter(grant => grant.permission === "qa.read") };
+    await expect(listQaMeasurements(qaOnly, indicator.id)).resolves.toMatchObject([{ id: measurement.id, qualityEvent: null }]);
+    await expect(listQaMeasurements({
+      ...context, grants: [...qaOnly.grants, { permission: "quality_event.read", scopeType: "SITE", scopeId: indicator.id }],
+    }, indicator.id)).resolves.toMatchObject([{ id: measurement.id, qualityEvent: null }]);
+    await expect(listQaMeasurements({ ...context, organizationId: other.organizationId, userId: other.ownerId }, indicator.id))
+      .resolves.toEqual([]);
   });
 
   it("returns all recorded checks newest first only for the requested event and tenant", async () => {

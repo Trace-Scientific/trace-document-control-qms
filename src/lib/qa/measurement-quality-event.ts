@@ -3,6 +3,7 @@ import { z } from "zod";
 import { db } from "../db";
 import { evaluateAuthorization, type AuthorizationContext } from "../security/authorization";
 import { PrismaQualityEventSystemIntakeStore } from "../quality/system-intake-store";
+import { QA_MEASUREMENT_SOURCE } from "./measurement-follow-up";
 import { authorizeQa, QaAccessDenied, QaConflict } from "./plans";
 
 const input = z.object({
@@ -27,9 +28,9 @@ export async function initiateQaMeasurementQualityEvent(context: AuthorizationCo
   const description = `QA measurement ${id}; period ${measurement.periodStart} to ${measurement.periodEnd}; classification ${measurement.classification}; value ${measurement.value}. Review reason: ${v.reason}`;
   const result = await new PrismaQualityEventSystemIntakeStore().ingest({
     organizationId: context.organizationId,
-    sourceSystem: "QA_MEASUREMENT",
-    sourceKey: id,
-    payloadHash: createHash("sha256").update(JSON.stringify({ id, severity: v.severity, reason: v.reason })).digest("hex"),
+    sourceSystem: QA_MEASUREMENT_SOURCE,
+    sourceKey: measurement.id,
+    payloadHash: createHash("sha256").update(JSON.stringify({ id: measurement.id, severity: v.severity, reason: v.reason })).digest("hex"),
     reportedByUserId: context.userId,
     ownerUserId: null,
     type: "NONCONFORMANCE",
