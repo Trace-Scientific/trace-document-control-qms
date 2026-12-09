@@ -38,7 +38,30 @@ export async function POST(request: NextRequest) {
         if (input.siteId && !await tx.site.findFirst({ where: { id: input.siteId, organizationId: context.organizationId } })) throw new Error("Access denied");
         const row = await tx.department.create({ data: { organizationId: context.organizationId, name: input.name, siteId: input.siteId } }); entityType = "Department"; entityId = row.id; metadata = { ...metadata, name: row.name };
       } else if (input.operation === "CREATE_USER") {
+        // Serialize seat-consuming account creation for this tenant.
+        await tx.$queryRaw`SELECT "id" FROM "Organization" WHERE "id"=${context.organizationId}::uuid FOR UPDATE`;
+        const accounts = await tx.$queryRaw<Array<{id:string;status:string}>>`
+          SELECT "id","status"::text AS status FROM "CustomerAccount" WHERE "organizationId"=${context.organizationId}::uuid FOR UPDATE
+        `;
+        if (accounts.length) {
+          if (accounts.length !== 1 || accounts[0].status !== "ACTIVE") throw new Error("Licensed user capacity unavailable");
+          const limits = await tx.$queryRaw<Array<{allowance:number|null}>>`
+            SELECT COALESCE(s."contractIncludedFullUsers",pv."includedFullUsers") AS allowance
+            FROM "Subscription" s JOIN "PlanVersion" pv ON pv."id"=s."planVersionId"
+            WHERE s."customerAccountId"=${accounts[0].id}::uuid AND s."status"='ACTIVE'
+              AND s."startsAt"<=CURRENT_TIMESTAMP AND (s."endsAt" IS NULL OR s."endsAt">CURRENT_TIMESTAMP)
+            FOR UPDATE OF s
+          `;
+          if (limits.length !== 1 || limits[0].allowance === null) throw new Error("Licensed user capacity unavailable");
+          const [usage] = await tx.$queryRaw<Array<{used:number}>>`
+            SELECT COUNT(*)::int AS used FROM "User" WHERE "organizationId"=${context.organizationId}::uuid
+              AND "status" IN ('ACTIVE','INVITED','SUSPENDED')
+              AND COALESCE("commercialLicenseClass",'FULL')='FULL'
+          `;
+          if (usage.used >= limits[0].allowance) throw new Error("Licensed full-user capacity reached");
+        }
         const row = await tx.user.create({ data: { organizationId: context.organizationId, email: input.email, firstName: input.firstName, lastName: input.lastName, status: "ACTIVE" } });
+        if (accounts.length) await tx.$executeRaw`UPDATE "User" SET "commercialLicenseClass"=\'FULL\' WHERE "id"=${row.id}::uuid AND "organizationId"=${context.organizationId}::uuid`;
         await tx.credential.create({ data: { organizationId: context.organizationId, userId: row.id, passwordHash: hashPassword(input.temporaryPassword) } }); entityType = "User"; entityId = row.id; metadata = { ...metadata, email: row.email };
       } else if (input.operation === "CREATE_ROLE") {
         const allowed = await tx.permission.findMany({ where: { key: { in: input.permissionKeys } }, select: { id: true, key: true } });
@@ -90,6 +113,7 @@ export async function POST(request: NextRequest) {
     }
     if (error instanceof Error && error.message === "Document type already exists") return NextResponse.json({ error: "A document type with that code or name already exists." }, { status: 409 });
     if (error instanceof Error && error.message === "Invalid role scope") return NextResponse.json({ error: "The selected role scope is invalid or inactive." }, { status: 409 });
+    if (error instanceof Error && ["Licensed user capacity unavailable","Licensed full-user capacity reached"].includes(error.message)) return NextResponse.json({ error: error.message }, { status: 409 });
     return NextResponse.json({ error: "Administration change could not be completed" }, { status: 409 });
   }
 }
