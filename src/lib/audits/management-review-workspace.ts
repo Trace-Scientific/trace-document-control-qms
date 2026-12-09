@@ -3,6 +3,12 @@ export const reviewInputTypes = [
   "RESOURCE_NEEDS", "CUSTOMER_FEEDBACK", "OTHER",
 ] as const;
 export type ReviewInputType = typeof reviewInputTypes[number];
+export const reviewSnapshotSources = ["PT", "TRAINING", "EQUIPMENT", "DOCUMENTS", "AUDITS"] as const;
+export type ReviewSnapshotSource = typeof reviewSnapshotSources[number];
+export const reviewSnapshotLabels: Record<ReviewSnapshotSource, string> = {
+  PT: "Proficiency testing", TRAINING: "Training assignments", EQUIPMENT: "Equipment",
+  DOCUMENTS: "Document control", AUDITS: "Audits and findings",
+};
 export type ReviewStatus = "PLANNED" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED";
 export type ReviewActionStatus = "OPEN" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED";
 export type ReviewTransition = "IN_PROGRESS" | "COMPLETED" | "CANCELLED";
@@ -27,6 +33,7 @@ export type ReviewDetail = ReviewSummary & {
     summary: string;
     recordedAt: string;
     qaPlanId: string | null;
+    snapshotSource: ReviewSnapshotSource | null;
     evidence: { name: string; available: boolean } | null;
   }[];
   decisions: { id: string; decision: string; rationale: string; recordedAt: string }[];

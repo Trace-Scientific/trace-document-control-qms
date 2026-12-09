@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { db } from "../db";
 import { evaluateAuthorization, requireAuthorization, type AuthorizationContext } from "../security/authorization";
+import { readableReviewSnapshotSources } from "./management-review-snapshots";
 import { reviewEvidenceAccess } from "./management-review-evidence";
 import type { ReviewDetail, ReviewSummary } from "./management-review-workspace";
 
@@ -30,6 +31,11 @@ export async function getManagementReview(context: AuthorizationContext, reviewI
   const canReadQa = evaluateAuthorization(context, { organizationId, permission: "qa.read" }).allowed;
   const canReadQualityEvents = evaluateAuthorization(context, { organizationId, permission: "quality_event.read" }).allowed;
 
+  const readableSources = readableReviewSnapshotSources(context);
+  const canReadSnapshot = readableSources.length
+    ? Prisma.sql`source.metadata #>> '{sourceSnapshot,source}' IN (${Prisma.join(readableSources)})`
+    : Prisma.sql`FALSE`;
+
   const [review] = await db.$queryRaw<ReviewDetail[]>(Prisma.sql`
     SELECT r.id, r."reviewNumber", r.title, r.status, r."scheduledAt", r."startedAt", r."completedAt",
       EXISTS (SELECT 1 FROM "ManagementReviewInput" i
@@ -37,6 +43,7 @@ export async function getManagementReview(context: AuthorizationContext, reviewI
       COALESCE((
         SELECT json_agg(json_build_object('id', i.id, 'inputType', i."inputType", 'summary', i.summary,
           'recordedAt', i."recordedAt", 'qaPlanId', source.metadata #>> '{qaSource,planId}',
+          'snapshotSource', source.metadata #>> '{sourceSnapshot,source}',
           'evidence', CASE WHEN f.id IS NOT NULL THEN json_build_object(
             'name', f."originalName", 'available', f.status = 'AVAILABLE'
           ) END
@@ -46,14 +53,19 @@ export async function getManagementReview(context: AuthorizationContext, reviewI
           SELECT event.metadata FROM "AuditEvent" event
           WHERE event."organizationId" = i."organizationId" AND event."entityId" = i."managementReviewId"
             AND event."entityType" = 'ManagementReview' AND event.action = 'MANAGEMENT_REVIEW_INPUT_RECORDED'
-            AND event.metadata->>'inputId' = i.id::text AND event.metadata ? 'qaSource'
+            AND event.metadata->>'inputId' = i.id::text
+            AND (event.metadata ? 'qaSource' OR event.metadata ? 'sourceSnapshot')
           ORDER BY event."occurredAt", event.id LIMIT 1
         ) source ON true
         LEFT JOIN "FileObject" f ON f."organizationId" = i."organizationId"
           AND f.id = i."evidenceFileId" AND ${reviewEvidenceAccess(context)}
         WHERE i."organizationId" = r."organizationId" AND i."managementReviewId" = r.id
-          AND (source.metadata IS NULL OR (${canReadQa}
-            AND (${canReadQualityEvents} OR source.metadata #>> '{qaSource,includesQualityEvents}' = 'false')))
+          AND CASE
+            WHEN source.metadata ? 'qaSource' THEN ${canReadQa}
+              AND (${canReadQualityEvents} OR source.metadata #>> '{qaSource,includesQualityEvents}' = 'false')
+            WHEN source.metadata ? 'sourceSnapshot' THEN ${canReadSnapshot}
+            ELSE TRUE
+          END
       ), '[]'::json) AS inputs,
       COALESCE((
         SELECT json_agg(json_build_object('id', d.id, 'decision', d.decision, 'rationale', d.rationale,

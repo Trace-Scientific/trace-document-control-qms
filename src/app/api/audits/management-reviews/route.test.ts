@@ -6,7 +6,7 @@ import { GET as downloadEvidence } from "./[reviewId]/evidence/[inputId]/route";
 
 const mocks = vi.hoisted(() => ({
   authenticate: vi.fn(), list: vi.fn(), detail: vi.fn(), owners: vi.fn(),
-  addInput: vi.fn(), findEvidence: vi.fn(), download: vi.fn(),
+  addInput: vi.fn(), addSourceSnapshot: vi.fn(), findEvidence: vi.fn(), download: vi.fn(),
 }));
 vi.mock("@/lib/security/authenticated-request", () => ({
   authenticateRequest: mocks.authenticate, AuthenticationRequiredError: class extends Error {},
@@ -16,7 +16,7 @@ vi.mock("@/lib/audits/management-review-records", () => ({
 }));
 vi.mock("@/lib/audits/management-reviews", () => ({
   ManagementReviewError: class extends Error {},
-  ManagementReviewService: class { addInput = mocks.addInput; },
+  ManagementReviewService: class { addInput = mocks.addInput; addSourceSnapshot = mocks.addSourceSnapshot; },
 }));
 vi.mock("@/lib/audits/management-review-evidence", () => ({ findReviewInputEvidence: mocks.findEvidence }));
 vi.mock("@/lib/storage/audited-evidence-download", async importOriginal => ({
@@ -56,7 +56,7 @@ describe("management review workspace routes", () => {
     mocks.list.mockResolvedValue([]);
     const response = await GET(new NextRequest(endpoint));
     expect(response.headers.get("Cache-Control")).toBe("private, no-store");
-    expect(await response.json()).toEqual({ data: { canManage: false, reviews: [], owners: [] } });
+    expect(await response.json()).toEqual({ data: { canManage: false, reviews: [], owners: [], snapshotSources: [] } });
     expect(mocks.list).toHaveBeenCalledWith(context);
     expect(mocks.owners).not.toHaveBeenCalled();
   });
@@ -83,6 +83,24 @@ describe("management review workspace routes", () => {
     expect((await recordInput()).status).toBe(200);
     expect(mocks.addInput).toHaveBeenCalledWith(context, expect.objectContaining({
       organizationId, managementReviewId: reviewId, inputType: "AUDIT_SUMMARY",
+    }));
+  });
+
+  it("requires read access to the captured module and a same-origin request", async () => {
+    const request = (origin?: string) => new NextRequest(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...origin ? { Origin: origin } : {} },
+      body: JSON.stringify({ operation: "add-source-snapshot", managementReviewId: reviewId, source: "PT" }),
+    });
+    authorize("management_review.manage");
+    expect((await POST(request("https://qms.example.test"))).status).toBe(403);
+    const context = authorize("management_review.manage", "lab_test.read");
+    expect((await POST(request())).status).toBe(403);
+    expect(mocks.addSourceSnapshot).not.toHaveBeenCalled();
+    mocks.addSourceSnapshot.mockResolvedValue({ id: inputId, created: true });
+    expect((await POST(request("https://qms.example.test"))).status).toBe(201);
+    expect(mocks.addSourceSnapshot).toHaveBeenCalledWith(context, expect.objectContaining({
+      managementReviewId: reviewId, source: "PT",
     }));
   });
 

@@ -6,10 +6,11 @@ import { authorizeQa } from "../qa/plans";
 import { listQaPerformance } from "../qa/performance";
 import { sha256Json } from "../reporting/report-integrity";
 import { QmsNotificationRouter } from "../notifications/qms-router";
+import { collectReviewSnapshot, readableReviewSnapshotSources } from "./management-review-snapshots";
 import { reviewEvidenceAccess } from "./management-review-evidence";
 import {
-  availableReviewActionTransitions, availableReviewTransitions,
-  type ReviewStatus, type ReviewActionStatus, type ReviewInputType,
+  availableReviewActionTransitions, availableReviewTransitions, reviewSnapshotLabels,
+  type ReviewStatus, type ReviewActionStatus, type ReviewInputType, type ReviewSnapshotSource,
 } from "./management-review-workspace";
 
 export class ManagementReviewError extends Error {}
@@ -46,6 +47,7 @@ export class ManagementReviewService {
     summary: string;
     evidenceFileId?: string | null;
     qaSource?: { planId: string; start: string; end: string; digest: string; includesQualityEvents: boolean };
+    sourceSnapshot?: { source: ReviewSnapshotSource; capturedAt: string; digest: string };
   }) {
     const [row] = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
       INSERT INTO "ManagementReviewInput" ("organizationId", "managementReviewId", "inputType", summary, "evidenceFileId", "recordedByUserId")
@@ -58,7 +60,8 @@ export class ManagementReviewService {
       organizationId: context.organizationId, actorUserId: context.userId,
       action: "MANAGEMENT_REVIEW_INPUT_RECORDED", entityType: "ManagementReview", entityId: input.managementReviewId,
       metadata: { inputId: row.id, inputType: input.inputType, evidenceFileId: input.evidenceFileId ?? null,
-        ...(input.qaSource ? { qaSource: input.qaSource } : {}) },
+        ...(input.qaSource ? { qaSource: input.qaSource } : {}),
+        ...(input.sourceSnapshot ? { sourceSnapshot: input.sourceSnapshot } : {}) },
     } });
     return row;
   }
@@ -133,6 +136,37 @@ export class ManagementReviewService {
         qaSource: { planId: row.id, start: input.start, end: input.end, digest, includesQualityEvents: row.quality !== null },
       });
       return { ...recorded, created: true };
+    });
+  }
+
+  async addSourceSnapshot(context: AuthorizationContext, input: { managementReviewId: string; source: ReviewSnapshotSource }) {
+    const { organizationId } = context;
+    requireAuthorization(context, { organizationId, permission: "management_review.manage" });
+    if (!readableReviewSnapshotSources(context).includes(input.source)) throw new Error("Access denied");
+    return db.$transaction(async tx => {
+      await this.lockInputReview(tx, organizationId, input.managementReviewId);
+      const { capturedAt, metrics } = await collectReviewSnapshot(tx, context, input.source);
+      const digest = sha256Json({ source: input.source, date: capturedAt.slice(0, 10), metrics });
+      const [previous] = await tx.$queryRaw<{ id: string }[]>`
+        SELECT metadata->>'inputId' AS id FROM "AuditEvent"
+        WHERE "organizationId" = ${organizationId}::uuid AND "entityType" = 'ManagementReview'
+          AND "entityId" = ${input.managementReviewId}::uuid AND action = 'MANAGEMENT_REVIEW_INPUT_RECORDED'
+          AND metadata #>> '{sourceSnapshot,digest}' = ${digest}
+        LIMIT 1
+      `;
+      if (previous) return { ...previous, created: false };
+      const summary = [
+        reviewSnapshotLabels[input.source] + " snapshot",
+        "Captured " + capturedAt,
+        ...Object.entries(metrics).map(([label, count]) => `${label}: ${count}`),
+      ].join("\n");
+      const record = await this.writeInput(tx, context, {
+        managementReviewId: input.managementReviewId,
+        inputType: input.source === "AUDITS" ? "AUDIT_SUMMARY" : "QUALITY_METRICS",
+        summary,
+        sourceSnapshot: { source: input.source, capturedAt, digest },
+      });
+      return { ...record, created: true };
     });
   }
 

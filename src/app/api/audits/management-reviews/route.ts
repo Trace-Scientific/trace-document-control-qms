@@ -1,7 +1,8 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getManagementReview, listManagementReviews, listManagementReviewOwners } from "@/lib/audits/management-review-records";
-import { reviewInputTypes } from "@/lib/audits/management-review-workspace";
+import { readableReviewSnapshotSources } from "@/lib/audits/management-review-snapshots";
+import { reviewInputTypes, reviewSnapshotSources } from "@/lib/audits/management-review-workspace";
 import { ManagementReviewError, ManagementReviewService } from "@/lib/audits/management-reviews";
 import { authenticateRequest, AuthenticationRequiredError } from "@/lib/security/authenticated-request";
 import { evaluateAuthorization } from "@/lib/security/authorization";
@@ -16,6 +17,7 @@ const schema = z.discriminatedUnion("operation", [
     title: z.string().trim().min(1).max(240), scheduledAt: timestamp }),
   z.object({ operation: z.literal("add-input"), managementReviewId: z.uuid(),
     inputType: z.enum(reviewInputTypes), summary: description, evidenceFileId: z.uuid().nullish() }),
+  z.object({ operation: z.literal("add-source-snapshot"), managementReviewId: z.uuid(), source: z.enum(reviewSnapshotSources) }),
   z.object({ operation: z.literal("add-decision"), managementReviewId: z.uuid(), decision: description, rationale: description }),
   z.object({ operation: z.literal("add-action"), managementReviewId: z.uuid(), description, ownerUserId: z.uuid(), dueAt: timestamp }),
   z.object({ operation: z.literal("transition-review"), managementReviewId: z.uuid(), toStatus: transition, reason }),
@@ -28,6 +30,7 @@ function reply(body: unknown, status = 200) {
 
 function failure(error: unknown) {
   if (error instanceof AuthenticationRequiredError) return reply({ error: "Authentication required" }, 401);
+  if (error instanceof Error && error.message === "Access denied") return reply({ error: "Access denied" }, 403);
   if (error instanceof ManagementReviewError) return reply({ error: error.message }, 400);
   if (error instanceof z.ZodError || error instanceof SyntaxError) return reply({ error: "Invalid management review request" }, 400);
   console.error("Management review operation failed", error);
@@ -51,7 +54,7 @@ export async function GET(request: NextRequest) {
       listManagementReviews(context),
       canManage ? listManagementReviewOwners(context) : [],
     ]);
-    return reply({ data: { reviews, owners, canManage } });
+    return reply({ data: { reviews, owners, canManage, snapshotSources: canManage ? readableReviewSnapshotSources(context) : [] } });
   } catch (error) {
     return failure(error);
   }
@@ -72,6 +75,12 @@ export async function POST(request: NextRequest) {
     const input = schema.parse(await request.json());
     if (input.operation === "create-review") return reply({ data: await service.createReview(context, { ...input, organizationId }) });
     if (input.operation === "add-input") return reply({ data: await service.addInput(context, { ...input, organizationId }) });
+    if (input.operation === "add-source-snapshot") {
+      if (origin !== request.nextUrl.origin) return reply({ error: "Invalid origin" }, 403);
+      if (!readableReviewSnapshotSources(context).includes(input.source)) return reply({ error: "Source access required" }, 403);
+      const snapshot = await service.addSourceSnapshot(context, input);
+      return reply({ data: snapshot }, snapshot.created ? 201 : 200);
+    }
     if (input.operation === "add-decision") return reply({ data: await service.addDecision(context, { ...input, organizationId }) });
     if (input.operation === "add-action") return reply({ data: await service.addAction(context, { ...input, organizationId }) });
     if (input.operation === "transition-review") return reply({ data: await service.transitionReview(context, { ...input, organizationId }) });

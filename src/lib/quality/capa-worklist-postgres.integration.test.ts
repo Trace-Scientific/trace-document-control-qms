@@ -347,6 +347,93 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     await expect(findReviewInputEvidence(outsider, review.id, input.id)).resolves.toBeNull();
   });
 
+  it("captures dated management review inputs and preserves each source permission", async () => {
+    const { organizationId, ownerId } = await createTenant();
+    const outsider = await createTenant();
+    const scope = { scopeType: "ORGANIZATION", scopeId: null } as const;
+    const context: AuthorizationContext = { organizationId, userId: ownerId, userState: "ACTIVE",
+      grants: ["management_review.read", "management_review.manage", "lab_test.read", "training.read",
+        "equipment.read", "document.read", "document.review.manage", "audit.read", "audit.manage"]
+        .map(permission => ({ ...scope, permission })) };
+    const managed = new ManagementReviewService();
+    const review = await managed.createReview(context, { organizationId, reviewNumber: "MR-SNAPSHOT", title: "Synthetic review cycle" });
+    const input = { managementReviewId: review.id };
+    const audits = new AuditAccreditationService();
+    await audits.createAudit(context, { organizationId, auditNumber: "AUD-SNAPSHOT", title: "Tenant audit", scope: "Synthetic scope" });
+    const isolatedContext = { ...context, organizationId: outsider.organizationId, userId: outsider.ownerId };
+    await audits.createAudit(isolatedContext, {
+      organizationId: outsider.organizationId, auditNumber: "AUD-SNAPSHOT", title: "Other tenant audit", scope: "Synthetic scope",
+    });
+    await db.$executeRaw`
+      INSERT INTO "Equipment" ("organizationId", "equipmentNumber", name, "createdByUserId", status)
+      VALUES (${organizationId}::uuid, 'EQ-SNAPSHOT', 'Synthetic instrument', ${ownerId}::uuid, 'OUT_OF_SERVICE')
+    `;
+    const [employee] = await db.$queryRaw<{ id: string }[]>`
+      INSERT INTO "Employee" ("organizationId", "employeeNumber", "firstName", "lastName")
+      VALUES (${organizationId}::uuid, 'EMP-SNAPSHOT', 'Synthetic', 'Employee') RETURNING id
+    `;
+    const [course] = await db.$queryRaw<{ id: string }[]>`
+      INSERT INTO "TrainingCourse" ("organizationId", code, title)
+      VALUES (${organizationId}::uuid, 'TR-SNAPSHOT', 'Synthetic training') RETURNING id
+    `;
+    await db.$executeRaw`
+      INSERT INTO "TrainingAssignment" ("organizationId", "employeeId", "courseId", "assignedAt", "dueAt", "createdByUserId")
+      VALUES (${organizationId}::uuid, ${employee.id}::uuid, ${course.id}::uuid, '2020-01-01', '2020-02-01', ${ownerId}::uuid)
+    `;
+    const type = await db.documentType.create({ data: { organizationId, code: "SOP-SNAPSHOT", name: "Synthetic SOP" } });
+    const document = await db.document.create({ data: {
+      organizationId, documentTypeId: type.id, documentNumber: "SOP-SNAPSHOT", title: "Synthetic controlled document",
+    } });
+    const version = await db.documentVersion.create({ data: {
+      organizationId, documentId: document.id, versionNumber: 1, revisionLabel: "1.0", status: "EFFECTIVE",
+      authoredByUserId: ownerId, effectiveAt: new Date("2020-01-01"), contentHash: "a".repeat(64), changeSummary: "Synthetic revision",
+    } });
+    await db.document.update({ where: { id: document.id }, data: { currentVersionId: version.id } });
+    await db.documentReviewTask.create({ data: {
+      organizationId, documentId: document.id, documentVersionId: version.id, dueAt: new Date("2020-01-31"),
+    } });
+
+    const attempts = await Promise.all([
+      managed.addSourceSnapshot(context, { ...input, source: "AUDITS" }),
+      managed.addSourceSnapshot(context, { ...input, source: "AUDITS" }),
+    ]);
+    expect(attempts[0].id).toBe(attempts[1].id);
+    expect(attempts.map(attempt => attempt.created).sort()).toEqual([false, true]);
+    for (const source of ["PT", "EQUIPMENT", "TRAINING", "DOCUMENTS"] as const) {
+      await managed.addSourceSnapshot(context, { ...input, source });
+    }
+    const recorded = await getManagementReview(context, review.id);
+    expect(recorded?.inputs).toEqual(expect.arrayContaining([
+      expect.objectContaining({ snapshotSource: "AUDITS", summary: expect.stringContaining("Planned audits: 1") }),
+      expect.objectContaining({ snapshotSource: "PT", summary: expect.stringContaining("PT events in register: 0") }),
+      expect.objectContaining({ snapshotSource: "TRAINING", summary: expect.stringContaining("Overdue training assignments: 1") }),
+      expect.objectContaining({ snapshotSource: "EQUIPMENT", summary: expect.stringContaining("Out-of-service equipment: 1") }),
+      expect.objectContaining({ snapshotSource: "DOCUMENTS", summary: expect.stringContaining("Overdue reviews of current versions: 1") }),
+    ]));
+    const docReader = { ...context, grants: ["management_review.read", "management_review.manage", "document.read"]
+      .map(permission => ({ ...scope, permission })) };
+    await expect(managed.addSourceSnapshot(docReader, { ...input, source: "DOCUMENTS" })).rejects.toThrow("Access denied");
+    await expect(getManagementReview(docReader, review.id)).resolves.toMatchObject({ hasInputs: true, inputs: [] });
+    const auditReader = { ...docReader, grants: [...docReader.grants, { ...scope, permission: "audit.read" }] };
+    expect((await getManagementReview(auditReader, review.id))?.inputs.map(row => row.snapshotSource)).toEqual(["AUDITS"]);
+    await expect(managed.addSourceSnapshot(isolatedContext, { ...input, source: "AUDITS" })).rejects.toThrow(/review completion/);
+    await expect(getManagementReview(isolatedContext, review.id)).resolves.toBeNull();
+    const audit = await db.auditEvent.findMany({ where: {
+      organizationId, entityId: review.id, action: "MANAGEMENT_REVIEW_INPUT_RECORDED",
+    } });
+    expect(audit).toHaveLength(5);
+    expect(audit.map(row => row.metadata)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ sourceSnapshot: expect.objectContaining({ source: "AUDITS", digest: expect.stringMatching(/^[a-f0-9]{64}$/) }) }),
+    ]));
+    await audits.createAudit(context, { organizationId, auditNumber: "AUD-SNAPSHOT-2", title: "Later audit", scope: "Synthetic scope" });
+    await expect(managed.addSourceSnapshot(context, { ...input, source: "AUDITS" })).resolves.toMatchObject({ created: true });
+    expect((await getManagementReview(auditReader, review.id))?.inputs.map(row => row.summary)).toEqual(expect.arrayContaining([
+      expect.stringContaining("Planned audits: 1"), expect.stringContaining("Planned audits: 2"),
+    ]));
+    await managed.transitionReview(context, { organizationId, ...input, toStatus: "CANCELLED", reason: "Synthetic review stopped" });
+    await expect(managed.addSourceSnapshot(context, { ...input, source: "AUDITS" })).rejects.toThrow(/review completion/);
+  });
+
   it("maps scanned accreditation evidence and closes linked findings before completing the audit", async () => {
     const { organizationId, ownerId } = await createTenant();
     const other = await createTenant();

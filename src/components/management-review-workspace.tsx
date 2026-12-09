@@ -3,8 +3,8 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { GovernedEvidenceFilePicker } from "@/components/governed-evidence-file-picker";
 import {
-  availableReviewActionTransitions, availableReviewTransitions, reviewInputTypes,
-  type ReviewDetail, type ReviewSummary,
+  availableReviewActionTransitions, availableReviewTransitions, reviewInputTypes, reviewSnapshotLabels,
+  type ReviewDetail, type ReviewSummary, type ReviewSnapshotSource,
 } from "@/lib/audits/management-review-workspace";
 
 const endpoint = "/api/audits/management-reviews";
@@ -17,7 +17,7 @@ const statusLabels = {
 };
 const displayTime = (value: string) => new Date(value).toLocaleString();
 type Owner = { id: string; firstName: string; lastName: string };
-type Worklist = { reviews: ReviewSummary[]; owners: Owner[]; canManage: boolean };
+type Worklist = { reviews: ReviewSummary[]; owners: Owner[]; canManage: boolean; snapshotSources: ReviewSnapshotSource[] };
 type Save = (event: FormEvent<HTMLFormElement>, operation: string, message: string, fields?: Record<string, string>) => Promise<void>;
 
 async function requestReview<T>(url: string, options?: RequestInit): Promise<T> {
@@ -78,13 +78,14 @@ export function ManagementReviewWorkspace() {
     setError("");
     setNotice("");
     try {
-      const result = await requestReview<{ id?: string }>(endpoint, {
+      const result = await requestReview<{ id?: string; created?: boolean }>(endpoint, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ operation, ...body, ...fields, evidenceFileId: evidenceFileId || undefined,
           scheduledAt: instant(scheduledAt), dueAt: instant(dueAt) }),
       });
       if (operation === "create-review" && result.id) setReviewId(result.id);
-      setNotice(message);
+      setNotice(operation === "add-source-snapshot" && result.created === false
+        ? "The same snapshot was already recorded today." : message);
       setRevision(value => value + 1);
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : "The change could not be saved.");
@@ -118,7 +119,7 @@ export function ManagementReviewWorkspace() {
           </label>}
       </section>
       {selected && <ReviewRecord key={selected.id + ":" + loaded} reviewId={selected.id}
-        owners={worklist.owners} canManage={worklist.canManage} locked={locked} save={save} />}
+        owners={worklist.owners} canManage={worklist.canManage} snapshotSources={worklist.snapshotSources} locked={locked} save={save} />}
       {worklist.canManage && <section>
         <h3>Schedule a review</h3>
         <form key={loaded} onSubmit={event => save(event, "create-review", "Management review created.")}>
@@ -135,8 +136,8 @@ export function ManagementReviewWorkspace() {
   </div>;
 }
 
-function ReviewRecord({ reviewId, owners, canManage, locked, save }: {
-  reviewId: string; owners: Owner[]; canManage: boolean; locked: boolean; save: Save;
+function ReviewRecord({ reviewId, owners, canManage, snapshotSources, locked, save }: {
+  reviewId: string; owners: Owner[]; canManage: boolean; snapshotSources: ReviewSnapshotSource[]; locked: boolean; save: Save;
 }) {
   const [review, setReview] = useState<ReviewDetail | null>(null);
   const [error, setError] = useState("");
@@ -171,8 +172,21 @@ function ReviewRecord({ reviewId, owners, canManage, locked, save }: {
         : <>Evidence unavailable · {input.evidence.name}</>}
       </p>}
     </li>)}</ul> : <p>{review.hasInputs ? "The recorded inputs require additional source permissions." : "No inputs have been recorded."}</p>}
-    {canManage && (review.status === "PLANNED" || review.status === "IN_PROGRESS") &&
-      <AddReviewInput locked={locked} onSave={event => save(event, "add-input", "Review input recorded.", fields)} />}
+    {canManage && (review.status === "PLANNED" || review.status === "IN_PROGRESS") && <>
+      {snapshotSources.length > 0 && <details><summary>Capture module snapshot</summary>
+        <form onSubmit={event => save(event, "add-source-snapshot", "Module snapshot recorded.", fields)}>
+          <fieldset disabled={locked}><legend>Source module</legend>
+            <label>Module<select name="source" required>
+              <option value="">Select a module</option>
+              {snapshotSources.map(source => <option key={source} value={source}>{reviewSnapshotLabels[source]}</option>)}
+            </select></label>
+            <p>Capture current organization totals as a dated input to this review.</p>
+            <button>Capture snapshot</button>
+          </fieldset>
+        </form>
+      </details>}
+      <AddReviewInput locked={locked} onSave={event => save(event, "add-input", "Review input recorded.", fields)} />
+    </>}
 
     <h4>Decisions</h4>
     {review.decisions.length ? <ul>{review.decisions.map(decision => <li key={decision.id}>
