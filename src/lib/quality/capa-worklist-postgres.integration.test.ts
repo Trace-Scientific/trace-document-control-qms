@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { listQaPerformance } from "../qa/performance";
 import { listQaMeasurements, recordQaMeasurement } from "../qa/measurement-records";
 import { initiateQaMeasurementQualityEvent } from "../qa/measurement-quality-event";
 import type { AuthorizationContext } from "../security/authorization";
@@ -119,6 +120,10 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
         ${ownerId}::uuid, 'MONTHLY', 'COUNT', 'Exceptions', 'LOWER_IS_BETTER', 1, 3)
       RETURNING id
     `;
+    await expect(listQaPerformance(context, "CUSTOM", "2026-12-08")).resolves.toMatchObject([{
+      id: plan.id, indicatorCount: 1, indicatorsWithoutMeasurements: 1, meetsTarget: 0, warnings: 0,
+      outsideLimit: 0, noData: 0, quality: { openEvents: 0, openActions: 0, overdueActions: 0, completedActions: 0 },
+    }]);
     const measurement = await recordQaMeasurement(context, indicator.id, {
       periodStart: "2020-01-01", periodEnd: "2020-01-31", numerator: 4, denominator: null, sourceNote: "Synthetic log",
     });
@@ -154,7 +159,17 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
         ]),
       },
     }]);
+    await expect(listQaPerformance(context, null, "2026-12-08")).resolves.toMatchObject([{
+      id: plan.id, indicatorCount: 1, indicatorsWithoutMeasurements: 0, outsideLimit: 1, noData: 0,
+      quality: { openEvents: 1, openActions: 1, overdueActions: 1, completedActions: 1 },
+    }]);
+    await expect(listQaPerformance(context, "MONTHLY", "2026-12-08")).resolves.toEqual([]);
+    await expect(listQaPerformance({ ...context, organizationId: other.organizationId, userId: other.ownerId }, null, "2026-12-08"))
+      .resolves.toEqual([]);
     const qaOnly = { ...context, grants: context.grants.filter(grant => grant.permission === "qa.read") };
+    await expect(listQaPerformance(qaOnly, null, "2026-12-08")).resolves.toMatchObject([{
+      id: plan.id, outsideLimit: 1, quality: null,
+    }]);
     await expect(listQaMeasurements(qaOnly, indicator.id)).resolves.toMatchObject([{ id: measurement.id, qualityEvent: null }]);
     await expect(listQaMeasurements({
       ...context, grants: [...qaOnly.grants, { permission: "quality_event.read", scopeType: "SITE", scopeId: indicator.id }],

@@ -16,3 +16,9 @@ No default threshold is a universal regulatory requirement. Verify existing auth
 Measurement history reads the existing `QA_MEASUREMENT` system trigger and shows the linked event, latest investigation, CAPA activity and signed closure date from the same organization. Organization-scoped `qa.read` grants measurement access. Organization-scoped `quality_event.read` is also required for the follow-up data. Event and CAPA work continues through the governed Quality workspace.
 
 The trust boundary is the measurement history endpoint. It omits the quality-record query when the caller lacks Quality Event access. Effectiveness uses the governed closure rule of at least one passing check per completed action, with full check history available in the Quality workspace. Escalation retries retain the existing event and its original details. This read-only summary requires no new migration.
+
+## QA performance
+
+The dashboard reads up to 100 recent programs for the selected program type. Each row counts only indicators defined directly on that program. An annual program and its monthly child programs therefore remain separate rows. An active period is an approved program containing the current UTC date. An in-review program past its end date is identified by the elapsed period, since review due dates have no separate field.
+
+The dashboard counts measurements recorded with no data separately from indicators with zero recorded measurements. Individual reporting-period gaps are not inferred from an indicator's frequency. Linked event and CAPA counts require organization-scoped Quality Event read access. Indicator history groups observations by end month, quarter or year and preserves the original numerator, denominator and classification.
