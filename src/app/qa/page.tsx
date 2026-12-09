@@ -2,10 +2,21 @@ import { z } from "zod";
 import Link from "next/link";
 import {cookies} from "next/headers";
 import {redirect} from "next/navigation";
+import {NextRequest} from "next/server";
+import {authenticateRequest, AuthenticationRequiredError} from "@/lib/security/authenticated-request";
+import {evaluateAuthorization} from "@/lib/security/authorization";
 import {QaPlanWorkspace} from "@/components/qa-plan-workspace";
 export const dynamic="force-dynamic";
 export default async function QaPage({searchParams}:{searchParams:Promise<{planId?:string|string[]}>}){
- if(!(await cookies()).get("qms_session")?.value)redirect("/login");
+ const token=(await cookies()).get("qms_session")?.value;
+ if(!token)redirect("/login");
+ const request=new NextRequest("http://localhost/qa");
+ request.cookies.set("qms_session",token);
+ const context=await authenticateRequest(request).catch(error=>{
+   if(error instanceof AuthenticationRequiredError)redirect("/login");
+   throw error;
+ });
+ if(!evaluateAuthorization(context,{organizationId:context.organizationId,permission:"qa.read"}).allowed)redirect("/");
  const planId=z.uuid().safeParse((await searchParams).planId).data?.toLowerCase();
  return <main><nav className="client-billing-navigation" aria-label="Return to QMS"><Link href="/">Return to QMS dashboard</Link></nav><QaPlanWorkspace key={planId} initialPlanId={planId}/></main>;
 }
