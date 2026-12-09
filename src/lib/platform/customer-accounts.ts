@@ -1,4 +1,5 @@
 import { Prisma } from "@prisma/client";
+import { countOccupiedSeats } from "../billing/occupied-seats";
 import { db } from "../db";
 import {
   evaluatePlatformAuthorization,
@@ -461,6 +462,21 @@ async function activateEnrolledLaboratory(
   `);
   if (!administrator) {
     throw new CustomerAccountValidationError("Complete first administrator enrollment before activating the laboratory");
+  }
+  const active = await tx.$queryRaw<Array<{ fullUsers: number | null }>>`
+    SELECT COALESCE(s."contractIncludedFullUsers", pv."includedFullUsers") AS "fullUsers"
+    FROM "Subscription" s JOIN "PlanVersion" pv ON pv."id" = s."planVersionId"
+    WHERE s."customerAccountId" = ${customerAccountId}::uuid AND s."status" = 'ACTIVE'
+      AND s."startsAt" <= CURRENT_TIMESTAMP AND (s."endsAt" IS NULL OR s."endsAt" > CURRENT_TIMESTAMP)
+    ORDER BY s."id"
+    FOR SHARE OF s
+  `;
+  if (active.length > 1) {
+    throw new CustomerAccountValidationError("Resolve the overlapping active subscriptions before activating the laboratory");
+  }
+  const allowance = active[0]?.fullUsers;
+  if (allowance != null && await countOccupiedSeats(tx, customerAccountId, "FULL") > allowance) {
+    throw new CustomerAccountValidationError("The active subscription needs an allowance that covers the laboratory's full users before activation");
   }
   await tx.organization.update({ where: { id: organizationId }, data: { active: true } });
 }

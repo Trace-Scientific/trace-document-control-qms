@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { NextRequest, type NextResponse } from "next/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { POST as changeCustomerStatus } from "@/app/api/platform/customers/[customerAccountId]/status/route";
+import { PATCH as changeSubscriptionStatus } from "@/app/api/platform/subscriptions/[subscriptionId]/route";
 import { GET as readAdministration } from "@/app/api/admin/route";
-import { PATCH as updateCapacity } from "@/app/api/platform/subscriptions/[subscriptionId]/capacity/route";
+import { GET as readCapacity, PATCH as updateCapacity } from "@/app/api/platform/subscriptions/[subscriptionId]/capacity/route";
 import { POST as administer } from "@/app/api/admin/commands/route";
 import { PATCH as bulkClassify } from "@/app/api/platform/customers/[customerAccountId]/licenses/bulk/route";
 import { GET as download } from "@/app/api/billing/download/route";
@@ -15,6 +17,9 @@ import { db } from "@/lib/db";
 import { authenticateRequest, AuthenticationRequiredError } from "@/lib/security/authenticated-request";
 import { authenticatePlatformRequest, PlatformAuthenticationRequiredError } from "./authenticated-request";
 import type { PlatformAuthorizationContext } from "./authorization";
+import { CustomerAccountService } from "./customer-accounts";
+import { issueAdministratorEnrollment } from "./administrator-enrollment";
+import { redeemAdministratorEnrollment } from "./redeem-administrator-enrollment";
 import { SubscriptionCatalogService } from "./subscriptions";
 
 vi.mock("./authenticated-request", async importOriginal => ({
@@ -137,7 +142,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     `;
     expect(identity).toEqual({ name: "trace_qms_integration_test", username: "trace_qms_test" });
     await platformActor("proposer", ["platform.subscription.manage", "platform.subscription.read"]);
-    reviewer = await platformActor("reviewer", ["platform.subscription.manage", "platform.subscription.read"]);
+    reviewer = await platformActor("reviewer", ["platform.subscription.manage", "platform.subscription.read", "platform.organization.manage"]);
     await platformActor("viewer", ["platform.subscription.read"]);
     vi.mocked(authenticatePlatformRequest).mockImplementation(async request => {
       const actor = platformActors.get(request.headers.get("x-test-actor") ?? "");
@@ -350,6 +355,99 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const zeroAllowance = await createSite(zero.customerAccountId);
     expect(zeroAllowance.status).toBe(409);
     await expect(zeroAllowance.json()).resolves.toMatchObject({ error: expect.stringContaining("Site allowance reached") });
+  });
+
+  it("preserves a pending contract when activation would exceed the full-user allowance", async () => {
+    const { customerAccountId, subscriptionId, planVersionId, params } = await customer(0);
+    await db.$executeRaw`UPDATE "Subscription" SET "status" = 'PENDING' WHERE "id" = ${subscriptionId}::uuid`;
+    const actor = labActors.get(customerAccountId)!;
+    await db.user.update({ where: { id: actor.userId }, data: { status: "LOCKED" } });
+
+    const activateContract = (expectedLockVersion: number) => changeSubscriptionStatus(req("/subscription", "reviewer", {
+      toStatus: "ACTIVE", expectedLockVersion, reason,
+    }, "PATCH"), params);
+    const denied = await activateContract(0);
+    expect(denied.status).toBe(409);
+    await expect(denied.json()).resolves.toMatchObject({ error: expect.stringContaining("below the laboratory's occupied seats") });
+    const [stored] = await db.$queryRaw<Array<{ status: string; lockVersion: number }>>`
+      SELECT "status"::text, "lockVersion" FROM "Subscription" WHERE "id" = ${subscriptionId}::uuid
+    `;
+    expect(stored).toEqual({ status: "PENDING", lockVersion: 0 });
+    const [audit] = await db.$queryRaw<Array<{ count: number }>>`
+      SELECT COUNT(*)::int AS count FROM "PlatformAuditEvent" WHERE "entityId" = ${subscriptionId}::uuid
+    `;
+    expect(audit.count).toBe(0);
+
+    const view = await data<{ effectiveFullUsers: number; includedFullUsers: number | null }>(
+      await readCapacity(req("/capacity", "reviewer"), params), 200,
+    );
+    expect(view).toMatchObject({ effectiveFullUsers: 0, includedFullUsers: null });
+    const directEdit = await updateCapacity(req("/capacity", "reviewer", {
+      includedSites: null, includedLimitedUsers: null, includedFullUsers: 1, expectedLockVersion: 0, reason,
+    }, "PATCH"), params);
+    expect(directEdit.status).toBe(409);
+    await expect(directEdit.json()).resolves.toMatchObject({ error: expect.stringContaining("Replace the pending subscription") });
+
+    await service.transitionSubscription(reviewer, { subscriptionId, toStatus: "CANCELLED", expectedLockVersion: 0, reason });
+    const replacement = await service.createSubscription(reviewer, {
+      customerAccountId, planVersionId, startsAt: month(-1), contractIncludedFullUsers: 1, reason,
+    });
+    expect(await service.transitionSubscription(reviewer, {
+      subscriptionId: replacement.id, toStatus: "ACTIVE", expectedLockVersion: replacement.lockVersion, reason,
+    })).toMatchObject({ status: "ACTIVE" });
+  });
+
+  it("stages the first administrator and holds laboratory activation until the subscription covers the seat", async () => {
+    const { planVersionId } = await customer(0);
+    const accounts = new CustomerAccountService();
+    const code = `uat-${randomUUID()}`;
+    const prospect = await accounts.create(reviewer, {
+      accountCode: code, legalName: "Synthetic onboarding site", displayName: "Synthetic onboarding site", reason,
+    });
+    const onboarding = await accounts.transitionStatus(reviewer, {
+      customerAccountId: prospect.id, expectedLockVersion: prospect.lockVersion, toStatus: "ONBOARDING", reason,
+    });
+    const linked = await accounts.provisionInactiveOrganization(reviewer, {
+      customerAccountId: onboarding.id, expectedLockVersion: onboarding.lockVersion, loginCode: code, reason,
+    });
+    if (!linked.organizationId) throw new Error("Synthetic laboratory was not provisioned");
+    const contract = await service.createSubscription(reviewer, {
+      customerAccountId: linked.id, planVersionId, startsAt: month(-1), reason,
+    });
+    const active = await service.transitionSubscription(reviewer, {
+      subscriptionId: contract.id, toStatus: "ACTIVE", expectedLockVersion: contract.lockVersion, reason,
+    });
+    const email = `${code}@example.invalid`;
+    const invitation = await issueAdministratorEnrollment(reviewer, {
+      customerAccountId: linked.id, expectedLockVersion: linked.lockVersion, email, firstName: "Synthetic",
+      lastName: "Administrator", reason, replaceOutstanding: false, expectedInvitationId: null,
+    });
+    expect(await redeemAdministratorEnrollment(invitation.token, randomUUID())).toBe(true);
+    const [administrator] = await db.$queryRaw<Array<{ licenseClass: string }>>`
+      SELECT "commercialLicenseClass" AS "licenseClass" FROM "User"
+      WHERE "organizationId" = ${linked.organizationId}::uuid AND "email" = ${email}
+    `;
+    expect(administrator.licenseClass).toBe("FULL");
+
+    const activateLaboratory = () => changeCustomerStatus(req("/status", "reviewer", {
+      toStatus: "ACTIVE", activateOrganization: true, expectedLockVersion: linked.lockVersion, reason,
+    }), { params: Promise.resolve({ customerAccountId: linked.id }) });
+    const blocked = await activateLaboratory();
+    expect(blocked.status).toBe(409);
+    await expect(blocked.json()).resolves.toMatchObject({ error: expect.stringContaining("allowance that covers") });
+    expect(await db.organization.findUniqueOrThrow({ where: { id: linked.organizationId } })).toMatchObject({ active: false });
+
+    await service.transitionSubscription(reviewer, {
+      subscriptionId: active.id, toStatus: "CANCELLED", expectedLockVersion: active.lockVersion, reason,
+    });
+    const replacement = await service.createSubscription(reviewer, {
+      customerAccountId: linked.id, planVersionId, startsAt: month(-1), contractIncludedFullUsers: 1, reason,
+    });
+    await service.transitionSubscription(reviewer, {
+      subscriptionId: replacement.id, toStatus: "ACTIVE", expectedLockVersion: replacement.lockVersion, reason,
+    });
+    expect(await data<{ status: string }>(await activateLaboratory(), 200)).toMatchObject({ status: "ACTIVE" });
+    expect(await db.organization.findUniqueOrThrow({ where: { id: linked.organizationId } })).toMatchObject({ active: true });
   });
 
   it("reconciles current and overdue balances by currency and authorizes direct downloads", async () => {

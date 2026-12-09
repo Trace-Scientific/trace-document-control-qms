@@ -1,3 +1,4 @@
+import { countOccupiedSeats } from "../billing/occupied-seats";
 import { amendmentPeriodPrice } from "../billing/amendment-pricing";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
@@ -865,6 +866,15 @@ export class SubscriptionCatalogService {
     validateReason(input.reason);
 
     return db.$transaction(async (tx) => {
+      if (input.toStatus === "ACTIVE") {
+        // Use the same organization-first lock as laboratory user creation.
+        await tx.$queryRaw`
+          SELECT o."id" FROM "Subscription" s
+          JOIN "CustomerAccount" a ON a."id" = s."customerAccountId"
+          JOIN "Organization" o ON o."id" = a."organizationId"
+          WHERE s."id" = ${input.subscriptionId}::uuid FOR UPDATE OF o
+        `;
+      }
       const existingRows = await tx.$queryRaw<SubscriptionRecord[]>(Prisma.sql`
         SELECT "id", "customerAccountId", "planVersionId", "commercialProposalId", "predecessorSubscriptionId", "status"::text AS "status", "startsAt", "endsAt", "lockVersion", "createdAt", "updatedAt"
         FROM "Subscription" WHERE "id" = ${input.subscriptionId}::uuid FOR UPDATE
@@ -883,6 +893,18 @@ export class SubscriptionCatalogService {
         }
         const activePlans = await tx.$queryRaw<{ ok: boolean }[]>(Prisma.sql`SELECT true AS "ok" FROM "PlanVersion" WHERE "id" = ${nextPlanVersionId}::uuid AND "status" = 'ACTIVE'`);
         if (activePlans.length !== 1) throw new SubscriptionValidationError("Replacement plan version must be active");
+      }
+
+      if (input.toStatus === "ACTIVE") {
+        const [terms] = await tx.$queryRaw<Array<{ fullUsers: number | null }>>`
+          SELECT COALESCE(s."contractIncludedFullUsers", pv."includedFullUsers") AS "fullUsers"
+          FROM "Subscription" s JOIN "PlanVersion" pv ON pv."id" = ${nextPlanVersionId}::uuid
+          WHERE s."id" = ${existing.id}::uuid AND s."startsAt" <= CURRENT_TIMESTAMP
+            AND (s."endsAt" IS NULL OR s."endsAt" > CURRENT_TIMESTAMP)
+        `;
+        if (terms?.fullUsers != null && await countOccupiedSeats(tx, existing.customerAccountId, "FULL") > terms.fullUsers) {
+          throw new SubscriptionValidationError("The subscription's full-user allowance is below the laboratory's occupied seats");
+        }
       }
 
       const rows = await tx.$queryRaw<SubscriptionRecord[]>(Prisma.sql`

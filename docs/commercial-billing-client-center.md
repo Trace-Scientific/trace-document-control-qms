@@ -22,6 +22,12 @@ Platform administrators can cancel an approved amendment before activation. They
 
 Cancellation leaves the active capacity and price in place. It releases the invoice draft hold associated with that approval. A subscription can have one outstanding approved amendment at a time. Resolve earlier approvals before approving a replacement. Activation requires a complete billing period, continuity with previously activated terms and reconciliation of any affected non-void invoice.
 
+## Full-user capacity at activation
+
+Initial administrator enrollment stages a full-user account. The laboratory stays inactive until platform activation. If an effective subscription already has a full-user allowance, activating the newly provisioned laboratory checks that allowance against occupied seats. Activating or restoring a subscription that takes effect immediately also checks its recorded or inherited full-user allowance. Active, pending and locked full users count toward both checks.
+
+If the allowance is too low, the platform records no activation. Review the effective allowance in **Subscriptions & entitlements → Contracted capacity**. Replace a pending contract with one that covers the agreed seats. Use the approved seat amendment workflow to add seats to an active contract, or prepare a replacement contract. Retry the activation once the applicable allowance covers current usage. Scheduled contracts and laboratories still preparing a subscription keep their setup workflow.
+
 ## Contracted site capacity
 
 Laboratory administrators see active site usage alongside the contracted allowance in **Administration → Organization**. Creating a site uses one available place. Inactive sites preserve their history and do not consume capacity. Concurrent additions count against the same allowance. An authorized platform administrator can update the allowance through the existing audited capacity editor.

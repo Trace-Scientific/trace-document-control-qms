@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+import { countOccupiedSeats } from "./occupied-seats";
 import { SubscriptionConflictError } from "../platform/subscriptions";
 
 type License = "FULL" | "LIMITED" | "NON_BILLABLE" | null;
@@ -22,10 +23,6 @@ export async function requireLicenseCapacity(tx: Prisma.TransactionClient, accou
   if (limits.length !== 1) throw new SubscriptionConflictError();
   const allowance = target === "FULL" ? limits[0].full : limits[0].limited;
   if (allowance === null) throw new SubscriptionConflictError();
-  const [usage] = await tx.$queryRaw<Array<{used:number}>>`
-    SELECT COUNT(*)::int AS used FROM "User" u JOIN "CustomerAccount" a ON a."organizationId"=u."organizationId"
-    WHERE a."id"=${accountId}::uuid AND u."status" IN ('ACTIVE','PENDING','LOCKED')
-      AND COALESCE(u."commercialLicenseClass",'FULL')=${target}
-  `;
-  if (usage.used >= allowance) throw new SubscriptionConflictError();
+  const used = await countOccupiedSeats(tx, accountId, target);
+  if (used >= allowance) throw new SubscriptionConflictError();
 }

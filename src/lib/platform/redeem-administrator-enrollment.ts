@@ -36,6 +36,10 @@ export async function redeemAdministratorEnrollment(token:string,password:string
       if(rows.length!==1)return false;
       const invitation=rows[0],organizationId=candidate.organizationId;
       const user=await tx.user.create({data:{organizationId,email:invitation.email,firstName:invitation.firstName,lastName:invitation.lastName,status:"ACTIVE"}});
+      await tx.$executeRaw`
+        UPDATE "User" SET "commercialLicenseClass" = 'FULL'
+        WHERE "id" = ${user.id}::uuid AND "organizationId" = ${organizationId}::uuid
+      `;
       await tx.credential.create({data:{organizationId,userId:user.id,passwordHash}});
       const role=await tx.role.create({data:{organizationId,name:"System Administrator",description:"Initial controlled administrator",systemRole:true}});
       for(const key of permissions){
@@ -43,7 +47,7 @@ export async function redeemAdministratorEnrollment(token:string,password:string
         await tx.rolePermission.create({data:{roleId:role.id,permissionId:permission.id}});
       }
       await tx.userRole.create({data:{organizationId,userId:user.id,roleId:role.id,assignedBy:user.id}});
-      await tx.auditEvent.create({data:{organizationId,actorUserId:user.id,action:"BOOTSTRAP_ADMIN_CREATED",entityType:"User",entityId:user.id,reason:"Controlled first-administrator enrollment",metadata:{enrollmentId:invitation.id,role:role.name}}});
+      await tx.auditEvent.create({data:{organizationId,actorUserId:user.id,action:"BOOTSTRAP_ADMIN_CREATED",entityType:"User",entityId:user.id,reason:"Controlled first-administrator enrollment",metadata:{enrollmentId:invitation.id,role:role.name,licenseClass:"FULL"}}});
       return true;
     },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable});
   }catch(error){
