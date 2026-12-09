@@ -16,7 +16,7 @@ export async function GET(request:NextRequest,{params}:Params){
  const context=await authenticatePlatformRequest(request);
  requirePlatformAuthorization(context,{permission:"platform.subscription.read"});
  const id=z.string().uuid().parse((await params).subscriptionId);
- const data=await db.$queryRaw`SELECT a.*,d."decision",d."actorIdentityId" AS "decidedByIdentityId",d."createdAt" AS "decidedAt" FROM "SubscriptionSeatAmendment" a LEFT JOIN "SubscriptionSeatAmendmentDecision" d ON d."amendmentId"=a."id" WHERE a."subscriptionId"=${id}::uuid ORDER BY a."createdAt" DESC LIMIT 100`;
+ const data=await db.$queryRaw`SELECT a.*,d."decision",d."actorIdentityId" AS "decidedByIdentityId",d."createdAt" AS "decidedAt",x."createdAt" AS "activatedAt" FROM "SubscriptionSeatAmendment" a LEFT JOIN "SubscriptionSeatAmendmentDecision" d ON d."amendmentId"=a."id" LEFT JOIN "SubscriptionSeatAmendmentActivation" x ON x."amendmentId"=a."id" WHERE a."subscriptionId"=${id}::uuid ORDER BY a."createdAt" DESC LIMIT 100`;
  return NextResponse.json({data},{headers});
  }catch(e){return respondSubscriptionError(e);}
 }
