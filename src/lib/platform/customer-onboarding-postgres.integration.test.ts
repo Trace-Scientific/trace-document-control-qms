@@ -1,6 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { NextRequest, type NextResponse } from "next/server";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { GET as listInventory, POST as createMaterial } from "@/app/api/inventory/materials/route";
+import { GET as listLaboratoryMethods } from "@/app/api/laboratory/tests-methods/route";
+import { GET as listProficiencyPrograms } from "@/app/api/laboratory/proficiency-testing/route";
+import { GET as listValidationProjects } from "@/app/api/laboratory/validation/route";
+import { GET as readQaCapabilities } from "@/app/api/qa/capabilities/route";
+import { GET as listManagementReviews } from "@/app/api/audits/management-reviews/route";
+import { GET as clientBilling } from "@/app/api/billing/subscription/route";
 import { POST as login } from "@/app/api/auth/login/route";
 import { POST as createCustomer } from "@/app/api/platform/customers/route";
 import { GET as getOnboarding } from "@/app/api/platform/customers/[customerAccountId]/onboarding/route";
@@ -172,11 +179,17 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
     await catalog.setDraftPlanFeature(context, {
       planVersionId: version.id, featureId: legacyFeature.id, enabled: true, reason,
     });
+    for (const [key, name] of [["laboratory_operations", "Laboratory operations"], ["quality_events", "Quality"]]) {
+      const feature = await catalog.createFeature(context, { productId: product.id, key, name, reason });
+      await activateFeature(context, { featureId: feature.id, reason });
+      await catalog.setDraftPlanFeature(context, { planVersionId: version.id, featureId: feature.id, enabled: true, reason });
+    }
     await catalog.activatePlanVersion(context, { planVersionId: version.id, reason, businessApprovalReason: reason });
     await expect(activateFeature(context, { featureId: legacyFeature.id, reason }))
       .rejects.toThrow("no enabled references on active plan versions");
     const subscription = await dataFrom<{ id: string; status: string }>(await createSubscription(request("/api/platform/subscriptions", session, {
-      customerAccountId: customer.id, planVersionId: version.id, startsAt: new Date().toISOString(), reason,
+      customerAccountId: customer.id, planVersionId: version.id, startsAt: new Date().toISOString(),
+      endsAt: new Date(Date.now() + 86400000).toISOString(), reason,
     })), 201);
     expect(subscription).toMatchObject({ status: "PENDING", customerAccountId: customer.id, planVersionId: version.id });
 
@@ -202,7 +215,10 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
     expect(activation).toMatchObject({
       status: "ACTIVE", lockVersion: linked.lockVersion + 1, organizationId: linkedOrganization.id,
     });
-    expect((await login(request("/api/auth/login", undefined, administratorLogin))).status).toBe(200);
+    const administratorSignIn = await login(request("/api/auth/login", undefined, administratorLogin));
+    expect(administratorSignIn.status).toBe(200);
+    const administratorSession = administratorSignIn.cookies.get("qms_session")?.value;
+    expect(administratorSession).toBeTruthy();
     expect(await onboardingProgress()).toMatchObject({
       customerStatus: "ACTIVE", laboratoryActive: true, administratorEnrollment: "COMPLETED",
       subscription: "PENDING", laboratorySignInRecorded: true, activeSites: 0, activeDepartments: 0,
@@ -226,6 +242,40 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
         AND "metadata"->>'toStatus' = 'ACTIVE'
     `;
     expect(activationAudit.organizationId).toBe(linkedOrganization.id);
+
+    const moduleRoutes = [
+      [listInventory, "/api/inventory/materials"],
+      [listLaboratoryMethods, "/api/laboratory/tests-methods"],
+      [listProficiencyPrograms, "/api/laboratory/proficiency-testing"],
+      [listValidationProjects, "/api/laboratory/validation"],
+      [readQaCapabilities, "/api/qa/capabilities"],
+      [listManagementReviews, "/api/audits/management-reviews"],
+    ] as const;
+    const checkModuleAccess = async (status: number) => {
+      for (const [handler, route] of moduleRoutes) {
+        expect((await handler(request(route, administratorSession))).status, route).toBe(status);
+      }
+    };
+    await checkModuleAccess(403);
+    const currentContract = await catalog.transitionSubscription(context, {
+      subscriptionId: subscription.id, toStatus: "ACTIVE", expectedLockVersion: 0, reason,
+    });
+    await checkModuleAccess(200);
+    expect(await dataFrom(await readQaCapabilities(request("/api/qa/capabilities", administratorSession)), 200))
+      .toMatchObject({ canManage: true, canApprove: false });
+    expect(await dataFrom(await listManagementReviews(request("/api/audits/management-reviews", administratorSession)), 200))
+      .toMatchObject({ canManage: true });
+    expect(await dataFrom(await listValidationProjects(request("/api/laboratory/validation", administratorSession)), 200))
+      .toMatchObject({ catalog: { tests: [], methods: [], versions: [] } });
+    expect((await clientBilling(request("/api/billing/subscription", administratorSession))).status).toBe(403);
+    expect((await getPlatformContext(request("/api/platform/me", administratorSession))).status).toBe(401);
+    const material = { materialNumber: "UAT-STARTER-001", name: "Synthetic onboarding material" };
+    expect(await dataFrom(await createMaterial(request("/api/inventory/materials", administratorSession, material)), 201))
+      .toMatchObject(material);
+    await catalog.transitionSubscription(context, {
+      subscriptionId: currentContract.id, toStatus: "SUSPENDED", expectedLockVersion: currentContract.lockVersion, reason,
+    });
+    await checkModuleAccess(403);
 
     const packageVersion = await catalog.createPlanVersion(context, { planId: plan.id, reason });
     const packagePath = `/api/platform/catalog/plan-versions/${packageVersion.id}/commercial-terms`;

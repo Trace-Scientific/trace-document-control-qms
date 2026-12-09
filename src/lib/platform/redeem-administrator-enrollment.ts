@@ -3,8 +3,20 @@ import { randomBytes, scryptSync } from "node:crypto";
 import { db } from "../db";
 import { hashAdministratorEnrollmentToken,isAdministratorEnrollmentToken } from "./administrator-enrollment-token";
 
-// Explicit tenant-only baseline; never derive grants from platform roles.
-const permissions=["administration.manage","audit.read","document.read","document.create","document.revise","document.submit","document.review","document.review.complete","document.review.manage","document.approve","document.make_effective","document.retire","document.distribute","document.acknowledge","document.export","document.delete","record.read","record.create","record.archive","record.export","personnel.read","personnel.manage","training.read","training.manage","quality_event.read","quality_event.manage","equipment.read","equipment.manage","notification.manage","report.read","report.manage","report.export","integration.manage"];
+// Enrollment assigns a tenant role. Commercial entitlements still filter its
+// module permissions when the administrator signs in and opens a workspace.
+const permissions = [
+  "administration.manage", "audit.read",
+  "document.read", "document.create", "document.revise", "document.submit", "document.review",
+  "document.review.complete", "document.review.manage", "document.approve", "document.make_effective",
+  "document.retire", "document.distribute", "document.acknowledge", "document.export", "document.delete",
+  "record.read", "record.create", "record.archive", "record.export",
+  "personnel.read", "personnel.manage", "training.read", "training.manage",
+  "quality_event.read", "quality_event.manage", "qa.read", "qa.manage",
+  "management_review.read", "management_review.manage",
+  "equipment.read", "equipment.manage", "inventory.read", "inventory.manage", "lab_test.read", "lab_test.manage",
+  "notification.manage", "report.read", "report.manage", "report.export", "integration.manage",
+];
 
 export async function redeemAdministratorEnrollment(token:string,password:string):Promise<boolean>{
   if(!isAdministratorEnrollmentToken(token)||password.length<12||password.length>256)return false;

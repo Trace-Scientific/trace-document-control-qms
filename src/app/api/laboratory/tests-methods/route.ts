@@ -14,7 +14,11 @@ const schema=z.discriminatedUnion("action",[
 
 export async function GET(request:NextRequest){
   try{const context=await authenticateRequest(request);return NextResponse.json({data:await service.list(context,context.organizationId)});}
-  catch(error){if(error instanceof AuthenticationRequiredError)return NextResponse.json({error:"Authentication required"},{status:401});return NextResponse.json({error:"Unable to load laboratory tests and methods"},{status:500});}
+  catch(error){
+    if(error instanceof AuthenticationRequiredError)return NextResponse.json({error:"Authentication required"},{status:401});
+    if(error instanceof Error&&error.message==="Access denied")return NextResponse.json({error:"Access denied"},{status:403});
+    return NextResponse.json({error:"Unable to load laboratory tests and methods"},{status:500});
+  }
 }
 
 export async function POST(request:NextRequest){
