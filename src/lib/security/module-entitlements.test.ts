@@ -29,6 +29,20 @@ describe("commercial module permission filtering", () => {
       .toEqual(["qa.read", "audit.manage", "billing.read"]);
     expect(resolve).toHaveBeenCalledTimes(2);
   });
+  it.each([
+    ["document.read", "document_control"],
+    ["personnel.manage", "personnel"],
+    ["training.read", "training"],
+    ["record.archive", "records"],
+    ["report.manage", "reporting_analytics"],
+  ])("maps %s to %s", (permission, module) => {
+    expect(moduleForPermission(permission)).toBe(module);
+  });
+  it("keeps administration and billing available without optional modules", async () => {
+    const permissions = ["document.read", "personnel.read", "training.manage", "record.read", "report.read", "administration.manage", "billing.read"];
+    expect(await filterLicensedPermissions(permissions, value => value, true, async module => module === "document_control"))
+      .toEqual(["document.read", "administration.manage", "billing.read"]);
+  });
   it("removes unlicensed grants while preserving billing", async () => {
     const resolve = vi.fn(async () => false);
     expect(await filterLicensedPermissions(grants, key, true, resolve)).toEqual([grants[2]]);
