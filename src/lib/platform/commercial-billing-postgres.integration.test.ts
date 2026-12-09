@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { NextRequest, type NextResponse } from "next/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { GET as getOnboarding } from "@/app/api/platform/customers/[customerAccountId]/onboarding/route";
 import { POST as changeCustomerStatus } from "@/app/api/platform/customers/[customerAccountId]/status/route";
 import { PATCH as changeSubscriptionStatus } from "@/app/api/platform/subscriptions/[subscriptionId]/route";
 import { GET as readAdministration } from "@/app/api/admin/route";
@@ -142,8 +143,9 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     `;
     expect(identity).toEqual({ name: "trace_qms_integration_test", username: "trace_qms_test" });
     await platformActor("proposer", ["platform.subscription.manage", "platform.subscription.read"]);
-    reviewer = await platformActor("reviewer", ["platform.subscription.manage", "platform.subscription.read", "platform.organization.manage"]);
+    reviewer = await platformActor("reviewer", ["platform.subscription.manage", "platform.subscription.read", "platform.organization.manage", "platform.organization.read"]);
     await platformActor("viewer", ["platform.subscription.read"]);
+    await platformActor("customer-viewer", ["platform.organization.read"]);
     vi.mocked(authenticatePlatformRequest).mockImplementation(async request => {
       const actor = platformActors.get(request.headers.get("x-test-actor") ?? "");
       if (!actor) throw new PlatformAuthenticationRequiredError();
@@ -429,6 +431,13 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     `;
     expect(administrator.licenseClass).toBe("FULL");
 
+    const onboardingParams = { params: Promise.resolve({ customerAccountId: linked.id }) };
+    const progress = (actor: string) => getOnboarding(req("/onboarding", actor), onboardingParams)
+      .then(response => data<Record<string, unknown>>(response, 200));
+    expect(await progress("reviewer")).toMatchObject({
+      subscription: "ACTIVE", fullUserCapacity: { occupied: 1, allowance: 0 }, laboratoryActive: false,
+    });
+    expect(await progress("customer-viewer")).toMatchObject({ subscription: null, fullUserCapacity: null });
     const activateLaboratory = () => changeCustomerStatus(req("/status", "reviewer", {
       toStatus: "ACTIVE", activateOrganization: true, expectedLockVersion: linked.lockVersion, reason,
     }), { params: Promise.resolve({ customerAccountId: linked.id }) });
@@ -448,6 +457,15 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     });
     expect(await data<{ status: string }>(await activateLaboratory(), 200)).toMatchObject({ status: "ACTIVE" });
     expect(await db.organization.findUniqueOrThrow({ where: { id: linked.organizationId } })).toMatchObject({ active: true });
+    expect(await progress("reviewer")).toMatchObject({
+      subscription: "ACTIVE", fullUserCapacity: { occupied: 1, allowance: 1 }, laboratoryActive: true,
+    });
+    const suspended = await service.transitionSubscription(reviewer, {
+      subscriptionId: replacement.id, toStatus: "SUSPENDED", expectedLockVersion: replacement.lockVersion + 1, reason,
+    });
+    expect(suspended.status).toBe("SUSPENDED");
+    expect(await progress("reviewer")).toMatchObject({ subscription: "SUSPENDED", fullUserCapacity: null });
+
   });
 
   it("reconciles current and overdue balances by currency and authorizes direct downloads", async () => {

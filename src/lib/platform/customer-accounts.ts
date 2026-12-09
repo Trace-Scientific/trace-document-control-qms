@@ -43,7 +43,8 @@ export interface CustomerOnboardingProgress {
   laboratorySignInRecorded: boolean;
   activeSites: number;
   activeDepartments: number;
-  subscription: "ACTIVE" | "PENDING" | "NONE" | null;
+  subscription: "ACTIVE" | "PENDING" | "SUSPENDED" | "CONFLICT" | "NONE" | null;
+  fullUserCapacity: { occupied: number; allowance: number | null } | null;
   billingContactsRecorded: boolean | null;
 }
 
@@ -151,10 +152,9 @@ export class CustomerAccountService {
         (SELECT COUNT(*)::int FROM "Site" WHERE "organizationId" = o."id" AND "active") AS "activeSites",
         (SELECT COUNT(*)::int FROM "Department" WHERE "organizationId" = o."id" AND "active") AS "activeDepartments",
         CASE WHEN ${canReadSubscriptions} THEN
-          CASE WHEN EXISTS (
-            SELECT 1 FROM "Subscription" s WHERE s."customerAccountId" = ca."id" AND s."status" = 'ACTIVE'
-              AND s."startsAt" <= CURRENT_TIMESTAMP AND (s."endsAt" IS NULL OR s."endsAt" > CURRENT_TIMESTAMP)
-          ) THEN 'ACTIVE'
+          CASE WHEN current_contracts."activeCount" > 1 THEN 'CONFLICT'
+          WHEN current_contracts."activeCount" = 1 THEN 'ACTIVE'
+          WHEN current_contracts."suspendedCount" > 0 THEN 'SUSPENDED'
           WHEN EXISTS (
             SELECT 1 FROM "Subscription" s WHERE s."customerAccountId" = ca."id"
               AND (s."status" = 'PENDING' OR (s."status" = 'ACTIVE' AND s."startsAt" > CURRENT_TIMESTAMP))
@@ -162,12 +162,29 @@ export class CustomerAccountService {
           ) THEN 'PENDING'
           ELSE 'NONE' END
         END AS subscription,
+        CASE WHEN ${canReadSubscriptions} AND current_contracts."activeCount" = 1 AND o."id" IS NOT NULL THEN
+          jsonb_build_object('allowance', current_contracts."fullUserAllowance", 'occupied', (
+            SELECT COUNT(*)::int FROM "User" u
+            WHERE u."organizationId" = o."id" AND u."status" IN ('ACTIVE','PENDING','LOCKED')
+              AND COALESCE(u."commercialLicenseClass", 'FULL') = 'FULL'
+          ))
+        END AS "fullUserCapacity",
         CASE WHEN ${canReadSubscriptions} THEN EXISTS (
           SELECT 1 FROM "ClientBillingContacts" c WHERE c."customerAccountId" = ca."id"
             AND jsonb_array_length(c."contacts") > 0
         ) END AS "billingContactsRecorded"
       FROM "CustomerAccount" ca
       LEFT JOIN "Organization" o ON o."id" = ca."organizationId"
+      LEFT JOIN LATERAL (
+        SELECT COUNT(*) FILTER (WHERE s."status" = 'ACTIVE') AS "activeCount",
+          COUNT(*) FILTER (WHERE s."status" = 'SUSPENDED') AS "suspendedCount",
+          MIN(COALESCE(s."contractIncludedFullUsers", pv."includedFullUsers"))
+            FILTER (WHERE s."status" = 'ACTIVE') AS "fullUserAllowance"
+        FROM "Subscription" s JOIN "PlanVersion" pv ON pv."id" = s."planVersionId"
+        WHERE ${canReadSubscriptions} AND s."customerAccountId" = ca."id"
+          AND s."status" IN ('ACTIVE','SUSPENDED') AND s."startsAt" <= CURRENT_TIMESTAMP
+          AND (s."endsAt" IS NULL OR s."endsAt" > CURRENT_TIMESTAMP)
+      ) current_contracts ON true
       LEFT JOIN LATERAL (
         SELECT CASE WHEN e."consumedAt" IS NOT NULL THEN 'COMPLETED'
           WHEN e."revokedAt" IS NOT NULL THEN 'REVOKED'

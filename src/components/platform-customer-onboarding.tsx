@@ -13,10 +13,15 @@ const enrollmentLabels = {
 const subscriptionLabels = {
   ACTIVE: "Active",
   PENDING: "Awaiting activation or start date",
+  SUSPENDED: "Suspended",
+  CONFLICT: "Multiple active subscriptions. Review the current contracts.",
   NONE: "Choose a plan in Subscriptions & entitlements",
 };
 
-export function PlatformCustomerOnboarding({ customerId }: { customerId: string }) {
+export function PlatformCustomerOnboarding({ customerId, onOpenSubscriptions }: {
+  customerId: string;
+  onOpenSubscriptions?: () => void;
+}) {
   const [progress, setProgress] = useState<CustomerOnboardingProgress | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
@@ -49,7 +54,18 @@ export function PlatformCustomerOnboarding({ customerId }: { customerId: string 
         ? "Create or link a laboratory" : progress.laboratoryActive ? "Active" : "Linked, awaiting activation"}</li>
       <li><strong>Administrator enrollment</strong> · {progress.administratorEnrollment
         ? enrollmentLabels[progress.administratorEnrollment] : "No invitation recorded"}</li>
-      {progress.subscription && <li><strong>Subscription</strong> · {subscriptionLabels[progress.subscription]}</li>}
+      {progress.subscription && <li>
+        <strong>Subscription</strong> · {subscriptionLabels[progress.subscription]}
+        {progress.fullUserCapacity && <p>
+          {progress.fullUserCapacity.occupied} occupied full-user {progress.fullUserCapacity.occupied === 1 ? "seat" : "seats"}
+          {progress.fullUserCapacity.allowance === null
+            ? " · contracted allowance unavailable"
+            : ` · ${progress.fullUserCapacity.allowance} included`}
+          {progress.fullUserCapacity.allowance !== null && progress.fullUserCapacity.occupied > progress.fullUserCapacity.allowance &&
+            <strong> · Above allowance</strong>}
+        </p>}
+        {onOpenSubscriptions && <button type="button" onClick={onOpenSubscriptions}>Open customer subscriptions</button>}
+      </li>}
       <li><strong>Customer status</strong> · {progress.customerStatus.replaceAll("_", " ").toLowerCase()}</li>
       <li><strong>Laboratory sign-in</strong> · {progress.laboratorySignInRecorded ? "Recorded" : "Awaiting first sign-in"}</li>
       {progress.billingContactsRecorded !== null && <li><strong>Billing contacts</strong> · {progress.billingContactsRecorded

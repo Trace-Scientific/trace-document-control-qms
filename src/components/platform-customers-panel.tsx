@@ -52,7 +52,13 @@ export function PlatformCustomersPanel({
   customers,
   canManage,
   onReload,
-}:{customers:CommercialCustomerAccount[];canManage:boolean;onReload:()=>Promise<void>}){
+  onOpenSubscriptions,
+}: {
+  customers: CommercialCustomerAccount[];
+  canManage: boolean;
+  onReload: () => Promise<void>;
+  onOpenSubscriptions?: (customerId: string) => void;
+}) {
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState<string|null>(null);
   const [notice,setNotice]=useState<string|null>(null);
@@ -307,7 +313,8 @@ export function PlatformCustomersPanel({
       <p>Contract: {customer.contractAt?new Date(customer.contractAt).toLocaleDateString():"Not set"} · Renewal: {customer.renewalAt?new Date(customer.renewalAt).toLocaleDateString():"Not set"}</p>
       <p>Onboarding charge: {money(customer.onboardingAmountCents)} · Discount: {discount(customer.discountBasisPoints)}</p>
       <p>Plan, billing cadence, subscription amount, enabled modules, and subscription status remain governed in Subscriptions & entitlements rather than duplicated here.</p>
-      <PlatformCustomerOnboarding customerId={customer.id} />
+      <PlatformCustomerOnboarding customerId={customer.id}
+        onOpenSubscriptions={onOpenSubscriptions && (() => onOpenSubscriptions(customer.id))} />
       {canManage&&customer.status!=="TERMINATED"?<button type="button" disabled={busy||refreshRequired||statusId!==null||provisioning!==null||linking!==null||creating||editing!==null} onClick={()=>editProfile(customer)}>Edit commercial profile</button>:null}
       {canManage&&!customer.organizationId&&customer.status!=="TERMINATED"?<button type="button" disabled={busy||refreshRequired||statusId!==null||provisioning!==null||creating||editing!==null||linking!==null} onClick={()=>void openLink(customer)}>Link existing organization</button>:null}
       {canManage&&!customer.organizationId&&["PROSPECT","ONBOARDING"].includes(customer.status)?<button type="button" disabled={busy||refreshRequired||statusId!==null||creating||editing!==null||linking!==null||provisioning!==null} onClick={()=>openProvision(customer)}>Create laboratory organization</button>:null}

@@ -51,11 +51,16 @@ function contractedTerms(form: FormData) {
   };
 }
 
-export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitlements}:{customers:Customer[];canManage:boolean;canManageEntitlements:boolean}){
+export function PlatformSubscriptionsPanel({ customers, canManage, canManageEntitlements, focusedCustomerId }: {
+  customers: Customer[];
+  canManage: boolean;
+  canManageEntitlements: boolean;
+  focusedCustomerId?: string;
+}) {
   const [plans,setPlans]=useState<Plan[]>([]);
   const [subscriptions,setSubscriptions]=useState<Subscription[]>([]);
   const [lifecycleFilter, setLifecycleFilter] = useState("ALL");
-  const [customerFilter, setCustomerFilter] = useState("");
+  const [customerFilter, setCustomerFilter] = useState(focusedCustomerId ?? "");
   const [inspectCustomerId, setInspectCustomerId] = useState("");
   const [inspection, setInspection] = useState<{customerAccountId:string;evaluatedAt:string;modules:Array<{featureKey:string;name:string;entitled:boolean;source:string;subscriptionId:string|null;planVersionId:string|null}>}|null>(null);
   const [inspecting, setInspecting] = useState(false);
@@ -78,7 +83,7 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
   const [error,setError]=useState<string|null>(null);
   const [notice,setNotice]=useState<string|null>(null);
   const [busy,setBusy]=useState(false);
-  const [selectedCustomerId, setSelectedCustomerId] = useState("");
+  const [selectedCustomerId, setSelectedCustomerId] = useState(focusedCustomerId ?? "");
   const [selectedPlanVersionId, setSelectedPlanVersionId] = useState("");
   const [customTerms, setCustomTerms] = useState(false);
   const [useApprovedProposal, setUseApprovedProposal] = useState(false);
@@ -186,7 +191,7 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
       confirmation: `Pending subscription created for ${selectedCustomer.displayName}.`,
       onSaved: () => {
         form.reset();
-        setSelectedCustomerId("");
+        setSelectedCustomerId(focusedCustomerId ?? "");
         setSelectedPlanVersionId("");
         setCustomTerms(false);
         setUseApprovedProposal(false);
@@ -252,12 +257,14 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
   }
 
   return <div className={styles.grid}>
-    <PlatformCatalogAdministrationPanel canManage={canManage} />
-    <PlatformPricingAnalysisPanel canManage={canManage} />
-    <TraceQmsQuotePanel onUseApprovedProposal={canManage ? (id) => {
-      setUseApprovedProposal(true);
-      setApprovedProposalId(id);
-    } : undefined} />
+    {!focusedCustomerId && <>
+      <PlatformCatalogAdministrationPanel canManage={canManage} />
+      <PlatformPricingAnalysisPanel canManage={canManage} />
+      <TraceQmsQuotePanel onUseApprovedProposal={canManage ? (id) => {
+        setUseApprovedProposal(true);
+        setApprovedProposalId(id);
+      } : undefined} />
+    </>}
     <article className={styles.card}>
       <h3>Active plan versions</h3>
       <p>Pricing and allowances come from immutable activated plan versions. Existing subscriptions remain pinned to their contracted version.</p>
@@ -274,7 +281,7 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
               <p>{renewal?.customerName} · Starts {renewal?.endsAt ? new Date(renewal.endsAt).toISOString() : "Unavailable"}</p>
               <button type="button" onClick={() => { setRenewalId(""); setApprovedProposalId(""); }}>Cancel renewal</button>
             </div>}
-            <label>
+            {!focusedCustomerId && <label>
               Customer account
               <select required disabled={!!renewalId} value={selectedCustomer?.id ?? ""} onChange={(event) => setSelectedCustomerId(event.target.value)}>
                 <option value="">Select a customer</option>
@@ -284,7 +291,7 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
                   </option>
                 ))}
               </select>
-            </label>
+            </label>}
             <label>
               Active plan version
               <select required value={selectedPlan?.planVersionId ?? ""}
@@ -368,6 +375,7 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
       )}
     </article>
 
+    {!focusedCustomerId && <>
     <article className={styles.card}>
       <h3>Contracted recurring revenue</h3>
       <p>Current base subscription commitments only. Excludes taxes, one-time charges, usage, collections and pending contracts. Currency totals are separate.</p>
@@ -425,22 +433,23 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
       })}
     </article>
 
+    </>}
     <article className={styles.card} id="customer-subscription-history">
       <h3>Customer subscriptions</h3>
       <p>Commercial subscription state is separate from tenant QMS roles and does not rewrite governed historical records.</p>
       <div style={{ display: "grid", gap: 12 }}>
         <p>Lifecycle summary: {customerSubscriptions.filter(item => lifecycle(item) === "ACTIVE").length} active · {customerSubscriptions.filter(item => lifecycle(item) === "DUE").length} ending within 90 days · {customerSubscriptions.filter(item => lifecycle(item) === "ENDED").length} ended · {customerSubscriptions.filter(item => lifecycle(item) === "PENDING").length} pending.</p>
-        <label>Filter customer<select value={customerFilter} onChange={event => setCustomerFilter(event.target.value)}>
+        {!focusedCustomerId && <label>Filter customer<select value={customerFilter} onChange={event => setCustomerFilter(event.target.value)}>
           <option value="">All customers</option>
           {customers.map(customer => <option key={customer.id} value={customer.id}>{customer.displayName} · {customer.accountCode}</option>)}
-        </select></label>
+        </select></label>}
         <label>Filter lifecycle<select value={lifecycleFilter} onChange={event => setLifecycleFilter(event.target.value)}>
           {lifecycleOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select></label>
         <p>{visibleSubscriptions.length} of {customerSubscriptions.length} subscriptions shown. Lifecycle indicators reflect the last workspace refresh and do not change stored status.</p>
         <button type="button" disabled={busy} onClick={() => void refreshSubscriptions()}>Refresh lifecycle summary</button>
       </div>
-      <PlatformLicenseEditor customers={customers} canManage={canManage}/>
+      <PlatformLicenseEditor customers={customers} canManage={canManage} focusedCustomerId={focusedCustomerId} />
       {visibleSubscriptions.length===0?<p>No subscriptions match the current filters.</p>:visibleSubscriptions.map(item=><div key={item.id}><PlatformCapacityEditor subscriptionId={item.id} canManage={canManage} onSaved={refreshSubscriptions}/>
         <strong>{item.customerName} · {item.planName} v{item.planVersion}</strong>
         <p>Stored status: {item.status} · {lifecycleOptions.find(([value]) => value === lifecycle(item))?.[1]} · starts {new Date(item.startsAt).toLocaleDateString()}</p>
@@ -495,6 +504,7 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
       </div>)}
     </article>
 
+    {!focusedCustomerId && <>
     <article className={styles.card}>
       <h3>Effective module entitlement inspector</h3>
       <p>Read-only evaluation of current commercial entitlement rules. Individual laboratory permissions are not evaluated.</p>
@@ -553,6 +563,7 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
       </div>)}
     </article>
 
+    </>}
     {error?<div className={styles.error} role="alert">{error}</div>:null}
     {notice?<div className={styles.notice} role="status">{notice}</div>:null}
     {refreshRequired && <button type="button" disabled={busy} onClick={() => void refreshSubscriptions()}>

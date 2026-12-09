@@ -45,6 +45,7 @@ export function PlatformAdministrationShell() {
   const [context, setContext] = useState<PlatformContextPayload | null>(null);
   const [contextError, setContextError] = useState<string | null>(null);
   const [activeSection, setActiveSection] = useState<SectionId>("overview");
+  const [subscriptionCustomerId, setSubscriptionCustomerId] = useState<string | null>(null);
   const [customers, setCustomers] = useState<CustomerAccount[] | null>(null);
   const [customerError, setCustomerError] = useState<string | null>(null);
 
@@ -77,23 +78,57 @@ export function PlatformAdministrationShell() {
     return () => { cancelled = true; };
   }, [activeSection, context, customerError, customers, reloadCustomers]);
 
+  useEffect(() => {
+    if (activeSection === "subscriptions" && subscriptionCustomerId) {
+      document.getElementById("focused-subscription-customer")?.focus();
+    }
+  }, [activeSection, subscriptionCustomerId]);
+
   if (contextError) return <main className={styles.main}><div className={styles.error} role="alert"><strong>Platform Administration unavailable.</strong><p>{contextError}</p><Link className={styles.cardLink} href="/">Return to tenant QMS</Link></div></main>;
   if (!context) return <main className={styles.main}><div className={styles.notice}>Loading platform authorization…</div></main>;
   const active = visibleSections.find((section) => section.id === activeSection) ?? visibleSections[0];
+  const subscriptionCustomer = customers?.find(customer => customer.id === subscriptionCustomerId);
+  const selectSection = (section: SectionId) => {
+    setSubscriptionCustomerId(null);
+    setActiveSection(section);
+  };
+  const openCustomerSubscriptions = context.permissions.includes("platform.subscription.read")
+    ? (customerId: string) => {
+      setSubscriptionCustomerId(customerId);
+      setActiveSection("subscriptions");
+    }
+    : undefined;
 
   return <div className={styles.shell}>
     <header className={styles.header}><div className={styles.brandBlock}><p className={styles.eyebrow}>TRACE SCIENTIFIC CONTROL PLANE</p><h1>Platform Administration</h1><p className={styles.contextNote}>Platform authority is separate from tenant QMS roles and permissions.</p></div><Link className={styles.returnLink} href="/">Open tenant QMS</Link></header>
-    <div className={styles.body}><nav className={styles.nav} aria-label="Platform Administration"><ul className={styles.navList}>{visibleSections.map((section) => <li key={section.id}><button type="button" className={`${styles.navButton} ${active?.id === section.id ? styles.navButtonActive : ""}`} onClick={() => setActiveSection(section.id)}>{section.label}</button></li>)}</ul></nav>
-      <main className={styles.main}>{active ? <><div className={styles.sectionHeader}><div><p className={styles.eyebrow}>PLATFORM WORKSPACE</p><h2>{active.label}</h2><p className={styles.contextNote}>{active.description}</p></div><PhaseBadge phase={active.phase} /></div><SectionContent section={active} permissions={context.permissions} customers={customers} customerError={customerError} reloadCustomers={reloadCustomers} /></> : null}</main>
+    <div className={styles.body}><nav className={styles.nav} aria-label="Platform Administration"><ul className={styles.navList}>{visibleSections.map((section) => <li key={section.id}><button type="button" className={`${styles.navButton} ${active?.id === section.id ? styles.navButtonActive : ""}`} onClick={() => selectSection(section.id)}>{section.label}</button></li>)}</ul></nav>
+      <main className={styles.main}>{active ? <><div className={styles.sectionHeader}><div><p className={styles.eyebrow}>PLATFORM WORKSPACE</p><h2>{active.label}</h2><p className={styles.contextNote}>{active.description}</p></div><PhaseBadge phase={active.phase} /></div>
+        {active.id === "subscriptions" && subscriptionCustomer && <div className={styles.notice}>
+          <strong id="focused-subscription-customer" tabIndex={-1}>{subscriptionCustomer.displayName}</strong> · {subscriptionCustomer.accountCode}{" "}
+          <button type="button" onClick={() => selectSection("customers")}>Back to customers</button>{" "}
+          <button type="button" onClick={() => selectSection("subscriptions")}>All subscriptions</button>
+        </div>}
+        <SectionContent section={active} permissions={context.permissions} customers={customers} customerError={customerError}
+          reloadCustomers={reloadCustomers} subscriptionCustomer={subscriptionCustomer} openCustomerSubscriptions={openCustomerSubscriptions} /></> : null}</main>
     </div>
   </div>;
 }
 
-function SectionContent({ section, permissions, customers, customerError, reloadCustomers }: { section: SectionDefinition; permissions: PlatformPermissionKey[]; customers: CustomerAccount[] | null; customerError: string | null; reloadCustomers: () => Promise<void> }) {
+function SectionContent({ section, permissions, customers, customerError, reloadCustomers, subscriptionCustomer, openCustomerSubscriptions }: {
+  section: SectionDefinition;
+  permissions: PlatformPermissionKey[];
+  customers: CustomerAccount[] | null;
+  customerError: string | null;
+  reloadCustomers: () => Promise<void>;
+  subscriptionCustomer?: CustomerAccount;
+  openCustomerSubscriptions?: (customerId: string) => void;
+}) {
   if (section.id === "overview") { const enabled = sections.filter((item) => canSee(item, permissions) && item.id !== "overview"); return <div className={styles.grid}>{enabled.map((item) => <article className={styles.card} key={item.id}><h3>{item.label}</h3><p>{item.description}</p><PhaseBadge phase={item.phase} /></article>)}</div>; }
-  if (section.id === "customers") { if (customerError) return <div className={styles.error}>{customerError}</div>; if (!customers) return <div className={styles.notice}>Loading customer accounts…</div>; return <PlatformCustomersPanel customers={customers} canManage={permissions.includes("platform.organization.manage")} onReload={reloadCustomers} />; }
+  if (section.id === "customers") { if (customerError) return <div className={styles.error}>{customerError}</div>; if (!customers) return <div className={styles.notice}>Loading customer accounts…</div>; return <PlatformCustomersPanel customers={customers} canManage={permissions.includes("platform.organization.manage")} onReload={reloadCustomers} onOpenSubscriptions={openCustomerSubscriptions} />; }
   if (section.id === "support") return <PlatformSupportIntakePanel />;
-  if (section.id === "subscriptions") return <PlatformSubscriptionsPanel customers={customers ?? []} canManage={permissions.includes("platform.subscription.manage")} canManageEntitlements={permissions.includes("platform.entitlement.manage")} />;
+  if (section.id === "subscriptions") return <PlatformSubscriptionsPanel key={subscriptionCustomer?.id ?? "all"}
+    customers={subscriptionCustomer ? [subscriptionCustomer] : customers ?? []} focusedCustomerId={subscriptionCustomer?.id}
+    canManage={permissions.includes("platform.subscription.manage")} canManageEntitlements={permissions.includes("platform.entitlement.manage")} />;
   if (section.id === "sales") return <PlatformSalesPanel customers={customers ?? []} canManage={permissions.includes("platform.sales.manage")} />;
   if (section.id === "commissions") return <PlatformCommissionsPanel canManage={permissions.includes("platform.commission.manage")} />;
   if (section.id === "help") return <><div className={styles.grid}><article className={styles.card}><h3>Help Center</h3><p>Published operational articles are searchable by authenticated QMS users. Draft and archived content remain unavailable from the user-facing read API.</p><a className={styles.cardLink} href="/help">Open Help Center</a></article><PlatformReviewedHelpBaselinePanel /></div><PlatformControlledUserManualPanel /></>;
