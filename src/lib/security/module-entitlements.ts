@@ -19,19 +19,19 @@ export async function filterLicensedPermissions<T>(
   permissions: readonly T[],
   key: (permission: T) => string,
   linked: boolean,
-  entitled: (module: string) => Promise<boolean>,
+  entitled: (featureKey: string) => Promise<boolean>,
 ): Promise<T[]> {
   if (!linked) return [...permissions];
   const decisions = new Map<string, boolean>();
   const allowed: T[] = [];
   for (const permission of permissions) {
-    const module = moduleForPermission(key(permission));
-    if (!module) {
+    const featureKey = moduleForPermission(key(permission));
+    if (!featureKey) {
       allowed.push(permission);
       continue;
     }
-    if (!decisions.has(module)) decisions.set(module, await entitled(module));
-    if (decisions.get(module)) allowed.push(permission);
+    if (!decisions.has(featureKey)) decisions.set(featureKey, await entitled(featureKey));
+    if (decisions.get(featureKey)) allowed.push(permission);
   }
   return allowed;
 }
