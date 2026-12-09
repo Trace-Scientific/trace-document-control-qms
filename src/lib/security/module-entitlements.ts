@@ -1,8 +1,11 @@
 // Only verified permission namespaces are mapped here. Unmapped permissions
 // retain their existing role checks until their commercial scope is reviewed.
 export function moduleForPermission(permission: string): string | undefined {
-  if (permission.startsWith("equipment.") || permission.startsWith("lab_test.")) {
+  if (["equipment.", "lab_test.", "inventory."].some(prefix => permission.startsWith(prefix))) {
     return "laboratory_operations";
+  }
+  if (["qa.", "management_review.", "audit.", "accreditation."].some(prefix => permission.startsWith(prefix))) {
+    return "quality_events";
   }
   return undefined;
 }
