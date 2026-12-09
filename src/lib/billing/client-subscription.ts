@@ -54,19 +54,21 @@ export async function getClientSubscription(request:NextRequest){
  WHERE f."status"='ACTIVE' AND (o.decision IS NOT NULL OR p.enabled=true)
  ORDER BY f."key"
  `;
- const counts=await tx.$queryRaw<Array<{fullUsers:number;limitedUsers:number;nonBillableUsers:number;unclassifiedUsers:number;activeUsers:number}>>`
- SELECT COUNT(*)::int AS "activeUsers",
+ const counts=await tx.$queryRaw<Array<{fullUsers:number;limitedUsers:number;nonBillableUsers:number;unclassifiedUsers:number;activeUsers:number;occupiedFullUsers:number;occupiedLimitedUsers:number}>>`
+ SELECT COUNT(*) FILTER (WHERE "status"=\'ACTIVE\')::int AS "activeUsers",
+ COUNT(*) FILTER (WHERE COALESCE("commercialLicenseClass",\'FULL\')=\'FULL\')::int AS "occupiedFullUsers",
+ COUNT(*) FILTER (WHERE "commercialLicenseClass"=\'LIMITED\')::int AS "occupiedLimitedUsers",
  COUNT(*) FILTER (WHERE "commercialLicenseClass"='FULL')::int AS "fullUsers",
  COUNT(*) FILTER (WHERE "commercialLicenseClass"='LIMITED')::int AS "limitedUsers",
  COUNT(*) FILTER (WHERE "commercialLicenseClass"='NON_BILLABLE')::int AS "nonBillableUsers",
  COUNT(*) FILTER (WHERE "commercialLicenseClass" IS NULL)::int AS "unclassifiedUsers"
- FROM "User" WHERE "organizationId"=${scope.organizationId}::uuid AND "status"='ACTIVE'
+ FROM "User" WHERE "organizationId"=${scope.organizationId}::uuid AND "status" IN ('ACTIVE','PENDING','LOCKED')
  `;
  const {activeUsers,...licenseCounts}=counts[0];
  const activeSites=await tx.site.count({where:{organizationId:scope.organizationId,active:true}});
  const storage=await tx.fileObject.aggregate({where:{organizationId:scope.organizationId},_sum:{sizeBytes:true}});
  const recordedStorageBytes=(storage._sum.sizeBytes??0n).toString();
- const usage={recordedStorageBytes,storageCountBasis:"ALL_FILE_OBJECT_RECORDS",activeUsers,...licenseCounts,activeSites,siteCapacity:subscriptions.length===1?subscriptions[0].includedSites:null,userCountBasis:"ACTIVE_ORGANIZATION_USERS"};
+ const usage={recordedStorageBytes,storageCountBasis:"ALL_FILE_OBJECT_RECORDS",activeUsers,...licenseCounts,activeSites,siteCapacity:subscriptions.length===1?subscriptions[0].includedSites:null,userCountBasis:"ACTIVE_PENDING_LOCKED_ORGANIZATION_USERS"};
  if(subscriptions.length!==1)return {subscription:null,usage,effectiveModules,availability:subscriptions.length?"AMBIGUOUS":"NO_CURRENT_CONTRACT",observedAt:at.toISOString()};
  const {id,...subscription}=subscriptions[0];
  const schedule=billingSchedule({...subscription,startsAt:subscription.startsAt.toISOString(),endsAt:subscription.endsAt?.toISOString()??null});
