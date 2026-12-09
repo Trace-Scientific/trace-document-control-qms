@@ -1,3 +1,4 @@
+import { amendmentPeriodPrice } from "../billing/amendment-pricing";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { db } from "../db";
@@ -313,17 +314,10 @@ export class SubscriptionCatalogService {
         WHERE a."subscriptionId"=${subscription.id}::uuid
         ORDER BY a."effectiveAt",a."id"
       `);
-      if (amendments.some(a => !a.activated && a.effectiveAt < new Date(period.endsAt))) {
-        throw new SubscriptionValidationError("Resolve approved seat amendment before drafting this billing period");
-      }
-      const activated = amendments.filter(a => a.activated);
-      if (activated.some(a => a.currency !== period.currency || a.cadence !== subscription.cadence ||
-        (a.effectiveAt > new Date(period.startsAt) && a.effectiveAt < new Date(period.endsAt)))) {
-        throw new SubscriptionValidationError("Amendment pricing requires manual reconciliation");
-      }
-      if (activated.length) {
-        const applicable = activated.filter(a => a.effectiveAt <= new Date(period.startsAt)).at(-1);
-        period.baseAmountCents = applicable ? applicable.revisedRecurringCents : activated[0].currentRecurringCents;
+      try {
+        period.baseAmountCents = amendmentPeriodPrice({...period,baseAmountCents:period.baseAmountCents},subscription.cadence,amendments);
+      } catch (error) {
+        throw new SubscriptionValidationError(error instanceof Error ? error.message : "Amendment pricing requires review");
       }
       const invoices = await tx.$queryRaw<Array<{id:string;invoiceNumber:string;status:string}>>(Prisma.sql`
         INSERT INTO "CommercialInvoice" ("subscriptionId","customerAccountId","periodStartsAt","periodEndsAt","currency","baseAmountCents","createdByIdentityId","reason")
