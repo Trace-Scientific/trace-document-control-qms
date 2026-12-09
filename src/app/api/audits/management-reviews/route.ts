@@ -1,25 +1,82 @@
-import { NextRequest,NextResponse } from "next/server";
-import { authenticateRequest,AuthenticationRequiredError } from "@/lib/security/authenticated-request";
-import { ManagementReviewError,ManagementReviewService } from "@/lib/audits/management-reviews";
+import { type NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import { getManagementReview, listManagementReviews, listManagementReviewOwners } from "@/lib/audits/management-review-records";
+import { reviewInputTypes } from "@/lib/audits/management-review-workspace";
+import { ManagementReviewError, ManagementReviewService } from "@/lib/audits/management-reviews";
+import { authenticateRequest, AuthenticationRequiredError } from "@/lib/security/authenticated-request";
+import { evaluateAuthorization } from "@/lib/security/authorization";
 
-const service=new ManagementReviewService();
+const service = new ManagementReviewService();
+const reason = z.string().trim().min(1).max(2000);
+const description = z.string().trim().min(1).max(10000);
+const transition = z.enum(["IN_PROGRESS", "COMPLETED", "CANCELLED"]);
+const timestamp = z.iso.datetime({ offset: true }).nullish();
+const schema = z.discriminatedUnion("operation", [
+  z.object({ operation: z.literal("create-review"), reviewNumber: z.string().trim().min(1).max(120),
+    title: z.string().trim().min(1).max(240), scheduledAt: timestamp }),
+  z.object({ operation: z.literal("add-input"), managementReviewId: z.uuid(),
+    inputType: z.enum(reviewInputTypes), summary: description, evidenceFileId: z.uuid().nullish() }),
+  z.object({ operation: z.literal("add-decision"), managementReviewId: z.uuid(), decision: description, rationale: description }),
+  z.object({ operation: z.literal("add-action"), managementReviewId: z.uuid(), description, ownerUserId: z.uuid(), dueAt: timestamp }),
+  z.object({ operation: z.literal("transition-review"), managementReviewId: z.uuid(), toStatus: transition, reason }),
+  z.object({ operation: z.literal("transition-action"), managementReviewActionId: z.uuid(), toStatus: transition, reason }),
+]);
 
-export async function POST(request:NextRequest){
-  try{
-    const context=await authenticateRequest(request);
-    const body=await request.json();
-    const operation=body.operation as string;
-    if(operation==="create-review")return NextResponse.json({data:await service.createReview(context,body)});
-    if(operation==="add-input")return NextResponse.json({data:await service.addInput(context,body)});
-    if(operation==="add-decision")return NextResponse.json({data:await service.addDecision(context,body)});
-    if(operation==="add-action")return NextResponse.json({data:await service.addAction(context,body)});
-    if(operation==="transition-review")return NextResponse.json({data:await service.transitionReview(context,body)});
-    if(operation==="transition-action")return NextResponse.json({data:await service.transitionAction(context,body)});
-    return NextResponse.json({error:"Unsupported management review operation"},{status:400});
-  }catch(error){
-    if(error instanceof AuthenticationRequiredError)return NextResponse.json({error:"Authentication required"},{status:401});
-    if(error instanceof ManagementReviewError)return NextResponse.json({error:error.message},{status:400});
-    console.error("Management review API failure",error);
-    return NextResponse.json({error:"Management review operation failed"},{status:500});
+function reply(body: unknown, status = 200) {
+  return NextResponse.json(body, { status, headers: { "Cache-Control": "private, no-store" } });
+}
+
+function failure(error: unknown) {
+  if (error instanceof AuthenticationRequiredError) return reply({ error: "Authentication required" }, 401);
+  if (error instanceof ManagementReviewError) return reply({ error: error.message }, 400);
+  if (error instanceof z.ZodError || error instanceof SyntaxError) return reply({ error: "Invalid management review request" }, 400);
+  console.error("Management review operation failed", error);
+  return reply({ error: "Management review operation failed" }, 500);
+}
+
+export async function GET(request: NextRequest) {
+  try {
+    const context = await authenticateRequest(request);
+    const { organizationId } = context;
+    if (!evaluateAuthorization(context, { organizationId, permission: "management_review.read" }).allowed) {
+      return reply({ error: "Access denied" }, 403);
+    }
+    const id = request.nextUrl.searchParams.get("reviewId");
+    if (id !== null) {
+      const review = await getManagementReview(context, z.uuid().parse(id));
+      return review ? reply({ data: review }) : reply({ error: "Management review not found" }, 404);
+    }
+    const canManage = evaluateAuthorization(context, { organizationId, permission: "management_review.manage" }).allowed;
+    const [reviews, owners] = await Promise.all([
+      listManagementReviews(context),
+      canManage ? listManagementReviewOwners(context) : [],
+    ]);
+    return reply({ data: { reviews, owners, canManage } });
+  } catch (error) {
+    return failure(error);
+  }
+}
+
+export async function POST(request: NextRequest) {
+  try {
+    const origin = request.headers.get("origin");
+    if (origin !== null && origin !== request.nextUrl.origin) return reply({ error: "Invalid origin" }, 403);
+    const contentType = request.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+    if (contentType !== "application/json") return reply({ error: "JSON required" }, 415);
+    const context = await authenticateRequest(request);
+    const { organizationId } = context;
+    if (!evaluateAuthorization(context, { organizationId, permission: "management_review.manage" }).allowed) {
+      return reply({ error: "Access denied" }, 403);
+    }
+
+    const input = schema.parse(await request.json());
+    if (input.operation === "create-review") return reply({ data: await service.createReview(context, { ...input, organizationId }) });
+    if (input.operation === "add-input") return reply({ data: await service.addInput(context, { ...input, organizationId }) });
+    if (input.operation === "add-decision") return reply({ data: await service.addDecision(context, { ...input, organizationId }) });
+    if (input.operation === "add-action") return reply({ data: await service.addAction(context, { ...input, organizationId }) });
+    if (input.operation === "transition-review") return reply({ data: await service.transitionReview(context, { ...input, organizationId }) });
+    return reply({ data: await service.transitionAction(context, { ...input, organizationId }) });
+  } catch (error) {
+    return failure(error);
   }
 }

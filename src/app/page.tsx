@@ -1,3 +1,4 @@
+import { ManagementReviewWorkspace } from "@/components/management-review-workspace";
 import { EquipmentOperationsWorkspace } from "@/components/equipment-operations-workspace";
 import { ValidationProjectWorkspace } from "@/components/validation-project-workspace";
 import { ProficiencyTestingWorkspace } from "@/components/proficiency-testing-workspace";
@@ -98,18 +99,20 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
     WHERE u.id=${session.userId}::uuid AND u."organizationId"=${session.organizationId}::uuid
     AND u.status='ACTIVE' AND o.active=true AND ur."scopeType"='ORGANIZATION' AND ur."scopeId" IS NULL AND p.key='qa.read' LIMIT 1
   ` : [];
-  const labTestGrants = session.scope === "LABORATORY" && permissionKeys.includes("lab_test.read")
+  const workspaceGrants = session.scope === "LABORATORY" &&
+    (permissionKeys.includes("lab_test.read") || permissionKeys.includes("management_review.read"))
     ? await db.$queryRaw<{ key: string }[]>`
       SELECT DISTINCT p.key FROM "UserRole" ur
       JOIN "RolePermission" rp ON rp."roleId" = ur."roleId"
       JOIN "Permission" p ON p.id = rp."permissionId"
       WHERE ur."userId" = ${session.userId}::uuid AND ur."organizationId" = ${session.organizationId}::uuid
         AND ur."scopeType" = 'ORGANIZATION' AND ur."scopeId" IS NULL
-        AND p.key IN ('lab_test.read', 'lab_test.manage')
+        AND p.key IN ('lab_test.read', 'lab_test.manage', 'management_review.read')
     `
     : [];
-  const canReadLabTests = labTestGrants.some(grant => grant.key === "lab_test.read");
-  const canManageLabTests = labTestGrants.some(grant => grant.key === "lab_test.manage");
+  const canReadLabTests = workspaceGrants.some(grant => grant.key === "lab_test.read");
+  const canManageLabTests = workspaceGrants.some(grant => grant.key === "lab_test.manage");
+  const canReadManagementReviews = workspaceGrants.some(grant => grant.key === "management_review.read");
   const visibility = workspaceVisibility(permissionKeys);
   const today = new Date().toISOString().slice(0, 10);
 
@@ -268,8 +271,16 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
         {
           id: "quality",
           label: "Quality",
-          description: "Quality-event management and trending.",
-          content: quality,
+          description: "Quality events and management reviews.",
+          sections: [
+            { id: "quality-events", label: "Quality events", description: "Quality-event management and trending.", content: quality },
+            {
+              id: "management-review",
+              label: "Management review",
+              description: "Review inputs, decisions, and follow-up actions.",
+              content: canReadManagementReviews ? <ManagementReviewWorkspace /> : null,
+            },
+          ],
         },
         {
           id: "laboratory",

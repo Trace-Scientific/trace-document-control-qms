@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
+import { listReviewEvidence } from "@/lib/audits/management-review-evidence";
 import { db } from "@/lib/db";
 import { listInventoryEvidence } from "@/lib/inventory/lot-evidence-policy";
 import { listValidationEvidence } from "@/lib/laboratory/validation-evidence";
@@ -23,10 +24,10 @@ const allowedTypes = new Set([
 ]);
 const safeName = (name: string) => name.replace(/[^a-zA-Z0-9._-]+/g, "-").slice(0, 180) || "evidence";
 
-type EvidenceDomain = "personnel" | "training" | "quality" | "equipment" | "inventory" | "records" | "validation";
+type EvidenceDomain = "personnel" | "training" | "quality" | "equipment" | "inventory" | "records" | "validation" | "management-review";
 function getDomain(request: NextRequest): EvidenceDomain {
   const value = request.nextUrl.searchParams.get("domain");
-  if (value === "training" || value === "quality" || value === "equipment" || value === "inventory" || value === "records" || value === "validation") return value;
+  if (value === "training" || value === "quality" || value === "equipment" || value === "inventory" || value === "records" || value === "validation" || value === "management-review") return value;
   return "personnel";
 }
 function readPermission(domain: EvidenceDomain) {
@@ -35,6 +36,7 @@ function readPermission(domain: EvidenceDomain) {
   if (domain === "equipment") return "equipment.read";
   if (domain === "inventory") return "inventory.read";
   if (domain === "validation") return "lab_test.read";
+  if (domain === "management-review") return "management_review.read";
   if (domain === "records") return "record.create";
   return "personnel.read";
 }
@@ -44,6 +46,7 @@ function managePermission(domain: EvidenceDomain) {
   if (domain === "equipment") return "equipment.manage";
   if (domain === "inventory") return "inventory.manage";
   if (domain === "validation") return "lab_test.manage";
+  if (domain === "management-review") return "management_review.manage";
   if (domain === "records") return "record.create";
   return "personnel.manage";
 }
@@ -54,6 +57,7 @@ export async function GET(request: NextRequest) {
     const domain = getDomain(request);
     requireAuthorization(context, { organizationId: context.organizationId, permission: readPermission(domain) });
     const rows = domain === "records" ? await listRecordEvidence(context)
+      : domain === "management-review" ? await listReviewEvidence(context.organizationId)
       : domain === "validation" ? await listValidationEvidence(context.organizationId)
       : domain === "inventory" ? await listInventoryEvidence(context)
       : await db.fileObject.findMany({
@@ -74,7 +78,7 @@ export async function POST(request: NextRequest) {
     const context = await authenticateRequest(request);
     const domain = getDomain(request);
     requireAuthorization(context, { organizationId: context.organizationId, permission: managePermission(domain) });
-    if (domain === "validation" && request.headers.get("origin") !== request.nextUrl.origin) {
+    if ((domain === "validation" || domain === "management-review") && request.headers.get("origin") !== request.nextUrl.origin) {
       return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
     }
     const form = await request.formData();

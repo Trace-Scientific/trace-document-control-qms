@@ -1,3 +1,5 @@
+import { getManagementReview, listManagementReviews, listManagementReviewOwners } from "../audits/management-review-records";
+import { findReviewInputEvidence, listReviewEvidence } from "../audits/management-review-evidence";
 import { ManagementReviewService } from "../audits/management-reviews";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -244,6 +246,14 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
 
     const reviewReadGrant = { permission: "management_review.read", scopeType: "ORGANIZATION", scopeId: null } as const;
     const evidenceContext = { ...reportingContext, grants: [...reportingContext.grants, reviewReadGrant] };
+    expect(await getManagementReview(evidenceContext, review.id)).toMatchObject({
+      inputs: [{ qaPlanId: plan.id, summary: expect.stringContaining("Linked open events: 1") }],
+    });
+    expect(await getManagementReview({ ...qaOnly, grants: [...qaOnly.grants, reviewReadGrant] }, review.id))
+      .toMatchObject({ hasInputs: true, inputs: [] });
+    expect(await getManagementReview({ ...reviewContext, grants: [reviewReadGrant] }, review.id))
+      .toMatchObject({ hasInputs: true, inputs: [] });
+
     const evidence = await exportQaInspectionEvidence(evidenceContext, plan.id);
     expect(evidence?.html).toContain("Incomplete instructions");
     expect(evidence?.html).toContain("QA audit and approval history");
@@ -266,6 +276,63 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     expect(evidenceAudit?.metadata).toMatchObject({
       includeQuality: true, includeReviews: true, measurements: 1, sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
     });
+  });
+
+  it("governs review inputs, decisions, and actions after review completion", async () => {
+    const tenant = await createTenant();
+    const other = await createTenant();
+    const scope = { scopeType: "ORGANIZATION", scopeId: null } as const;
+    const context: AuthorizationContext = {
+      organizationId: tenant.organizationId, userId: tenant.ownerId, userState: "ACTIVE",
+      grants: [{ permission: "management_review.read", ...scope }, { permission: "management_review.manage", ...scope }],
+    };
+    const service = new ManagementReviewService();
+    const organizationId = tenant.organizationId;
+    const review = await service.createReview(context, { organizationId, reviewNumber: "MR-WORKSPACE", title: "Synthetic review cycle" });
+    const fields = { organizationId, managementReviewId: review.id };
+    await expect(listManagementReviews(context)).resolves.toMatchObject([{ id: review.id, status: "PLANNED" }]);
+    await expect(listManagementReviewOwners(context)).resolves.toMatchObject([{ id: tenant.ownerId }]);
+    await service.transitionReview(context, { ...fields, toStatus: "IN_PROGRESS", reason: "Meeting started" });
+    const complete = { ...fields, toStatus: "COMPLETED" as const, reason: "Review recorded" };
+    await expect(service.transitionReview(context, complete)).rejects.toThrow(/one input and one decision/);
+    const file = await db.fileObject.create({ data: {
+      organizationId, uploadedByUserId: tenant.ownerId, storageKey: "synthetic-review-evidence",
+      originalName: "Review input.txt", mimeType: "text/plain", sizeBytes: 12, sha256: "a".repeat(64),
+    } });
+    await db.auditEvent.create({ data: {
+      organizationId, actorUserId: tenant.ownerId, action: "EVIDENCE_FILE_UPLOADED_PENDING_SCAN",
+      entityType: "FileObject", entityId: file.id, newHash: file.sha256, metadata: { evidenceDomain: "MANAGEMENT-REVIEW" },
+    } });
+    await expect(listReviewEvidence(organizationId)).resolves.toMatchObject([{ id: file.id, status: "PENDING_SCAN" }]);
+    const evidence = { ...fields, inputType: "AUDIT_SUMMARY" as const, summary: "Synthetic audit input", evidenceFileId: file.id };
+    await expect(service.addInput(context, evidence)).rejects.toThrow(/passed malware scanning/);
+    await db.fileObject.update({ where: { id: file.id }, data: { status: "AVAILABLE" } });
+    const input = await service.addInput(context, evidence);
+    await expect(service.transitionReview(context, complete)).rejects.toThrow(/one input and one decision/);
+    const decision = await service.addDecision(context, { ...fields, decision: "Record follow-up", rationale: "Synthetic finding" });
+    await expect(service.addAction(context, { ...fields, ownerUserId: other.ownerId, description: "Invalid assignee" }))
+      .rejects.toThrow(/active user in the organization/);
+    const action = await service.addAction(context, {
+      ...fields, ownerUserId: tenant.ownerId, description: "Follow up after meeting", dueAt: "2020-01-01T12:00:00Z",
+    });
+    await service.transitionReview(context, complete);
+    await expect(service.addDecision(context, { ...fields, decision: "Too late", rationale: "Synthetic finding" }))
+      .rejects.toThrow(/IN_PROGRESS/);
+    await expect(getManagementReview(context, review.id)).resolves.toMatchObject({
+      status: "COMPLETED", hasInputs: true, decisions: [{ id: decision.id }],
+      inputs: [{ id: input.id, evidence: { name: file.originalName, available: true } }],
+      actions: [{ id: action.id, status: "OPEN", overdue: true }],
+    });
+    await service.transitionAction(context, {
+      organizationId, managementReviewActionId: action.id, toStatus: "COMPLETED", reason: "Follow-up confirmed",
+    });
+    await expect(getManagementReview(context, review.id)).resolves.toMatchObject({
+      actions: [{ id: action.id, status: "COMPLETED", overdue: false, history: [{ reason: "Follow-up confirmed" }] }],
+    });
+    await expect(findReviewInputEvidence(context, review.id, input.id)).resolves.toMatchObject({ id: file.id });
+    const outsider = { ...context, organizationId: other.organizationId, userId: other.ownerId };
+    await expect(getManagementReview(outsider, review.id)).resolves.toBeNull();
+    await expect(findReviewInputEvidence(outsider, review.id, input.id)).resolves.toBeNull();
   });
 
   it("returns all recorded checks newest first only for the requested event and tenant", async () => {

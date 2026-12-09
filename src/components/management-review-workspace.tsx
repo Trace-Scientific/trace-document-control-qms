@@ -1,0 +1,270 @@
+"use client";
+
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { GovernedEvidenceFilePicker } from "@/components/governed-evidence-file-picker";
+import {
+  availableReviewActionTransitions, availableReviewTransitions, reviewInputTypes,
+  type ReviewDetail, type ReviewSummary,
+} from "@/lib/audits/management-review-workspace";
+
+const endpoint = "/api/audits/management-reviews";
+const inputLabels = {
+  AUDIT_SUMMARY: "Audit summary", QUALITY_METRICS: "Quality metrics", CAPA_STATUS: "CAPA status",
+  RISK_TRENDS: "Risk trends", RESOURCE_NEEDS: "Resource needs", CUSTOMER_FEEDBACK: "Customer feedback", OTHER: "Other",
+};
+const statusLabels = {
+  PLANNED: "Planned", OPEN: "Open", IN_PROGRESS: "In progress", COMPLETED: "Completed", CANCELLED: "Cancelled",
+};
+const displayTime = (value: string) => new Date(value).toLocaleString();
+type Owner = { id: string; firstName: string; lastName: string };
+type Worklist = { reviews: ReviewSummary[]; owners: Owner[]; canManage: boolean };
+type Save = (event: FormEvent<HTMLFormElement>, operation: string, message: string, fields?: Record<string, string>) => Promise<void>;
+
+async function requestReview<T>(url: string, options?: RequestInit): Promise<T> {
+  const response = await fetch(url, { ...options, cache: "no-store" });
+  const payload = await response.json();
+  if (!response.ok) throw new Error(payload.error ?? "Management review request failed.");
+  return payload.data;
+}
+
+function Field({ name, maxLength, children, multiline }: {
+  name: string; maxLength: number; children: ReactNode; multiline?: boolean;
+}) {
+  return <label>{children}
+    {multiline ? <textarea name={name} maxLength={maxLength} rows={3} required /> :
+      <input name={name} maxLength={maxLength} required />}
+  </label>;
+}
+
+export function ManagementReviewWorkspace() {
+  const [worklist, setWorklist] = useState<Worklist | null>(null);
+  const [reviewId, setReviewId] = useState("");
+  const [revision, setRevision] = useState(0);
+  const [loaded, setLoaded] = useState(-1);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const submitting = useRef(false);
+  const loading = revision !== loaded;
+  const locked = busy || loading;
+  const selected = worklist?.reviews.find(review => review.id === reviewId);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    requestReview<Worklist>(endpoint, { signal: controller.signal })
+      .then(data => {
+        if (controller.signal.aborted) return;
+        setWorklist(data);
+        setLoaded(revision);
+      })
+      .catch(problem => {
+        if (controller.signal.aborted) return;
+        setWorklist(null);
+        setError(problem.message);
+        setLoaded(revision);
+      });
+    return () => controller.abort();
+  }, [revision]);
+
+  const save: Save = async (event, operation, message, fields = {}) => {
+    event.preventDefault();
+    if (submitting.current || loading) return;
+    const values = Object.fromEntries(new FormData(event.currentTarget));
+    const { evidenceFileId, scheduledAt, dueAt, ...body } = values;
+    const instant = (value?: FormDataEntryValue) => typeof value === "string" && value
+      ? new Date(value).toISOString() : undefined;
+    submitting.current = true;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await requestReview<{ id?: string }>(endpoint, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ operation, ...body, ...fields, evidenceFileId: evidenceFileId || undefined,
+          scheduledAt: instant(scheduledAt), dueAt: instant(dueAt) }),
+      });
+      if (operation === "create-review" && result.id) setReviewId(result.id);
+      setNotice(message);
+      setRevision(value => value + 1);
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "The change could not be saved.");
+    } finally {
+      submitting.current = false;
+      setBusy(false);
+    }
+  };
+
+  return <div className="client-billing-center">
+    <h2>Management review</h2>
+    <button type="button" disabled={locked} onClick={() => {
+      setError(""); setNotice(""); setRevision(value => value + 1);
+    }}>Refresh reviews</button>
+    {notice && <p role="status">{notice}</p>}
+    {error && <p role="alert">{error}</p>}
+    {loading && <p role="status">Loading management reviews…</p>}
+    {worklist && <>
+      <section>
+        <h3>Reviews</h3>
+        {worklist.reviews.length === 0 ? <p>No management reviews have been scheduled.</p> :
+          <label>Review
+            <select value={selected?.id ?? ""} disabled={locked} onChange={event => {
+              setReviewId(event.target.value); setError(""); setNotice("");
+            }}>
+              <option value="">Select a review</option>
+              {worklist.reviews.map(review => <option key={review.id} value={review.id}>
+                {review.reviewNumber} · {review.title} · {statusLabels[review.status]}
+              </option>)}
+            </select>
+          </label>}
+      </section>
+      {selected && <ReviewRecord key={selected.id + ":" + loaded} reviewId={selected.id}
+        owners={worklist.owners} canManage={worklist.canManage} locked={locked} save={save} />}
+      {worklist.canManage && <section>
+        <h3>Schedule a review</h3>
+        <form key={loaded} onSubmit={event => save(event, "create-review", "Management review created.")}>
+          <fieldset disabled={locked}>
+            <legend>Review details</legend>
+            <Field name="reviewNumber" maxLength={120}>Review number</Field>
+            <Field name="title" maxLength={240}>Title</Field>
+            <label>Scheduled date and time (local)<input type="datetime-local" name="scheduledAt" /></label>
+            <button>Create review</button>
+          </fieldset>
+        </form>
+      </section>}
+    </>}
+  </div>;
+}
+
+function ReviewRecord({ reviewId, owners, canManage, locked, save }: {
+  reviewId: string; owners: Owner[]; canManage: boolean; locked: boolean; save: Save;
+}) {
+  const [review, setReview] = useState<ReviewDetail | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    const controller = new AbortController();
+    requestReview<ReviewDetail>(endpoint + "?reviewId=" + encodeURIComponent(reviewId), { signal: controller.signal })
+      .then(data => { if (!controller.signal.aborted) setReview(data); })
+      .catch(problem => { if (!controller.signal.aborted) setError(problem.message); });
+    return () => controller.abort();
+  }, [reviewId]);
+
+  if (error) return <p role="alert">{error}</p>;
+  if (!review) return <p role="status">Loading review record…</p>;
+  const fields = { managementReviewId: review.id };
+  const ready = review.hasInputs && review.decisions.length > 0;
+  const transitionNames = { IN_PROGRESS: "Start review", COMPLETED: "Complete review", CANCELLED: "Cancel review" };
+  return <section>
+    <h3>{review.reviewNumber} · {review.title}</h3>
+    <dl>
+      <div><dt>Status</dt><dd>{statusLabels[review.status]}</dd></div>
+      {review.scheduledAt && <div><dt>Scheduled</dt><dd>{displayTime(review.scheduledAt)}</dd></div>}
+      {review.startedAt && <div><dt>Started</dt><dd>{displayTime(review.startedAt)}</dd></div>}
+      {review.completedAt && <div><dt>Completed</dt><dd>{displayTime(review.completedAt)}</dd></div>}
+    </dl>
+    <h4>Review inputs</h4>
+    {review.inputs.length ? <ul>{review.inputs.map(input => <li key={input.id}>
+      <strong>{inputLabels[input.inputType]}</strong> · <time dateTime={input.recordedAt}>{displayTime(input.recordedAt)}</time>
+      {input.qaPlanId && <span> · QA program snapshot</span>}
+      <p style={{ whiteSpace: "pre-wrap" }}>{input.summary}</p>
+      {input.evidence && <p>{input.evidence.available
+        ? <a href={endpoint + "/" + review.id + "/evidence/" + input.id}>Download {input.evidence.name}</a>
+        : <>Evidence unavailable · {input.evidence.name}</>}
+      </p>}
+    </li>)}</ul> : <p>{review.hasInputs ? "The recorded inputs require additional source permissions." : "No inputs have been recorded."}</p>}
+    {canManage && (review.status === "PLANNED" || review.status === "IN_PROGRESS") &&
+      <AddReviewInput locked={locked} onSave={event => save(event, "add-input", "Review input recorded.", fields)} />}
+
+    <h4>Decisions</h4>
+    {review.decisions.length ? <ul>{review.decisions.map(decision => <li key={decision.id}>
+      <strong>{decision.decision}</strong>
+      <p>{decision.rationale}</p>
+      <time dateTime={decision.recordedAt}>{displayTime(decision.recordedAt)}</time>
+    </li>)}</ul> : <p>No decisions have been recorded.</p>}
+    {canManage && review.status === "IN_PROGRESS" &&
+      <form onSubmit={event => save(event, "add-decision", "Decision recorded.", fields)}>
+        <fieldset disabled={locked}><legend>Record a decision</legend>
+          <Field name="decision" maxLength={10000} multiline>Decision</Field>
+          <Field name="rationale" maxLength={10000} multiline>Rationale</Field>
+          <button>Record decision</button>
+        </fieldset>
+      </form>}
+
+    <h4>Follow-up actions</h4>
+    {review.actions.length ? <ul>{review.actions.map(action => <li key={action.id}>
+      <strong>{action.description}</strong>
+      <p>{statusLabels[action.status]} · {action.ownerName}
+        {action.dueAt && <> · Due <time dateTime={action.dueAt}>{displayTime(action.dueAt)}</time></>}
+        {action.overdue && <> · Overdue</>}
+      </p>
+      {canManage && availableReviewActionTransitions(action.status).map(toStatus =>
+        <ReasonAction key={toStatus} label={({ IN_PROGRESS: "Start action", COMPLETED: "Complete action", CANCELLED: "Cancel action" })[toStatus]}
+          locked={locked} onSubmit={event => save(event, "transition-action", "Follow-up action updated.", {
+            managementReviewActionId: action.id, toStatus,
+          })} />)}
+      <StatusHistory label="Action status history" entries={action.history} />
+    </li>)}</ul> : <p>No follow-up actions have been assigned.</p>}
+    {canManage && review.status === "IN_PROGRESS" && <form onSubmit={event =>
+      save(event, "add-action", "Follow-up action assigned.", fields)}>
+      <fieldset disabled={locked}><legend>Assign a follow-up action</legend>
+        <Field name="description" maxLength={10000} multiline>Action</Field>
+        <label>Owner<select name="ownerUserId" required>
+          <option value="">Select an active user</option>
+          {owners.map(owner => <option value={owner.id} key={owner.id}>{owner.firstName} {owner.lastName}</option>)}
+        </select></label>
+        <label>Due date and time (local)<input name="dueAt" type="datetime-local" /></label>
+        <button disabled={owners.length === 0}>Assign action</button>
+      </fieldset>
+    </form>}
+    {canManage && review.status === "IN_PROGRESS" && !ready &&
+      <p>Record at least one input and one decision before completing the review.</p>}
+    {canManage && availableReviewTransitions(review.status).filter(toStatus => toStatus !== "COMPLETED" || ready)
+      .map(toStatus => <ReasonAction key={toStatus} label={transitionNames[toStatus]} locked={locked}
+        onSubmit={event => save(event, "transition-review", "Review status updated.", { ...fields, toStatus })} />)}
+    <StatusHistory label="Review status history" entries={review.history} />
+  </section>;
+}
+
+function AddReviewInput({ locked, onSave }: { locked: boolean; onSave: (event: FormEvent<HTMLFormElement>) => Promise<void> }) {
+  const [attachmentPending, setAttachmentPending] = useState(false);
+  return <form onSubmit={event => {
+    if (attachmentPending) {
+      event.preventDefault();
+      return;
+    }
+    void onSave(event);
+  }}>
+    <fieldset disabled={locked}><legend>Record a review input</legend>
+      <label>Input type<select name="inputType" required>
+        <option value="">Select an input type</option>
+        {reviewInputTypes.map(type => <option key={type} value={type}>{inputLabels[type]}</option>)}
+      </select></label>
+      <Field name="summary" maxLength={10000} multiline>Summary</Field>
+      <GovernedEvidenceFilePicker domain="management-review" name="evidenceFileId" disabled={locked}
+        onAttachmentPendingChange={setAttachmentPending} />
+      <button disabled={attachmentPending}>Record input</button>
+    </fieldset>
+  </form>;
+}
+
+function ReasonAction({ label, locked, onSubmit }: {
+  label: string; locked: boolean; onSubmit: (event: FormEvent<HTMLFormElement>) => Promise<void>;
+}) {
+  return <details><summary>{label}</summary>
+    <form onSubmit={onSubmit}>
+      <fieldset disabled={locked}><legend>{label}</legend>
+        <Field name="reason" maxLength={2000} multiline>Reason</Field>
+        <button>{label}</button>
+      </fieldset>
+    </form>
+  </details>;
+}
+
+function StatusHistory({ label, entries }: {
+  label: string; entries: { id: string; toStatus: keyof typeof statusLabels; reason: string; recordedAt: string }[];
+}) {
+  if (!entries.length) return null;
+  return <details><summary>{label}</summary><ul>{entries.map(entry => <li key={entry.id}>
+    <time dateTime={entry.recordedAt}>{displayTime(entry.recordedAt)}</time>
+    {" · "}{statusLabels[entry.toStatus]} · {entry.reason}
+  </li>)}</ul></details>;
+}
