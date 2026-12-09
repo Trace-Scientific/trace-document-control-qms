@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
+import type { SiteAllowance } from "@/lib/billing/site-capacity";
 import { RecoveryAdministration } from "./recovery-administration";
 import { AuditHistory } from "./audit-history";
 import { MembershipAdministration } from "./membership-administration";
@@ -10,7 +11,7 @@ import { TrainingEmployeeLinkAdministration } from "./training-employee-link-adm
 
 type AdminSection = "overview" | "organization" | "access" | "memberships" | "documents" | "workflows" | "notifications" | "audit";
 type RoleAssignment = { userId: string; roleId: string; scopeType: "ORGANIZATION" | "SITE" | "DEPARTMENT"; scopeId: string | null; assignedAt: string; assignedBy: string | null };
-type AdminData = { recoveryActions?: Array<"verify" | "revoke" | "reset">; canLinkTrainingEmployees?: boolean; organization: { displayName: string; loginCode: string }; sites: Array<{ id: string; name: string }>; departments: Array<{ id: string; name: string; siteId: string | null }>; users: Array<{ id: string; email: string; firstName: string; lastName: string; status: string }>; roles: Array<{ id: string; name: string; permissions: Array<{ permission: { key: string } }> }>; permissions: Array<{ key: string; description: string | null }>; documentTypes: Array<{ id: string; code: string; name: string; reviewMonths: number | null; active: boolean }>; roleAssignments: RoleAssignment[] };
+type AdminData = { siteAllowance?: SiteAllowance; recoveryActions?: Array<"verify" | "revoke" | "reset">; canLinkTrainingEmployees?: boolean; organization: { displayName: string; loginCode: string }; sites: Array<{ id: string; name: string; active: boolean }>; departments: Array<{ id: string; name: string; siteId: string | null }>; users: Array<{ id: string; email: string; firstName: string; lastName: string; status: string }>; roles: Array<{ id: string; name: string; permissions: Array<{ permission: { key: string } }> }>; permissions: Array<{ key: string; description: string | null }>; documentTypes: Array<{ id: string; code: string; name: string; reviewMonths: number | null; active: boolean }>; roleAssignments: RoleAssignment[] };
 
 function permissionDescription(permission: { key: string; description: string | null }) {
   if (permission.description) return permission.description;
@@ -109,6 +110,11 @@ export function AccessAdministration() {
   const roleById = new Map(data.roles.map((role) => [role.id, role]));
   const userById = new Map(data.users.map((user) => [user.id, user]));
   const sites = data.sites;
+  const activeSiteCount = sites.filter(site => site.active).length;
+  const siteAllowance = data.siteAllowance;
+  const siteLimitReached = siteAllowance?.status === "LIMITED" && activeSiteCount >= siteAllowance.allowance;
+  const siteCapacityUnavailable = siteAllowance?.status === "UNAVAILABLE";
+  const showSiteAllowance = siteAllowance?.status === "LIMITED" || siteCapacityUnavailable;
   const departments = data.departments;
   function scopeLabel(assignment: RoleAssignment) {
     if (assignment.scopeType === "ORGANIZATION") return "Entire organization";
@@ -130,7 +136,19 @@ export function AccessAdministration() {
       {section === "overview" && <div className="admin-overview-grid">{sections.filter((item) => item.id !== "overview").map((item) => <button type="button" className="admin-overview-card" key={item.id} onClick={() => setSection(item.id)}><strong>{item.label}</strong><span>{item.description}</span></button>)}{platformAccess ? <a className="admin-overview-card" href="/platform"><strong>Platform Administration</strong><span>Open the separate Trace control plane for Help &amp; User Manual and other platform-governed functions.</span></a> : null}</div>}
 
       {section === "organization" && <div className="admin-section-stack"><div className="section-heading"><h3>Organization</h3><p>Maintain the controlled site and department structure.</p></div><div className="template-layout">
-        <form className="template-form" onSubmit={form("CREATE_SITE", (f) => ({ name: String(f.get("name")) }))}><strong>Add site</strong><label>Name<input name="name" required /></label><button type="submit" className="primary-button" disabled={pendingOperation !== null}>Create site</button></form>
+        <form className="template-form" onSubmit={form("CREATE_SITE", (f) => ({ name: String(f.get("name")) }))}>
+          <strong>Add site</strong>
+          {showSiteAllowance && <div id="site-capacity" aria-live="polite">
+            {siteAllowance?.status === "LIMITED" && <p>{activeSiteCount} of {siteAllowance.allowance} contracted sites active.</p>}
+            {(siteLimitReached || siteCapacityUnavailable) && <>
+              <p>{siteCapacityUnavailable ? "Site allowance is unavailable." : "Site allowance reached."} Ask your Trace QMS administrator to review the subscription.</p>
+              <button type="button" className="secondary-button" onClick={() => void load().catch(() => setError("Site allowance could not be refreshed."))}>Refresh site allowance</button>
+            </>}
+          </div>}
+          <label>Name<input name="name" required /></label>
+          <button type="submit" className="primary-button" aria-describedby={showSiteAllowance ? "site-capacity" : undefined}
+            disabled={pendingOperation !== null || siteLimitReached || siteCapacityUnavailable}>Create site</button>
+        </form>
         <form className="template-form" onSubmit={form("CREATE_DEPARTMENT", (f) => ({ name: String(f.get("name")), siteId: String(f.get("siteId")) || null }))}><strong>Add department</strong><label>Name<input name="name" required /></label><label>Site<select name="siteId"><option value="">Organization-wide</option>{data.sites.map((site) => <option value={site.id} key={site.id}>{site.name}</option>)}</select></label><button type="submit" className="primary-button" disabled={pendingOperation !== null}>Create department</button></form>
       </div></div>}
 

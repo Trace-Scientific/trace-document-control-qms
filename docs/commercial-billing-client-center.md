@@ -22,6 +22,12 @@ Platform administrators can cancel an approved amendment before activation. They
 
 Cancellation leaves the active capacity and price in place. It releases the invoice draft hold associated with that approval. A subscription can have one outstanding approved amendment at a time. Resolve earlier approvals before approving a replacement. Activation requires a complete billing period, continuity with previously activated terms and reconciliation of any affected non-void invoice.
 
+## Contracted site capacity
+
+Laboratory administrators see active site usage alongside the contracted allowance in **Administration → Organization**. Creating a site uses one available place. Inactive sites preserve their history and do not consume capacity. Concurrent additions count against the same allowance. An authorized platform administrator can update the allowance through the existing audited capacity editor.
+
+An active linked customer needs an unambiguous effective subscription with a recorded site allowance to add sites. A zero allowance is an explicit limit. An unlinked laboratory or a prospect or onboarding customer without an effective subscription can still configure its initial sites. If usage is already at or above a newly recorded allowance, existing sites remain available and further additions are blocked.
+
 ## Acceptance
 Synthetic tenants only: verify cross-tenant denial, role denial, direct invoice and download access, draft exclusion, all aging boundaries, partial payments, credits, reversals, voids, currency separation, empty states, pagination and totals consistency. Verify subscription entitlements without exposing other customers. Provider payment and reminder functionality stays disabled until independently accepted and authorized.
 

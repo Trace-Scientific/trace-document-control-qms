@@ -4,6 +4,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { authenticateRequest, AuthenticationRequiredError } from "@/lib/security/authenticated-request";
 import { requireAuthorization } from "@/lib/security/authorization";
+import { requireSiteCapacity, SiteCapacityError } from "@/lib/billing/site-capacity";
 import { hashPassword } from "@/lib/security/crypto";
 
 const uuid = z.string().uuid();
@@ -33,6 +34,7 @@ export async function POST(request: NextRequest) {
       if (input.operation === "UPDATE_ORGANIZATION") {
         await tx.organization.update({ where: { id: context.organizationId }, data: { displayName: input.displayName } }); metadata = { ...metadata, displayName: input.displayName };
       } else if (input.operation === "CREATE_SITE") {
+        await requireSiteCapacity(tx, context.organizationId);
         const row = await tx.site.create({ data: { organizationId: context.organizationId, name: input.name } }); entityType = "Site"; entityId = row.id; metadata = { ...metadata, name: row.name };
       } else if (input.operation === "CREATE_DEPARTMENT") {
         if (input.siteId && !await tx.site.findFirst({ where: { id: input.siteId, organizationId: context.organizationId } })) throw new Error("Access denied");
@@ -107,6 +109,7 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     if (error instanceof AuthenticationRequiredError) return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     if (error instanceof Error && error.message === "Access denied") return NextResponse.json({ error: "Access denied" }, { status: 403 });
+    if (error instanceof SiteCapacityError) return NextResponse.json({ error: error.message }, { status: 409 });
     if (error instanceof z.ZodError) {
       const details = error.issues.map((issue) => ({ field: issue.path.join("."), message: issue.message }));
       return NextResponse.json({ error: "Invalid administration request", details }, { status: 400 });

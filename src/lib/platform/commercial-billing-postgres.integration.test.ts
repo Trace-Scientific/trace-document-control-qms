@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { NextRequest, type NextResponse } from "next/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { GET as readAdministration } from "@/app/api/admin/route";
+import { PATCH as updateCapacity } from "@/app/api/platform/subscriptions/[subscriptionId]/capacity/route";
 import { POST as administer } from "@/app/api/admin/commands/route";
 import { PATCH as bulkClassify } from "@/app/api/platform/customers/[customerAccountId]/licenses/bulk/route";
 import { GET as download } from "@/app/api/billing/download/route";
@@ -50,7 +52,10 @@ async function data<T>(response: NextResponse, status: number): Promise<T> {
   return body.data;
 }
 
-async function customer(includedFullUsers = 10) {
+async function customer(includedFullUsers = 10, {
+  includedSites = null,
+  onboarding = false,
+}: { includedSites?: number | null; onboarding?: boolean } = {}) {
   const customerAccountId = randomUUID();
   const subscriptionId = randomUUID();
   const productId = randomUUID();
@@ -69,7 +74,7 @@ async function customer(includedFullUsers = 10) {
   `;
   await db.$executeRaw`
     INSERT INTO "CustomerAccount" ("id","organizationId","accountCode","legalName","displayName","status","updatedAt")
-    VALUES (${customerAccountId}::uuid,${org.id}::uuid,${customerAccountId},'Synthetic lab','Synthetic lab','ACTIVE',now())
+    VALUES (${customerAccountId}::uuid,${org.id}::uuid,${customerAccountId},'Synthetic lab','Synthetic lab',${onboarding ? 'ONBOARDING' : 'ACTIVE'}::"CustomerAccountStatus",now())
   `;
   await db.$executeRaw`INSERT INTO "Product" ("id","code","name") VALUES (${productId}::uuid,${productId},'Synthetic')`;
   await db.$executeRaw`INSERT INTO "Plan" ("id","productId","code","name") VALUES (${planId}::uuid,${productId}::uuid,${planId},'Synthetic')`;
@@ -78,8 +83,9 @@ async function customer(includedFullUsers = 10) {
     VALUES (${planVersionId}::uuid,${planId}::uuid,1,'ACTIVE','MONTHLY','USD',50000,${includedFullUsers})
   `;
   await db.$executeRaw`
-    INSERT INTO "Subscription" ("id","customerAccountId","planVersionId","status","startsAt","endsAt")
-    VALUES (${subscriptionId}::uuid,${customerAccountId}::uuid,${planVersionId}::uuid,'ACTIVE',${month(-3)},${month(6)})
+    INSERT INTO "Subscription" ("id","customerAccountId","planVersionId","status","startsAt","endsAt","contractIncludedSites")
+    VALUES (${subscriptionId}::uuid,${customerAccountId}::uuid,${planVersionId}::uuid,${onboarding ? 'PENDING' : 'ACTIVE'}::"SubscriptionStatus",
+      ${month(-3)},${month(6)},${includedSites})
   `;
   labActors.set(customerAccountId, { organizationId: org.id, userId: user.id });
   return { customerAccountId, subscriptionId, planVersionId, params: { params: Promise.resolve({ subscriptionId }) } };
@@ -291,6 +297,59 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       SELECT COUNT(*)::int AS count FROM "CommercialUserLicenseChange" WHERE "userId"=ANY(${ids}::uuid[])
     `;
     expect(audit.count).toBe(0);
+  });
+
+  it("reserves the last active site for one concurrent request and reflects an approved allowance change", async () => {
+    const { customerAccountId, params } = await customer(10, { includedSites: 1 });
+    const { organizationId } = labActors.get(customerAccountId)!;
+    await db.site.create({ data: { organizationId, name: "Historical inactive site", active: false } });
+    const createSite = (name: string) => administer(req("/admin/commands", customerAccountId, { operation: "CREATE_SITE", name }));
+    const responses = await Promise.all([createSite("Primary lab"), createSite("Second lab")]);
+    expect(responses.map(response => response.status).sort()).toEqual([201, 409]);
+    await expect(responses.find(response => response.status === 409)!.json()).resolves.toMatchObject({
+      error: expect.stringContaining("Site allowance reached"),
+    });
+    expect(await db.site.count({ where: { organizationId, active: true } })).toBe(1);
+    expect(await db.auditEvent.count({ where: { organizationId, action: "CREATE_SITE" } })).toBe(1);
+
+    const admin = await data<{ siteAllowance: unknown; sites: Array<{ active: boolean }> }>(
+      await readAdministration(req("/admin", customerAccountId)), 200,
+    );
+    expect(admin.siteAllowance).toEqual({ status: "LIMITED", allowance: 1 });
+    expect(admin.sites.filter(site => site.active)).toHaveLength(1);
+    const billing = await data<{ usage: unknown }>(await clientSubscription(req("/subscription", customerAccountId)), 200);
+    expect(billing.usage).toMatchObject({ activeSites: 1, siteCapacity: 1 });
+
+    const change = await updateCapacity(req("/capacity", "reviewer", {
+      includedSites: 2, includedLimitedUsers: null, expectedLockVersion: 0, reason,
+    }, "PATCH"), params);
+    expect(change.status).toBe(200);
+    expect((await createSite("Additional lab")).status).toBe(201);
+    expect(await db.site.count({ where: { organizationId, active: true } })).toBe(2);
+  });
+
+  it("allows baseline setup and distinguishes an unset commercial allowance from zero", async () => {
+    const legacy = randomUUID();
+    const organization = await db.organization.create({
+      data: { loginCode: `uat-${legacy}`, legalName: "Synthetic internal lab", displayName: "Synthetic internal lab" },
+    });
+    const user = await db.user.create({ data: {
+      organizationId: organization.id, email: `${legacy}@example.invalid`, firstName: "Site", lastName: "Administrator", status: "ACTIVE",
+    } });
+    labActors.set(legacy, { organizationId: organization.id, userId: user.id });
+    const onboarding = await customer(10, { onboarding: true });
+    const missing = await customer();
+    const zero = await customer(10, { includedSites: 0 });
+    const createSite = (actor?: string) => administer(req("/admin/commands", actor, { operation: "CREATE_SITE", name: "Synthetic site" }));
+    expect((await createSite()).status).toBe(401);
+    expect((await createSite(legacy)).status).toBe(201);
+    expect((await createSite(onboarding.customerAccountId)).status).toBe(201);
+    const noAllowance = await createSite(missing.customerAccountId);
+    expect(noAllowance.status).toBe(409);
+    await expect(noAllowance.json()).resolves.toMatchObject({ error: expect.stringContaining("Site allowance is unavailable") });
+    const zeroAllowance = await createSite(zero.customerAccountId);
+    expect(zeroAllowance.status).toBe(409);
+    await expect(zeroAllowance.json()).resolves.toMatchObject({ error: expect.stringContaining("Site allowance reached") });
   });
 
   it("reconciles current and overdue balances by currency and authorizes direct downloads", async () => {
