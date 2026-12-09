@@ -2,6 +2,9 @@ import { Prisma } from "@prisma/client";
 import { db } from "../db";
 import type { AuthorizationContext } from "../security/authorization";
 import { requireAuthorization } from "../security/authorization";
+import { authorizeQa } from "../qa/plans";
+import { listQaPerformance } from "../qa/performance";
+import { sha256Json } from "../reporting/report-integrity";
 import { QmsNotificationRouter } from "../notifications/qms-router";
 
 export class ManagementReviewError extends Error {}
@@ -25,16 +28,101 @@ export class ManagementReviewService {
     });
   }
 
+  private async lockInputReview(tx: Prisma.TransactionClient, organizationId: string, reviewId: string) {
+    const [review] = await tx.$queryRaw<Array<{ status: ReviewStatus }>>(Prisma.sql`
+      SELECT status FROM "ManagementReview"
+      WHERE "organizationId" = ${organizationId}::uuid AND id = ${reviewId}::uuid FOR UPDATE
+    `);
+    if (!review || !["PLANNED", "IN_PROGRESS"].includes(review.status)) {
+      throw new ManagementReviewError("Inputs may only be recorded before review completion");
+    }
+  }
+
+  private async writeInput(tx: Prisma.TransactionClient, context: AuthorizationContext, input: {
+    managementReviewId: string;
+    inputType: InputType;
+    summary: string;
+    evidenceFileId?: string | null;
+    qaSource?: { planId: string; start: string; end: string; digest: string };
+  }) {
+    const [row] = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+      INSERT INTO "ManagementReviewInput" ("organizationId", "managementReviewId", "inputType", summary, "evidenceFileId", "recordedByUserId")
+      VALUES (${context.organizationId}::uuid, ${input.managementReviewId}::uuid,
+        ${input.inputType}::"ManagementReviewInputType", ${input.summary}, ${input.evidenceFileId ?? null}::uuid, ${context.userId}::uuid)
+      RETURNING id
+    `);
+    if (!row) throw new ManagementReviewError("Management review input could not be recorded");
+    await tx.auditEvent.create({ data: {
+      organizationId: context.organizationId, actorUserId: context.userId,
+      action: "MANAGEMENT_REVIEW_INPUT_RECORDED", entityType: "ManagementReview", entityId: input.managementReviewId,
+      metadata: { inputId: row.id, inputType: input.inputType, evidenceFileId: input.evidenceFileId ?? null,
+        ...(input.qaSource ? { qaSource: input.qaSource } : {}) },
+    } });
+    return row;
+  }
+
   async addInput(context:AuthorizationContext,input:{organizationId:string;managementReviewId:string;inputType:InputType;summary:string;evidenceFileId?:string|null}){
     requireAuthorization(context,{organizationId:input.organizationId,permission:"management_review.manage"});
     const summary=input.summary.trim(); if(!summary)throw new ManagementReviewError("Input summary is required");
-    return db.$transaction(async tx=>{
-      const review=(await tx.$queryRaw<Array<{status:ReviewStatus}>>(Prisma.sql`SELECT status FROM "ManagementReview" WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.managementReviewId}::uuid`))[0];
-      if(!review||!['PLANNED','IN_PROGRESS'].includes(review.status))throw new ManagementReviewError("Inputs may only be recorded before review completion");
-      const row=(await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`INSERT INTO "ManagementReviewInput" ("organizationId","managementReviewId","inputType",summary,"evidenceFileId","recordedByUserId") VALUES (${input.organizationId}::uuid,${input.managementReviewId}::uuid,${input.inputType}::"ManagementReviewInputType",${summary},${input.evidenceFileId??null}::uuid,${context.userId}::uuid) RETURNING id`))[0];
-      if(!row)throw new ManagementReviewError("Management review input could not be recorded");
-      await tx.auditEvent.create({data:{organizationId:input.organizationId,actorUserId:context.userId,action:"MANAGEMENT_REVIEW_INPUT_RECORDED",entityType:"ManagementReview",entityId:input.managementReviewId,metadata:{inputId:row.id,inputType:input.inputType,evidenceFileId:input.evidenceFileId??null}}});
-      return row;
+    return db.$transaction(async tx => {
+      await this.lockInputReview(tx, input.organizationId, input.managementReviewId);
+      return this.writeInput(tx, context, {
+        managementReviewId: input.managementReviewId,
+        inputType: input.inputType,
+        evidenceFileId: input.evidenceFileId,
+        summary,
+      });
+    });
+  }
+
+  async listOpenReviewsForQa(context: AuthorizationContext) {
+    authorizeQa(context, "qa.read");
+    requireAuthorization(context, { organizationId: context.organizationId, permission: "management_review.manage" });
+    return db.$queryRaw<Array<{ id: string; reviewNumber: string; title: string }>>`
+      SELECT id, "reviewNumber", title FROM "ManagementReview"
+      WHERE "organizationId" = ${context.organizationId}::uuid AND status IN ('PLANNED', 'IN_PROGRESS')
+      ORDER BY "createdAt" DESC, id LIMIT 100
+    `;
+  }
+
+  async addQaPerformanceInput(context: AuthorizationContext, input: {
+    managementReviewId: string; planId: string; start: string; end: string;
+  }) {
+    authorizeQa(context, "qa.read");
+    const { organizationId } = context;
+    requireAuthorization(context, { organizationId, permission: "management_review.manage" });
+    return db.$transaction(async tx => {
+      await this.lockInputReview(tx, organizationId, input.managementReviewId);
+      const today = new Date().toISOString().slice(0, 10);
+      const [row] = await listQaPerformance(context, null, today, input, tx);
+      if (!row || !["APPROVED", "CLOSED"].includes(row.status)) {
+        throw new ManagementReviewError("Select an approved or closed QA program and a date range within it");
+      }
+      const lines = [
+        `QA program ${row.planNumber} — ${row.title} (${row.status})`,
+        `Measurements ending ${input.start} through ${input.end}`,
+        `Indicators: ${row.indicatorCount}. Indicators without measurements: ${row.indicatorsWithoutMeasurements}.`,
+        `Meets target: ${row.meetsTarget}. Warning: ${row.warnings}. Outside limit: ${row.outsideLimit}. Recorded with no data: ${row.noData}.`,
+      ];
+      if (row.quality) {
+        lines.push(`Linked open events: ${row.quality.openEvents}. Open CAPA: ${row.quality.openActions}. Overdue CAPA: ${row.quality.overdueActions}. Completed CAPA: ${row.quality.completedActions}.`);
+      }
+      const summary = lines.join("\n");
+      const digest = sha256Json({ planId: row.id, start: input.start, end: input.end, summary });
+      const [existing] = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT metadata->>'inputId' AS id FROM "AuditEvent"
+        WHERE "organizationId" = ${organizationId}::uuid AND "entityType" = 'ManagementReview'
+          AND "entityId" = ${input.managementReviewId}::uuid AND action = 'MANAGEMENT_REVIEW_INPUT_RECORDED'
+          AND metadata #>> '{qaSource,digest}' = ${digest}
+        LIMIT 1
+      `;
+      if (existing) return { ...existing, created: false };
+      const recorded = await this.writeInput(tx, context, {
+        managementReviewId: input.managementReviewId, inputType: "QUALITY_METRICS",
+        summary: `${summary}\nCaptured ${today} UTC.`,
+        qaSource: { planId: row.id, start: input.start, end: input.end, digest },
+      });
+      return { ...recorded, created: true };
     });
   }
 

@@ -1,3 +1,4 @@
+import { ManagementReviewService } from "../audits/management-reviews";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { exportQaPerformance, qaReportPeriod } from "../qa/performance-report";
@@ -203,6 +204,42 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     await expect(exportQaPerformance(reportingContext, plan.id, { start: "2019-01-01", end: "2020-03-31" })).resolves.toBeNull();
     await expect(exportQaPerformance({ ...reportingContext, organizationId: other.organizationId, userId: other.ownerId }, plan.id, period))
       .resolves.toBeNull();
+
+    const management = new ManagementReviewService();
+    const managementGrant = { permission: "management_review.manage", scopeType: "ORGANIZATION", scopeId: null } as const;
+    const reviewContext = { ...context, grants: [...context.grants, managementGrant] };
+    const review = await management.createReview(reviewContext, {
+      organizationId, reviewNumber: "MR-1", title: "Synthetic management review",
+    });
+    const input = { managementReviewId: review.id, planId: plan.id, ...period };
+    await expect(management.listOpenReviewsForQa(reviewContext)).resolves.toMatchObject([{ id: review.id }]);
+    await expect(management.addQaPerformanceInput(context, input)).rejects.toThrow("Access denied");
+    await expect(management.addQaPerformanceInput({
+      ...reviewContext, organizationId: other.organizationId, userId: other.ownerId,
+    }, input)).rejects.toThrow("before review completion");
+    const [first, second] = await Promise.all([
+      management.addQaPerformanceInput(reviewContext, input),
+      management.addQaPerformanceInput(reviewContext, input),
+    ]);
+    expect(first.id).toBe(second.id);
+    expect([first.created, second.created].sort()).toEqual([false, true]);
+    const [record] = await db.$queryRaw<Array<{ summary: string; type: string }>>`
+      SELECT summary, "inputType"::text AS type FROM "ManagementReviewInput"
+      WHERE "organizationId" = ${organizationId}::uuid AND id = ${first.id}::uuid
+    `;
+    expect(record.type).toBe("QUALITY_METRICS");
+    expect(record.summary).toContain("Outside limit: 1");
+    expect(record.summary).toContain("Linked open events: 1");
+    expect(record.summary).not.toContain("Incomplete instructions");
+    const reviewAudit = await db.auditEvent.findFirst({ where: {
+      organizationId, entityId: review.id, action: "MANAGEMENT_REVIEW_INPUT_RECORDED",
+    } });
+    expect(reviewAudit?.metadata).toMatchObject({ inputId: first.id, qaSource: { planId: plan.id, ...period } });
+    await management.transitionReview(reviewContext, {
+      organizationId, managementReviewId: review.id, toStatus: "CANCELLED", reason: "Synthetic review ended",
+    });
+    await expect(management.listOpenReviewsForQa(reviewContext)).resolves.toEqual([]);
+    await expect(management.addQaPerformanceInput(reviewContext, input)).rejects.toThrow("before review completion");
   });
 
   it("returns all recorded checks newest first only for the requested event and tenant", async () => {

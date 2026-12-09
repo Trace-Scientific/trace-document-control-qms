@@ -26,3 +26,7 @@ The dashboard counts measurements recorded with no data separately from indicato
 ## Periodic QA summary export
 
 The QA plan workspace can export a CSV summary for the full program or a date range inside it. This supports monthly, quarterly and annual summaries using the laboratory's program dates. A range includes measurements whose end date falls within it. Event and CAPA status reflects the time of export. The export requires `qa.read` and `report.export`, applies the usual Quality Event read gate, and records the program, selected dates, included scope and output SHA-256 in the audit trail. This live performance summary is separate from finalized inspection evidence and signed management review.
+
+## Management review input
+
+Authorized staff can record an approved or closed QA program's period summary as a Quality Metrics input on an existing planned or in-progress management review. The recorded input is a point-in-time summary attributed to its QA program and reporting period in the audit trail. QA read and management review management are required. A caller with organization-scoped Quality Event read can contribute aggregate event and CAPA counts; restricted detail, evidence and personnel records remain in their source workspaces. A retry with the same summary returns the existing input. An updated summary can be recorded while the review remains open.
