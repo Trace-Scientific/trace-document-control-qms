@@ -1,3 +1,4 @@
+import { linkRequirementSource, listRequirementSourceLinks, searchRequirementSources } from "../audits/requirement-source-links";
 import { exportAccreditationInspectionPacket } from "../audits/accreditation-inspection-packet";
 import { LaboratoryTestMethodService } from "../laboratory/test-methods";
 import { ProficiencyTestingService } from "../laboratory/proficiency-testing";
@@ -472,12 +473,45 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     await audits.transitionFinding(context, { ...findingFields, toStatus: "UNDER_REVIEW", reason: "Review opened" });
     await audits.transitionFinding(context, { ...findingFields, toStatus: "CLOSED", reason: "Evidence checked" });
     await audits.transitionAudit(context, complete);
+    const linkInput = { requirementId, kind: "AUDIT" as const, sourceId: audit.id, note: "Audit supports control verification" };
+    const links = await Promise.all([linkRequirementSource(context, linkInput), linkRequirementSource(context, linkInput)]);
+    expect(links.map(link => link.created).sort()).toEqual([false, true]);
+    await expect(searchRequirementSources(context, "AUDIT", "AUD-1")).resolves.toMatchObject([
+      { id: audit.id, number: "AUD-1", status: "COMPLETED" },
+    ]);
+    await expect(listRequirementSourceLinks(context, { requirementId }, 10)).resolves.toMatchObject([
+      { sourceId: audit.id, sourceKind: "AUDIT", note: linkInput.note },
+    ]);
+    const noAudit = { ...context, grants: context.grants.filter(grant => grant.permission !== "audit.read") };
+    await expect(listRequirementSourceLinks(noAudit, { requirementId }, 10)).resolves.toEqual([]);
+    await expect(linkRequirementSource(noAudit, linkInput)).rejects.toThrow("Access denied");
+    await expect(linkRequirementSource(context, { ...linkInput, kind: "QA_PLAN" })).rejects.toThrow("Access denied");
+    expect(await db.auditEvent.count({ where: { organizationId, action: "REQUIREMENT_SOURCE_LINKED" } })).toBe(1);
+    await expect(db.$executeRaw`UPDATE "RequirementSourceLink" SET note = 'Edited' WHERE "requirementId" = ${requirementId}::uuid`)
+      .rejects.toThrow(/append-only/);
+
     await expect(getAuditRecord(context, audit.id)).resolves.toMatchObject({
       status: "COMPLETED", findings: [{ status: "CLOSED", requirementCode: "R-1",
         history: [{ reason: "Evidence checked" }, { reason: "Review opened" }] }],
     });
 
     const supportingBytes = "evidence log";
+    const [qaProgram] = await db.$queryRaw<{ id: string }[]>`
+      INSERT INTO "QaPlan" ("organizationId", "planNumber", title, "periodStart", "periodEnd",
+        "ownerUserId", "createdByUserId", status)
+      VALUES (${organizationId}::uuid, 'QA-SOURCE', 'Synthetic QA source', '2020-01-01', '2020-12-31',
+        ${ownerId}::uuid, ${ownerId}::uuid, 'APPROVED')
+      RETURNING id
+    `;
+    const bothSources = { ...context, grants: [...context.grants, { ...scope, permission: "qa.read" }] };
+    await expect(linkRequirementSource(bothSources, { ...linkInput, kind: "QA_PLAN", sourceId: qaProgram.id, note: "QA program supports control verification" }))
+      .resolves.toMatchObject({ created: true });
+    await expect(listRequirementSourceLinks(bothSources, { programId }, 10)).resolves.toEqual(
+      expect.arrayContaining([{ sourceKind: "AUDIT", sourceId: audit.id, note: linkInput.note, id: expect.any(String),
+        requirementCode: "R-1", number: "AUD-1", title: "Synthetic audit", status: "COMPLETED", createdAt: expect.any(Date) },
+      { sourceKind: "QA_PLAN", sourceId: qaProgram.id, note: "QA program supports control verification", id: expect.any(String),
+        requirementCode: "R-1", number: "QA-SOURCE", title: "Synthetic QA source", status: "APPROVED", createdAt: expect.any(Date) }]),
+    );
     const file = await db.fileObject.create({ data: {
       ...data, uploadedByUserId: ownerId, storageKey: "synthetic-accreditation-evidence",
       originalName: "Evidence.txt", mimeType: "text/plain", sizeBytes: supportingBytes.length, sha256: createHash("sha256").update(supportingBytes).digest("hex"),
@@ -507,6 +541,9 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     await expect(findAccreditationFile(context, requirementId, mapped.id)).resolves.toMatchObject({ id: file.id });
     await expect(findAccreditationFile(context, foreignRequirement.id, mapped.id)).resolves.toBeNull();
     const outsider = { ...context, organizationId: other.organizationId, userId: other.ownerId };
+    await expect(listRequirementSourceLinks(outsider, { requirementId }, 10)).resolves.toEqual([]);
+    await expect(linkRequirementSource(outsider, linkInput)).rejects.toThrow(/requirement unavailable/);
+
     await expect(evidence.detail(outsider, requirementId)).resolves.toBeNull();
     await expect(getAuditRecord(outsider, audit.id)).resolves.toBeNull();
     await expect(exportAccreditationCoverage(outsider, programId)).resolves.toBeNull();
@@ -547,11 +584,13 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
       expect(archive).not.toContain("Restricted original name.txt");
       expect(archive).not.toContain("restricted-object-key");
       expect(archive).not.toContain("Synthetic finding");
+      expect(archive).not.toContain(linkInput.note);
       expect(storage).toHaveBeenCalledTimes(1);
 
       storage.mockResolvedValueOnce(new Response(supportingBytes));
       const withAudits = await exportAccreditationInspectionPacket(context, programId);
       expect(withAudits?.bytes.toString("utf8")).toContain("Synthetic finding");
+      expect(withAudits?.bytes.toString("utf8")).toContain(linkInput.note);
       const packetAudit = await db.auditEvent.findFirst({
         where: { ...data, entityId: programId, action: "ACCREDITATION_INSPECTION_PACKET_EXPORTED" },
         orderBy: { occurredAt: "desc" },

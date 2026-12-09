@@ -35,9 +35,9 @@ function Field({ name, children, maxLength, multiline = false }: {
   </label>;
 }
 
-export function ValidationProjectWorkspace() {
+export function ValidationProjectWorkspace({ initialProjectId }: { initialProjectId?: string } = {}) {
   const [workspace, setWorkspace] = useState<WorkspaceData | null>(null);
-  const [projectId, setProjectId] = useState("");
+  const [projectId, setProjectId] = useState(initialProjectId ?? "");
   const [revision, setRevision] = useState(0);
   const [loadedRevision, setLoadedRevision] = useState(-1);
   const [busy, setBusy] = useState(false);

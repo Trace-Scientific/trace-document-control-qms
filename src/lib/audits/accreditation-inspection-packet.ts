@@ -7,6 +7,8 @@ import { buildInspectionZip, type InspectionEntry } from "../storage/inspection-
 import { PrivateObjectStorage } from "../storage/s3";
 import { renderAccreditationCoverage } from "./accreditation-coverage-export";
 import { accreditationFileAccess } from "./accreditation-files";
+import { listRequirementSourceLinks } from "./requirement-source-links";
+import { requirementSourceLabels } from "./requirement-source-types";
 import { RequirementEvidenceService } from "./requirement-evidence";
 
 const MAX_ROWS = 2000;
@@ -75,10 +77,11 @@ async function readSnapshot(context: AuthorizationContext, programId: string) {
       WHERE a."organizationId" = ${organizationId}::uuid AND a."accreditationProgramId" = ${programId}::uuid
       ORDER BY a."auditNumber", f."findingNumber", f.id LIMIT ${MAX_ROWS + 1}
     ` : [];
-    if ([coverage, assessments, mappings, audits, findings].some(rows => rows.length > MAX_ROWS)) {
+    const sourceLinks = await listRequirementSourceLinks(context, { programId }, MAX_ROWS + 1, tx);
+    if ([coverage, assessments, mappings, audits, findings, sourceLinks].some(rows => rows.length > MAX_ROWS)) {
       throw new InspectionPacketError("This program exceeds the packet record limit. Use the coverage CSV and individual evidence downloads.", 413);
     }
-    return { program, includeAudits, coverage, assessments, mappings, audits, findings };
+    return { program, includeAudits, coverage, assessments, mappings, audits, findings, sourceLinks };
   }, { isolationLevel: "RepeatableRead" });
 }
 
@@ -154,7 +157,7 @@ export async function exportAccreditationInspectionPacket(context: Authorization
   const snapshot = await readSnapshot(context, programId);
   if (!snapshot) return null;
 
-  const { program, includeAudits, coverage, assessments, mappings, audits, findings } = snapshot;
+  const { program, includeAudits, coverage, assessments, mappings, audits, findings, sourceLinks } = snapshot;
   const generatedAt = program.generatedAt.toISOString();
   const files = selectPacketFiles(mappings);
   const manifestMappings = mappings.map(mapping => {
@@ -173,6 +176,9 @@ export async function exportAccreditationInspectionPacket(context: Authorization
     inspectionTable("Evidence mappings", ["Requirement", "Type", "Description", "Effective date (UTC)", "Expiration (UTC)", "Status", "File in packet"], mappings.map((mapping, index) => [
       mapping.requirementCode, mapping.evidenceType, mapping.description,
       mapping.effectiveAt?.toISOString(), mapping.expiresAt?.toISOString(), mapping.state, manifestMappings[index].packetPath,
+    ])),
+    inspectionTable("Linked source records", ["Requirement", "Record type", "Record number", "Title", "Status", "Record ID", "Relevance"], sourceLinks.map(link => [
+      link.requirementCode, requirementSourceLabels[link.sourceKind], link.number, link.title, link.status, link.sourceId, link.note,
     ])),
     inspectionTable("Internal assessment history", ["Requirement", "Outcome", "Rationale", "Assessed at (UTC)"], assessments.map(row => [
       row.requirementCode, row.outcome, row.rationale, row.assessedAt.toISOString(),
@@ -199,7 +205,7 @@ ${sections.join("")}</body></html>`;
   ];
   const manifest = {
     programId, programCode: program.programCode, generatedAt, includesLinkedAudits: includeAudits,
-    mappings: manifestMappings,
+    mappings: manifestMappings, sourceLinks,
     entries: [
       ...index.map(entry => ({ path: entry.path, bytes: entry.bytes.length, sha256: sha256(entry.bytes) })),
       ...[...files.values()].map(file => ({ path: file.path, bytes: file.size, sha256: file.sha256 })),
@@ -224,7 +230,7 @@ ${sections.join("")}</body></html>`;
     await tx.auditEvent.create({ data: {
       organizationId, actorUserId: context.userId, entityType: "AccreditationProgram", entityId: programId,
       action: "ACCREDITATION_INSPECTION_PACKET_EXPORTED", metadata: {
-        generatedAt, includesLinkedAudits: includeAudits, requirements: coverage.length, evidenceMappings: mappings.length,
+        generatedAt, includesLinkedAudits: includeAudits, requirements: coverage.length, evidenceMappings: mappings.length, sourceLinks: sourceLinks.length,
         evidenceFileIds: [...files.keys()], archiveSize, sha256: digest,
       },
     } });

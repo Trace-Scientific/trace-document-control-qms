@@ -36,9 +36,9 @@ function Field({ name, maxLength, children, multiline }: {
   </label>;
 }
 
-export function ManagementReviewWorkspace() {
+export function ManagementReviewWorkspace({ initialReviewId }: { initialReviewId?: string } = {}) {
   const [worklist, setWorklist] = useState<Worklist | null>(null);
-  const [reviewId, setReviewId] = useState("");
+  const [reviewId, setReviewId] = useState(initialReviewId ?? "");
   const [revision, setRevision] = useState(0);
   const [loaded, setLoaded] = useState(-1);
   const [busy, setBusy] = useState(false);

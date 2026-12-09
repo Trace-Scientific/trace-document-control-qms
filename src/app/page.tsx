@@ -34,7 +34,7 @@ import { workspaceVisibility } from "@/lib/security/workspace-visibility";
 
 export const dynamic = "force-dynamic";
 
-export default async function HomePage({ searchParams }: { searchParams: Promise<{ qualityEvent?: string | string[] }> }) {
+export default async function HomePage({ searchParams }: { searchParams: Promise<Partial<Record<"qualityEvent" | "managementReview" | "audit" | "validationProject" | "ptEvent", string | string[]>>> }) {
   const token = (await cookies()).get("qms_session")?.value;
   if (!token) redirect("/login");
   const session = await db.session.findUnique({
@@ -172,7 +172,13 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
     />
   ) : null;
 
-  const linkedEvent = z.uuid().safeParse((await searchParams).qualityEvent).data?.toLowerCase();
+  const destination = await searchParams;
+  const linkedId = (value: string | string[] | undefined) => z.uuid().safeParse(value).data?.toLowerCase();
+  const linkedEvent = linkedId(destination.qualityEvent);
+  const linkedReview = canReadManagementReviews ? linkedId(destination.managementReview) : undefined;
+  const linkedAudit = workspaceGrants.some(grant => grant.key === "audit.read") ? linkedId(destination.audit) : undefined;
+  const linkedValidation = canReadLabTests ? linkedId(destination.validationProject) : undefined;
+  const linkedPt = canReadLabTests ? linkedId(destination.ptEvent) : undefined;
   const quality = visibility.qualityEventManagement ? (
     <QualityEventWorkspace key={linkedEvent} initialEventId={linkedEvent}
       canManage={visibility.qualityEventManage} today={today} userId={session.user.id} />
@@ -186,10 +192,15 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
     <ReportingWorkspace canManage={visibility.reportingManage} canExport={visibility.reportingExport} />
   ) : null;
 
+  const initialSection = linkedEvent && quality ? "quality-events" : linkedReview ? "management-review"
+    : linkedAudit ? "audits-accreditation" : linkedPt ? "proficiency-testing" : linkedValidation ? "validation-projects" : undefined;
+  const initialModule = initialSection === "proficiency-testing" || initialSection === "validation-projects"
+    ? "laboratory" : initialSection ? "quality" : undefined;
+
   const operationalWorkspaces = (
     <QmsModuleShell
-      key={linkedEvent}
-      initialModule={linkedEvent && quality ? "quality" : undefined}
+      key={[initialSection, linkedEvent, linkedReview, linkedAudit, linkedPt, linkedValidation].join(":")}
+      initialModule={initialModule} initialSection={initialSection}
       modules={[
         {
           id: "documents",
@@ -282,13 +293,13 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
               id: "management-review",
               label: "Management review",
               description: "Review inputs, decisions, and follow-up actions.",
-              content: canReadManagementReviews ? <ManagementReviewWorkspace /> : null,
+              content: canReadManagementReviews ? <ManagementReviewWorkspace initialReviewId={linkedReview} /> : null,
             },
             {
               id: "audits-accreditation",
               label: "Audits & accreditation evidence",
               description: "Audit findings, mapped evidence, and requirement coverage.",
-              content: canReadAccreditation ? <AccreditationWorkspace /> : null,
+              content: canReadAccreditation ? <AccreditationWorkspace initialAuditId={linkedAudit} /> : null,
             },
           ],
         },
@@ -302,13 +313,13 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
               id: "proficiency-testing",
               label: "Proficiency testing",
               description: "Provider programs, events, results, and corrective follow-up.",
-              content: canReadLabTests ? <ProficiencyTestingWorkspace canManage={canManageLabTests} /> : null,
+              content: canReadLabTests ? <ProficiencyTestingWorkspace canManage={canManageLabTests} initialEventId={linkedPt} /> : null,
             },
             {
               id: "validation-projects",
               label: "Validation projects",
               description: "Acceptance criteria, results, evidence, and method activation.",
-              content: canReadLabTests ? <ValidationProjectWorkspace /> : null,
+              content: canReadLabTests ? <ValidationProjectWorkspace initialProjectId={linkedValidation} /> : null,
             },
             {
               id: "inventory",

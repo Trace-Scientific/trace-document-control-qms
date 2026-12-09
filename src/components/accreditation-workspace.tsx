@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { EvidenceDownloadButton } from "@/components/evidence-download-button";
+import { RequirementSourceRecords } from "@/components/requirement-source-records";
 import { GovernedEvidenceFilePicker } from "@/components/governed-evidence-file-picker";
 import {
   allowedAuditTransitions, allowedFindingTransitions, assessmentOutcomes, evidenceTypes, findingSeverities,
@@ -68,10 +69,10 @@ function Field({ name, maxLength, children, multiline }: {
     : <input name={name} maxLength={maxLength} required />}</label>;
 }
 
-export function AccreditationWorkspace() {
+export function AccreditationWorkspace({ initialAuditId }: { initialAuditId?: string } = {}) {
   const [revision, setRevision] = useState(0);
   const [programId, setProgramId] = useState("");
-  const [auditId, setAuditId] = useState("");
+  const [auditId, setAuditId] = useState(initialAuditId ?? "");
   const [requirementId, setRequirementId] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
@@ -226,8 +227,9 @@ function ProgramRecord({ program, requirementId, onSelect, revision, permissions
     {selected && <section>
       <h5>{selected.requirementCode} · {selected.title}</h5>
       {"requirementText" in selected && <p>{selected.requirementText}</p>}
-      {permissions.evidenceRead && <EvidenceRecord key={selected.id} requirementId={selected.id} revision={revision}
-        canManage={permissions.evidenceManage} locked={selectionLocked} save={save} />}
+      {permissions.evidenceRead && <><RequirementSourceRecords key={selected.id} requirementId={selected.id} locked={selectionLocked} />
+        <EvidenceRecord key={selected.id + ":files"} requirementId={selected.id} revision={revision}
+        canManage={permissions.evidenceManage} locked={selectionLocked} save={save} /></>}
     </section>}
     {program.status === "ACTIVE" && permissions.programRead && permissions.programManage &&
       <details><summary>Add a requirement</summary>

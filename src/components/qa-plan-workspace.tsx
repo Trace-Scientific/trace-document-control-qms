@@ -9,9 +9,9 @@ import {QaPlanActions} from "./qa-plan-actions";
 type Plan={periodType:string;id:string;planNumber:string;title:string;periodStart:string;periodEnd:string;status:string;lockVersion:number};
 type Detail=Plan&{objectives:QaObjectiveWithReview[];canRecordObjectiveReviews:boolean};
 const labels:Record<string,string>={DRAFT:"Draft",IN_REVIEW:"In review",APPROVED:"Approved",CANCELLED:"Cancelled",CLOSED:"Closed",PRE_ANALYTICAL:"Pre-analytical",ANALYTICAL:"Analytical",POST_ANALYTICAL:"Post-analytical",SYSTEM:"Quality system"};
-export function QaPlanWorkspace(){
+export function QaPlanWorkspace({initialPlanId}:{initialPlanId?:string}={}){
  const [performanceRevision,setPerformanceRevision]=useState(0);
- const [plans,setPlans]=useState<Plan[]>([]),[selected,setSelected]=useState(""),[detail,setDetail]=useState<Detail|null>(null),[error,setError]=useState(""),[detailError,setDetailError]=useState(""),[loading,setLoading]=useState(true),[revision,setRevision]=useState(0);
+ const [plans,setPlans]=useState<Plan[]>([]),[selected,setSelected]=useState(initialPlanId??""),[detail,setDetail]=useState<Detail|null>(null),[error,setError]=useState(""),[detailError,setDetailError]=useState(""),[loading,setLoading]=useState(true),[revision,setRevision]=useState(0);
  useEffect(()=>{const controller=new AbortController();fetch("/api/qa/plans",{cache:"no-store",signal:controller.signal}).then(async r=>{if(!r.ok)throw new Error(r.status===403?"QA read permission required":"Unable to load QA plans");return r.json();}).then(r=>{setPlans(r.data);setError("");}).catch(e=>{if(!controller.signal.aborted)setError(e.message);}).finally(()=>{if(!controller.signal.aborted)setLoading(false);});return()=>controller.abort();},[revision]);
  useEffect(()=>{if(!selected)return;const controller=new AbortController();fetch("/api/qa/plans/"+encodeURIComponent(selected),{cache:"no-store",signal:controller.signal}).then(async r=>{if(!r.ok)throw new Error("Unable to load selected plan");return r.json();}).then(r=>setDetail(r.data)).catch(e=>{if(!controller.signal.aborted)setDetailError(e.message);});return()=>controller.abort();},[selected,revision]);
  function openPlan(id:string){

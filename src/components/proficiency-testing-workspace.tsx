@@ -42,9 +42,9 @@ function Field({ name, children, maxLength, multiline = false }: {
   </label>;
 }
 
-export function ProficiencyTestingWorkspace({ canManage }: { canManage: boolean }) {
+export function ProficiencyTestingWorkspace({ canManage, initialEventId }: { canManage: boolean; initialEventId?: string }) {
   const [data, setData] = useState<WorkspaceData | null>(null);
-  const [selection, setSelection] = useState({ programId: "", eventId: "" });
+  const [selection, setSelection] = useState({ programId: "", eventId: initialEventId ?? "" });
   const [revision, setRevision] = useState(0);
   const [loadedRevision, setLoadedRevision] = useState(-1);
   const [error, setError] = useState("");
@@ -53,7 +53,8 @@ export function ProficiencyTestingWorkspace({ canManage }: { canManage: boolean 
   const saving = useRef(false);
   const loading = loadedRevision !== revision;
   const locked = busy || loading;
-  const program = data?.programs.find(item => item.id === selection.programId);
+  const program = data?.programs.find(item => selection.programId
+    ? item.id === selection.programId : item.events.some(record => record.id === selection.eventId));
   const event = program?.events.find(item => item.id === selection.eventId);
 
   useEffect(() => {
