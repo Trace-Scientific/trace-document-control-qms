@@ -61,7 +61,7 @@ export class RequirementEvidenceService {
     });
   }
 
-  async listCoverage(context:AuthorizationContext,input:{organizationId:string;accreditationProgramId:string}, client: Prisma.TransactionClient = db){
+  async listCoverage(context:AuthorizationContext,input:{organizationId:string;accreditationProgramId:string}, client: Prisma.TransactionClient = db, limit?: number){
     requireAuthorization(context,{organizationId:input.organizationId,permission:"requirement_evidence.read"});
     return client.$queryRaw<RequirementCoverage[]>(Prisma.sql`
       SELECT r.id,r."requirementCode",r.title,
@@ -80,7 +80,7 @@ export class RequirementEvidenceService {
         ORDER BY "assessedAt" DESC,id DESC LIMIT 1
       ) a ON true
       WHERE r."organizationId"=${input.organizationId}::uuid AND r."accreditationProgramId"=${input.accreditationProgramId}::uuid
-      ORDER BY r."requirementCode"`);
+      ORDER BY r."requirementCode" ${limit === undefined ? Prisma.empty : Prisma.sql`LIMIT ${limit}`}`);
   }
   async detail(context: AuthorizationContext, requirementId: string) {
     const { organizationId } = context;

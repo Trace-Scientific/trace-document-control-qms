@@ -1,3 +1,4 @@
+import { exportAccreditationInspectionPacket } from "../audits/accreditation-inspection-packet";
 import { LaboratoryTestMethodService } from "../laboratory/test-methods";
 import { ProficiencyTestingService } from "../laboratory/proficiency-testing";
 import { escalatePtEvent } from "../laboratory/proficiency-testing-quality-event";
@@ -12,8 +13,8 @@ import { findAccreditationFile } from "../audits/accreditation-files";
 import { getManagementReview, listManagementReviews, listManagementReviewOwners } from "../audits/management-review-records";
 import { findReviewInputEvidence, listReviewEvidence } from "../audits/management-review-evidence";
 import { ManagementReviewService } from "../audits/management-reviews";
-import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createHash, randomUUID } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { exportQaInspectionEvidence } from "../qa/inspection-evidence";
 import { exportQaPerformance, qaReportPeriod } from "../qa/performance-report";
 import { listQaPerformance } from "../qa/performance";
@@ -389,9 +390,10 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
         history: [{ reason: "Evidence checked" }, { reason: "Review opened" }] }],
     });
 
+    const supportingBytes = "evidence log";
     const file = await db.fileObject.create({ data: {
       ...data, uploadedByUserId: ownerId, storageKey: "synthetic-accreditation-evidence",
-      originalName: "Evidence.txt", mimeType: "text/plain", sizeBytes: 12, sha256: "a".repeat(64),
+      originalName: "Evidence.txt", mimeType: "text/plain", sizeBytes: supportingBytes.length, sha256: createHash("sha256").update(supportingBytes).digest("hex"),
     } });
     await db.auditEvent.create({ data: {
       ...data, actorUserId: ownerId, entityType: "FileObject", entityId: file.id,
@@ -425,6 +427,68 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     expect(report?.csv).toContain("'=Synthetic title");
     const exportAudit = await db.auditEvent.findFirst({ where: { ...data, entityId: programId, action: "ACCREDITATION_COVERAGE_EXPORTED" } });
     expect(exportAudit?.metadata).toMatchObject({ requirementCount: 1, sha256: expect.stringMatching(/^[a-f0-9]{64}$/) });
+
+    const legacy = await db.fileObject.create({ data: {
+      ...data, uploadedByUserId: ownerId, storageKey: "restricted-object-key", originalName: "Restricted original name.txt",
+      mimeType: "text/plain", sizeBytes: 1, sha256: "b".repeat(64), status: "AVAILABLE",
+    } });
+    await evidence.addEvidence({ ...context, grants: [...context.grants, { ...scope, permission: "document.read" }] },
+      { ...mapping, evidenceFileId: legacy.id, description: "Legacy evidence mapping" });
+    await evidence.addEvidence(context, mapping);
+    const withoutAuditRead = { ...context, grants: context.grants.filter(grant => grant.permission !== "audit.read") };
+    await expect(exportAccreditationInspectionPacket(outsider, programId)).resolves.toBeNull();
+    await expect(exportAccreditationInspectionPacket(auditOnly, programId)).rejects.toThrow("Access denied");
+    const fixture = {
+      OBJECT_STORAGE_ENDPOINT: "https://fixture-storage.example.invalid", OBJECT_STORAGE_REGION: "us-test-1",
+      OBJECT_STORAGE_BUCKET: "synthetic-evidence", OBJECT_STORAGE_ACCESS_KEY_ID: "fixture",
+      OBJECT_STORAGE_SECRET_ACCESS_KEY: "fixture",
+    };
+    for (const [name, value] of Object.entries(fixture)) vi.stubEnv(name, value);
+    const storage = vi.spyOn(globalThis, "fetch");
+    try {
+      storage.mockResolvedValueOnce(new Response(supportingBytes));
+      const packet = await exportAccreditationInspectionPacket(withoutAuditRead, programId);
+      expect(packet?.filename).toContain(programId);
+      expect(packet?.bytes.readUInt32LE(0)).toBe(0x04034b50);
+      const archive = packet!.bytes.toString("utf8");
+      expect(archive).toContain("inspection-summary.html");
+      expect(archive).toContain("requirement-coverage.csv");
+      expect(archive).toContain("manifest.json");
+      expect(archive).toContain(supportingBytes);
+      expect(archive).toContain('"state": "RESTRICTED"');
+      expect(archive).toContain('"state": "EXPIRED"');
+      expect(archive).not.toContain("Restricted original name.txt");
+      expect(archive).not.toContain("restricted-object-key");
+      expect(archive).not.toContain("Synthetic finding");
+      expect(storage).toHaveBeenCalledTimes(1);
+
+      storage.mockResolvedValueOnce(new Response(supportingBytes));
+      const withAudits = await exportAccreditationInspectionPacket(context, programId);
+      expect(withAudits?.bytes.toString("utf8")).toContain("Synthetic finding");
+      const packetAudit = await db.auditEvent.findFirst({
+        where: { ...data, entityId: programId, action: "ACCREDITATION_INSPECTION_PACKET_EXPORTED" },
+        orderBy: { occurredAt: "desc" },
+      });
+      expect(packetAudit?.metadata).toMatchObject({
+        includesLinkedAudits: true, evidenceFileIds: [file.id],
+        sha256: createHash("sha256").update(withAudits!.bytes).digest("hex"),
+      });
+      storage.mockResolvedValueOnce(new Response("x".repeat(supportingBytes.length)));
+      await expect(exportAccreditationInspectionPacket(context, programId)).rejects.toThrow(/integrity check/);
+      storage.mockResolvedValueOnce(new Response(supportingBytes + "!"));
+      await expect(exportAccreditationInspectionPacket(context, programId)).rejects.toThrow(/could not be retrieved/);
+      storage.mockImplementationOnce(async () => {
+        await db.fileObject.update({ where: { id: file.id }, data: { status: "QUARANTINED" } });
+        return new Response(supportingBytes);
+      });
+      await expect(exportAccreditationInspectionPacket(context, programId)).rejects.toThrow(/changed while/);
+      expect(await db.auditEvent.count({ where: { ...data, entityId: programId, action: "ACCREDITATION_INSPECTION_PACKET_EXPORTED" } }))
+        .toBe(2);
+    } finally {
+      storage.mockRestore();
+      vi.unstubAllEnvs();
+    }
+
   });
 
   it("derives QA measurement coverage and records an overdue objective review once", async () => {

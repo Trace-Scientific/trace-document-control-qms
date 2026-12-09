@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { EvidenceDownloadButton } from "@/components/evidence-download-button";
 import { GovernedEvidenceFilePicker } from "@/components/governed-evidence-file-picker";
 import {
   allowedAuditTransitions, allowedFindingTransitions, assessmentOutcomes, evidenceTypes, findingSeverities,
@@ -195,8 +196,13 @@ function ProgramRecord({ program, requirementId, onSelect, revision, permissions
   return <>
     <h4>{program.programCode} · {program.name}</h4>
     <p>{program.authorityName} · {program.status === "ACTIVE" ? "Active" : "Inactive"}</p>
-    {permissions.evidenceRead && permissions.reportExport &&
-      <p><a href={evidenceEndpoint + "?exportProgramId=" + encodeURIComponent(program.id)}>Download coverage CSV</a></p>}
+    {permissions.evidenceRead && permissions.reportExport && <>
+      <p><a href={evidenceEndpoint + "?exportProgramId=" + encodeURIComponent(program.id)}>Download coverage CSV</a></p>
+      <EvidenceDownloadButton key={program.id} method="POST"
+        endpoint={evidenceEndpoint + "/inspection-packet/" + encodeURIComponent(program.id)}
+        fallbackName={`accreditation-inspection-${program.id}.zip`} label="Download inspection packet"
+        errorMessage="Unable to download the inspection packet." />
+    </>}
     <LoadState loading={requirements.loading || coverage.loading} error={requirements.error ?? coverage.error} />
     {rows?.length === 0 && <p>No requirements have been recorded.</p>}
     {!!rows?.length && <label>Requirement
