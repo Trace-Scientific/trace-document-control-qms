@@ -110,7 +110,7 @@ export class SubscriptionCatalogService {
         FROM "CommercialInvoice" i WHERE i."status"='ISSUED'
       )
       SELECT b."customerAccountId",ca."displayName" AS "customerName",ca."accountCode" AS "customerCode",b."currency",
-        COALESCE(SUM(remaining) FILTER (WHERE days=0),0)::text AS "currentCents",
+        COALESCE(SUM(remaining) FILTER (WHERE days<=0),0)::text AS "currentCents",
         COALESCE(SUM(remaining) FILTER (WHERE days BETWEEN 1 AND 30),0)::text AS "days1to30Cents",
         COALESCE(SUM(remaining) FILTER (WHERE days BETWEEN 31 AND 60),0)::text AS "days31to60Cents",
         COALESCE(SUM(remaining) FILTER (WHERE days BETWEEN 61 AND 90),0)::text AS "days61to90Cents",
