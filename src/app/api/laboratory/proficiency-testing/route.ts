@@ -2,6 +2,7 @@ import { NextRequest,NextResponse } from "next/server";
 import { z } from "zod";
 import { authenticateRequest,AuthenticationRequiredError } from "@/lib/security/authenticated-request";
 import { ProficiencyTestingError,ProficiencyTestingService } from "@/lib/laboratory/proficiency-testing";
+import { evaluateAuthorization } from "@/lib/security/authorization";
 
 const service=new ProficiencyTestingService();
 const schema=z.discriminatedUnion("action",[
@@ -13,25 +14,57 @@ const schema=z.discriminatedUnion("action",[
   z.object({action:z.literal("add_follow_up"),proficiencyTestingEventId:z.string().uuid(),description:z.string().max(10000),evidenceFileId:z.string().uuid().nullish()})
 ]);
 
-export async function GET(request:NextRequest){
-  try{const context=await authenticateRequest(request);return NextResponse.json({data:await service.list(context,context.organizationId)});}
-  catch(error){if(error instanceof AuthenticationRequiredError)return NextResponse.json({error:"Authentication required"},{status:401});return NextResponse.json({error:"Unable to load proficiency testing"},{status:500});}
+function reply(body: unknown, status = 200) {
+  return NextResponse.json(body, { status, headers: { "Cache-Control": "private, no-store" } });
 }
 
-export async function POST(request:NextRequest){
-  try{
-    const context=await authenticateRequest(request);
-    const input=schema.parse(await request.json());
-    if(input.action==="create_program")return NextResponse.json({data:await service.createProgram(context,{organizationId:context.organizationId,...input})},{status:201});
-    if(input.action==="create_event")return NextResponse.json({data:await service.createEvent(context,{organizationId:context.organizationId,...input})},{status:201});
-    if(input.action==="transition_event")return NextResponse.json({data:await service.transitionEvent(context,{organizationId:context.organizationId,...input})});
-    if(input.action==="submit_result")return NextResponse.json({data:await service.submitResult(context,{organizationId:context.organizationId,...input})});
-    if(input.action==="score_event")return NextResponse.json({data:await service.scoreEvent(context,{organizationId:context.organizationId,...input})});
-    return NextResponse.json({data:await service.addFollowUp(context,{organizationId:context.organizationId,...input})});
-  }catch(error){
-    if(error instanceof AuthenticationRequiredError)return NextResponse.json({error:"Authentication required"},{status:401});
-    if(error instanceof z.ZodError)return NextResponse.json({error:"Invalid proficiency testing request"},{status:422});
-    if(error instanceof ProficiencyTestingError)return NextResponse.json({error:error.message},{status:409});
-    return NextResponse.json({error:"Proficiency testing operation failed"},{status:500});
+export async function GET(request: NextRequest) {
+  try {
+    const context = await authenticateRequest(request);
+    const organizationId = context.organizationId;
+    if (!evaluateAuthorization(context, { organizationId, permission: "lab_test.read" }).allowed) {
+      return reply({ error: "Access denied" }, 403);
+    }
+    const eventId = request.nextUrl.searchParams.get("eventId");
+    if (eventId !== null) {
+      const record = await service.eventRecord(context, z.string().uuid().parse(eventId));
+      return record ? reply({ data: record }) : reply({ error: "PT event not found" }, 404);
+    }
+    if (request.nextUrl.searchParams.get("view") === "workspace") {
+      const [programs, catalog] = await Promise.all([service.list(context, organizationId), service.catalog(context)]);
+      return reply({ data: { programs, catalog } });
+    }
+    return reply({ data: await service.list(context, organizationId) });
+  } catch (error) {
+    if (error instanceof AuthenticationRequiredError) return reply({ error: "Authentication required" }, 401);
+    if (error instanceof z.ZodError) return reply({ error: "Invalid event ID" }, 422);
+    return reply({ error: "Unable to load proficiency testing" }, 500);
+  }
+}
+
+export async function POST(request: NextRequest) {
+  try {
+    const origin = request.headers.get("origin");
+    if (origin !== null && origin !== request.nextUrl.origin) return reply({ error: "Invalid origin" }, 403);
+    const contentType = request.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+    if (contentType !== "application/json") return reply({ error: "JSON required" }, 415);
+    const context = await authenticateRequest(request);
+    const organizationId = context.organizationId;
+    if (!evaluateAuthorization(context, { organizationId, permission: "lab_test.manage" }).allowed) {
+      return reply({ error: "Access denied" }, 403);
+    }
+
+    const input = schema.parse(await request.json());
+    if (input.action === "create_program") return reply({ data: await service.createProgram(context, { ...input, organizationId }) }, 201);
+    if (input.action === "create_event") return reply({ data: await service.createEvent(context, { ...input, organizationId }) }, 201);
+    if (input.action === "transition_event") return reply({ data: await service.transitionEvent(context, { ...input, organizationId }) });
+    if (input.action === "submit_result") return reply({ data: await service.submitResult(context, { ...input, organizationId }) });
+    if (input.action === "score_event") return reply({ data: await service.scoreEvent(context, { ...input, organizationId }) });
+    return reply({ data: await service.addFollowUp(context, { ...input, organizationId }) });
+  } catch (error) {
+    if (error instanceof AuthenticationRequiredError) return reply({ error: "Authentication required" }, 401);
+    if (error instanceof z.ZodError || error instanceof SyntaxError) return reply({ error: "Invalid proficiency testing request" }, 422);
+    if (error instanceof ProficiencyTestingError) return reply({ error: error.message }, 409);
+    return reply({ error: "Proficiency testing operation failed" }, 500);
   }
 }

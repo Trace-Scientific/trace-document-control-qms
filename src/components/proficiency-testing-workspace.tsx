@@ -1,0 +1,321 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import type { FormEvent, ReactNode } from "react";
+import { ptEventTransitions } from "@/lib/laboratory/proficiency-testing-workspace";
+import type { PtCatalog, PtEvent, PtEventRecord, PtProgram } from "@/lib/laboratory/proficiency-testing-workspace";
+
+const ptEndpoint = "/api/laboratory/proficiency-testing";
+const catalogEndpoint = "/api/laboratory/tests-methods";
+const statuses: Record<PtEvent["status"], string> = {
+  SCHEDULED: "Scheduled", OPEN: "Open", SUBMITTED: "Submitted", SCORED: "Scored",
+  CLOSED: "Closed", CANCELLED: "Cancelled",
+};
+const transitionLabels = { OPEN: "Open event", CANCELLED: "Cancel event", CLOSED: "Close event" };
+const displayTime = (value: string) => new Date(value).toLocaleString();
+
+type WorkspaceData = { programs: PtProgram[]; catalog: PtCatalog };
+type Save = (
+  event: FormEvent<HTMLFormElement>,
+  action: string,
+  message: string,
+  fields?: Record<string, string>,
+  endpoint?: string,
+) => Promise<void>;
+
+async function requestData<T>(url: string, options?: RequestInit): Promise<T> {
+  const response = await fetch(url, { cache: "no-store", ...options });
+  const payload = await response.json();
+  if (!response.ok) throw new Error(payload.error ?? "Request failed.");
+  return payload.data;
+}
+
+function Field({ name, children, maxLength, multiline = false }: {
+  name: string; children: ReactNode; maxLength: number; multiline?: boolean;
+}) {
+  return <label>{children}
+    {multiline ? <textarea name={name} maxLength={maxLength} rows={3} required /> :
+      <input name={name} maxLength={maxLength} required />}
+  </label>;
+}
+
+export function ProficiencyTestingWorkspace({ canManage }: { canManage: boolean }) {
+  const [data, setData] = useState<WorkspaceData | null>(null);
+  const [selection, setSelection] = useState({ programId: "", eventId: "" });
+  const [revision, setRevision] = useState(0);
+  const [loadedRevision, setLoadedRevision] = useState(-1);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const saving = useRef(false);
+  const loading = loadedRevision !== revision;
+  const locked = busy || loading;
+  const program = data?.programs.find(item => item.id === selection.programId);
+  const event = program?.events.find(item => item.id === selection.eventId);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    requestData<WorkspaceData>(ptEndpoint + "?view=workspace", { signal: controller.signal })
+      .then(result => {
+        if (controller.signal.aborted) return;
+        setData(result);
+        setLoadedRevision(revision);
+      })
+      .catch(problem => {
+        if (controller.signal.aborted) return;
+        setData(null);
+        setError(problem.message);
+        setLoadedRevision(revision);
+      });
+    return () => controller.abort();
+  }, [revision]);
+
+  const save: Save = async (submission, action, confirmation, fields = {}, endpoint = ptEndpoint) => {
+    submission.preventDefault();
+    if (saving.current || loading) return;
+    const form = submission.currentTarget;
+    const values = Object.fromEntries(new FormData(form));
+    saving.current = true;
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      const dueAt = typeof values.dueAt === "string" && values.dueAt
+        ? new Date(values.dueAt).toISOString() : undefined;
+      const result = await requestData<{ id?: string }>(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...values, ...fields, action, dueAt }),
+      });
+      form.reset();
+      if (action === "create_program" && result.id) setSelection({ programId: result.id, eventId: "" });
+      if (action === "create_event" && result.id) {
+        setSelection({ programId: fields.proficiencyTestingProgramId, eventId: result.id });
+      }
+      setMessage(confirmation);
+      setRevision(value => value + 1);
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "The change could not be saved.");
+    } finally {
+      saving.current = false;
+      setBusy(false);
+    }
+  };
+
+  return <div className="client-billing-center">
+    <h2>Proficiency testing</h2>
+    <button type="button" disabled={locked} onClick={() => {
+      setError(""); setMessage(""); setRevision(value => value + 1);
+    }}>Refresh proficiency testing</button>
+    {message && <p role="status">{message}</p>}
+    {error && <p role="alert">{error}</p>}
+    {loading && <p role="status">Loading proficiency testing…</p>}
+    {data && <>
+      <section>
+        <h3>Provider programs</h3>
+        {data.programs.length === 0 ? <p>No proficiency testing programs have been recorded.</p> :
+          <label>Program
+            <select value={program?.id ?? ""} onChange={change => {
+              setSelection({ programId: change.target.value, eventId: "" });
+              setError(""); setMessage("");
+            }} disabled={locked}>
+              <option value="">Select a program</option>
+              {data.programs.map(item => <option key={item.id} value={item.id}>
+                {item.programCode} · {item.providerName}
+              </option>)}
+            </select>
+          </label>}
+        {canManage && <fieldset disabled={locked}>
+          <legend>Enroll a program</legend>
+          <EnrollProgram catalog={data.catalog} save={save} />
+        </fieldset>}
+      </section>
+      {program && <section key={program.id}>
+        <h3>{program.programCode} · {program.providerName}</h3>
+        <p>{program.status === "ACTIVE" ? "Active" : "Inactive"}</p>
+        {program.events.length === 0 ? <p>No events have been scheduled for this program.</p> :
+          <label>Event
+            <select value={event?.id ?? ""} onChange={change => {
+              setSelection({ programId: program.id, eventId: change.target.value });
+              setError(""); setMessage("");
+            }} disabled={locked}>
+              <option value="">Select an event</option>
+              {program.events.map(item => <option key={item.id} value={item.id}>
+                {item.eventCode} · {statuses[item.status]}
+              </option>)}
+            </select>
+          </label>}
+        {canManage && program.status === "ACTIVE" && <fieldset disabled={locked}>
+          <legend>Schedule an event</legend>
+          <ScheduleEvent program={program} catalog={data.catalog} save={save} />
+        </fieldset>}
+        {event && <EventWorkspace key={event.id + ":" + loadedRevision} event={event} catalog={data.catalog}
+          canManage={canManage} busy={locked} save={save} />}
+      </section>}
+      {canManage && <CatalogSetup catalog={data.catalog} busy={locked} save={save} />}
+    </>}
+  </div>;
+}
+
+function EnrollProgram({ catalog, save }: { catalog: PtCatalog; save: Save }) {
+  const [testId, setTestId] = useState("");
+  const tests = catalog.tests.filter(test => test.status !== "RETIRED");
+  const methods = catalog.methods.filter(method => method.laboratoryTestId === testId && method.status !== "RETIRED");
+  if (!catalog.methods.some(method => method.status !== "RETIRED" && tests.some(test => test.id === method.laboratoryTestId))) {
+    return <p>Add a test and method in Test and method setup to enroll a program.</p>;
+  }
+  return <form onSubmit={event => save(event, "create_program", "Program enrolled.")}>
+    <Field name="programCode" maxLength={120}>Program code</Field>
+    <Field name="providerName" maxLength={240}>Provider name</Field>
+    <label>Laboratory test
+      <select name="laboratoryTestId" required value={testId} onChange={event => setTestId(event.target.value)}>
+        <option value="">Select a test</option>
+        {tests.map(test => <option key={test.id} value={test.id}>{test.testCode} · {test.name}</option>)}
+      </select>
+    </label>
+    <label>Method
+      <select key={testId} name="laboratoryMethodId" required disabled={methods.length === 0}>
+        <option value="">Select a method</option>
+        {methods.map(method => <option key={method.id} value={method.id}>{method.methodCode} · {method.name}</option>)}
+      </select>
+    </label>
+    <button disabled={methods.length === 0}>Enroll program</button>
+  </form>;
+}
+
+function ScheduleEvent({ program, catalog, save }: { program: PtProgram; catalog: PtCatalog; save: Save }) {
+  const versions = catalog.versions.filter(version => version.laboratoryMethodId === program.laboratoryMethodId);
+  if (versions.length === 0) return <p>Add a version for this program’s method in Test and method setup.</p>;
+  return <form onSubmit={event => save(event, "create_event", "Event scheduled.", {
+    proficiencyTestingProgramId: program.id,
+  })}>
+    <Field name="eventCode" maxLength={120}>Event code</Field>
+    <label>Method version
+      <select name="laboratoryMethodVersionId" required>
+        <option value="">Select a version</option>
+        {versions.map(version => <option key={version.id} value={version.id}>{version.versionLabel}</option>)}
+      </select>
+    </label>
+    <label>Due date and time (local)<input type="datetime-local" name="dueAt" /></label>
+    <button>Schedule event</button>
+  </form>;
+}
+
+function EventWorkspace({ event, catalog, canManage, busy, save }: {
+  event: PtEvent; catalog: PtCatalog; canManage: boolean; busy: boolean; save: Save;
+}) {
+  const [record, setRecord] = useState<PtEventRecord | null>(null);
+  const [error, setError] = useState("");
+  const methodVersion = catalog.versions.find(version => version.id === event.laboratoryMethodVersionId);
+  useEffect(() => {
+    const controller = new AbortController();
+    requestData<PtEventRecord>(ptEndpoint + "?eventId=" + encodeURIComponent(event.id), { signal: controller.signal })
+      .then(result => { if (!controller.signal.aborted) setRecord(result); })
+      .catch(problem => { if (!controller.signal.aborted) setError(problem.message); });
+    return () => controller.abort();
+  }, [event.id]);
+
+  const fields = { proficiencyTestingEventId: event.id };
+  const status = record?.status ?? event.status;
+  return <section>
+    <h4>{event.eventCode} · {statuses[status]}</h4>
+    {event.dueAt && <p>Due <time dateTime={event.dueAt}>{displayTime(event.dueAt)}</time></p>}
+    {methodVersion && <p>Method version {methodVersion.versionLabel}</p>}
+    {error && <p role="alert">{error}</p>}
+    {!record && !error && <p role="status">Loading event record…</p>}
+    {record && <>
+      {record.submission && <div><h5>Reported result</h5><p>{record.submission.reportedResult}</p>
+        <time dateTime={record.submission.submittedAt}>{displayTime(record.submission.submittedAt)}</time></div>}
+      {record.score && <div><h5>Provider score</h5>
+        <p>{record.score.outcome === "SATISFACTORY" ? "Satisfactory" : "Unsatisfactory"}</p>
+        <p>{record.score.scoreSummary}</p>
+        <time dateTime={record.score.scoredAt}>{displayTime(record.score.scoredAt)}</time></div>}
+      {record.followUps.length > 0 && <div><h5>Corrective follow-up</h5><ul>
+        {record.followUps.map(item => <li key={item.id}>
+          <time dateTime={item.recordedAt}>{displayTime(item.recordedAt)}</time> · {item.description}
+        </li>)}
+      </ul></div>}
+      {record.actions.length > 0 && <details><summary>Event history</summary><ul>
+        {record.actions.map(item => <li key={item.id}>
+          <time dateTime={item.createdAt}>{displayTime(item.createdAt)}</time> · {statuses[item.toStatus]} · {item.reason}
+        </li>)}
+      </ul></details>}
+      {canManage && <>
+        {ptEventTransitions(status, record).map(status => <details key={status}>
+          <summary>{transitionLabels[status]}</summary>
+          <form onSubmit={form => save(form, "transition_event", "Event status updated.", { ...fields, toStatus: status })}>
+            <fieldset disabled={busy}>
+              <legend>{transitionLabels[status]}</legend>
+              <Field name="reason" maxLength={2000} multiline>Reason</Field>
+              <button>{transitionLabels[status]}</button>
+            </fieldset>
+          </form>
+        </details>)}
+        {status === "OPEN" && <form onSubmit={form => save(form, "submit_result", "Reported result saved.", fields)}>
+          <fieldset disabled={busy}><legend>Record the reported result</legend>
+            <Field name="reportedResult" maxLength={10000} multiline>Reported result</Field>
+            <Field name="reason" maxLength={2000} multiline>Submission reason</Field>
+            <button>Save reported result</button>
+          </fieldset>
+        </form>}
+        {status === "SUBMITTED" && <form onSubmit={form => save(form, "score_event", "Provider score recorded.", fields)}>
+          <fieldset disabled={busy}><legend>Record provider score</legend>
+            <label>Outcome<select name="outcome" required>
+              <option value="">Select an outcome</option>
+              <option value="SATISFACTORY">Satisfactory</option>
+              <option value="UNSATISFACTORY">Unsatisfactory</option>
+            </select></label>
+            <Field name="scoreSummary" maxLength={10000} multiline>Score summary</Field>
+            <Field name="reason" maxLength={2000} multiline>Scoring reason</Field>
+            <button>Save provider score</button>
+          </fieldset>
+        </form>}
+        {status === "SCORED" && <form onSubmit={form => save(form, "add_follow_up", "Corrective follow-up recorded.", fields)}>
+          <fieldset disabled={busy}><legend>Document corrective follow-up</legend>
+            {record.score?.outcome === "UNSATISFACTORY" && record.followUps.length === 0 &&
+              <p>Document corrective follow-up before closing this unsatisfactory event.</p>}
+            <Field name="description" maxLength={10000} multiline>Investigation and corrective follow-up</Field>
+            <button>Save follow-up</button>
+          </fieldset>
+        </form>}
+      </>}
+    </>}
+  </section>;
+}
+
+function CatalogSetup({ catalog, busy, save }: { catalog: PtCatalog; busy: boolean; save: Save }) {
+  const tests = catalog.tests.filter(test => test.status !== "RETIRED");
+  const methods = catalog.methods.filter(method => method.status !== "RETIRED");
+  return <details>
+    <summary>Test and method setup</summary>
+    <form onSubmit={event => save(event, "create_test", "Laboratory test added.", {}, catalogEndpoint)}>
+      <fieldset disabled={busy}><legend>Add a test</legend>
+        <Field name="testCode" maxLength={120}>Test code</Field>
+        <Field name="name" maxLength={240}>Test name</Field>
+        <button>Add test</button>
+      </fieldset>
+    </form>
+    {tests.length > 0 && <form onSubmit={event => save(event, "create_method", "Laboratory method added.", {}, catalogEndpoint)}>
+      <fieldset disabled={busy}><legend>Add a method</legend>
+        <label>Test<select name="laboratoryTestId" required>
+          <option value="">Select a test</option>
+          {tests.map(test => <option key={test.id} value={test.id}>{test.testCode} · {test.name}</option>)}
+        </select></label>
+        <Field name="methodCode" maxLength={120}>Method code</Field>
+        <Field name="name" maxLength={240}>Method name</Field>
+        <button>Add method</button>
+      </fieldset>
+    </form>}
+    {methods.length > 0 && <form onSubmit={event => save(event, "create_method_version", "Method version added.", {}, catalogEndpoint)}>
+      <fieldset disabled={busy}><legend>Add a method version</legend>
+        <label>Method<select name="laboratoryMethodId" required>
+          <option value="">Select a method</option>
+          {methods.map(method => <option key={method.id} value={method.id}>{method.methodCode} · {method.name}</option>)}
+        </select></label>
+        <Field name="versionLabel" maxLength={80}>Version label</Field>
+        <Field name="changeSummary" maxLength={5000} multiline>Change summary</Field>
+        <button>Add version</button>
+      </fieldset>
+    </form>}
+  </details>;
+}

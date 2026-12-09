@@ -1,4 +1,5 @@
 import { EquipmentOperationsWorkspace } from "@/components/equipment-operations-workspace";
+import { ProficiencyTestingWorkspace } from "@/components/proficiency-testing-workspace";
 import { InventoryLotWorkspace } from "@/components/inventory-lot-workspace";
 import { DocumentControlDashboard } from "@/components/document-control-dashboard";
 import { LifecycleOperations } from "@/components/lifecycle-operations";
@@ -96,6 +97,18 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
     WHERE u.id=${session.userId}::uuid AND u."organizationId"=${session.organizationId}::uuid
     AND u.status='ACTIVE' AND o.active=true AND ur."scopeType"='ORGANIZATION' AND ur."scopeId" IS NULL AND p.key='qa.read' LIMIT 1
   ` : [];
+  const labTestGrants = session.scope === "LABORATORY" && permissionKeys.includes("lab_test.read")
+    ? await db.$queryRaw<{ key: string }[]>`
+      SELECT DISTINCT p.key FROM "UserRole" ur
+      JOIN "RolePermission" rp ON rp."roleId" = ur."roleId"
+      JOIN "Permission" p ON p.id = rp."permissionId"
+      WHERE ur."userId" = ${session.userId}::uuid AND ur."organizationId" = ${session.organizationId}::uuid
+        AND ur."scopeType" = 'ORGANIZATION' AND ur."scopeId" IS NULL
+        AND p.key IN ('lab_test.read', 'lab_test.manage')
+    `
+    : [];
+  const canReadLabTests = labTestGrants.some(grant => grant.key === "lab_test.read");
+  const canManageLabTests = labTestGrants.some(grant => grant.key === "lab_test.manage");
   const visibility = workspaceVisibility(permissionKeys);
   const today = new Date().toISOString().slice(0, 10);
 
@@ -260,9 +273,15 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
         {
           id: "laboratory",
           label: "Laboratory operations",
-          description: "Equipment, materials, and lots.",
+          description: "Equipment, inventory, and proficiency testing.",
           sections: [
             { id: "equipment", label: "Equipment", description: "Instrument status, evidence, and recalls.", content: laboratory },
+            {
+              id: "proficiency-testing",
+              label: "Proficiency testing",
+              description: "Provider programs, events, results, and corrective follow-up.",
+              content: canReadLabTests ? <ProficiencyTestingWorkspace canManage={canManageLabTests} /> : null,
+            },
             {
               id: "inventory",
               label: "Inventory",
