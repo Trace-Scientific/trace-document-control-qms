@@ -6,6 +6,7 @@ import { authenticateRequest, AuthenticationRequiredError } from "@/lib/security
 import { requireAuthorization } from "@/lib/security/authorization";
 import { requireSiteCapacity, SiteCapacityError } from "@/lib/billing/site-capacity";
 import { hashPassword } from "@/lib/security/crypto";
+import { changeUserAccessStatus, UserAccessConflict } from "@/lib/security/user-access-status";
 
 const uuid = z.string().uuid();
 const scopeType = z.enum(["ORGANIZATION", "SITE", "DEPARTMENT"]);
@@ -16,6 +17,7 @@ const schema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("CREATE_SITE"), name: z.string().trim().min(2).max(120) }),
   z.object({ operation: z.literal("CREATE_DEPARTMENT"), name: z.string().trim().min(2).max(120), siteId: uuid.nullable() }),
   z.object({ operation: z.literal("CREATE_USER"), email: z.string().trim().toLowerCase().email().max(254), firstName: z.string().trim().min(1).max(80), lastName: z.string().trim().min(1).max(80), temporaryPassword: z.string().min(12).max(1024) }),
+  z.object({ operation: z.literal("SET_USER_ACCESS_STATUS"), userId: uuid, status: z.enum(["ACTIVE", "INACTIVE"]), reason: z.string().trim().min(1).max(500) }),
   z.object({ operation: z.literal("CREATE_ROLE"), name: z.string().trim().min(2).max(100), permissionKeys: z.array(z.string().min(1)).min(1).max(100) }),
   z.object({ operation: z.literal("ASSIGN_ROLE"), userId: uuid, roleId: uuid, scopeType, scopeId: uuid.nullable() }),
   z.object({ operation: z.literal("CREATE_DOCUMENT_TYPE"), code: documentTypeCode, name: z.string().trim().min(2).max(120), reviewMonths }),
@@ -65,6 +67,11 @@ export async function POST(request: NextRequest) {
         const row = await tx.user.create({ data: { organizationId: context.organizationId, email: input.email, firstName: input.firstName, lastName: input.lastName, status: "ACTIVE" } });
         if (accounts.length) await tx.$executeRaw`UPDATE "User" SET "commercialLicenseClass"=\'FULL\' WHERE "id"=${row.id}::uuid AND "organizationId"=${context.organizationId}::uuid`;
         await tx.credential.create({ data: { organizationId: context.organizationId, userId: row.id, passwordHash: hashPassword(input.temporaryPassword) } }); entityType = "User"; entityId = row.id; metadata = { ...metadata, email: row.email };
+      } else if (input.operation === "SET_USER_ACCESS_STATUS") {
+        const change = await changeUserAccessStatus(tx, context, input);
+        entityType = "User";
+        entityId = input.userId;
+        metadata = { ...metadata, ...change };
       } else if (input.operation === "CREATE_ROLE") {
         const allowed = await tx.permission.findMany({ where: { key: { in: input.permissionKeys } }, select: { id: true, key: true } });
         if (allowed.length !== new Set(input.permissionKeys).size) throw new Error("Unknown permission");
@@ -109,7 +116,7 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     if (error instanceof AuthenticationRequiredError) return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     if (error instanceof Error && error.message === "Access denied") return NextResponse.json({ error: "Access denied" }, { status: 403 });
-    if (error instanceof SiteCapacityError) return NextResponse.json({ error: error.message }, { status: 409 });
+    if (error instanceof SiteCapacityError || error instanceof UserAccessConflict) return NextResponse.json({ error: error.message }, { status: 409 });
     if (error instanceof z.ZodError) {
       const details = error.issues.map((issue) => ({ field: issue.path.join("."), message: issue.message }));
       return NextResponse.json({ error: "Invalid administration request", details }, { status: 400 });

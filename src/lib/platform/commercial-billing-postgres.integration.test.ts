@@ -15,6 +15,7 @@ import { POST as activate } from "@/app/api/platform/subscriptions/[subscription
 import { POST as cancel } from "@/app/api/platform/subscriptions/[subscriptionId]/seat-amendments/cancel/route";
 import { GET as history, PATCH as decide, POST as propose } from "@/app/api/platform/subscriptions/[subscriptionId]/seat-amendments/route";
 import { db } from "@/lib/db";
+import { login, LoginRejectedError } from "@/lib/security/login";
 import { authenticateRequest, AuthenticationRequiredError } from "@/lib/security/authenticated-request";
 import { authenticatePlatformRequest, PlatformAuthenticationRequiredError } from "./authenticated-request";
 import type { PlatformAuthorizationContext } from "./authorization";
@@ -304,6 +305,101 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       SELECT COUNT(*)::int AS count FROM "CommercialUserLicenseChange" WHERE "userId"=ANY(${ids}::uuid[])
     `;
     expect(audit.count).toBe(0);
+  });
+
+  it("manages laboratory access with audit, session revocation and shared full-user capacity", async () => {
+    const { customerAccountId } = await customer(2);
+    const { organizationId, userId: adminId } = labActors.get(customerAccountId)!;
+    const { loginCode } = await db.organization.findUniqueOrThrow({ where: { id: organizationId } });
+    const permission = await db.permission.upsert({
+      where: { key: "administration.manage" }, create: { key: "administration.manage" }, update: {},
+    });
+    const adminAssignment = await db.userRole.findFirstOrThrow({ where: { organizationId, userId: adminId } });
+    const targetEmail = `${randomUUID()}@example.invalid`;
+    const password = randomUUID();
+    const create = (email: string) => administer(req("/admin/commands", customerAccountId, {
+      operation: "CREATE_USER", email, firstName: "Synthetic", lastName: "Analyst", temporaryPassword: password,
+    }));
+    const { entityId: userId } = await data<{ entityId: string }>(await create(targetEmail), 201);
+    // Prior accounts can have no explicit classification.
+    await db.$executeRaw`UPDATE "User" SET "commercialLicenseClass"=NULL WHERE "id"=${userId}::uuid`;
+    const change = (targetId: string, status: "ACTIVE" | "INACTIVE", note = reason) =>
+      administer(req("/admin/commands", customerAccountId, { operation: "SET_USER_ACCESS_STATUS", userId: targetId, status, reason: note }));
+
+    expect((await change(userId, "INACTIVE")).status).toBe(403); // Missing persisted grant.
+    await db.rolePermission.create({ data: { roleId: adminAssignment.roleId, permissionId: permission.id } });
+    expect((await change(adminId, "INACTIVE")).status).toBe(409);
+    expect((await change(userId, "INACTIVE", "  ")).status).toBe(400);
+    const otherCustomer = await customer();
+    expect((await change(labActors.get(otherCustomer.customerAccountId)!.userId, "INACTIVE")).status).toBe(403);
+
+    const original = await login({ organizationCode: loginCode, email: targetEmail, password });
+    const { authenticateRequest: authenticateSession } = await vi.importActual<typeof import("@/lib/security/authenticated-request")>("@/lib/security/authenticated-request");
+    const sessionRequest = (token: string) => new NextRequest(origin + "/admin", { headers: { cookie: `qms_session=${token}` } });
+    await expect(authenticateSession(sessionRequest(original.token!))).resolves.toMatchObject({ userId });
+    const openChallenge = await db.pendingMfaChallenge.create({ data: {
+      organizationId, userId, tokenHash: randomUUID(), expiresAt: new Date(Date.now() + 60_000),
+    } });
+    const resetToken = await db.passwordResetToken.create({ data: {
+      organizationId, userId, tokenHash: randomUUID(), expiresAt: new Date(Date.now() + 60_000), credentialVersion: 1,
+    } });
+    expect((await change(userId, "INACTIVE")).status).toBe(201);
+    expect((await change(userId, "INACTIVE")).status).toBe(409);
+    await expect(login({ organizationCode: loginCode, email: targetEmail, password })).rejects.toBeInstanceOf(LoginRejectedError);
+    expect((await db.pendingMfaChallenge.findUniqueOrThrow({ where: { id: openChallenge.id } })).consumedAt).toBeInstanceOf(Date);
+    expect((await db.passwordResetToken.findUniqueOrThrow({ where: { id: resetToken.id } })).consumedAt).toBeInstanceOf(Date);
+
+    const replacement = await create(`${randomUUID()}@example.invalid`);
+    const { entityId: replacementId } = await data<{ entityId: string }>(replacement, 201);
+    const overCapacity = await change(userId, "ACTIVE");
+    expect(overCapacity.status).toBe(409);
+    await expect(overCapacity.json()).resolves.toMatchObject({ error: expect.stringContaining("full-user seat") });
+    expect((await change(replacementId, "INACTIVE")).status).toBe(201);
+    const outcomes = await Promise.all([change(userId, "ACTIVE"), change(replacementId, "ACTIVE")]);
+    expect(outcomes.map(response => response.status).sort()).toEqual([201, 409]);
+    if (outcomes[0].status !== 201) {
+      expect((await change(replacementId, "INACTIVE")).status).toBe(201);
+      expect((await change(userId, "ACTIVE")).status).toBe(201);
+    }
+    await expect(authenticateSession(sessionRequest(original.token!))).rejects.toBeInstanceOf(AuthenticationRequiredError);
+    const fresh = await login({ organizationCode: loginCode, email: targetEmail, password });
+    await expect(authenticateSession(sessionRequest(fresh.token!))).resolves.toMatchObject({ userId });
+    const list = await data<{ users: Array<{ id: string; status: string; canChangeAccess: boolean }> }>(
+      await readAdministration(req("/admin", customerAccountId)), 200,
+    );
+    expect(list.users).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: adminId, canChangeAccess: false }),
+      expect.objectContaining({ id: userId, status: "ACTIVE", canChangeAccess: true }),
+    ]));
+    const events = await db.auditEvent.findMany({ where: { organizationId, entityId: userId, action: "SET_USER_ACCESS_STATUS" } });
+    expect(events).toHaveLength(2);
+    expect(events).toEqual(expect.arrayContaining([
+      expect.objectContaining({ actorUserId: adminId, metadata: expect.objectContaining({ priorStatus: "ACTIVE", status: "INACTIVE", reason, sessionsRevoked: 1 }) }),
+      expect.objectContaining({ actorUserId: adminId, metadata: expect.objectContaining({ priorStatus: "INACTIVE", status: "ACTIVE", reason }) }),
+    ]));
+  });
+
+  it("uses the limited-user allowance and keeps platform accounts protected", async () => {
+    const { customerAccountId, subscriptionId } = await customer(1);
+    const { organizationId, userId } = labActors.get(customerAccountId)!;
+    const permission = await db.permission.upsert({
+      where: { key: "administration.manage" }, create: { key: "administration.manage" }, update: {},
+    });
+    const assignment = await db.userRole.findFirstOrThrow({ where: { organizationId, userId } });
+    await db.rolePermission.create({ data: { roleId: assignment.roleId, permissionId: permission.id } });
+    const limited = await db.user.create({ data: { organizationId, email: `${randomUUID()}@example.invalid`, firstName: "Limited", lastName: "Synthetic", status: "INACTIVE" } });
+    const platform = await db.user.create({ data: { organizationId, email: `${randomUUID()}@example.invalid`, firstName: "Platform", lastName: "Synthetic" } });
+    await db.$executeRaw`UPDATE "User" SET "commercialLicenseClass"='LIMITED' WHERE "id"=${limited.id}::uuid`;
+    await db.$executeRaw`INSERT INTO "PlatformIdentity" ("id","sourceUserId","status","updatedAt") VALUES (${randomUUID()}::uuid,${platform.id}::uuid,'ACTIVE',now())`;
+    const change = (targetId: string, status: "ACTIVE" | "INACTIVE") => administer(req("/admin/commands", customerAccountId, {
+      operation: "SET_USER_ACCESS_STATUS", userId: targetId, status, reason,
+    }));
+    expect((await change(platform.id, "INACTIVE")).status).toBe(403);
+    const denied = await change(limited.id, "ACTIVE");
+    expect(denied.status).toBe(409);
+    await expect(denied.json()).resolves.toMatchObject({ error: expect.stringContaining("limited-user seat") });
+    await db.$executeRaw`UPDATE "Subscription" SET "contractIncludedLimitedUsers"=1 WHERE "id"=${subscriptionId}::uuid`;
+    expect((await change(limited.id, "ACTIVE")).status).toBe(201);
   });
 
   it("reserves the last active site for one concurrent request and reflects an approved allowance change", async () => {

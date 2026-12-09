@@ -39,3 +39,9 @@ Synthetic tenants only: verify cross-tenant denial, role denial, direct invoice 
 
 ## Sequence
 Finish synchronization recovery foundation; build tenant billing authorization and read models; add dashboard and history; add controlled downloads and contacts; add provider-dependent payment and reminder capabilities; complete comprehensive acceptance. No production deployment without explicit approval.
+
+## Laboratory account access
+
+In **Administration → Users & access → User accounts**, search by name or email and open the account to see its current status and roles. An organization-wide administrator can deactivate an active account or restore an inactive account. Both actions require an audit reason.
+
+Deactivation ends current sessions and expires pending sign-in challenges and password resets. Account records and role assignments remain available for traceability. Restoring access requires a new sign-in and uses the account’s existing roles. Review those assignments before restoring access. For linked customers, restoration requires an active customer account and available capacity for the account’s license class. Inactive accounts release their occupied seats. Deactivation and restoration are serialized with seat allocation to prevent concurrent requests from taking the same seat. Administrators cannot change their own access through this workflow, and platform identities are excluded.

@@ -30,7 +30,7 @@ export async function GET(request: NextRequest) {
       evaluateAuthorization(context, { organizationId: context.organizationId, permission }).allowed
     );
     const recoveryActions = (["verify", "revoke", "reset"] as const).filter(action => evaluateAuthorization(context, { organizationId: context.organizationId, permission: action === "reset" ? "security.password.reset" : `security.recovery.${action}` }).allowed);
-    const [organization, sites, departments, users, roles, permissions, documentTypes, roleAssignments, siteAllowance] = await Promise.all([
+    const [organization, sites, departments, users, roles, permissions, documentTypes, roleAssignments, siteAllowance, protectedUsers] = await Promise.all([
       db.organization.findUniqueOrThrow({ where: { id: context.organizationId }, select: { displayName: true, loginCode: true } }),
       db.site.findMany({ where: { organizationId: context.organizationId }, orderBy: { name: "asc" } }),
       db.department.findMany({ where: { organizationId: context.organizationId }, orderBy: { name: "asc" } }),
@@ -45,8 +45,18 @@ export async function GET(request: NextRequest) {
         ORDER BY "assignedAt" ASC
       `),
       readSiteAllowance(db, context.organizationId),
+      db.$queryRaw<Array<{ id: string }>>`
+        SELECT u."id" FROM "User" u JOIN "PlatformIdentity" pi ON pi."sourceUserId"=u."id"
+        WHERE u."organizationId"=${context.organizationId}::uuid
+      `,
     ]);
-    return NextResponse.json({ data: { organization, sites, departments, users, roles, permissions, documentTypes, roleAssignments, siteAllowance, canLinkTrainingEmployees, recoveryActions } }, responseOptions);
+    const protectedIds = new Set(protectedUsers.map(({ id }) => id));
+    const accounts = users.map(user => ({
+      ...user,
+      canChangeAccess: user.id !== context.userId && !protectedIds.has(user.id) &&
+        (user.status === "ACTIVE" || user.status === "INACTIVE"),
+    }));
+    return NextResponse.json({ data: { organization, sites, departments, users: accounts, roles, permissions, documentTypes, roleAssignments, siteAllowance, canLinkTrainingEmployees, recoveryActions } }, responseOptions);
   } catch (error) {
     if (error instanceof AuthenticationRequiredError) return NextResponse.json({ error: "Authentication required" }, { status: 401, ...responseOptions });
     if (error instanceof Error && error.message === "Access denied") return NextResponse.json({ error: "Access denied" }, { status: 403, ...responseOptions });

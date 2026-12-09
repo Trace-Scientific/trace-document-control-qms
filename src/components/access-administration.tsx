@@ -12,7 +12,7 @@ import { TrainingEmployeeLinkAdministration } from "./training-employee-link-adm
 
 type AdminSection = "overview" | "organization" | "access" | "memberships" | "documents" | "workflows" | "notifications" | "audit";
 type RoleAssignment = { userId: string; roleId: string; scopeType: "ORGANIZATION" | "SITE" | "DEPARTMENT"; scopeId: string | null; assignedAt: string; assignedBy: string | null };
-type AdminData = { siteAllowance?: SiteAllowance; recoveryActions?: Array<"verify" | "revoke" | "reset">; canLinkTrainingEmployees?: boolean; organization: { displayName: string; loginCode: string }; sites: Array<{ id: string; name: string; active: boolean }>; departments: Array<{ id: string; name: string; siteId: string | null }>; users: Array<{ id: string; email: string; firstName: string; lastName: string; status: string }>; roles: Array<{ id: string; name: string; permissions: Array<{ permission: { key: string } }> }>; permissions: Array<{ key: string; description: string | null }>; documentTypes: Array<{ id: string; code: string; name: string; reviewMonths: number | null; active: boolean }>; roleAssignments: RoleAssignment[] };
+type AdminData = { siteAllowance?: SiteAllowance; recoveryActions?: Array<"verify" | "revoke" | "reset">; canLinkTrainingEmployees?: boolean; organization: { displayName: string; loginCode: string }; sites: Array<{ id: string; name: string; active: boolean }>; departments: Array<{ id: string; name: string; siteId: string | null }>; users: Array<{ id: string; email: string; firstName: string; lastName: string; status: string; canChangeAccess?: boolean }>; roles: Array<{ id: string; name: string; permissions: Array<{ permission: { key: string } }> }>; permissions: Array<{ key: string; description: string | null }>; documentTypes: Array<{ id: string; code: string; name: string; reviewMonths: number | null; active: boolean }>; roleAssignments: RoleAssignment[] };
 
 function permissionDescription(permission: { key: string; description: string | null }) {
   if (permission.description) return permission.description;
@@ -50,6 +50,7 @@ export function AccessAdministration() {
   const [assignmentRoleId, setAssignmentRoleId] = useState("");
   const [assignmentScope, setAssignmentScope] = useState("");
   const [showTemporaryPassword, setShowTemporaryPassword] = useState(false), [passwordMismatch, setPasswordMismatch] = useState(false);
+  const [userSearch, setUserSearch] = useState("");
   const [pendingOperation, setPendingOperation] = useState<string | null>(null), [actionFeedback, setActionFeedback] = useState<{ kind: "success" | "error"; message: string } | null>(null);
   const [data, setData] = useState<AdminData | null>(null), [error, setError] = useState(""), [notice, setNotice] = useState(""), [section, setSection] = useState<AdminSection>("overview"), [platformAccess, setPlatformAccess] = useState(false);
   async function load() { const response = await fetch("/api/admin"); const body = await response.json().catch(() => null); if (response.ok) setData(body.data); else setError(body?.error ?? "Administration could not be loaded."); }
@@ -81,7 +82,9 @@ export function AccessAdministration() {
       const label = operation.replaceAll("_", " ").toLowerCase();
       const message = operation === "CREATE_ROLE"
         ? "Role created. Choose a user in Assign role to grant access."
-        : `Successfully completed: ${label}. The change was audited.`;
+        : operation === "SET_USER_ACCESS_STATUS"
+          ? payload.status === "ACTIVE" ? "Account access restored." : "Account deactivated and sessions ended."
+          : `Successfully completed: ${label}. The change was audited.`;
       setNotice(message);
       setActionFeedback({ kind: "success", message });
       try { await load(); } catch { setActionFeedback({ kind: "error", message: `The ${label} request succeeded, but the administration list could not refresh. Reload to verify.` }); }
@@ -122,6 +125,10 @@ export function AccessAdministration() {
   );
   const scopeTarget = organizationScopeOnly ? "ORGANIZATION" : assignmentScope;
   const userById = new Map(data.users.map((user) => [user.id, user]));
+  const normalizedSearch = userSearch.trim().toLowerCase();
+  const visibleUsers = data.users.filter(user =>
+    `${user.firstName} ${user.lastName} ${user.email}`.toLowerCase().includes(normalizedSearch),
+  );
   const sites = data.sites;
   const activeSiteCount = sites.filter(site => site.active).length;
   const siteAllowance = data.siteAllowance;
@@ -277,9 +284,53 @@ export function AccessAdministration() {
       </div>
       {section === "access" && <RecoveryAdministration users={data.users} actions={data.recoveryActions ?? []} />}
       {data.canLinkTrainingEmployees && <TrainingEmployeeLinkAdministration users={data.users} />}
-      <div className="detail-section"><h3>Existing role assignments &amp; effective access</h3><p>Review current scoped assignments before making access changes. Effective permissions are the union of assigned roles within their applicable scopes.</p>{data.users.map((user) => { const assignments = data.roleAssignments.filter((assignment) => assignment.userId === user.id); const effectivePermissions = [...new Set(assignments.flatMap((assignment) => roleById.get(assignment.roleId)?.permissions.map((item) => item.permission.key) ?? []))].sort(); return <div className="template-form" key={`access-${user.id}`}><strong>{user.firstName} {user.lastName} · {user.email}</strong><p>Status: {user.status}</p>{assignments.length === 0 ? <p>No role assignments.</p> : <div className="table-scroll"><table><thead><tr><th>Role</th><th>Scope</th><th>Assigned</th><th>Assigned by</th></tr></thead><tbody>{assignments.map((assignment) => { const assigner = assignment.assignedBy ? userById.get(assignment.assignedBy) : null; return <tr key={`${assignment.userId}-${assignment.roleId}`}><td>{roleById.get(assignment.roleId)?.name ?? "Unknown role"}</td><td>{scopeLabel(assignment)}</td><td>{new Date(assignment.assignedAt).toLocaleString()}</td><td>{assigner ? `${assigner.firstName} ${assigner.lastName}` : "System / historical"}</td></tr>; })}</tbody></table></div>}<details><summary>Effective permissions ({effectivePermissions.length})</summary>{effectivePermissions.length === 0 ? <p>No permissions granted.</p> : <ul className="qms-two-column-list effective-permission-list">
-                  {effectivePermissions.map((permission) => <li key={permission}>{permission}</li>)}
-                </ul>}</details></div>; })}</div></div>}
+      <div className="detail-section">
+        <h3>User accounts</h3>
+        <label>Find a user<input type="search" value={userSearch} onChange={(event) => setUserSearch(event.target.value)} placeholder="Name or email" /></label>
+        {visibleUsers.length === 0 && <p>{data.users.length ? "No users match your search." : "No user accounts yet."}</p>}
+        {visibleUsers.map((user) => {
+          const assignments = data.roleAssignments.filter((assignment) => assignment.userId === user.id);
+          const effectivePermissions = [...new Set(assignments.flatMap((assignment) =>
+            roleById.get(assignment.roleId)?.permissions.map((item) => item.permission.key) ?? [],
+          ))].sort();
+          const isActive = user.status === "ACTIVE";
+          const statusLabel = user.status.charAt(0) + user.status.slice(1).toLowerCase();
+          const accessAction = isActive ? "Deactivate account" : "Restore access";
+          return <details className="template-form" key={user.id}>
+            <summary><strong>{user.firstName} {user.lastName}</strong> · {statusLabel} · {user.email}</summary>
+            {user.canChangeAccess && <details key={user.status}>
+              <summary>{accessAction}</summary>
+              <form onSubmit={form("SET_USER_ACCESS_STATUS", (fields) => ({
+                userId: user.id, status: isActive ? "INACTIVE" : "ACTIVE", reason: String(fields.get("reason")),
+              }))}>
+                <p>{isActive ? "Ends current sessions and blocks sign-in." : "Restores the existing role assignments and requires a new sign-in."}</p>
+                <label>Reason<textarea name="reason" required maxLength={500} rows={2} /></label>
+                <button type="submit" className="secondary-button" disabled={pendingOperation !== null}>{accessAction}</button>
+              </form>
+            </details>}
+            {assignments.length === 0 ? <p>No role assignments.</p> : <div className="table-scroll">
+              <table>
+                <thead><tr><th>Role</th><th>Scope</th><th>Assigned</th><th>Assigned by</th></tr></thead>
+                <tbody>{assignments.map((assignment) => {
+                  const assigner = assignment.assignedBy ? userById.get(assignment.assignedBy) : null;
+                  return <tr key={assignment.roleId}>
+                    <td>{roleById.get(assignment.roleId)?.name ?? "Unknown role"}</td>
+                    <td>{scopeLabel(assignment)}</td>
+                    <td>{new Date(assignment.assignedAt).toLocaleString()}</td>
+                    <td>{assigner ? `${assigner.firstName} ${assigner.lastName}` : "System / historical"}</td>
+                  </tr>;
+                })}</tbody>
+              </table>
+            </div>}
+            <details>
+              <summary>Effective permissions ({effectivePermissions.length})</summary>
+              {effectivePermissions.length === 0 ? <p>No permissions granted.</p> : <ul className="qms-two-column-list effective-permission-list">
+                {effectivePermissions.map((permission) => <li key={permission}>{permission}</li>)}
+              </ul>}
+            </details>
+          </details>;
+        })}
+      </div></div>}
 
       {section === "memberships" && <MembershipAdministration embedded />}
 
