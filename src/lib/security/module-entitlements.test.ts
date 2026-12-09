@@ -14,6 +14,21 @@ describe("commercial module permission filtering", () => {
     expect(moduleForPermission("equipment_other.read")).toBeUndefined();
     expect(moduleForPermission("billing.read")).toBeUndefined();
   });
+  it.each(["inventory.read", "inventory.manage"])("maps %s to laboratory operations", permission => {
+    expect(moduleForPermission(permission)).toBe("laboratory_operations");
+  });
+  it.each(["qa.read", "qa.approve", "management_review.manage", "audit.manage", "accreditation.manage"])(
+    "maps %s to quality events", permission => {
+      expect(moduleForPermission(permission)).toBe("quality_events");
+    },
+  );
+  it("evaluates laboratory and quality entitlements independently", async () => {
+    const permissions = ["inventory.read", "qa.read", "audit.manage", "equipment.read", "billing.read"];
+    const resolve = vi.fn(async (module: string) => module === "quality_events");
+    expect(await filterLicensedPermissions(permissions, value => value, true, resolve))
+      .toEqual(["qa.read", "audit.manage", "billing.read"]);
+    expect(resolve).toHaveBeenCalledTimes(2);
+  });
   it("removes unlicensed grants while preserving billing", async () => {
     const resolve = vi.fn(async () => false);
     expect(await filterLicensedPermissions(grants, key, true, resolve)).toEqual([grants[2]]);
