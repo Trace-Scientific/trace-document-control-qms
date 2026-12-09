@@ -1,6 +1,7 @@
 import {NextRequest,NextResponse} from "next/server";
 import {z} from "zod";
 import {db} from "@/lib/db";
+import {lockLicenseCapacity,requireLicenseCapacity} from "@/lib/billing/license-capacity";
 import {authenticatePlatformRequest} from "@/lib/platform/authenticated-request";
 import {requirePlatformAuthorization} from "@/lib/platform/authorization";
 import {respondSubscriptionError} from "@/lib/platform/subscription-api";
@@ -11,11 +12,13 @@ type Row={id:string;firstName:string;lastName:string;licenseClass:z.infer<typeof
 const headers={"Cache-Control":"private, no-store"};
 export async function PATCH(request:NextRequest,{params}:{params:Promise<{customerAccountId:string}>}){
 try{const context=await authenticatePlatformRequest(request);requirePlatformAuthorization(context,{permission:"platform.subscription.manage"});if(request.headers.get("origin")!==request.nextUrl.origin)return NextResponse.json({error:"Invalid origin"},{status:403,headers});const id=z.string().uuid().parse((await params).customerAccountId);const input=schema.parse(await request.json());const data=await db.$transaction(async tx=>{
+await lockLicenseCapacity(tx,id);
 const result:Row[]=[];
 for(const user of [...input.users].sort((a,b)=>a.userId.localeCompare(b.userId))){
 const rows=await tx.$queryRaw<Row[]>`SELECT u."id",u."firstName",u."lastName",u."commercialLicenseClass" AS "licenseClass" FROM "User" u JOIN "CustomerAccount" a ON a."organizationId"=u."organizationId" WHERE a."id"=${id}::uuid AND a."status"='ACTIVE' AND u."id"=${user.userId}::uuid AND u."status"='ACTIVE' FOR UPDATE OF u,a`;
 const old=rows[0];if(!old)throw new SubscriptionNotFoundError();if(old.licenseClass!==user.expectedClass)throw new SubscriptionConflictError();
 if(old.licenseClass!==input.nextClass){
+await requireLicenseCapacity(tx,id,old.licenseClass,input.nextClass);
 await tx.$executeRaw`UPDATE "User" SET "commercialLicenseClass"=${input.nextClass} WHERE "id"=${old.id}::uuid`;
 await tx.$executeRaw`INSERT INTO "CommercialUserLicenseChange" ("customerAccountId","userId","actorIdentityId","previousClass","nextClass","reason") VALUES (${id}::uuid,${old.id}::uuid,${context.platformIdentityId}::uuid,${old.licenseClass},${input.nextClass},${input.reason})`;
 }
