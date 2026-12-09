@@ -8,6 +8,10 @@ import { GET as listValidationProjects } from "@/app/api/laboratory/validation/r
 import { GET as readQaCapabilities } from "@/app/api/qa/capabilities/route";
 import { GET as listManagementReviews } from "@/app/api/audits/management-reviews/route";
 import { GET as clientBilling } from "@/app/api/billing/subscription/route";
+import { POST as administer } from "@/app/api/admin/commands/route";
+import { PUT as saveBillingContacts } from "@/app/api/billing/contacts/route";
+import { POST as submitQaPlan } from "@/app/api/qa/plans/route";
+import { tenantRolePresets } from "@/lib/security/tenant-role-presets";
 import { POST as login } from "@/app/api/auth/login/route";
 import { POST as createCustomer } from "@/app/api/platform/customers/route";
 import { GET as getOnboarding } from "@/app/api/platform/customers/[customerAccountId]/onboarding/route";
@@ -37,7 +41,7 @@ const permissionKeys = [
 const reason = "Synthetic customer onboarding acceptance";
 
 function request(path: string, session?: string, body?: object, method = "POST") {
-  const headers = new Headers();
+  const headers = new Headers({ origin: "https://qms.example.test" });
   if (session) headers.set("cookie", `qms_session=${session}`);
   if (body) headers.set("content-type", "application/json");
   return new NextRequest(`https://qms.example.test${path}`, {
@@ -171,7 +175,7 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
     const plan = await catalog.createPlan(context, { productId: product.id, code: prospect.accountCode, name: "Synthetic plan", reason });
     const version = await catalog.createPlanVersion(context, { planId: plan.id, reason });
     await catalog.setDraftCommercialTerms(context, {
-      planVersionId: version.id, billingCadence: "MONTHLY", currency: "USD", baseAmountCents: 0, includedFullUsers: 1, reason,
+      planVersionId: version.id, billingCadence: "MONTHLY", currency: "USD", baseAmountCents: 0, includedFullUsers: 2, reason,
     });
     const legacyFeature = await catalog.createFeature(context, {
       productId: product.id, key: `legacy-${suffix}`, name: "Synthetic legacy feature", reason,
@@ -272,6 +276,75 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
     const material = { materialNumber: "UAT-STARTER-001", name: "Synthetic onboarding material" };
     expect(await dataFrom(await createMaterial(request("/api/inventory/materials", administratorSession, material)), 201))
       .toMatchObject(material);
+    const delegateEmail = `delegate-${suffix}@example.invalid`;
+    const delegatePassword = randomUUID();
+    const adminCommand = (input: object) => administer(request("/api/admin/commands", administratorSession, input));
+    const { entityId: delegateId } = await dataFrom<{ entityId: string }>(await adminCommand({
+      operation: "CREATE_USER", email: delegateEmail, firstName: "Synthetic", lastName: "Delegate", temporaryPassword: delegatePassword,
+    }), 201);
+    const delegateSignIn = await login(request("/api/auth/login", undefined, {
+      organizationCode: linkedOrganization.loginCode, email: delegateEmail, password: delegatePassword,
+    }));
+    expect(delegateSignIn.status).toBe(200);
+    const delegateSession = delegateSignIn.cookies.get("qms_session")?.value;
+    expect(delegateSession).toBeTruthy();
+
+    const createPreset = async (name: string) => {
+      const preset = tenantRolePresets.find(role => role.name === name);
+      if (!preset) throw new Error(`Unknown role preset: ${name}`);
+      const created = await dataFrom<{ entityId: string }>(await adminCommand({
+        operation: "CREATE_ROLE", name: preset.name, permissionKeys: preset.permissions,
+      }), 201);
+      return created.entityId;
+    };
+    const assignRole = async (roleId: string) => {
+      await dataFrom(await adminCommand({
+        operation: "ASSIGN_ROLE", userId: delegateId, roleId, scopeType: "ORGANIZATION", scopeId: null,
+      }), 201);
+    };
+    const billingViewer = await createPreset("Billing Viewer");
+    expect((await clientBilling(request("/api/billing/subscription", delegateSession))).status).toBe(403);
+    await assignRole(billingViewer);
+    expect((await clientBilling(request("/api/billing/subscription", delegateSession))).status).toBe(200);
+    const contacts = [{ name: "Synthetic Billing Delegate", email: delegateEmail, phone: null, purpose: "PRIMARY" }];
+    const saveContacts = () => saveBillingContacts(request("/api/billing/contacts", delegateSession, {
+      contacts, expectedVersion: 0,
+    }, "PUT"));
+    expect((await saveContacts()).status).toBe(403);
+    await assignRole(await createPreset("Billing Contact Manager"));
+    expect(await dataFrom(await saveContacts(), 200)).toMatchObject({ contacts, version: 1 });
+
+    const qaPath = "/api/qa/plans";
+    const qaApprover = await createPreset("QA Plan Approver");
+    expect((await readQaCapabilities(request("/api/qa/capabilities", delegateSession))).status).toBe(403);
+    await assignRole(qaApprover);
+    expect(await dataFrom(await readQaCapabilities(request("/api/qa/capabilities", delegateSession)), 200))
+      .toMatchObject({ canManage: false, canApprove: true });
+    const adminCapabilities = await dataFrom<{ userId: string }>(
+      await readQaCapabilities(request("/api/qa/capabilities", administratorSession)), 200,
+    );
+    const ownerUserId = adminCapabilities.userId;
+    const qaPlan = await dataFrom<{ id: string }>(await submitQaPlan(request(qaPath, administratorSession, {
+      operation: "create", input: {
+        planNumber: "QA-DELEGATE-01", title: "Synthetic QA plan", periodStart: "2026-12-01",
+        periodEnd: "2026-12-31", periodType: "MONTHLY", ownerUserId,
+      },
+    })), 201);
+    const objective = await dataFrom<{ lockVersion: number }>(await submitQaPlan(request(qaPath, administratorSession, {
+      operation: "add-objective", planId: qaPlan.id, input: {
+        title: "Verify QA setup", description: "Synthetic objective", phase: "SYSTEM", ownerUserId,
+        reviewDueOn: "2026-12-30", expectedLockVersion: 0,
+      },
+    })), 201);
+    const submittedQa = await dataFrom<{ lockVersion: number }>(await submitQaPlan(request(qaPath, administratorSession, {
+      operation: "transition", planId: qaPlan.id, input: { action: "SUBMIT", expectedLockVersion: objective.lockVersion, reason },
+    })), 200);
+    const approve = (actorSession?: string) => submitQaPlan(request(qaPath, actorSession, {
+      operation: "transition", planId: qaPlan.id, input: { action: "APPROVE", expectedLockVersion: submittedQa.lockVersion, reason },
+    }));
+    expect((await approve(administratorSession)).status).toBe(403);
+    expect(await dataFrom(await approve(delegateSession), 200)).toMatchObject({ status: "APPROVED" });
+
     await catalog.transitionSubscription(context, {
       subscriptionId: currentContract.id, toStatus: "SUSPENDED", expectedLockVersion: currentContract.lockVersion, reason,
     });

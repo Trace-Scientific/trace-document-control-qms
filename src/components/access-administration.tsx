@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import type { SiteAllowance } from "@/lib/billing/site-capacity";
+import { roleUsesOnlyOrganizationScope, tenantRolePresets } from "@/lib/security/tenant-role-presets";
 import { RecoveryAdministration } from "./recovery-administration";
 import { AuditHistory } from "./audit-history";
 import { MembershipAdministration } from "./membership-administration";
@@ -37,12 +38,6 @@ function permissionDescription(permission: { key: string; description: string | 
   return known[permission.key] ?? permission.key;
 }
 
-const demoRolePresets: Record<string, string[]> = {
-  "Document Reviewer": ["document.read", "document.review", "document.review.complete"],
-  "Document Approver": ["document.read", "document.approve"],
-  "Laboratory Technician": ["document.read", "document.acknowledge"],
-};
-
 function scopePayload(value: string) {
   if (value === "ORGANIZATION") return { scopeType: "ORGANIZATION", scopeId: null };
   const [scopeType, scopeId] = value.split(":", 2);
@@ -51,6 +46,9 @@ function scopePayload(value: string) {
 
 export function AccessAdministration() {
   const [roleName, setRoleName] = useState(""), [rolePermissions, setRolePermissions] = useState<string[]>([]);
+  const [rolePreset, setRolePreset] = useState("");
+  const [assignmentRoleId, setAssignmentRoleId] = useState("");
+  const [assignmentScope, setAssignmentScope] = useState("");
   const [showTemporaryPassword, setShowTemporaryPassword] = useState(false), [passwordMismatch, setPasswordMismatch] = useState(false);
   const [pendingOperation, setPendingOperation] = useState<string | null>(null), [actionFeedback, setActionFeedback] = useState<{ kind: "success" | "error"; message: string } | null>(null);
   const [data, setData] = useState<AdminData | null>(null), [error, setError] = useState(""), [notice, setNotice] = useState(""), [section, setSection] = useState<AdminSection>("overview"), [platformAccess, setPlatformAccess] = useState(false);
@@ -73,8 +71,17 @@ export function AccessAdministration() {
         setActionFeedback({ kind: "error", message });
         return;
       }
+      if (operation === "CREATE_ROLE" && typeof body?.data?.entityId === "string") {
+        setAssignmentRoleId(body.data.entityId);
+        setAssignmentScope("");
+        setRolePreset("");
+        setRoleName("");
+        setRolePermissions([]);
+      }
       const label = operation.replaceAll("_", " ").toLowerCase();
-      const message = `Successfully completed: ${label}. The change was audited.`;
+      const message = operation === "CREATE_ROLE"
+        ? "Role created. Choose a user in Assign role to grant access."
+        : `Successfully completed: ${label}. The change was audited.`;
       setNotice(message);
       setActionFeedback({ kind: "success", message });
       try { await load(); } catch { setActionFeedback({ kind: "error", message: `The ${label} request succeeded, but the administration list could not refresh. Reload to verify.` }); }
@@ -108,6 +115,12 @@ export function AccessAdministration() {
   ];
 
   const roleById = new Map(data.roles.map((role) => [role.id, role]));
+  const availablePermissionKeys = new Set(data.permissions.map(permission => permission.key));
+  const assignmentRole = roleById.get(assignmentRoleId);
+  const organizationScopeOnly = roleUsesOnlyOrganizationScope(
+    assignmentRole?.permissions.map(({ permission }) => permission.key) ?? [],
+  );
+  const scopeTarget = organizationScopeOnly ? "ORGANIZATION" : assignmentScope;
   const userById = new Map(data.users.map((user) => [user.id, user]));
   const sites = data.sites;
   const activeSiteCount = sites.filter(site => site.active).length;
@@ -183,50 +196,84 @@ export function AccessAdministration() {
         </form>
         <form className="template-form" onSubmit={form("CREATE_ROLE", (f) => ({ name: String(f.get("name")), permissionKeys: f.getAll("permissionKeys").map(String) }))}>
           <strong>Add role</strong>
-          <label>Demo role preset (optional)
-            <select defaultValue="" onChange={(event) => {
-              const name = event.currentTarget.value;
-              if (!name) return;
-              setRoleName(name);
-              setRolePermissions(demoRolePresets[name].filter((key) => data.permissions.some((permission) => permission.key === key)));
+          <label>Role preset (optional)
+            <select value={rolePreset} onChange={event => {
+              const preset = tenantRolePresets.find(item => item.name === event.currentTarget.value);
+              setRolePreset(preset?.name ?? "");
+              if (preset && preset.permissions.every(key => availablePermissionKeys.has(key))) {
+                setRoleName(preset.name);
+                setRolePermissions([...preset.permissions]);
+              }
             }}>
               <option value="">Select a preset or configure manually</option>
-              {Object.keys(demoRolePresets).map((name) => <option key={name} value={name}>{name}</option>)}
+              {tenantRolePresets.map(preset => {
+                const available = preset.permissions.every(key => availablePermissionKeys.has(key));
+                return <option key={preset.name} value={preset.name} disabled={!available}>{preset.name}{!available && " · unavailable"}</option>;
+              })}
             </select>
           </label>
-          <p>Presets only fill this form. Review the selected permissions and click Create role to save. Existing roles are not modified.</p>
           <label>Name<input name="name" value={roleName} onChange={(event) => setRoleName(event.target.value)} required /></label>
-          <fieldset className="role-permissions">
-            <legend>Permissions</legend>
-            <p>Select only the permissions this role needs. Click a row to select it.</p>
-            <div className="role-permission-columns">
-              {Array.from(new Set(data.permissions.map((permission) => permission.key.split(".")[0]))).map((category) => (
-                <div key={category} className="role-permission-group">
-                  <h4>{category.replaceAll("_", " ")}</h4>
-                  <div className="role-permission-options">
-                    {data.permissions.filter((permission) => permission.key.split(".")[0] === category).map((permission) => (
-                      <label key={permission.key} className="role-permission-option">
-                        <input
-                          type="checkbox"
-                          name="permissionKeys"
-                          value={permission.key}
-                          checked={rolePermissions.includes(permission.key)}
-                          onChange={(event) => setRolePermissions((current) => event.target.checked ? [...current, permission.key] : current.filter((key) => key !== permission.key))}
-                        />
-                        <span>
-                          <strong>{permission.key}</strong>
-                          <small>{permissionDescription(permission)}</small>
-                        </span>
-                      </label>
-                    ))}
+          {rolePermissions.length > 0 && rolePermissions.length <= 6 && <p>
+            <strong>Selected permissions</strong> · {rolePermissions.join(", ")}
+          </p>}
+          <details className="workspace-disclosure">
+            <summary>Permissions · {rolePermissions.length} selected</summary>
+            <fieldset className="role-permissions workspace-disclosure-content">
+              <legend>Role permissions</legend>
+              <div className="role-permission-columns">
+                {Array.from(new Set(data.permissions.map((permission) => permission.key.split(".")[0]))).map((category) => (
+                  <div key={category} className="role-permission-group">
+                    <h4>{category.replaceAll("_", " ")}</h4>
+                    <div className="role-permission-options">
+                      {data.permissions.filter((permission) => permission.key.split(".")[0] === category).map((permission) => (
+                        <label key={permission.key} className="role-permission-option">
+                          <input
+                            type="checkbox"
+                            name="permissionKeys"
+                            value={permission.key}
+                            checked={rolePermissions.includes(permission.key)}
+                            onChange={(event) => setRolePermissions((current) => event.target.checked ? [...current, permission.key] : current.filter((key) => key !== permission.key))}
+                          />
+                          <span>
+                            <strong>{permission.key}</strong>
+                            <small>{permissionDescription(permission)}</small>
+                          </span>
+                        </label>
+                      ))}
+                    </div>
                   </div>
-                </div>
-              ))}
-            </div>
-          </fieldset>
-          <button type="submit" className="primary-button" disabled={pendingOperation !== null}>Create role</button>
+                ))}
+              </div>
+            </fieldset>
+          </details>
+          <button type="submit" className="primary-button" disabled={pendingOperation !== null || rolePermissions.length === 0}>Create role</button>
         </form>
-        <form className="template-form" onSubmit={form("ASSIGN_ROLE", (f) => ({ userId: String(f.get("userId")), roleId: String(f.get("roleId")), ...scopePayload(String(f.get("scopeTarget"))) }))}><strong>Assign role</strong><p>Choose the smallest scope required. Reassigning the same role updates its scope.</p><label>User<select name="userId" required>{data.users.map((user) => <option value={user.id} key={user.id}>{user.firstName} {user.lastName} · {user.email}</option>)}</select></label><label>Role<select name="roleId" required>{data.roles.map((role) => <option value={role.id} key={role.id}>{role.name}</option>)}</select></label><label>Scope<select name="scopeTarget" required><option value="ORGANIZATION">Entire organization</option>{data.sites.map((site) => <option value={`SITE:${site.id}`} key={`site-${site.id}`}>Site · {site.name}</option>)}{data.departments.map((department) => <option value={`DEPARTMENT:${department.id}`} key={`department-${department.id}`}>Department · {department.name}</option>)}</select></label><button type="submit" className="primary-button" disabled={pendingOperation !== null}>Assign scoped role</button></form>
+        <form className="template-form" onSubmit={form("ASSIGN_ROLE", f => ({
+          userId: String(f.get("userId")), roleId: assignmentRoleId, ...scopePayload(scopeTarget),
+        }))}>
+          <strong>Assign role</strong>
+          <label>User<select name="userId" defaultValue="" required>
+            <option value="" disabled>Select a user</option>
+            {data.users.map(user => <option value={user.id} key={user.id}>{user.firstName} {user.lastName} · {user.email}</option>)}
+          </select></label>
+          <label>Role<select name="roleId" required value={assignmentRoleId} onChange={event => {
+            setAssignmentRoleId(event.target.value);
+            setAssignmentScope("");
+          }}>
+            <option value="" disabled>Select a role</option>
+            {data.roles.map(role => <option value={role.id} key={role.id}>{role.name}</option>)}
+          </select></label>
+          <label>Scope<select name="scopeTarget" required value={scopeTarget} onChange={event => setAssignmentScope(event.target.value)}>
+            {!organizationScopeOnly && <option value="" disabled>Select a scope</option>}
+            <option value="ORGANIZATION">Entire organization</option>
+            {!organizationScopeOnly && <>
+              {data.sites.map(site => <option value={`SITE:${site.id}`} key={`site-${site.id}`}>Site · {site.name}</option>)}
+              {data.departments.map(department => <option value={`DEPARTMENT:${department.id}`} key={`department-${department.id}`}>Department · {department.name}</option>)}
+            </>}
+          </select></label>
+          <p>{organizationScopeOnly ? "This role requires organization-wide scope." : "Choose the smallest scope required."}</p>
+          <button type="submit" className="primary-button" disabled={pendingOperation !== null || !assignmentRole || !scopeTarget}>Assign scoped role</button>
+        </form>
       </div>
       {section === "access" && <RecoveryAdministration users={data.users} actions={data.recoveryActions ?? []} />}
       {data.canLinkTrainingEmployees && <TrainingEmployeeLinkAdministration users={data.users} />}
