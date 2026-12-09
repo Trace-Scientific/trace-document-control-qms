@@ -2,7 +2,12 @@ import { competencyScheduleMaxDays, type CompetencyScheduleSettings } from "./co
 import type { CompetencyProgramScopeInput } from "./competency-program-scope";
 import { cliaCompetencyMethods } from "./clia-competency-methods";
 import type { AuthorizationContext } from "../security/authorization";
-import { evaluateAuthorization, requireAuthorization, requireCompetencyEntitlement } from "../security/authorization";
+import { evaluateAuthorization, requireAuthorization } from "../security/authorization";
+
+// Commercial access is an additional restriction, not a role grant.
+function requireCompetencyEntitlement(context: AuthorizationContext): void {
+  if (context.competencyEntitled === false) throw new Error("Access denied");
+}
 
 export class CompetencyValidationError extends Error {}
 export class CompetencyEligibilityError extends Error {}
