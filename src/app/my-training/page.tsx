@@ -4,6 +4,7 @@ import { MyTrainingWorkspace } from "@/components/my-training-workspace";
 import { db } from "@/lib/db";
 import { hashOpaqueToken } from "@/lib/security/crypto";
 import { validateSession } from "@/lib/security/session";
+import { resolveCustomerEntitlement } from "@/lib/platform/subscriptions";
 
 export const dynamic = "force-dynamic";
 
@@ -14,6 +15,10 @@ export default async function MyTrainingPage() {
     where: { tokenHash: hashOpaqueToken(token) },
     include: { user: true },
   });
-  if (!session || !validateSession(token, session).valid || session.user.status !== "ACTIVE") redirect("/login");
+  if (!session || session.scope !== "LABORATORY" || !validateSession(token, session).valid || session.user.status !== "ACTIVE") redirect("/login");
+  const linked = await db.$queryRaw<Array<{id:string}>>`
+    SELECT "id" FROM "CustomerAccount" WHERE "organizationId" = ${session.organizationId}::uuid LIMIT 1
+  `;
+  if (linked.length && !(await resolveCustomerEntitlement(session.organizationId, "training", new Date())).entitled) redirect("/");
   return <main className="module-section-stack"><MyTrainingWorkspace /></main>;
 }
