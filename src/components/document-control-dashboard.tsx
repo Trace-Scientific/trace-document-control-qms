@@ -1377,62 +1377,61 @@ export function DocumentControlDashboard({
                 </section>
               )}
               <DocumentRevisionAttachment key={detail.selected.id} file={detail.selected.file} />
-              <section className="comparison">
-                <div className="comparison-head">
-                  <div>
-                    <h3>Version comparison</h3>
-                    <p>Compare stored content and change evidence.</p>
+              {detail.versions.some(row => row.id !== detail.selected.id) && <details key={detail.selected.id} className="workspace-disclosure">
+                <summary>Compare versions</summary>
+                <div className="comparison workspace-disclosure-content">
+                  <div className="comparison-head">
+                    <select
+                      aria-label="Comparison version"
+                      value={compareId}
+                      onChange={(event) => setCompareId(event.target.value)}
+                    >
+                      <option value="">Select a version</option>
+                      {detail.versions
+                        .filter((row) => row.id !== detail.selected.id)
+                        .map((row) => (
+                          <option key={row.id} value={row.id}>
+                            v{row.revisionLabel} · {statusLabel[row.status]}
+                          </option>
+                        ))}
+                    </select>
                   </div>
-                  <select
-                    aria-label="Comparison version"
-                    value={compareId}
-                    onChange={(event) => setCompareId(event.target.value)}
-                  >
-                    <option value="">Select a version</option>
-                    {detail.versions
-                      .filter((row) => row.id !== detail.selected.id)
-                      .map((row) => (
-                        <option key={row.id} value={row.id}>
-                          v{row.revisionLabel} · {statusLabel[row.status]}
-                        </option>
-                      ))}
-                  </select>
-                </div>
-                {comparison ? (
-                  <div className="redline-card">
-                    <div className="redline-legend">
-                      <span className="diff-added">Added</span>
-                      <span className="diff-removed">Removed</span>
-                      <span>Unchanged</span>
+                  {comparison ? (
+                    <div className="redline-card">
+                      <div className="redline-legend">
+                        <span className="diff-added">Added</span>
+                        <span className="diff-removed">Removed</span>
+                        <span>Unchanged</span>
+                      </div>
+                      <pre>
+                        {redline.map((line, index) => (
+                          <span
+                            className={`diff-${line.kind}`}
+                            key={`${index}-${line.text}`}
+                          >
+                            {line.kind === "added"
+                              ? "+ "
+                              : line.kind === "removed"
+                                ? "- "
+                                : "  "}
+                            {line.text}
+                            {"\n"}
+                          </span>
+                        ))}
+                      </pre>
+                      <small>
+                        Comparing v{comparison.revisionLabel} to v
+                        {detail.selected.revisionLabel} ·{" "}
+                        {comparison.changeSummary}
+                      </small>
                     </div>
-                    <pre>
-                      {redline.map((line, index) => (
-                        <span
-                          className={`diff-${line.kind}`}
-                          key={`${index}-${line.text}`}
-                        >
-                          {line.kind === "added"
-                            ? "+ "
-                            : line.kind === "removed"
-                              ? "- "
-                              : "  "}
-                          {line.text}
-                          {"\n"}
-                        </span>
-                      ))}
-                    </pre>
-                    <small>
-                      Comparing v{comparison.revisionLabel} to v
-                      {detail.selected.revisionLabel} ·{" "}
-                      {comparison.changeSummary}
-                    </small>
-                  </div>
-                ) : (
-                  <div className="comparison-empty">
-                    No earlier version is available for comparison.
-                  </div>
-                )}
-              </section>
+                  ) : (
+                    <div className="comparison-empty">
+                      Select a version to compare.
+                    </div>
+                  )}
+                </div>
+              </details>}
               <section className="assignment-history">
                 <h3>Revision review history</h3>
                 {detail.assignments

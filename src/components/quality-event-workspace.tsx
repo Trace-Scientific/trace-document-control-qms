@@ -50,6 +50,7 @@ async function readRegister(canManage: boolean, signal?: AbortSignal) {
 
 export function QualityEventWorkspace({canManage,today,userId,initialEventId}:{canManage:boolean;today:string;userId:string;initialEventId?:string}){
   const [filters, setFilters] = useState(emptyFilters);
+  const extraFilterCount = [filters.severity, filters.type, filters.sort !== emptyFilters.sort].filter(Boolean).length;
   const [registerState, setRegisterState] = useState<"loading" | "ready" | "failed">("loading");
   const [events,setEvents]=useState<EventRecord[]>([]);
   const [owners,setOwners]=useState<OwnerOption[]>([]);
@@ -195,7 +196,6 @@ export function QualityEventWorkspace({canManage,today,userId,initialEventId}:{c
     {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}{busy&&<p role="status">Saving quality event changes…</p>}
 
     {section==="register"&&<div className="module-section-stack">
-      {analytics&&<div><h3>12-month quality event rollup</h3><p>Total: <strong>{analytics.total}</strong> · Open: <strong>{analytics.open}</strong> · Overdue: <strong>{analytics.overdue}</strong> · Closed: <strong>{analytics.closed}</strong></p>{analytics.byType.length>0&&<p>Leading event types: {analytics.byType.slice(0,5).map(item=>`${item.type} (${item.count})`).join(" · ")}</p>}{analytics.monthly.length>0&&<p>Monthly trend: {analytics.monthly.map(item=>`${item.month}: ${item.count}`).join(" · ")}</p>}</div>}
       <form className="admin-form" onSubmit={event => event.preventDefault()}>
         <label>Event view<select value={filters.view} onChange={event => {
           const view = views.find(option => option.value === event.target.value)?.value ?? "all";
@@ -210,20 +210,25 @@ export function QualityEventWorkspace({canManage,today,userId,initialEventId}:{c
           {statuses.filter(status => filters.view === "all" || status !== "CLOSED").map(status =>
             <option key={status} value={status}>{status.replaceAll("_", " ")}</option>)}
         </select></label>
-        <label>Severity<select value={filters.severity} onChange={event => setFilters(current => ({ ...current, severity: event.target.value }))}>
-          <option value="">All severities</option>
-          {severities.map(severity => <option key={severity} value={severity}>{severity}</option>)}
-        </select></label>
-        <label>Event type<select value={filters.type} onChange={event => setFilters(current => ({ ...current, type: event.target.value }))}>
-          <option value="">All event types</option>
-          {eventTypes.map(type => <option key={type} value={type}>{type.replaceAll("_", " ")}</option>)}
-        </select></label>
-        <label>Sort by<select value={filters.sort} onChange={event => setFilters(current => ({ ...current, sort: event.target.value as QualityEventSort }))}>
-          <option value="newest">Newest recorded</option>
-          <option value="due">Earliest due date</option>
-          <option value="severity">Highest severity</option>
-        </select></label>
         <button className="secondary-button" type="button" disabled={filters === emptyFilters} onClick={() => setFilters(emptyFilters)}>Clear filters</button>
+        <details className="workspace-disclosure quality-register-filters">
+          <summary>More filters and sorting{extraFilterCount > 0 && ` · ${extraFilterCount} applied`}</summary>
+          <div className="admin-form workspace-disclosure-content">
+            <label>Severity<select value={filters.severity} onChange={event => setFilters(current => ({ ...current, severity: event.target.value }))}>
+              <option value="">All severities</option>
+              {severities.map(severity => <option key={severity} value={severity}>{severity}</option>)}
+            </select></label>
+            <label>Event type<select value={filters.type} onChange={event => setFilters(current => ({ ...current, type: event.target.value }))}>
+              <option value="">All event types</option>
+              {eventTypes.map(type => <option key={type} value={type}>{type.replaceAll("_", " ")}</option>)}
+            </select></label>
+            <label>Sort by<select value={filters.sort} onChange={event => setFilters(current => ({ ...current, sort: event.target.value as QualityEventSort }))}>
+              <option value="newest">Newest recorded</option>
+              <option value="due">Earliest due date</option>
+              <option value="severity">Highest severity</option>
+            </select></label>
+          </div>
+        </details>
       </form>
       {registerState === "ready" && <>
         <p role="status">Showing {visibleEvents.length} of {events.length} quality events</p>
@@ -246,6 +251,14 @@ export function QualityEventWorkspace({canManage,today,userId,initialEventId}:{c
           </tbody>
         </table></div>
       </>}
+      {analytics && <details className="workspace-disclosure">
+        <summary>12-month event trends</summary>
+        <div className="workspace-disclosure-content">
+          <p>Total: <strong>{analytics.total}</strong> · Open: <strong>{analytics.open}</strong> · Overdue: <strong>{analytics.overdue}</strong> · Closed: <strong>{analytics.closed}</strong></p>
+          {analytics.byType.length > 0 && <p>Leading event types: {analytics.byType.slice(0, 5).map(item => `${item.type} (${item.count})`).join(" · ")}</p>}
+          {analytics.monthly.length > 0 && <p>Monthly trend: {analytics.monthly.map(item => `${item.month}: ${item.count}`).join(" · ")}</p>}
+        </div>
+      </details>}
       {registerState === "loading" && <p role="status">Loading quality events…</p>}
     </div>}
 

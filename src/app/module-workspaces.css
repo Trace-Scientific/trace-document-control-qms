@@ -522,3 +522,62 @@
 .quality-record-details > dt {
   font-weight: 700;
 }
+
+
+.workspace-disclosure {
+  min-width: 0;
+  margin-block: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius);
+  background: var(--surface-subtle);
+}
+
+.workspace-disclosure > summary {
+  cursor: pointer;
+  padding: 9px 12px;
+  color: var(--heading);
+  font-weight: 700;
+}
+
+.workspace-disclosure > summary:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+.workspace-disclosure[open] > summary {
+  border-bottom: 1px solid var(--line);
+}
+
+.workspace-disclosure-content {
+  min-width: 0;
+  padding: 12px;
+  background: #fff;
+}
+
+.workspace-disclosure-content > :first-child {
+  margin-top: 0;
+}
+
+.workspace-disclosure-content > :last-child {
+  margin-bottom: 0;
+}
+
+.quality-register-filters {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+.lot-record-actions {
+  margin-block: 5px 0;
+}
+
+.lot-record-actions > summary {
+  padding: 5px 8px;
+}
+
+.lot-record-actions > .workspace-disclosure-content {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  padding: 8px;
+}

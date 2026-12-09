@@ -67,6 +67,8 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
   const submissionLock = useRef(false);
   const [assignmentFeedback, setAssignmentFeedback] = useState("");
   const [assignmentFormVersion, setAssignmentFormVersion] = useState(0);
+  const [renewalForecastOpened, setRenewalForecastOpened] = useState(false);
+  const [assessmentReportOpened, setAssessmentReportOpened] = useState(false);
   const [section, setSection] = useState<Section>("assignments");
   const [preselectedCourseId, setPreselectedCourseId] = useState("");
   const [completionAssignmentId, setCompletionAssignmentId] = useState("");
@@ -587,18 +589,19 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
     await submit("/api/training/completions", { assignmentId: String(form.get("assignmentId")), completedAt: new Date(String(form.get("completedAt"))).toISOString(), result: String(form.get("result")) || null, fileId: fileId || null }, event.currentTarget);
   }
 
+  const pendingReviews = courseReviews.filter(review => review.status === "PENDING");
   const sections = [
-    { id: "assignments" as const, label: "Training assignments", description: "Browse active, completed, cancelled, and overdue training." },
-    { id: "assign" as const, label: "Assign training", description: "Assign an approved course to an eligible employee." },
-    { id: "complete" as const, label: "Record completion", description: "Record completion results and governed supporting evidence." },
-    { id: "history" as const, label: "Completion history", description: "Review immutable completion results, timestamps, and evidence." },
-    { id: "lifecycle" as const, label: "Lifecycle actions", description: "Cancel or reassign active training with a controlled reason." },
-    { id: "courses" as const, label: "Course configuration", description: "Browse courses and start new assignments." },
+    { id: "assignments" as const, label: "Training assignments" },
+    { id: "assign" as const, label: "Assign training" },
+    { id: "complete" as const, label: "Record completion" },
+    { id: "history" as const, label: "Completion history" },
+    { id: "lifecycle" as const, label: "Lifecycle actions" },
+    { id: "courses" as const, label: "Course configuration" },
   ].filter((item) => canManage || item.id === "assignments" || item.id === "history" || item.id === "courses");
 
   return <section className="workspace-section" aria-labelledby="training-heading">
-    <div className="section-heading"><div><p className="eyebrow">Training & competency</p><h2 id="training-heading">Training management</h2><p>Open one governed training function at a time while preserving assignment, completion, and lifecycle history.</p></div></div>
-    <nav className="module-subnav" aria-label="Training management sections">{sections.map((item) => <button key={item.id} type="button" className={section === item.id ? "active" : ""} aria-current={section === item.id ? "page" : undefined} onClick={() => { setPreselectedCourseId(""); selectCompletionAssignment(""); setAssessmentReportStatus("loading"); setSection(item.id); setNotice(""); if (item.id === "assignments") refreshCompetencyCoverage(); void load(); }}><strong>{item.label}</strong><span>{item.description}</span></button>)}</nav>
+    <div className="section-heading"><div><p className="eyebrow">Training & competency</p><h2 id="training-heading">Training management</h2></div></div>
+    <nav className="module-subnav" aria-label="Training management sections">{sections.map((item) => <button key={item.id} type="button" className={section === item.id ? "active" : ""} aria-current={section === item.id ? "page" : undefined} onClick={() => { setPreselectedCourseId(""); selectCompletionAssignment(""); setAssessmentReportStatus("loading"); setSection(item.id); setNotice(""); if (item.id === "assignments") refreshCompetencyCoverage(); void load(); }}><strong>{item.label}</strong></button>)}</nav>
     {notice && <p role="status">{notice}</p>}
 
     {section === "assignments" && <div className="module-section-stack">
@@ -608,60 +611,29 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
         {overviewStatus !== "ready" ? <p role="status">{overviewStatus === "loading" ? "Loading assignment counts…" : "Assignment counts unavailable. Refresh to retry."}</p> : <>
           <div className="stat-grid">{[["Non-cancelled assignments", countedAssignments], ["Completed", completedCount], ["Outstanding", activeAssignments.length], ["Overdue", overdueCount], ["Due within 30 days", dueSoonCount]].map(([label, value]) => <article key={label}><strong>{value}</strong><span>{label}</span></article>)}</div>
           <p><strong>Assignment completion:</strong> {countedAssignments ? Math.round(completedCount / countedAssignments * 1000) / 10 + "%" : "Not applicable"} (excludes cancelled assignments; not a current competency measure).</p>
-          {canManage && <p>{assessmentReportStatus === "ready" ? awaitingVerification.length + " open assignments with a passing attempt among the latest 200 assessment results. Verify evidence and publication before recording completion." : "Passing assessment summary unavailable or loading."}</p>}
-          {canManage && assessmentReportStatus === "ready" && awaitingVerification.length > 0 && <ul>{awaitingVerification.map(assignment => <li key={assignment.id}>{employeeById.get(assignment.employeeId)?.employeeNumber ?? assignment.employeeId} · {courseById.get(assignment.courseId)?.title ?? assignment.courseId} <button type="button" disabled={busy} onClick={() => startCompletion(assignment)}>Review completion</button></li>)}</ul>}
-          <div className="table-wrap"><table><thead><tr><th>Course</th><th>Completed</th><th>Outstanding</th><th>Completion</th></tr></thead><tbody>{courses.map(course => { const rows = assignments.filter(assignment => assignment.courseId === course.id && assignment.status !== "CANCELLED"); const done = rows.filter(assignment => assignment.status === "COMPLETED").length; return <tr key={course.id}><td>{course.title}</td><td>{done}</td><td>{rows.length - done}</td><td>{rows.length ? Math.round(done / rows.length * 1000) / 10 + "%" : "Not applicable"}</td></tr>; })}</tbody></table></div>
+          {canManage && assessmentReportStatus !== "ready" && <p role="status">
+            {assessmentReportStatus === "loading" ? "Checking for passing assessments…" : "Passing assessment summary unavailable."}
+          </p>}
+          {canManage && assessmentReportStatus === "ready" && awaitingVerification.length > 0 && <details className="workspace-disclosure">
+            <summary>Passing assessments to verify · {awaitingVerification.length}</summary>
+            <div className="workspace-disclosure-content">
+              <p>From the latest 200 assessment results. Verify the evidence and course version before recording completion.</p>
+              <ul>{awaitingVerification.map(assignment => <li key={assignment.id}>
+                {employeeById.get(assignment.employeeId)?.employeeNumber ?? assignment.employeeId} · {courseById.get(assignment.courseId)?.title ?? assignment.courseId}{" "}
+                <button type="button" disabled={busy} onClick={() => startCompletion(assignment)}>Review completion</button>
+              </li>)}</ul>
+            </div>
+          </details>}
+          {courses.length > 0 && <details className="workspace-disclosure">
+            <summary>Completion by course</summary>
+            <div className="workspace-disclosure-content">
+              <div className="table-wrap"><table><thead><tr><th>Course</th><th>Completed</th><th>Outstanding</th><th>Completion</th></tr></thead><tbody>{courses.map(course => { const rows = assignments.filter(assignment => assignment.courseId === course.id && assignment.status !== "CANCELLED"); const done = rows.filter(assignment => assignment.status === "COMPLETED").length; return <tr key={course.id}><td>{course.title}</td><td>{done}</td><td>{rows.length - done}</td><td>{rows.length ? Math.round(done / rows.length * 1000) / 10 + "%" : "Not applicable"}</td></tr>; })}</tbody></table></div>
+            </div>
+          </details>}
         </>}
       </section>
-      {overviewStatus === "ready" && <section aria-label="Employee training and competency summary">
-        <h3>Employee training and competency</h3>
-        <p>Training counts exclude cancelled assignments. Competency counts cover active requirements and use recorded assessment outcomes.</p>
-        <label>Search employees<input type="search" value={employeeOverviewQuery} onChange={event => setEmployeeOverviewQuery(event.target.value)} /></label>
-        <label><input type="checkbox" checked={employeeAttentionOnly} onChange={event => setEmployeeAttentionOnly(event.target.checked)} /> Outstanding assignments only</label>
-        {coverageState === "ready" ? <>
-          <label><input type="checkbox" checked={competencyAttentionOnly}
-            onChange={event => setCompetencyAttentionOnly(event.target.checked)} /> Competency needs attention only</label>
-          <p>Competency as of {competencyCoverage?.asOf} UTC. Past-due assessments can overlap with qualification statuses.
-            {showRemediation && " Past-due remediation plans also count as open."}</p>
-        </> : <p role="status">{coverageState === "loading" ? "Loading competency coverage…"
-          : coverageState === "denied" ? "Competency coverage requires personnel read access."
-          : "Competency coverage unavailable. Refresh to retry."}</p>}
-        <div className="table-wrap"><table>
-          <thead>
-            <tr><th rowSpan={2} scope="col">Employee</th><th colSpan={4} scope="colgroup">Training assignments</th>
-              {coverageState === "ready" && <th colSpan={7} scope="colgroup">Competency requirements</th>}
-              {showRemediation && <th colSpan={3} scope="colgroup">Remediation plans</th>}
-              <th rowSpan={2} scope="col">Action</th>
-            </tr>
-            <tr><th scope="col">Completed</th><th scope="col">Outstanding</th><th scope="col">Overdue</th><th scope="col">Completion</th>
-              {coverageState === "ready" && <>
-                <th scope="col">Required</th><th scope="col">Qualified</th><th scope="col">Missing initial</th>
-                <th scope="col">Expired</th><th scope="col">Conditional</th><th scope="col">Not qualified</th><th scope="col">Past due</th>
-              </>}
-              {showRemediation && <><th scope="col">Open</th><th scope="col">Past due</th><th scope="col">Closed</th></>}
-            </tr>
-          </thead>
-          <tbody>{employeeOverview.map((row) => <tr key={row.employee.id}>
-            <td>{row.employee.employeeNumber} · {row.employee.lastName}, {row.employee.firstName}</td>
-            <td>{row.completed}</td><td>{row.outstanding}</td><td>{row.overdue}</td>
-            <td>{row.total ? Math.round(row.completed / row.total * 1000) / 10 + "%" : "Not applicable"}</td>
-            {coverageState === "ready" && <>
-              <td>{row.competency?.required ?? 0}</td><td>{row.competency?.qualified ?? 0}</td>
-              <td>{row.competency?.missingInitial ?? 0}</td><td>{row.competency?.expired ?? 0}</td>
-              <td>{row.competency?.conditional ?? 0}</td><td>{row.competency?.notQualified ?? 0}</td><td>{row.competency?.pastDue ?? 0}</td>
-            </>}
-            {showRemediation && <>
-              <td>{row.remediation?.open ?? 0}</td><td>{row.remediation?.pastDue ?? 0}</td><td>{row.remediation?.closed ?? 0}</td>
-            </>}
-            <td><button type="button" onClick={() => { setAssignmentEmployeeId(row.employee.id); setAssignmentQuery(""); setAssignmentStatus("ALL"); document.getElementById("training-assignment-list")?.scrollIntoView({ block: "start" }); }}>View assignments</button></td>
-          </tr>)}</tbody>
-        </table></div>
-        {!employeeOverview.length && <p>No visible active employees match these filters.</p>}
-      </section>}
-      <TrainingRenewalForecast />
       <div id="training-assignment-list" className="section-heading"><div><h3>Training assignments</h3><p>Browse governed training assignments and their current lifecycle state.</p></div></div>
-      <p role="status"><strong>{overdueCount} overdue</strong> · <strong>{dueSoonCount} due within 30 days</strong> · {unscheduledCount} assigned without a due date. Counts include only open assignments.</p>
-      <p>Due dates are taken from existing training assignments. Recurring renewal intervals and automatic reassignments are not configured by this view.</p>
+      {unscheduledCount > 0 && <p>{unscheduledCount} open assignment{unscheduledCount === 1 ? "" : "s"} without a due date.</p>}
       <div className="admin-form">
         {assignmentEmployeeId && <p>Filtered to {employeeById.get(assignmentEmployeeId)?.employeeNumber ?? assignmentEmployeeId} <button type="button" onClick={() => setAssignmentEmployeeId("")}>Clear employee filter</button></p>}
         <label>Search assignments<input type="search" value={assignmentQuery} onChange={(event) => setAssignmentQuery(event.target.value)} placeholder="Employee name, number, or course" /></label>
@@ -710,6 +682,59 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
           {canManage ? <DemoTrainingLesson key={assignment.id} courseCode={course.code} assignmentId={assignment.id} /> : <DemoTrainingLesson key={assignment.id} courseCode={course.code} />}
         </div>;
       })()}
+      {overviewStatus === "ready" && <details className="workspace-disclosure">
+        <summary>Employee training and competency</summary>
+        <div className="workspace-disclosure-content">
+        <p>Training counts exclude cancelled assignments. Competency counts cover active requirements and use recorded assessment outcomes.</p>
+        <label>Search employees<input type="search" value={employeeOverviewQuery} onChange={event => setEmployeeOverviewQuery(event.target.value)} /></label>
+        <label><input type="checkbox" checked={employeeAttentionOnly} onChange={event => setEmployeeAttentionOnly(event.target.checked)} /> Outstanding assignments only</label>
+        {coverageState === "ready" ? <>
+          <label><input type="checkbox" checked={competencyAttentionOnly}
+            onChange={event => setCompetencyAttentionOnly(event.target.checked)} /> Competency needs attention only</label>
+          <p>Competency as of {competencyCoverage?.asOf} UTC. Past-due assessments can overlap with qualification statuses.
+            {showRemediation && " Past-due remediation plans also count as open."}</p>
+        </> : <p role="status">{coverageState === "loading" ? "Loading competency coverage…"
+          : coverageState === "denied" ? "Competency coverage requires personnel read access."
+          : "Competency coverage unavailable. Refresh to retry."}</p>}
+        <div className="table-wrap"><table>
+          <thead>
+            <tr><th rowSpan={2} scope="col">Employee</th><th colSpan={4} scope="colgroup">Training assignments</th>
+              {coverageState === "ready" && <th colSpan={7} scope="colgroup">Competency requirements</th>}
+              {showRemediation && <th colSpan={3} scope="colgroup">Remediation plans</th>}
+              <th rowSpan={2} scope="col">Action</th>
+            </tr>
+            <tr><th scope="col">Completed</th><th scope="col">Outstanding</th><th scope="col">Overdue</th><th scope="col">Completion</th>
+              {coverageState === "ready" && <>
+                <th scope="col">Required</th><th scope="col">Qualified</th><th scope="col">Missing initial</th>
+                <th scope="col">Expired</th><th scope="col">Conditional</th><th scope="col">Not qualified</th><th scope="col">Past due</th>
+              </>}
+              {showRemediation && <><th scope="col">Open</th><th scope="col">Past due</th><th scope="col">Closed</th></>}
+            </tr>
+          </thead>
+          <tbody>{employeeOverview.map((row) => <tr key={row.employee.id}>
+            <td>{row.employee.employeeNumber} · {row.employee.lastName}, {row.employee.firstName}</td>
+            <td>{row.completed}</td><td>{row.outstanding}</td><td>{row.overdue}</td>
+            <td>{row.total ? Math.round(row.completed / row.total * 1000) / 10 + "%" : "Not applicable"}</td>
+            {coverageState === "ready" && <>
+              <td>{row.competency?.required ?? 0}</td><td>{row.competency?.qualified ?? 0}</td>
+              <td>{row.competency?.missingInitial ?? 0}</td><td>{row.competency?.expired ?? 0}</td>
+              <td>{row.competency?.conditional ?? 0}</td><td>{row.competency?.notQualified ?? 0}</td><td>{row.competency?.pastDue ?? 0}</td>
+            </>}
+            {showRemediation && <>
+              <td>{row.remediation?.open ?? 0}</td><td>{row.remediation?.pastDue ?? 0}</td><td>{row.remediation?.closed ?? 0}</td>
+            </>}
+            <td><button type="button" onClick={() => { setAssignmentEmployeeId(row.employee.id); setAssignmentQuery(""); setAssignmentStatus("ALL"); document.getElementById("training-assignment-list")?.scrollIntoView({ block: "start" }); }}>View assignments</button></td>
+          </tr>)}</tbody>
+        </table></div>
+        {!employeeOverview.length && <p>No visible active employees match these filters.</p>}
+        </div>
+      </details>}
+      <details className="workspace-disclosure" onToggle={event => {
+        if (event.currentTarget.open) setRenewalForecastOpened(true);
+      }}>
+        <summary>Renewal forecast</summary>
+        <div className="workspace-disclosure-content">{renewalForecastOpened && <TrainingRenewalForecast />}</div>
+      </details>
     </div>}
 
     {section === "assign" && canManage && <div className="module-section-stack">
@@ -764,53 +789,6 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
     {section === "lifecycle" && canManage && <div className="module-section-stack"><div className="section-heading"><div><h3>Lifecycle actions</h3><p>Cancel or reassign active training without rewriting assignment history.</p></div></div><form onSubmit={lifecycle} className="admin-form"><label>Assignment<select name="assignmentId" defaultValue="" required><option value="" disabled>Select active assignment</option>{activeAssignments.map((assignment) => <option key={assignment.id} value={assignment.id}>{employeeById.get(assignment.employeeId)?.employeeNumber ?? assignment.employeeId} · {courseById.get(assignment.courseId)?.code ?? assignment.courseId}</option>)}</select></label><label>Action<select name="action" defaultValue="cancel"><option value="cancel">Cancel</option><option value="reassign">Reassign</option></select></label><label>Reason<input name="reason" maxLength={500} required /></label><label>New assigned date<input name="assignedAt" type="date" /></label><label>New due date<input name="dueAt" type="date" /></label><button type="submit" disabled={busy}>Apply lifecycle action</button></form></div>}
 
     {section === "courses" && <div className="module-section-stack">
-      {canManage && <section aria-label="Course renewal policies">
-        <h3>Recurring training policy</h3>
-        <p>Configure a course renewal interval in months. This records the policy only; it does not automatically assign training, expire completions, or issue reminders.</p>
-        <form className="admin-form" onSubmit={(event) => { void saveRenewalPolicy(event); }}>
-          <label>Course<select value={renewalCourseId} onChange={(event) => {
-            const id = event.target.value;
-            setRenewalCourseId(id);
-            setRenewalMonths(String(renewalPolicies.find((policy) => policy.courseId === id)?.intervalMonths ?? 12));
-          }} required>
-            <option value="">Select course</option>
-            {courses.map((course) => <option key={course.id} value={course.id}>{course.code} · {course.title}</option>)}
-          </select></label>
-          <label>Renewal interval<select value={renewalMonths} onChange={(event) => setRenewalMonths(event.target.value)}>
-            <option value="none">No renewal policy</option>
-            <option value="6">Every 6 months</option>
-            <option value="12">Every 12 months</option>
-            <option value="24">Every 24 months</option>
-            <option value="36">Every 36 months</option>
-          </select></label>
-          <button type="submit" disabled={busy || !renewalCourseId}>Save renewal policy</button>
-        </form>
-        <p>{renewalPolicies.length} course(s) with configured renewal intervals.</p>
-      </section>}
-
-      {canManage && <section aria-label="Course review and publication queue">
-        <h3>Course review and publication</h3>
-        <p>Review saved course submissions before publishing. Submitters cannot decide their own submissions. Publishing does not enable employee quizzes or certificates.</p>
-        <button type="button" onClick={() => { void refreshCourseReviews(); }} disabled={!!reviewBusyId}>Refresh review queue</button>
-        <p role="status">{courseReviews.filter((review) => review.status === "PENDING").length} pending review(s); {coursePublications.length} published version(s) shown.</p>
-        {courseReviews.filter((review) => review.status === "PENDING").map((review) => <div key={review.id}>
-          <p><strong>{courses.find((course) => course.id === review.courseId)?.title ?? "Course"}</strong> — draft revision {review.draftRevision}, submitted {new Date(review.submittedAt).toLocaleDateString()}</p>
-          <button type="button" disabled={!!reviewBusyId} onClick={() => { void inspectCourseReview(review); }}>Inspect submitted lessons and quiz</button>
-          {inspectedReviewId === review.id && inspectedReviewContent && <div aria-label="Submitted course content">
-            <h4>Submitted lessons ({inspectedReviewContent.lessons.length})</h4>
-            {inspectedReviewContent.lessons.map((lesson, index) => <div key={index}><strong>{index + 1}. {lesson.heading}</strong><p style={{ whiteSpace: "pre-wrap" }}>{lesson.content}</p></div>)}
-            <h4>Submitted assessment ({inspectedReviewContent.assessment.questions.length} questions; pass score {inspectedReviewContent.assessment.passingScorePercent}%)</h4>
-            {inspectedReviewContent.assessment.questions.map((question, index) => <div key={index}><strong>{index + 1}. {question.prompt}</strong>
-              <ol>{question.choices.map((choice, choiceIndex) => <li key={choiceIndex}>{choice}{choiceIndex === question.correctIndex ? " (correct answer)" : ""}</li>)}</ol>
-              <p>Explanation: {question.explanation}</p>
-            </div>)}
-          </div>}
-          <label>Decision reason (required for rejection)<input maxLength={1000} value={reviewReason[review.id] ?? ""} onChange={(event) => setReviewReason((current) => ({ ...current, [review.id]: event.target.value }))} /></label>
-          <button type="button" disabled={!!reviewBusyId || inspectedReviewId !== review.id} onClick={() => { void decideCourseReview(review, "APPROVE"); }}>Approve and publish</button>
-          <button type="button" disabled={!!reviewBusyId || inspectedReviewId !== review.id} onClick={() => { void decideCourseReview(review, "REJECT"); }}>Reject</button>
-        </div>)}
-        {coursePublications.length > 0 && <p>Latest published versions: {coursePublications.slice(0, 10).map((publication) => `${courses.find((course) => course.id === publication.courseId)?.code ?? "Course"} v${publication.version}`).join(", ")}</p>}
-      </section>}
       <div className="section-heading"><div><h3>Training course library</h3><p>Find and assign courses configured for your organization. Demonstration lessons are practice only and do not grant CE credit.</p></div></div>
       <label>Search courses by title or code<input type="search" value={courseQuery} onChange={(event) => setCourseQuery(event.target.value)} placeholder="Search training courses" /></label>
       <label>Course availability<select value={courseStatusFilter} onChange={(event) => setCourseStatusFilter(event.target.value)}><option value="ACTIVE">Active courses</option><option value="ALL">All courses</option><option value="INACTIVE">Inactive courses</option></select></label>
@@ -842,7 +820,58 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
         {publishedPreview.assessment.questions.map((question, index) => <div key={index}><strong>{index + 1}. {question.prompt}</strong><ol>{question.choices.map((choice, choiceIndex) => <li key={choiceIndex}>{choice}</li>)}</ol></div>)}
       </section>}
       {previewCourseCode && <DemoTrainingLesson key={previewCourseCode} courseCode={previewCourseCode} />}
-      {canManage && <div className="approval-box"><h4>Lesson draft composer</h4><p>Create original course lessons and quizzes, save a controlled draft, and submit it for separate review. Local edits remain unsaved until you select Save draft. Only approved published versions are available in the published course preview; this composer does not record employee completion.</p>
+      {canManage && <details className="workspace-disclosure">
+        <summary>Recurring training policy</summary>
+        <div className="workspace-disclosure-content">
+        <p>Configure a course renewal interval in months. This records the policy only; it does not automatically assign training, expire completions, or issue reminders.</p>
+        <form className="admin-form" onSubmit={(event) => { void saveRenewalPolicy(event); }}>
+          <label>Course<select value={renewalCourseId} onChange={(event) => {
+            const id = event.target.value;
+            setRenewalCourseId(id);
+            setRenewalMonths(String(renewalPolicies.find((policy) => policy.courseId === id)?.intervalMonths ?? 12));
+          }} required>
+            <option value="">Select course</option>
+            {courses.map((course) => <option key={course.id} value={course.id}>{course.code} · {course.title}</option>)}
+          </select></label>
+          <label>Renewal interval<select value={renewalMonths} onChange={(event) => setRenewalMonths(event.target.value)}>
+            <option value="none">No renewal policy</option>
+            <option value="6">Every 6 months</option>
+            <option value="12">Every 12 months</option>
+            <option value="24">Every 24 months</option>
+            <option value="36">Every 36 months</option>
+          </select></label>
+          <button type="submit" disabled={busy || !renewalCourseId}>Save renewal policy</button>
+        </form>
+        <p>{renewalPolicies.length} course(s) with configured renewal intervals.</p>
+        </div>
+      </details>}
+
+      {canManage && <details className="workspace-disclosure">
+        <summary>Course review and publication · {pendingReviews.length} pending</summary>
+        <div className="workspace-disclosure-content">
+        <p>Review saved course submissions before publishing. Submitters cannot decide their own submissions. Publishing does not enable employee quizzes or certificates.</p>
+        <button type="button" onClick={() => { void refreshCourseReviews(); }} disabled={!!reviewBusyId}>Refresh review queue</button>
+        <p role="status">{pendingReviews.length} pending review(s); {coursePublications.length} published version(s) shown.</p>
+        {pendingReviews.map((review) => <div key={review.id}>
+          <p><strong>{courses.find((course) => course.id === review.courseId)?.title ?? "Course"}</strong> — draft revision {review.draftRevision}, submitted {new Date(review.submittedAt).toLocaleDateString()}</p>
+          <button type="button" disabled={!!reviewBusyId} onClick={() => { void inspectCourseReview(review); }}>Inspect submitted lessons and quiz</button>
+          {inspectedReviewId === review.id && inspectedReviewContent && <div aria-label="Submitted course content">
+            <h4>Submitted lessons ({inspectedReviewContent.lessons.length})</h4>
+            {inspectedReviewContent.lessons.map((lesson, index) => <div key={index}><strong>{index + 1}. {lesson.heading}</strong><p style={{ whiteSpace: "pre-wrap" }}>{lesson.content}</p></div>)}
+            <h4>Submitted assessment ({inspectedReviewContent.assessment.questions.length} questions; pass score {inspectedReviewContent.assessment.passingScorePercent}%)</h4>
+            {inspectedReviewContent.assessment.questions.map((question, index) => <div key={index}><strong>{index + 1}. {question.prompt}</strong>
+              <ol>{question.choices.map((choice, choiceIndex) => <li key={choiceIndex}>{choice}{choiceIndex === question.correctIndex ? " (correct answer)" : ""}</li>)}</ol>
+              <p>Explanation: {question.explanation}</p>
+            </div>)}
+          </div>}
+          <label>Decision reason (required for rejection)<input maxLength={1000} value={reviewReason[review.id] ?? ""} onChange={(event) => setReviewReason((current) => ({ ...current, [review.id]: event.target.value }))} /></label>
+          <button type="button" disabled={!!reviewBusyId || inspectedReviewId !== review.id} onClick={() => { void decideCourseReview(review, "APPROVE"); }}>Approve and publish</button>
+          <button type="button" disabled={!!reviewBusyId || inspectedReviewId !== review.id} onClick={() => { void decideCourseReview(review, "REJECT"); }}>Reject</button>
+        </div>)}
+        {coursePublications.length > 0 && <p>Latest published versions: {coursePublications.slice(0, 10).map((publication) => `${courses.find((course) => course.id === publication.courseId)?.code ?? "Course"} v${publication.version}`).join(", ")}</p>}
+        </div>
+      </details>}
+      {canManage && <details className="workspace-disclosure"><summary>Lesson draft composer</summary><div className="workspace-disclosure-content"><p>Create original course lessons and quizzes, save a controlled draft, and submit it for separate review. Local edits remain unsaved until you select Save draft. Only approved published versions are available in the published course preview; this composer does not record employee completion.</p>
         <label>Course for saved draft<select value={draftCourseId} onChange={(event) => { setDraftCourseId(event.target.value); setDraftRevision(0); setDraftLessons([]); setDraftQuestions([]); setDraftPassingScore(80); setNotice("Course changed. Load its saved draft before editing."); }}><option value="">Select a course</option>{courses.map((course) => <option key={course.id} value={course.id}>{course.code} — {course.title}</option>)}</select></label>
         <p>Saved revision: {draftRevision || "Not loaded"}. Drafts are not published.</p>
         <button type="button" disabled={!draftCourseId || draftSaving} onClick={() => { void loadSavedDraft(); }}>Load saved draft</button>
@@ -868,14 +897,22 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
         <p role="status">{draftQuestions.length} draft question(s).</p>
         {draftQuestions.map((question, index) => <div key={index}><strong>{index + 1}. {question.prompt}</strong><p>Correct answer: {question.choices[question.correctIndex]}</p><button type="button" onClick={() => setDraftQuestions((current) => current.filter((_, position) => position !== index))}>Remove question {index + 1}</button></div>)}
         {(draftLessons.length > 0 || draftQuestions.length > 0) && <button type="button" onClick={() => { const blob = new Blob([JSON.stringify({ format: "trace-qms-course-draft-v2", status: "LOCAL_DRAFT_NOT_PUBLISHED", lessons: draftLessons, assessment: { passingScorePercent: draftPassingScore, questions: draftQuestions } }, null, 2)], { type: "application/json" }); const url = URL.createObjectURL(blob); const link = document.createElement("a"); link.href = url; link.download = "trace-qms-course-lessons-draft.json"; link.click(); URL.revokeObjectURL(url); }}>Export local lesson draft (JSON)</button>}
-      </div>}
-      {canManage && <form onSubmit={createCourse} className="admin-form">
+      </div></details>}
+      {canManage && <details className="workspace-disclosure">
+        <summary>Create course</summary>
+        <form onSubmit={createCourse} className="admin-form workspace-disclosure-content">
         <label>Course code<input name="code" maxLength={80} required /></label>
         <label>Course title<input name="title" maxLength={240} required /></label>
         <label>Description<textarea name="description" maxLength={2000} /></label>
         <button type="submit" disabled={busy}>Create course</button>
-      </form>}
+        </form>
+      </details>}
     </div>}
-    {canManage && <TrainingAssessmentReport />}
+    {canManage && <details className="workspace-disclosure" onToggle={event => {
+      if (event.currentTarget.open) setAssessmentReportOpened(true);
+    }}>
+      <summary>Employee assessment results</summary>
+      <div className="workspace-disclosure-content">{assessmentReportOpened && <TrainingAssessmentReport />}</div>
+    </details>}
   </section>;
 }
