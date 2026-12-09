@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 import { Prisma } from "@prisma/client";
 import { db } from "../db";
 import { resolveCustomerEntitlement } from "../platform/subscriptions";
+import { filterLicensedPermissions, moduleForPermission } from "./module-entitlements";
 import { hashOpaqueToken } from "./crypto";
 import { nextIdleExpiration, validateSession } from "./session";
 import type { AuthorizationContext, ScopeType } from "./authorization";
@@ -54,24 +55,25 @@ export async function authenticateRequest(request: NextRequest, expectedScope: "
   `);
   const scopeByRole = new Map(scopedAssignments.map((row) => [row.roleId, row]));
 
-  // Existing unlinked laboratories retain their current access during rollout.
-  // A linked account (including a suspended account) must have the entitlement.
-  const hasEquipmentGrant = record.user.roles.some(({ role }) =>
-    role.permissions.some(({ permission }) => permission.key.startsWith("equipment.")),
-  );
-  let equipmentEntitled = true;
-  if (hasEquipmentGrant) {
+  const grants = record.user.roles.flatMap(({ roleId, role }) => {
+    const scope = scopeByRole.get(roleId) ?? { scopeType: "ORGANIZATION" as const, scopeId: null };
+    return role.permissions.map(({ permission }) => ({
+      permission: permission.key,
+      scopeType: scope.scopeType,
+      scopeId: scope.scopeId,
+    }));
+  });
+  let licensedGrants = grants;
+  if (grants.some(grant => moduleForPermission(grant.permission))) {
     const linked = await db.$queryRaw<Array<{ id: string }>>(Prisma.sql`
       SELECT "id" FROM "CustomerAccount"
       WHERE "organizationId" = ${record.organizationId}::uuid LIMIT 1
     `);
-    if (linked.length > 0) {
-      equipmentEntitled = (await resolveCustomerEntitlement(
-        record.organizationId, "laboratory_operations", now,
-      )).entitled;
-    }
+    licensedGrants = await filterLicensedPermissions(
+      grants, grant => grant.permission, linked.length > 0,
+      async module => (await resolveCustomerEntitlement(record.organizationId, module, now)).entitled,
+    );
   }
-
 
   const refreshed = await db.session.updateMany({
     where: { id: record.id, organizationId: record.organizationId, revokedAt: null },
@@ -86,16 +88,7 @@ export async function authenticateRequest(request: NextRequest, expectedScope: "
     userId: record.userId,
     organizationId: record.organizationId,
     userState: "ACTIVE",
-    grants: record.user.roles.flatMap(({ roleId, role }) => {
-      const scope = scopeByRole.get(roleId) ?? { scopeType: "ORGANIZATION" as const, scopeId: null };
-      return role.permissions.filter(({ permission }) =>
-        equipmentEntitled || !permission.key.startsWith("equipment."),
-      ).map(({ permission }) => ({
-        permission: permission.key,
-        scopeType: scope.scopeType,
-        scopeId: scope.scopeId,
-      }));
-    }),
+    grants: licensedGrants,
   };
 }
 
