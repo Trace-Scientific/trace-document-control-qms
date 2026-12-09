@@ -69,11 +69,12 @@ export async function getClientSubscription(request:NextRequest){
  const storage=await tx.fileObject.aggregate({where:{organizationId:scope.organizationId},_sum:{sizeBytes:true}});
  const recordedStorageBytes=(storage._sum.sizeBytes??0n).toString();
  const usage={recordedStorageBytes,storageCountBasis:"ALL_FILE_OBJECT_RECORDS",activeUsers,...licenseCounts,activeSites,siteCapacity:subscriptions.length===1?subscriptions[0].includedSites:null,userCountBasis:"ACTIVE_PENDING_LOCKED_ORGANIZATION_USERS"};
- const amendments=await tx.$queryRaw<Array<{id:string;currentAllowance:number;requestedAllowance:number;currentRecurringCents:number;revisedRecurringCents:number;currency:string;cadence:string;effectiveAt:Date;activatedAt:Date|null}>>`
- SELECT a."id",a."currentAllowance",a."requestedAllowance",a."currentRecurringCents",a."revisedRecurringCents",a."currency",a."cadence",a."effectiveAt",x."createdAt" AS "activatedAt"
+ const amendments=await tx.$queryRaw<Array<{id:string;currentAllowance:number;requestedAllowance:number;currentRecurringCents:number;revisedRecurringCents:number;currency:string;cadence:string;effectiveAt:Date;activatedAt:Date|null;cancelledAt:Date|null}>>`
+ SELECT a."id",a."currentAllowance",a."requestedAllowance",a."currentRecurringCents",a."revisedRecurringCents",a."currency",a."cadence",a."effectiveAt",x."createdAt" AS "activatedAt",c."createdAt" AS "cancelledAt"
  FROM "SubscriptionSeatAmendment" a JOIN "Subscription" s ON s."id"=a."subscriptionId"
  JOIN "SubscriptionSeatAmendmentDecision" d ON d."amendmentId"=a."id" AND d."decision"='APPROVED'
  LEFT JOIN "SubscriptionSeatAmendmentActivation" x ON x."amendmentId"=a."id"
+ LEFT JOIN "SubscriptionSeatAmendmentCancellation" c ON c."amendmentId"=a."id"
  WHERE s."customerAccountId"=${scope.customerAccountId}::uuid
  ORDER BY a."effectiveAt" DESC,a."id" LIMIT 100
  `;

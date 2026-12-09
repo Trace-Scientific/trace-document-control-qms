@@ -1,0 +1,345 @@
+import { randomUUID } from "node:crypto";
+import { NextRequest, type NextResponse } from "next/server";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { POST as administer } from "@/app/api/admin/commands/route";
+import { PATCH as bulkClassify } from "@/app/api/platform/customers/[customerAccountId]/licenses/bulk/route";
+import { GET as download } from "@/app/api/billing/download/route";
+import { GET as overview } from "@/app/api/billing/overview/route";
+import { GET as clientSubscription } from "@/app/api/billing/subscription/route";
+import { POST as activate } from "@/app/api/platform/subscriptions/[subscriptionId]/seat-amendments/activate/route";
+import { POST as cancel } from "@/app/api/platform/subscriptions/[subscriptionId]/seat-amendments/cancel/route";
+import { GET as history, PATCH as decide, POST as propose } from "@/app/api/platform/subscriptions/[subscriptionId]/seat-amendments/route";
+import { db } from "@/lib/db";
+import { authenticateRequest, AuthenticationRequiredError } from "@/lib/security/authenticated-request";
+import { authenticatePlatformRequest, PlatformAuthenticationRequiredError } from "./authenticated-request";
+import type { PlatformAuthorizationContext } from "./authorization";
+import { SubscriptionCatalogService } from "./subscriptions";
+
+vi.mock("./authenticated-request", async importOriginal => ({
+  ...await importOriginal<typeof import("./authenticated-request")>(),
+  authenticatePlatformRequest: vi.fn(),
+}));
+vi.mock("@/lib/security/authenticated-request", async importOriginal => ({
+  ...await importOriginal<typeof import("@/lib/security/authenticated-request")>(),
+  authenticateRequest: vi.fn(),
+}));
+
+const enabled = process.env.RUN_DEMO_FIXTURE_INTEGRATION === "1";
+const disposableUrl = "postgresql://trace_qms_test:local_integration_test_only@127.0.0.1:5433/trace_qms_integration_test?schema=public";
+const origin = "https://qms.example.test";
+const reason = "Synthetic billing integration";
+const service = new SubscriptionCatalogService();
+const platformActors = new Map<string, PlatformAuthorizationContext>();
+const labActors = new Map<string, { organizationId: string; userId: string }>();
+
+function month(offset: number) {
+  const now = new Date();
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + offset, 1));
+}
+
+function req(path: string, actor?: string, body?: object, method = "POST", requestOrigin = origin) {
+  const headers = new Headers({ origin: requestOrigin });
+  if (actor) headers.set("x-test-actor", actor);
+  if (body) headers.set("content-type", "application/json");
+  return new NextRequest(origin + path, { headers, ...(body && { method, body: JSON.stringify(body) }) });
+}
+
+async function data<T>(response: NextResponse, status: number): Promise<T> {
+  const body = await response.json();
+  expect(response.status, JSON.stringify(body)).toBe(status);
+  return body.data;
+}
+
+async function customer(includedFullUsers = 10) {
+  const customerAccountId = randomUUID();
+  const subscriptionId = randomUUID();
+  const productId = randomUUID();
+  const planId = randomUUID();
+  const planVersionId = randomUUID();
+  const org = await db.organization.create({ data: { loginCode: `uat-${customerAccountId}`, legalName: "Synthetic lab", displayName: "Synthetic lab" } });
+  const user = await db.user.create({ data: {
+    organizationId: org.id, email: `${org.id}@example.invalid`, firstName: "Synthetic", lastName: "Viewer", status: "ACTIVE",
+  } });
+  const role = await db.role.create({ data: { organizationId: org.id, name: "Billing viewer" } });
+  const permission = await db.permission.upsert({ where: { key: "billing.read" }, create: { key: "billing.read" }, update: {} });
+  await db.rolePermission.create({ data: { roleId: role.id, permissionId: permission.id } });
+  await db.$executeRaw`
+    INSERT INTO "UserRole" ("organizationId","userId","roleId","scopeType")
+    VALUES (${org.id}::uuid,${user.id}::uuid,${role.id}::uuid,'ORGANIZATION')
+  `;
+  await db.$executeRaw`
+    INSERT INTO "CustomerAccount" ("id","organizationId","accountCode","legalName","displayName","status","updatedAt")
+    VALUES (${customerAccountId}::uuid,${org.id}::uuid,${customerAccountId},'Synthetic lab','Synthetic lab','ACTIVE',now())
+  `;
+  await db.$executeRaw`INSERT INTO "Product" ("id","code","name") VALUES (${productId}::uuid,${productId},'Synthetic')`;
+  await db.$executeRaw`INSERT INTO "Plan" ("id","productId","code","name") VALUES (${planId}::uuid,${productId}::uuid,${planId},'Synthetic')`;
+  await db.$executeRaw`
+    INSERT INTO "PlanVersion" ("id","planId","version","status","billingCadence","currency","baseAmountCents","includedFullUsers")
+    VALUES (${planVersionId}::uuid,${planId}::uuid,1,'ACTIVE','MONTHLY','USD',50000,${includedFullUsers})
+  `;
+  await db.$executeRaw`
+    INSERT INTO "Subscription" ("id","customerAccountId","planVersionId","status","startsAt","endsAt")
+    VALUES (${subscriptionId}::uuid,${customerAccountId}::uuid,${planVersionId}::uuid,'ACTIVE',${month(-3)},${month(6)})
+  `;
+  labActors.set(customerAccountId, { organizationId: org.id, userId: user.id });
+  return { customerAccountId, subscriptionId, planVersionId, params: { params: Promise.resolve({ subscriptionId }) } };
+}
+
+async function platformActor(label: string, grants: PlatformAuthorizationContext["grants"]) {
+  const organization = await db.organization.create({ data: { loginCode: `uat-${randomUUID()}`, legalName: "Synthetic operators", displayName: "Synthetic operators" } });
+  const user = await db.user.create({ data: {
+    organizationId: organization.id, email: `${organization.id}@example.invalid`, firstName: "Synthetic", lastName: label, status: "ACTIVE",
+  } });
+  const platformIdentityId = randomUUID();
+  const platformMembershipId = randomUUID();
+  await db.$executeRaw`
+    INSERT INTO "PlatformIdentity" ("id","sourceUserId","status","updatedAt")
+    VALUES (${platformIdentityId}::uuid,${user.id}::uuid,'ACTIVE',now())
+  `;
+  await db.$executeRaw`
+    INSERT INTO "PlatformMembership" ("id","identityId","status","updatedAt")
+    VALUES (${platformMembershipId}::uuid,${platformIdentityId}::uuid,'ACTIVE',now())
+  `;
+  const context = { platformIdentityId, platformMembershipId, identityStatus: "ACTIVE", membershipStatus: "ACTIVE", grants } as const;
+  platformActors.set(label, context);
+  return context;
+}
+
+// Seed an approval recorded before its effective date so time-sensitive activation can run against the database clock.
+async function pastApproval(subscriptionId: string, effectiveAt = month(-1)) {
+  const amendmentId = randomUUID();
+  await db.$executeRaw`
+    INSERT INTO "SubscriptionSeatAmendment" ("id","subscriptionId","createdByIdentityId","expectedLockVersion",
+      "currentAllowance","requestedAllowance","rateCents","currentRecurringCents","revisedRecurringCents","currency","cadence","effectiveAt","reason")
+    VALUES (${amendmentId}::uuid,${subscriptionId}::uuid,${platformActors.get("proposer")!.platformIdentityId}::uuid,
+      0,10,15,800,50000,54000,'USD','MONTHLY',${effectiveAt},${reason})
+  `;
+  await db.$executeRaw`
+    INSERT INTO "SubscriptionSeatAmendmentDecision" ("amendmentId","creatorIdentityId","actorIdentityId","decision","reason")
+    SELECT "id","createdByIdentityId",${platformActors.get("reviewer")!.platformIdentityId}::uuid,'APPROVED',${reason}
+    FROM "SubscriptionSeatAmendment" WHERE "id"=${amendmentId}::uuid
+  `;
+  return amendmentId;
+}
+
+describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
+  let reviewer: PlatformAuthorizationContext;
+  beforeAll(async () => {
+    expect(process.env.DATABASE_URL).toBe(disposableUrl);
+    const [identity] = await db.$queryRaw<{ name: string; username: string }[]>`
+      SELECT current_database() AS name, current_user AS username
+    `;
+    expect(identity).toEqual({ name: "trace_qms_integration_test", username: "trace_qms_test" });
+    await platformActor("proposer", ["platform.subscription.manage", "platform.subscription.read"]);
+    reviewer = await platformActor("reviewer", ["platform.subscription.manage", "platform.subscription.read"]);
+    await platformActor("viewer", ["platform.subscription.read"]);
+    vi.mocked(authenticatePlatformRequest).mockImplementation(async request => {
+      const actor = platformActors.get(request.headers.get("x-test-actor") ?? "");
+      if (!actor) throw new PlatformAuthenticationRequiredError();
+      return actor;
+    });
+    vi.mocked(authenticateRequest).mockImplementation(async request => {
+      const actor = labActors.get(request.headers.get("x-test-actor") ?? "");
+      if (!actor) throw new AuthenticationRequiredError();
+      return { ...actor, userState: "ACTIVE", grants: [{ permission: "administration.manage", scopeType: "ORGANIZATION", scopeId: null }] };
+    });
+  });
+  afterAll(() => db.$disconnect());
+
+  it("requires independent approval, limits outstanding approvals, and records cancellation in scoped history", async () => {
+    const { params, customerAccountId, subscriptionId } = await customer();
+    const other = await customer();
+    const contract = { requestedAllowance: 15, rateCents: 800, effectiveAt: month(1).toISOString(), expectedLockVersion: 0, reason };
+    const first = await data<{ id: string }>(await propose(req("/amendments", "proposer", contract), params), 201);
+    const second = await data<{ id: string }>(await propose(req("/amendments", "proposer", { ...contract, requestedAllowance: 16 }), params), 201);
+    const approval = { amendmentId: first.id, decision: "APPROVED", reason };
+    expect((await decide(req("/amendments", "proposer", approval, "PATCH"), params)).status).toBe(409);
+    expect((await decide(req("/amendments", "viewer", approval, "PATCH"), params)).status).toBe(403);
+    expect((await cancel(req("/cancel", "reviewer", { amendmentId: first.id, reason }), params)).status).toBe(409);
+
+    const approvals = await Promise.all([first, second].map(item =>
+      decide(req("/amendments", "reviewer", { ...approval, amendmentId: item.id }, "PATCH"), params)));
+    expect(approvals.map(r => r.status).sort()).toEqual([200, 409]);
+    const approved = approvals[0].status === 200 ? first : second;
+    const waiting = approved === first ? second : first;
+    const cancellation = { amendmentId: approved.id, reason };
+    expect((await activate(req("/activate", "reviewer", { amendmentId: approved.id }), params)).status).toBe(409);
+    expect((await cancel(req("/cancel", undefined, cancellation), params)).status).toBe(401);
+    expect((await cancel(req("/cancel", "viewer", cancellation), params)).status).toBe(403);
+    expect((await cancel(req("/cancel", "reviewer", cancellation, "POST", "https://other.example.test"), params)).status).toBe(403);
+    expect((await cancel(req("/cancel", "reviewer", { ...cancellation, reason: " \t\n " }), params)).status).toBe(422);
+    expect((await cancel(req("/cancel", "reviewer", cancellation), other.params)).status).toBe(404);
+    const result = await data<{ status: string; cancelledAt: string }>(await cancel(req("/cancel", "reviewer", cancellation), params), 200);
+    expect(result).toMatchObject({ status: "CANCELLED", cancelledAt: expect.any(String) });
+    expect((await cancel(req("/cancel", "reviewer", cancellation), params)).status).toBe(409);
+    expect((await decide(req("/amendments", "reviewer", { ...approval, amendmentId: waiting.id }, "PATCH"), params)).status).toBe(200);
+
+    const adminRows = await data<Record<string, unknown>[]>(await history(req("/amendments", "viewer"), params), 200);
+    expect(adminRows).toContainEqual(expect.objectContaining({
+      id: approved.id, decision: "APPROVED", cancelledAt: result.cancelledAt,
+      cancellationReason: reason, cancelledByIdentityId: reviewer.platformIdentityId,
+      revisedRecurringCents: approved === first ? 54000 : 54800,
+    }));
+    const [event] = await db.$queryRaw<Record<string, unknown>[]>`
+      SELECT "actorIdentityId","reason","metadata" FROM "PlatformAuditEvent"
+      WHERE "entityId"=${approved.id}::uuid AND "action"='subscription.seat_amendment.cancelled'
+    `;
+    expect(event).toMatchObject({ actorIdentityId: reviewer.platformIdentityId, reason, metadata: { subscriptionId } });
+    const mine = await data<{ amendments: Record<string, unknown>[] }>(await clientSubscription(req("/subscription", customerAccountId)), 200);
+    expect(mine.amendments).toContainEqual(expect.objectContaining({ id: approved.id, cancelledAt: result.cancelledAt }));
+    expect(mine.amendments.find(row => row.id === approved.id)).not.toHaveProperty("cancellationReason");
+    const theirs = await data<{ amendments: unknown[] }>(await clientSubscription(req("/subscription", other.customerAccountId)), 200);
+    expect(theirs.amendments).toEqual([]);
+    await expect(db.$executeRaw`
+      DELETE FROM "SubscriptionSeatAmendmentCancellation" WHERE "amendmentId"=${approved.id}::uuid
+    `).rejects.toThrow("append-only");
+  });
+
+  it("blocks invoice drafting until cancellation and preserves the existing rate afterward", async () => {
+    const { params, subscriptionId } = await customer();
+    const amendmentId = await pastApproval(subscriptionId);
+    const invoice = { subscriptionId, periodStartsAt: month(-1), reason };
+    await expect(service.createDraftInvoice(reviewer, invoice)).rejects.toThrow("Resolve approved seat amendment");
+    expect((await cancel(req("/cancel", "reviewer", { amendmentId, reason }), params)).status).toBe(200);
+    expect((await activate(req("/activate", "reviewer", { amendmentId }), params)).status).toBe(409);
+    await expect(db.$executeRaw`
+      INSERT INTO "SubscriptionSeatAmendmentActivation" ("amendmentId","actorIdentityId","previousLockVersion","nextLockVersion")
+      VALUES (${amendmentId}::uuid,${reviewer.platformIdentityId}::uuid,0,1)
+    `).rejects.toThrow("not eligible for activation");
+    const draft = await service.createDraftInvoice(reviewer, invoice);
+    const [stored] = await db.$queryRaw<Record<string, unknown>[]>`
+      SELECT "baseAmountCents" FROM "CommercialInvoice" WHERE "id"=${draft.id}::uuid
+    `;
+    expect(stored.baseAmountCents).toBe(50000);
+  });
+
+  it("commits exactly one terminal event and keeps contract effects consistent during a race", async () => {
+    const { params, subscriptionId } = await customer();
+    const amendmentId = await pastApproval(subscriptionId);
+    const [activation, cancellation] = await Promise.all([
+      activate(req("/activate", "reviewer", { amendmentId }), params),
+      cancel(req("/cancel", "reviewer", { amendmentId, reason }), params),
+    ]);
+    expect([activation.status, cancellation.status].sort()).toEqual([200, 409]);
+    const activated = activation.status === 200;
+    const [state] = await db.$queryRaw<Record<string, unknown>[]>`
+      SELECT s."lockVersion", s."contractIncludedFullUsers", s."contractBaseAmountCents",
+        EXISTS (SELECT 1 FROM "SubscriptionSeatAmendmentActivation" WHERE "amendmentId"=${amendmentId}::uuid) AS activated,
+        EXISTS (SELECT 1 FROM "SubscriptionSeatAmendmentCancellation" WHERE "amendmentId"=${amendmentId}::uuid) AS cancelled
+      FROM "Subscription" s WHERE s."id"=${subscriptionId}::uuid
+    `;
+    expect(state).toEqual({
+      activated, cancelled: !activated, lockVersion: activated ? 1 : 0,
+      contractIncludedFullUsers: activated ? 15 : null, contractBaseAmountCents: activated ? 54000 : null,
+    });
+  });
+
+  it("blocks activation on an affected invoice, allows it after voiding, and prices each period from its snapshot", async () => {
+    const { params, subscriptionId } = await customer();
+    const affectedDraft = await service.createDraftInvoice(reviewer, { subscriptionId, periodStartsAt: month(-1), reason });
+    const amendmentId = await pastApproval(subscriptionId);
+    const action = () => activate(req("/activate", "reviewer", { amendmentId }), params);
+    await expect(db.$executeRaw`
+      UPDATE "Subscription" SET "contractIncludedFullUsers"=30 WHERE "id"=${subscriptionId}::uuid
+    `).rejects.toThrow("contracted commercial terms are immutable");
+    expect((await action()).status).toBe(409);
+    await service.transitionInvoice(reviewer, { invoiceId: affectedDraft.id, action: "VOID", expectedStatus: "DRAFT", reason });
+    expect((await action()).status).toBe(200);
+    expect(await data<{status: string}>(await action(), 200)).toMatchObject({ status: "ALREADY_ACTIVATED" });
+    expect((await cancel(req("/cancel", "reviewer", { amendmentId, reason }), params)).status).toBe(409);
+    await expect(db.$executeRaw`
+      INSERT INTO "SubscriptionSeatAmendmentCancellation" ("amendmentId","actorIdentityId","reason")
+      VALUES (${amendmentId}::uuid,${reviewer.platformIdentityId}::uuid,${reason})
+    `).rejects.toThrow("not eligible for cancellation");
+    const before = await service.createDraftInvoice(reviewer, { subscriptionId, periodStartsAt: month(-2), reason });
+    const after = await service.createDraftInvoice(reviewer, { subscriptionId, periodStartsAt: month(0), reason });
+    const invoices = await db.$queryRaw<Record<string, unknown>[]>`
+      SELECT "id","status","baseAmountCents" FROM "CommercialInvoice"
+      WHERE "subscriptionId"=${subscriptionId}::uuid ORDER BY "periodStartsAt"
+    `;
+    expect(invoices).toEqual([
+      { id: before.id, status: "DRAFT", baseAmountCents: 50000 },
+      { id: affectedDraft.id, status: "VOIDED", baseAmountCents: 50000 },
+      { id: after.id, status: "DRAFT", baseAmountCents: 54000 },
+    ]);
+  });
+
+  it("serializes user creation and rolls back every change in an over-capacity bulk classification", async () => {
+    const { customerAccountId } = await customer(2);
+    const { organizationId } = labActors.get(customerAccountId)!;
+    const commands = await Promise.all(["First", "Second"].map(firstName => administer(req("/admin/commands", customerAccountId, {
+      operation: "CREATE_USER", email: `${randomUUID()}@example.invalid`, firstName, lastName: "Synthetic", temporaryPassword: randomUUID(),
+    }))));
+    expect(commands.map(r => r.status).sort()).toEqual([201, 409]);
+    expect(await db.user.count({ where: { organizationId } })).toBe(2);
+    await db.user.update({ where: { id: labActors.get(customerAccountId)!.userId }, data: { status: "INACTIVE" } });
+
+    const candidates = await Promise.all(["One", "Two"].map(firstName => db.user.create({
+      data: { organizationId, firstName, lastName: "Synthetic", email: `${randomUUID()}@example.invalid`, status: "ACTIVE" },
+    })));
+    const ids = candidates.map(user => user.id);
+    await db.$executeRaw`UPDATE "User" SET "commercialLicenseClass"='NON_BILLABLE' WHERE "id"=ANY(${ids}::uuid[])`;
+    const response = await bulkClassify(req("/licenses/bulk", "reviewer", {
+      users: ids.map(userId => ({ userId, expectedClass: "NON_BILLABLE" })), nextClass: "FULL", reason,
+    }, "PATCH"), { params: Promise.resolve({ customerAccountId }) });
+    expect(response.status).toBe(409);
+    const classifications = await db.$queryRaw<Array<{ commercialLicenseClass: string }>>`
+      SELECT "commercialLicenseClass" FROM "User" WHERE "id"=ANY(${ids}::uuid[])
+    `;
+    expect(classifications.map(user => user.commercialLicenseClass)).toEqual(["NON_BILLABLE", "NON_BILLABLE"]);
+    const [audit] = await db.$queryRaw<Array<{ count: number }>>`
+      SELECT COUNT(*)::int AS count FROM "CommercialUserLicenseChange" WHERE "userId"=ANY(${ids}::uuid[])
+    `;
+    expect(audit.count).toBe(0);
+  });
+
+  it("reconciles current and overdue balances by currency and authorizes direct downloads", async () => {
+    const { customerAccountId, subscriptionId, planVersionId } = await customer();
+    const other = await customer();
+    const draft = await service.createDraftInvoice(reviewer, { subscriptionId, periodStartsAt: month(-3), reason });
+    const usd = await service.createDraftInvoice(reviewer, { subscriptionId, periodStartsAt: month(-2), reason });
+    const dueAt = new Date(Date.now() + 86400000 * 10);
+    await service.transitionInvoice(reviewer, { invoiceId: usd.id, action: "ISSUE", expectedStatus: "DRAFT", dueAt, reason });
+
+    // Historical invoice denominated in a different currency, with a controlled historical issue and due date.
+    const historicSub = randomUUID();
+    const eur = randomUUID();
+    await db.$executeRaw`
+      INSERT INTO "Subscription" ("id","customerAccountId","planVersionId","status","startsAt","endsAt")
+      VALUES (${historicSub}::uuid,${customerAccountId}::uuid,${planVersionId}::uuid,'ACTIVE',${month(-14)},${month(-12)})
+    `;
+    await db.$executeRaw`
+      INSERT INTO "CommercialInvoice" ("id","subscriptionId","customerAccountId","periodStartsAt","periodEndsAt",
+        "currency","baseAmountCents","createdByIdentityId","reason")
+      VALUES (${eur}::uuid,${historicSub}::uuid,${customerAccountId}::uuid,${month(-14)},${month(-13)},'EUR',20000,
+        ${reviewer.platformIdentityId}::uuid,${reason})
+    `;
+    await db.$executeRaw`
+      UPDATE "CommercialInvoice" SET "status"='ISSUED', "issuedAt"=now()-interval '60 days', "dueAt"=now()-interval '45 days'
+      WHERE "id"=${eur}::uuid
+    `;
+    const payment = await service.recordInvoicePayment(reviewer, {
+      invoiceId: usd.id, amountCents: 11000, method: "ACH", receivedAt: new Date(), reference: "payment-1", reason,
+    });
+    const credit = await service.recordInvoiceCredit(reviewer, { invoiceId: usd.id, amountCents: 4000, reference: "credit-1", reason });
+    const balances = () => overview(req("/overview", customerAccountId)).then(r => data<{ balances: Record<string, unknown>[] }>(r, 200));
+    expect((await balances()).balances).toMatchObject([
+      { currency: "EUR", invoiceCount: "1", outstandingCents: "20000", currentCents: "0", days31to60Cents: "20000" },
+      { currency: "USD", invoiceCount: "1", outstandingCents: "35000", currentCents: "35000", netPaidCents: "11000", netCreditCents: "4000" },
+    ]);
+    await service.reverseInvoicePayment(reviewer, { paymentId: payment.id, reason });
+    await service.reverseInvoiceCredit(reviewer, { creditId: credit.id, reason });
+    expect((await balances()).balances[1]).toMatchObject({ currency: "USD", outstandingCents: "50000", netPaidCents: "0", netCreditCents: "0" });
+    const aging = (await service.accountsReceivableAging(reviewer)).filter(row => row.customerAccountId === customerAccountId);
+    expect(aging).toMatchObject([
+      { currency: "EUR", totalCents: "20000", days31to60Cents: "20000" },
+      { currency: "USD", totalCents: "50000", currentCents: "50000" },
+    ]);
+
+    const document = (invoiceId: string, actor?: string) => download(req(`/download?kind=invoice&id=${invoiceId}`, actor));
+    expect((await document(usd.id, customerAccountId)).status).toBe(200);
+    expect((await document(usd.id, other.customerAccountId)).status).toBe(404);
+    expect((await document(usd.id)).status).toBe(401);
+    expect((await document(draft.id, customerAccountId)).status).toBe(404);
+  });
+});

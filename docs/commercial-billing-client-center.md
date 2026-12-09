@@ -16,6 +16,12 @@ Approved development scope; not a release or deployment authorization.
 ## Security and architecture
 Use the existing commercial ledger, not a second balance store. Resolve customer account from the authenticated laboratory organization and verified account association on the server. Never trust a customer account ID supplied by the browser. Deny ambiguous or missing associations. Require explicit billing permissions; ordinary laboratory employees have no default access. Platform and laboratory sessions remain separate. Billing viewer is read-only. Financial read access does not imply contact or payment-method management. No cross-tenant cache or document URLs. Do not expose provider credentials or internal synchronization metadata.
 
+## Approved seat amendments
+
+Platform administrators can cancel an approved amendment before activation. They enter a reason under **Additional-user contract amendments**. The platform retains the original proposal and approval, with the cancellation actor, reason and timestamp recorded in platform history and the audit log. Customers see the cancelled status and date in subscription history.
+
+Cancellation leaves the active capacity and price in place. It releases the invoice draft hold associated with that approval. A subscription can have one outstanding approved amendment at a time. Resolve earlier approvals before approving a replacement. Activation requires a complete billing period, continuity with previously activated terms and reconciliation of any affected non-void invoice.
+
 ## Acceptance
 Synthetic tenants only: verify cross-tenant denial, role denial, direct invoice and download access, draft exclusion, all aging boundaries, partial payments, credits, reversals, voids, currency separation, empty states, pagination and totals consistency. Verify subscription entitlements without exposing other customers. Provider payment and reminder functionality stays disabled until independently accepted and authorized.
 

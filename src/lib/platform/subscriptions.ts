@@ -284,6 +284,48 @@ export class SubscriptionCatalogService {
     `);
   }
 
+  async cancelSeatAmendment(context: PlatformAuthorizationContext, input: {
+    subscriptionId: string;
+    amendmentId: string;
+    reason: string;
+  }) {
+    requirePlatformAuthorization(context, { permission: "platform.subscription.manage" });
+    validateReason(input.reason);
+    return db.$transaction(async tx => {
+      const [amendment] = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT a."id"
+        FROM "SubscriptionSeatAmendment" a JOIN "Subscription" s ON s."id" = a."subscriptionId"
+        WHERE s."id" = ${input.subscriptionId}::uuid AND a."id" = ${input.amendmentId}::uuid
+        FOR UPDATE OF s
+      `;
+      if (!amendment) throw new SubscriptionNotFoundError();
+
+      const [decision] = await tx.$queryRaw<Array<{ decision: string; activated: boolean }>>`
+        SELECT d."decision", (x."amendmentId" IS NOT NULL) AS activated
+        FROM "SubscriptionSeatAmendmentDecision" d
+        LEFT JOIN "SubscriptionSeatAmendmentActivation" x ON x."amendmentId" = d."amendmentId"
+        WHERE d."amendmentId" = ${amendment.id}::uuid
+      `;
+      if (decision?.decision !== "APPROVED" || decision.activated) {
+        throw new SubscriptionConflictError("Only approved, unactivated amendments can be cancelled");
+      }
+
+      const [cancellation] = await tx.$queryRaw<Array<{ amendmentId: string; createdAt: Date }>>`
+        INSERT INTO "SubscriptionSeatAmendmentCancellation" ("amendmentId", "actorIdentityId", "reason")
+        VALUES (${amendment.id}::uuid, ${context.platformIdentityId}::uuid, ${input.reason.trim()})
+        ON CONFLICT ("amendmentId") DO NOTHING
+        RETURNING "amendmentId", "createdAt"
+      `;
+      if (!cancellation) throw new SubscriptionConflictError("Amendment already cancelled");
+      await writePlatformAudit(tx, context, "subscription.seat_amendment.cancelled",
+        "SubscriptionSeatAmendment", amendment.id, input.reason, {
+          subscriptionId: input.subscriptionId,
+          cancelledAt: cancellation.createdAt.toISOString(),
+        });
+      return { amendmentId: amendment.id, status: "CANCELLED", cancelledAt: cancellation.createdAt };
+    });
+  }
+
   async createDraftInvoice(context: PlatformAuthorizationContext, input: { subscriptionId: string; periodStartsAt: Date; reason: string }) {
     requirePlatformAuthorization(context, { permission: "platform.subscription.manage" });
     validateReason(input.reason);
@@ -312,6 +354,7 @@ export class SubscriptionCatalogService {
         FROM "SubscriptionSeatAmendment" a JOIN "SubscriptionSeatAmendmentDecision" d ON d."amendmentId"=a."id" AND d."decision"='APPROVED'
         LEFT JOIN "SubscriptionSeatAmendmentActivation" x ON x."amendmentId"=a."id"
         WHERE a."subscriptionId"=${subscription.id}::uuid
+          AND NOT EXISTS (SELECT 1 FROM "SubscriptionSeatAmendmentCancellation" c WHERE c."amendmentId" = a."id")
         ORDER BY a."effectiveAt",a."id"
       `);
       try {

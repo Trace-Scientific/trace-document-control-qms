@@ -16,7 +16,7 @@ export async function GET(request:NextRequest,{params}:Params){
  const context=await authenticatePlatformRequest(request);
  requirePlatformAuthorization(context,{permission:"platform.subscription.read"});
  const id=z.string().uuid().parse((await params).subscriptionId);
- const data=await db.$queryRaw`SELECT a.*,d."decision",d."actorIdentityId" AS "decidedByIdentityId",d."createdAt" AS "decidedAt",x."createdAt" AS "activatedAt" FROM "SubscriptionSeatAmendment" a LEFT JOIN "SubscriptionSeatAmendmentDecision" d ON d."amendmentId"=a."id" LEFT JOIN "SubscriptionSeatAmendmentActivation" x ON x."amendmentId"=a."id" WHERE a."subscriptionId"=${id}::uuid ORDER BY a."createdAt" DESC LIMIT 100`;
+ const data=await db.$queryRaw`SELECT a.*,d."decision",d."actorIdentityId" AS "decidedByIdentityId",d."createdAt" AS "decidedAt",x."createdAt" AS "activatedAt",c."createdAt" AS "cancelledAt",c."actorIdentityId" AS "cancelledByIdentityId",c."reason" AS "cancellationReason" FROM "SubscriptionSeatAmendment" a LEFT JOIN "SubscriptionSeatAmendmentDecision" d ON d."amendmentId"=a."id" LEFT JOIN "SubscriptionSeatAmendmentActivation" x ON x."amendmentId"=a."id" LEFT JOIN "SubscriptionSeatAmendmentCancellation" c ON c."amendmentId"=a."id" WHERE a."subscriptionId"=${id}::uuid ORDER BY a."createdAt" DESC LIMIT 100`;
  return NextResponse.json({data},{headers});
  }catch(e){return respondSubscriptionError(e);}
 }
@@ -51,6 +51,18 @@ export async function PATCH(request:NextRequest,{params}:Params){
  const rows=await tx.$queryRaw<Array<{creator:string;expectedLockVersion:number;lockVersion:number;status:string;effectiveAt:Date}>>`SELECT a."createdByIdentityId" AS creator,a."expectedLockVersion",s."lockVersion",s."status"::text AS status,a."effectiveAt" FROM "SubscriptionSeatAmendment" a JOIN "Subscription" s ON s."id"=a."subscriptionId" WHERE a."id"=${input.amendmentId}::uuid AND s."id"=${id}::uuid FOR UPDATE OF s`;
  const old=rows[0];if(!old)throw new SubscriptionNotFoundError();
  if(old.creator===context.platformIdentityId||(input.decision==="APPROVED"&&(old.status!=="ACTIVE"||old.expectedLockVersion!==old.lockVersion||old.effectiveAt<=new Date())))throw new SubscriptionConflictError();
+ if (input.decision === "APPROVED") {
+   const [outstanding] = await tx.$queryRaw<Array<{ id: string }>>`
+     SELECT a."id"
+     FROM "SubscriptionSeatAmendment" a
+     JOIN "SubscriptionSeatAmendmentDecision" d ON d."amendmentId" = a."id"
+     WHERE a."subscriptionId" = ${id}::uuid AND d."decision" = 'APPROVED'
+       AND NOT EXISTS (SELECT 1 FROM "SubscriptionSeatAmendmentActivation" x WHERE x."amendmentId" = a."id")
+       AND NOT EXISTS (SELECT 1 FROM "SubscriptionSeatAmendmentCancellation" c WHERE c."amendmentId" = a."id")
+     LIMIT 1
+   `;
+   if (outstanding) throw new SubscriptionConflictError("Activate or cancel the outstanding approved amendment before approving another");
+ }
  const result=await tx.$queryRaw<Array<{amendmentId:string;decision:string}>>`INSERT INTO "SubscriptionSeatAmendmentDecision" ("amendmentId","creatorIdentityId","actorIdentityId","decision","reason") VALUES (${input.amendmentId}::uuid,${old.creator}::uuid,${context.platformIdentityId}::uuid,${input.decision},${input.reason}) ON CONFLICT ("amendmentId") DO NOTHING RETURNING "amendmentId","decision"`;
  if(!result[0])throw new SubscriptionConflictError();return result[0];
  });
