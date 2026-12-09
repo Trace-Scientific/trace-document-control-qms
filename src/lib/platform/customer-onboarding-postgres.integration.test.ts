@@ -3,6 +3,7 @@ import { NextRequest, type NextResponse } from "next/server";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { POST as login } from "@/app/api/auth/login/route";
 import { POST as createCustomer } from "@/app/api/platform/customers/route";
+import { GET as getOnboarding } from "@/app/api/platform/customers/[customerAccountId]/onboarding/route";
 import { POST as provision } from "@/app/api/platform/customers/[customerAccountId]/provision-organization/route";
 import { POST as changeStatus } from "@/app/api/platform/customers/[customerAccountId]/status/route";
 import { PATCH as saveCommercialTerms } from "@/app/api/platform/catalog/plan-versions/[planVersionId]/commercial-terms/route";
@@ -122,6 +123,13 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
 
     const params = { params: Promise.resolve({ customerAccountId: customer.id }) };
     const path = `/api/platform/customers/${customer.id}`;
+    const onboardingProgress = () => getOnboarding(request(`${path}/onboarding`, session), params)
+      .then(response => dataFrom<Record<string, unknown>>(response, 200));
+    expect((await getOnboarding(request(`${path}/onboarding`, laboratorySession), params)).status).toBe(401);
+    expect(await onboardingProgress()).toMatchObject({
+      customerStatus: "PROSPECT", laboratoryActive: null, administratorEnrollment: null,
+      subscription: "NONE", laboratorySignInRecorded: false, billingContactsRecorded: false,
+    });
     const onboarding = await dataFrom<Customer>(await changeStatus(request(`${path}/status`, session, {
       toStatus: "ONBOARDING", expectedLockVersion: customer.lockVersion, reason,
     }), params), 200);
@@ -178,6 +186,10 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
       customerAccountId: customer.id, expectedLockVersion: linked.lockVersion, email: administratorEmail,
       firstName: "Synthetic", lastName: "Administrator", reason, replaceOutstanding: false, expectedInvitationId: null,
     });
+    expect(await onboardingProgress()).toMatchObject({
+      customerStatus: "ONBOARDING", laboratoryActive: false, administratorEnrollment: "PENDING",
+      subscription: "PENDING", laboratorySignInRecorded: false,
+    });
     expect(await redeemAdministratorEnrollment(invitation.token, administratorPassword)).toBe(true);
     const administratorLogin = {
       organizationCode: linkedOrganization.loginCode, email: administratorEmail, password: administratorPassword,
@@ -191,6 +203,10 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
       status: "ACTIVE", lockVersion: linked.lockVersion + 1, organizationId: linkedOrganization.id,
     });
     expect((await login(request("/api/auth/login", undefined, administratorLogin))).status).toBe(200);
+    expect(await onboardingProgress()).toMatchObject({
+      customerStatus: "ACTIVE", laboratoryActive: true, administratorEnrollment: "COMPLETED",
+      subscription: "PENDING", laboratorySignInRecorded: true, activeSites: 0, activeDepartments: 0,
+    });
     const [persistedSubscription] = await db.$queryRaw<{ status: string }[]>`
       SELECT "status"::text AS "status" FROM "Subscription" WHERE "id" = ${subscription.id}::uuid
     `;

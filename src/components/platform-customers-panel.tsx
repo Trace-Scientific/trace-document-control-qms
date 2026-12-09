@@ -2,6 +2,7 @@
 
 import { useRef, useState } from "react";
 import { submitWorkspaceChange } from "@/lib/workspace-submission";
+import { PlatformCustomerOnboarding } from "./platform-customer-onboarding";
 import styles from "./platform-administration-shell.module.css";
 
 export type CommercialCustomerAccount = {
@@ -305,7 +306,7 @@ export function PlatformCustomersPanel({
       <p>Lead/source: {customer.leadSource||"Not set"}</p>
       <p>Contract: {customer.contractAt?new Date(customer.contractAt).toLocaleDateString():"Not set"} · Renewal: {customer.renewalAt?new Date(customer.renewalAt).toLocaleDateString():"Not set"}</p>
       <p>Onboarding charge: {money(customer.onboardingAmountCents)} · Discount: {discount(customer.discountBasisPoints)}</p>
-      <p>Plan, billing cadence, subscription amount, enabled modules, and subscription status remain governed in Subscriptions & entitlements rather than duplicated here.</p>
+      <PlatformCustomerOnboarding customerId={customer.id} />
       {canManage&&customer.status!=="TERMINATED"?<button type="button" disabled={busy||refreshRequired||statusId!==null||provisioning!==null||linking!==null||creating||editing!==null} onClick={()=>editProfile(customer)}>Edit commercial profile</button>:null}
       {canManage&&!customer.organizationId&&customer.status!=="TERMINATED"?<button type="button" disabled={busy||refreshRequired||statusId!==null||provisioning!==null||creating||editing!==null||linking!==null} onClick={()=>void openLink(customer)}>Link existing organization</button>:null}
       {canManage&&!customer.organizationId&&["PROSPECT","ONBOARDING"].includes(customer.status)?<button type="button" disabled={busy||refreshRequired||statusId!==null||creating||editing!==null||linking!==null||provisioning!==null} onClick={()=>openProvision(customer)}>Create laboratory organization</button>:null}

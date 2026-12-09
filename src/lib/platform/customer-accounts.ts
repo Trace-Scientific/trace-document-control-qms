@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { db } from "../db";
 import {
+  evaluatePlatformAuthorization,
   requirePlatformAuthorization,
   type PlatformAuthorizationContext,
 } from "./authorization";
@@ -31,6 +32,18 @@ export interface CustomerAccount {
   lockVersion: number;
   createdAt: Date;
   updatedAt: Date;
+}
+
+export interface CustomerOnboardingProgress {
+  customerStatus: CustomerAccountStatus;
+  laboratoryActive: boolean | null;
+  contractDateRecorded: boolean;
+  administratorEnrollment: "PENDING" | "EXPIRED" | "COMPLETED" | "REVOKED" | null;
+  laboratorySignInRecorded: boolean;
+  activeSites: number;
+  activeDepartments: number;
+  subscription: "ACTIVE" | "PENDING" | "NONE" | null;
+  billingContactsRecorded: boolean | null;
 }
 
 export interface CreateCustomerAccountInput {
@@ -122,6 +135,52 @@ export class CustomerAccountService {
     `);
     if (rows.length !== 1) throw new CustomerAccountNotFoundError();
     return mapRow(rows[0]);
+  }
+
+  async getOnboardingProgress(context: PlatformAuthorizationContext, customerAccountId: string): Promise<CustomerOnboardingProgress> {
+    requirePlatformAuthorization(context, { permission: "platform.organization.read" });
+    const canReadSubscriptions = evaluatePlatformAuthorization(context, { permission: "platform.subscription.read" }).allowed;
+    const [progress] = await db.$queryRaw<CustomerOnboardingProgress[]>`
+      SELECT ca."status"::text AS "customerStatus", o."active" AS "laboratoryActive",
+        (ca."contractAt" IS NOT NULL) AS "contractDateRecorded",
+        enrollment.status AS "administratorEnrollment",
+        EXISTS (
+          SELECT 1 FROM "User" u WHERE u."organizationId" = o."id" AND u."lastLoginAt" IS NOT NULL
+        ) AS "laboratorySignInRecorded",
+        (SELECT COUNT(*)::int FROM "Site" WHERE "organizationId" = o."id" AND "active") AS "activeSites",
+        (SELECT COUNT(*)::int FROM "Department" WHERE "organizationId" = o."id" AND "active") AS "activeDepartments",
+        CASE WHEN ${canReadSubscriptions} THEN
+          CASE WHEN EXISTS (
+            SELECT 1 FROM "Subscription" s WHERE s."customerAccountId" = ca."id" AND s."status" = 'ACTIVE'
+              AND s."startsAt" <= CURRENT_TIMESTAMP AND (s."endsAt" IS NULL OR s."endsAt" > CURRENT_TIMESTAMP)
+          ) THEN 'ACTIVE'
+          WHEN EXISTS (
+            SELECT 1 FROM "Subscription" s WHERE s."customerAccountId" = ca."id"
+              AND (s."status" = 'PENDING' OR (s."status" = 'ACTIVE' AND s."startsAt" > CURRENT_TIMESTAMP))
+              AND (s."endsAt" IS NULL OR s."endsAt" > CURRENT_TIMESTAMP)
+          ) THEN 'PENDING'
+          ELSE 'NONE' END
+        END AS subscription,
+        CASE WHEN ${canReadSubscriptions} THEN EXISTS (
+          SELECT 1 FROM "ClientBillingContacts" c WHERE c."customerAccountId" = ca."id"
+            AND jsonb_array_length(c."contacts") > 0
+        ) END AS "billingContactsRecorded"
+      FROM "CustomerAccount" ca
+      LEFT JOIN "Organization" o ON o."id" = ca."organizationId"
+      LEFT JOIN LATERAL (
+        SELECT CASE WHEN e."consumedAt" IS NOT NULL THEN 'COMPLETED'
+          WHEN e."revokedAt" IS NOT NULL THEN 'REVOKED'
+          WHEN e."expiresAt" <= CURRENT_TIMESTAMP THEN 'EXPIRED'
+          ELSE 'PENDING' END AS status
+        FROM "AdministratorEnrollment" e
+        WHERE e."customerAccountId" = ca."id" AND e."organizationId" = o."id"
+        ORDER BY e."issuedAt" DESC, e."id" DESC
+        LIMIT 1
+      ) enrollment ON TRUE
+      WHERE ca."id" = ${customerAccountId}::uuid
+    `;
+    if (!progress) throw new CustomerAccountNotFoundError();
+    return progress;
   }
 
   async create(

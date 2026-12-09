@@ -1,0 +1,62 @@
+"use client";
+
+import { useState } from "react";
+import type { CustomerOnboardingProgress } from "@/lib/platform/customer-accounts";
+
+const enrollmentLabels = {
+  PENDING: "Invitation awaiting acceptance",
+  EXPIRED: "Invitation expired",
+  COMPLETED: "Administrator enrolled",
+  REVOKED: "Invitation revoked",
+};
+
+const subscriptionLabels = {
+  ACTIVE: "Active",
+  PENDING: "Awaiting activation or start date",
+  NONE: "Choose a plan in Subscriptions & entitlements",
+};
+
+export function PlatformCustomerOnboarding({ customerId }: { customerId: string }) {
+  const [progress, setProgress] = useState<CustomerOnboardingProgress | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(false);
+
+  async function loadProgress() {
+    setLoading(true);
+    setError(false);
+    try {
+      const response = await fetch(`/api/platform/customers/${encodeURIComponent(customerId)}/onboarding`, {
+        cache: "no-store",
+      });
+      if (!response.ok) throw new Error("Onboarding status unavailable");
+      setProgress((await response.json()).data);
+    } catch {
+      setError(true);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return <details onToggle={event => {
+    if (event.currentTarget.open && !loading) void loadProgress();
+  }}>
+    <summary>Onboarding checklist</summary>
+    {loading && <p role="status">Loading onboarding status…</p>}
+    {error && <p role="alert">Onboarding status could not be loaded.</p>}
+    {!loading && !error && progress && <ol>
+      <li><strong>Contract date</strong> · {progress.contractDateRecorded ? "Recorded" : "Enter the date in the commercial profile"}</li>
+      <li><strong>Laboratory</strong> · {progress.laboratoryActive === null
+        ? "Create or link a laboratory" : progress.laboratoryActive ? "Active" : "Linked, awaiting activation"}</li>
+      <li><strong>Administrator enrollment</strong> · {progress.administratorEnrollment
+        ? enrollmentLabels[progress.administratorEnrollment] : "No invitation recorded"}</li>
+      {progress.subscription && <li><strong>Subscription</strong> · {subscriptionLabels[progress.subscription]}</li>}
+      <li><strong>Customer status</strong> · {progress.customerStatus.replaceAll("_", " ").toLowerCase()}</li>
+      <li><strong>Laboratory sign-in</strong> · {progress.laboratorySignInRecorded ? "Recorded" : "Awaiting first sign-in"}</li>
+      {progress.billingContactsRecorded !== null && <li><strong>Billing contacts</strong> · {progress.billingContactsRecorded
+        ? "Recorded" : "Add contacts in the customer Billing Center"}</li>}
+      <li><strong>Sites and departments</strong> · {progress.laboratoryActive === null
+        ? "Link a laboratory to see its setup" : `${progress.activeSites} active sites, ${progress.activeDepartments} active departments`}</li>
+    </ol>}
+    <button type="button" disabled={loading} onClick={() => void loadProgress()}>Refresh checklist</button>
+  </details>;
+}
