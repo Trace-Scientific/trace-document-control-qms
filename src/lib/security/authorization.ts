@@ -11,6 +11,7 @@ export interface AuthorizationContext {
   organizationId: string;
   userState: "INVITED" | "ACTIVE" | "SUSPENDED" | "DEACTIVATED";
   grants: readonly RoleGrant[];
+  competencyEntitled?: boolean;
 }
 
 export interface AuthorizationRequest {
@@ -57,4 +58,10 @@ export function requireAuthorization(
   if (!evaluateAuthorization(context, request).allowed) {
     throw new Error("Access denied");
   }
+}
+
+// Legacy internal contexts retain existing role authorization. Authenticated
+// commercial requests supply an explicit decision for competency operations.
+export function requireCompetencyEntitlement(context: AuthorizationContext): void {
+  if (context.competencyEntitled === false) throw new Error("Access denied");
 }
