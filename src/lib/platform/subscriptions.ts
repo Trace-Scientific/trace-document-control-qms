@@ -303,6 +303,28 @@ export class SubscriptionCatalogService {
       const schedule = billingSchedule({ ...subscription, startsAt: subscription.startsAt.toISOString(), endsAt: subscription.endsAt?.toISOString() ?? null });
       const period = schedule.periods.find(p => p.startsAt === input.periodStartsAt.toISOString());
       if (!period || period.baseAmountCents === null) throw new SubscriptionValidationError("Select a complete scheduled billing period");
+      // Activated amendments are immutable price snapshots. Pending approvals
+      // must not silently produce invoices at the superseded price.
+      const amendments = await tx.$queryRaw<Array<{effectiveAt:Date;currentRecurringCents:number;revisedRecurringCents:number;currency:string;cadence:string;activated:boolean}>>(Prisma.sql`
+        SELECT a."effectiveAt",a."currentRecurringCents",a."revisedRecurringCents",a."currency",a."cadence",
+          (x."amendmentId" IS NOT NULL) AS activated
+        FROM "SubscriptionSeatAmendment" a JOIN "SubscriptionSeatAmendmentDecision" d ON d."amendmentId"=a."id" AND d."decision"='APPROVED'
+        LEFT JOIN "SubscriptionSeatAmendmentActivation" x ON x."amendmentId"=a."id"
+        WHERE a."subscriptionId"=${subscription.id}::uuid
+        ORDER BY a."effectiveAt",a."id"
+      `);
+      if (amendments.some(a => !a.activated && a.effectiveAt < new Date(period.endsAt))) {
+        throw new SubscriptionValidationError("Resolve approved seat amendment before drafting this billing period");
+      }
+      const activated = amendments.filter(a => a.activated);
+      if (activated.some(a => a.currency !== period.currency || a.cadence !== subscription.cadence ||
+        (a.effectiveAt > new Date(period.startsAt) && a.effectiveAt < new Date(period.endsAt)))) {
+        throw new SubscriptionValidationError("Amendment pricing requires manual reconciliation");
+      }
+      if (activated.length) {
+        const applicable = activated.filter(a => a.effectiveAt <= new Date(period.startsAt)).at(-1);
+        period.baseAmountCents = applicable ? applicable.revisedRecurringCents : activated[0].currentRecurringCents;
+      }
       const invoices = await tx.$queryRaw<Array<{id:string;invoiceNumber:string;status:string}>>(Prisma.sql`
         INSERT INTO "CommercialInvoice" ("subscriptionId","customerAccountId","periodStartsAt","periodEndsAt","currency","baseAmountCents","createdByIdentityId","reason")
         VALUES (${subscription.id}::uuid,${subscription.customerAccountId}::uuid,${new Date(period.startsAt)},${new Date(period.endsAt)},${period.currency},${period.baseAmountCents},${context.platformIdentityId}::uuid,${input.reason.trim()})
