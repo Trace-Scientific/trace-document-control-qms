@@ -64,11 +64,15 @@ export async function authenticateRequest(request: NextRequest, expectedScope: "
     }));
   });
   let licensedGrants = grants;
+  let competencyEntitled = true;
   if (grants.some(grant => moduleForPermission(grant.permission))) {
     const linked = await db.$queryRaw<Array<{ id: string }>>(Prisma.sql`
       SELECT "id" FROM "CustomerAccount"
       WHERE "organizationId" = ${record.organizationId}::uuid LIMIT 1
     `);
+    if (linked.length > 0 && grants.some(grant => grant.permission.startsWith("training."))) {
+      competencyEntitled = (await resolveCustomerEntitlement(record.organizationId, "competency", now)).entitled;
+    }
     licensedGrants = await filterLicensedPermissions(
       grants, grant => grant.permission, linked.length > 0,
       async module => (await resolveCustomerEntitlement(record.organizationId, module, now)).entitled,
@@ -89,6 +93,7 @@ export async function authenticateRequest(request: NextRequest, expectedScope: "
     organizationId: record.organizationId,
     userState: "ACTIVE",
     grants: licensedGrants,
+    competencyEntitled,
   };
 }
 
