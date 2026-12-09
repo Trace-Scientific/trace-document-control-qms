@@ -60,8 +60,3 @@ export function requireAuthorization(
   }
 }
 
-// Legacy internal contexts retain existing role authorization. Authenticated
-// commercial requests supply an explicit decision for competency operations.
-export function requireCompetencyEntitlement(context: AuthorizationContext): void {
-  if (context.competencyEntitled === false) throw new Error("Access denied");
-}
