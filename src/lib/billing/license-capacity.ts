@@ -12,8 +12,8 @@ export async function requireLicenseCapacity(tx: Prisma.TransactionClient, accou
   const target = next ?? "FULL";
   if (target === "NON_BILLABLE" || target === (previous ?? "FULL")) return;
   const limits = await tx.$queryRaw<Array<{full:number|null;limited:number|null}>>`
-    SELECT COALESCE(s."contractIncludedFullUsers",pv."includedFullUsers") AS full,
-      s."contractIncludedLimitedUsers" AS limited
+    SELECT COALESCE(s."contractIncludedFullUsers",pv."includedFullUsers") AS "full",
+      s."contractIncludedLimitedUsers" AS "limited"
     FROM "Subscription" s JOIN "PlanVersion" pv ON pv."id"=s."planVersionId"
     WHERE s."customerAccountId"=${accountId}::uuid AND s."status"='ACTIVE'
       AND s."startsAt"<=CURRENT_TIMESTAMP AND (s."endsAt" IS NULL OR s."endsAt">CURRENT_TIMESTAMP)
