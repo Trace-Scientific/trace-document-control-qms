@@ -55,7 +55,7 @@ export async function POST(request: NextRequest) {
           if (limits.length !== 1 || limits[0].allowance === null) throw new Error("Licensed user capacity unavailable");
           const [usage] = await tx.$queryRaw<Array<{used:number}>>`
             SELECT COUNT(*)::int AS used FROM "User" WHERE "organizationId"=${context.organizationId}::uuid
-              AND "status" IN ('ACTIVE','INVITED','SUSPENDED')
+              AND "status" IN ('ACTIVE','PENDING','LOCKED')
               AND COALESCE("commercialLicenseClass",'FULL')='FULL'
           `;
           if (usage.used >= limits[0].allowance) throw new Error("Licensed full-user capacity reached");
