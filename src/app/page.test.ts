@@ -17,10 +17,12 @@ vi.mock("next/navigation", () => ({
 }));
 vi.mock("@/lib/db", () => ({ db: { session: { findUnique: findSession }, $queryRaw: findEmployee } }));
 vi.mock("@/components/document-control-dashboard", () => ({
-  DocumentControlDashboard: ({ trainingHome, operationalWorkspaces }: {
+  DocumentControlDashboard: ({ trainingHome, operationalWorkspaces, personalActions }: {
     trainingHome?: boolean;
     operationalWorkspaces: ReactNode;
-  }) => trainingHome ? operationalWorkspaces : React.createElement("h1", null, "Documents"),
+    personalActions: ReactNode;
+  }) => trainingHome ? operationalWorkspaces : React.createElement(React.Fragment, null,
+    React.createElement("h1", null, "Documents"), personalActions),
 }));
 vi.mock("@/components/my-training-workspace", () => ({
   MyTrainingWorkspace: ({ primaryHeading }: { primaryHeading?: boolean }) =>
@@ -33,6 +35,7 @@ const userId = "0e683beb-1fb0-4a80-b7b1-c955e45ba2ef";
 const session = {
   organizationId,
   userId,
+  scope: "LABORATORY",
   tokenHash: hashOpaqueToken(token),
   idleExpiresAt: new Date("2099-01-01"),
   absoluteExpiresAt: new Date("2099-01-01"),
@@ -45,7 +48,8 @@ beforeEach(() => {
   vi.stubGlobal("React", React);
   getCookie.mockReturnValue({ value: token });
   findSession.mockResolvedValue(session);
-  findEmployee.mockResolvedValue([{ id: "active-employee" }]);
+  findEmployee.mockImplementation(async (sql: TemplateStringsArray) =>
+    sql.join("").includes('"TrainingEmployeeUserLink"') ? [{ id: "active-employee" }] : []);
 });
 
 afterEach(() => vi.unstubAllGlobals());
@@ -60,13 +64,30 @@ it("keeps the usual workspace for a linked user with another workspace permissio
     ...session,
     user: { ...session.user, roles: [{ role: { permissions: [{ permission: { key: "inventory.read" } }] } }] },
   });
-  expect(renderToStaticMarkup(await HomePage({ searchParams: Promise.resolve({}) }))).toContain("<h1>Documents</h1>");
-  expect(findEmployee).not.toHaveBeenCalled();
+  const markup = renderToStaticMarkup(await HomePage({ searchParams: Promise.resolve({}) }));
+  expect(markup).toContain("<h1>Documents</h1>");
+  expect(markup).toContain('aria-label="My work"');
+  expect(markup).toContain('href="/my-training"');
+  expect(markup).not.toContain("My acknowledgments");
 });
 
 it("keeps the usual workspace when there is no active employee link", async () => {
   findEmployee.mockResolvedValue([]);
-  expect(renderToStaticMarkup(await HomePage({ searchParams: Promise.resolve({}) }))).toContain("<h1>Documents</h1>");
+  const markup = renderToStaticMarkup(await HomePage({ searchParams: Promise.resolve({}) }));
+  expect(markup).toContain("<h1>Documents</h1>");
+  expect(markup).not.toContain('href="/my-training"');
+});
+
+it("shows acknowledgments directly for authorized users without a training employee link", async () => {
+  findEmployee.mockResolvedValue([]);
+  findSession.mockResolvedValue({
+    ...session,
+    user: { ...session.user, roles: [{ role: { permissions: [{ permission: { key: "document.acknowledge" } }] } }] },
+  });
+  const markup = renderToStaticMarkup(await HomePage({ searchParams: Promise.resolve({}) }));
+  expect(markup).toContain('aria-label="My work"');
+  expect(markup).toContain("My acknowledgments");
+  expect(markup).not.toContain('href="/my-training"');
 });
 
 it("redirects unauthenticated sessions before checking employee links", async () => {

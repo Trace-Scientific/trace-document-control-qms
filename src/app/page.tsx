@@ -26,6 +26,7 @@ import { ReportingWorkspace } from "@/components/reporting-workspace";
 import { QmsModuleShell } from "@/components/qms-module-shell";
 import { z } from "zod";
 import { cookies } from "next/headers";
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { db } from "@/lib/db";
 import { hashOpaqueToken } from "@/lib/security/crypto";
@@ -81,21 +82,19 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
       <a href="/settings/security">Set up authenticator security</a>
     </nav>
   );
-  if (rawPermissionKeys.length === 0 && trainingEntitled) {
-    const [employee] = await db.$queryRaw<{ id: string }[]>`
+  const [employee] = session.scope === "LABORATORY" && trainingEntitled ? await db.$queryRaw<{ id: string }[]>`
       SELECT e."id"
       FROM "TrainingEmployeeUserLink" l
       JOIN "Employee" e ON e."organizationId" = l."organizationId" AND e."id" = l."employeeId"
       WHERE l."organizationId" = ${session.organizationId}::uuid
         AND l."userId" = ${session.userId}::uuid AND e."status" = 'ACTIVE'
-    `;
-    if (employee) {
-      return <>
-        {securityNavigation}
-        <DocumentControlDashboard developmentPreview={developmentPreview} trainingHome
-          operationalWorkspaces={<MyTrainingWorkspace primaryHeading />} />
-      </>;
-    }
+    ` : [];
+  if (rawPermissionKeys.length === 0 && employee) {
+    return <>
+      {securityNavigation}
+      <DocumentControlDashboard developmentPreview={developmentPreview} trainingHome
+        operationalWorkspaces={<MyTrainingWorkspace primaryHeading />} />
+    </>;
   }
   const billingGrants = permissionKeys.some(key=>["billing.read","billing.contacts.manage","billing.payment.manage"].includes(key)) ? await db.$queryRaw<Array<{id:string}>>`
     SELECT u."id" FROM "User" u JOIN "Organization" o ON o."id"=u."organizationId"
@@ -140,7 +139,6 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   const documentLaunchers = (
     visibility.controlledSubmission ||
     visibility.lifecycleOperations ||
-    visibility.acknowledgments ||
     visibility.acknowledgmentDistribution ||
     visibility.folderManager ||
     visibility.retentionAdministration
@@ -156,7 +154,6 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
       <div className="document-operation-launchers">
         {visibility.controlledSubmission && <ControlledSubmission />}
         {visibility.lifecycleOperations && <LifecycleOperations />}
-        {visibility.acknowledgments && <MyAcknowledgments />}
         {visibility.acknowledgmentDistribution && <AcknowledgmentDistribution />}
         {visibility.acknowledgmentDistribution && <OrganizationalAcknowledgmentDistribution />}
         {visibility.folderManager && <DocumentFolderManager />}
@@ -222,12 +219,12 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
         {
           id: "documents",
           label: "Document operations",
-          description: "Submission, lifecycle, acknowledgments, copies, folders, and retention.",
+          description: "Submission, lifecycle, distribution, copies, folders, and retention.",
           sections: [
             {
               id: "tools",
               label: "Document tools",
-              description: "Submission, lifecycle, acknowledgments, folders, and retention actions.",
+              description: "Submission, lifecycle, distribution, folders, and retention actions.",
               content: documentLaunchers,
             },
             {
@@ -280,12 +277,6 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
           label: "Training & competency",
           description: "Training assignments and competency evidence.",
           sections: [
-            {
-              id: "my-training",
-              label: "My training",
-              description: "Your assignments, approved lessons, and completion history.",
-              content: trainingEntitled ? <MyTrainingWorkspace /> : null,
-            },
             {
               id: "training",
               label: "Training",
@@ -361,11 +352,16 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
       {securityNavigation}
       {qaGrants.length===1 && <nav aria-label="Quality assurance" className="client-billing-navigation"><a href="/qa">Quality Assurance Program</a></nav>}
       {billingGrants.length===1 && <nav aria-label="Customer billing" className="client-billing-navigation"><a href="/billing">Billing &amp; subscription</a></nav>}
-      {trainingEntitled && <nav aria-label="Employee training" style={{ padding: "0.75rem 1.5rem" }}>
-        <a href="/my-training">My Training — view my assigned courses</a>
-      </nav>}
       <DocumentControlDashboard
         developmentPreview={developmentPreview}
+        personalActions={(
+          session.scope === "LABORATORY" && (employee || visibility.acknowledgments)
+        ) ? (
+          <nav aria-label="My work" className="my-work-actions">
+            {employee && <Link className="secondary-button" href="/my-training">My Training</Link>}
+            {visibility.acknowledgments && <MyAcknowledgments organizationId={session.organizationId} />}
+          </nav>
+        ) : null}
         operationalWorkspaces={operationalWorkspaces}
       />
     </>

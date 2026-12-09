@@ -256,7 +256,8 @@ export function DocumentControlDashboard({
   developmentPreview = false,
   trainingHome = false,
   operationalWorkspaces,
-}: Readonly<{ developmentPreview?: boolean; trainingHome?: boolean; operationalWorkspaces?: ReactNode }>) {
+  personalActions,
+}: Readonly<{ developmentPreview?: boolean; trainingHome?: boolean; operationalWorkspaces?: ReactNode; personalActions?: ReactNode }>) {
   const router = useRouter();
   const [documents, setDocuments] = useState(initialDocuments),
     [documentTypes, setDocumentTypes] = useState<DocumentTypeOption[]>([]),
@@ -940,6 +941,7 @@ export function DocumentControlDashboard({
               </button>
             )}
           </div>
+          {personalActions}
           {notice && (
             <div className="notice" role="status">
               <Icon name="check" />

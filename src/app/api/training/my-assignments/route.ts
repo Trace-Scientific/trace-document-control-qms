@@ -18,9 +18,15 @@ export async function GET(request: NextRequest) {
         AND l."userId" = ${context.userId}::uuid
     `);
     const employee = resolveOwnTrainingAssignments(context, employees);
-    const assignments = await db.$queryRaw<Array<{ id: string; courseCode: string; courseTitle: string; assignedAt: Date; dueAt: Date | null; status: string; publishedVersion: number | null }>>(Prisma.sql`
+    const assignments = await db.$queryRaw<Array<{ id: string; courseCode: string; courseTitle: string; assignedAt: Date; dueAt: Date | null; status: string; publishedVersion: number | null; hasPassingAssessment: boolean }>>(Prisma.sql`
       SELECT a."id", c."code" AS "courseCode", c."title" AS "courseTitle",
-             a."assignedAt", a."dueAt", a."status"::text AS "status", p."version" AS "publishedVersion"
+             a."assignedAt", a."dueAt", a."status"::text AS "status", p."version" AS "publishedVersion",
+             EXISTS (
+               SELECT 1 FROM "TrainingAssessmentAttempt" t
+               WHERE t."organizationId" = a."organizationId"
+                 AND t."employeeId" = a."employeeId" AND t."assignmentId" = a."id"
+                 AND t."courseId" = a."courseId" AND t."publishedVersionId" = a."publishedVersionId" AND t."passed"
+             ) AS "hasPassingAssessment"
       FROM "TrainingAssignment" a
       INNER JOIN "TrainingCourse" c
         ON c."organizationId" = a."organizationId" AND c."id" = a."courseId"
