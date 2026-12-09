@@ -57,7 +57,7 @@ describe("proficiency testing workspace routes", () => {
     expect(catalog).not.toHaveBeenCalled();
     const response = await GET(new NextRequest(url + "?view=workspace"));
     expect(response.headers.get("Cache-Control")).toBe("private, no-store");
-    expect(await response.json()).toEqual({ data: { programs: [], catalog: { tests: [], methods: [], versions: [] } } });
+    expect(await response.json()).toEqual({ data: { programs: [], catalog: { tests: [], methods: [], versions: [] }, canEscalate: false } });
     expect(list).toHaveBeenCalledWith(context, organizationId);
   });
 

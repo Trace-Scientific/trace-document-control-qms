@@ -1,11 +1,13 @@
 import { Prisma } from "@prisma/client";
 import type { AuthorizationContext } from "../security/authorization";
-import { requireAuthorization } from "../security/authorization";
+import { evaluateAuthorization, requireAuthorization } from "../security/authorization";
 import { db } from "../db";
 import { QmsNotificationRouter } from "../notifications/qms-router";
 
 import { LaboratoryTestMethodService } from "./test-methods";
-import { ptEventTransitions } from "./proficiency-testing-workspace";
+import { qualityEventFollowUpColumn, qualityEventFollowUpJoins } from "../quality/system-follow-up";
+import { findAttachablePtFile, ptEvidenceColumn } from "./proficiency-testing-evidence";
+import { PT_QUALITY_EVENT_SOURCE, ptEventTransitions } from "./proficiency-testing-workspace";
 import type { PtEvent, PtEventRecord, PtProgram } from "./proficiency-testing-workspace";
 
 export class ProficiencyTestingError extends Error {}
@@ -31,29 +33,37 @@ export class ProficiencyTestingService {
 
   async eventRecord(context: AuthorizationContext, eventId: string) {
     requireAuthorization(context, { organizationId: context.organizationId, permission: "lab_test.read" });
-    return this.findEventRecord(db, context.organizationId, eventId);
+    return this.findEventRecord(db, context, eventId, true);
   }
 
-  private async findEventRecord(tx: Prisma.TransactionClient, organizationId: string, eventId: string) {
-    const [record] = await tx.$queryRaw<PtEventRecord[]>`
-      SELECT e.status,
-        (SELECT json_build_object('reportedResult', s."reportedResult", 'submittedAt', s."submittedAt")
+  private async findEventRecord(tx: Prisma.TransactionClient, context: AuthorizationContext, eventId: string, includeFollowUp = false) {
+    const { organizationId } = context;
+    const canReadQuality = includeFollowUp && evaluateAuthorization(context, { organizationId, permission: "quality_event.read" }).allowed;
+    const today = new Date().toISOString().slice(0, 10);
+    const evidence = ptEvidenceColumn(context);
+    const [record] = await tx.$queryRaw<PtEventRecord[]>(Prisma.sql`
+      SELECT e.status, ${canReadQuality ? qualityEventFollowUpColumn : Prisma.sql`NULL AS "qualityEvent"`},
+        (SELECT json_build_object('reportedResult', s."reportedResult", 'submittedAt', s."submittedAt", 'evidence', ${evidence})
          FROM "ProficiencyTestingSubmission" s
+         LEFT JOIN "FileObject" f ON f."organizationId" = s."organizationId" AND f.id = s."evidenceFileId"
          WHERE s."organizationId" = e."organizationId" AND s."proficiencyTestingEventId" = e.id) AS submission,
-        (SELECT json_build_object('outcome', s.outcome, 'scoreSummary', s."scoreSummary", 'scoredAt', s."scoredAt")
+        (SELECT json_build_object('outcome', s.outcome, 'scoreSummary', s."scoreSummary", 'scoredAt', s."scoredAt", 'evidence', ${evidence})
          FROM "ProficiencyTestingScore" s
+         LEFT JOIN "FileObject" f ON f."organizationId" = s."organizationId" AND f.id = s."evidenceFileId"
          WHERE s."organizationId" = e."organizationId" AND s."proficiencyTestingEventId" = e.id) AS score,
-        COALESCE((SELECT json_agg(json_build_object('id', f.id, 'description', f.description,
-           'recordedAt', f."recordedAt") ORDER BY f."recordedAt" DESC, f.id)
-         FROM "ProficiencyTestingFollowUp" f
-         WHERE f."organizationId" = e."organizationId" AND f."proficiencyTestingEventId" = e.id), '[]'::json) AS "followUps",
+        COALESCE((SELECT json_agg(json_build_object('id', followup.id, 'description', followup.description,
+           'recordedAt', followup."recordedAt", 'evidence', ${evidence}) ORDER BY followup."recordedAt" DESC, followup.id)
+         FROM "ProficiencyTestingFollowUp" followup
+         LEFT JOIN "FileObject" f ON f."organizationId" = followup."organizationId" AND f.id = followup."evidenceFileId"
+         WHERE followup."organizationId" = e."organizationId" AND followup."proficiencyTestingEventId" = e.id), '[]'::json) AS "followUps",
         COALESCE((SELECT json_agg(json_build_object('id', a.id, 'toStatus', a."toStatus",
            'reason', a.reason, 'createdAt', a."createdAt") ORDER BY a."createdAt" DESC, a.id)
          FROM "ProficiencyTestingEventAction" a
          WHERE a."organizationId" = e."organizationId" AND a."proficiencyTestingEventId" = e.id), '[]'::json) AS actions
       FROM "ProficiencyTestingEvent" e
+      ${canReadQuality ? qualityEventFollowUpJoins(today, PT_QUALITY_EVENT_SOURCE, Prisma.sql`e`) : Prisma.empty}
       WHERE e."organizationId" = ${organizationId}::uuid AND e.id = ${eventId}::uuid
-    `;
+    `);
     return record ?? null;
   }
 
@@ -94,7 +104,7 @@ export class ProficiencyTestingService {
     return db.$transaction(async tx=>{
       const current=(await tx.$queryRaw<Array<{status:EventStatus}>>(Prisma.sql`SELECT status FROM "ProficiencyTestingEvent" WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.proficiencyTestingEventId}::uuid FOR UPDATE`))[0];
       if(!current)throw new ProficiencyTestingError("PT event not found");
-      const record = await this.findEventRecord(tx, input.organizationId, input.proficiencyTestingEventId);
+      const record = await this.findEventRecord(tx, context, input.proficiencyTestingEventId);
       if (!record || !ptEventTransitions(current.status, record).some(status => status === input.toStatus)) {
         throw new ProficiencyTestingError("This event cannot move to the requested status. Unsatisfactory events require documented follow-up before closure.");
       }
@@ -113,6 +123,9 @@ export class ProficiencyTestingService {
     return db.$transaction(async tx=>{
       const current=(await tx.$queryRaw<Array<{status:EventStatus}>>(Prisma.sql`SELECT status FROM "ProficiencyTestingEvent" WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.proficiencyTestingEventId}::uuid FOR UPDATE`))[0];
       if(!current||current.status!=="OPEN")throw new ProficiencyTestingError("PT results may only be submitted while event is OPEN");
+      if (input.evidenceFileId && !await findAttachablePtFile(tx, context, input.evidenceFileId)) {
+        throw new ProficiencyTestingError("Select permitted evidence that has passed malware scanning.");
+      }
       const submission=(await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`INSERT INTO "ProficiencyTestingSubmission" ("organizationId","proficiencyTestingEventId","reportedResult","evidenceFileId","submittedByUserId") VALUES (${input.organizationId}::uuid,${input.proficiencyTestingEventId}::uuid,${reportedResult},${input.evidenceFileId??null}::uuid,${context.userId}::uuid) RETURNING id`))[0];
       await tx.$executeRaw(Prisma.sql`UPDATE "ProficiencyTestingEvent" SET status='SUBMITTED',"submittedAt"=CURRENT_TIMESTAMP,"updatedAt"=CURRENT_TIMESTAMP WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.proficiencyTestingEventId}::uuid`);
       await tx.$executeRaw(Prisma.sql`INSERT INTO "ProficiencyTestingEventAction" ("organizationId","proficiencyTestingEventId","fromStatus","toStatus",reason,"actorUserId") VALUES (${input.organizationId}::uuid,${input.proficiencyTestingEventId}::uuid,'OPEN','SUBMITTED',${reason},${context.userId}::uuid)`);
@@ -128,6 +141,9 @@ export class ProficiencyTestingService {
     return db.$transaction(async tx=>{
       const current=(await tx.$queryRaw<Array<{status:EventStatus}>>(Prisma.sql`SELECT status FROM "ProficiencyTestingEvent" WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.proficiencyTestingEventId}::uuid FOR UPDATE`))[0];
       if(!current||current.status!=="SUBMITTED")throw new ProficiencyTestingError("PT event may only be scored after submission");
+      if (input.evidenceFileId && !await findAttachablePtFile(tx, context, input.evidenceFileId)) {
+        throw new ProficiencyTestingError("Select permitted evidence that has passed malware scanning.");
+      }
       const score=(await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`INSERT INTO "ProficiencyTestingScore" ("organizationId","proficiencyTestingEventId",outcome,"scoreSummary","evidenceFileId","scoredByUserId") VALUES (${input.organizationId}::uuid,${input.proficiencyTestingEventId}::uuid,${input.outcome}::"ProficiencyTestingOutcome",${scoreSummary},${input.evidenceFileId??null}::uuid,${context.userId}::uuid) RETURNING id`))[0];
       await tx.$executeRaw(Prisma.sql`UPDATE "ProficiencyTestingEvent" SET status='SCORED',"scoredAt"=CURRENT_TIMESTAMP,"updatedAt"=CURRENT_TIMESTAMP WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.proficiencyTestingEventId}::uuid`);
       await tx.$executeRaw(Prisma.sql`INSERT INTO "ProficiencyTestingEventAction" ("organizationId","proficiencyTestingEventId","fromStatus","toStatus",reason,"actorUserId") VALUES (${input.organizationId}::uuid,${input.proficiencyTestingEventId}::uuid,'SUBMITTED','SCORED',${reason},${context.userId}::uuid)`);
@@ -143,6 +159,9 @@ export class ProficiencyTestingService {
     return db.$transaction(async tx=>{
       const event=(await tx.$queryRaw<Array<{status:EventStatus}>>(Prisma.sql`SELECT status FROM "ProficiencyTestingEvent" WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.proficiencyTestingEventId}::uuid FOR UPDATE`))[0];
       if(!event||event.status!=="SCORED")throw new ProficiencyTestingError("Follow-up may only be recorded for a SCORED event");
+      if (input.evidenceFileId && !await findAttachablePtFile(tx, context, input.evidenceFileId)) {
+        throw new ProficiencyTestingError("Select permitted evidence that has passed malware scanning.");
+      }
       const row=(await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`INSERT INTO "ProficiencyTestingFollowUp" ("organizationId","proficiencyTestingEventId",description,"evidenceFileId","recordedByUserId") VALUES (${input.organizationId}::uuid,${input.proficiencyTestingEventId}::uuid,${description},${input.evidenceFileId??null}::uuid,${context.userId}::uuid) RETURNING id`))[0];
       await tx.auditEvent.create({data:{organizationId:input.organizationId,actorUserId:context.userId,action:"PT_FOLLOW_UP_RECORDED",entityType:"ProficiencyTestingEvent",entityId:input.proficiencyTestingEventId,metadata:{followUpId:row?.id??null,evidenceFileId:input.evidenceFileId??null}}});
       await notificationRouter.publishConfigured(tx,{organizationId:input.organizationId,topicKey:"laboratory.pt.followup.recorded",eventKey:`pt-followup:${row?.id??input.proficiencyTestingEventId}:recorded`,payload:{proficiencyTestingEventId:input.proficiencyTestingEventId,followUpId:row?.id??null,evidenceFileId:input.evidenceFileId??null}});

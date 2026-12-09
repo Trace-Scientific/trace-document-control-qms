@@ -1,3 +1,7 @@
+import { LaboratoryTestMethodService } from "../laboratory/test-methods";
+import { ProficiencyTestingService } from "../laboratory/proficiency-testing";
+import { escalatePtEvent } from "../laboratory/proficiency-testing-quality-event";
+import { findLinkedPtFile, listPtEvidenceFiles } from "../laboratory/proficiency-testing-evidence";
 import { getQaMeasurementSchedule } from "../qa/schedule-records";
 import { listQaObjectiveRecords, recordQaObjectiveReview } from "../qa/objective-reviews";
 import { AuditAccreditationService } from "../audits/accreditation";
@@ -483,6 +487,78 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     await expect(db.$executeRaw`UPDATE "QaObjectiveReview" SET notes = 'Altered' WHERE "objectiveId" = ${objective.id}::uuid`)
       .rejects.toThrow(/append-only/);
     expect((await exportQaInspectionEvidence(context, plan.id))?.html).toContain("Trend reviewed &lt;script&gt;example&lt;/script&gt;");
+  });
+
+  it("checks PT evidence authorization and links one quality event per unsatisfactory score", async () => {
+    const { organizationId, ownerId } = await createTenant();
+    const outsider = await createTenant();
+    const scope = { scopeType: "ORGANIZATION", scopeId: null } as const;
+    const context: AuthorizationContext = { organizationId, userId: ownerId, userState: "ACTIVE",
+      grants: ["lab_test.read", "lab_test.manage", "quality_event.read", "quality_event.manage"]
+        .map(permission => ({ ...scope, permission })) };
+    const other = { ...context, organizationId: outsider.organizationId, userId: outsider.ownerId };
+    const labOnly = { ...context, grants: context.grants.filter(grant => grant.permission.startsWith("lab_test.")) };
+    const catalog = new LaboratoryTestMethodService();
+    const service = new ProficiencyTestingService();
+    const test = await catalog.createTest(context, { organizationId, testCode: "TEST", name: "Synthetic test" });
+    const method = await catalog.createMethod(context, {
+      organizationId, laboratoryTestId: test.id, methodCode: "METHOD", name: "Synthetic method",
+    });
+    const version = await catalog.createMethodVersion(context, {
+      organizationId, laboratoryMethodId: method.id, versionLabel: "1", changeSummary: "Synthetic version",
+    });
+    const program = await service.createProgram(context, {
+      organizationId, laboratoryTestId: test.id, laboratoryMethodId: method.id,
+      programCode: "PT-SYNTH", providerName: "Synthetic provider",
+    });
+    const event = await service.createEvent(context, {
+      organizationId, proficiencyTestingProgramId: program.id, eventCode: "PT-1", laboratoryMethodVersionId: version.id,
+    });
+    const eventInput = { organizationId, proficiencyTestingEventId: event.id };
+    const escalation = { severity: "MEDIUM", reason: "Review proficiency testing outcome" };
+    await expect(escalatePtEvent(context, event.id, escalation)).rejects.toThrow(/unsatisfactory/);
+    await service.transitionEvent(context, { ...eventInput, toStatus: "OPEN", reason: "Start" });
+
+    const file = await db.fileObject.create({ data: {
+      organizationId, uploadedByUserId: ownerId, storageKey: "synthetic-pt-upload",
+      originalName: "PT evidence.txt", mimeType: "text/plain", sizeBytes: 12, sha256: "a".repeat(64),
+    } });
+    await db.auditEvent.create({ data: {
+      organizationId, actorUserId: ownerId, entityType: "FileObject", entityId: file.id,
+      action: "EVIDENCE_FILE_UPLOADED_PENDING_SCAN", newHash: file.sha256, metadata: { evidenceDomain: "PROFICIENCY-TESTING" },
+    } });
+    await expect(listPtEvidenceFiles(organizationId)).resolves.toMatchObject([{ id: file.id, status: "PENDING_SCAN" }]);
+    const result = { ...eventInput, reportedResult: "Synthetic reported result", reason: "Reported", evidenceFileId: file.id };
+    await expect(service.submitResult(context, result)).rejects.toThrow(/passed malware scanning/);
+    await db.fileObject.update({ where: { id: file.id }, data: { status: "AVAILABLE" } });
+    await expect(findLinkedPtFile(context, event.id, file.id)).resolves.toBeNull();
+    await service.submitResult(context, result);
+    await service.scoreEvent(context, {
+      ...eventInput, outcome: "UNSATISFACTORY", scoreSummary: "Synthetic provider assessment",
+      reason: "Outcome recorded", evidenceFileId: file.id,
+    });
+    await expect(escalatePtEvent(labOnly, event.id, escalation)).rejects.toThrow("Access denied");
+    await expect(escalatePtEvent(other, event.id, escalation)).rejects.toThrow(/unsatisfactory/);
+    const records = await Promise.all([escalatePtEvent(context, event.id, escalation), escalatePtEvent(context, event.id, escalation)]);
+    expect(records[0].eventId).toBe(records[1].eventId);
+    expect(records.map(record => record.created).sort()).toEqual([false, true]);
+    const actionId = await createAction({ organizationId, ownerId }, records[0].eventId, "Synthetic PT corrective action", null);
+    await expect(service.transitionEvent(context, { ...eventInput, toStatus: "CLOSED", reason: "Close" }))
+      .rejects.toThrow(/documented follow-up/);
+    await service.addFollowUp(context, { ...eventInput, description: "Synthetic corrective follow-up", evidenceFileId: file.id });
+    await service.transitionEvent(context, { ...eventInput, toStatus: "CLOSED", reason: "Follow-up recorded" });
+
+    const expectedFile = { id: file.id, name: file.originalName, available: true };
+    await expect(service.eventRecord(context, event.id)).resolves.toMatchObject({
+      status: "CLOSED", qualityEvent: { id: records[0].eventId, actions: [{ id: actionId, status: "OPEN" }] },
+      submission: { evidence: expectedFile }, score: { evidence: expectedFile }, followUps: [{ evidence: expectedFile }],
+    });
+    await expect(service.eventRecord(labOnly, event.id)).resolves.toMatchObject({ qualityEvent: null, score: { evidence: expectedFile } });
+    await expect(service.eventRecord(other, event.id)).resolves.toBeNull();
+    await expect(findLinkedPtFile(other, event.id, file.id)).resolves.toBeNull();
+    await expect(findLinkedPtFile(context, event.id, file.id)).resolves.toMatchObject({ id: file.id });
+    await db.fileObject.update({ where: { id: file.id }, data: { status: "QUARANTINED" } });
+    await expect(findLinkedPtFile(context, event.id, file.id)).resolves.toBeNull();
   });
 
   it("returns all recorded checks newest first only for the requested event and tenant", async () => {

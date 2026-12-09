@@ -1,3 +1,9 @@
+import type { QualityEventFollowUp } from "../quality/system-follow-up";
+
+export const PT_QUALITY_EVENT_SOURCE = "PROFICIENCY_TESTING";
+
+export type PtEvidence = { id: string; name: string; available: boolean };
+
 export interface PtEvent {
   id: string;
   eventCode: string;
@@ -18,9 +24,10 @@ export interface PtProgram {
 
 export interface PtEventRecord {
   status: PtEvent["status"];
-  submission: { reportedResult: string; submittedAt: string } | null;
-  score: { outcome: "SATISFACTORY" | "UNSATISFACTORY"; scoreSummary: string; scoredAt: string } | null;
-  followUps: { id: string; description: string; recordedAt: string }[];
+  submission: { reportedResult: string; submittedAt: string; evidence?: PtEvidence | null } | null;
+  score: { outcome: "SATISFACTORY" | "UNSATISFACTORY"; scoreSummary: string; scoredAt: string; evidence?: PtEvidence | null } | null;
+  followUps: { id: string; description: string; recordedAt: string; evidence?: PtEvidence | null }[];
+  qualityEvent?: QualityEventFollowUp | null;
   actions: { id: string; toStatus: PtEvent["status"]; reason: string; createdAt: string }[];
 }
 

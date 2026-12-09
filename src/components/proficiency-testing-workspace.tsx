@@ -2,9 +2,11 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
+import { GovernedEvidenceFilePicker } from "@/components/governed-evidence-file-picker";
+import { QaMeasurementFollowUp } from "@/components/qa-measurement-follow-up";
 import { ptEventTransitions } from "@/lib/laboratory/proficiency-testing-workspace";
 import type { LaboratoryCatalog } from "@/lib/laboratory/catalog";
-import type { PtEvent, PtEventRecord, PtProgram } from "@/lib/laboratory/proficiency-testing-workspace";
+import type { PtEvent, PtEventRecord, PtEvidence, PtProgram } from "@/lib/laboratory/proficiency-testing-workspace";
 
 const ptEndpoint = "/api/laboratory/proficiency-testing";
 const catalogEndpoint = "/api/laboratory/tests-methods";
@@ -15,7 +17,7 @@ const statuses: Record<PtEvent["status"], string> = {
 const transitionLabels = { OPEN: "Open event", CANCELLED: "Cancel event", CLOSED: "Close event" };
 const displayTime = (value: string) => new Date(value).toLocaleString();
 
-type WorkspaceData = { programs: PtProgram[]; catalog: LaboratoryCatalog };
+type WorkspaceData = { programs: PtProgram[]; catalog: LaboratoryCatalog; canEscalate: boolean };
 type Save = (
   event: FormEvent<HTMLFormElement>,
   action: string,
@@ -83,17 +85,19 @@ export function ProficiencyTestingWorkspace({ canManage }: { canManage: boolean 
     try {
       const dueAt = typeof values.dueAt === "string" && values.dueAt
         ? new Date(values.dueAt).toISOString() : undefined;
-      const result = await requestData<{ id?: string }>(endpoint, {
+      const result = await requestData<{ id?: string; eventNumber?: string; created?: boolean }>(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...values, ...fields, action, dueAt }),
+        body: JSON.stringify({ ...values, ...fields, action, dueAt, evidenceFileId: values.evidenceFileId || undefined }),
       });
       form.reset();
       if (action === "create_program" && result.id) setSelection({ programId: result.id, eventId: "" });
       if (action === "create_event" && result.id) {
         setSelection({ programId: fields.proficiencyTestingProgramId, eventId: result.id });
       }
-      setMessage(confirmation);
+      setMessage(action === "escalate_event" && result.eventNumber
+        ? `${result.created ? "Quality event created" : "Existing quality event"} · ${result.eventNumber}`
+        : confirmation);
       setRevision(value => value + 1);
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : "The change could not be saved.");
@@ -151,7 +155,7 @@ export function ProficiencyTestingWorkspace({ canManage }: { canManage: boolean 
           <ScheduleEvent program={program} catalog={data.catalog} save={save} />
         </fieldset>}
         {event && <EventWorkspace key={event.id + ":" + loadedRevision} event={event} catalog={data.catalog}
-          canManage={canManage} busy={locked} save={save} />}
+          canManage={canManage} canEscalate={data.canEscalate} busy={locked} save={save} />}
       </section>}
       {canManage && <CatalogSetup catalog={data.catalog} busy={locked} save={save} />}
     </>}
@@ -202,8 +206,8 @@ function ScheduleEvent({ program, catalog, save }: { program: PtProgram; catalog
   </form>;
 }
 
-function EventWorkspace({ event, catalog, canManage, busy, save }: {
-  event: PtEvent; catalog: LaboratoryCatalog; canManage: boolean; busy: boolean; save: Save;
+function EventWorkspace({ event, catalog, canManage, canEscalate, busy, save }: {
+  event: PtEvent; catalog: LaboratoryCatalog; canManage: boolean; canEscalate: boolean; busy: boolean; save: Save;
 }) {
   const [record, setRecord] = useState<PtEventRecord | null>(null);
   const [error, setError] = useState("");
@@ -226,14 +230,15 @@ function EventWorkspace({ event, catalog, canManage, busy, save }: {
     {!record && !error && <p role="status">Loading event record…</p>}
     {record && <>
       {record.submission && <div><h5>Reported result</h5><p>{record.submission.reportedResult}</p>
-        <time dateTime={record.submission.submittedAt}>{displayTime(record.submission.submittedAt)}</time></div>}
+        <time dateTime={record.submission.submittedAt}>{displayTime(record.submission.submittedAt)}</time><PtEvidenceLink eventId={event.id} evidence={record.submission.evidence} /></div>}
       {record.score && <div><h5>Provider score</h5>
         <p>{record.score.outcome === "SATISFACTORY" ? "Satisfactory" : "Unsatisfactory"}</p>
         <p>{record.score.scoreSummary}</p>
-        <time dateTime={record.score.scoredAt}>{displayTime(record.score.scoredAt)}</time></div>}
+        <time dateTime={record.score.scoredAt}>{displayTime(record.score.scoredAt)}</time><PtEvidenceLink eventId={event.id} evidence={record.score.evidence} /></div>}
       {record.followUps.length > 0 && <div><h5>Corrective follow-up</h5><ul>
         {record.followUps.map(item => <li key={item.id}>
           <time dateTime={item.recordedAt}>{displayTime(item.recordedAt)}</time> · {item.description}
+          <PtEvidenceLink eventId={event.id} evidence={item.evidence} />
         </li>)}
       </ul></div>}
       {record.actions.length > 0 && <details><summary>Event history</summary><ul>
@@ -241,6 +246,24 @@ function EventWorkspace({ event, catalog, canManage, busy, save }: {
           <time dateTime={item.createdAt}>{displayTime(item.createdAt)}</time> · {statuses[item.toStatus]} · {item.reason}
         </li>)}
       </ul></details>}
+      {record.qualityEvent && <div><h5>Linked quality event</h5><QaMeasurementFollowUp event={record.qualityEvent} /></div>}
+      {canEscalate && !record.qualityEvent && record.score?.outcome === "UNSATISFACTORY" &&
+        (status === "SCORED" || status === "CLOSED") && <details>
+          <summary>Escalate to a quality event</summary>
+          <form onSubmit={form => save(form, "escalate_event", "Quality event linked.", fields)}>
+            <fieldset disabled={busy}><legend>Escalate unsatisfactory proficiency testing</legend>
+              <label>Severity<select name="severity" required>
+                <option value="">Select severity</option>
+                <option value="LOW">Low</option>
+                <option value="MEDIUM">Medium</option>
+                <option value="HIGH">High</option>
+                <option value="CRITICAL">Critical</option>
+              </select></label>
+              <Field name="reason" maxLength={2000} multiline>Escalation reason</Field>
+              <button>Create and link quality event</button>
+            </fieldset>
+          </form>
+        </details>}
       {canManage && <>
         {ptEventTransitions(status, record).map(status => <details key={status}>
           <summary>{transitionLabels[status]}</summary>
@@ -252,15 +275,13 @@ function EventWorkspace({ event, catalog, canManage, busy, save }: {
             </fieldset>
           </form>
         </details>)}
-        {status === "OPEN" && <form onSubmit={form => save(form, "submit_result", "Reported result saved.", fields)}>
-          <fieldset disabled={busy}><legend>Record the reported result</legend>
+        {status === "OPEN" && <PtEvidenceForm busy={busy} legend="Record the reported result" label="Save reported result"
+          onSubmit={form => save(form, "submit_result", "Reported result saved.", fields)}>
             <Field name="reportedResult" maxLength={10000} multiline>Reported result</Field>
             <Field name="reason" maxLength={2000} multiline>Submission reason</Field>
-            <button>Save reported result</button>
-          </fieldset>
-        </form>}
-        {status === "SUBMITTED" && <form onSubmit={form => save(form, "score_event", "Provider score recorded.", fields)}>
-          <fieldset disabled={busy}><legend>Record provider score</legend>
+        </PtEvidenceForm>}
+        {status === "SUBMITTED" && <PtEvidenceForm busy={busy} legend="Record provider score" label="Save provider score"
+          onSubmit={form => save(form, "score_event", "Provider score recorded.", fields)}>
             <label>Outcome<select name="outcome" required>
               <option value="">Select an outcome</option>
               <option value="SATISFACTORY">Satisfactory</option>
@@ -268,20 +289,41 @@ function EventWorkspace({ event, catalog, canManage, busy, save }: {
             </select></label>
             <Field name="scoreSummary" maxLength={10000} multiline>Score summary</Field>
             <Field name="reason" maxLength={2000} multiline>Scoring reason</Field>
-            <button>Save provider score</button>
-          </fieldset>
-        </form>}
-        {status === "SCORED" && <form onSubmit={form => save(form, "add_follow_up", "Corrective follow-up recorded.", fields)}>
-          <fieldset disabled={busy}><legend>Document corrective follow-up</legend>
+        </PtEvidenceForm>}
+        {status === "SCORED" && <PtEvidenceForm busy={busy} legend="Document corrective follow-up" label="Save follow-up"
+          onSubmit={form => save(form, "add_follow_up", "Corrective follow-up recorded.", fields)}>
             {record.score?.outcome === "UNSATISFACTORY" && record.followUps.length === 0 &&
               <p>Document corrective follow-up before closing this unsatisfactory event.</p>}
             <Field name="description" maxLength={10000} multiline>Investigation and corrective follow-up</Field>
-            <button>Save follow-up</button>
-          </fieldset>
-        </form>}
+        </PtEvidenceForm>}
       </>}
     </>}
   </section>;
+}
+
+function PtEvidenceLink({ eventId, evidence }: { eventId: string; evidence?: PtEvidence | null }) {
+  if (!evidence) return null;
+  return <p>{evidence.available
+    ? <a href={`${ptEndpoint}/${eventId}/evidence/${evidence.id}`}>Download {evidence.name}</a>
+    : <>Evidence unavailable · {evidence.name}</>}</p>;
+}
+
+function PtEvidenceForm({ busy, legend, label, children, onSubmit }: {
+  busy: boolean; legend: string; label: string; children: ReactNode;
+  onSubmit: (event: FormEvent<HTMLFormElement>) => Promise<void>;
+}) {
+  const [pending, setPending] = useState(false);
+  return <form onSubmit={event => {
+    if (pending) { event.preventDefault(); return; }
+    void onSubmit(event);
+  }}>
+    <fieldset disabled={busy}><legend>{legend}</legend>
+      {children}
+      <GovernedEvidenceFilePicker domain="proficiency-testing" name="evidenceFileId"
+        disabled={busy} onAttachmentPendingChange={setPending} />
+      <button disabled={pending}>{label}</button>
+    </fieldset>
+  </form>;
 }
 
 function CatalogSetup({ catalog, busy, save }: { catalog: LaboratoryCatalog; busy: boolean; save: Save }) {

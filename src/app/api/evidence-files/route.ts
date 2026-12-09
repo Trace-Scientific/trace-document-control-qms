@@ -4,6 +4,7 @@ import { listAccreditationFiles } from "@/lib/audits/accreditation-files";
 import { listReviewEvidence } from "@/lib/audits/management-review-evidence";
 import { db } from "@/lib/db";
 import { listInventoryEvidence } from "@/lib/inventory/lot-evidence-policy";
+import { listPtEvidenceFiles } from "@/lib/laboratory/proficiency-testing-evidence";
 import { listValidationEvidence } from "@/lib/laboratory/validation-evidence";
 import { listRecordEvidence } from "@/lib/records/record-evidence-policy";
 import { authenticateRequest, AuthenticationRequiredError } from "@/lib/security/authenticated-request";
@@ -25,10 +26,10 @@ const allowedTypes = new Set([
 ]);
 const safeName = (name: string) => name.replace(/[^a-zA-Z0-9._-]+/g, "-").slice(0, 180) || "evidence";
 
-type EvidenceDomain = "personnel" | "training" | "quality" | "equipment" | "inventory" | "records" | "validation" | "management-review" | "accreditation";
+type EvidenceDomain = "personnel" | "training" | "quality" | "equipment" | "inventory" | "records" | "validation" | "management-review" | "accreditation" | "proficiency-testing";
 function getDomain(request: NextRequest): EvidenceDomain {
   const value = request.nextUrl.searchParams.get("domain");
-  if (value === "training" || value === "quality" || value === "equipment" || value === "inventory" || value === "records" || value === "validation" || value === "management-review" || value === "accreditation") return value;
+  if (value === "training" || value === "quality" || value === "equipment" || value === "inventory" || value === "records" || value === "validation" || value === "management-review" || value === "accreditation" || value === "proficiency-testing") return value;
   return "personnel";
 }
 function readPermission(domain: EvidenceDomain) {
@@ -36,7 +37,7 @@ function readPermission(domain: EvidenceDomain) {
   if (domain === "quality") return "quality_event.read";
   if (domain === "equipment") return "equipment.read";
   if (domain === "inventory") return "inventory.read";
-  if (domain === "validation") return "lab_test.read";
+  if (domain === "validation" || domain === "proficiency-testing") return "lab_test.read";
   if (domain === "management-review") return "management_review.read";
   if (domain === "accreditation") return "requirement_evidence.read";
   if (domain === "records") return "record.create";
@@ -47,7 +48,7 @@ function managePermission(domain: EvidenceDomain) {
   if (domain === "quality") return "quality_event.manage";
   if (domain === "equipment") return "equipment.manage";
   if (domain === "inventory") return "inventory.manage";
-  if (domain === "validation") return "lab_test.manage";
+  if (domain === "validation" || domain === "proficiency-testing") return "lab_test.manage";
   if (domain === "management-review") return "management_review.manage";
   if (domain === "accreditation") return "requirement_evidence.manage";
   if (domain === "records") return "record.create";
@@ -62,6 +63,7 @@ export async function GET(request: NextRequest) {
     const rows = domain === "records" ? await listRecordEvidence(context)
       : domain === "accreditation" ? await listAccreditationFiles(context.organizationId)
       : domain === "management-review" ? await listReviewEvidence(context.organizationId)
+      : domain === "proficiency-testing" ? await listPtEvidenceFiles(context.organizationId)
       : domain === "validation" ? await listValidationEvidence(context.organizationId)
       : domain === "inventory" ? await listInventoryEvidence(context)
       : await db.fileObject.findMany({
@@ -82,7 +84,7 @@ export async function POST(request: NextRequest) {
     const context = await authenticateRequest(request);
     const domain = getDomain(request);
     requireAuthorization(context, { organizationId: context.organizationId, permission: managePermission(domain) });
-    if ((domain === "validation" || domain === "management-review" || domain === "accreditation") && request.headers.get("origin") !== request.nextUrl.origin) {
+    if ((domain === "validation" || domain === "management-review" || domain === "accreditation" || domain === "proficiency-testing") && request.headers.get("origin") !== request.nextUrl.origin) {
       return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
     }
     const form = await request.formData();

@@ -2,6 +2,8 @@ import { NextRequest,NextResponse } from "next/server";
 import { z } from "zod";
 import { authenticateRequest,AuthenticationRequiredError } from "@/lib/security/authenticated-request";
 import { ProficiencyTestingError,ProficiencyTestingService } from "@/lib/laboratory/proficiency-testing";
+import { canEscalatePtEvent, escalatePtEvent } from "@/lib/laboratory/proficiency-testing-quality-event";
+import { QualityEventValidationError } from "@/lib/quality/events";
 import { evaluateAuthorization } from "@/lib/security/authorization";
 
 const service=new ProficiencyTestingService();
@@ -11,7 +13,8 @@ const schema=z.discriminatedUnion("action",[
   z.object({action:z.literal("transition_event"),proficiencyTestingEventId:z.string().uuid(),toStatus:z.enum(["OPEN","CANCELLED","CLOSED"]),reason:z.string().max(2000)}),
   z.object({action:z.literal("submit_result"),proficiencyTestingEventId:z.string().uuid(),reportedResult:z.string().max(10000),evidenceFileId:z.string().uuid().nullish(),reason:z.string().max(2000)}),
   z.object({action:z.literal("score_event"),proficiencyTestingEventId:z.string().uuid(),outcome:z.enum(["SATISFACTORY","UNSATISFACTORY"]),scoreSummary:z.string().max(10000),evidenceFileId:z.string().uuid().nullish(),reason:z.string().max(2000)}),
-  z.object({action:z.literal("add_follow_up"),proficiencyTestingEventId:z.string().uuid(),description:z.string().max(10000),evidenceFileId:z.string().uuid().nullish()})
+  z.object({action:z.literal("add_follow_up"),proficiencyTestingEventId:z.string().uuid(),description:z.string().max(10000),evidenceFileId:z.string().uuid().nullish()}),
+  z.object({ action: z.literal("escalate_event"), proficiencyTestingEventId: z.uuid(), severity: z.enum(["LOW","MEDIUM","HIGH","CRITICAL"]), reason: z.string().trim().min(1).max(2000) })
 ]);
 
 function reply(body: unknown, status = 200) {
@@ -32,7 +35,7 @@ export async function GET(request: NextRequest) {
     }
     if (request.nextUrl.searchParams.get("view") === "workspace") {
       const [programs, catalog] = await Promise.all([service.list(context, organizationId), service.catalog(context)]);
-      return reply({ data: { programs, catalog } });
+      return reply({ data: { programs, catalog, canEscalate: canEscalatePtEvent(context) } });
     }
     return reply({ data: await service.list(context, organizationId) });
   } catch (error) {
@@ -60,11 +63,16 @@ export async function POST(request: NextRequest) {
     if (input.action === "transition_event") return reply({ data: await service.transitionEvent(context, { ...input, organizationId }) });
     if (input.action === "submit_result") return reply({ data: await service.submitResult(context, { ...input, organizationId }) });
     if (input.action === "score_event") return reply({ data: await service.scoreEvent(context, { ...input, organizationId }) });
+    if (input.action === "escalate_event") {
+      if (!canEscalatePtEvent(context)) return reply({ error: "Access denied" }, 403);
+      const result = await escalatePtEvent(context, input.proficiencyTestingEventId, { severity: input.severity, reason: input.reason });
+      return reply({ data: result }, result.created ? 201 : 200);
+    }
     return reply({ data: await service.addFollowUp(context, { ...input, organizationId }) });
   } catch (error) {
     if (error instanceof AuthenticationRequiredError) return reply({ error: "Authentication required" }, 401);
     if (error instanceof z.ZodError || error instanceof SyntaxError) return reply({ error: "Invalid proficiency testing request" }, 422);
-    if (error instanceof ProficiencyTestingError) return reply({ error: error.message }, 409);
+    if (error instanceof ProficiencyTestingError || error instanceof QualityEventValidationError) return reply({ error: error.message }, 409);
     return reply({ error: "Proficiency testing operation failed" }, 500);
   }
 }
