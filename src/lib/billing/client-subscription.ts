@@ -69,7 +69,15 @@ export async function getClientSubscription(request:NextRequest){
  const storage=await tx.fileObject.aggregate({where:{organizationId:scope.organizationId},_sum:{sizeBytes:true}});
  const recordedStorageBytes=(storage._sum.sizeBytes??0n).toString();
  const usage={recordedStorageBytes,storageCountBasis:"ALL_FILE_OBJECT_RECORDS",activeUsers,...licenseCounts,activeSites,siteCapacity:subscriptions.length===1?subscriptions[0].includedSites:null,userCountBasis:"ACTIVE_PENDING_LOCKED_ORGANIZATION_USERS"};
- if(subscriptions.length!==1)return {subscription:null,usage,effectiveModules,availability:subscriptions.length?"AMBIGUOUS":"NO_CURRENT_CONTRACT",observedAt:at.toISOString()};
+ const amendments=await tx.$queryRaw<Array<{id:string;currentAllowance:number;requestedAllowance:number;currentRecurringCents:number;revisedRecurringCents:number;currency:string;cadence:string;effectiveAt:Date;activatedAt:Date|null}>>`
+ SELECT a."id",a."currentAllowance",a."requestedAllowance",a."currentRecurringCents",a."revisedRecurringCents",a."currency",a."cadence",a."effectiveAt",x."createdAt" AS "activatedAt"
+ FROM "SubscriptionSeatAmendment" a JOIN "Subscription" s ON s."id"=a."subscriptionId"
+ JOIN "SubscriptionSeatAmendmentDecision" d ON d."amendmentId"=a."id" AND d."decision"='APPROVED'
+ LEFT JOIN "SubscriptionSeatAmendmentActivation" x ON x."amendmentId"=a."id"
+ WHERE s."customerAccountId"=${scope.customerAccountId}::uuid
+ ORDER BY a."effectiveAt" DESC,a."id" LIMIT 100
+ `;
+ if(subscriptions.length!==1)return {subscription:null,usage,effectiveModules,amendments,availability:subscriptions.length?"AMBIGUOUS":"NO_CURRENT_CONTRACT",observedAt:at.toISOString()};
  const {id,...subscription}=subscriptions[0];
  const schedule=billingSchedule({...subscription,startsAt:subscription.startsAt.toISOString(),endsAt:subscription.endsAt?.toISOString()??null});
  const next=subscription.status==="ACTIVE"?schedule.periods.find(p=>p.baseAmountCents!==null&&new Date(p.scheduledAt)>=at):undefined;
@@ -84,6 +92,6 @@ export async function getClientSubscription(request:NextRequest){
  return {subscription:{...subscription,nextScheduledBillingDate:next?.scheduledAt??null,
  renewalDate:successor.length===1?successor[0].startsAt:successor.length===0?account[0]?.renewalAt??null:null,
  renewalDateSource:successor.length===1?"SUCCESSOR_CONTRACT":successor.length===0&&account[0]?.renewalAt?"CUSTOMER_ACCOUNT":null,scheduleComplete:schedule.complete},
- usage,effectiveModules,availability:"CURRENT_CONTRACT",observedAt:at.toISOString()};
+ usage,effectiveModules,amendments,availability:"CURRENT_CONTRACT",observedAt:at.toISOString()};
  });
 }
