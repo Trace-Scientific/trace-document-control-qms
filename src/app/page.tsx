@@ -31,6 +31,8 @@ import { db } from "@/lib/db";
 import { hashOpaqueToken } from "@/lib/security/crypto";
 import { validateSession } from "@/lib/security/session";
 import { workspaceVisibility } from "@/lib/security/workspace-visibility";
+import { filterLicensedPermissions } from "@/lib/security/module-entitlements";
+import { resolveCustomerEntitlement } from "@/lib/platform/subscriptions";
 
 export const dynamic = "force-dynamic";
 
@@ -57,14 +59,29 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   });
   if (!session || !validateSession(token, session).valid || session.user.status !== "ACTIVE") redirect("/login");
 
-  const permissionKeys = session.user.roles.flatMap(({ role }) => role.permissions.map(({ permission }) => permission.key));
+  const rawPermissionKeys = session.user.roles.flatMap(({ role }) => role.permissions.map(({ permission }) => permission.key));
+  const linked = session.scope === "LABORATORY" && (await db.$queryRaw<Array<{id:string}>>`
+    SELECT "id" FROM "CustomerAccount" WHERE "organizationId" = ${session.organizationId}::uuid LIMIT 1
+  `).length > 0;
+  const now = new Date();
+  const decisions = new Map<string, boolean>();
+  const entitled = async (feature: string) => {
+    if (!linked) return true;
+    if (!decisions.has(feature)) decisions.set(feature, (await resolveCustomerEntitlement(session.organizationId, feature, now)).entitled);
+    return decisions.get(feature) === true;
+  };
+  const permissionKeys = await filterLicensedPermissions(rawPermissionKeys, key => key, linked, entitled);
+  const trainingEntitled = await entitled("training");
+  const competencyEntitled = await entitled("competency");
+  const qualityEntitled = await entitled("quality_events");
+  const laboratoryEntitled = await entitled("laboratory_operations");
   const developmentPreview = process.env.DEPLOYMENT_TIER === "development-preview";
   const securityNavigation = process.env.QMS_MFA_ENROLLMENT_ENABLED === "true" && (
     <nav aria-label="Account security" style={{ padding: "0.75rem 1.5rem" }}>
       <a href="/settings/security">Set up authenticator security</a>
     </nav>
   );
-  if (permissionKeys.length === 0) {
+  if (rawPermissionKeys.length === 0 && trainingEntitled) {
     const [employee] = await db.$queryRaw<{ id: string }[]>`
       SELECT e."id"
       FROM "TrainingEmployeeUserLink" l
@@ -113,10 +130,10 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
         AND p.key IN ('lab_test.read', 'lab_test.manage', 'management_review.read', 'audit.read', 'accreditation.read', 'requirement_evidence.read')
     `
     : [];
-  const canReadLabTests = workspaceGrants.some(grant => grant.key === "lab_test.read");
-  const canManageLabTests = workspaceGrants.some(grant => grant.key === "lab_test.manage");
-  const canReadManagementReviews = workspaceGrants.some(grant => grant.key === "management_review.read");
-  const canReadAccreditation = workspaceGrants.some(grant => accreditationReadPermissions.includes(grant.key));
+  const canReadLabTests = laboratoryEntitled && workspaceGrants.some(grant => grant.key === "lab_test.read");
+  const canManageLabTests = laboratoryEntitled && workspaceGrants.some(grant => grant.key === "lab_test.manage");
+  const canReadManagementReviews = qualityEntitled && workspaceGrants.some(grant => grant.key === "management_review.read");
+  const canReadAccreditation = qualityEntitled && workspaceGrants.some(grant => accreditationReadPermissions.includes(grant.key));
   const visibility = workspaceVisibility(permissionKeys);
   const today = new Date().toISOString().slice(0, 10);
 
@@ -176,7 +193,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   const linkedId = (value: string | string[] | undefined) => z.uuid().safeParse(value).data?.toLowerCase();
   const linkedEvent = linkedId(destination.qualityEvent);
   const linkedReview = canReadManagementReviews ? linkedId(destination.managementReview) : undefined;
-  const linkedAudit = workspaceGrants.some(grant => grant.key === "audit.read") ? linkedId(destination.audit) : undefined;
+  const linkedAudit = canReadAccreditation && workspaceGrants.some(grant => grant.key === "audit.read") ? linkedId(destination.audit) : undefined;
   const linkedValidation = canReadLabTests ? linkedId(destination.validationProject) : undefined;
   const linkedPt = canReadLabTests ? linkedId(destination.ptEvent) : undefined;
   const quality = visibility.qualityEventManagement ? (
@@ -267,7 +284,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
               id: "my-training",
               label: "My training",
               description: "Your assignments, approved lessons, and completion history.",
-              content: <MyTrainingWorkspace />,
+              content: trainingEntitled ? <MyTrainingWorkspace /> : null,
             },
             {
               id: "training",
@@ -279,7 +296,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
               id: "competency",
               label: "Competency",
               description: "Programs, assessments, qualification status, and reassessment tracking.",
-              content: visibility.trainingManagement ? <CompetencyManagementWorkspace canManage={visibility.trainingManage} canManageEvaluators={visibility.trainingManage && visibility.personnelManage} today={today} /> : null,
+              content: competencyEntitled && visibility.trainingManagement ? <CompetencyManagementWorkspace canManage={visibility.trainingManage} canManageEvaluators={visibility.trainingManage && visibility.personnelManage} today={today} /> : null,
             },
           ],
         },
@@ -344,9 +361,9 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
       {securityNavigation}
       {qaGrants.length===1 && <nav aria-label="Quality assurance" className="client-billing-navigation"><a href="/qa">Quality Assurance Program</a></nav>}
       {billingGrants.length===1 && <nav aria-label="Customer billing" className="client-billing-navigation"><a href="/billing">Billing &amp; subscription</a></nav>}
-      <nav aria-label="Employee training" style={{ padding: "0.75rem 1.5rem" }}>
+      {trainingEntitled && <nav aria-label="Employee training" style={{ padding: "0.75rem 1.5rem" }}>
         <a href="/my-training">My Training — view my assigned courses</a>
-      </nav>
+      </nav>}
       <DocumentControlDashboard
         developmentPreview={developmentPreview}
         operationalWorkspaces={operationalWorkspaces}
