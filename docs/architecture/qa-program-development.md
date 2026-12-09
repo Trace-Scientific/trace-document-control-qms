@@ -22,3 +22,7 @@ The trust boundary is the measurement history endpoint. It omits the quality-rec
 The dashboard reads up to 100 recent programs for the selected program type. Each row counts only indicators defined directly on that program. An annual program and its monthly child programs therefore remain separate rows. An active period is an approved program containing the current UTC date. An in-review program past its end date is identified by the elapsed period, since review due dates have no separate field.
 
 The dashboard counts measurements recorded with no data separately from indicators with zero recorded measurements. Individual reporting-period gaps are not inferred from an indicator's frequency. Linked event and CAPA counts require organization-scoped Quality Event read access. Indicator history groups observations by end month, quarter or year and preserves the original numerator, denominator and classification.
+
+## Periodic QA summary export
+
+The QA plan workspace can export a CSV summary for the full program or a date range inside it. This supports monthly, quarterly and annual summaries using the laboratory's program dates. A range includes measurements whose end date falls within it. Event and CAPA status reflects the time of export. The export requires `qa.read` and `report.export`, applies the usual Quality Event read gate, and records the program, selected dates, included scope and output SHA-256 in the audit trail. This live performance summary is separate from finalized inspection evidence and signed management review.

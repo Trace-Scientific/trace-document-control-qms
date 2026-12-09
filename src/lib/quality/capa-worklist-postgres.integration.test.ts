@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { exportQaPerformance, qaReportPeriod } from "../qa/performance-report";
 import { listQaPerformance } from "../qa/performance";
 import { listQaMeasurements, recordQaMeasurement } from "../qa/measurement-records";
 import { initiateQaMeasurementQualityEvent } from "../qa/measurement-quality-event";
@@ -110,7 +111,7 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     };
     const [plan] = await db.$queryRaw<{ id: string }[]>`
       INSERT INTO "QaPlan" ("organizationId", "planNumber", title, "periodStart", "periodEnd", "ownerUserId", "createdByUserId", status)
-      VALUES (${organizationId}::uuid, 'QA-1', 'Synthetic QA', '2020-01-01', '2020-12-31', ${ownerId}::uuid, ${ownerId}::uuid, 'APPROVED')
+      VALUES (${organizationId}::uuid, 'QA-1', '=Synthetic QA', '2020-01-01', '2020-12-31', ${ownerId}::uuid, ${ownerId}::uuid, 'APPROVED')
       RETURNING id
     `;
     const [indicator] = await db.$queryRaw<{ id: string }[]>`
@@ -176,6 +177,32 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     }, indicator.id)).resolves.toMatchObject([{ id: measurement.id, qualityEvent: null }]);
     await expect(listQaMeasurements({ ...context, organizationId: other.organizationId, userId: other.ownerId }, indicator.id))
       .resolves.toEqual([]);
+
+    const exportGrant = { permission: "report.export", scopeType: "ORGANIZATION", scopeId: null } as const;
+    const reportingContext = { ...context, grants: [...context.grants, exportGrant] };
+    const period = { start: "2020-01-01", end: "2020-03-31" };
+    await expect(exportQaPerformance(context, plan.id, period)).rejects.toThrow();
+    const report = await exportQaPerformance(reportingContext, plan.id, period);
+    expect(report?.filename).toBe("qa-performance-2020-01-01-2020-03-31.csv");
+    expect(report?.csv).toContain("'=Synthetic QA");
+    expect(report?.csv).toContain("2020-03-31");
+    const audit = await db.auditEvent.findFirst({ where: {
+      organizationId, entityId: plan.id, action: "QA_PERFORMANCE_EXPORTED_CSV",
+    } });
+    expect(audit?.metadata).toMatchObject({
+      periodStart: period.start, periodEnd: period.end, includesQualityEvents: true,
+      sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
+    expect(await exportQaPerformance({ ...qaOnly, grants: [...qaOnly.grants, exportGrant] }, plan.id, period))
+      .toMatchObject({ csv: expect.stringContaining("Restricted") });
+    await expect(exportQaPerformance(reportingContext, plan.id, { start: "2020-02-01", end: "2020-02-29" }))
+      .resolves.toMatchObject({ csv: expect.stringContaining("2020-02-29") });
+    await expect(listQaPerformance(context, null, "2026-12-08", { planId: plan.id, start: "2020-02-01", end: "2020-02-29" }))
+      .resolves.toMatchObject([{ outsideLimit: 0, indicatorsWithoutMeasurements: 1, quality: { openEvents: 0, completedActions: 0 } }]);
+    expect(qaReportPeriod.safeParse({ start: "2020-02-30", end: "2020-03-31" }).success).toBe(false);
+    await expect(exportQaPerformance(reportingContext, plan.id, { start: "2019-01-01", end: "2020-03-31" })).resolves.toBeNull();
+    await expect(exportQaPerformance({ ...reportingContext, organizationId: other.organizationId, userId: other.ownerId }, plan.id, period))
+      .resolves.toBeNull();
   });
 
   it("returns all recorded checks newest first only for the requested event and tenant", async () => {

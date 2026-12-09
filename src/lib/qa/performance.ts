@@ -23,18 +23,30 @@ export type QaPerformanceRow = {
   quality: { openEvents: number; openActions: number; overdueActions: number; completedActions: number } | null;
 };
 
-export async function listQaPerformance(context: AuthorizationContext, periodType: QaPeriodType | null, today: string) {
+type ReportPeriod = { planId: string; start: string; end: string };
+
+export async function listQaPerformance(
+  context: AuthorizationContext,
+  periodType: QaPeriodType | null,
+  today: string,
+  report?: ReportPeriod,
+  client: Prisma.TransactionClient = db,
+) {
   authorizeQa(context, "qa.read");
   const canReadQuality = evaluateAuthorization(context, {
     organizationId: context.organizationId, permission: "quality_event.read",
   }).allowed;
   const typeFilter = periodType ? Prisma.sql`AND "periodType" = ${periodType}` : Prisma.empty;
 
-  return db.$queryRaw<QaPerformanceRow[]>(Prisma.sql`
+  const planFilter = report ? Prisma.sql`AND id = ${report.planId}::uuid
+    AND "periodStart" <= ${report.start}::date AND "periodEnd" >= ${report.end}::date` : Prisma.empty;
+  const measurementFilter = report ? Prisma.sql`AND m."periodEnd" BETWEEN ${report.start}::date AND ${report.end}::date` : Prisma.empty;
+
+  return client.$queryRaw<QaPerformanceRow[]>(Prisma.sql`
     WITH plans AS (
       SELECT "organizationId", id, "planNumber", title, "periodType", "periodStart", "periodEnd", status
       FROM "QaPlan"
-      WHERE "organizationId" = ${context.organizationId}::uuid ${typeFilter}
+      WHERE "organizationId" = ${context.organizationId}::uuid ${typeFilter} ${planFilter}
       ORDER BY "periodStart" DESC, id
       LIMIT 100
     )
@@ -53,7 +65,7 @@ export async function listQaPerformance(context: AuthorizationContext, periodTyp
         count(*) FILTER (WHERE m.id IS NULL)::int AS "indicatorsWithoutMeasurements"
       FROM "QaIndicator" indicator
       LEFT JOIN "QaMeasurement" m
-        ON m."organizationId" = indicator."organizationId" AND m."indicatorId" = indicator.id
+        ON m."organizationId" = indicator."organizationId" AND m."indicatorId" = indicator.id ${measurementFilter}
       WHERE indicator."organizationId" = plan."organizationId" AND indicator."planId" = plan.id
     ) performance
     ${canReadQuality ? Prisma.sql`
@@ -67,7 +79,7 @@ export async function listQaPerformance(context: AuthorizationContext, periodTyp
         FROM (
           SELECT DISTINCT link."organizationId", link."eventId"
           FROM "QaIndicator" indicator
-          JOIN "QaMeasurement" m ON m."organizationId" = indicator."organizationId" AND m."indicatorId" = indicator.id
+          JOIN "QaMeasurement" m ON m."organizationId" = indicator."organizationId" AND m."indicatorId" = indicator.id ${measurementFilter}
           JOIN "QualityEventSystemTrigger" link ON link."organizationId" = m."organizationId"
             AND link."sourceSystem" = ${QA_MEASUREMENT_SOURCE} AND link."sourceKey" = m.id::text
           WHERE indicator."organizationId" = plan."organizationId" AND indicator."planId" = plan.id
