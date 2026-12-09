@@ -43,7 +43,7 @@ export class ManagementReviewService {
     inputType: InputType;
     summary: string;
     evidenceFileId?: string | null;
-    qaSource?: { planId: string; start: string; end: string; digest: string };
+    qaSource?: { planId: string; start: string; end: string; digest: string; includesQualityEvents: boolean };
   }) {
     const [row] = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
       INSERT INTO "ManagementReviewInput" ("organizationId", "managementReviewId", "inputType", summary, "evidenceFileId", "recordedByUserId")
@@ -120,7 +120,7 @@ export class ManagementReviewService {
       const recorded = await this.writeInput(tx, context, {
         managementReviewId: input.managementReviewId, inputType: "QUALITY_METRICS",
         summary: `${summary}\nCaptured ${today} UTC.`,
-        qaSource: { planId: row.id, start: input.start, end: input.end, digest },
+        qaSource: { planId: row.id, start: input.start, end: input.end, digest, includesQualityEvents: row.quality !== null },
       });
       return { ...recorded, created: true };
     });

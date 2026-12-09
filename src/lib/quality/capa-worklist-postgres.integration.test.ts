@@ -1,6 +1,7 @@
 import { ManagementReviewService } from "../audits/management-reviews";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { exportQaInspectionEvidence } from "../qa/inspection-evidence";
 import { exportQaPerformance, qaReportPeriod } from "../qa/performance-report";
 import { listQaPerformance } from "../qa/performance";
 import { listQaMeasurements, recordQaMeasurement } from "../qa/measurement-records";
@@ -127,7 +128,7 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
       outsideLimit: 0, noData: 0, quality: { openEvents: 0, openActions: 0, overdueActions: 0, completedActions: 0 },
     }]);
     const measurement = await recordQaMeasurement(context, indicator.id, {
-      periodStart: "2020-01-01", periodEnd: "2020-01-31", numerator: 4, denominator: null, sourceNote: "Synthetic log",
+      periodStart: "2020-01-01", periodEnd: "2020-01-31", numerator: 4, denominator: null, sourceNote: "Synthetic log <script>alert(1)</script>",
     });
     await expect(listQaMeasurements(context, indicator.id)).resolves.toMatchObject([{ id: measurement.id, qualityEvent: null }]);
     const event = await initiateQaMeasurementQualityEvent(context, measurement.id, { severity: "HIGH", reason: "Investigate exceptions" });
@@ -240,6 +241,31 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     });
     await expect(management.listOpenReviewsForQa(reviewContext)).resolves.toEqual([]);
     await expect(management.addQaPerformanceInput(reviewContext, input)).rejects.toThrow("before review completion");
+
+    const reviewReadGrant = { permission: "management_review.read", scopeType: "ORGANIZATION", scopeId: null } as const;
+    const evidenceContext = { ...reportingContext, grants: [...reportingContext.grants, reviewReadGrant] };
+    const evidence = await exportQaInspectionEvidence(evidenceContext, plan.id);
+    expect(evidence?.html).toContain("Incomplete instructions");
+    expect(evidence?.html).toContain("QA audit and approval history");
+    expect(evidence?.html).toContain("MR-1");
+    expect(evidence?.html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+    expect(evidence?.html).not.toContain("<script>");
+    const restricted = await exportQaInspectionEvidence({
+      ...qaOnly, grants: [...qaOnly.grants, exportGrant, reviewReadGrant],
+    }, plan.id);
+    expect(restricted?.html).not.toContain(event.eventNumber);
+    expect(restricted?.html).not.toContain("MR-1");
+    expect(restricted?.html).not.toContain("Incomplete instructions");
+    await expect(exportQaInspectionEvidence(context, plan.id)).rejects.toThrow();
+    await expect(exportQaInspectionEvidence({
+      ...evidenceContext, organizationId: other.organizationId, userId: other.ownerId,
+    }, plan.id)).resolves.toBeNull();
+    const evidenceAudit = await db.auditEvent.findFirst({ where: {
+      organizationId, entityId: plan.id, action: "QA_INSPECTION_EVIDENCE_EXPORTED",
+    }, orderBy: { occurredAt: "asc" } });
+    expect(evidenceAudit?.metadata).toMatchObject({
+      includeQuality: true, includeReviews: true, measurements: 1, sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
   });
 
   it("returns all recorded checks newest first only for the requested event and tenant", async () => {

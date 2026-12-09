@@ -30,3 +30,7 @@ The QA plan workspace can export a CSV summary for the full program or a date ra
 ## Management review input
 
 Authorized staff can record an approved or closed QA program's period summary as a Quality Metrics input on an existing planned or in-progress management review. The recorded input is a point-in-time summary attributed to its QA program and reporting period in the audit trail. QA read and management review management are required. A caller with organization-scoped Quality Event read can contribute aggregate event and CAPA counts; restricted detail, evidence and personnel records remain in their source workspaces. A retry with the same summary returns the existing input. An updated summary can be recorded while the review remains open.
+
+## Inspection evidence
+
+The inspection HTML download is a point-in-time, read-only evidence summary for approved or closed programs. It includes plan objectives and indicator definitions, measurements with their original source notes, QA audit and approval history, and authorized Quality Event, CAPA and management review records. Binary attachments and their originals remain in their source workspaces. A management review input containing Quality Event counts is excluded when the exporter lacks Quality Event read access. Each export records the plan version, included scopes, measurement count and SHA-256 of the file. The exported file can be printed or saved locally from a browser.
