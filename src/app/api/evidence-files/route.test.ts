@@ -86,6 +86,7 @@ describe("Record creation evidence", () => {
 describe.each([
   { domain: "validation", read: "lab_test.read", manage: "lab_test.manage" },
   { domain: "management-review", read: "management_review.read", manage: "management_review.manage" },
+  { domain: "accreditation", read: "requirement_evidence.read", manage: "requirement_evidence.manage" },
 ])("$domain evidence", ({ domain, read, manage }) => {
   const evidenceUrl = "https://qms.example.test/api/evidence-files?domain=" + domain;
 

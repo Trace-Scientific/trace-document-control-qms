@@ -9,7 +9,7 @@ type EvidenceFile = {
   sha256: string;
   status: string;
 };
-type EvidenceDomain = "personnel" | "training" | "quality" | "equipment" | "inventory" | "records" | "validation" | "management-review";
+type EvidenceDomain = "personnel" | "training" | "quality" | "equipment" | "inventory" | "records" | "validation" | "management-review" | "accreditation";
 
 const ACCEPTED = ".pdf,.doc,.docx,.xls,.xlsx,.jpg,.jpeg,.png,.tif,.tiff,.txt,.csv";
 const SCAN_REFRESH_MS = 15_000;

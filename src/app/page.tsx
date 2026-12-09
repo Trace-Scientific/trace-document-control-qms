@@ -1,3 +1,4 @@
+import { AccreditationWorkspace } from "@/components/accreditation-workspace";
 import { ManagementReviewWorkspace } from "@/components/management-review-workspace";
 import { EquipmentOperationsWorkspace } from "@/components/equipment-operations-workspace";
 import { ValidationProjectWorkspace } from "@/components/validation-project-workspace";
@@ -99,20 +100,23 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
     WHERE u.id=${session.userId}::uuid AND u."organizationId"=${session.organizationId}::uuid
     AND u.status='ACTIVE' AND o.active=true AND ur."scopeType"='ORGANIZATION' AND ur."scopeId" IS NULL AND p.key='qa.read' LIMIT 1
   ` : [];
+  const accreditationReadPermissions = ["audit.read", "accreditation.read", "requirement_evidence.read"];
   const workspaceGrants = session.scope === "LABORATORY" &&
-    (permissionKeys.includes("lab_test.read") || permissionKeys.includes("management_review.read"))
+    (permissionKeys.includes("lab_test.read") || permissionKeys.includes("management_review.read") ||
+      accreditationReadPermissions.some(permission => permissionKeys.includes(permission)))
     ? await db.$queryRaw<{ key: string }[]>`
       SELECT DISTINCT p.key FROM "UserRole" ur
       JOIN "RolePermission" rp ON rp."roleId" = ur."roleId"
       JOIN "Permission" p ON p.id = rp."permissionId"
       WHERE ur."userId" = ${session.userId}::uuid AND ur."organizationId" = ${session.organizationId}::uuid
         AND ur."scopeType" = 'ORGANIZATION' AND ur."scopeId" IS NULL
-        AND p.key IN ('lab_test.read', 'lab_test.manage', 'management_review.read')
+        AND p.key IN ('lab_test.read', 'lab_test.manage', 'management_review.read', 'audit.read', 'accreditation.read', 'requirement_evidence.read')
     `
     : [];
   const canReadLabTests = workspaceGrants.some(grant => grant.key === "lab_test.read");
   const canManageLabTests = workspaceGrants.some(grant => grant.key === "lab_test.manage");
   const canReadManagementReviews = workspaceGrants.some(grant => grant.key === "management_review.read");
+  const canReadAccreditation = workspaceGrants.some(grant => accreditationReadPermissions.includes(grant.key));
   const visibility = workspaceVisibility(permissionKeys);
   const today = new Date().toISOString().slice(0, 10);
 
@@ -271,7 +275,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
         {
           id: "quality",
           label: "Quality",
-          description: "Quality events and management reviews.",
+          description: "Quality events, management reviews, audits, and accreditation evidence.",
           sections: [
             { id: "quality-events", label: "Quality events", description: "Quality-event management and trending.", content: quality },
             {
@@ -279,6 +283,12 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
               label: "Management review",
               description: "Review inputs, decisions, and follow-up actions.",
               content: canReadManagementReviews ? <ManagementReviewWorkspace /> : null,
+            },
+            {
+              id: "audits-accreditation",
+              label: "Audits & accreditation evidence",
+              description: "Audit findings, mapped evidence, and requirement coverage.",
+              content: canReadAccreditation ? <AccreditationWorkspace /> : null,
             },
           ],
         },

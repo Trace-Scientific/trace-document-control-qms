@@ -13,6 +13,7 @@ export async function downloadAuditedEvidence(
   context: { organizationId: string; userId: string },
   file: { id: string; storageKey: string; sha256: string; originalName: string },
   metadata: { evidenceDomain: "QUALITY"; qualityEventId: string } |
+    { evidenceDomain: "ACCREDITATION"; accreditationRequirementId: string; requirementEvidenceId: string } |
     { evidenceDomain: "MANAGEMENT-REVIEW"; managementReviewId: string; managementReviewInputId: string } |
     { evidenceDomain: "VALIDATION"; validationProjectId: string; validationResultId: string } |
     { evidenceDomain: "INVENTORY"; materialLotId: string; acceptanceCertificateId?: string },

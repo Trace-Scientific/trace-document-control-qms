@@ -1,3 +1,8 @@
+import { AuditAccreditationService } from "../audits/accreditation";
+import { getAuditRecord, listAccreditationWork, listProgramRequirements } from "../audits/accreditation-records";
+import { exportAccreditationCoverage } from "../audits/accreditation-coverage-export";
+import { RequirementEvidenceService } from "../audits/requirement-evidence";
+import { findAccreditationFile } from "../audits/accreditation-files";
 import { getManagementReview, listManagementReviews, listManagementReviewOwners } from "../audits/management-review-records";
 import { findReviewInputEvidence, listReviewEvidence } from "../audits/management-review-evidence";
 import { ManagementReviewService } from "../audits/management-reviews";
@@ -333,6 +338,87 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     const outsider = { ...context, organizationId: other.organizationId, userId: other.ownerId };
     await expect(getManagementReview(outsider, review.id)).resolves.toBeNull();
     await expect(findReviewInputEvidence(outsider, review.id, input.id)).resolves.toBeNull();
+  });
+
+  it("maps scanned accreditation evidence and closes linked findings before completing the audit", async () => {
+    const { organizationId, ownerId } = await createTenant();
+    const other = await createTenant();
+    const scope = { scopeType: "ORGANIZATION" as const, scopeId: null };
+    const context: AuthorizationContext = { organizationId, userId: ownerId, userState: "ACTIVE",
+      grants: ["audit.read", "audit.manage", "accreditation.read", "accreditation.manage",
+        "requirement_evidence.read", "requirement_evidence.manage", "report.export"]
+        .map(permission => ({ ...scope, permission })) };
+    const audits = new AuditAccreditationService();
+    const evidence = new RequirementEvidenceService();
+    const data = { organizationId };
+    const program = await audits.createProgram(context, { ...data, programCode: "ACC-1", name: "Synthetic program", authorityName: "Internal" });
+    const programId = program.id;
+    const requirement = await audits.addRequirement(context, { ...data, accreditationProgramId: programId,
+      requirementCode: "R-1", title: "=Synthetic title", requirementText: "Synthetic evidence requirement" });
+    const requirementId = requirement.id;
+    const foreignProgram = await audits.createProgram(context, { ...data, programCode: "ACC-2", name: "Different program", authorityName: "Internal" });
+    const foreignRequirement = await audits.addRequirement(context, { ...data, accreditationProgramId: foreignProgram.id,
+      requirementCode: "R-2", title: "Different requirement", requirementText: "Separate program scope" });
+    const audit = await audits.createAudit(context, { ...data, auditNumber: "AUD-1", title: "Synthetic audit",
+      scope: "Synthetic requirement review", accreditationProgramId: programId });
+    const auditFields = { ...data, auditId: audit.id };
+    await expect(listProgramRequirements(context, programId)).resolves.toMatchObject([{ id: requirementId }]);
+    const auditOnly = { ...context, grants: [{ ...scope, permission: "audit.read" }] };
+    await expect(listAccreditationWork(auditOnly)).resolves.toMatchObject({ programs: [], audits: [{ id: audit.id }] });
+    await expect(getAuditRecord(auditOnly, audit.id)).resolves.toMatchObject({ programName: null, requirements: [] });
+    const finding = { ...auditFields, findingNumber: "F-1", severity: "MINOR" as const, description: "Synthetic finding" };
+    await expect(audits.addFinding(context, finding)).rejects.toThrow(/IN_PROGRESS/);
+    await audits.transitionAudit(context, { ...auditFields, toStatus: "IN_PROGRESS", reason: "Audit started" });
+    await expect(audits.addFinding(context, { ...finding, requirementId: foreignRequirement.id })).rejects.toThrow(/belong to the audit/);
+    const opened = await audits.addFinding(context, { ...finding, requirementId });
+    const complete = { ...auditFields, toStatus: "COMPLETED" as const, reason: "Findings resolved" };
+    await expect(audits.transitionAudit(context, complete)).rejects.toThrow(/findings remain open/);
+    const findingFields = { ...data, auditFindingId: opened.id };
+    await expect(audits.transitionFinding(context, { ...findingFields, toStatus: "CLOSED", reason: "Bypass review" })).rejects.toThrow(/unavailable/);
+    await audits.transitionFinding(context, { ...findingFields, toStatus: "UNDER_REVIEW", reason: "Review opened" });
+    await audits.transitionFinding(context, { ...findingFields, toStatus: "CLOSED", reason: "Evidence checked" });
+    await audits.transitionAudit(context, complete);
+    await expect(getAuditRecord(context, audit.id)).resolves.toMatchObject({
+      status: "COMPLETED", findings: [{ status: "CLOSED", requirementCode: "R-1",
+        history: [{ reason: "Evidence checked" }, { reason: "Review opened" }] }],
+    });
+
+    const file = await db.fileObject.create({ data: {
+      ...data, uploadedByUserId: ownerId, storageKey: "synthetic-accreditation-evidence",
+      originalName: "Evidence.txt", mimeType: "text/plain", sizeBytes: 12, sha256: "a".repeat(64),
+    } });
+    await db.auditEvent.create({ data: {
+      ...data, actorUserId: ownerId, entityType: "FileObject", entityId: file.id,
+      action: "EVIDENCE_FILE_UPLOADED_PENDING_SCAN", newHash: file.sha256, metadata: { evidenceDomain: "ACCREDITATION" },
+    } });
+    const mapping = { ...data, accreditationRequirementId: requirementId, evidenceType: "RECORD" as const,
+      description: "Synthetic record", evidenceFileId: file.id };
+    await expect(evidence.addEvidence(context, mapping)).rejects.toThrow(/passed malware scanning/);
+    await db.fileObject.update({ where: { id: file.id }, data: { status: "AVAILABLE" } });
+    await evidence.addEvidence(context, { ...mapping, expiresAt: "2020-01-01T00:00:00Z" });
+    await evidence.addEvidence(context, { ...mapping, effectiveAt: "2099-01-01T00:00:00Z" });
+    const assessment = { ...data, accreditationRequirementId: requirementId, outcome: "COMPLIANT" as const, rationale: "Reviewed" };
+    await expect(evidence.assessRequirement(context, assessment)).rejects.toThrow(/current, available evidence/);
+    const mapped = await evidence.addEvidence(context, mapping);
+    await evidence.assessRequirement(context, assessment);
+    await expect(evidence.listCoverage(context, { ...data, accreditationProgramId: programId })).resolves.toMatchObject([
+      { id: requirementId, currentEvidenceCount: 1, evidenceCount: 3, latestOutcome: "COMPLIANT" },
+    ]);
+    await expect(evidence.detail(context, requirementId)).resolves.toMatchObject({
+      evidence: expect.arrayContaining([{ id: mapped.id, state: "CURRENT", file: { name: file.originalName, available: true },
+        evidenceType: "RECORD", description: "Synthetic record", effectiveAt: null, expiresAt: null }]),
+      assessments: [{ outcome: "COMPLIANT" }],
+    });
+    await expect(findAccreditationFile(context, requirementId, mapped.id)).resolves.toMatchObject({ id: file.id });
+    await expect(findAccreditationFile(context, foreignRequirement.id, mapped.id)).resolves.toBeNull();
+    const outsider = { ...context, organizationId: other.organizationId, userId: other.ownerId };
+    await expect(evidence.detail(outsider, requirementId)).resolves.toBeNull();
+    await expect(getAuditRecord(outsider, audit.id)).resolves.toBeNull();
+    await expect(exportAccreditationCoverage(outsider, programId)).resolves.toBeNull();
+    const report = await exportAccreditationCoverage(context, programId);
+    expect(report?.csv).toContain("'=Synthetic title");
+    const exportAudit = await db.auditEvent.findFirst({ where: { ...data, entityId: programId, action: "ACCREDITATION_COVERAGE_EXPORTED" } });
+    expect(exportAudit?.metadata).toMatchObject({ requirementCount: 1, sha256: expect.stringMatching(/^[a-f0-9]{64}$/) });
   });
 
   it("returns all recorded checks newest first only for the requested event and tenant", async () => {

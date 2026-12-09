@@ -1,0 +1,373 @@
+"use client";
+
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { GovernedEvidenceFilePicker } from "@/components/governed-evidence-file-picker";
+import {
+  allowedAuditTransitions, allowedFindingTransitions, assessmentOutcomes, evidenceTypes, findingSeverities,
+  type AccreditationProgram, type AuditRecord, type AuditSummary, type Requirement,
+  type RequirementCoverage, type RequirementEvidenceRecord,
+} from "@/lib/audits/accreditation-workspace";
+
+const auditEndpoint = "/api/audits/accreditation";
+const evidenceEndpoint = "/api/audits/requirement-evidence";
+const statuses = {
+  PLANNED: "Planned", IN_PROGRESS: "In progress", COMPLETED: "Completed", CANCELLED: "Cancelled",
+  OPEN: "Open", UNDER_REVIEW: "Under review", CLOSED: "Closed",
+};
+const outcomes = {
+  NOT_ASSESSED: "Not assessed", COMPLIANT: "Compliant", PARTIALLY_COMPLIANT: "Partially compliant", NONCOMPLIANT: "Noncompliant",
+};
+const evidenceLabels = {
+  POLICY: "Policy", PROCEDURE: "Procedure", RECORD: "Record", REPORT: "Report",
+  AUDIT_EVIDENCE: "Audit evidence", MANAGEMENT_REVIEW: "Management review", OTHER: "Other",
+};
+const evidenceStates = { CURRENT: "Current", EXPIRED: "Expired", FUTURE: "Not yet effective", UNAVAILABLE: "File unavailable" };
+const severities = { OBSERVATION: "Observation", MINOR: "Minor", MAJOR: "Major", CRITICAL: "Critical" };
+const time = (value: string) => new Date(value).toLocaleString();
+
+type Permissions = {
+  auditRead: boolean; auditManage: boolean; programRead: boolean; programManage: boolean;
+  evidenceRead: boolean; evidenceManage: boolean; reportExport: boolean;
+};
+type Worklist = { programs: AccreditationProgram[]; audits: AuditSummary[]; permissions: Permissions };
+type Save = (event: FormEvent<HTMLFormElement>, operation: string, notice: string, options?: {
+  fields?: Record<string, string>; endpoint?: string;
+}) => Promise<void>;
+
+async function request<T>(url: string, options?: RequestInit): Promise<T> {
+  const response = await fetch(url, { ...options, cache: "no-store" });
+  const payload = await response.json();
+  if (!response.ok) throw new Error(payload.error ?? "Accreditation request failed.");
+  return payload.data;
+}
+
+function useRecords<T>(url: string, revision: number) {
+  const [record, setRecord] = useState<{ url: string; revision: number; data?: T; error?: string }>();
+  const current = record?.url === url ? record : undefined;
+  useEffect(() => {
+    if (!url) return;
+    const controller = new AbortController();
+    request<T>(url, { signal: controller.signal })
+      .then(data => { if (!controller.signal.aborted) setRecord({ url, revision, data }); })
+      .catch(error => { if (!controller.signal.aborted) setRecord({ url, revision, error: error.message }); });
+    return () => controller.abort();
+  }, [url, revision]);
+  return { data: current?.data, error: current?.error, loading: Boolean(url) && current?.revision !== revision };
+}
+
+function LoadState({ loading, error }: { loading: boolean; error?: string }) {
+  return <>{loading && <p role="status">Loading records…</p>}{error && <p role="alert">{error}</p>}</>;
+}
+
+function Field({ name, maxLength, children, multiline }: {
+  name: string; maxLength: number; children: ReactNode; multiline?: boolean;
+}) {
+  return <label>{children}{multiline
+    ? <textarea name={name} maxLength={maxLength} rows={3} required />
+    : <input name={name} maxLength={maxLength} required />}</label>;
+}
+
+export function AccreditationWorkspace() {
+  const [revision, setRevision] = useState(0);
+  const [programId, setProgramId] = useState("");
+  const [auditId, setAuditId] = useState("");
+  const [requirementId, setRequirementId] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const saving = useRef(false);
+  const work = useRecords<Worklist>(auditEndpoint, revision);
+  const selectedProgram = work.data?.programs.find(program => program.id === programId);
+  const selectedAudit = work.data?.audits.find(audit => audit.id === auditId);
+  const locked = busy || work.loading;
+
+  const save: Save = async (event, operation, message, options = {}) => {
+    event.preventDefault();
+    if (saving.current || locked) return;
+    const form = event.currentTarget;
+    const { scheduledStartAt, effectiveAt, expiresAt, ...values } = Object.fromEntries(new FormData(form));
+    const localInstant = (value: FormDataEntryValue | undefined) => typeof value === "string" && value
+      ? new Date(value).toISOString() : undefined;
+    const fields = Object.fromEntries(Object.entries(values).filter(([, value]) => value !== ""));
+    saving.current = true;
+    setBusy(true);
+    setError(""); setNotice("");
+    try {
+      const result = await request<{ id?: string }>(options.endpoint ?? auditEndpoint, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...fields, ...options.fields, operation, scheduledStartAt: localInstant(scheduledStartAt),
+          effectiveAt: localInstant(effectiveAt), expiresAt: localInstant(expiresAt) }),
+      });
+      form.reset();
+      if (result.id && operation === "create-program") { setProgramId(result.id); setRequirementId(""); }
+      if (result.id && operation === "create-audit") setAuditId(result.id);
+      if (result.id && operation === "add-requirement") setRequirementId(result.id);
+      setNotice(message);
+      setRevision(value => value + 1);
+    } catch (problem) {
+      setError(problem instanceof Error ? problem.message : "The change could not be saved.");
+    } finally {
+      saving.current = false;
+      setBusy(false);
+    }
+  };
+
+  const permissions = work.data?.permissions;
+  return <div className="client-billing-center">
+    <h2>Audits and accreditation evidence</h2>
+    <button type="button" disabled={locked} onClick={() => {
+      setError(""); setNotice(""); setRevision(value => value + 1);
+    }}>Refresh records</button>
+    <LoadState loading={work.loading} error={work.error} />
+    {notice && <p role="status">{notice}</p>}
+    {error && <p role="alert">{error}</p>}
+    {work.data && permissions && <>
+      {(permissions.programRead || permissions.evidenceRead) && <section>
+        <h3>Accreditation programs</h3>
+        {work.data.programs.length ? <label>Program
+          <select value={selectedProgram?.id ?? ""} disabled={locked} onChange={event => {
+            setProgramId(event.target.value); setRequirementId("");
+          }}>
+            <option value="">Select a program</option>
+            {work.data.programs.map(program => <option key={program.id} value={program.id}>
+              {program.programCode} · {program.name}
+            </option>)}
+          </select>
+        </label> : <p>No accreditation programs have been recorded.</p>}
+        {selectedProgram && <ProgramRecord program={selectedProgram} requirementId={requirementId}
+          onSelect={setRequirementId} revision={revision} permissions={permissions} locked={locked} save={save} />}
+        {permissions.programRead && permissions.programManage && <details><summary>Create an accreditation program</summary>
+          <form onSubmit={event => save(event, "create-program", "Accreditation program created.")}>
+            <fieldset disabled={locked}><legend>Program details</legend>
+              <Field name="programCode" maxLength={120}>Program code</Field>
+              <Field name="name" maxLength={240}>Program name</Field>
+              <Field name="authorityName" maxLength={240}>Authority name</Field>
+              <button>Create program</button>
+            </fieldset>
+          </form>
+        </details>}
+      </section>}
+      {permissions.auditRead && <section>
+        <h3>Audits</h3>
+        {work.data.audits.length ? <label>Audit
+          <select value={selectedAudit?.id ?? ""} disabled={locked} onChange={event => setAuditId(event.target.value)}>
+            <option value="">Select an audit</option>
+            {work.data.audits.map(audit => <option key={audit.id} value={audit.id}>
+              {audit.auditNumber} · {audit.title} · {statuses[audit.status]}
+            </option>)}
+          </select>
+        </label> : <p>No audits have been scheduled.</p>}
+        {selectedAudit && <AuditDetails auditId={selectedAudit.id} revision={revision}
+          locked={locked} canManage={permissions.auditManage} save={save} />}
+        {permissions.auditManage && <details><summary>Schedule an audit</summary>
+          <form onSubmit={event => save(event, "create-audit", "Audit created.")}>
+            <fieldset disabled={locked}><legend>Audit details</legend>
+              <Field name="auditNumber" maxLength={120}>Audit number</Field>
+              <Field name="title" maxLength={240}>Audit title</Field>
+              <Field name="scope" maxLength={10000} multiline>Scope</Field>
+              {permissions.programRead && <label>Accreditation program
+                <select name="accreditationProgramId">
+                  <option value="">No linked program</option>
+                  {work.data.programs.filter(program => program.status === "ACTIVE").map(program =>
+                    <option key={program.id} value={program.id}>{program.programCode} · {program.name}</option>)}
+                </select>
+              </label>}
+              <label>Scheduled start (local)<input name="scheduledStartAt" type="datetime-local" /></label>
+              <button>Create audit</button>
+            </fieldset>
+          </form>
+        </details>}
+      </section>}
+    </>}
+  </div>;
+}
+
+function ProgramRecord({ program, requirementId, onSelect, revision, permissions, locked, save }: {
+  program: AccreditationProgram; requirementId: string; onSelect: (id: string) => void;
+  revision: number; permissions: Permissions; locked: boolean; save: Save;
+}) {
+  const query = "?programId=" + encodeURIComponent(program.id);
+  const requirements = useRecords<Requirement[]>(permissions.programRead ? auditEndpoint + query : "", revision);
+  const coverage = useRecords<RequirementCoverage[]>(permissions.evidenceRead ? evidenceEndpoint + query : "", revision);
+  const rows = requirements.data ?? coverage.data;
+  const selected = rows?.find(row => row.id === requirementId);
+  const selectionLocked = locked || requirements.loading || coverage.loading;
+  return <>
+    <h4>{program.programCode} · {program.name}</h4>
+    <p>{program.authorityName} · {program.status === "ACTIVE" ? "Active" : "Inactive"}</p>
+    {permissions.evidenceRead && permissions.reportExport &&
+      <p><a href={evidenceEndpoint + "?exportProgramId=" + encodeURIComponent(program.id)}>Download coverage CSV</a></p>}
+    <LoadState loading={requirements.loading || coverage.loading} error={requirements.error ?? coverage.error} />
+    {rows?.length === 0 && <p>No requirements have been recorded.</p>}
+    {!!rows?.length && <label>Requirement
+      <select value={selected?.id ?? ""} disabled={selectionLocked} onChange={event => onSelect(event.target.value)}>
+        <option value="">Select a requirement</option>
+        {rows.map(row => <option key={row.id} value={row.id}>{row.requirementCode} · {row.title}</option>)}
+      </select>
+    </label>}
+    {!!coverage.data?.length && <div style={{ overflowX: "auto" }}>
+      <table>
+        <caption>Requirement evidence coverage</caption>
+        <thead><tr><th scope="col">Requirement</th><th scope="col">Mapped evidence</th>
+          <th scope="col">Current evidence</th><th scope="col">Latest internal assessment</th></tr></thead>
+        <tbody>{coverage.data.map(row => <tr key={row.id}>
+          <th scope="row"><button type="button" disabled={selectionLocked} aria-pressed={requirementId === row.id}
+            onClick={() => onSelect(row.id)}>{row.requirementCode} · {row.title}</button></th>
+          <td>{row.evidenceCount}</td><td>{row.currentEvidenceCount}</td><td>{outcomes[row.latestOutcome ?? "NOT_ASSESSED"]}</td>
+        </tr>)}</tbody>
+      </table>
+    </div>}
+    {selected && <section>
+      <h5>{selected.requirementCode} · {selected.title}</h5>
+      {"requirementText" in selected && <p>{selected.requirementText}</p>}
+      {permissions.evidenceRead && <EvidenceRecord key={selected.id} requirementId={selected.id} revision={revision}
+        canManage={permissions.evidenceManage} locked={selectionLocked} save={save} />}
+    </section>}
+    {program.status === "ACTIVE" && permissions.programRead && permissions.programManage &&
+      <details><summary>Add a requirement</summary>
+        <form onSubmit={event => save(event, "add-requirement", "Requirement added.", { fields: { accreditationProgramId: program.id } })}>
+          <fieldset disabled={selectionLocked}><legend>Requirement details</legend>
+            <Field name="requirementCode" maxLength={120}>Requirement code</Field>
+            <Field name="title" maxLength={240}>Title</Field>
+            <Field name="requirementText" maxLength={10000} multiline>Requirement summary</Field>
+            <button>Add requirement</button>
+          </fieldset>
+        </form>
+      </details>}
+  </>;
+}
+
+function EvidenceRecord({ requirementId, revision, canManage, locked, save }: {
+  requirementId: string; revision: number; canManage: boolean; locked: boolean; save: Save;
+}) {
+  const record = useRecords<RequirementEvidenceRecord>(evidenceEndpoint + "?requirementId=" + encodeURIComponent(requirementId), revision);
+  const [pending, setPending] = useState(false);
+  const fields = { accreditationRequirementId: requirementId };
+  const options = { endpoint: evidenceEndpoint, fields };
+  return <>
+    <LoadState loading={record.loading} error={record.error} />
+    {record.data && <>
+      <h6>Mapped evidence</h6>
+      {record.data.evidence.length ? <ul>{record.data.evidence.map(item => <li key={item.id}>
+        <strong>{evidenceLabels[item.evidenceType]} · {evidenceStates[item.state]}</strong>
+        <p>{item.description}</p>
+        {item.effectiveAt && <p>Effective {time(item.effectiveAt)}</p>}
+        {item.expiresAt && <p>Expires {time(item.expiresAt)}</p>}
+        {item.file?.available && <a href={evidenceEndpoint + "/" + requirementId + "/files/" + item.id}>Download {item.file.name}</a>}
+      </li>)}</ul> : <p>No evidence has been mapped.</p>}
+      <h6>Internal assessment history</h6>
+      {record.data.assessments.length ? <ul>{record.data.assessments.map(item => <li key={item.id}>
+        <strong>{outcomes[item.outcome]}</strong> · <time dateTime={item.assessedAt}>{time(item.assessedAt)}</time>
+        <p>{item.rationale}</p>
+      </li>)}</ul> : <p>No internal assessment has been recorded.</p>}
+      {canManage && <>
+        <details><summary>Map supporting evidence</summary>
+          <form key={"evidence-" + revision} onSubmit={event => {
+            if (pending) { event.preventDefault(); return; }
+            void save(event, "add-evidence", "Evidence mapped.", options);
+          }}>
+            <fieldset disabled={locked || record.loading}><legend>Evidence mapping</legend>
+              <label>Evidence type<select name="evidenceType" required>
+                <option value="">Select an evidence type</option>
+                {evidenceTypes.map(type => <option key={type} value={type}>{evidenceLabels[type]}</option>)}
+              </select></label>
+              <Field name="description" maxLength={10000} multiline>Description</Field>
+              <label>Effective date and time (local)<input type="datetime-local" name="effectiveAt" /></label>
+              <label>Expiration date and time (local)<input type="datetime-local" name="expiresAt" /></label>
+              <GovernedEvidenceFilePicker domain="accreditation" name="evidenceFileId" required
+                disabled={locked || record.loading} onAttachmentPendingChange={setPending} />
+              <button disabled={pending}>Map evidence</button>
+            </fieldset>
+          </form>
+        </details>
+        <details><summary>Record an internal assessment</summary>
+          <form onSubmit={event => save(event, "assess-requirement", "Internal assessment recorded.", options)}>
+            <fieldset disabled={locked || record.loading}><legend>Internal assessment</legend>
+              <label>Outcome<select name="outcome" required>
+                <option value="">Select an outcome</option>
+                {assessmentOutcomes.map(outcome => <option key={outcome} value={outcome}
+                  disabled={outcome === "COMPLIANT" && !record.data?.evidence.some(item => item.state === "CURRENT")}>{outcomes[outcome]}</option>)}
+              </select></label>
+              <Field name="rationale" maxLength={10000} multiline>Rationale</Field>
+              <button>Record assessment</button>
+            </fieldset>
+          </form>
+        </details>
+      </>}
+    </>}
+  </>;
+}
+
+function AuditDetails({ auditId, revision, locked, canManage, save }: {
+  auditId: string; revision: number; locked: boolean; canManage: boolean; save: Save;
+}) {
+  const record = useRecords<AuditRecord>(auditEndpoint + "?auditId=" + encodeURIComponent(auditId), revision);
+  const audit = record.data;
+  if (!audit) return <LoadState loading={record.loading} error={record.error} />;
+  const hasOpen = audit.findings.some(finding => finding.status !== "CLOSED");
+  const disabled = locked || record.loading;
+  const changeAudit = { IN_PROGRESS: "Start audit", COMPLETED: "Complete audit", CANCELLED: "Cancel audit" };
+  const changeFinding = { OPEN: "Return to open", UNDER_REVIEW: "Begin finding review", CLOSED: "Close finding" };
+  return <section>
+    <h4>{audit.auditNumber} · {audit.title}</h4>
+    <p>{statuses[audit.status]}{audit.programName && <> · {audit.programName}</>}</p>
+    {audit.scheduledStartAt && <p>Scheduled {time(audit.scheduledStartAt)}</p>}
+    <p>{audit.scope}</p>
+    <LoadState loading={record.loading} error={record.error} />
+    <h5>Findings</h5>
+    {audit.findings.length ? <ul>{audit.findings.map(finding => <li key={finding.id}>
+      <strong>{finding.findingNumber} · {severities[finding.severity]} · {statuses[finding.status]}</strong>
+      {finding.requirementCode && <p>Requirement {finding.requirementCode}</p>}
+      <p>{finding.description}</p>
+      {canManage && allowedFindingTransitions(finding.status).map(toStatus => <ReasonAction key={toStatus}
+        locked={disabled} label={changeFinding[toStatus]} onSubmit={event => save(event, "transition-finding", "Finding status updated.", {
+          fields: { auditFindingId: finding.id, toStatus },
+        })} />)}
+      <History label="Finding status history" entries={finding.history} />
+    </li>)}</ul> : <p>No findings have been recorded.</p>}
+    {canManage && audit.status === "IN_PROGRESS" && <details><summary>Record an audit finding</summary>
+      <form onSubmit={event => save(event, "add-finding", "Finding recorded.", { fields: { auditId } })}>
+        <fieldset disabled={disabled}><legend>Finding details</legend>
+          <Field name="findingNumber" maxLength={120}>Finding number</Field>
+          <label>Severity<select name="severity" required>
+            <option value="">Select a severity</option>
+            {findingSeverities.map(severity => <option key={severity} value={severity}>{severities[severity]}</option>)}
+          </select></label>
+          {!!audit.requirements.length && <label>Linked requirement<select name="requirementId">
+            <option value="">No linked requirement</option>
+            {audit.requirements.map(requirement => <option key={requirement.id} value={requirement.id}>
+              {requirement.requirementCode} · {requirement.title}
+            </option>)}
+          </select></label>}
+          <Field name="description" maxLength={10000} multiline>Finding description</Field>
+          <button>Record finding</button>
+        </fieldset>
+      </form>
+    </details>}
+    {canManage && audit.status === "IN_PROGRESS" && hasOpen && <p>Close all findings before completing the audit.</p>}
+    {canManage && allowedAuditTransitions(audit.status).filter(next => next !== "COMPLETED" || !hasOpen)
+      .map(toStatus => <ReasonAction key={toStatus} locked={disabled} label={changeAudit[toStatus]}
+        onSubmit={event => save(event, "transition-audit", "Audit status updated.", { fields: { auditId, toStatus } })} />)}
+    <History label="Audit status history" entries={audit.history} />
+  </section>;
+}
+
+function ReasonAction({ label, locked, onSubmit }: {
+  label: string; locked: boolean; onSubmit: (event: FormEvent<HTMLFormElement>) => Promise<void>;
+}) {
+  return <details><summary>{label}</summary><form onSubmit={onSubmit}>
+    <fieldset disabled={locked}><legend>{label}</legend>
+      <Field name="reason" maxLength={2000} multiline>Reason</Field>
+      <button>{label}</button>
+    </fieldset>
+  </form></details>;
+}
+
+function History({ label, entries }: {
+  label: string; entries: { id: string; status: keyof typeof statuses; reason: string; recordedAt: string }[];
+}) {
+  if (!entries.length) return null;
+  return <details><summary>{label}</summary><ul>{entries.map(entry => <li key={entry.id}>
+    <time dateTime={entry.recordedAt}>{time(entry.recordedAt)}</time> · {statuses[entry.status]} · {entry.reason}
+  </li>)}</ul></details>;
+}
