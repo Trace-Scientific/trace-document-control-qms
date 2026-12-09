@@ -82,3 +82,43 @@ describe("Record creation evidence", () => {
     }) });
   });
 });
+
+describe("Validation result evidence", () => {
+  const validationUrl = "https://qms.example.test/api/evidence-files?domain=validation";
+
+  beforeEach(() => vi.resetAllMocks());
+
+  function uploadValidation(origin: string) {
+    const data = new FormData();
+    data.append("file", new File([contents], "validation-result.txt", { type: "text/plain" }));
+    return POST(new NextRequest(validationUrl, { method: "POST", headers: { Origin: origin }, body: data }));
+  }
+
+  it("lists only tenant validation uploads and requires separate permission for uploads", async () => {
+    mocks.authenticate.mockResolvedValue(context("lab_test.read"));
+    mocks.query.mockResolvedValue([{ id: fileId, status: "PENDING_SCAN", sizeBytes: 20n }]);
+
+    expect((await GET(new NextRequest(validationUrl))).status).toBe(200);
+    const [query] = mocks.query.mock.calls[0];
+    expect(query.values).toEqual([organizationId]);
+    expect(query.text).toContain("upload.metadata->>'evidenceDomain' = 'VALIDATION'");
+    expect((await uploadValidation("https://qms.example.test")).status).toBe(403);
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it("rejects cross-origin requests and audits new files as validation uploads pending scanning", async () => {
+    mocks.authenticate.mockResolvedValue(context("lab_test.manage"));
+    mocks.create.mockResolvedValue({ id: fileId, status: "PENDING_SCAN", sha256, originalName: "validation-result.txt" });
+
+    expect((await uploadValidation("https://unrelated.example.test")).status).toBe(403);
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect((await uploadValidation("https://qms.example.test")).status).toBe(201);
+    expect(mocks.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      organizationId, uploadedByUserId: userId, status: "PENDING_SCAN",
+    }) });
+    expect(mocks.audit).toHaveBeenCalledWith({ data: expect.objectContaining({
+      organizationId, entityId: fileId, newHash: sha256,
+      metadata: expect.objectContaining({ evidenceDomain: "VALIDATION" }),
+    }) });
+  });
+});

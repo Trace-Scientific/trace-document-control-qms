@@ -1,4 +1,5 @@
 import { EquipmentOperationsWorkspace } from "@/components/equipment-operations-workspace";
+import { ValidationProjectWorkspace } from "@/components/validation-project-workspace";
 import { ProficiencyTestingWorkspace } from "@/components/proficiency-testing-workspace";
 import { InventoryLotWorkspace } from "@/components/inventory-lot-workspace";
 import { DocumentControlDashboard } from "@/components/document-control-dashboard";
@@ -273,7 +274,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
         {
           id: "laboratory",
           label: "Laboratory operations",
-          description: "Equipment, inventory, and proficiency testing.",
+          description: "Equipment, inventory, proficiency testing, and validation.",
           sections: [
             { id: "equipment", label: "Equipment", description: "Instrument status, evidence, and recalls.", content: laboratory },
             {
@@ -281,6 +282,12 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
               label: "Proficiency testing",
               description: "Provider programs, events, results, and corrective follow-up.",
               content: canReadLabTests ? <ProficiencyTestingWorkspace canManage={canManageLabTests} /> : null,
+            },
+            {
+              id: "validation-projects",
+              label: "Validation projects",
+              description: "Acceptance criteria, results, evidence, and method activation.",
+              content: canReadLabTests ? <ValidationProjectWorkspace /> : null,
             },
             {
               id: "inventory",

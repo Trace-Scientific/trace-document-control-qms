@@ -6,7 +6,7 @@ import { QmsNotificationRouter } from "../notifications/qms-router";
 
 import { LaboratoryTestMethodService } from "./test-methods";
 import { ptEventTransitions } from "./proficiency-testing-workspace";
-import type { PtCatalog, PtEvent, PtEventRecord, PtProgram } from "./proficiency-testing-workspace";
+import type { PtEvent, PtEventRecord, PtProgram } from "./proficiency-testing-workspace";
 
 export class ProficiencyTestingError extends Error {}
 
@@ -25,17 +25,8 @@ export class ProficiencyTestingService {
       GROUP BY p.id ORDER BY p."createdAt" DESC`);
   }
 
-  async catalog(context: AuthorizationContext): Promise<PtCatalog> {
-    const organizationId = context.organizationId;
-    requireAuthorization(context, { organizationId, permission: "lab_test.read" });
-    const [{ tests, methods }, versions] = await Promise.all([
-      new LaboratoryTestMethodService().list(context, organizationId),
-      db.$queryRaw<PtCatalog["versions"]>`
-        SELECT id, "laboratoryMethodId", "versionLabel" FROM "LaboratoryMethodVersion"
-        WHERE "organizationId" = ${organizationId}::uuid ORDER BY "createdAt" DESC, id
-      `,
-    ]);
-    return { tests, methods, versions };
+  catalog(context: AuthorizationContext) {
+    return new LaboratoryTestMethodService().catalog(context);
   }
 
   async eventRecord(context: AuthorizationContext, eventId: string) {

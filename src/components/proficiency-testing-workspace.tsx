@@ -3,7 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { ptEventTransitions } from "@/lib/laboratory/proficiency-testing-workspace";
-import type { PtCatalog, PtEvent, PtEventRecord, PtProgram } from "@/lib/laboratory/proficiency-testing-workspace";
+import type { LaboratoryCatalog } from "@/lib/laboratory/catalog";
+import type { PtEvent, PtEventRecord, PtProgram } from "@/lib/laboratory/proficiency-testing-workspace";
 
 const ptEndpoint = "/api/laboratory/proficiency-testing";
 const catalogEndpoint = "/api/laboratory/tests-methods";
@@ -14,7 +15,7 @@ const statuses: Record<PtEvent["status"], string> = {
 const transitionLabels = { OPEN: "Open event", CANCELLED: "Cancel event", CLOSED: "Close event" };
 const displayTime = (value: string) => new Date(value).toLocaleString();
 
-type WorkspaceData = { programs: PtProgram[]; catalog: PtCatalog };
+type WorkspaceData = { programs: PtProgram[]; catalog: LaboratoryCatalog };
 type Save = (
   event: FormEvent<HTMLFormElement>,
   action: string,
@@ -157,7 +158,7 @@ export function ProficiencyTestingWorkspace({ canManage }: { canManage: boolean 
   </div>;
 }
 
-function EnrollProgram({ catalog, save }: { catalog: PtCatalog; save: Save }) {
+function EnrollProgram({ catalog, save }: { catalog: LaboratoryCatalog; save: Save }) {
   const [testId, setTestId] = useState("");
   const tests = catalog.tests.filter(test => test.status !== "RETIRED");
   const methods = catalog.methods.filter(method => method.laboratoryTestId === testId && method.status !== "RETIRED");
@@ -183,7 +184,7 @@ function EnrollProgram({ catalog, save }: { catalog: PtCatalog; save: Save }) {
   </form>;
 }
 
-function ScheduleEvent({ program, catalog, save }: { program: PtProgram; catalog: PtCatalog; save: Save }) {
+function ScheduleEvent({ program, catalog, save }: { program: PtProgram; catalog: LaboratoryCatalog; save: Save }) {
   const versions = catalog.versions.filter(version => version.laboratoryMethodId === program.laboratoryMethodId);
   if (versions.length === 0) return <p>Add a version for this program’s method in Test and method setup.</p>;
   return <form onSubmit={event => save(event, "create_event", "Event scheduled.", {
@@ -202,7 +203,7 @@ function ScheduleEvent({ program, catalog, save }: { program: PtProgram; catalog
 }
 
 function EventWorkspace({ event, catalog, canManage, busy, save }: {
-  event: PtEvent; catalog: PtCatalog; canManage: boolean; busy: boolean; save: Save;
+  event: PtEvent; catalog: LaboratoryCatalog; canManage: boolean; busy: boolean; save: Save;
 }) {
   const [record, setRecord] = useState<PtEventRecord | null>(null);
   const [error, setError] = useState("");
@@ -283,7 +284,7 @@ function EventWorkspace({ event, catalog, canManage, busy, save }: {
   </section>;
 }
 
-function CatalogSetup({ catalog, busy, save }: { catalog: PtCatalog; busy: boolean; save: Save }) {
+function CatalogSetup({ catalog, busy, save }: { catalog: LaboratoryCatalog; busy: boolean; save: Save }) {
   const tests = catalog.tests.filter(test => test.status !== "RETIRED");
   const methods = catalog.methods.filter(method => method.status !== "RETIRED");
   return <details>
