@@ -116,6 +116,25 @@
   color: var(--muted);
 }
 
+.quality-closure-prerequisites {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.quality-closure-prerequisites > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
 .quality-capa-evidence-entry {
   width: 100%;
   display: grid;

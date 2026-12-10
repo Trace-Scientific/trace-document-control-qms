@@ -795,6 +795,7 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     await expect(store.loadReadiness(otherTenant.organizationId, eventId)).resolves.toBeNull();
     await expect(readiness()).resolves.toEqual({
       status: "VERIFICATION", hasInvestigation: false, totalActions: 0, openActions: 0, completedWithoutPass: 0,
+      nextOpenActionId: null, nextEffectivenessActionId: null,
     });
     await expect(sign()).rejects.toThrow("Investigation evidence is required before closure");
     await db.$executeRaw`
@@ -811,6 +812,7 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
 
     await expect(readiness()).resolves.toEqual({
       status: "VERIFICATION", hasInvestigation: true, totalActions: 2, openActions: 1, completedWithoutPass: 1,
+      nextOpenActionId: openAction, nextEffectivenessActionId: completedAction,
     });
     await expect(sign()).rejects.toThrow("All CAPA actions must be completed before closure");
     await capaStore.complete({
@@ -825,6 +827,7 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     })).resolves.toMatchObject({ result: "PASS", capaActionId: openAction });
     await expect(readiness()).resolves.toEqual({
       status: "VERIFICATION", hasInvestigation: true, totalActions: 2, openActions: 0, completedWithoutPass: 0,
+      nextOpenActionId: null, nextEffectivenessActionId: null,
     });
     await expect(sign()).resolves.toEqual({ closureId: expect.any(String), signatureId: expect.any(String) });
     await expect(readiness()).resolves.toMatchObject({ status: "CLOSED" });

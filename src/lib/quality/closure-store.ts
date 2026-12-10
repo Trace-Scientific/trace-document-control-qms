@@ -9,18 +9,25 @@ async function readReadiness(client: Prisma.TransactionClient, organizationId: s
              SELECT 1 FROM "QualityEventInvestigation" i
              WHERE i."organizationId" = q."organizationId" AND i."eventId" = q."id"
            ) AS "hasInvestigation",
-           gates."totalActions", gates."openActions", gates."completedWithoutPass"
+           gates."totalActions", gates."openActions", gates."completedWithoutPass",
+           gates."nextOpenActionId", gates."nextEffectivenessActionId"
     FROM "QualityEvent" q
     CROSS JOIN LATERAL (
       SELECT COUNT(*)::int AS "totalActions",
              (COUNT(*) FILTER (WHERE a."status" = 'OPEN'))::int AS "openActions",
-             (COUNT(*) FILTER (WHERE a."status" = 'COMPLETED' AND NOT EXISTS (
-               SELECT 1 FROM "QualityEffectivenessCheck" e
-               WHERE e."organizationId" = a."organizationId" AND e."eventId" = a."eventId"
-                 AND e."capaActionId" = a."id" AND e."result" = 'PASS'
-             )))::int AS "completedWithoutPass"
-      FROM "QualityCapaAction" a
-      WHERE a."organizationId" = q."organizationId" AND a."eventId" = q."id"
+             (COUNT(*) FILTER (WHERE a."needsEffectiveness"))::int AS "completedWithoutPass",
+             (ARRAY_AGG(a."id" ORDER BY a."dueAt", a."id") FILTER (WHERE a."status" = 'OPEN'))[1] AS "nextOpenActionId",
+             (ARRAY_AGG(a."id" ORDER BY a."completedAt", a."id") FILTER (WHERE a."needsEffectiveness"))[1] AS "nextEffectivenessActionId"
+      FROM (
+        SELECT a."id", a."status", a."dueAt", a."completedAt",
+               a."status" = 'COMPLETED' AND NOT EXISTS (
+                 SELECT 1 FROM "QualityEffectivenessCheck" e
+                 WHERE e."organizationId" = a."organizationId" AND e."eventId" = a."eventId"
+                   AND e."capaActionId" = a."id" AND e."result" = 'PASS'
+               ) AS "needsEffectiveness"
+        FROM "QualityCapaAction" a
+        WHERE a."organizationId" = q."organizationId" AND a."eventId" = q."id"
+      ) a
     ) gates
     WHERE q."organizationId" = ${organizationId}::uuid AND q."id" = ${eventId}::uuid
   `);

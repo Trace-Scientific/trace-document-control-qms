@@ -3,7 +3,7 @@
 import type { RootCauseMethod } from "@/lib/quality/investigations";
 import { canCreateCapaInStatus, type CapaEffectivenessHistoryEntry } from "@/lib/quality/capa";
 import type { QualityEventStatus } from "@/lib/quality/events";
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { GovernedEvidenceFilePicker } from "./governed-evidence-file-picker";
 import { QualityEvidenceDownload } from "./quality-evidence-download";
 import { QualityClosureEvidence } from "./quality-closure-evidence";
@@ -18,7 +18,7 @@ type Section="investigation"|"capa"|"closure";
 
 async function json(response:Response){return response.json().catch(()=>null);}
 
-export function QualityEventGovernedActions({event,canManage,onChanged,initialActionId}:{event:EventRef;canManage:boolean;onChanged:()=>Promise<void>;initialActionId?:string}){
+export function QualityEventGovernedActions({event,canManage,onChanged,onOpenLifecycle,initialActionId}:{event:EventRef;canManage:boolean;onChanged:()=>Promise<void>;onOpenLifecycle:()=>void;initialActionId?:string}){
   const [investigations,setInvestigations]=useState<Investigation[] | null>(null);
   const [capas,setCapas]=useState<Capa[]>([]);
   const [effectivenessChecks, setEffectivenessChecks] = useState<EffectivenessCheck[]>([]);
@@ -26,6 +26,11 @@ export function QualityEventGovernedActions({event,canManage,onChanged,initialAc
   const [section,setSection]=useState<Section>(initialActionId ? "capa" : "investigation");
   const [expandedActionId, setExpandedActionId] = useState(initialActionId ?? "");
   const [openedActionIds, setOpenedActionIds] = useState(() => new Set(initialActionId ? [initialActionId] : []));
+  const pendingCapaFocus = useRef<{ actionId: string | null } | null>(initialActionId ? { actionId: initialActionId } : null);
+  const pendingInvestigationFocus = useRef(false);
+  const capaHeading = useRef<HTMLHeadingElement>(null);
+  const investigationHeading = useRef<HTMLHeadingElement>(null);
+  const addCapaDisclosure = useRef<HTMLDetailsElement>(null);
   const [error,setError]=useState("");
   const [notice,setNotice]=useState("");
   const [busy,setBusy]=useState(false);
@@ -54,12 +59,44 @@ export function QualityEventGovernedActions({event,canManage,onChanged,initialAc
   const [password,setPassword]=useState("");
   const [confirmed,setConfirmed]=useState(false);
 
-  const focusOpenedAction = useCallback((node: HTMLLIElement | null) => node?.focus(), []);
-
-  function toggleCapaAction(actionId: string) {
-    setExpandedActionId(current => current === actionId ? "" : actionId);
+  function rememberOpenedAction(actionId: string) {
     setOpenedActionIds(current => current.has(actionId) ? current : new Set([...current, actionId]));
   }
+
+  function openCapaPrerequisite(actionId: string | null) {
+    setExpandedActionId(actionId ?? "");
+    if (actionId) rememberOpenedAction(actionId);
+    pendingCapaFocus.current = { actionId };
+    setSection("capa");
+    void load().catch(() => setError("Unable to refresh CAPA actions."));
+  }
+
+  useEffect(() => {
+    if (section === "investigation" && pendingInvestigationFocus.current) {
+      pendingInvestigationFocus.current = false;
+      investigationHeading.current?.focus();
+    }
+    const target = pendingCapaFocus.current;
+    if (section !== "capa" || !target) return;
+    if (!target.actionId) {
+      pendingCapaFocus.current = null;
+      const create = addCapaDisclosure.current;
+      if (create) {
+        create.open = true;
+        create.querySelector("summary")?.focus();
+      } else {
+        capaHeading.current?.focus();
+      }
+      return;
+    }
+    const row = document.getElementById(`capa-action-${target.actionId}`);
+    if (row) {
+      pendingCapaFocus.current = null;
+      row.focus();
+    } else {
+      capaHeading.current?.focus();
+    }
+  }, [section, capas]);
 
   async function load(){
     const requests=[fetch(`/api/quality/events/${event.id}/investigations`,{credentials:"same-origin"}),fetch(`/api/quality/events/${event.id}/capa`,{credentials:"same-origin"})];
@@ -116,14 +153,18 @@ export function QualityEventGovernedActions({event,canManage,onChanged,initialAc
 
   return <div className="module-section-stack">
     <div className="section-heading"><div><h3>Investigation, CAPA, and closure — {event.eventNumber}</h3><p>Open one governed quality action at a time.</p></div></div>
-    <nav className="module-subnav" aria-label={`Governed actions for ${event.eventNumber}`}>{sections.map(item=><button key={item.id} type="button" className={section===item.id?"active":""} aria-current={section===item.id?"page":undefined} disabled={busy} onClick={()=>setSection(item.id)}><strong>{item.label}</strong><span>{item.description}</span></button>)}</nav>
+    <nav className="module-subnav" aria-label={`Governed actions for ${event.eventNumber}`}>{sections.map(item=><button key={item.id} type="button" className={section===item.id?"active":""} aria-current={section===item.id?"page":undefined} disabled={busy} onClick={()=>{
+      pendingCapaFocus.current = null;
+      pendingInvestigationFocus.current = false;
+      setSection(item.id);
+    }}><strong>{item.label}</strong><span>{item.description}</span></button>)}</nav>
     {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}{busy&&<p role="status">Saving quality action…</p>}
 
-    {section==="investigation"&&<div className="module-section-stack"><QualityInvestigationHistory investigations={investigations} />{canManage&&event.status!=="OPEN"&&event.status!=="CLOSED"&&<form onSubmit={addInvestigation} className="admin-form"><label>Findings<textarea required value={findings} onChange={e=>setFindings(e.target.value)} maxLength={10000}/></label><label>Affected scope<textarea required value={affectedScope} onChange={e=>setAffectedScope(e.target.value)} maxLength={5000}/></label><label>Evidence summary<textarea value={evidenceSummary} onChange={e=>setEvidenceSummary(e.target.value)} maxLength={5000}/></label><GovernedEvidenceFilePicker key={investigationPickerVersion} domain="quality" name="evidenceFileId" disabled={busy||refreshRequired} onSelectionChange={setInvestigationEvidenceFileId}/><label>Root-cause method<select value={rootCauseMethod} onChange={e=>setRootCauseMethod(e.target.value as RootCauseMethod)}>{Object.entries(rootCauseMethodLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label><label>Root cause<textarea required value={rootCause} onChange={e=>setRootCause(e.target.value)} maxLength={5000}/></label><label>Likelihood (1–5)<input type="number" min={1} max={5} value={riskLikelihood} onChange={e=>setRiskLikelihood(Number(e.target.value))}/></label><label>Impact (1–5)<input type="number" min={1} max={5} value={riskImpact} onChange={e=>setRiskImpact(Number(e.target.value))}/></label><button disabled={busy||refreshRequired}>{busy ? "Recording investigation…" : "Record investigation"}</button></form>}</div>}
+    {section==="investigation"&&<div className="module-section-stack"><h4 ref={investigationHeading} tabIndex={-1}>Investigation</h4><QualityInvestigationHistory investigations={investigations} />{canManage&&event.status!=="OPEN"&&event.status!=="CLOSED"&&<form onSubmit={addInvestigation} className="admin-form"><label>Findings<textarea required value={findings} onChange={e=>setFindings(e.target.value)} maxLength={10000}/></label><label>Affected scope<textarea required value={affectedScope} onChange={e=>setAffectedScope(e.target.value)} maxLength={5000}/></label><label>Evidence summary<textarea value={evidenceSummary} onChange={e=>setEvidenceSummary(e.target.value)} maxLength={5000}/></label><GovernedEvidenceFilePicker key={investigationPickerVersion} domain="quality" name="evidenceFileId" disabled={busy||refreshRequired} onSelectionChange={setInvestigationEvidenceFileId}/><label>Root-cause method<select value={rootCauseMethod} onChange={e=>setRootCauseMethod(e.target.value as RootCauseMethod)}>{Object.entries(rootCauseMethodLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label><label>Root cause<textarea required value={rootCause} onChange={e=>setRootCause(e.target.value)} maxLength={5000}/></label><label>Likelihood (1–5)<input type="number" min={1} max={5} value={riskLikelihood} onChange={e=>setRiskLikelihood(Number(e.target.value))}/></label><label>Impact (1–5)<input type="number" min={1} max={5} value={riskImpact} onChange={e=>setRiskImpact(Number(e.target.value))}/></label><button disabled={busy||refreshRequired}>{busy ? "Recording investigation…" : "Record investigation"}</button></form>}</div>}
 
     <div hidden={section !== "capa"}>
       <div className="module-section-stack">
-        <h4>CAPA actions</h4>
+        <h4 ref={capaHeading} tabIndex={-1}>CAPA actions</h4>
         {event.status === "CLOSED" && <p>This event is closed. Its CAPA evidence is available for review.</p>}
         {capas.length ? <ul className="quality-capa-actions">{capas.map(action => {
           const checks = checksByAction.get(action.id) ?? [];
@@ -137,15 +178,17 @@ export function QualityEventGovernedActions({event,canManage,onChanged,initialAc
           const actionLabel = !canChangeCapa ? "View evidence"
             : !completed ? "Open completion" : passing ? "View evidence and checks" : "Open effectiveness check";
 
-          return <li key={action.id} tabIndex={action.id === initialActionId ? -1 : undefined}
-            ref={action.id === initialActionId ? focusOpenedAction : undefined}>
+          return <li key={action.id} id={`capa-action-${action.id}`} tabIndex={-1}>
             <div className="quality-capa-action-heading">
               <div>
                 <strong>{action.description}</strong>
                 <p>{action.actionType === "CORRECTIVE" ? "Corrective" : "Preventive"} · {stage} · Due {action.dueAt.slice(0, 10)}</p>
               </div>
               {(canChangeCapa || completed) && <button type="button" className="secondary-button" disabled={busy}
-                aria-expanded={expanded} aria-controls={detailsId} onClick={() => toggleCapaAction(action.id)}>
+                aria-expanded={expanded} aria-controls={detailsId} onClick={() => {
+                  setExpandedActionId(expanded ? "" : action.id);
+                  rememberOpenedAction(action.id);
+                }}>
                 {expanded ? "Hide details" : actionLabel}
               </button>}
             </div>
@@ -185,7 +228,7 @@ export function QualityEventGovernedActions({event,canManage,onChanged,initialAc
         {canChangeCapa && !canCreateCapa && (
           <p>In Lifecycle, advance this event to Action Required before creating a CAPA action.</p>
         )}
-        {canCreateCapa && <details className="workspace-disclosure">
+        {canCreateCapa && <details ref={addCapaDisclosure} className="workspace-disclosure">
           <summary>Add CAPA action</summary>
           <form onSubmit={addCapa} className="admin-form workspace-disclosure-content">
             <label>Action type<select value={actionType} onChange={e => setActionType(e.target.value as "CORRECTIVE" | "PREVENTIVE")}><option value="CORRECTIVE">Corrective</option><option value="PREVENTIVE">Preventive</option></select></label>
@@ -198,7 +241,22 @@ export function QualityEventGovernedActions({event,canManage,onChanged,initialAc
       </div>
     </div>
 
-    {section==="closure"&&<div className="module-section-stack"><h4>Controlled final closure</h4><p>Closure is accepted only when investigation exists, all CAPAs are complete, and each CAPA has a passing effectiveness check. Password reauthentication and electronic-signature evidence are required.</p>{event.status==="CLOSED"?<QualityClosureEvidence eventId={event.id}/>:<QualityClosureReadiness eventId={event.id} canManage={canManage}><form onSubmit={close} className="admin-form"><label>Closure reason<textarea required value={closureReason} onChange={e=>setClosureReason(e.target.value)} maxLength={5000}/></label><label>Password<input required type="password" autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)}/></label><label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I confirm this quality event is complete, required CAPA actions have been implemented and verified effective, and the event may be closed.</label><button disabled={busy||refreshRequired||!confirmed||!closureReason.trim()||!password}>{busy ? "Saving closure…" : "Close with electronic signature"}</button></form></QualityClosureReadiness>}</div>}
+    {section === "closure" && <div className="module-section-stack">
+      <h4>Controlled final closure</h4>
+      {event.status === "CLOSED" ? <QualityClosureEvidence eventId={event.id} /> :
+        <QualityClosureReadiness eventId={event.id} canManage={canManage} busy={busy} onOpenLifecycle={onOpenLifecycle}
+          onOpenInvestigation={() => {
+            pendingInvestigationFocus.current = true;
+            setSection("investigation");
+          }} onOpenCapa={openCapaPrerequisite}>
+          <form onSubmit={close} className="admin-form">
+            <label>Closure reason<textarea required value={closureReason} onChange={e=>setClosureReason(e.target.value)} maxLength={5000} /></label>
+            <label>Password<input required type="password" autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)} /></label>
+            <label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)} /> I confirm this quality event is complete, required CAPA actions have been implemented and verified effective, and the event may be closed.</label>
+            <button disabled={busy || refreshRequired || !confirmed || !closureReason.trim() || !password}>{busy ? "Saving closure…" : "Close with electronic signature"}</button>
+          </form>
+        </QualityClosureReadiness>}
+    </div>}
   </div>;
 }
 
