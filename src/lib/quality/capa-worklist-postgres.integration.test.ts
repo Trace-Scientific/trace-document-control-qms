@@ -516,8 +516,11 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
       .rejects.toThrow(/append-only/);
 
     await expect(getAuditRecord(context, audit.id)).resolves.toMatchObject({
-      status: "COMPLETED", findings: [{ status: "CLOSED", requirementCode: "R-1",
+      status: "COMPLETED", programId, findings: [{ status: "CLOSED", requirementCode: "R-1", requirementId,
         history: [{ reason: "Evidence checked" }, { reason: "Review opened" }] }],
+    });
+    await expect(getAuditRecord(auditOnly, audit.id)).resolves.toMatchObject({
+      programId: null, findings: [{ requirementCode: null, requirementId: null }],
     });
 
     const supportingBytes = "evidence log";

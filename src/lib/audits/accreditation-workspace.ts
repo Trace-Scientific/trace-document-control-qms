@@ -26,11 +26,11 @@ export type RequirementEvidenceRecord = {
 type History<T> = { id: string; status: T; reason: string; recordedAt: string }[];
 export type AuditSummary = { id: string; auditNumber: string; title: string; status: AuditStatus };
 export type AuditRecord = AuditSummary & {
-  scope: string; scheduledStartAt: string | null; programName: string | null;
+  scope: string; scheduledStartAt: string | null; programName: string | null; programId: string | null;
   requirements: Pick<Requirement, "id" | "requirementCode" | "title">[];
   findings: {
     id: string; findingNumber: string; description: string; severity: typeof findingSeverities[number]; status: FindingStatus;
-    requirementCode: string | null; history: History<FindingStatus>;
+    requirementCode: string | null; requirementId: string | null; history: History<FindingStatus>;
   }[];
   history: History<AuditStatus>;
 };

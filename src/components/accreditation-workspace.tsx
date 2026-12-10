@@ -35,6 +35,7 @@ type Permissions = {
 type Worklist = { programs: AccreditationProgram[]; audits: AuditSummary[]; permissions: Permissions };
 type AuditView = "active" | "closed" | "all";
 type CoverageFilter = "all" | "no-current-evidence" | "not-assessed";
+type FindingJump = { requirementId: string; findingId: string };
 type Save = (event: FormEvent<HTMLFormElement>, operation: string, notice: string, options?: {
   fields?: Record<string, string>; endpoint?: string;
 }) => Promise<boolean>;
@@ -80,10 +81,12 @@ export function AccreditationWorkspace({ initialAuditId }: { initialAuditId?: st
   const [auditView, setAuditView] = useState<AuditView>("active");
   const [auditQuery, setAuditQuery] = useState("");
   const [requirementId, setRequirementId] = useState("");
+  const [findingJump, setFindingJump] = useState<FindingJump | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const saving = useRef(false);
+  const returnToFinding = useRef<string | null>(null);
   const work = useRecords<Worklist>(auditEndpoint, revision);
   const selectedProgram = work.data?.programs.find(program => program.id === programId);
   const selectedAudit = work.data?.audits.find(audit => audit.id === auditId);
@@ -107,8 +110,8 @@ export function AccreditationWorkspace({ initialAuditId }: { initialAuditId?: st
           effectiveAt: localInstant(effectiveAt), expiresAt: localInstant(expiresAt) }),
       });
       form.reset();
-      if (result.id && operation === "create-program") { setProgramId(result.id); setRequirementId(""); }
-      if (result.id && operation === "create-audit") setAuditId(result.id);
+      if (result.id && operation === "create-program") { setProgramId(result.id); setRequirementId(""); setFindingJump(null); }
+      if (result.id && operation === "create-audit") { setAuditId(result.id); setFindingJump(null); }
       if (result.id && operation === "add-requirement") setRequirementId(result.id);
       setNotice(message);
       setRevision(value => value + 1);
@@ -126,6 +129,14 @@ export function AccreditationWorkspace({ initialAuditId }: { initialAuditId?: st
   const showAudits = Boolean(permissions?.auditRead);
   const showPrograms = Boolean(permissions?.programRead || permissions?.evidenceRead);
   const activeSection = !showAudits ? "programs" : !showPrograms ? "audits" : section;
+  useEffect(() => {
+    if (activeSection !== "audits" || !returnToFinding.current) return;
+    const finding = document.getElementById(`audit-finding-${returnToFinding.current}`);
+    const history = finding?.closest("details");
+    if (history) history.open = true;
+    finding?.focus();
+    returnToFinding.current = null;
+  }, [activeSection]);
   const audits = work.data?.audits ?? [];
   const auditTerms = auditQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const matchingAudits = audits.filter(audit => {
@@ -151,11 +162,11 @@ export function AccreditationWorkspace({ initialAuditId }: { initialAuditId?: st
           className={activeSection === "programs" ? "active" : ""} disabled={locked}
           onClick={() => { setSection("programs"); setError(""); setNotice(""); }}>Accreditation programs</button>
       </nav>}
-      {showPrograms && activeSection === "programs" && <section>
+      {showPrograms && <div hidden={activeSection !== "programs"}><section>
         <h3>Accreditation programs</h3>
         {work.data.programs.length ? <label>Program
           <select value={selectedProgram?.id ?? ""} disabled={locked} onChange={event => {
-            setProgramId(event.target.value); setRequirementId("");
+            setProgramId(event.target.value); setRequirementId(""); setFindingJump(null);
           }}>
             <option value="">Select a program</option>
             {work.data.programs.map(program => <option key={program.id} value={program.id}>
@@ -164,7 +175,11 @@ export function AccreditationWorkspace({ initialAuditId }: { initialAuditId?: st
           </select>
         </label> : <p>No accreditation programs have been recorded.</p>}
         {selectedProgram && <ProgramRecord key={selectedProgram.id} program={selectedProgram} requirementId={requirementId}
-          onSelect={setRequirementId} revision={revision} permissions={permissions} locked={locked} save={save} />}
+          onSelect={id => { setRequirementId(id); setFindingJump(null); }} revision={revision}
+          findingJump={findingJump} onReturnToFinding={findingId => {
+            returnToFinding.current = findingId;
+            setSection("audits");
+          }} permissions={permissions} locked={locked} save={save} />}
         {permissions.programRead && permissions.programManage && <details className="workspace-disclosure"><summary>Create an accreditation program</summary>
           <form onSubmit={event => save(event, "create-program", "Accreditation program created.")}>
             <fieldset disabled={locked}><legend>Program details</legend>
@@ -175,8 +190,8 @@ export function AccreditationWorkspace({ initialAuditId }: { initialAuditId?: st
             </fieldset>
           </form>
         </details>}
-      </section>}
-      {showAudits && activeSection === "audits" && <section>
+      </section></div>}
+      {showAudits && <div hidden={activeSection !== "audits"}><section>
         <h3>Audits</h3>
         {audits.length ? <>
           <div className="audit-record-filters">
@@ -196,7 +211,9 @@ export function AccreditationWorkspace({ initialAuditId }: { initialAuditId?: st
             ? `${matchingAudits.length} ${matchingAudits.length === 1 ? "audit matches" : "audits match"}`
             : "No audits match these filters."}</p>
           {(pinnedAudit || matchingAudits.length > 0) && <label>Audit
-            <select value={selectedAudit?.id ?? ""} disabled={locked} onChange={event => setAuditId(event.target.value)}>
+            <select value={selectedAudit?.id ?? ""} disabled={locked} onChange={event => {
+              setAuditId(event.target.value); setFindingJump(null);
+            }}>
               <option value="">Select an audit</option>
               {pinnedAudit && <option value={pinnedAudit.id}>
                 {pinnedAudit.auditNumber} · {pinnedAudit.title} · {statuses[pinnedAudit.status]} (current selection)
@@ -209,7 +226,13 @@ export function AccreditationWorkspace({ initialAuditId }: { initialAuditId?: st
         </> : <p>No audits have been scheduled.</p>}
         {!work.loading && auditId && !selectedAudit && <p role="status">The selected audit is unavailable.</p>}
         {selectedAudit && <AuditDetails key={selectedAudit.id} auditId={selectedAudit.id} revision={revision}
-          locked={locked} canManage={permissions.auditManage} save={save} />}
+          locked={locked} canManage={permissions.auditManage}
+          openRequirement={permissions.programRead ? (targetProgramId, jump) => {
+            setProgramId(targetProgramId);
+            setRequirementId(jump.requirementId);
+            setFindingJump(jump);
+            setSection("programs");
+          } : undefined} save={save} />}
         {permissions.auditManage && <details className="workspace-disclosure"><summary>Schedule an audit</summary>
           <form onSubmit={event => save(event, "create-audit", "Audit created.")}>
             <fieldset disabled={locked}><legend>Audit details</legend>
@@ -228,13 +251,14 @@ export function AccreditationWorkspace({ initialAuditId }: { initialAuditId?: st
             </fieldset>
           </form>
         </details>}
-      </section>}
+      </section></div>}
     </>}
   </div>;
 }
 
-function ProgramRecord({ program, requirementId, onSelect, revision, permissions, locked, save }: {
+function ProgramRecord({ program, requirementId, onSelect, revision, findingJump, onReturnToFinding, permissions, locked, save }: {
   program: AccreditationProgram; requirementId: string; onSelect: (id: string) => void;
+  findingJump: FindingJump | null; onReturnToFinding: (findingId: string) => void;
   revision: number; permissions: Permissions; locked: boolean; save: Save;
 }) {
   const [requirementQuery, setRequirementQuery] = useState("");
@@ -242,6 +266,7 @@ function ProgramRecord({ program, requirementId, onSelect, revision, permissions
   const searchInput = useRef<HTMLInputElement>(null);
   const requirementHeading = useRef<HTMLHeadingElement>(null);
   const focusRequirement = useRef(false);
+  const focusedJump = useRef<FindingJump | null>(null);
   const query = "?programId=" + encodeURIComponent(program.id);
   const requirements = useRecords<Requirement[]>(permissions.programRead ? auditEndpoint + query : "", revision);
   const coverage = useRecords<RequirementCoverage[]>(permissions.evidenceRead ? evidenceEndpoint + query : "", revision);
@@ -259,10 +284,12 @@ function ProgramRecord({ program, requirementId, onSelect, revision, permissions
   const matchingRequirements = coverageRows ?? rows?.filter(matchesQuery) ?? [];
 
   useEffect(() => {
-    if (!selected || !focusRequirement.current) return;
+    const jumpPending = findingJump && findingJump !== focusedJump.current && findingJump.requirementId === selected?.id;
+    if (!selected || (!focusRequirement.current && !jumpPending)) return;
     focusRequirement.current = false;
+    focusedJump.current = findingJump;
     requirementHeading.current?.focus();
-  }, [selected]);
+  }, [selected, findingJump]);
 
   function selectRequirement(id: string) {
     if (id === requirementId) {
@@ -328,6 +355,8 @@ function ProgramRecord({ program, requirementId, onSelect, revision, permissions
     </div>}
     {selected && <section>
       <h5 ref={requirementHeading} tabIndex={-1}>{selected.requirementCode} · {selected.title}</h5>
+      {findingJump?.requirementId === selected.id && <button type="button" disabled={selectionLocked}
+        onClick={() => onReturnToFinding(findingJump.findingId)}>Back to audit finding</button>}
       <button type="button" onClick={() => searchInput.current?.focus()}>Back to requirement search</button>
       {"requirementText" in selected && <p>{selected.requirementText}</p>}
       {permissions.evidenceRead && <EvidenceRecord key={selected.id} requirementId={selected.id} revision={revision}
@@ -432,8 +461,9 @@ function EvidenceRecord({ requirementId, revision, canManage, locked, save }: {
   </>;
 }
 
-function AuditDetails({ auditId, revision, locked, canManage, save }: {
+function AuditDetails({ auditId, revision, locked, canManage, openRequirement, save }: {
   auditId: string; revision: number; locked: boolean; canManage: boolean; save: Save;
+  openRequirement?: (programId: string, jump: FindingJump) => void;
 }) {
   const [view, setView] = useState<"overview" | "findings">("overview");
   const [findingQuery, setFindingQuery] = useState("");
@@ -462,6 +492,8 @@ function AuditDetails({ auditId, revision, locked, canManage, save }: {
   const visibleCount = findings.filter(item => item.visible).length;
   const disabled = locked || record.loading;
   const transitions = canManage ? allowedAuditTransitions(audit.status).filter(next => next !== "COMPLETED" || !hasOpen) : [];
+  const programId = audit.programId;
+  const viewRequirement = programId && openRequirement ? (jump: FindingJump) => openRequirement(programId, jump) : undefined;
   return <section>
     <h4>{audit.auditNumber} · {audit.title}</h4>
     <p>{statuses[audit.status]}{audit.programName && <> · {audit.programName}</>}</p>
@@ -521,13 +553,15 @@ function AuditDetails({ auditId, revision, locked, canManage, save }: {
         <p role="status">{visibleCount ? `Showing ${visibleCount} of ${activeFindings.length} open findings`
           : "No open findings match these filters."}</p>
         <ul>{findings.map(({ finding, visible }) => (
-          <AuditFinding key={finding.id} finding={finding} hidden={!visible} canManage={canManage} locked={disabled} save={save} />
+          <AuditFinding key={finding.id} finding={finding} hidden={!visible} canManage={canManage}
+            locked={disabled} viewRequirement={viewRequirement} save={save} />
         ))}</ul>
       </> : <p>{closedFindings.length > 0 ? "No open findings." : "No findings have been recorded."}</p>}
       {closedFindings.length > 0 && <details className="workspace-disclosure">
         <summary>Closed findings ({closedFindings.length})</summary>
         <div className="workspace-disclosure-content"><ul>{closedFindings.map(finding => (
-          <AuditFinding key={finding.id} finding={finding} canManage={canManage} locked={disabled} save={save} />
+          <AuditFinding key={finding.id} finding={finding} canManage={canManage} locked={disabled}
+            viewRequirement={viewRequirement} save={save} />
         ))}</ul></div>
       </details>}
     </div>
@@ -536,13 +570,18 @@ function AuditDetails({ auditId, revision, locked, canManage, save }: {
 
 const findingTransitionLabels = { OPEN: "Return to open", UNDER_REVIEW: "Begin finding review", CLOSED: "Close finding" };
 
-function AuditFinding({ finding, hidden, canManage, locked, save }: {
+function AuditFinding({ finding, hidden, canManage, locked, viewRequirement, save }: {
   finding: AuditRecord["findings"][number]; hidden?: boolean; canManage: boolean; locked: boolean; save: Save;
+  viewRequirement?: (jump: FindingJump) => void;
 }) {
   const transitions = allowedFindingTransitions(finding.status);
-  return <li hidden={hidden}>
+  const requirementId = finding.requirementId;
+  return <li id={`audit-finding-${finding.id}`} tabIndex={-1} hidden={hidden}>
     <strong>{finding.findingNumber} · {severities[finding.severity]} · {statuses[finding.status]}</strong>
-    {finding.requirementCode && <p>Requirement {finding.requirementCode}</p>}
+    {finding.requirementCode && <p>{requirementId && viewRequirement
+      ? <button type="button" disabled={locked}
+        onClick={() => viewRequirement({ requirementId, findingId: finding.id })}>Open requirement {finding.requirementCode}</button>
+      : <>Requirement {finding.requirementCode}</>}</p>}
     <p>{finding.description}</p>
     {canManage && transitions.length > 0 && <details className="workspace-disclosure">
       <summary>Update finding status</summary>
