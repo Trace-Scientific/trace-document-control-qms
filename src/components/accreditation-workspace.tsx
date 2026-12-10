@@ -6,7 +6,7 @@ import { RequirementSourceRecords } from "@/components/requirement-source-record
 import { GovernedEvidenceFilePicker } from "@/components/governed-evidence-file-picker";
 import {
   allowedAuditTransitions, allowedFindingTransitions, assessmentOutcomes, evidenceTypes, findingSeverities,
-  type AccreditationProgram, type AuditRecord, type AuditSummary, type Requirement,
+  type AccreditationProgram, type AuditRecord, type AuditStatus, type AuditSummary, type Requirement,
   type RequirementCoverage, type RequirementEvidenceRecord,
 } from "@/lib/audits/accreditation-workspace";
 
@@ -25,6 +25,7 @@ const evidenceLabels = {
 };
 const evidenceStates = { CURRENT: "Current", EXPIRED: "Expired", FUTURE: "Not yet effective", UNAVAILABLE: "File unavailable" };
 const severities = { OBSERVATION: "Observation", MINOR: "Minor", MAJOR: "Major", CRITICAL: "Critical" };
+const auditTransitions = { IN_PROGRESS: "Start audit", COMPLETED: "Complete audit", CANCELLED: "Cancel audit" };
 const time = (value: string) => new Date(value).toLocaleString();
 
 type Permissions = {
@@ -354,9 +355,18 @@ function EvidenceRecord({ requirementId, revision, canManage, locked, save }: {
 function AuditDetails({ auditId, revision, locked, canManage, save }: {
   auditId: string; revision: number; locked: boolean; canManage: boolean; save: Save;
 }) {
+  const [view, setView] = useState<"overview" | "findings">("overview");
   const [findingQuery, setFindingQuery] = useState("");
   const [severityFilter, setSeverityFilter] = useState<typeof findingSeverities[number] | "all">("all");
+  const findingHeading = useRef<HTMLHeadingElement>(null);
+  const focusFindings = useRef(false);
   const record = useRecords<AuditRecord>(auditEndpoint + "?auditId=" + encodeURIComponent(auditId), revision);
+  useEffect(() => {
+    if (view !== "findings" || !focusFindings.current) return;
+    focusFindings.current = false;
+    findingHeading.current?.focus();
+  }, [view]);
+
   const audit = record.data;
   if (!audit) return <LoadState loading={record.loading} error={record.error} />;
   const activeFindings = audit.findings.filter(finding => finding.status !== "CLOSED")
@@ -371,63 +381,76 @@ function AuditDetails({ auditId, revision, locked, canManage, save }: {
   });
   const visibleCount = findings.filter(item => item.visible).length;
   const disabled = locked || record.loading;
-  const changeAudit = { IN_PROGRESS: "Start audit", COMPLETED: "Complete audit", CANCELLED: "Cancel audit" };
+  const transitions = canManage ? allowedAuditTransitions(audit.status).filter(next => next !== "COMPLETED" || !hasOpen) : [];
   return <section>
     <h4>{audit.auditNumber} · {audit.title}</h4>
     <p>{statuses[audit.status]}{audit.programName && <> · {audit.programName}</>}</p>
     {audit.scheduledStartAt && <p>Scheduled {time(audit.scheduledStartAt)}</p>}
-    <p>{audit.scope}</p>
     <LoadState loading={record.loading} error={record.error} />
-    <h5>Findings</h5>
-    {hasOpen ? <>
-      <div className="audit-record-filters">
-        <label>Find open findings
-          <input type="search" value={findingQuery} placeholder="Number, description, or requirement"
-            onChange={event => setFindingQuery(event.target.value)} />
-        </label>
-        <label>Severity
-          <select value={severityFilter} onChange={event => setSeverityFilter(event.target.value as typeof severityFilter)}>
-            <option value="all">All severities</option>
-            {findingSeverities.map(severity => <option key={severity} value={severity}>{severities[severity]}</option>)}
-          </select>
-        </label>
-      </div>
-      <p role="status">{visibleCount ? `Showing ${visibleCount} of ${activeFindings.length} open findings`
-        : "No open findings match these filters."}</p>
-      <ul>{findings.map(({ finding, visible }) => (
-        <AuditFinding key={finding.id} finding={finding} hidden={!visible} canManage={canManage} locked={disabled} save={save} />
-      ))}</ul>
-    </> : <p>{closedFindings.length > 0 ? "No open findings." : "No findings have been recorded."}</p>}
-    {closedFindings.length > 0 && <details className="workspace-disclosure">
-      <summary>Closed findings ({closedFindings.length})</summary>
-      <div className="workspace-disclosure-content"><ul>{closedFindings.map(finding => (
-        <AuditFinding key={finding.id} finding={finding} canManage={canManage} locked={disabled} save={save} />
-      ))}</ul></div>
-    </details>}
-    {canManage && audit.status === "IN_PROGRESS" && <details className="workspace-disclosure"><summary>Record an audit finding</summary>
-      <form onSubmit={event => save(event, "add-finding", "Finding recorded.", { fields: { auditId } })}>
-        <fieldset disabled={disabled}><legend>Finding details</legend>
-          <Field name="findingNumber" maxLength={120}>Finding number</Field>
-          <label>Severity<select name="severity" required>
-            <option value="">Select a severity</option>
-            {findingSeverities.map(severity => <option key={severity} value={severity}>{severities[severity]}</option>)}
-          </select></label>
-          {!!audit.requirements.length && <label>Linked requirement<select name="requirementId">
-            <option value="">No linked requirement</option>
-            {audit.requirements.map(requirement => <option key={requirement.id} value={requirement.id}>
-              {requirement.requirementCode} · {requirement.title}
-            </option>)}
-          </select></label>}
-          <Field name="description" maxLength={10000} multiline>Finding description</Field>
-          <button>Record finding</button>
-        </fieldset>
-      </form>
-    </details>}
-    {canManage && audit.status === "IN_PROGRESS" && hasOpen && <p>Close all findings before completing the audit.</p>}
-    {canManage && allowedAuditTransitions(audit.status).filter(next => next !== "COMPLETED" || !hasOpen)
-      .map(toStatus => <ReasonAction key={toStatus} locked={disabled} label={changeAudit[toStatus]}
-        onSubmit={event => save(event, "transition-audit", "Audit status updated.", { fields: { auditId, toStatus } })} />)}
-    <History label="Audit status history" entries={audit.history} />
+    <nav className="audit-detail-sections" aria-label="Selected audit sections">
+      <button type="button" aria-current={view === "overview" ? "page" : undefined}
+        aria-controls={`audit-overview-${auditId}`} onClick={() => setView("overview")}>Overview</button>
+      <button type="button" aria-current={view === "findings" ? "page" : undefined}
+        aria-controls={`audit-findings-${auditId}`} onClick={() => setView("findings")}>Findings</button>
+    </nav>
+    <div id={`audit-overview-${auditId}`} hidden={view !== "overview"}>
+      <p>{audit.scope}</p>
+      {canManage && audit.status === "IN_PROGRESS" && hasOpen && <p>Close all findings before completing the audit.</p>}
+      {hasOpen && <button type="button" onClick={() => {
+        focusFindings.current = true;
+        setView("findings");
+      }}>Review open findings ({activeFindings.length})</button>}
+      {transitions.length > 0 && <AuditStatusAction key={audit.status} locked={disabled} transitions={transitions}
+        onSubmit={(event, toStatus) => save(event, "transition-audit", "Audit status updated.", { fields: { auditId, toStatus } })} />}
+      <History label="Audit status history" entries={audit.history} />
+    </div>
+    <div id={`audit-findings-${auditId}`} hidden={view !== "findings"}>
+      <h5 ref={findingHeading} tabIndex={-1}>Findings</h5>
+      {canManage && audit.status === "IN_PROGRESS" && <details className="workspace-disclosure"><summary>Record an audit finding</summary>
+        <form onSubmit={event => save(event, "add-finding", "Finding recorded.", { fields: { auditId } })}>
+          <fieldset disabled={disabled}><legend>Finding details</legend>
+            <Field name="findingNumber" maxLength={120}>Finding number</Field>
+            <label>Severity<select name="severity" required>
+              <option value="">Select a severity</option>
+              {findingSeverities.map(severity => <option key={severity} value={severity}>{severities[severity]}</option>)}
+            </select></label>
+            {!!audit.requirements.length && <label>Linked requirement<select name="requirementId">
+              <option value="">No linked requirement</option>
+              {audit.requirements.map(requirement => <option key={requirement.id} value={requirement.id}>
+                {requirement.requirementCode} · {requirement.title}
+              </option>)}
+            </select></label>}
+            <Field name="description" maxLength={10000} multiline>Finding description</Field>
+            <button>Record finding</button>
+          </fieldset>
+        </form>
+      </details>}
+      {hasOpen ? <>
+        <div className="audit-record-filters">
+          <label>Find open findings
+            <input type="search" value={findingQuery} placeholder="Number, description, or requirement"
+              onChange={event => setFindingQuery(event.target.value)} />
+          </label>
+          <label>Severity
+            <select value={severityFilter} onChange={event => setSeverityFilter(event.target.value as typeof severityFilter)}>
+              <option value="all">All severities</option>
+              {findingSeverities.map(severity => <option key={severity} value={severity}>{severities[severity]}</option>)}
+            </select>
+          </label>
+        </div>
+        <p role="status">{visibleCount ? `Showing ${visibleCount} of ${activeFindings.length} open findings`
+          : "No open findings match these filters."}</p>
+        <ul>{findings.map(({ finding, visible }) => (
+          <AuditFinding key={finding.id} finding={finding} hidden={!visible} canManage={canManage} locked={disabled} save={save} />
+        ))}</ul>
+      </> : <p>{closedFindings.length > 0 ? "No open findings." : "No findings have been recorded."}</p>}
+      {closedFindings.length > 0 && <details className="workspace-disclosure">
+        <summary>Closed findings ({closedFindings.length})</summary>
+        <div className="workspace-disclosure-content"><ul>{closedFindings.map(finding => (
+          <AuditFinding key={finding.id} finding={finding} canManage={canManage} locked={disabled} save={save} />
+        ))}</ul></div>
+      </details>}
+    </div>
   </section>;
 }
 
@@ -462,15 +485,34 @@ function AuditFinding({ finding, hidden, canManage, locked, save }: {
   </li>;
 }
 
-function ReasonAction({ label, locked, onSubmit }: {
-  label: string; locked: boolean; onSubmit: (event: FormEvent<HTMLFormElement>) => Promise<void>;
+function AuditStatusAction({ transitions, locked, onSubmit }: {
+  transitions: readonly Exclude<AuditStatus, "PLANNED">[]; locked: boolean;
+  onSubmit: (event: FormEvent<HTMLFormElement>, toStatus: Exclude<AuditStatus, "PLANNED">) => Promise<void>;
 }) {
-  return <details className="workspace-disclosure"><summary>{label}</summary><form onSubmit={onSubmit}>
-    <fieldset disabled={locked}><legend>{label}</legend>
-      <Field name="reason" maxLength={2000} multiline>Reason</Field>
-      <button>{label}</button>
-    </fieldset>
-  </form></details>;
+  const [choice, setChoice] = useState("");
+  const transition = transitions.find(status => status === choice);
+  return <details className="workspace-disclosure">
+    <summary>Update audit status</summary>
+    <div className="workspace-disclosure-content">
+      <form onSubmit={event => {
+        event.preventDefault();
+        if (transition && !locked) void onSubmit(event, transition);
+      }}>
+        <fieldset disabled={locked}>
+          <label>Status change
+            <select value={transition ?? ""} onChange={event => setChoice(event.target.value)} required>
+              <option value="">Select a status change</option>
+              {transitions.map(status => <option key={status} value={status}>{auditTransitions[status]}</option>)}
+            </select>
+          </label>
+          {transition && <>
+            <Field key={transition} name="reason" maxLength={2000} multiline>Reason</Field>
+            <button>{auditTransitions[transition]}</button>
+          </>}
+        </fieldset>
+      </form>
+    </div>
+  </details>;
 }
 
 function History({ label, entries }: {
