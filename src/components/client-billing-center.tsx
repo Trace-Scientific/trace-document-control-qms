@@ -34,6 +34,7 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
  const initialSection = canRead ? "overview" : "settings";
  const [section, setSection] = useState<BillingSection>(initialSection);
  const [opened, setOpened] = useState<BillingSection[]>([initialSection]);
+ const [paymentSettingsOpened, setPaymentSettingsOpened] = useState(false);
  const historyOpened = canRead && opened.includes("history");
 
  function showSection(next: BillingSection) {
@@ -111,6 +112,8 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
  const agingLabel = agingFilter && clientAgingBuckets.find(bucket => bucket.key === agingFilter.agingBucket)?.label;
  const hasDocuments = kind !== "CREDITS";
  const availableSections = sections.filter(([value]) => value === "settings" ? canOpenSettings : canRead);
+ const settingsLabel = canEditContacts && canManagePayment ? "Settings"
+   : canEditContacts ? "Billing contacts" : "Payment settings";
  return <section className="client-billing-center">
    <h1>Billing &amp; subscription</h1>
    {availableSections.length === 0 && <p role="alert">Billing access denied.</p>}
@@ -120,7 +123,7 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
        onClick={() => {
          if (value !== "history") setStatementOrigin(null);
          showSection(value);
-       }}>{label}</button>)}
+       }}>{value === "settings" ? settingsLabel : label}</button>)}
    </nav>}
    {canRead && <>
      <div id="billing-panel-overview" hidden={section !== "overview"}>
@@ -279,7 +282,12 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
    {canOpenSettings && <div id="billing-panel-settings" hidden={section !== "settings"}>
      {opened.includes("settings") && <>
        {canEditContacts && <ClientBillingContacts />}
-       {canManagePayment && <ClientPaymentPanel />}
+       {canManagePayment && (canEditContacts ? <details className="workspace-disclosure" onToggle={event => {
+         if (event.currentTarget.open) setPaymentSettingsOpened(true);
+       }}>
+         <summary>Payment settings</summary>
+         {paymentSettingsOpened && <div className="workspace-disclosure-content"><ClientPaymentPanel embedded /></div>}
+       </details> : <ClientPaymentPanel />)}
      </>}
    </div>}
  </section>;

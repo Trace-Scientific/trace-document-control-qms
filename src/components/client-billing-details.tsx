@@ -127,7 +127,15 @@ export function ClientSubscriptionPanel() {
   </section>;
 }
 
-export function ClientPaymentPanel(){
- const {data,error}=useBillingData<PaymentView>("/api/billing/payment");
- return <section><h2>Payment settings</h2>{error?<p role="alert">{error}</p>:!data?<p role="status">Loading payment settings…</p>:<dl><dt>Online payments</dt><dd>{data.onlinePaymentsAvailable?"Available":"Not activated"}</dd><dt>Automatic payments</dt><dd>{data.autopayEnabled?"Enabled":data.autopayAvailable?"Not enrolled":"Not activated"}</dd></dl>}</section>;
+export function ClientPaymentPanel({ embedded = false }: { embedded?: boolean }) {
+  const { data, error } = useBillingData<PaymentView>("/api/billing/payment");
+  const content = error ? <p role="alert">{error}</p> : !data ? <p role="status">Loading payment settings…</p> :
+    !data.onlinePaymentsAvailable && !data.autopayAvailable && !data.autopayEnabled
+      ? <p>Online payments and automatic payments are currently unavailable.</p>
+      : <dl>
+        <div><dt>Online payments</dt><dd>{data.onlinePaymentsAvailable ? "Available" : "Unavailable"}</dd></div>
+        <div><dt>Automatic payments</dt><dd>{data.autopayEnabled ? "Enabled" :
+          data.autopayAvailable ? "Not enrolled" : "Unavailable"}</dd></div>
+      </dl>;
+  return embedded ? content : <section><h2>Payment settings</h2>{content}</section>;
 }

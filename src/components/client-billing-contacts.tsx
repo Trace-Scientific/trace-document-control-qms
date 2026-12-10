@@ -17,13 +17,16 @@ export function ClientBillingContacts() {
   const [data, setData] = useState<Data | null>(null);
   const [draft, setDraft] = useState<DraftContact[]>([]);
   const [error, setError] = useState("");
+  const [conflict, setConflict] = useState(false);
   const [notice, setNotice] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [savingContacts, setSavingContacts] = useState(false);
+  const [reloading, setReloading] = useState(false);
   const [reload, setReload] = useState(0);
   const nextKey = useRef(0);
   const focusContact = useRef<string | null>(null);
   const saving = useRef(false);
   const addButton = useRef<HTMLButtonElement>(null);
+  const busy = savingContacts || reloading;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -34,7 +37,9 @@ export function ClientBillingContacts() {
       if (controller.signal.aborted) return;
       setData(value);
       setDraft(savedDraft(value));
-    }).catch(problem => { if (!controller.signal.aborted) setError(problem.message); });
+      setConflict(false);
+    }).catch(problem => { if (!controller.signal.aborted) setError(problem.message); })
+      .finally(() => { if (!controller.signal.aborted) setReloading(false); });
     return () => controller.abort();
   }, [reload]);
 
@@ -64,7 +69,7 @@ export function ClientBillingContacts() {
   }
 
   async function save() {
-    if (!data || saving.current || !dirty) return;
+    if (!data || saving.current || !dirty || conflict) return;
     const input = billingContactsInput.safeParse({ contacts, expectedVersion: data.version });
     if (!input.success) {
       const issue = input.error.issues[0];
@@ -82,14 +87,18 @@ export function ClientBillingContacts() {
       return;
     }
     saving.current = true;
-    setBusy(true);
+    setSavingContacts(true);
     setError("");
     setNotice("");
     try {
       const response = await fetch(endpoint, {
         method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input.data),
       });
-      if (!response.ok) throw Error(response.status === 409 ? "Contacts changed elsewhere. Reload before editing again." : "Unable to save contacts");
+      if (response.status === 409) {
+        setConflict(true);
+        return;
+      }
+      if (!response.ok) throw Error("Unable to save contacts");
       const value = (await response.json()).data as Data;
       setData(value);
       setDraft(savedDraft(value));
@@ -98,12 +107,13 @@ export function ClientBillingContacts() {
       setError(problem instanceof Error ? problem.message : "Unable to save contacts");
     } finally {
       saving.current = false;
-      setBusy(false);
+      setSavingContacts(false);
     }
   }
 
   return <section>
     <h2>Billing contacts</h2>
+    {conflict && <p role="alert">Contacts changed elsewhere. Your edits are still here. Reload contacts to work from the latest version.</p>}
     {error && <p role="alert">{error}</p>}
     {notice && <p role="status">{notice}</p>}
     {data ? <>
@@ -128,14 +138,17 @@ export function ClientBillingContacts() {
         </div>
       </details>)}
       <button type="button" ref={addButton} disabled={busy || draft.length >= 20} onClick={addContact}>Add contact</button>
-      <button type="button" disabled={busy || !dirty} onClick={() => void save()}>{busy ? "Saving…" : "Save contacts"}</button>
+      <button type="button" disabled={busy || !dirty || conflict} onClick={() => void save()}>{savingContacts ? "Saving…" : "Save contacts"}</button>
       {dirty && <button type="button" disabled={busy} onClick={() => {
         setDraft(savedDraft(data)); setError(""); setNotice("");
       }}>Discard changes</button>}
     </> : !error && <p role="status">Loading contacts…</p>}
-    <button type="button" disabled={busy} onClick={() => {
+    {(conflict || (!data && (error || reloading))) && <button type="button" disabled={busy} onClick={() => {
       if (dirty && !window.confirm("Discard unsaved changes and reload contacts?")) return;
-      setData(null); setError(""); setNotice(""); setReload(value => value + 1);
-    }}>Reload contacts</button>
+      setReloading(true);
+      setError("");
+      setNotice("");
+      setReload(value => value + 1);
+    }}>{reloading ? "Reloading…" : "Reload contacts"}</button>}
   </section>;
 }
