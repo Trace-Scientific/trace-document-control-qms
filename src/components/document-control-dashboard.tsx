@@ -241,6 +241,21 @@ function periodicReviewTaskId(item: NotificationRow) {
   const taskId = "reviewTaskId" in payload ? payload.reviewTaskId : null;
   return typeof taskId === "string" && taskId.trim() ? taskId : null;
 }
+const documentWorkflowNotifications = new Set([
+  "DOCUMENT_REVIEW_ASSIGNED",
+  "DOCUMENT_REVIEW_STAGE_READY",
+  "DOCUMENT_REVIEW_DELEGATED",
+  "DOCUMENT_REVIEW_REASSIGNED",
+  "DOCUMENT_REVIEW_ASSIGNMENT_OVERDUE",
+  "DOCUMENT_APPROVAL_ASSIGNED",
+]);
+
+function workflowNotificationVersionId(item: NotificationRow) {
+  const { payload } = item;
+  if (!documentWorkflowNotifications.has(item.templateKey) || !payload || typeof payload !== "object") return null;
+  const versionId = "documentVersionId" in payload ? payload.documentVersionId : null;
+  return typeof versionId === "string" && versionId.trim() ? versionId : null;
+}
 function mapDocument(row: DocumentApiRow): DocumentRow {
   const mappedStatus =
     row.reviewDueAt &&
@@ -300,10 +315,12 @@ export function DocumentControlDashboard({
   const [documentSection, setDocumentSection] = useState<DocumentContentSection>("library");
   const [showReadNotifications, setShowReadNotifications] = useState(false);
   const [readingNotificationIds, setReadingNotificationIds] = useState<string[]>([]);
+  const [openingNotificationId, setOpeningNotificationId] = useState<string | null>(null);
   const [inboxError, setInboxError] = useState("");
   const [reviewSection, setReviewSection] = useState<ReviewQueueSection | null>(null);
   const [personalReviewJump, setPersonalReviewJump] = useState<PersonalReviewJump | null>(null);
   const [documentSearchJump, setDocumentSearchJump] = useState(0);
+  const [notificationDetailJump, setNotificationDetailJump] = useState(0);
   const [uploadFocusRequest, setUploadFocusRequest] = useState(0);
   const [draftError, setDraftError] = useState("");
   const [draftNeedsRefresh, setDraftNeedsRefresh] = useState(false);
@@ -317,6 +334,8 @@ export function DocumentControlDashboard({
   const myWorkMenu = useRef<HTMLDetailsElement>(null);
   const inboxButton = useRef<HTMLButtonElement>(null);
   const inboxFilter = useRef<HTMLSelectElement>(null);
+  const inboxDocumentRequest = useRef<AbortController | null>(null);
+  const returnFromNotificationDetail = useRef(false);
   const pageHeading = useRef<HTMLHeadingElement>(null);
   const savingDraft = useRef(false);
   const savingReviewAssignment = useRef(false);
@@ -333,6 +352,9 @@ export function DocumentControlDashboard({
   useEffect(() => {
     if (inboxOpen) inboxFilter.current?.focus();
   }, [inboxOpen]);
+  useEffect(() => {
+    if (notificationDetailJump) detailHeading.current?.focus();
+  }, [notificationDetailJump]);
   useEffect(() => {
     if (detail && documentSection === "library" && returningToDraft.current) {
       returningToDraft.current = false;
@@ -452,16 +474,22 @@ export function DocumentControlDashboard({
     setCursorHistory([]);
     setNextCursor(null);
   }
-  async function loadDetail(versionId: string) {
+  async function loadDetail(versionId: string, options?: {
+    signal?: AbortSignal;
+    onError?: (message: string) => void;
+  }) {
+    const reportError = options?.onError ?? setDetailError;
     setDetailLoading(true);
     setDetailError("");
     try {
       const response = await fetch(`/api/documents/${encodeURIComponent(versionId)}`, {
         credentials: "same-origin",
+        signal: options?.signal,
       });
       const body = await response.json().catch(() => null);
+      if (options?.signal?.aborted) return false;
       if (!response.ok || !body?.data) {
-        setDetailError(body?.error || "Unable to load document detail");
+        reportError(body?.error || "Unable to load document detail");
         return false;
       }
       setDetail(body.data);
@@ -471,7 +499,7 @@ export function DocumentControlDashboard({
       );
       return true;
     } catch {
-      setDetailError("Unable to load document detail");
+      if (!options?.signal?.aborted) reportError("Unable to load document detail");
       return false;
     } finally {
       setDetailLoading(false);
@@ -817,16 +845,39 @@ export function DocumentControlDashboard({
     }
   }
   function closeInbox() {
+    inboxDocumentRequest.current?.abort();
     setInboxOpen(false);
     inboxButton.current?.focus();
   }
 
   function openPersonalReviews(taskId: string | null) {
     if (myWorkMenu.current) myWorkMenu.current.open = false;
-    setInboxOpen(false);
+    closeInbox();
     setReviewSection("mine");
     setView("Review queue");
     setPersonalReviewJump({ taskId });
+  }
+
+  async function openNotificationRevision(notificationId: string, versionId: string) {
+    if (!live?.capabilities.canReadDocuments || detailLoading || inboxDocumentRequest.current) return;
+    const controller = new AbortController();
+    inboxDocumentRequest.current = controller;
+    setOpeningNotificationId(notificationId);
+    setInboxError("");
+    try {
+      const opened = await loadDetail(versionId, {
+        signal: controller.signal,
+        onError: () => setInboxError("This document revision could not be opened. Check your access or try again."),
+      });
+      if (opened) {
+        returnFromNotificationDetail.current = true;
+        setInboxOpen(false);
+        setNotificationDetailJump(value => value + 1);
+      }
+    } finally {
+      inboxDocumentRequest.current = null;
+      setOpeningNotificationId(null);
+    }
   }
 
   async function markRead(item: NotificationRow, button: HTMLButtonElement) {
@@ -1003,8 +1054,11 @@ export function DocumentControlDashboard({
             aria-expanded={inboxOpen}
             aria-controls={inboxOpen ? "notification-drawer" : undefined}
             onClick={() => {
-              if (!inboxOpen) setShowReadNotifications(false);
-              setInboxOpen(!inboxOpen);
+              if (inboxOpen) closeInbox();
+              else {
+                setShowReadNotifications(false);
+                setInboxOpen(true);
+              }
             }}
           >
             <Icon name="bell" />
@@ -1046,6 +1100,7 @@ export function DocumentControlDashboard({
                   const title = item.templateKey.toLowerCase().replaceAll("_", " ");
                   const saving = readingNotificationIds.includes(item.id);
                   const taskId = canOpenPersonalReviews ? periodicReviewTaskId(item) : null;
+                  const versionId = !trainingHome && live?.capabilities.canReadDocuments ? workflowNotificationVersionId(item) : null;
                   return <li key={item.id} className={`notification-item ${item.readAt ? "" : "unread"}`}>
                     <div>
                       <strong>{title}</strong>
@@ -1055,8 +1110,12 @@ export function DocumentControlDashboard({
                         {item.sentAt && <time dateTime={item.sentAt}>{date(item.sentAt)}</time>}
                       </small>
                     </div>
-                    {(taskId || !item.readAt) && <span className="notification-actions">
+                    {(taskId || versionId || !item.readAt) && <span className="notification-actions">
                       {taskId && <button type="button" onClick={() => openPersonalReviews(taskId)}>Open assigned review</button>}
+                      {versionId && <button type="button" aria-disabled={detailLoading}
+                        onClick={() => void openNotificationRevision(item.id, versionId)}>
+                        {openingNotificationId === item.id ? "Opening revision…" : "Open revision"}
+                      </button>}
                       {!item.readAt && <button type="button" aria-disabled={saving}
                         aria-label={`Mark as read: ${title}`}
                         onClick={event => void markRead(item, event.currentTarget)}>
@@ -1477,6 +1536,10 @@ export function DocumentControlDashboard({
                   setRevisionOpen(false);
                   setDetailError("");
                   setReviewAssignmentNotice("");
+                  if (returnFromNotificationDetail.current) {
+                    returnFromNotificationDetail.current = false;
+                    inboxButton.current?.focus();
+                  }
                 }}
               >
                 <Icon name="close" />
