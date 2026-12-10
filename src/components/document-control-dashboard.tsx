@@ -6,7 +6,7 @@ import { DocumentRevisionAttachment } from "./document-revision-attachment";
 import type { DocumentDetailVersion } from "@/lib/documents/query";
 import { reviewOutcomeMessage } from "../lib/documents/review-outcome-message";
 
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { Icon, type IconName } from "./icon";
 import {
@@ -359,6 +359,10 @@ export function DocumentControlDashboard({
     }),
     unread = summary.unread,
     overdue = summary.overdue;
+  const deliveryFailures = live?.capabilities.canManageNotifications ? summary.failures : 0;
+  const updateOrganizationReviews = useCallback((organizationId: string, reviews: ReviewRow[]) => {
+    setLive(current => current?.organizationId === organizationId ? { ...current, reviews } : current);
+  }, []);
   const initials = live ? `${live.user.firstName[0] ?? ""}${live.user.lastName[0] ?? ""}` : "";
   const canOpenPersonalReviews = !trainingHome && live?.capabilities.canCompletePeriodicReviews;
   const visibleNotifications = live?.notifications.filter(item => showReadNotifications || !item.readAt) ?? [];
@@ -1131,61 +1135,19 @@ export function DocumentControlDashboard({
               </button>
             </div>
           )}
-          <section className="metric-grid" aria-label="Workspace summary">
-            <article>
-              <span className="metric-icon blue">
-                <Icon name="file" />
-              </span>
-              <div>
-                <span>{live ? "PAGE RESULTS" : "CONTROLLED DOCUMENTS"}</span>
-                <strong>{live ? documents.length : 128}</strong>
-                <small>
-                  {live ? "Tenant-scoped query" : "Validation dataset"}
-                </small>
-              </div>
-            </article>
-            <article>
-              <span className="metric-icon amber">
-                <Icon name="review" />
-              </span>
-              <div>
-                <span>OPEN REVIEWS</span>
-                <strong>{live?.reviews.length ?? 4}</strong>
-                <small>{overdue} overdue</small>
-              </div>
-            </article>
-            <article>
-              <span className="metric-icon violet">
-                <Icon name="bell" />
-              </span>
-              <div>
-                <span>UNREAD NOTIFICATIONS</span>
-                <strong>{unread}</strong>
-                <small>Recipient-owned inbox</small>
-              </div>
-            </article>
-            <article>
-              <span className="metric-icon green">
-                <Icon name="check" />
-              </span>
-              <div>
-                <span>DELIVERY FAILURES</span>
-                <strong>{live?.failures.length ?? 0}</strong>
-                <small>Administrator visibility</small>
-              </div>
-            </article>
-          </section>
-          {view === "Documents" && live?.capabilities.canManageReviews && (
-            <section className="panel documents-panel" aria-labelledby="document-review-action-summary">
-              <div className="panel-header"><div><h2 id="document-review-action-summary">Document review action summary</h2><p>Current-version periodic review obligations for this organization. Approval signatures and employee acknowledgments are tracked separately.</p></div></div>
-              <div className="metric-grid">
-                <article><div><span>PERIODIC REVIEWS OPEN</span><strong>{live.reviews.length}</strong><small>Current effective versions</small></div></article>
-                <article><div><span>PERIODIC REVIEWS OVERDUE</span><strong>{live.reviews.filter((review) => review.overdue).length}</strong><small>Past review due date</small></div></article>
-              </div>
-              <button type="button" onClick={() => {
-                setReviewSection("periodic");
-                setView("Review queue");
-              }}>View organization reviews</button>
+          {view === "Documents" && live && (live.capabilities.canManageReviews || deliveryFailures > 0) && (
+            <section className="document-workspace-summary" aria-label="Document workspace summary">
+              {live.capabilities.canManageReviews && <>
+                <div>
+                  <h2>Periodic document reviews</h2>
+                  <p>{live.reviews.length} open · {overdue} overdue</p>
+                </div>
+                <button type="button" className="text-button" onClick={() => {
+                  setReviewSection("periodic");
+                  setView("Review queue");
+                }}>View organization reviews</button>
+              </>}
+              {deliveryFailures > 0 && <p>{deliveryFailures} notification delivery {deliveryFailures === 1 ? "failure" : "failures"}</p>}
             </section>
           )}
           {view === "Documents" && (
@@ -1358,6 +1320,7 @@ export function DocumentControlDashboard({
             active={view === "Review queue"}
             selectedSection={reviewSection}
             onSelectSection={setReviewSection}
+            onOrganizationReviewsLoaded={updateOrganizationReviews}
             personalReviewJump={personalReviewJump}
             documentLoading={detailLoading}
             onOpenDocument={loadDetail}

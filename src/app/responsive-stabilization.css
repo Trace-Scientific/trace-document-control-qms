@@ -64,7 +64,6 @@ button {
 }
 
 .page-heading > div,
-.metric-grid article > div,
 .queue-item,
 .activity > div,
 .user-card > div {
@@ -105,10 +104,6 @@ button {
 }
 
 @media (max-width: 980px) {
-  .metric-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
   .toolbar {
     align-items: stretch;
   }
@@ -185,10 +180,6 @@ button {
 }
 
 @media (max-width: 520px) {
-  .metric-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
   .workspace-main {
     padding-left: 10px;
     padding-right: 10px;

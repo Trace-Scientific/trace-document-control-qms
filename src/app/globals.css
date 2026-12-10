@@ -455,72 +455,29 @@ nav b {
 .notice button svg {
   width: 15px;
 }
-.metric-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 14px;
-  margin-bottom: 18px;
-}
-.metric-grid article {
-  min-height: 100px;
+.document-workspace-summary {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 13px;
-  padding: 18px;
+  gap: 8px 16px;
+  margin-bottom: 18px;
+  padding: 12px 16px;
   background: #fff;
   border: 1px solid var(--line);
-  border-radius: 9px;
-  box-shadow: 0 1px 3px rgba(16, 35, 63, 0.03);
-}
-.metric-icon {
-  width: 38px;
-  height: 38px;
-  display: grid;
-  place-items: center;
-  flex: none;
   border-radius: 8px;
 }
-.metric-icon svg {
-  width: 18px;
+.document-workspace-summary h2 {
+  margin: 0;
+  font-size: 13px;
 }
-.metric-icon.blue {
-  color: #326bc0;
-  background: #eaf2ff;
+.document-workspace-summary p {
+  margin: 3px 0 0;
+  color: var(--muted);
+  font-size: 12px;
 }
-.metric-icon.amber {
-  color: #b86a12;
-  background: #fff3df;
-}
-.metric-icon.violet {
-  color: #7549bd;
-  background: #f3edff;
-}
-.metric-icon.green {
-  color: #18845f;
-  background: #e8f7f1;
-}
-.metric-grid article div > span {
-  display: block;
-  color: #7a8494;
-  font-size: 8px;
-  font-weight: 800;
-  letter-spacing: 0.8px;
-}
-.metric-grid strong {
-  display: inline-block;
-  margin: 4px 8px 0 0;
-  color: #1b2940;
-  font:
-    500 24px Georgia,
-    "Times New Roman",
-    serif;
-}
-.metric-grid small {
-  color: #7a8494;
-  font-size: 9px;
-}
-.metric-grid small b {
-  color: #18845f;
+.document-workspace-summary .text-button {
+  min-height: 32px;
+  font-size: 12px;
 }
 .content-grid {
   display: grid;
@@ -1043,9 +1000,6 @@ td.due {
   border-color: var(--blue);
 }
 @media (max-width: 1180px) {
-  .metric-grid {
-    grid-template-columns: repeat(2, 1fr);
-  }
   .content-grid {
     grid-template-columns: 1fr;
   }
@@ -1110,12 +1064,6 @@ td.due {
   .primary-button {
     min-width: 38px;
   }
-  .metric-grid {
-    grid-template-columns: 1fr 1fr;
-  }
-  .metric-grid article {
-    padding: 14px;
-  }
   .side-stack {
     grid-template-columns: 1fr;
   }
@@ -1139,12 +1087,6 @@ td.due {
   }
   .page-heading .primary-button {
     width: 100%;
-  }
-  .metric-grid {
-    grid-template-columns: 1fr;
-  }
-  .metric-grid article {
-    min-height: 84px;
   }
   .preview-banner {
     line-height: 1.5;

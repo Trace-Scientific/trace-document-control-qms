@@ -110,7 +110,7 @@ it("renders training with account controls and excludes the document dashboard",
   expect(markup).toContain("unread notifications");
   expect(markup).toContain("/help?context=training");
   expect(markup).not.toContain("Controlled documents");
-  expect(markup).not.toContain("Workspace summary");
+  expect(markup).not.toContain("Document workspace summary");
   expect(markup).not.toContain("Primary navigation");
 });
 

@@ -49,6 +49,7 @@ export function ReviewQueueWorkspace({
   active,
   selectedSection,
   onSelectSection,
+  onOrganizationReviewsLoaded,
   personalReviewJump,
   documentLoading,
   onOpenDocument,
@@ -56,6 +57,7 @@ export function ReviewQueueWorkspace({
   active: boolean;
   selectedSection: ReviewQueueSection | null;
   onSelectSection: (section: ReviewQueueSection) => void;
+  onOrganizationReviewsLoaded: (organizationId: string, reviews: ReviewRow[]) => void;
   personalReviewJump: PersonalReviewJump | null;
   documentLoading: boolean;
   onOpenDocument: (versionId: string) => void;
@@ -109,6 +111,7 @@ export function ReviewQueueWorkspace({
         if (controller.signal.aborted) return;
         setData(body.data);
         setError("");
+        if (body.data.capabilities.canManageReviews) onOrganizationReviewsLoaded(body.data.organizationId, body.data.reviews);
         if (!body.data.capabilities.canCompletePeriodicReviews) return;
         try {
           const response = await fetch("/api/documents/reviews?scope=mine", { cache: "no-store", signal: controller.signal });
@@ -131,7 +134,7 @@ export function ReviewQueueWorkspace({
         }
       });
     return () => controller.abort();
-  }, [active, revision, personalReviewJump]);
+  }, [active, revision, personalReviewJump, onOrganizationReviewsLoaded]);
 
   const canManage = data?.capabilities.canManageReviews ?? false;
   const canComplete = data?.capabilities.canCompletePeriodicReviews ?? false;
