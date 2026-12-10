@@ -24,6 +24,8 @@ export function QualityEventGovernedActions({event,canManage,onChanged,initialAc
   const [effectivenessChecks, setEffectivenessChecks] = useState<EffectivenessCheck[]>([]);
   const [owners,setOwners]=useState<OwnerOption[]>([]);
   const [section,setSection]=useState<Section>(initialActionId ? "capa" : "investigation");
+  const [expandedActionId, setExpandedActionId] = useState(initialActionId ?? "");
+  const [openedActionIds, setOpenedActionIds] = useState(() => new Set(initialActionId ? [initialActionId] : []));
   const [error,setError]=useState("");
   const [notice,setNotice]=useState("");
   const [busy,setBusy]=useState(false);
@@ -53,6 +55,11 @@ export function QualityEventGovernedActions({event,canManage,onChanged,initialAc
   const [confirmed,setConfirmed]=useState(false);
 
   const focusOpenedAction = useCallback((node: HTMLLIElement | null) => node?.focus(), []);
+
+  function toggleCapaAction(actionId: string) {
+    setExpandedActionId(current => current === actionId ? "" : actionId);
+    setOpenedActionIds(current => current.has(actionId) ? current : new Set([...current, actionId]));
+  }
 
   async function load(){
     const requests=[fetch(`/api/quality/events/${event.id}/investigations`,{credentials:"same-origin"}),fetch(`/api/quality/events/${event.id}/capa`,{credentials:"same-origin"})];
@@ -109,16 +116,87 @@ export function QualityEventGovernedActions({event,canManage,onChanged,initialAc
 
   return <div className="module-section-stack">
     <div className="section-heading"><div><h3>Investigation, CAPA, and closure — {event.eventNumber}</h3><p>Open one governed quality action at a time.</p></div></div>
-    <nav className="module-subnav" aria-label={`Governed actions for ${event.eventNumber}`}>{sections.map(item=><button key={item.id} type="button" className={section===item.id?"active":""} onClick={()=>setSection(item.id)}><strong>{item.label}</strong><span>{item.description}</span></button>)}</nav>
+    <nav className="module-subnav" aria-label={`Governed actions for ${event.eventNumber}`}>{sections.map(item=><button key={item.id} type="button" className={section===item.id?"active":""} aria-current={section===item.id?"page":undefined} disabled={busy} onClick={()=>setSection(item.id)}><strong>{item.label}</strong><span>{item.description}</span></button>)}</nav>
     {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}{busy&&<p role="status">Saving quality action…</p>}
 
     {section==="investigation"&&<div className="module-section-stack"><QualityInvestigationHistory investigations={investigations} />{canManage&&event.status!=="OPEN"&&event.status!=="CLOSED"&&<form onSubmit={addInvestigation} className="admin-form"><label>Findings<textarea required value={findings} onChange={e=>setFindings(e.target.value)} maxLength={10000}/></label><label>Affected scope<textarea required value={affectedScope} onChange={e=>setAffectedScope(e.target.value)} maxLength={5000}/></label><label>Evidence summary<textarea value={evidenceSummary} onChange={e=>setEvidenceSummary(e.target.value)} maxLength={5000}/></label><GovernedEvidenceFilePicker key={investigationPickerVersion} domain="quality" name="evidenceFileId" disabled={busy||refreshRequired} onSelectionChange={setInvestigationEvidenceFileId}/><label>Root-cause method<select value={rootCauseMethod} onChange={e=>setRootCauseMethod(e.target.value as RootCauseMethod)}>{Object.entries(rootCauseMethodLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label><label>Root cause<textarea required value={rootCause} onChange={e=>setRootCause(e.target.value)} maxLength={5000}/></label><label>Likelihood (1–5)<input type="number" min={1} max={5} value={riskLikelihood} onChange={e=>setRiskLikelihood(Number(e.target.value))}/></label><label>Impact (1–5)<input type="number" min={1} max={5} value={riskImpact} onChange={e=>setRiskImpact(Number(e.target.value))}/></label><button disabled={busy||refreshRequired}>{busy ? "Recording investigation…" : "Record investigation"}</button></form>}</div>}
 
-    {section==="capa"&&<div className="module-section-stack"><h4>CAPA actions</h4>{event.status === "CLOSED" && <p>This event is closed. Its CAPA evidence is available for review.</p>}{capas.length?<ul>{capas.map(c=><li key={c.id} tabIndex={c.id===initialActionId ? -1 : undefined} ref={c.id===initialActionId ? focusOpenedAction : undefined}><strong>{c.actionType}</strong> — {c.description} · {c.status} · due {c.dueAt.slice(0,10)}{c.status === "COMPLETED" && <CapaRecordedEvidence eventId={event.id} action={c} checks={checksByAction.get(c.id) ?? []} />}{canChangeCapa&&c.status==="OPEN"&&<div className="quality-capa-evidence-entry"><label>Completion evidence<textarea rows={3} value={completionEvidence[c.id]??""} onChange={e=>setCompletionEvidence(v=>({...v,[c.id]:e.target.value}))}/></label><GovernedEvidenceFilePicker domain="quality" name={`completionEvidenceFileId-${c.id}`} disabled={busy||refreshRequired} onSelectionChange={fileId=>setCompletionEvidenceFileId(v=>({...v,[c.id]:fileId}))}/><button type="button" disabled={busy||refreshRequired||!(completionEvidence[c.id]??"").trim()} onClick={()=>void complete(c)}>{busy ? "Saving CAPA…" : "Complete CAPA"}</button></div>}{canChangeCapa&&c.status==="COMPLETED"&&<div className="quality-capa-evidence-entry"><label>Effectiveness result<select value={verificationResult[c.id]??"PASS"} onChange={e=>setVerificationResult(v=>({...v,[c.id]:e.target.value as "PASS"|"FAIL"}))}><option value="PASS">Pass</option><option value="FAIL">Fail</option></select></label><label>Effectiveness evidence<textarea rows={3} value={verificationEvidence[c.id]??""} onChange={e=>setVerificationEvidence(v=>({...v,[c.id]:e.target.value}))}/></label><GovernedEvidenceFilePicker key={verificationPickerVersions[c.id]??0} domain="quality" name={`effectivenessEvidenceFileId-${c.id}`} disabled={busy||refreshRequired} onSelectionChange={fileId=>setVerificationEvidenceFileId(v=>({...v,[c.id]:fileId}))}/><button type="button" disabled={busy||refreshRequired||!(verificationEvidence[c.id]??"").trim()} onClick={()=>void verify(c)}>{busy ? "Recording effectiveness…" : "Record effectiveness"}</button></div>}</li>)}</ul>:<p>No CAPA actions recorded.</p>}
-      {canChangeCapa && !canCreateCapa && (
-        <p>In Lifecycle, advance this event to Action Required before creating a CAPA action.</p>
-      )}
-      {canCreateCapa && <form onSubmit={addCapa} className="admin-form"><label>Action type<select value={actionType} onChange={e=>setActionType(e.target.value as "CORRECTIVE"|"PREVENTIVE")}><option value="CORRECTIVE">Corrective</option><option value="PREVENTIVE">Preventive</option></select></label><label>Description<textarea required value={description} onChange={e=>setDescription(e.target.value)} maxLength={5000}/></label><label>Owner<select required value={ownerUserId} onChange={e=>setOwnerUserId(e.target.value)}><option value="">Select an active user</option>{owners.map(owner=><option key={owner.id} value={owner.id}>{owner.firstName} {owner.lastName} · {owner.email}</option>)}</select></label><label>Due date<input required type="date" value={dueAt} onChange={e=>setDueAt(e.target.value)}/></label><button disabled={busy||refreshRequired}>{busy ? "Creating CAPA…" : "Create CAPA"}</button></form>}</div>}
+    <div hidden={section !== "capa"}>
+      <div className="module-section-stack">
+        <h4>CAPA actions</h4>
+        {event.status === "CLOSED" && <p>This event is closed. Its CAPA evidence is available for review.</p>}
+        {capas.length ? <ul className="quality-capa-actions">{capas.map(action => {
+          const checks = checksByAction.get(action.id) ?? [];
+          const passing = checks.some(check => check.result === "PASS");
+          const failed = checks.some(check => check.result === "FAIL");
+          const completed = action.status === "COMPLETED";
+          const expanded = expandedActionId === action.id;
+          const detailsId = `capa-details-${action.id}`;
+          const stage = !completed ? "Action open" : passing ? "Effectiveness verified"
+            : failed ? "Effectiveness check failed" : "Awaiting effectiveness check";
+          const actionLabel = !canChangeCapa ? "View evidence"
+            : !completed ? "Open completion" : passing ? "View evidence and checks" : "Open effectiveness check";
+
+          return <li key={action.id} tabIndex={action.id === initialActionId ? -1 : undefined}
+            ref={action.id === initialActionId ? focusOpenedAction : undefined}>
+            <div className="quality-capa-action-heading">
+              <div>
+                <strong>{action.description}</strong>
+                <p>{action.actionType === "CORRECTIVE" ? "Corrective" : "Preventive"} · {stage} · Due {action.dueAt.slice(0, 10)}</p>
+              </div>
+              {(canChangeCapa || completed) && <button type="button" className="secondary-button" disabled={busy}
+                aria-expanded={expanded} aria-controls={detailsId} onClick={() => toggleCapaAction(action.id)}>
+                {expanded ? "Hide details" : actionLabel}
+              </button>}
+            </div>
+            <div id={detailsId} hidden={!expanded}>
+              {expanded && completed && <CapaRecordedEvidence eventId={event.id} action={action} checks={checks} />}
+              {canChangeCapa && openedActionIds.has(action.id) && (completed ? <div className="quality-capa-evidence-entry">
+                <label>Effectiveness result
+                  <select value={verificationResult[action.id] ?? "PASS"} disabled={busy || refreshRequired}
+                    onChange={event => setVerificationResult(current => ({ ...current, [action.id]: event.target.value as "PASS" | "FAIL" }))}>
+                    <option value="PASS">Pass</option>
+                    <option value="FAIL">Fail</option>
+                  </select>
+                </label>
+                <label>Effectiveness evidence
+                  <textarea rows={3} value={verificationEvidence[action.id] ?? ""} disabled={busy || refreshRequired}
+                    onChange={event => setVerificationEvidence(current => ({ ...current, [action.id]: event.target.value }))} />
+                </label>
+                <GovernedEvidenceFilePicker key={verificationPickerVersions[action.id] ?? 0} domain="quality"
+                  name={`effectivenessEvidenceFileId-${action.id}`} disabled={busy || refreshRequired}
+                  onSelectionChange={fileId => setVerificationEvidenceFileId(current => ({ ...current, [action.id]: fileId }))} />
+                <button type="button" disabled={busy || refreshRequired || !(verificationEvidence[action.id] ?? "").trim()}
+                  onClick={() => void verify(action)}>{busy ? "Recording effectiveness…" : "Record effectiveness"}</button>
+              </div> : <div className="quality-capa-evidence-entry">
+                <label>Completion evidence
+                  <textarea rows={3} value={completionEvidence[action.id] ?? ""} disabled={busy || refreshRequired}
+                    onChange={event => setCompletionEvidence(current => ({ ...current, [action.id]: event.target.value }))} />
+                </label>
+                <GovernedEvidenceFilePicker domain="quality" name={`completionEvidenceFileId-${action.id}`}
+                  disabled={busy || refreshRequired}
+                  onSelectionChange={fileId => setCompletionEvidenceFileId(current => ({ ...current, [action.id]: fileId }))} />
+                <button type="button" disabled={busy || refreshRequired || !(completionEvidence[action.id] ?? "").trim()}
+                  onClick={() => void complete(action)}>{busy ? "Saving CAPA…" : "Complete CAPA"}</button>
+              </div>)}
+            </div>
+          </li>;
+        })}</ul> : <p>No CAPA actions recorded.</p>}
+        {canChangeCapa && !canCreateCapa && (
+          <p>In Lifecycle, advance this event to Action Required before creating a CAPA action.</p>
+        )}
+        {canCreateCapa && <details className="workspace-disclosure">
+          <summary>Add CAPA action</summary>
+          <form onSubmit={addCapa} className="admin-form workspace-disclosure-content">
+            <label>Action type<select value={actionType} onChange={e => setActionType(e.target.value as "CORRECTIVE" | "PREVENTIVE")}><option value="CORRECTIVE">Corrective</option><option value="PREVENTIVE">Preventive</option></select></label>
+            <label>Description<textarea required value={description} onChange={e => setDescription(e.target.value)} maxLength={5000} /></label>
+            <label>Owner<select required value={ownerUserId} onChange={e => setOwnerUserId(e.target.value)}><option value="">Select an active user</option>{owners.map(owner => <option key={owner.id} value={owner.id}>{owner.firstName} {owner.lastName} · {owner.email}</option>)}</select></label>
+            <label>Due date<input required type="date" value={dueAt} onChange={e => setDueAt(e.target.value)} /></label>
+            <button disabled={busy || refreshRequired}>{busy ? "Creating CAPA…" : "Create CAPA"}</button>
+          </form>
+        </details>}
+      </div>
+    </div>
 
     {section==="closure"&&<div className="module-section-stack"><h4>Controlled final closure</h4><p>Closure is accepted only when investigation exists, all CAPAs are complete, and each CAPA has a passing effectiveness check. Password reauthentication and electronic-signature evidence are required.</p>{event.status==="CLOSED"?<QualityClosureEvidence eventId={event.id}/>:<QualityClosureReadiness eventId={event.id} canManage={canManage}><form onSubmit={close} className="admin-form"><label>Closure reason<textarea required value={closureReason} onChange={e=>setClosureReason(e.target.value)} maxLength={5000}/></label><label>Password<input required type="password" autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)}/></label><label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I confirm this quality event is complete, required CAPA actions have been implemented and verified effective, and the event may be closed.</label><button disabled={busy||refreshRequired||!confirmed||!closureReason.trim()||!password}>{busy ? "Saving closure…" : "Close with electronic signature"}</button></form></QualityClosureReadiness>}</div>}
   </div>;

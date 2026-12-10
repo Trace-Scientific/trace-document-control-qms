@@ -88,6 +88,34 @@
   resize: vertical;
 }
 
+.quality-capa-actions {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.quality-capa-actions > li {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.quality-capa-action-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
+.quality-capa-action-heading p {
+  margin: 4px 0 0;
+  color: var(--muted);
+}
+
 .quality-capa-evidence-entry {
   width: 100%;
   display: grid;
