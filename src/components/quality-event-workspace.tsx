@@ -5,7 +5,7 @@ import type { CapaWorkItem } from "@/lib/quality/capa";
 import { getLifecycleAssignmentChanges } from "@/lib/quality/lifecycle-assignment";
 import { filterQualityEvents, isQualityEventOverdue, type QualityEventSort, type QualityEventView } from "@/lib/quality/event-register";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { QualityCapaWorklist, type CapaWorklistFilters } from "./quality-capa-worklist";
+import { defaultCapaWorklistFilters, QualityCapaWorklist } from "./quality-capa-worklist";
 import { QualityEventOriginalReport } from "./quality-event-original-report";
 import { QualityEventLifecycleHistory } from "./quality-event-lifecycle-history";
 import { QualityEventGovernedActions } from "./quality-event-governed-actions";
@@ -61,7 +61,7 @@ export function QualityEventWorkspace({canManage,today,userId,initialEventId}:{c
   const [section,setSection]=useState<Section>(initialEventId ? "governed" : "register");
   const [closureRoute, setClosureRoute] = useState<"lifecycle" | "returning" | null>(null);
   const [returnList, setReturnList] = useState<EventList>("register");
-  const [worklistFilters, setWorklistFilters] = useState<CapaWorklistFilters>({ owner: "all", stage: "" });
+  const [worklistFilters, setWorklistFilters] = useState(defaultCapaWorklistFilters);
   const eventHeading = useRef<HTMLHeadingElement>(null);
   const createHeading = useRef<HTMLHeadingElement>(null);
   const registerButton = useRef<HTMLButtonElement>(null);
