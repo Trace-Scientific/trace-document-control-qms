@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { learnerAssignmentState, prioritizeLearnerAssignments, type LearnerAssignment } from "./learner-assignment";
+import { learnerAssignmentState, matchesLearnerAssignmentFilter, prioritizeLearnerAssignments, type LearnerAssignment } from "./learner-assignment";
 
 const base: LearnerAssignment = {
   id: "approved",
@@ -15,11 +15,23 @@ describe("learner assignment status", () => {
   it("distinguishes an actionable course, passing evidence, and official completion", () => {
     expect(learnerAssignmentState(base)).toEqual({ state: "Action needed", action: "Start course" });
     expect(learnerAssignmentState({ ...base, hasPassingAssessment: true })).toEqual({
-      state: "Passed · awaiting completion", action: "Review lessons",
+      state: "Passed · awaiting manager verification", action: "Review lessons",
     });
     expect(learnerAssignmentState({ ...base, status: "COMPLETED", hasPassingAssessment: true })).toEqual({
       state: "Completed", action: null,
     });
+  });
+
+  it("distinguishes overdue dates from the action a learner can take", () => {
+    const today = "2026-12-12";
+    const passed = { ...base, hasPassingAssessment: true, dueAt: "2026-12-10T00:00:00.000Z" };
+    expect(matchesLearnerAssignmentFilter(base, "READY", today)).toBe(true);
+    expect(matchesLearnerAssignmentFilter(base, "OVERDUE", today)).toBe(false);
+    expect(matchesLearnerAssignmentFilter(passed, "OVERDUE", today)).toBe(true);
+    expect(matchesLearnerAssignmentFilter(passed, "READY", today)).toBe(false);
+    expect(matchesLearnerAssignmentFilter(passed, "AWAITING_VERIFICATION", today)).toBe(true);
+    expect(matchesLearnerAssignmentFilter({ ...passed, status: "COMPLETED" }, "AWAITING_VERIFICATION", today)).toBe(false);
+    expect(matchesLearnerAssignmentFilter({ ...base, dueAt: null }, "OVERDUE", today)).toBe(false);
   });
 
   it("prioritizes actionable work by due date and leaves finished assignments in history", () => {

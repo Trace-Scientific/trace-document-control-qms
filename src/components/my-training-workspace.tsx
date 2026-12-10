@@ -1,7 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { learnerAssignmentState, prioritizeLearnerAssignments, type LearnerAssignment } from "@/lib/training/learner-assignment";
+import {
+  isLearnerAssignmentOverdue, learnerAssignmentState, matchesLearnerAssignmentFilter, prioritizeLearnerAssignments,
+  type LearnerAssignment, type LearnerAssignmentFilter,
+} from "@/lib/training/learner-assignment";
 import { DemoTrainingLesson } from "./demo-training-lesson";
 import { AssignedTrainingAssessment } from "./assigned-training-assessment";
 
@@ -10,14 +13,25 @@ type Completion = { id: string; assignmentId: string; courseCode: string; course
 
 type PublishedLessons = { version: number; lessons: { heading: string; content: string }[]; assessment: { passingScorePercent: number; questions: { prompt: string; choices: string[] }[] } };
 
+const assignmentFilters: Record<LearnerAssignmentFilter, string> = {
+  ALL: "All open assignments",
+  READY: "Ready to start",
+  OVERDUE: "Overdue",
+  AWAITING_VERIFICATION: "Awaiting manager verification",
+};
+
 export function MyTrainingWorkspace({ primaryHeading = false }: { primaryHeading?: boolean } = {}) {
   const Heading = primaryHeading ? "h1" : "h2";
   const [assignments, setAssignments] = useState<LearnerAssignment[]>([]);
   const [selectedId, setSelectedId] = useState("");
+  const [assignmentFilter, setAssignmentFilter] = useState<LearnerAssignmentFilter>("ALL");
+  const [assignmentQuery, setAssignmentQuery] = useState("");
+  const assignmentFilterSelect = useRef<HTMLSelectElement>(null);
   const [showAssessment, setShowAssessment] = useState(false);
   const [assignmentsRefresh, setAssignmentsRefresh] = useState(0);
   const courseHeading = useRef<HTMLHeadingElement>(null);
   const courseButton = useRef<HTMLButtonElement | null>(null);
+  const restoreCourseFocus = useRef(false);
   const [published, setPublished] = useState<PublishedLessons | null>(null);
   const lessonRequest = useRef<AbortController | null>(null);
   const [lessonLoading, setLessonLoading] = useState(false);
@@ -74,11 +88,16 @@ export function MyTrainingWorkspace({ primaryHeading = false }: { primaryHeading
   useEffect(() => () => lessonRequest.current?.abort(), []);
   useEffect(() => {
     if (selectedId) courseHeading.current?.focus();
+    else if (restoreCourseFocus.current) {
+      restoreCourseFocus.current = false;
+      if (courseButton.current?.isConnected) courseButton.current.focus();
+      else assignmentFilterSelect.current?.focus();
+    }
   }, [selectedId]);
 
   function closeCourse() {
+    restoreCourseFocus.current = true;
     selectPractice("");
-    courseButton.current?.focus();
   }
 
   function refreshAssignments() {
@@ -124,7 +143,15 @@ export function MyTrainingWorkspace({ primaryHeading = false }: { primaryHeading
   const activeAssignments = prioritizeLearnerAssignments(assignments);
   const pastAssignments = assignments.filter(assignment => assignment.status !== "ASSIGNED");
   const today = new Date().toLocaleDateString("en-CA");
-  const overdueCount = activeAssignments.filter(assignment => assignment.dueAt && assignment.dueAt.slice(0, 10) < today).length;
+  const overdueCount = activeAssignments.filter(assignment => isLearnerAssignmentOverdue(assignment, today)).length;
+  const awaitingCount = activeAssignments.filter(assignment =>
+    matchesLearnerAssignmentFilter(assignment, "AWAITING_VERIFICATION", today),
+  ).length;
+  const query = assignmentQuery.trim().toLowerCase();
+  const visibleAssignments = activeAssignments.filter(assignment =>
+    matchesLearnerAssignmentFilter(assignment, assignmentFilter, today) &&
+    `${assignment.courseTitle} ${assignment.courseCode}`.toLowerCase().includes(query),
+  );
   const formatDate = (value: string | null) => value?.slice(0, 10) ?? "No due date";
 
   return <section className="module-section-stack" aria-labelledby="my-training-heading">
@@ -134,14 +161,27 @@ export function MyTrainingWorkspace({ primaryHeading = false }: { primaryHeading
       {loading && <p role="status">Loading your assignments…</p>}
       {error && <p role="alert">{error}</p>}
       {!loading && !error && <p role="status">{activeAssignments.length
-        ? `${activeAssignments.length} open · ${overdueCount} overdue`
+        ? `${activeAssignments.length} open · ${overdueCount} overdue · ${awaitingCount} awaiting manager verification`
         : "You have no open training assignments."}</p>}
       <button type="button" className="secondary-button" disabled={loading || !!selected} onClick={refreshAssignments}>Refresh assignments</button>
-      {!loading && !error && activeAssignments.length > 0 && <div className="table-wrap"><table>
+      {!loading && !error && activeAssignments.length > 0 && <>
+        <div className="my-training-filters">
+          <label>Find a course
+            <input type="search" placeholder="Course name or code" value={assignmentQuery} disabled={!!selected}
+              onChange={event => setAssignmentQuery(event.target.value)} />
+          </label>
+          <label>Assignment status
+            <select ref={assignmentFilterSelect} disabled={!!selected} value={assignmentFilter}
+              onChange={event => setAssignmentFilter(event.target.value as LearnerAssignmentFilter)}>
+              {Object.entries(assignmentFilters).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+          </label>
+        </div>
+        {visibleAssignments.length === 0 ? <p role="status">No open assignments match those filters.</p> : <div className="table-wrap"><table>
         <thead><tr><th scope="col">Course</th><th scope="col">Due</th><th scope="col">Status</th><th scope="col">Next step</th></tr></thead>
-        <tbody>{activeAssignments.map(assignment => {
+        <tbody>{visibleAssignments.map(assignment => {
           const { state, action } = learnerAssignmentState(assignment);
-          const overdue = assignment.dueAt && assignment.dueAt.slice(0, 10) < today;
+          const overdue = isLearnerAssignmentOverdue(assignment, today);
           return <tr key={assignment.id}>
             <td>{assignment.courseTitle} ({assignment.courseCode})</td>
             <td>{formatDate(assignment.dueAt)}{overdue && " · Overdue"}</td><td>{state}</td>
@@ -161,6 +201,7 @@ export function MyTrainingWorkspace({ primaryHeading = false }: { primaryHeading
           </tr>;
         })}</tbody>
       </table></div>}
+      </>}
     </section>
     {selected && <section className="module-section-stack" aria-labelledby="selected-course-heading">
       <h3 id="selected-course-heading" ref={courseHeading} tabIndex={-1}>{selected.courseTitle}</h3>

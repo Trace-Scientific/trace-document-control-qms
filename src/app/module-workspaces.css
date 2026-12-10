@@ -607,3 +607,15 @@
 .assignment-history .review-assignment-actions small {
   color: var(--muted);
 }
+
+.my-training-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-block: 12px;
+}
+
+.my-training-filters label {
+  display: grid;
+  gap: 4px;
+}
