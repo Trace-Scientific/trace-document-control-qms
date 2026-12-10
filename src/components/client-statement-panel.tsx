@@ -81,9 +81,9 @@ export function ClientStatementPanel({ onOpenInvoice }: {
     load({ start, end, page: 1 });
   }
 
-  const downloadable = pending ? null : statement ?? request ?? (validRange ? { start, end, page: 1 } : null);
+  const downloadable = statement ?? request ?? (validRange ? { start, end, page: 1 } : null);
   const download = downloadable ? "/api/billing/download?" + new URLSearchParams({
-    kind: "statement", start: downloadable.start, end: downloadable.end, page: String(downloadable.page),
+    kind: "statement", start: downloadable.start, end: downloadable.end,
   }) : "";
 
   return <section>
@@ -155,10 +155,13 @@ export function ClientStatementPanel({ onOpenInvoice }: {
       {statement.hasMore && statement.page === 100 && <p>Select a shorter date range to view the remaining transactions.</p>}
     </>}
     {downloadable && <details className="workspace-disclosure">
-        <summary>Download statement page {downloadable.page}{!statement && ` · ${downloadable.start} to ${downloadable.end} (UTC)`}</summary>
+        <summary>Download statement{!statement && ` · ${downloadable.start} to ${downloadable.end} (UTC)`}</summary>
         <div className="workspace-disclosure-content">
-          <a href={download}>CSV</a> · <a href={download + "&format=print"}>Printable statement</a> ·
-          {" "}<a href={download + "&format=pdf"}>PDF</a>
+          <p><a href={download + "&scope=period"}>Full statement CSV</a></p>
+          <p>Page {downloadable.page} · <a href={download + "&page=" + downloadable.page}>CSV</a> ·
+            {" "}<a href={download + "&page=" + downloadable.page + "&format=print"}>Print</a> ·
+            {" "}<a href={download + "&page=" + downloadable.page + "&format=pdf"}>PDF</a>
+          </p>
         </div>
     </details>}
   </section>;

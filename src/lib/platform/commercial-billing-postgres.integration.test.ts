@@ -606,6 +606,50 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
 
   });
 
+  it("exports a complete statement period with an audit record and keeps page downloads available", async () => {
+    const { customerAccountId, subscriptionId } = await customer();
+    const other = await customer();
+    const actor = labActors.get(customerAccountId)!;
+    const invoice = await service.createDraftInvoice(reviewer, { subscriptionId, periodStartsAt: month(-2), reason });
+    const issuedAt = new Date();
+    const today = issuedAt.toISOString().slice(0, 10);
+    await service.transitionInvoice(reviewer, {
+      invoiceId: invoice.id, action: "ISSUE", expectedStatus: "DRAFT", dueAt: new Date(issuedAt.getTime() + 864000000), reason,
+    });
+    await db.$executeRaw`
+      INSERT INTO "CommercialPayment" ("invoiceId","amountCents","receivedAt","method","reference","reason","createdByIdentityId")
+      SELECT ${invoice.id}::uuid,1,${issuedAt},'ACH','statement-'||series,${reason},${reviewer.platformIdentityId}::uuid
+      FROM generate_series(1, 105) AS series
+    `;
+    const path = `/download?kind=statement&start=${today}&end=${today}`;
+    const period = await download(req(path + "&scope=period", customerAccountId));
+    expect(period.status).toBe(200);
+    expect(period.headers.get("cache-control")).toBe("private, no-store");
+    expect(period.headers.get("content-disposition")).toBe(`attachment; filename="trace-qms-statement-${today}-to-${today}.csv"`);
+    const csv = await period.text();
+    expect(csv).toContain('"Transactions","106"');
+    expect(csv).toContain('"USD","0","49895","49895"');
+    expect(csv.match(/"PAYMENT","-1"/g)).toHaveLength(105);
+    expect(csv).toContain('"USD","INVOICE_ISSUED","50000"');
+    const page = await download(req(path + "&page=2", customerAccountId));
+    expect(page.status).toBe(200);
+    const pageCsv = await page.text();
+    expect(pageCsv).toContain('"Page","2","More pages","No"');
+    expect(pageCsv.match(/"PAYMENT"|"INVOICE_ISSUED"/g)).toHaveLength(6);
+    expect((await download(req(path + "&scope=period", undefined))).status).toBe(401);
+    expect((await download(req(path + "&scope=period&format=pdf", customerAccountId))).status).toBe(400);
+    expect((await download(req(path + "&scope=period&page=2", customerAccountId))).status).toBe(400);
+    const otherPeriod = await download(req(path + "&scope=period", other.customerAccountId));
+    expect(otherPeriod.status).toBe(200);
+    expect(await otherPeriod.text()).toContain('"Transactions","0"');
+    const audit = await db.auditEvent.findMany({
+      where: { organizationId: actor.organizationId, action: "BILLING_STATEMENT_EXPORTED_CSV" },
+    });
+    expect(audit).toMatchObject([{
+      actorUserId: actor.userId, entityId: customerAccountId, metadata: { start: today, end: today, transactionCount: 106 },
+    }]);
+  });
+
   it("reconciles current and overdue balances by currency and authorizes direct downloads", async () => {
     const { customerAccountId, subscriptionId, planVersionId } = await customer();
     const other = await customer();

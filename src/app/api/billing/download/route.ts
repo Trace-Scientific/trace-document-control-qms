@@ -2,7 +2,7 @@ import { NextResponse,type NextRequest } from "next/server";
 import { z,ZodError } from "zod";
 import { documentInput,getClientFinancialDocument } from "@/lib/billing/client-financial-document";
 import { getClientBillingOverview } from "@/lib/billing/client-overview";
-import { getClientBillingStatement,statementInput } from "@/lib/billing/client-statement";
+import { getClientBillingStatement, statementInput, StatementExportLimitExceeded } from "@/lib/billing/client-statement";
 import { financialDownload } from "@/lib/billing/financial-download";
 import { ClientBillingAccessDenied } from "@/lib/billing/client-authorization";
 import { AuthenticationRequiredError } from "@/lib/security/authenticated-request";
@@ -13,7 +13,7 @@ const inputSchema=z.discriminatedUnion("kind",[
  documentInput.extend({kind:z.literal("invoice")}),
  documentInput.extend({kind:z.literal("receipt")}),
  z.object({kind:z.literal("aging")}).strict(),
- z.object({kind:z.literal("statement"),start:z.string(),end:z.string(),page:z.coerce.number().int().min(1).max(100).default(1)}).strict()
+ z.object({kind:z.literal("statement"),start:z.string(),end:z.string(),page:z.string().optional(),scope:z.literal("period").optional()}).strict()
 ]);
 export async function GET(request:NextRequest){
  const headers={"Cache-Control":"private, no-store"};
@@ -33,12 +33,33 @@ export async function GET(request:NextRequest){
  const data=await getClientBillingOverview(request);
  return download("trace-qms-aging.csv",[["Trace QMS","Accounts receivable aging (cents)"],["Observed at",data.observedAt],["Currency","Current","1-30","31-60","61-90","91-120","Over 120","Total"],...data.balances.map(r=>[r.currency,r.currentCents,r.days1to30Cents,r.days31to60Cents,r.days61to90Cents,r.days91to120Cents,r.over120Cents,r.outstandingCents])]);
  }
- const {start,end,page}=input;
- const data=await getClientBillingStatement(request,statementInput.parse({start,end,page}));
- return download("trace-qms-statement-page-"+page+".csv",[["Trace QMS","Customer statement (cents)"],["Start",start,"End",end,"Page",page,"More pages",data.hasMore?"Yes":"No"],["Generated",data.generatedAt,"Basis",data.accountingBasis],["Currency","Period opening","Period closing","Period change"],...data.currencyTotals.map(r=>[r.currency,r.openingCents,r.closingCents,r.periodChangeCents]),["Effective date","Recorded date","Invoice","Currency","Transaction","Amount","Running balance"],...data.transactions.map(r=>[r.effectiveAt,r.recordedAt,r.invoiceNumber,r.currency,r.kind,r.amountCents,r.runningBalanceCents])]);
+ const { start, end, scope } = input;
+ if (scope === "period" && (format !== "csv" || input.page !== undefined)) {
+   return NextResponse.json({ error: "Full statement downloads use CSV without a page number" }, { status: 400, headers });
+ }
+ const statement = statementInput.parse({ start, end, page: input.page });
+ const data = await getClientBillingStatement(request, statement, scope);
+ const cents = (value: string) => scope === "period" ? BigInt(value) : value;
+ const filename = scope === "period" ? `trace-qms-statement-${start}-to-${end}.csv` : `trace-qms-statement-page-${statement.page}.csv`;
+ return download(filename, [
+   ["Trace QMS", "Customer statement (cents)"],
+   ["Start", start, "End", end, ...(scope === "period"
+     ? ["Transactions", data.transactions.length]
+     : ["Page", statement.page, "More pages", data.hasMore ? "Yes" : "No"])],
+   ["Generated", data.generatedAt, "Basis", data.accountingBasis],
+   ["Currency", "Period opening", "Period closing", "Period change"],
+   ...data.currencyTotals.map(row => [row.currency, cents(row.openingCents), cents(row.closingCents), cents(row.periodChangeCents)]),
+   ["Effective date", "Recorded date", "Invoice", "Currency", "Transaction", "Amount", "Running balance"],
+   ...data.transactions.map(row => [
+     row.effectiveAt, row.recordedAt, row.invoiceNumber, row.currency, row.kind, cents(row.amountCents), cents(row.runningBalanceCents),
+   ]),
+ ]);
  }catch(error){
  if(error instanceof AuthenticationRequiredError)return NextResponse.json({error:"Authentication required"},{status:401,headers});
  if(error instanceof ClientBillingAccessDenied)return NextResponse.json({error:"Billing access denied"},{status:403,headers});
+ if(error instanceof StatementExportLimitExceeded)return NextResponse.json({
+   error:"This statement has more than 10,000 transactions. Select a shorter date range and try again."
+ },{status:422,headers});
  if(error instanceof UnsupportedPdfText)return NextResponse.json({error:"PDF text encoding unsupported; use printable HTML"},{status:422,headers});
  if(error instanceof ZodError)return NextResponse.json({error:"Invalid document request"},{status:400,headers});
  return NextResponse.json({error:"Financial document unavailable"},{status:500,headers});

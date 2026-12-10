@@ -3,11 +3,17 @@ import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { withClientBillingScope } from "./client-authorization";
 
+const pageSize = 100;
+const maxPages = 100;
+const maxExportTransactions = pageSize * maxPages;
+
+export class StatementExportLimitExceeded extends Error {}
+
 // A UTC calendar interval [start, end+1 day). The maximum is 366 days.
 export const statementInput = z.object({
   start: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   end: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  page: z.coerce.number().int().min(1).max(100).default(1),
+  page: z.coerce.number().int().min(1).max(maxPages).default(1),
 }).strict().superRefine((value, ctx) => {
   const start = Date.parse(value.start + "T00:00:00.000Z");
   const end = Date.parse(value.end + "T00:00:00.000Z");
@@ -73,12 +79,16 @@ function ledgerEvents(customerId:string) {
     WHERE ${account} AND i."issuedAt" IS NOT NULL
   `;
 }
-export async function getClientBillingStatement(request:NextRequest,input:z.infer<typeof statementInput>) {
+export async function getClientBillingStatement(
+  request: NextRequest, input: z.infer<typeof statementInput>, scope: "page" | "period" = "page",
+) {
   const v=statementInput.parse(input);
   const start=new Date(v.start+"T00:00:00.000Z");
   const endExclusive=new Date(Date.parse(v.end+"T00:00:00.000Z")+86400000);
-  return withClientBillingScope(request,"billing.read",async (tx,scope)=>{
-    const events=ledgerEvents(scope.customerAccountId);
+  const limit = scope === "period" ? maxExportTransactions : pageSize;
+  const offset = scope === "period" ? 0 : (v.page - 1) * pageSize;
+  return withClientBillingScope(request,"billing.read",async (tx,actor)=>{
+    const events=ledgerEvents(actor.customerAccountId);
     const totals=await tx.$queryRaw<TotalsRow[]>(Prisma.sql`
       WITH events AS (${events})
       SELECT "currency",
@@ -98,11 +108,22 @@ export async function getClientBillingStatement(request:NextRequest,input:z.infe
         FROM events WHERE "effectiveAt"<${endExclusive}
       )
       SELECT * FROM ordered WHERE "effectiveAt">=${start}
-      ORDER BY "effectiveAt","recordedAt",id LIMIT 101 OFFSET ${(v.page-1)*100}
+      ORDER BY "effectiveAt","recordedAt",id LIMIT ${limit + 1} OFFSET ${offset}
     `);
+    if (scope === "period") {
+      if (rows.length > limit) throw new StatementExportLimitExceeded();
+      await tx.auditEvent.create({ data: {
+        organizationId: actor.organizationId,
+        actorUserId: actor.userId,
+        action: "BILLING_STATEMENT_EXPORTED_CSV",
+        entityType: "CustomerAccount",
+        entityId: actor.customerAccountId,
+        metadata: { start: v.start, end: v.end, transactionCount: rows.length },
+      } });
+    }
     return {
-      start:v.start,end:v.end,page:v.page,hasMore:rows.length>100,
-      currencyTotals:totals,transactions:rows.slice(0,100),
+      start:v.start,end:v.end,page:v.page,hasMore:rows.length>limit,
+      currencyTotals:totals,transactions:rows.slice(0,limit),
       accountingBasis:"EFFECTIVE_DATE_UTC",
       recordedDatePolicy:"CURRENTLY_RECORDED_EVENTS",
       generatedAt:new Date().toISOString()

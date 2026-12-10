@@ -9,6 +9,7 @@ Approved development scope; not a release or deployment authorization.
 - Aging based on due date: current, 1–30, 31–60, 61–90, 91–120 and over 120 days. Define UTC calendar-day semantics consistently across client and platform reports.
 - Payment history, credits, adjustments and reversals; never silently remove historical ledger events.
 - Downloadable invoices, receipts and account statements with server-side authorization on every download.
+- **Full statement CSV** exports the entire selected date range in UTC order. It records the organization, actor, date range and transaction count in the audit log. Periods above 10,000 transactions require shorter date ranges. Page downloads are available in CSV, print and PDF.
 - In **Financial history**, use an invoice's **Actions** menu to view its payments or credits. Select the invoice number in either list to return to the invoice. The **Invoice status** control shows any applied status when collapsed.
 - Subscription package, licensed modules, user capacity, renewal and next scheduled billing date when known.
 - In **Subscription → Module access**, compare plan inclusion and current access in one row per module. Plan inclusion appears when a current contract is confirmed.
