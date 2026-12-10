@@ -1,7 +1,11 @@
 import type { NextRequest } from "next/server";
+import type { Prisma } from "@prisma/client";
 import { withClientBillingScope } from "./client-authorization";
-export async function getClientBillingOverview(request:NextRequest){
- return withClientBillingScope(request,"billing.read",async(tx,scope)=>{
+export function getClientBillingOverview(request: NextRequest) {
+ return withClientBillingScope(request, "billing.read", (tx, scope) => readClientBillingOverview(tx, scope.customerAccountId));
+}
+
+export async function readClientBillingOverview(tx: Prisma.TransactionClient, customerAccountId: string) {
  const rows=await tx.$queryRaw<Array<{currency:string;invoiceCount:string;outstandingCents:string;currentCents:string;overdueCents:string;netPaidCents:string;netCreditCents:string;ytdNetPaidCents:string;days1to30Cents:string;days31to60Cents:string;days61to90Cents:string;days91to120Cents:string;over120Cents:string}>>`
  WITH balances AS (
  SELECT i."currency",i."baseAmountCents",
@@ -17,7 +21,7 @@ export async function getClientBillingOverview(request:NextRequest){
  SELECT SUM(c."amountCents") AS credits FROM "CommercialInvoiceCredit" c WHERE c."invoiceId"=i."id"
  AND NOT EXISTS(SELECT 1 FROM "CommercialCreditReversal" r WHERE r."creditId"=c."id")
  ) c ON true
- WHERE i."customerAccountId"=${scope.customerAccountId}::uuid AND i."status"='ISSUED'
+ WHERE i."customerAccountId"=${customerAccountId}::uuid AND i."status"='ISSUED'
  ), net AS (SELECT *, "baseAmountCents"-paid-credits AS remaining FROM balances)
  SELECT "currency",COUNT(*)::text AS "invoiceCount",SUM(remaining)::text AS "outstandingCents",
  COALESCE(SUM(remaining) FILTER (WHERE days<=0),0)::text AS "currentCents",
@@ -31,5 +35,4 @@ export async function getClientBillingOverview(request:NextRequest){
  FROM net GROUP BY "currency" ORDER BY "currency"
  `;
  return {balances:rows,agingBasis:"UTC_CALENDAR_DAY",paymentBasis:"UNREVERSED_PAYMENTS_BY_RECEIPT_DATE",observedAt:new Date().toISOString()};
- });
 }

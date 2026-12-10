@@ -79,54 +79,47 @@ function ledgerEvents(customerId:string) {
     WHERE ${account} AND i."issuedAt" IS NOT NULL
   `;
 }
-export async function getClientBillingStatement(
-  request: NextRequest, input: z.infer<typeof statementInput>, scope: "page" | "period" = "page",
+export function getClientBillingStatement(request: NextRequest, input: z.infer<typeof statementInput>) {
+  return withClientBillingScope(request, "billing.read", (tx, actor) =>
+    readClientBillingStatement(tx, actor.customerAccountId, input));
+}
+
+export async function readClientBillingStatement(
+  tx: Prisma.TransactionClient, customerAccountId: string, input: z.infer<typeof statementInput>, scope: "page" | "period" = "page",
 ) {
   const v=statementInput.parse(input);
   const start=new Date(v.start+"T00:00:00.000Z");
   const endExclusive=new Date(Date.parse(v.end+"T00:00:00.000Z")+86400000);
   const limit = scope === "period" ? maxExportTransactions : pageSize;
   const offset = scope === "period" ? 0 : (v.page - 1) * pageSize;
-  return withClientBillingScope(request,"billing.read",async (tx,actor)=>{
-    const events=ledgerEvents(actor.customerAccountId);
-    const totals=await tx.$queryRaw<TotalsRow[]>(Prisma.sql`
-      WITH events AS (${events})
-      SELECT "currency",
-        COALESCE(SUM(amount) FILTER (WHERE "effectiveAt"<${start}),0)::text AS "openingCents",
-        COALESCE(SUM(amount) FILTER (WHERE "effectiveAt"<${endExclusive}),0)::text AS "closingCents",
-        COALESCE(SUM(amount) FILTER (WHERE "effectiveAt">=${start} AND "effectiveAt"<${endExclusive}),0)::text AS "periodChangeCents"
+  const events=ledgerEvents(customerAccountId);
+  const totals=await tx.$queryRaw<TotalsRow[]>(Prisma.sql`
+    WITH events AS (${events})
+    SELECT "currency",
+      COALESCE(SUM(amount) FILTER (WHERE "effectiveAt"<${start}),0)::text AS "openingCents",
+      COALESCE(SUM(amount) FILTER (WHERE "effectiveAt"<${endExclusive}),0)::text AS "closingCents",
+      COALESCE(SUM(amount) FILTER (WHERE "effectiveAt">=${start} AND "effectiveAt"<${endExclusive}),0)::text AS "periodChangeCents"
+    FROM events WHERE "effectiveAt"<${endExclusive}
+    GROUP BY "currency" ORDER BY "currency"
+  `);
+  const rows=await tx.$queryRaw<StatementRow[]>(Prisma.sql`
+    WITH events AS (${events}),
+    ordered AS (
+      SELECT id,"invoiceId","invoiceNumber","currency",kind,"effectiveAt","recordedAt",
+        amount::text AS "amountCents",
+        SUM(amount) OVER (PARTITION BY "currency"
+          ORDER BY "effectiveAt","recordedAt",id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)::text AS "runningBalanceCents"
       FROM events WHERE "effectiveAt"<${endExclusive}
-      GROUP BY "currency" ORDER BY "currency"
-    `);
-    const rows=await tx.$queryRaw<StatementRow[]>(Prisma.sql`
-      WITH events AS (${events}),
-      ordered AS (
-        SELECT id,"invoiceId","invoiceNumber","currency",kind,"effectiveAt","recordedAt",
-          amount::text AS "amountCents",
-          SUM(amount) OVER (PARTITION BY "currency"
-            ORDER BY "effectiveAt","recordedAt",id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)::text AS "runningBalanceCents"
-        FROM events WHERE "effectiveAt"<${endExclusive}
-      )
-      SELECT * FROM ordered WHERE "effectiveAt">=${start}
-      ORDER BY "effectiveAt","recordedAt",id LIMIT ${limit + 1} OFFSET ${offset}
-    `);
-    if (scope === "period") {
-      if (rows.length > limit) throw new StatementExportLimitExceeded();
-      await tx.auditEvent.create({ data: {
-        organizationId: actor.organizationId,
-        actorUserId: actor.userId,
-        action: "BILLING_STATEMENT_EXPORTED_CSV",
-        entityType: "CustomerAccount",
-        entityId: actor.customerAccountId,
-        metadata: { start: v.start, end: v.end, transactionCount: rows.length },
-      } });
-    }
-    return {
-      start:v.start,end:v.end,page:v.page,hasMore:rows.length>limit,
-      currencyTotals:totals,transactions:rows.slice(0,limit),
-      accountingBasis:"EFFECTIVE_DATE_UTC",
-      recordedDatePolicy:"CURRENTLY_RECORDED_EVENTS",
-      generatedAt:new Date().toISOString()
-    };
-  });
+    )
+    SELECT * FROM ordered WHERE "effectiveAt">=${start}
+    ORDER BY "effectiveAt","recordedAt",id LIMIT ${limit + 1} OFFSET ${offset}
+  `);
+  if (scope === "period" && rows.length > limit) throw new StatementExportLimitExceeded();
+  return {
+    start:v.start,end:v.end,page:v.page,hasMore:rows.length>limit,
+    currencyTotals:totals,transactions:rows.slice(0,limit),
+    accountingBasis:"EFFECTIVE_DATE_UTC",
+    recordedDatePolicy:"CURRENTLY_RECORDED_EVENTS",
+    generatedAt:new Date().toISOString()
+  };
 }

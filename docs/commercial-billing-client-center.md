@@ -10,7 +10,7 @@ Approved development scope; not a release or deployment authorization.
 - Aging based on due date: current, 1–30, 31–60, 61–90, 91–120 and over 120 days. Define UTC calendar-day semantics consistently across client and platform reports.
 - Payment history, credits, adjustments and reversals; never silently remove historical ledger events.
 - Downloadable invoices, receipts and account statements with server-side authorization on every download.
-- **Full statement CSV** exports the entire selected date range in UTC order. It records the organization, actor, date range and transaction count in the audit log. Periods above 10,000 transactions require shorter date ranges. Page downloads are available in CSV, print and PDF.
+- **Full statement CSV** exports the entire selected date range in UTC order. Periods above 10,000 transactions require shorter date ranges. Page downloads are available in CSV, print and PDF.
 - In **Financial history**, use an invoice's **Actions** menu to view its payments or credits. Select the invoice number in either list to return to the invoice. **Filters** shows the applied status and date range when collapsed. Dates refer to invoice issue, payment receipt, or credit posting and include both selected UTC calendar days.
 - Subscription package, licensed modules, user capacity, renewal and next scheduled billing date when known.
 - In **Subscription → Module access**, compare plan inclusion and current access in one row per module. Plan inclusion appears when a current contract is confirmed.
@@ -41,6 +41,8 @@ An active linked customer needs an unambiguous effective subscription with a rec
 
 ## Acceptance
 Synthetic tenants only: verify cross-tenant denial, role denial, direct invoice and download access, draft exclusion, all aging boundaries, partial payments, credits, reversals, voids, currency separation, empty states, pagination and totals consistency. Verify subscription entitlements without exposing other customers. Provider payment and reminder functionality stays disabled until independently accepted and authorized.
+
+Billing downloads use the authorized customer snapshot and record the actor, organization, account, format, and exported record or report scope before returning the document. The audit event excludes balances and transaction details. Statement previews, denied requests, and rendering failures create no completed-export event.
 
 ## Sequence
 Finish synchronization recovery foundation; build tenant billing authorization and read models; add dashboard and history; add controlled downloads and contacts; add provider-dependent payment and reminder capabilities; complete comprehensive acceptance. No production deployment without explicit approval.

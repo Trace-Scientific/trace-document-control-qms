@@ -10,6 +10,7 @@ import { POST as administer } from "@/app/api/admin/commands/route";
 import { PATCH as bulkClassify } from "@/app/api/platform/customers/[customerAccountId]/licenses/bulk/route";
 import { GET as download } from "@/app/api/billing/download/route";
 import { GET as overview } from "@/app/api/billing/overview/route";
+import { GET as statementPreview } from "@/app/api/billing/statement/route";
 import { GET as clientHistory } from "@/app/api/billing/history/route";
 import { GET as clientSubscription } from "@/app/api/billing/subscription/route";
 import { POST as activate } from "@/app/api/platform/subscriptions/[subscriptionId]/seat-amendments/activate/route";
@@ -648,6 +649,13 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(audit).toMatchObject([{
       actorUserId: actor.userId, entityId: customerAccountId, metadata: { start: today, end: today, transactionCount: 106 },
     }]);
+    expect((await statementPreview(req(`/statement?start=${today}&end=${today}`, customerAccountId))).status).toBe(200);
+    expect(await db.auditEvent.findMany({
+      where: { organizationId: actor.organizationId, action: "BILLING_DOCUMENT_EXPORTED" },
+    })).toMatchObject([{
+      actorUserId: actor.userId, entityId: customerAccountId,
+      metadata: { kind: "statement", scope: "page", format: "csv", start: today, end: today, page: 2, transactionCount: 6 },
+    }]);
   });
 
   it("reconciles current and overdue balances by currency and authorizes direct downloads", async () => {
@@ -732,5 +740,32 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect((await document(usd.id, other.customerAccountId)).status).toBe(404);
     expect((await document(usd.id)).status).toBe(401);
     expect((await document(draft.id, customerAccountId)).status).toBe(404);
+    const receipt = await download(req(`/download?kind=receipt&id=${payment.id}&format=pdf`, customerAccountId));
+    expect(receipt.status).toBe(200);
+    expect(receipt.headers.get("content-type")).toBe("application/pdf");
+    const agingPrint = await download(req("/download?kind=aging&format=print", customerAccountId));
+    expect(agingPrint.status).toBe(200);
+    expect(agingPrint.headers.get("content-type")).toContain("text/html");
+    await db.$executeRaw`UPDATE "CustomerAccount" SET "displayName"='Laboratório de teste' WHERE "id"=${customerAccountId}::uuid`;
+    expect((await download(req(`/download?kind=invoice&id=${usd.id}&format=pdf`, customerAccountId))).status).toBe(422);
+
+    const otherActor = labActors.get(other.customerAccountId)!;
+    await db.$executeRaw`DELETE FROM "UserRole" WHERE "userId"=${otherActor.userId}::uuid`;
+    expect((await download(req("/download?kind=aging", other.customerAccountId))).status).toBe(403);
+    expect(await db.auditEvent.count({
+      where: { organizationId: otherActor.organizationId, action: "BILLING_DOCUMENT_EXPORTED" },
+    })).toBe(0);
+
+    const actor = labActors.get(customerAccountId)!;
+    const exports = await db.auditEvent.findMany({
+      where: { organizationId: actor.organizationId, action: "BILLING_DOCUMENT_EXPORTED" },
+    });
+    expect(exports).toHaveLength(3);
+    expect(exports.every(event => event.actorUserId === actor.userId && event.entityId === customerAccountId)).toBe(true);
+    expect(exports.map(event => event.metadata)).toEqual(expect.arrayContaining([
+      { kind: "invoice", format: "csv", documentId: usd.id },
+      { kind: "receipt", format: "pdf", documentId: payment.id },
+      { kind: "aging", format: "print", observedAt: expect.any(String) },
+    ]));
   });
 });
