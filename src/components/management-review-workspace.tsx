@@ -24,6 +24,10 @@ type Worklist = { reviews: ReviewSummary[]; owners: Owner[]; canManage: boolean;
 type ReviewView = "active" | "closed" | "all";
 type FollowUpFilter = { query: string; overdueOnly: boolean };
 const defaultFollowUpFilter: FollowUpFilter = { query: "", overdueOnly: false };
+const reviewSections = [
+  ["overview", "Overview"], ["inputs", "Inputs"], ["decisions", "Decisions"], ["actions", "Follow-up actions"],
+] as const;
+type ReviewSection = typeof reviewSections[number][0];
 type Save = (event: FormEvent<HTMLFormElement>, operation: string, message: string, fields?: Record<string, string>) => Promise<void>;
 
 async function requestReview<T>(url: string, options?: RequestInit): Promise<T> {
@@ -48,6 +52,7 @@ export function ManagementReviewWorkspace({ initialReviewId }: { initialReviewId
   const [view, setView] = useState<ReviewView>("active");
   const [query, setQuery] = useState("");
   const [followUpFilter, setFollowUpFilter] = useState(defaultFollowUpFilter);
+  const [section, setSection] = useState<ReviewSection>("overview");
   const [revision, setRevision] = useState(0);
   const [loaded, setLoaded] = useState(-1);
   const [busy, setBusy] = useState(false);
@@ -101,6 +106,7 @@ export function ManagementReviewWorkspace({ initialReviewId }: { initialReviewId
       });
       if (operation === "create-review" && result.id) {
         setReviewId(result.id);
+        setSection("overview");
         setFollowUpFilter(defaultFollowUpFilter);
       }
       setNotice(operation === "add-source-snapshot" && result.created === false
@@ -144,7 +150,8 @@ export function ManagementReviewWorkspace({ initialReviewId }: { initialReviewId
             : "No reviews match these filters."}</p>
           {(matchingReviews.length > 0 || pinnedReview) && <label>Review
             <select value={selected?.id ?? ""} disabled={locked} onChange={event => {
-              setReviewId(event.target.value); setFollowUpFilter(defaultFollowUpFilter); setError(""); setNotice("");
+              setReviewId(event.target.value); setSection("overview"); setFollowUpFilter(defaultFollowUpFilter);
+              setError(""); setNotice("");
             }}>
               <option value="">Select a review</option>
               {pinnedReview && <option value={pinnedReview.id}>
@@ -160,7 +167,8 @@ export function ManagementReviewWorkspace({ initialReviewId }: { initialReviewId
       </section>
       {selected && <ReviewRecord key={selected.id + ":" + loaded} reviewId={selected.id}
         owners={worklist.owners} canManage={worklist.canManage} snapshotSources={worklist.snapshotSources} locked={locked}
-        followUpFilter={followUpFilter} onFollowUpFilterChange={setFollowUpFilter} save={save} />}
+        followUpFilter={followUpFilter} onFollowUpFilterChange={setFollowUpFilter}
+        section={section} onSectionChange={setSection} save={save} />}
       {worklist.canManage && <details className="workspace-disclosure">
         <summary>Schedule a review</summary>
         <form key={loaded} onSubmit={event => save(event, "create-review", "Management review created.")}>
@@ -177,14 +185,17 @@ export function ManagementReviewWorkspace({ initialReviewId }: { initialReviewId
   </div>;
 }
 
-function ReviewRecord({ reviewId, owners, canManage, snapshotSources, locked, followUpFilter, onFollowUpFilterChange, save }: {
+function ReviewRecord({ reviewId, owners, canManage, snapshotSources, locked, followUpFilter, onFollowUpFilterChange,
+  section, onSectionChange, save }: {
   reviewId: string; owners: Owner[]; canManage: boolean; snapshotSources: ReviewSnapshotSource[]; locked: boolean;
-  followUpFilter: FollowUpFilter; onFollowUpFilterChange: (filter: FollowUpFilter) => void; save: Save;
+  followUpFilter: FollowUpFilter; onFollowUpFilterChange: (filter: FollowUpFilter) => void;
+  section: ReviewSection; onSectionChange: (section: ReviewSection) => void; save: Save;
 }) {
   const [review, setReview] = useState<ReviewDetail | null>(null);
   const [error, setError] = useState("");
   const inputForm = useRef<HTMLDetailsElement>(null);
   const decisionForm = useRef<HTMLDetailsElement>(null);
+  const formToOpen = useRef<"inputs" | "decisions" | null>(null);
   useEffect(() => {
     const controller = new AbortController();
     requestReview<ReviewDetail>(endpoint + "?reviewId=" + encodeURIComponent(reviewId), { signal: controller.signal })
@@ -192,6 +203,15 @@ function ReviewRecord({ reviewId, owners, canManage, snapshotSources, locked, fo
       .catch(problem => { if (!controller.signal.aborted) setError(problem.message); });
     return () => controller.abort();
   }, [reviewId]);
+
+  useEffect(() => {
+    if (formToOpen.current !== section) return;
+    formToOpen.current = null;
+    const disclosure = section === "inputs" ? inputForm.current : decisionForm.current;
+    if (!disclosure) return;
+    disclosure.open = true;
+    disclosure.querySelector<HTMLElement>("select, textarea")?.focus();
+  }, [section]);
 
   if (error) return <p role="alert">{error}</p>;
   if (!review) return <p role="status">Loading review record…</p>;
@@ -209,10 +229,9 @@ function ReviewRecord({ reviewId, owners, canManage, snapshotSources, locked, fo
   const transitions = availableReviewTransitions(review.status).filter(status =>
     status !== "COMPLETED" || (review.hasInputs && hasDecision));
 
-  function openForm(disclosure: HTMLDetailsElement | null) {
-    if (!disclosure) return;
-    disclosure.open = true;
-    disclosure.querySelector<HTMLElement>("select, textarea")?.focus();
+  function openForm(target: "inputs" | "decisions") {
+    formToOpen.current = target;
+    onSectionChange(target);
   }
 
   return <section>
@@ -223,112 +242,123 @@ function ReviewRecord({ reviewId, owners, canManage, snapshotSources, locked, fo
       {review.startedAt && <div><dt>Started</dt><dd>{displayTime(review.startedAt)}</dd></div>}
       {review.completedAt && <div><dt>Completed</dt><dd>{displayTime(review.completedAt)}</dd></div>}
     </dl>
-    {canManage && inProgress && <div aria-label="Completion requirements" role="group">
-      <h4>Ready to complete?</h4>
-      <ul>
-        <li>{review.hasInputs ? "Review input recorded" : <>
-          Review input needed · <button type="button" disabled={locked} onClick={() => openForm(inputForm.current)}>Record input</button>
-        </>}</li>
-        <li>{hasDecision ? "Decision recorded" : <>
-          Decision needed · <button type="button" disabled={locked} onClick={() => openForm(decisionForm.current)}>Record decision</button>
-        </>}</li>
-      </ul>
-    </div>}
-    {canManage && transitions.length > 0 && <ReviewStatusAction transitions={transitions} locked={locked}
-      onSubmit={(event, toStatus) => save(event, "transition-review", "Review status updated.", { ...fields, toStatus })} />}
-    <section aria-labelledby={`review-actions-${review.id}`}>
-      <h4 id={`review-actions-${review.id}`}>Follow-up actions</h4>
-      {canManage && review.status === "IN_PROGRESS" && <details className="workspace-disclosure">
-        <summary>Assign a follow-up action</summary>
+    <nav className="management-review-sections" aria-label="Selected management review sections">
+      {reviewSections.map(([value, label]) => <button key={value} type="button" onClick={() => onSectionChange(value)}
+        aria-current={section === value ? "page" : undefined} aria-controls={`review-${review.id}-${value}`}>{label}</button>)}
+    </nav>
+    <div id={`review-${review.id}-overview`} hidden={section !== "overview"}>
+      {canManage && inProgress && <div aria-label="Completion requirements" role="group">
+        <h4>Ready to complete?</h4>
+        <ul>
+          <li>{review.hasInputs ? "Review input recorded" : <>
+            Review input needed · <button type="button" disabled={locked} onClick={() => openForm("inputs")}>Record input</button>
+          </>}</li>
+          <li>{hasDecision ? "Decision recorded" : <>
+            Decision needed · <button type="button" disabled={locked} onClick={() => openForm("decisions")}>Record decision</button>
+          </>}</li>
+        </ul>
+      </div>}
+      {canManage && transitions.length > 0 && <ReviewStatusAction transitions={transitions} locked={locked}
+        onSubmit={(event, toStatus) => save(event, "transition-review", "Review status updated.", { ...fields, toStatus })} />}
+      <StatusHistory label="Review status history" entries={review.history} />
+    </div>
+    <div id={`review-${review.id}-actions`} hidden={section !== "actions"}>
+      <section aria-labelledby={`review-actions-${review.id}`}>
+        <h4 id={`review-actions-${review.id}`}>Follow-up actions</h4>
+        {canManage && review.status === "IN_PROGRESS" && <details className="workspace-disclosure">
+          <summary>Assign a follow-up action</summary>
+          <div className="workspace-disclosure-content">
+            <form onSubmit={event => save(event, "add-action", "Follow-up action assigned.", fields)}>
+              <fieldset disabled={locked}>
+                <Field name="description" maxLength={10000} multiline>Action</Field>
+                <label>Owner<select name="ownerUserId" required>
+                  <option value="">Select an active user</option>
+                  {owners.map(owner => <option value={owner.id} key={owner.id}>{owner.firstName} {owner.lastName}</option>)}
+                </select></label>
+                <label>Due date and time (local)<input name="dueAt" type="datetime-local" /></label>
+                <button disabled={owners.length === 0}>Assign action</button>
+              </fieldset>
+            </form>
+          </div>
+        </details>}
+        {openActions.length > 0 ? <>
+          <div className="management-review-filters">
+            <label>Find open actions
+              <input type="search" value={followUpFilter.query} placeholder="Action or owner"
+                onChange={event => onFollowUpFilterChange({ ...followUpFilter, query: event.target.value })} />
+            </label>
+            <label className="management-review-overdue">
+              <input type="checkbox" checked={followUpFilter.overdueOnly}
+                onChange={event => onFollowUpFilterChange({ ...followUpFilter, overdueOnly: event.target.checked })} />
+              Overdue only ({overdueCount})
+            </label>
+          </div>
+          <p role="status">{visibleActionCount > 0
+            ? `Showing ${visibleActionCount} of ${openActions.length} open actions`
+            : "No open actions match these filters."}</p>
+          <ul>{followUps.map(({ action, visible }) =>
+            <FollowUpAction key={action.id} action={action} hidden={!visible} canManage={canManage} locked={locked} save={save} />,
+          )}</ul>
+        </> : <p>No open follow-up actions.</p>}
+        {closedActions.length > 0 && <details className="workspace-disclosure">
+          <summary>Completed and cancelled actions ({closedActions.length})</summary>
+          <div className="workspace-disclosure-content"><ul>{closedActions.map(action =>
+            <FollowUpAction key={action.id} action={action} canManage={canManage} locked={locked} save={save} />,
+          )}</ul></div>
+        </details>}
+      </section>
+    </div>
+    <div id={`review-${review.id}-inputs`} hidden={section !== "inputs"}>
+      <h4>Review inputs</h4>
+      {canManage && (review.status === "PLANNED" || review.status === "IN_PROGRESS") && <>
+        {snapshotSources.length > 0 && <details className="workspace-disclosure"><summary>Capture module snapshot</summary>
+          <div className="workspace-disclosure-content">
+            <form onSubmit={event => save(event, "add-source-snapshot", "Module snapshot recorded.", fields)}>
+              <fieldset disabled={locked}><legend>Source module</legend>
+                <label>Module<select name="source" required>
+                  <option value="">Select a module</option>
+                  {snapshotSources.map(source => <option key={source} value={source}>{reviewSnapshotLabels[source]}</option>)}
+                </select></label>
+                <p>Capture current organization totals as a dated input to this review.</p>
+                <button>Capture snapshot</button>
+              </fieldset>
+            </form>
+          </div>
+        </details>}
+        <details ref={inputForm} className="workspace-disclosure"><summary>Record a review input</summary>
+          <div className="workspace-disclosure-content">
+            <AddReviewInput locked={locked} onSave={event => save(event, "add-input", "Review input recorded.", fields)} />
+          </div>
+        </details>
+      </>}
+      <RecordedReviewInputs review={review} />
+    </div>
+    <div id={`review-${review.id}-decisions`} hidden={section !== "decisions"}>
+      <h4>Decisions</h4>
+      {canManage && inProgress && <details ref={decisionForm} className="workspace-disclosure">
+        <summary>Record a decision</summary>
         <div className="workspace-disclosure-content">
-          <form onSubmit={event => save(event, "add-action", "Follow-up action assigned.", fields)}>
-            <fieldset disabled={locked}>
-              <Field name="description" maxLength={10000} multiline>Action</Field>
-              <label>Owner<select name="ownerUserId" required>
-                <option value="">Select an active user</option>
-                {owners.map(owner => <option value={owner.id} key={owner.id}>{owner.firstName} {owner.lastName}</option>)}
-              </select></label>
-              <label>Due date and time (local)<input name="dueAt" type="datetime-local" /></label>
-              <button disabled={owners.length === 0}>Assign action</button>
+          <form onSubmit={event => save(event, "add-decision", "Decision recorded.", fields)}>
+            <fieldset disabled={locked}><legend>Record a decision</legend>
+              <Field name="decision" maxLength={10000} multiline>Decision</Field>
+              <Field name="rationale" maxLength={10000} multiline>Rationale</Field>
+              <button>Record decision</button>
             </fieldset>
           </form>
         </div>
       </details>}
-      {openActions.length > 0 ? <>
-        <div className="management-review-filters">
-          <label>Find open actions
-            <input type="search" value={followUpFilter.query} placeholder="Action or owner"
-              onChange={event => onFollowUpFilterChange({ ...followUpFilter, query: event.target.value })} />
-          </label>
-          <label className="management-review-overdue">
-            <input type="checkbox" checked={followUpFilter.overdueOnly}
-              onChange={event => onFollowUpFilterChange({ ...followUpFilter, overdueOnly: event.target.checked })} />
-            Overdue only ({overdueCount})
-          </label>
-        </div>
-        <p role="status">{visibleActionCount > 0
-          ? `Showing ${visibleActionCount} of ${openActions.length} open actions`
-          : "No open actions match these filters."}</p>
-        <ul>{followUps.map(({ action, visible }) =>
-          <FollowUpAction key={action.id} action={action} hidden={!visible} canManage={canManage} locked={locked} save={save} />,
-        )}</ul>
-      </> : <p>No open follow-up actions.</p>}
-      {closedActions.length > 0 && <details className="workspace-disclosure">
-        <summary>Completed and cancelled actions ({closedActions.length})</summary>
-        <div className="workspace-disclosure-content"><ul>{closedActions.map(action =>
-          <FollowUpAction key={action.id} action={action} canManage={canManage} locked={locked} save={save} />,
-        )}</ul></div>
-      </details>}
-    </section>
-    <h4>Review inputs</h4>
-    {canManage && (review.status === "PLANNED" || review.status === "IN_PROGRESS") && <>
-      {snapshotSources.length > 0 && <details className="workspace-disclosure"><summary>Capture module snapshot</summary>
-        <div className="workspace-disclosure-content">
-          <form onSubmit={event => save(event, "add-source-snapshot", "Module snapshot recorded.", fields)}>
-            <fieldset disabled={locked}><legend>Source module</legend>
-              <label>Module<select name="source" required>
-                <option value="">Select a module</option>
-                {snapshotSources.map(source => <option key={source} value={source}>{reviewSnapshotLabels[source]}</option>)}
-              </select></label>
-              <p>Capture current organization totals as a dated input to this review.</p>
-              <button>Capture snapshot</button>
-            </fieldset>
-          </form>
-        </div>
-      </details>}
-      <details ref={inputForm} className="workspace-disclosure"><summary>Record a review input</summary>
-        <div className="workspace-disclosure-content">
-          <AddReviewInput locked={locked} onSave={event => save(event, "add-input", "Review input recorded.", fields)} />
-        </div>
-      </details>
-    </>}
-    <RecordedReviewInputs review={review} />
-
-    <h4>Decisions</h4>
-    {canManage && inProgress && <details ref={decisionForm} className="workspace-disclosure">
-      <summary>Record a decision</summary>
-      <div className="workspace-disclosure-content">
-        <form onSubmit={event => save(event, "add-decision", "Decision recorded.", fields)}>
-          <fieldset disabled={locked}><legend>Record a decision</legend>
-            <Field name="decision" maxLength={10000} multiline>Decision</Field>
-            <Field name="rationale" maxLength={10000} multiline>Rationale</Field>
-            <button>Record decision</button>
-          </fieldset>
-        </form>
-      </div>
-    </details>}
-    {review.decisions.length ? review.decisions.map(decision => {
-      const preview = decision.decision.replace(/\s+/g, " ").trim();
-      const title = preview.length > 120 ? preview.slice(0, 117).trimEnd() + "…" : preview;
-      return <details key={decision.id} className="workspace-disclosure">
-        <summary>{title} · <time dateTime={decision.recordedAt}>{displayTime(decision.recordedAt)}</time></summary>
-        <div className="workspace-disclosure-content">
-          {title !== decision.decision && <p className="management-review-record-text">{decision.decision}</p>}
-          <p className="management-review-record-text">{decision.rationale}</p>
-        </div>
-      </details>;
-    }) : <p>No decisions have been recorded.</p>}
-    <StatusHistory label="Review status history" entries={review.history} />
+      {review.decisions.length ? review.decisions.map(decision => {
+        const preview = decision.decision.replace(/\s+/g, " ").trim();
+        const title = preview.length > 120 ? preview.slice(0, 117).trimEnd() + "…" : preview;
+        return <details key={decision.id} className="workspace-disclosure">
+          <summary>{title} · <time dateTime={decision.recordedAt}>{displayTime(decision.recordedAt)}</time></summary>
+          <div className="workspace-disclosure-content">
+            {title !== decision.decision && <p className="management-review-record-text">{decision.decision}</p>}
+            <p className="management-review-record-text">{decision.rationale}</p>
+          </div>
+        </details>;
+      }) : <p>No decisions have been recorded.</p>}
+    </div>
   </section>;
 }
 
