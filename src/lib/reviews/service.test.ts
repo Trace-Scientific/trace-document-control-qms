@@ -42,6 +42,7 @@ function fixture() {
     cycleNumber: 1,
   };
   const store: ReviewStore = {
+    async listEligibleReviewers() { return []; },
     async listDue() {
       return [overdue];
     },
@@ -128,6 +129,7 @@ describe("periodic document review", () => {
       dueAt: new Date("2026-08-24T23:59:59Z"),
     };
     const store: ReviewStore = {
+      async listEligibleReviewers() { return []; },
       async listDue() {
         return [];
       },

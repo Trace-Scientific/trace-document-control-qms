@@ -25,7 +25,10 @@ export interface OutstandingReview extends DueReview {
   overdue: boolean;
 }
 
+export type PeriodicReviewer = { id: string; firstName: string; lastName: string };
+
 export interface ReviewStore {
+  listEligibleReviewers(organizationId: string): Promise<PeriodicReviewer[]>;
   listDue(organizationId: string, through: Date): Promise<DueReview[]>;
   escalate(input: {
     organizationId: string;
@@ -44,6 +47,7 @@ export interface ReviewStore {
     organizationId: string;
     taskId: string;
     assignedToUserId: string;
+    expectedAssignedToUserId?: string | null;
     actorUserId: string;
     reason: string;
     occurredAt: Date;
@@ -145,6 +149,7 @@ export class DocumentReviewService {
       organizationId: string;
       taskId: string;
       assignedToUserId: string;
+      expectedAssignedToUserId?: string | null;
       reason: string;
     },
   ) {
@@ -187,6 +192,14 @@ export class DocumentReviewService {
     });
     if (!completed) throw new ReviewConflictError();
     return { completed: true };
+  }
+
+  async listEligibleReviewers(context: AuthorizationContext) {
+    requireAuthorization(context, {
+      organizationId: context.organizationId,
+      permission: "document.review.manage",
+    });
+    return this.store.listEligibleReviewers(context.organizationId);
   }
 
   async listOutstanding(

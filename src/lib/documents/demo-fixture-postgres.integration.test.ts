@@ -74,6 +74,44 @@ describe.skipIf(!enabled)("demo fixtures through real service and migrated Postg
     await expect(service.complete(context, { ...command, taskId: ownTask.id })).resolves.toEqual({ completed: true });
     await expect(service.listMine(context)).resolves.toEqual([]);
     expect(await db.auditEvent.count({ where: { organizationId: organization.id, entityId: ownTask.id, reason: command.comments } })).toBe(1);
+
+    const permissionKey = "document.review.complete";
+    await db.permission.createMany({ data: { key: permissionKey }, skipDuplicates: true });
+    const permission = await db.permission.findUniqueOrThrow({ where: { key: permissionKey } });
+    const scoped = await reviewer(organization.id, "site-scope");
+    const inactive = await reviewer(organization.id, "inactive");
+    await db.user.update({ where: { id: inactive.id }, data: { status: "INACTIVE" } });
+    const site = await db.site.create({ data: { organizationId: organization.id, name: "Synthetic site" } });
+    const role = await db.role.create({ data: {
+      organizationId: organization.id, name: "Synthetic periodic reviewer",
+      permissions: { create: { permissionId: permission.id } },
+    } });
+    const outsideRole = await db.role.create({ data: {
+      organizationId: outsider.id, name: "Synthetic periodic reviewer",
+      permissions: { create: { permissionId: permission.id } },
+    } });
+    await db.userRole.createMany({ data: [
+      ...[mine, other, scoped, inactive].map(user => ({ organizationId: organization.id, roleId: role.id, userId: user.id })),
+      { organizationId: outsider.id, roleId: outsideRole.id, userId: external.id },
+    ] });
+    await db.$executeRaw`
+      UPDATE "UserRole" SET "scopeType"='SITE', "scopeId"=${site.id}::uuid
+      WHERE "organizationId"=${organization.id}::uuid AND "userId"=${scoped.id}::uuid
+    `;
+    const manager: AuthorizationContext = { ...context,
+      grants: [{ permission: "document.review.manage", scopeType: "ORGANIZATION", scopeId: null }],
+    };
+    await expect(service.listEligibleReviewers(context)).rejects.toThrow("Access denied");
+    const eligible = await service.listEligibleReviewers(manager);
+    expect(eligible.map(user => user.id).sort()).toEqual([mine.id, other.id].sort());
+    const assignment = { organizationId: organization.id, taskId: otherTask.id,
+      expectedAssignedToUserId: other.id, reason: "Synthetic assignment coverage" };
+    await expect(service.assign(manager, { ...assignment, assignedToUserId: external.id })).rejects.toThrow(ReviewConflictError);
+    await expect(service.assign(manager, { ...assignment, assignedToUserId: scoped.id })).rejects.toThrow(ReviewConflictError);
+    await expect(service.assign(manager, { ...assignment, assignedToUserId: mine.id })).resolves.toEqual({ assigned: true });
+    await expect(service.assign(manager, { ...assignment, assignedToUserId: other.id })).rejects.toThrow(ReviewConflictError);
+    await expect(service.listMine(context)).resolves.toMatchObject([{ id: otherTask.id }]);
+    expect(await db.auditEvent.count({ where: { organizationId: organization.id, entityId: otherTask.id, reason: assignment.reason } })).toBe(1);
   });
 
   it("completes password-to-TOTP-to-session login against disposable migrated PostgreSQL", async () => {

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ApprovalOperations } from "./approval-operations";
+import type { PeriodicReviewer } from "@/lib/reviews/service";
 import { matchesReviewSearch } from "@/lib/documents/review-queue-search";
 
 type ReviewRow = {
@@ -12,6 +13,7 @@ type ReviewRow = {
   revisionLabel: string;
   dueAt: string;
   overdue: boolean;
+  assignedToUserId?: string | null;
   reviewState?: "UPCOMING" | "DUE" | "OVERDUE";
 };
 type DashboardPayload = {
@@ -42,6 +44,8 @@ export function ReviewQueueWorkspace({
   const [error, setError] = useState("");
   const [personalRows, setPersonalRows] = useState<ReviewRow[] | null>(null);
   const [personalError, setPersonalError] = useState("");
+  const [reviewers, setReviewers] = useState<PeriodicReviewer[] | null>(null);
+  const [reviewerError, setReviewerError] = useState("");
   const [reviewId, setReviewId] = useState("");
   const [notice, setNotice] = useState("");
   const [actionError, setActionError] = useState("");
@@ -87,36 +91,69 @@ export function ReviewQueueWorkspace({
     return () => controller.abort();
   }, [active, revision]);
 
-  if (!active) return null;
   const canManage = data?.capabilities.canManageReviews ?? false;
   const canComplete = data?.capabilities.canCompletePeriodicReviews ?? false;
   const canReadDocuments = data?.capabilities.canReadDocuments ?? false;
   const section = selectedSection === "mine" && canComplete ? "mine"
     : selectedSection && selectedSection !== "mine" && canManage ? selectedSection
       : canComplete ? "mine" : "periodic";
+  const organizationView = canManage && (section === "periodic" || section === "overdue");
   const overdueOnly = section === "overdue";
+
+  useEffect(() => {
+    if (!active || !organizationView) return;
+    const controller = new AbortController();
+    fetch("/api/documents/reviews?scope=reviewers", { cache: "no-store", signal: controller.signal })
+      .then(async response => {
+        const body = await response.json().catch(() => null);
+        if (!response.ok || !Array.isArray(body?.data)) throw new Error("Eligible reviewers could not be loaded.");
+        if (!controller.signal.aborted) {
+          setReviewers(body.data);
+          setReviewerError("");
+        }
+      }).catch(() => {
+        if (!controller.signal.aborted) {
+          setReviewers(null);
+          setReviewerError("Eligible reviewers could not be loaded.");
+        }
+      });
+    return () => controller.abort();
+  }, [active, organizationView, revision]);
+
+  if (!active) return null;
   const availableRows = section === "mine" ? personalRows ?? []
     : data?.reviews.filter(review => !overdueOnly || review.overdue) ?? [];
   const rows = availableRows.filter(review => matchesReviewSearch(review, search));
-  const selected = section === "mine" ? rows.find(review => review.id === reviewId) : undefined;
+  const selected = rows.find(review => review.id === reviewId);
+  const eligibleReviewers = reviewers?.filter(reviewer => reviewer.id !== selected?.assignedToUserId) ?? [];
+  const reviewerNames = new Map(reviewers?.map(reviewer => [reviewer.id, `${reviewer.firstName} ${reviewer.lastName}`]));
 
   function refresh() {
     setData(null);
     setPersonalRows(null);
     setError("");
     setPersonalError("");
+    setReviewerError("");
+    setReviewers(null);
     setRevision(value => value + 1);
   }
 
   async function recordReview(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!selected || !data || !canComplete || submitting.current) return;
+    if (!selected || !data || submitting.current || (section === "mine" ? !canComplete : !organizationView)) return;
     const fields = new FormData(event.currentTarget);
-    const comments = String(fields.get("comments") ?? "").trim();
-    if (comments.length < 3) {
-      setActionError("Enter at least three characters of review comments.");
+    const assignment = organizationView;
+    const comment = String(fields.get("comment") ?? "").trim();
+    if (comment.length < 3) {
+      setActionError(assignment ? "Enter at least three characters for the assignment reason." : "Enter at least three characters of review comments.");
       return;
     }
+    const assignedToUserId = fields.get("reviewerId");
+    if (assignment && !eligibleReviewers.some(reviewer => reviewer.id === assignedToUserId)) return;
+    const scope = { organizationId: data.organizationId, taskId: selected.id };
+    const command = assignment
+      ? { ...scope, operation: "ASSIGN", assignedToUserId, reason: comment, expectedAssignedToUserId: selected.assignedToUserId ?? null }
+      : { ...scope, operation: "COMPLETE", outcome: fields.get("outcome"), comments: comment };
     submitting.current = true;
     setBusy(true);
     setNotice("");
@@ -125,17 +162,19 @@ export function ReviewQueueWorkspace({
     try {
       const response = await fetch("/api/documents/reviews", {
         method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ operation: "COMPLETE", organizationId: data.organizationId,
-          taskId: selected.id, outcome: fields.get("outcome"), comments }),
+        body: JSON.stringify(command),
       });
       const body = await response.json().catch(() => null);
       if (!response.ok && response.status >= 400 && response.status < 500 && response.status !== 408) {
         setActionError(body?.error ?? "The review could not be saved.");
         return;
       }
-      if (!response.ok || body?.data?.completed !== true) throw new Error(uncertain);
+      if (!response.ok || body?.data?.[assignment ? "assigned" : "completed"] !== true) throw new Error(uncertain);
       setReviewId("");
-      setNotice(`Periodic review for ${selected.documentNumber} recorded.`);
+      const reviewer = eligibleReviewers.find(item => item.id === assignedToUserId);
+      setNotice(assignment && reviewer
+        ? `${selected.documentNumber} assigned to ${reviewer.firstName} ${reviewer.lastName}.`
+        : `Periodic review for ${selected.documentNumber} recorded.`);
       refresh();
     } catch {
       setReviewId("");
@@ -148,7 +187,11 @@ export function ReviewQueueWorkspace({
   }
 
   return <section className="panel documents-panel review-queue-hub">
-    <div className="panel-header"><div><h2>Review queue workspace</h2></div></div>
+    <div className="panel-header">
+      <div><h2>Review queue workspace</h2></div>
+      {data && section !== "assignments" && <button className="secondary-button" type="button" disabled={busy}
+        onClick={() => { setReviewId(""); setActionError(""); setNotice(""); refresh(); }}>Refresh review queue</button>}
+    </div>
     <nav className="section-nav" aria-label="Review queue sections">
       {sections.filter(item => item.id === "mine" ? canComplete : canManage).map((item) => (
         <button type="button" key={item.id} className={section === item.id ? "active" : ""}
@@ -170,6 +213,7 @@ export function ReviewQueueWorkspace({
         <strong>Review management access required</strong>
         <span>Your account cannot view the organization-wide periodic review queue.</span>
       </div>}
+      {organizationView && reviewerError && <p role="alert">{reviewerError} <button type="button" onClick={refresh}>Retry</button></p>}
       {section === "mine" && personalError && <p role="alert">{personalError} <button type="button" onClick={refresh}>Retry</button></p>}
       {section === "mine" && !personalRows && !personalError && <p role="status">Loading assigned reviews…</p>}
       {(section === "mine" ? Boolean(personalRows) : canManage) && <div className="admin-section-stack">
@@ -179,7 +223,7 @@ export function ReviewQueueWorkspace({
           placeholder="Search title, document number, or revision" />
         <div className="table-wrap">
           <table>
-            <thead><tr><th>Document</th><th>Version</th><th>Review due</th><th>Status</th>{section === "mine" && <th>Action</th>}</tr></thead>
+            <thead><tr><th>Document</th><th>Version</th><th>Review due</th><th>Status</th>{organizationView && <th>Reviewer</th>}<th>Action</th></tr></thead>
             <tbody>{rows.map((review) => (
               <tr key={review.id}>
                 <td>
@@ -198,12 +242,15 @@ export function ReviewQueueWorkspace({
                     <span />{review.overdue ? "Overdue" : review.reviewState === "DUE" ? "Due today" : "Scheduled"}
                   </span>
                 </td>
-                {section === "mine" && <td><button type="button" disabled={busy} aria-expanded={reviewId === review.id}
+                {organizationView && <td>{!review.assignedToUserId ? "Unassigned"
+                  : reviewerNames.get(review.assignedToUserId) ?? (reviewers ? "Assigned · reviewer unavailable" : "Assigned")}</td>}
+                <td><button type="button" disabled={busy || (organizationView && !reviewers)} aria-expanded={reviewId === review.id}
                   aria-controls={selected?.id === review.id ? "periodic-review-form" : undefined}
                   onClick={() => {
                     setReviewId(reviewId === review.id ? "" : review.id);
                     setActionError("");
-                  }}>{reviewId === review.id ? "Hide review form" : "Record review"}</button></td>}
+                  }}>{reviewId === review.id ? "Hide review form"
+                    : organizationView ? review.assignedToUserId ? "Reassign reviewer" : "Assign reviewer" : "Record review"}</button></td>
               </tr>
             ))}</tbody>
           </table>
@@ -215,15 +262,24 @@ export function ReviewQueueWorkspace({
         </div>
       </div>}
       {selected && <form id="periodic-review-form" key={selected.id} className="admin-form" onSubmit={recordReview}>
-        <p ref={reviewHeading} tabIndex={-1}>Review {selected.documentNumber} v{selected.revisionLabel} · {selected.title}</p>
-        <label>Outcome<select name="outcome" disabled={busy} required defaultValue="">
+        <p ref={reviewHeading} tabIndex={-1}>{organizationView ? "Assign review for" : "Review"} {selected.documentNumber} v{selected.revisionLabel} · {selected.title}</p>
+        {organizationView ? <label>Reviewer<select name="reviewerId" disabled={busy || eligibleReviewers.length === 0} required defaultValue="">
+          <option value="" disabled>{eligibleReviewers.length ? "Choose a reviewer" : "No other eligible reviewers"}</option>
+          {eligibleReviewers.map(reviewer => <option key={reviewer.id} value={reviewer.id}>
+            {reviewer.lastName}, {reviewer.firstName}
+          </option>)}
+        </select></label> : <label>Outcome<select name="outcome" disabled={busy} required defaultValue="">
           <option value="" disabled>Choose an outcome</option>
           <option value="NO_CHANGE">No change needed</option>
           <option value="REVISION_REQUIRED">Revision required</option>
           <option value="RETIREMENT_REQUIRED">Retirement required</option>
-        </select></label>
-        <label>Review comments<textarea name="comments" disabled={busy} required minLength={3} maxLength={4000} rows={2} /></label>
-        <button type="submit" disabled={busy}>{busy ? "Recording review…" : "Save periodic review"}</button>
+        </select></label>}
+        <label>{organizationView ? "Assignment reason" : "Review comments"}
+          <textarea name="comment" disabled={busy} required minLength={3} maxLength={4000} rows={2} />
+        </label>
+        <button type="submit" disabled={busy || (organizationView && eligibleReviewers.length === 0)}>
+          {busy ? "Saving review…" : organizationView ? "Save assignment" : "Save periodic review"}
+        </button>
         {actionError && <p role="alert">{actionError}</p>}
       </form>}
     </div>}
