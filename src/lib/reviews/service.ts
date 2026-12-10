@@ -59,6 +59,7 @@ export interface ReviewStore {
   listOutstanding(
     organizationId: string,
     now: Date,
+    assignedToUserId?: string,
   ): Promise<OutstandingReview[]>;
 }
 
@@ -196,8 +197,20 @@ export class DocumentReviewService {
       organizationId,
       permission: "document.review.manage",
     });
+    return this.readOutstanding(organizationId);
+  }
+
+  async listMine(context: AuthorizationContext) {
+    requireAuthorization(context, {
+      organizationId: context.organizationId,
+      permission: "document.review.complete",
+    });
+    return this.readOutstanding(context.organizationId, context.userId);
+  }
+
+  private async readOutstanding(organizationId: string, assignedToUserId?: string) {
     const now = this.clock();
-    const rows = await this.store.listOutstanding(organizationId, now);
+    const rows = await this.store.listOutstanding(organizationId, now, assignedToUserId);
     return rows.map((row) => ({
       ...row,
       overdue: reviewState(now, row.dueAt) === "OVERDUE",

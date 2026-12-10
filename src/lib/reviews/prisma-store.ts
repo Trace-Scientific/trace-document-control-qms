@@ -1,4 +1,4 @@
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { db } from "../db";
 import type { ReviewOutcome, ReviewStore } from "./service";
 
@@ -51,7 +51,7 @@ export class PrismaReviewStore implements ReviewStore {
     `;
   }
 
-  async listOutstanding(organizationId: string, now: Date) {
+  async listOutstanding(organizationId: string, now: Date, assignedToUserId?: string) {
     const rows = await db.$queryRaw<ReviewRow[]>`
       SELECT rt."id", rt."documentId", rt."documentVersionId",
              d."documentNumber", d."title", dv."revisionLabel", rt."dueAt",
@@ -63,6 +63,7 @@ export class PrismaReviewStore implements ReviewStore {
         ON dv."organizationId" = rt."organizationId" AND dv."id" = rt."documentVersionId"
       WHERE rt."organizationId" = CAST(${organizationId} AS uuid)
         AND rt."status" = 'PENDING'
+        ${assignedToUserId ? Prisma.sql`AND rt."assignedToUserId" = ${assignedToUserId}::uuid` : Prisma.empty}
         AND dv."status" = 'EFFECTIVE'
         AND d."currentVersionId" = rt."documentVersionId"
       ORDER BY rt."dueAt" ASC
@@ -303,6 +304,7 @@ export class PrismaReviewStore implements ReviewStore {
             organizationId: input.organizationId,
             id: input.taskId,
             status: "PENDING",
+            assignedToUserId: input.actorUserId,
           },
           data: {
             status: "COMPLETED",

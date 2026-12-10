@@ -38,6 +38,11 @@ const command = z.discriminatedUnion("operation", [
 export async function GET(request: NextRequest) {
   try {
     const context = await authenticateRequest(request);
+    if (request.nextUrl.searchParams.get("scope") === "mine") {
+      return NextResponse.json({ data: await service.listMine(context) }, {
+        headers: { "Cache-Control": "private, no-store" },
+      });
+    }
     const organizationId = uuid.parse(
       request.nextUrl.searchParams.get("organizationId"),
     );
