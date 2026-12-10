@@ -161,6 +161,12 @@
   align-items: end;
 }
 
+.client-billing-center .management-review-overdue {
+  flex-direction: row;
+  align-items: center;
+  min-height: 36px;
+}
+
 .qa-objective-list {
   display: grid;
   gap: 8px;
