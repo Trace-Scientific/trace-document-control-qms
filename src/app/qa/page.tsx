@@ -16,7 +16,15 @@ export default async function QaPage({searchParams}:{searchParams:Promise<{planI
    if(error instanceof AuthenticationRequiredError)redirect("/login");
    throw error;
  });
- if(!evaluateAuthorization(context,{organizationId:context.organizationId,permission:"qa.read"}).allowed)redirect("/");
+ const allowed = (permission: string) => evaluateAuthorization(context, {
+   organizationId: context.organizationId, permission,
+ }).allowed;
+ if(!allowed("qa.read"))redirect("/");
  const planId=z.uuid().safeParse((await searchParams).planId).data?.toLowerCase();
- return <main><nav className="client-billing-navigation" aria-label="Return to QMS"><Link href="/">Return to QMS dashboard</Link></nav><QaPlanWorkspace key={planId} initialPlanId={planId}/></main>;
+ return <main>
+   <nav className="client-billing-navigation" aria-label="Return to QMS"><Link href="/">Return to QMS dashboard</Link></nav>
+   <QaPlanWorkspace key={planId} initialPlanId={planId}
+     canExportReports={allowed("report.export")}
+     canAddManagementReviewInput={allowed("management_review.manage")} />
+ </main>;
 }

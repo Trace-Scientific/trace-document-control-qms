@@ -13,11 +13,21 @@ type Plan = {
   periodStart: string; periodEnd: string; status: string; lockVersion: number;
 };
 type Detail = Plan & { objectives: QaObjectiveWithReview[]; canRecordObjectiveReviews: boolean };
+type PlanSection = "objectives" | "indicators" | "reports";
+const planSections: { id: PlanSection; label: string }[] = [
+  { id: "objectives", label: "Objectives" },
+  { id: "indicators", label: "Indicators" },
+  { id: "reports", label: "Reports and review input" },
+];
 const labels: Record<string, string> = {
   DRAFT: "Draft", IN_REVIEW: "In review", APPROVED: "Approved", CANCELLED: "Cancelled", CLOSED: "Closed",
 };
 
-export function QaPlanWorkspace({ initialPlanId }: { initialPlanId?: string } = {}) {
+export function QaPlanWorkspace({ initialPlanId, canExportReports, canAddManagementReviewInput }: {
+  initialPlanId?: string;
+  canExportReports: boolean;
+  canAddManagementReviewInput: boolean;
+}) {
   const [performanceRevision, setPerformanceRevision] = useState(0);
   const [performanceOpened, setPerformanceOpened] = useState(false);
   const [plans, setPlans] = useState<Plan[]>([]);
@@ -27,9 +37,15 @@ export function QaPlanWorkspace({ initialPlanId }: { initialPlanId?: string } = 
   const [detailError, setDetailError] = useState("");
   const [loading, setLoading] = useState(true);
   const [revision, setRevision] = useState(0);
+  const [planSection, setPlanSection] = useState<PlanSection>("objectives");
+  const [openedSections, setOpenedSections] = useState<PlanSection[]>(["objectives"]);
   const planHeading = useRef<HTMLHeadingElement>(null);
   const focusPlan = useRef(false);
   const activePlan = detail?.id === selected ? detail : null;
+  const showManagementReview = Boolean(canAddManagementReviewInput && activePlan &&
+    ["APPROVED", "CLOSED"].includes(activePlan.status));
+  const showReports = canExportReports || showManagementReview;
+  const visibleSection = planSection === "reports" && !showReports ? "objectives" : planSection;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -84,6 +100,13 @@ export function QaPlanWorkspace({ initialPlanId }: { initialPlanId?: string } = 
     setDetail(null);
     setDetailError("");
     setSelected(id);
+    setPlanSection("objectives");
+    setOpenedSections(["objectives"]);
+  }
+
+  function showPlanSection(section: PlanSection) {
+    setPlanSection(section);
+    setOpenedSections(current => current.includes(section) ? current : [...current, section]);
   }
 
   function refreshDetail() {
@@ -119,20 +142,30 @@ export function QaPlanWorkspace({ initialPlanId }: { initialPlanId?: string } = 
     </>}
     {detailError && <p role="alert">{detailError}</p>}
     {!loading && !error && selected && !activePlan && !detailError && <p role="status">Loading selected plan…</p>}
-    {!loading && !error && activePlan && <>
-      <section>
-        <h2 ref={planHeading} tabIndex={-1}>{activePlan.title}</h2>
-        <p>{activePlan.planNumber} · {labels[activePlan.status] ?? activePlan.status}</p>
-        <p>{activePlan.periodStart} to {activePlan.periodEnd}</p>
-        <QaPerformanceReport key={activePlan.id} plan={activePlan} />
-        {["APPROVED", "CLOSED"].includes(activePlan.status) &&
-          <QaManagementReviewInput key={activePlan.id} plan={activePlan} />}
+    {!loading && !error && activePlan && <section aria-labelledby="qa-selected-plan-heading">
+      <h2 id="qa-selected-plan-heading" ref={planHeading} tabIndex={-1}>{activePlan.title}</h2>
+      <p>{activePlan.planNumber} · {labels[activePlan.status] ?? activePlan.status} · {activePlan.periodStart} to {activePlan.periodEnd}</p>
+      <nav className="qa-plan-sections" aria-label="Selected QA plan sections">
+        {planSections.filter(section => section.id !== "reports" || showReports).map(section =>
+          <button key={section.id} type="button" aria-current={visibleSection === section.id ? "page" : undefined}
+            aria-controls={`qa-plan-panel-${section.id}`} onClick={() => showPlanSection(section.id)}>{section.label}</button>
+        )}
+      </nav>
+      <div id="qa-plan-panel-objectives" className="qa-plan-panel" hidden={visibleSection !== "objectives"}>
         <QaObjectiveReviews key={activePlan.id} planId={activePlan.id} objectives={activePlan.objectives}
           canRecord={activePlan.canRecordObjectiveReviews} onSaved={() => setRevision(value => value + 1)} />
-      </section>
-      <QaIndicators key={activePlan.id} plan={activePlan} onSaved={() => setRevision(value => value + 1)}
-        onPerformanceChanged={() => setPerformanceRevision(value => value + 1)} />
-    </>}
+      </div>
+      <div id="qa-plan-panel-indicators" className="qa-plan-panel" hidden={visibleSection !== "indicators"}>
+        {openedSections.includes("indicators") && <QaIndicators key={activePlan.id} plan={activePlan}
+          onSaved={() => setRevision(value => value + 1)} onPerformanceChanged={() => setPerformanceRevision(value => value + 1)} />}
+      </div>
+      {showReports && <div id="qa-plan-panel-reports" className="qa-plan-panel" hidden={visibleSection !== "reports"}>
+        {openedSections.includes("reports") && <>
+          {canExportReports && <QaPerformanceReport key={activePlan.id} plan={activePlan} />}
+          {showManagementReview && <QaManagementReviewInput key={activePlan.id + "-review"} plan={activePlan} />}
+        </>}
+      </div>}
+    </section>}
     {!loading && !error && <QaPlanActions parents={plans} key={selected} plan={activePlan} onSaved={refreshDetail} />}
   </section>;
 }

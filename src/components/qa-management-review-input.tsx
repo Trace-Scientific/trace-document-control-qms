@@ -51,7 +51,7 @@ export function QaManagementReviewInput({ plan }: { plan: { id: string; periodSt
   }
 
   if (!reviews && !message) return null;
-  return <details>
+  return <details className="workspace-disclosure">
     <summary>Add QA performance to management review</summary>
     {reviews?.length === 0 && <p>No planned or in-progress management reviews are available.</p>}
     {!!reviews?.length && <form className="admin-form" onSubmit={event => void recordInput(event)}>

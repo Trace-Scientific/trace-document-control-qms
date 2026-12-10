@@ -135,6 +135,25 @@
   border-radius: 6px;
 }
 
+.client-billing-center .qa-plan-sections {
+  padding-block-end: 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.client-billing-center .qa-plan-sections > button {
+  margin: 0;
+}
+
+.client-billing-center .qa-plan-sections > button[aria-current="page"] {
+  background: var(--navy);
+  border-color: var(--navy);
+}
+
+.client-billing-center .qa-plan-panel > section {
+  padding: 0;
+  border: 0;
+}
+
 .qa-objective-filters {
   display: flex;
   flex-wrap: wrap;

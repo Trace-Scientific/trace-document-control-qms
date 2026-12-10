@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 
 async function saveDownload(response: Response, filename: string) {
   const url = URL.createObjectURL(await response.blob());
@@ -12,20 +12,8 @@ async function saveDownload(response: Response, filename: string) {
 }
 
 export function QaPerformanceReport({ plan }: { plan: { id: string; periodStart: string; periodEnd: string; status: string } }) {
-  const [canExport, setCanExport] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
-
-  useEffect(() => {
-    const controller = new AbortController();
-    fetch("/api/qa/capabilities", { signal: controller.signal, cache: "no-store" })
-      .then(async response => {
-        if (!response.ok) return;
-        const body = await response.json();
-        if (!controller.signal.aborted) setCanExport(body.data.canExport === true);
-      }).catch(() => {});
-    return () => controller.abort();
-  }, []);
 
   async function download(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -77,8 +65,7 @@ export function QaPerformanceReport({ plan }: { plan: { id: string; periodStart:
     }
   }
 
-  if (!canExport) return null;
-  return <details>
+  return <details className="workspace-disclosure">
     <summary>Export QA reports</summary>
     <form className="admin-form" onSubmit={event => void download(event)}>
       <fieldset disabled={busy}>
