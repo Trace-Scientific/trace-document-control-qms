@@ -23,7 +23,6 @@ export function QaMeasurementTrends({ measurements, renderFollowUp }: {
   }
 
   return <section>
-    <h3>Measurement trends and history</h3>
     {measurements.length === 0 ? <p>No measurements recorded.</p> : <>
       <label>Group by period end
         <select value={grouping} onChange={event => setGrouping(event.target.value as Grouping)}>

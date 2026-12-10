@@ -22,10 +22,15 @@ export function QaObjectiveReviews({ planId, objectives, canRecord, onSaved }: {
   canRecord: boolean;
   onSaved: () => void;
 }) {
+  const pending = objectives.filter(objective => !objective.review);
+  const needsAttention = (objective: QaObjectiveWithReview) =>
+    objective.reviewStatus === "OVERDUE" ? 0 : objective.reviewStatus === "DUE" ? 1 : 2;
+  pending.sort((left, right) => needsAttention(left) - needsAttention(right));
+  const ordered = [...pending, ...objectives.filter(objective => objective.review)];
   return <>
     <h3>Quality objectives</h3>
     {objectives.length === 0 ? <p>No objectives assigned.</p> : <ul>
-      {objectives.map(objective => <li key={objective.id}>
+      {ordered.map(objective => <li key={objective.id}>
         <h4>{objective.title}</h4>
         <p>{phaseLabels[objective.phase] ?? objective.phase} · {objective.firstName} {objective.lastName}</p>
         <p>{objective.description}</p>

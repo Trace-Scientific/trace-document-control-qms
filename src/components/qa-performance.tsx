@@ -74,7 +74,7 @@ export function QaPerformance({ revision, onOpenPlan }: { revision: number; onOp
             {row.status === "IN_REVIEW" && row.periodEnd < report.asOf && " · Period ended"}
           </td>
           <td>{row.indicatorCount}</td><td>{row.meetsTarget}</td><td>{row.warnings}</td><td>{row.outsideLimit}</td>
-          <td>{row.noData}</td><td>{row.indicatorsWithoutMeasurements}</td>
+          <td>{row.noData}</td><td>{row.indicatorsWithoutMeasurements}</td><td>{row.overdueObjectiveReviews ?? "—"}</td>
           {showQuality && <><td>{row.quality?.openEvents}</td><td>{row.quality?.openActions}</td>
             <td>{row.quality?.overdueActions}</td><td>{row.quality?.completedActions}</td></>}
         </tr>)}</tbody>

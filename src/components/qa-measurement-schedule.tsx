@@ -10,12 +10,13 @@ const statusLabels: Record<MeasurementWindow["status"], string> = {
 
 export function QaIndicatorSchedule({ indicatorId, plan, revision, canRecord, onUseWindow }: {
   indicatorId: string;
-  plan: { periodStart: string; periodEnd: string };
+  plan: { periodStart: string; periodEnd: string; status: string };
   revision: number;
   canRecord: boolean;
   onUseWindow: (window: ScheduleWindow) => void;
 }) {
   const [year, setYear] = useState<number | null>(null);
+  const [showAllWindows, setShowAllWindows] = useState(false);
   const [result, setResult] = useState<QaMeasurementSchedule | null>(null);
   const [error, setError] = useState("");
   const [loadedRevision, setLoadedRevision] = useState(-1);
@@ -52,6 +53,11 @@ export function QaIndicatorSchedule({ indicatorId, plan, revision, canRecord, on
     setYear(value);
   }
 
+  const activePlan = plan.status === "APPROVED";
+  const windows = (result?.windows ?? []).filter(window =>
+    !activePlan || showAllWindows || window.status === "DUE" || window.status === "OVERDUE",
+  );
+
   return <section>
     <h3>Expected measurement windows</h3>
     {error && <p role="alert">{error}</p>}
@@ -63,12 +69,16 @@ export function QaIndicatorSchedule({ indicatorId, plan, revision, canRecord, on
         <button>Show year</button>
       </form>}
       <p>Window dates are in UTC. Each measurement is due on the window’s final day.</p>
+      {activePlan && result.windows.length > 0 && <label>
+        <input type="checkbox" checked={showAllWindows} onChange={event => setShowAllWindows(event.target.checked)} /> Show all windows
+      </label>}
       {result.windows.length === 0 ? <p>No measurement windows end in {result.year}.</p> :
+        windows.length === 0 ? <p>No measurement windows are due or overdue in {result.year}.</p> :
         <div className="table-wrap"><table>
-          <caption>Measurement windows ending in {result.year} · As of {result.asOf} UTC</caption>
+          <caption>{activePlan && !showAllWindows ? "Due and overdue windows" : "Measurement windows"} ending in {result.year} · As of {result.asOf} UTC</caption>
           <thead><tr><th scope="col">Window</th><th scope="col">Status</th><th scope="col">Unrecorded days</th>
             {canRecord && <th scope="col">Measurement entry</th>}</tr></thead>
-          <tbody>{result.windows.map(window => <tr key={window.start}>
+          <tbody>{windows.map(window => <tr key={window.start}>
             <th scope="row">{window.start} to {window.end}</th>
             <td>{statusLabels[window.status]}{window.hasNoData && " · Includes a no-data record"}</td>
             <td>{window.missingDays}</td>

@@ -1,24 +1,138 @@
 "use client";
-import {useEffect,useState} from "react";
-import {QaObjectiveReviews,type QaObjectiveWithReview} from "./qa-objective-reviews";
-import {QaIndicators} from "./qa-indicators";
-import {QaManagementReviewInput} from "./qa-management-review-input";
-import {QaPerformanceReport} from "./qa-performance-report";
-import {QaPerformance} from "./qa-performance";
-import {QaPlanActions} from "./qa-plan-actions";
-type Plan={periodType:string;id:string;planNumber:string;title:string;periodStart:string;periodEnd:string;status:string;lockVersion:number};
-type Detail=Plan&{objectives:QaObjectiveWithReview[];canRecordObjectiveReviews:boolean};
-const labels:Record<string,string>={DRAFT:"Draft",IN_REVIEW:"In review",APPROVED:"Approved",CANCELLED:"Cancelled",CLOSED:"Closed",PRE_ANALYTICAL:"Pre-analytical",ANALYTICAL:"Analytical",POST_ANALYTICAL:"Post-analytical",SYSTEM:"Quality system"};
-export function QaPlanWorkspace({initialPlanId}:{initialPlanId?:string}={}){
- const [performanceRevision,setPerformanceRevision]=useState(0);
- const [plans,setPlans]=useState<Plan[]>([]),[selected,setSelected]=useState(initialPlanId??""),[detail,setDetail]=useState<Detail|null>(null),[error,setError]=useState(""),[detailError,setDetailError]=useState(""),[loading,setLoading]=useState(true),[revision,setRevision]=useState(0);
- useEffect(()=>{const controller=new AbortController();fetch("/api/qa/plans",{cache:"no-store",signal:controller.signal}).then(async r=>{if(!r.ok)throw new Error(r.status===403?"QA read permission required":"Unable to load QA plans");return r.json();}).then(r=>{setPlans(r.data);setError("");}).catch(e=>{if(!controller.signal.aborted)setError(e.message);}).finally(()=>{if(!controller.signal.aborted)setLoading(false);});return()=>controller.abort();},[revision]);
- useEffect(()=>{if(!selected)return;const controller=new AbortController();fetch("/api/qa/plans/"+encodeURIComponent(selected),{cache:"no-store",signal:controller.signal}).then(async r=>{if(!r.ok)throw new Error("Unable to load selected plan");return r.json();}).then(r=>setDetail(r.data)).catch(e=>{if(!controller.signal.aborted)setDetailError(e.message);});return()=>controller.abort();},[selected,revision]);
- function openPlan(id:string){
-   if(id===selected)return;
-   setDetail(null);
-   setDetailError("");
-   setSelected(id);
- }
- return <section className="client-billing-center"><h1>Quality Assurance Program</h1><p>Annual, monthly and custom plans, assigned quality objectives and review status.</p><button type="button" onClick={()=>{setLoading(true);setDetail(null);setDetailError("");setRevision(v=>v+1);}}>Refresh plans</button>{loading?<p role="status">Loading QA plans...</p>:error?<p role="alert">{error}</p>:<><QaPerformance revision={revision+performanceRevision} onOpenPlan={openPlan}/><h2>QA plans</h2>{plans.length===0?<p>No QA plans recorded.</p>:<><p>Showing up to 100 recent plans.</p><label>Choose a plan <select value={selected} onChange={e=>openPlan(e.target.value)}><option value="">Select a QA plan</option>{detail?.id===selected&&!plans.some(p=>p.id===selected)&&<option value={detail.id}>{detail.planNumber} — {detail.title}</option>}{plans.map(p=><option key={p.id} value={p.id}>{p.planNumber} — {p.title} [{p.periodType}] ({labels[p.status]??p.status})</option>)}</select></label></>}</>}{detailError&&<p role="alert">{detailError}</p>}{!loading&&!error&&selected&&detail?.id===selected&&<section><h2>{detail.title}</h2><p>{detail.planNumber} · {labels[detail.status]??detail.status}</p><p>{detail.periodStart} to {detail.periodEnd}</p><QaPerformanceReport key={detail.id} plan={detail}/>{["APPROVED","CLOSED"].includes(detail.status)&&<QaManagementReviewInput key={detail.id+"-management-review"} plan={detail}/>}<QaObjectiveReviews planId={detail.id} objectives={detail.objectives} canRecord={detail.canRecordObjectiveReviews} onSaved={()=>setRevision(v=>v+1)}/></section>}{!loading&&!error&&detail?.id===selected&&<QaIndicators key={selected} plan={detail} onSaved={()=>setRevision(v=>v+1)} onPerformanceChanged={()=>setPerformanceRevision(v=>v+1)}/>}{!loading&&!error&&<QaPlanActions parents={plans} key={selected} plan={detail?.id===selected?detail:null} onSaved={()=>{setDetail(null);setDetailError("");setRevision(v=>v+1);}}/>}</section>;
+
+import { useEffect, useRef, useState } from "react";
+import { QaObjectiveReviews, type QaObjectiveWithReview } from "./qa-objective-reviews";
+import { QaIndicators } from "./qa-indicators";
+import { QaManagementReviewInput } from "./qa-management-review-input";
+import { QaPerformanceReport } from "./qa-performance-report";
+import { QaPerformance } from "./qa-performance";
+import { QaPlanActions } from "./qa-plan-actions";
+
+type Plan = {
+  periodType: string; id: string; planNumber: string; title: string;
+  periodStart: string; periodEnd: string; status: string; lockVersion: number;
+};
+type Detail = Plan & { objectives: QaObjectiveWithReview[]; canRecordObjectiveReviews: boolean };
+const labels: Record<string, string> = {
+  DRAFT: "Draft", IN_REVIEW: "In review", APPROVED: "Approved", CANCELLED: "Cancelled", CLOSED: "Closed",
+};
+
+export function QaPlanWorkspace({ initialPlanId }: { initialPlanId?: string } = {}) {
+  const [performanceRevision, setPerformanceRevision] = useState(0);
+  const [performanceOpened, setPerformanceOpened] = useState(false);
+  const [plans, setPlans] = useState<Plan[]>([]);
+  const [selected, setSelected] = useState(initialPlanId ?? "");
+  const [detail, setDetail] = useState<Detail | null>(null);
+  const [error, setError] = useState("");
+  const [detailError, setDetailError] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [revision, setRevision] = useState(0);
+  const planHeading = useRef<HTMLHeadingElement>(null);
+  const focusPlan = useRef(false);
+  const activePlan = detail?.id === selected ? detail : null;
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch("/api/qa/plans", { cache: "no-store", signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) throw Error(response.status === 403 ? "QA read permission required" : "Unable to load QA plans");
+        return response.json();
+      }).then(body => {
+        if (controller.signal.aborted) return;
+        setPlans(body.data);
+        setError("");
+      }).catch(problem => {
+        if (!controller.signal.aborted) setError(problem.message);
+      }).finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [revision]);
+
+  useEffect(() => {
+    if (!selected) return;
+    const controller = new AbortController();
+    fetch("/api/qa/plans/" + encodeURIComponent(selected), { cache: "no-store", signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) throw Error("Unable to load selected plan");
+        return response.json();
+      }).then(body => {
+        if (controller.signal.aborted) return;
+        setDetail(body.data);
+        setDetailError("");
+      }).catch(problem => {
+        if (!controller.signal.aborted) setDetailError(problem.message);
+      });
+    return () => controller.abort();
+  }, [selected, revision]);
+
+  useEffect(() => {
+    if (!activePlan || loading || error || !focusPlan.current) return;
+    focusPlan.current = false;
+    planHeading.current?.focus();
+  }, [activePlan, loading, error]);
+
+  function openPlan(id: string, navigate = false) {
+    if (id === selected) {
+      if (navigate) {
+        if (activePlan) planHeading.current?.focus();
+        else focusPlan.current = true;
+      }
+      return;
+    }
+    focusPlan.current = navigate;
+    setDetail(null);
+    setDetailError("");
+    setSelected(id);
+  }
+
+  function refreshDetail() {
+    setDetail(null);
+    setDetailError("");
+    setRevision(value => value + 1);
+  }
+
+  return <section className="client-billing-center">
+    <h1>Quality Assurance Program</h1>
+    <button type="button" disabled={loading} onClick={() => { setLoading(true); refreshDetail(); }}>Refresh plans</button>
+    {loading ? <p role="status">Loading QA plans…</p> : error ? <p role="alert">{error}</p> : <>
+      <h2>QA plans</h2>
+      {plans.length === 0 && !activePlan && !selected ? <p>No QA plans recorded.</p> : <label>Choose a plan
+        <select value={selected} onChange={event => openPlan(event.target.value)}>
+          <option value="">Select a QA plan</option>
+          {selected && !plans.some(plan => plan.id === selected) && <option value={selected}>
+            {activePlan ? `${activePlan.planNumber} — ${activePlan.title}` : "Selected QA plan"}
+          </option>}
+          {plans.map(plan => <option key={plan.id} value={plan.id}>
+            {plan.planNumber} — {plan.title} [{plan.periodType}] ({labels[plan.status] ?? plan.status})
+          </option>)}
+        </select>
+      </label>}
+      <details className="workspace-disclosure" onToggle={event => {
+        if (event.currentTarget.open) setPerformanceOpened(true);
+      }}>
+        <summary>Compare QA program performance</summary>
+        {performanceOpened && <div className="workspace-disclosure-content">
+          <QaPerformance revision={revision + performanceRevision} onOpenPlan={id => openPlan(id, true)} />
+        </div>}
+      </details>
+    </>}
+    {detailError && <p role="alert">{detailError}</p>}
+    {!loading && !error && selected && !activePlan && !detailError && <p role="status">Loading selected plan…</p>}
+    {!loading && !error && activePlan && <>
+      <section>
+        <h2 ref={planHeading} tabIndex={-1}>{activePlan.title}</h2>
+        <p>{activePlan.planNumber} · {labels[activePlan.status] ?? activePlan.status}</p>
+        <p>{activePlan.periodStart} to {activePlan.periodEnd}</p>
+        <QaPerformanceReport key={activePlan.id} plan={activePlan} />
+        {["APPROVED", "CLOSED"].includes(activePlan.status) &&
+          <QaManagementReviewInput key={activePlan.id} plan={activePlan} />}
+        <QaObjectiveReviews planId={activePlan.id} objectives={activePlan.objectives}
+          canRecord={activePlan.canRecordObjectiveReviews} onSaved={() => setRevision(value => value + 1)} />
+      </section>
+      <QaIndicators key={activePlan.id} plan={activePlan} onSaved={() => setRevision(value => value + 1)}
+        onPerformanceChanged={() => setPerformanceRevision(value => value + 1)} />
+    </>}
+    {!loading && !error && <QaPlanActions parents={plans} key={selected} plan={activePlan} onSaved={refreshDetail} />}
+  </section>;
 }
