@@ -136,6 +136,15 @@
   grid-column: span 6;
 }
 
+.admin-form > .assigned-course-material {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.assigned-course-lesson {
+  white-space: pre-wrap;
+}
+
 .periodic-review-table {
   container-type: inline-size;
 }

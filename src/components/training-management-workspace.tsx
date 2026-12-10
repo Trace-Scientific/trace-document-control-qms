@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { GovernedEvidenceFilePicker } from "./governed-evidence-file-picker";
 import { DemoTrainingLesson } from "./demo-training-lesson";
 import { TrainingAssessmentReport } from "./training-assessment-report";
+import { AssignedTrainingVersionDisclosure, AssignedTrainingVersionPreview } from "./assigned-training-version-preview";
 import type { RemediationCoverage } from "@/lib/training/competency-remediation";
 import type { CompetencyCoverage } from "@/lib/training/competency-coverage";
 import { TrainingRenewalForecast } from "./training-renewal-forecast";
@@ -11,7 +12,7 @@ import { TrainingRenewalForecast } from "./training-renewal-forecast";
 type Employee = { id: string; employeeNumber: string; firstName: string; lastName: string; status: "ACTIVE" | "INACTIVE" | "TERMINATED" };
 type Course = { id: string; code: string; title: string; active: boolean };
 type RenewalPolicy = { courseId: string; intervalMonths: number };
-type Assignment = { id: string; employeeId: string; courseId: string; assignedAt: string; dueAt: string | null; status: "ASSIGNED" | "COMPLETED" | "CANCELLED"; cancelReason?: string | null };
+type Assignment = { id: string; employeeId: string; courseId: string; assignedAt: string; dueAt: string | null; status: "ASSIGNED" | "COMPLETED" | "CANCELLED"; cancelReason?: string | null; publishedVersionId?: string | null };
 type LearnerCourseContent = { publicationId: string; version: number; lessons: { heading: string; content: string }[]; assessment: { passingScorePercent: number; questions: { prompt: string; choices: string[] }[] } };
 type ReviewContent = { lessons: { heading: string; content: string }[]; assessment: { passingScorePercent: number; questions: { prompt: string; choices: string[]; correctIndex: number; explanation: string }[] } };
 type CourseReview = { id: string; courseId: string; draftRevision: number; status: string; submittedAt: string; submittedByUserId?: string };
@@ -123,8 +124,6 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
   const [publishedPreview, setPublishedPreview] = useState<LearnerCourseContent | null>(null);
   const [publishedPreviewBusy, setPublishedPreviewBusy] = useState(false);
   const [pinnedPreviewAssignmentId, setPinnedPreviewAssignmentId] = useState("");
-  const [pinnedPreview, setPinnedPreview] = useState<LearnerCourseContent | null>(null);
-  const [pinnedPreviewBusy, setPinnedPreviewBusy] = useState(false);
   const [previewAssignmentId, setPreviewAssignmentId] = useState("");
 
   useEffect(() => {
@@ -472,20 +471,6 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
     } catch { setNotice("Course review queue could not be loaded."); }
   }
 
-  async function previewAssignedVersion(assignment: Assignment) {
-    if (pinnedPreviewAssignmentId === assignment.id) { setPinnedPreviewAssignmentId(""); setPinnedPreview(null); return; }
-    setPinnedPreview(null);
-    setPinnedPreviewAssignmentId("");
-    setPinnedPreviewBusy(true);
-    try {
-      const response = await fetch("/api/training/assignment-content?assignmentId=" + encodeURIComponent(assignment.id), { credentials: "same-origin", cache: "no-store" });
-      const body = await response.json();
-      if (!response.ok) { setNotice(body.error || "Assigned course version could not be loaded."); return; }
-      setPinnedPreview(body.data as LearnerCourseContent);
-      setPinnedPreviewAssignmentId(assignment.id);
-    } catch { setNotice("Assigned course version could not be loaded."); } finally { setPinnedPreviewBusy(false); }
-  }
-
   async function previewPublishedCourse(course: Course) {
     if (publishedPreviewCourseId === course.id) { setPublishedPreviewCourseId(""); setPublishedPreview(null); return; }
     setPublishedPreview(null);
@@ -720,7 +705,12 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
           <thead><tr><th>Employee</th><th>Course</th><th>Assigned</th><th>Due</th><th>Status</th><th>Lifecycle evidence</th>{canManage && <th>Action</th>}</tr></thead>
           <tbody>{visibleAssignments.map(({ assignment, status, employeeLabel, courseLabel }) => (
             <tr key={assignment.id}>
-              <td>{employeeLabel}</td><td>{courseLabel}{canManage && <div><button type="button" disabled={pinnedPreviewBusy} aria-expanded={pinnedPreviewAssignmentId === assignment.id} onClick={() => { void previewAssignedVersion(assignment); }}>{pinnedPreviewAssignmentId === assignment.id ? "Hide assigned version" : "View assigned version"}</button></div>}{["DEMO-HIPAA", "DEMO-BBP"].includes(courseById.get(assignment.courseId)?.code ?? "") && <div className="training-assignment-preview-action"><button type="button" className="training-lesson-button" aria-expanded={previewAssignmentId === assignment.id} onClick={() => setPreviewAssignmentId(previewAssignmentId === assignment.id ? "" : assignment.id)}>{previewAssignmentId === assignment.id ? "Hide lessons" : "Open practice lessons"}</button></div>}</td>
+              <td>{employeeLabel}</td><td>{courseLabel}{canManage && assignment.publishedVersionId && <div>
+                <button type="button" aria-expanded={pinnedPreviewAssignmentId === assignment.id}
+                  onClick={() => setPinnedPreviewAssignmentId(current => current === assignment.id ? "" : assignment.id)}>
+                  {pinnedPreviewAssignmentId === assignment.id ? "Hide assigned version" : "View assigned version"}
+                </button>
+              </div>}{["DEMO-HIPAA", "DEMO-BBP"].includes(courseById.get(assignment.courseId)?.code ?? "") && <div className="training-assignment-preview-action"><button type="button" className="training-lesson-button" aria-expanded={previewAssignmentId === assignment.id} onClick={() => setPreviewAssignmentId(previewAssignmentId === assignment.id ? "" : assignment.id)}>{previewAssignmentId === assignment.id ? "Hide lessons" : "Open practice lessons"}</button></div>}</td>
               <td>{formatDateOnly(assignment.assignedAt)}</td><td>{formatDateOnly(assignment.dueAt)}</td>
               <td>{status}{canManage && assignment.status === "ASSIGNED" && passingIds.has(assignment.id) &&
                 <div>Passed · awaiting verification</div>}</td><td>{assignment.cancelReason ?? "—"}</td>
@@ -743,13 +733,8 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
           </td></tr>}</tbody>
         </table>
       </div>
-      {canManage && pinnedPreviewAssignmentId && pinnedPreview && <section aria-label="Assigned published course version">
-        <h4>Assigned course version {pinnedPreview.version} — manager preview</h4>
-        <p>Read-only view of the version pinned when the assignment was created. This is not an employee training session or completion record.</p>
-        {pinnedPreview.lessons.map((lesson, index) => <div key={index}><h5>{index + 1}. {lesson.heading}</h5><p style={{ whiteSpace: "pre-wrap" }}>{lesson.content}</p></div>)}
-        <h5>Assessment questions ({pinnedPreview.assessment.questions.length}); passing score {pinnedPreview.assessment.passingScorePercent}%</h5>
-        {pinnedPreview.assessment.questions.map((question, index) => <div key={index}><strong>{index + 1}. {question.prompt}</strong><ol>{question.choices.map((choice, choiceIndex) => <li key={choiceIndex}>{choice}</li>)}</ol></div>)}
-      </section>}
+      {canManage && pinnedPreviewAssignmentId && visibleAssignments.some(({ assignment }) => assignment.id === pinnedPreviewAssignmentId) &&
+        <AssignedTrainingVersionPreview key={pinnedPreviewAssignmentId} assignmentId={pinnedPreviewAssignmentId} />}
       {previewAssignmentId && (() => {
         const assignment = assignments.find((item) => item.id === previewAssignmentId);
         const course = assignment ? courseById.get(assignment.courseId) : undefined;
@@ -858,6 +843,7 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
           </select>
         </label>}
         {completionAssignmentId && <p role="status"><strong>Assessment evidence:</strong> {completionAssessmentStatus}</p>}
+        {completionAssignment?.publishedVersionId && <AssignedTrainingVersionDisclosure assignmentId={completionAssignment.id} />}
         <label>Completed at<input name="completedAt" type="datetime-local" defaultValue={localDateTimeInputValue(new Date())} required /></label>
         <label>Result<input name="result" maxLength={500} /></label>
         {demoCompletionEvidenceRequired && <p role="status"><strong>Evidence required for {completionCourseCode}:</strong> Select an AVAILABLE governed training evidence file before recording this completion. The administrator must independently verify that the evidence supports completion; a practice score alone is insufficient.</p>}
