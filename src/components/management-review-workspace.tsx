@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { GovernedEvidenceFilePicker } from "@/components/governed-evidence-file-picker";
 import {
-  availableReviewActionTransitions, availableReviewTransitions, reviewInputTypes, reviewSnapshotLabels,
+  availableReviewActionTransitions, availableReviewTransitions, groupReviewActions, reviewInputTypes, reviewSnapshotLabels,
   type ReviewDetail, type ReviewSummary, type ReviewSnapshotSource,
 } from "@/lib/audits/management-review-workspace";
 
@@ -120,8 +120,8 @@ export function ManagementReviewWorkspace({ initialReviewId }: { initialReviewId
       </section>
       {selected && <ReviewRecord key={selected.id + ":" + loaded} reviewId={selected.id}
         owners={worklist.owners} canManage={worklist.canManage} snapshotSources={worklist.snapshotSources} locked={locked} save={save} />}
-      {worklist.canManage && <section>
-        <h3>Schedule a review</h3>
+      {worklist.canManage && <details className="workspace-disclosure">
+        <summary>Schedule a review</summary>
         <form key={loaded} onSubmit={event => save(event, "create-review", "Management review created.")}>
           <fieldset disabled={locked}>
             <legend>Review details</legend>
@@ -131,7 +131,7 @@ export function ManagementReviewWorkspace({ initialReviewId }: { initialReviewId
             <button>Create review</button>
           </fieldset>
         </form>
-      </section>}
+      </details>}
     </>}
   </div>;
 }
@@ -152,6 +152,7 @@ function ReviewRecord({ reviewId, owners, canManage, snapshotSources, locked, sa
   if (error) return <p role="alert">{error}</p>;
   if (!review) return <p role="status">Loading review record…</p>;
   const fields = { managementReviewId: review.id };
+  const { openActions, closedActions } = groupReviewActions(review.actions);
   const ready = review.hasInputs && review.decisions.length > 0;
   const transitionNames = { IN_PROGRESS: "Start review", COMPLETED: "Complete review", CANCELLED: "Cancel review" };
   return <section>
@@ -162,6 +163,34 @@ function ReviewRecord({ reviewId, owners, canManage, snapshotSources, locked, sa
       {review.startedAt && <div><dt>Started</dt><dd>{displayTime(review.startedAt)}</dd></div>}
       {review.completedAt && <div><dt>Completed</dt><dd>{displayTime(review.completedAt)}</dd></div>}
     </dl>
+    <section aria-labelledby={`review-actions-${review.id}`}>
+      <h4 id={`review-actions-${review.id}`}>Follow-up actions</h4>
+      {openActions.length > 0 ? <ul>{openActions.map(action =>
+        <FollowUpAction key={action.id} action={action} canManage={canManage} locked={locked} save={save} />,
+      )}</ul> : <p>No open follow-up actions.</p>}
+      {closedActions.length > 0 && <details className="workspace-disclosure">
+        <summary>Completed and cancelled actions ({closedActions.length})</summary>
+        <div className="workspace-disclosure-content"><ul>{closedActions.map(action =>
+          <FollowUpAction key={action.id} action={action} canManage={canManage} locked={locked} save={save} />,
+        )}</ul></div>
+      </details>}
+      {canManage && review.status === "IN_PROGRESS" && <details className="workspace-disclosure">
+        <summary>Assign a follow-up action</summary>
+        <div className="workspace-disclosure-content">
+          <form onSubmit={event => save(event, "add-action", "Follow-up action assigned.", fields)}>
+            <fieldset disabled={locked}>
+              <Field name="description" maxLength={10000} multiline>Action</Field>
+              <label>Owner<select name="ownerUserId" required>
+                <option value="">Select an active user</option>
+                {owners.map(owner => <option value={owner.id} key={owner.id}>{owner.firstName} {owner.lastName}</option>)}
+              </select></label>
+              <label>Due date and time (local)<input name="dueAt" type="datetime-local" /></label>
+              <button disabled={owners.length === 0}>Assign action</button>
+            </fieldset>
+          </form>
+        </div>
+      </details>}
+    </section>
     <h4>Review inputs</h4>
     {review.inputs.length ? <ul>{review.inputs.map(input => <li key={input.id}>
       <strong>{inputLabels[input.inputType]}</strong> · <time dateTime={input.recordedAt}>{displayTime(input.recordedAt)}</time>
@@ -185,7 +214,11 @@ function ReviewRecord({ reviewId, owners, canManage, snapshotSources, locked, sa
           </fieldset>
         </form>
       </details>}
-      <AddReviewInput locked={locked} onSave={event => save(event, "add-input", "Review input recorded.", fields)} />
+      <details className="workspace-disclosure"><summary>Record a review input</summary>
+        <div className="workspace-disclosure-content">
+          <AddReviewInput locked={locked} onSave={event => save(event, "add-input", "Review input recorded.", fields)} />
+        </div>
+      </details>
     </>}
 
     <h4>Decisions</h4>
@@ -194,41 +227,17 @@ function ReviewRecord({ reviewId, owners, canManage, snapshotSources, locked, sa
       <p>{decision.rationale}</p>
       <time dateTime={decision.recordedAt}>{displayTime(decision.recordedAt)}</time>
     </li>)}</ul> : <p>No decisions have been recorded.</p>}
-    {canManage && review.status === "IN_PROGRESS" &&
+    {canManage && review.status === "IN_PROGRESS" && <details className="workspace-disclosure">
+      <summary>Record a decision</summary>
       <form onSubmit={event => save(event, "add-decision", "Decision recorded.", fields)}>
         <fieldset disabled={locked}><legend>Record a decision</legend>
           <Field name="decision" maxLength={10000} multiline>Decision</Field>
           <Field name="rationale" maxLength={10000} multiline>Rationale</Field>
           <button>Record decision</button>
         </fieldset>
-      </form>}
+      </form>
+    </details>}
 
-    <h4>Follow-up actions</h4>
-    {review.actions.length ? <ul>{review.actions.map(action => <li key={action.id}>
-      <strong>{action.description}</strong>
-      <p>{statusLabels[action.status]} · {action.ownerName}
-        {action.dueAt && <> · Due <time dateTime={action.dueAt}>{displayTime(action.dueAt)}</time></>}
-        {action.overdue && <> · Overdue</>}
-      </p>
-      {canManage && availableReviewActionTransitions(action.status).map(toStatus =>
-        <ReasonAction key={toStatus} label={({ IN_PROGRESS: "Start action", COMPLETED: "Complete action", CANCELLED: "Cancel action" })[toStatus]}
-          locked={locked} onSubmit={event => save(event, "transition-action", "Follow-up action updated.", {
-            managementReviewActionId: action.id, toStatus,
-          })} />)}
-      <StatusHistory label="Action status history" entries={action.history} />
-    </li>)}</ul> : <p>No follow-up actions have been assigned.</p>}
-    {canManage && review.status === "IN_PROGRESS" && <form onSubmit={event =>
-      save(event, "add-action", "Follow-up action assigned.", fields)}>
-      <fieldset disabled={locked}><legend>Assign a follow-up action</legend>
-        <Field name="description" maxLength={10000} multiline>Action</Field>
-        <label>Owner<select name="ownerUserId" required>
-          <option value="">Select an active user</option>
-          {owners.map(owner => <option value={owner.id} key={owner.id}>{owner.firstName} {owner.lastName}</option>)}
-        </select></label>
-        <label>Due date and time (local)<input name="dueAt" type="datetime-local" /></label>
-        <button disabled={owners.length === 0}>Assign action</button>
-      </fieldset>
-    </form>}
     {canManage && review.status === "IN_PROGRESS" && !ready &&
       <p>Record at least one input and one decision before completing the review.</p>}
     {canManage && availableReviewTransitions(review.status).filter(toStatus => toStatus !== "COMPLETED" || ready)
@@ -236,6 +245,37 @@ function ReviewRecord({ reviewId, owners, canManage, snapshotSources, locked, sa
         onSubmit={event => save(event, "transition-review", "Review status updated.", { ...fields, toStatus })} />)}
     <StatusHistory label="Review status history" entries={review.history} />
   </section>;
+}
+
+const actionTransitionLabels = { IN_PROGRESS: "Start action", COMPLETED: "Complete action", CANCELLED: "Cancel action" };
+
+function FollowUpAction({ action, canManage, locked, save }: {
+  action: ReviewDetail["actions"][number]; canManage: boolean; locked: boolean; save: Save;
+}) {
+  const transitions = availableReviewActionTransitions(action.status);
+  return <li>
+    <strong>{action.description}</strong>
+    <p>{statusLabels[action.status]} · {action.ownerName}
+      {action.dueAt && <> · Due <time dateTime={action.dueAt}>{displayTime(action.dueAt)}</time></>}
+      {action.overdue && <> · <strong>Overdue</strong></>}
+    </p>
+    {canManage && transitions.length > 0 && <details className="workspace-disclosure">
+      <summary>Update action</summary>
+      <div className="workspace-disclosure-content">
+        <form onSubmit={event => save(event, "transition-action", "Follow-up action updated.", { managementReviewActionId: action.id })}>
+          <fieldset disabled={locked}>
+            <label>Action status change<select name="toStatus" defaultValue="" required>
+              <option value="" disabled>Choose a status change</option>
+              {transitions.map(transition => <option key={transition} value={transition}>{actionTransitionLabels[transition]}</option>)}
+            </select></label>
+            <Field name="reason" maxLength={2000} multiline>Reason</Field>
+            <button>Save action status</button>
+          </fieldset>
+        </form>
+      </div>
+    </details>}
+    <StatusHistory label="Action status history" entries={action.history} />
+  </li>;
 }
 
 function AddReviewInput({ locked, onSave }: { locked: boolean; onSave: (event: FormEvent<HTMLFormElement>) => Promise<void> }) {

@@ -60,3 +60,14 @@ export function availableReviewActionTransitions(status: ReviewActionStatus): re
   if (status === "IN_PROGRESS") return ["COMPLETED", "CANCELLED"];
   return [];
 }
+
+export function groupReviewActions(actions: readonly ReviewDetail["actions"][number][]) {
+  const openActions: ReviewDetail["actions"] = [];
+  const closedActions: ReviewDetail["actions"] = [];
+  for (const action of actions) {
+    if (action.status === "OPEN" || action.status === "IN_PROGRESS") openActions.push(action);
+    else closedActions.push(action);
+  }
+  openActions.sort((left, right) => Number(right.overdue) - Number(left.overdue));
+  return { openActions, closedActions };
+}
