@@ -497,11 +497,13 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     await audits.transitionFinding(context, { ...findingFields, toStatus: "CLOSED", reason: "Evidence checked" });
     await audits.transitionAudit(context, complete);
     const linkInput = { requirementId, kind: "AUDIT" as const, sourceId: audit.id, note: "Audit supports control verification" };
-    const links = await Promise.all([linkRequirementSource(context, linkInput), linkRequirementSource(context, linkInput)]);
-    expect(links.map(link => link.created).sort()).toEqual([false, true]);
-    await expect(searchRequirementSources(context, "AUDIT", "AUD-1")).resolves.toMatchObject([
+    const sourceSearch = { requirementId, kind: "AUDIT" as const, query: "AUD-1" };
+    await expect(searchRequirementSources(context, sourceSearch)).resolves.toMatchObject([
       { id: audit.id, number: "AUD-1", status: "COMPLETED" },
     ]);
+    const links = await Promise.all([linkRequirementSource(context, linkInput), linkRequirementSource(context, linkInput)]);
+    expect(links.map(link => link.created).sort()).toEqual([false, true]);
+    await expect(searchRequirementSources(context, sourceSearch)).resolves.toEqual([]);
     await expect(listRequirementSourceLinks(context, { requirementId }, 10)).resolves.toMatchObject([
       { sourceId: audit.id, sourceKind: "AUDIT", note: linkInput.note },
     ]);

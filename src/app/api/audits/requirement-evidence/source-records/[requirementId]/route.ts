@@ -40,7 +40,7 @@ export async function GET(request: NextRequest, { params }: Params) {
     const kind = request.nextUrl.searchParams.get("kind");
     if (kind !== null) {
       const query = z.string().trim().max(240).parse(request.nextUrl.searchParams.get("q") ?? "");
-      return reply({ data: await searchRequirementSources(context, kindInput.parse(kind), query) });
+      return reply({ data: await searchRequirementSources(context, { requirementId, kind: kindInput.parse(kind), query }) });
     }
     const canManage = evaluateAuthorization(context, { organizationId, permission: "requirement_evidence.manage" }).allowed;
     const links = await listRequirementSourceLinks(context, { requirementId }, DISPLAY_LIMIT + 1);

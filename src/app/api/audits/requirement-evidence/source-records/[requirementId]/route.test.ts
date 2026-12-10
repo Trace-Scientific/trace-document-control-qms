@@ -64,4 +64,13 @@ describe("requirement source records route", () => {
       requirementId: id, kind: "QA_PLAN", sourceId, note: "Supports this requirement",
     });
   });
+
+  it("scopes the eligible source search to the requirement in the route", async () => {
+    const context = grant("requirement_evidence.read", "requirement_evidence.manage", "qa.read");
+    mocks.exists.mockResolvedValue(true);
+    mocks.search.mockResolvedValue([]);
+    const response = await GET(new NextRequest(url + "?kind=QA_PLAN&q=%20QA-1%20&requirementId=" + sourceId), params);
+    expect(response.status).toBe(200);
+    expect(mocks.search).toHaveBeenCalledWith(context, { requirementId: id, kind: "QA_PLAN", query: "QA-1" });
+  });
 });

@@ -38,7 +38,9 @@ export async function requirementExists(context: AuthorizationContext, requireme
   return Boolean(record);
 }
 
-export async function searchRequirementSources(context: AuthorizationContext, kind: RequirementSourceKind, query: string) {
+export async function searchRequirementSources(context: AuthorizationContext, { requirementId, kind, query }: {
+  requirementId: string; kind: RequirementSourceKind; query: string;
+}) {
   const { organizationId } = context;
   requireAuthorization(context, { organizationId, permission: "requirement_evidence.manage" });
   const source = sources[kind];
@@ -49,6 +51,11 @@ export async function searchRequirementSources(context: AuthorizationContext, ki
     WHERE s."organizationId" = ${organizationId}::uuid AND ${source.eligible}
       AND (strpos(lower(${source.number}), lower(${query})) > 0
         OR strpos(lower(${source.title}), lower(${query})) > 0 OR s.id::text = lower(${query}))
+      AND NOT EXISTS (
+        SELECT 1 FROM "RequirementSourceLink" link
+        WHERE link."organizationId" = s."organizationId" AND link."requirementId" = ${requirementId}::uuid
+          AND link."sourceKind" = ${kind} AND link."sourceId" = s.id
+      )
     ORDER BY s."createdAt" DESC, s.id LIMIT 30
   `);
 }
