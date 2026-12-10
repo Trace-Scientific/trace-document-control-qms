@@ -24,9 +24,3 @@ export function ClientPaymentPanel(){
  const {data,error}=useBillingData<PaymentView>("/api/billing/payment");
  return <section><h2>Payment settings</h2>{error?<p role="alert">{error}</p>:!data?<p role="status">Loading payment settings…</p>:<dl><dt>Online payments</dt><dd>{data.onlinePaymentsAvailable?"Available":"Not activated"}</dd><dt>Automatic payments</dt><dd>{data.autopayEnabled?"Enabled":data.autopayAvailable?"Not enrolled":"Not activated"}</dd></dl>}</section>;
 }
-export function ClientStatementPanel(){
- const [start,setStart]=useState("");const [end,setEnd]=useState("");const [page,setPage]=useState(1);
- const valid=Boolean(start&&end&&start<=end&&((Date.parse(end)-Date.parse(start))/86400000)<=365&&end<=new Date().toISOString().slice(0,10));
- const url="/api/billing/download?"+new URLSearchParams({kind:"statement",start,end,page:String(page)}).toString();
- return <section><h2>Account statements</h2><label>Start date <input type="date" value={start} onChange={e=>{setStart(e.target.value);setPage(1);}}/></label><label>End date <input type="date" value={end} onChange={e=>{setEnd(e.target.value);setPage(1);}}/></label><label>Statement page <input type="number" min={1} max={100} value={page} onChange={e=>setPage(Number(e.target.value))}/></label><p>Statements contain up to 100 transactions per page. Select a period of up to 366 days.</p>{valid&&Number.isInteger(page)&&page>=1&&page<=100?<p><a href={url}>Download CSV</a> · <a href={url+"&format=print"}>Printable statement</a> · <a href={url+"&format=pdf"}>Download PDF</a></p>:<p>Select a valid date range and page.</p>}</section>;
-}

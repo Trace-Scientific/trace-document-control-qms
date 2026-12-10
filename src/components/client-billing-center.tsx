@@ -1,6 +1,7 @@
 "use client";
 import {useEffect,useRef,useState} from "react";
-import {ClientSubscriptionPanel,ClientPaymentPanel,ClientStatementPanel} from "./client-billing-details";
+import {ClientSubscriptionPanel,ClientPaymentPanel} from "./client-billing-details";
+import { ClientStatementPanel } from "./client-statement-panel";
 import {ClientBillingContacts} from "./client-billing-contacts";
 import type { ClientBillingPermission } from "@/lib/billing/client-authorization";
 
