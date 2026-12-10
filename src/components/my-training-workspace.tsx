@@ -176,22 +176,22 @@ export function MyTrainingWorkspace({ primaryHeading = false }: { primaryHeading
 
   return <section className="module-section-stack" aria-labelledby="my-training-heading">
     <div className="section-heading"><div><Heading id="my-training-heading">My Training</Heading></div></div>
-    <section aria-labelledby="current-training-heading">
+    <section hidden={Boolean(selected)} aria-labelledby="current-training-heading">
       <h2 id="current-training-heading">Current assignments</h2>
       {loading && <p role="status">Loading your assignments…</p>}
       {error && <p role="alert">{error}</p>}
       {!loading && !error && <p role="status">{activeAssignments.length
         ? `${activeAssignments.length} open · ${overdueCount} overdue · ${awaitingCount} awaiting manager verification`
         : "You have no open training assignments."}</p>}
-      <button type="button" className="secondary-button" disabled={loading || !!selected} onClick={refreshAssignments}>Refresh assignments</button>
+      <button type="button" className="secondary-button" disabled={loading} onClick={refreshAssignments}>Refresh assignments</button>
       {!loading && !error && activeAssignments.length > 0 && <>
         <div className="my-training-filters">
           <label>Find a course
-            <input type="search" placeholder="Course name or code" value={assignmentQuery} disabled={!!selected}
+            <input type="search" placeholder="Course name or code" value={assignmentQuery}
               onChange={event => setAssignmentQuery(event.target.value)} />
           </label>
           <label>Assignment status
-            <select ref={assignmentFilterSelect} disabled={!!selected} value={assignmentFilter}
+            <select ref={assignmentFilterSelect} value={assignmentFilter}
               onChange={event => setAssignmentFilter(event.target.value as LearnerAssignmentFilter)}>
               {Object.entries(assignmentFilters).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select>
@@ -205,11 +205,7 @@ export function MyTrainingWorkspace({ primaryHeading = false }: { primaryHeading
           return <tr key={assignment.id}>
             <td>{assignment.courseTitle} ({assignment.courseCode})</td>
             <td>{formatDate(assignment.dueAt)}{overdue && " · Overdue"}</td><td>{state}</td>
-            <td>{action ? <button type="button" aria-expanded={selectedId === assignment.id} onClick={event => {
-              if (selectedId === assignment.id) {
-                closeCourse();
-                return;
-              }
+            <td>{action ? <button type="button" onClick={event => {
               courseButton.current = event.currentTarget;
               if (assignment.publishedVersion) {
                 setShowAssessment(!assignment.hasPassingAssessment);
@@ -217,16 +213,25 @@ export function MyTrainingWorkspace({ primaryHeading = false }: { primaryHeading
               } else {
                 selectPractice(assignment.id);
               }
-            }}>{selectedId === assignment.id ? "Close course" : action}</button> : "Follow your training plan"}</td>
+            }}>{action}</button> : "Follow your training plan"}</td>
           </tr>;
         })}</tbody>
       </table></div>}
       </>}
     </section>
     {selected && <section className="module-section-stack" aria-labelledby="selected-course-heading">
-      <h3 id="selected-course-heading" ref={courseHeading} tabIndex={-1}>{selected.courseTitle}</h3>
+      <div className="section-heading learner-course-heading">
+        <h3 id="selected-course-heading" ref={courseHeading} tabIndex={-1}>{selected.courseTitle}</h3>
+        <button type="button" className="secondary-button" onClick={closeCourse}>Back to current assignments</button>
+      </div>
       {lessonLoading && <p role="status">Loading approved course lessons…</p>}
-      {lessonError && <p role="alert">{lessonError}</p>}
+      {lessonError && <div>
+        <p role="alert">{lessonError}</p>
+        <button type="button" className="secondary-button" onClick={() => {
+          courseHeading.current?.focus();
+          void viewApprovedLessons(selected.id);
+        }}>Retry loading lessons</button>
+      </div>}
       {published && <>
         <p>Approved course version {published.version}</p>
         {published.lessons.map((lesson, index) => <article key={index}><h4>{lesson.heading}</h4><p style={{ whiteSpace: "pre-wrap" }}>{lesson.content}</p></article>)}
@@ -243,9 +248,8 @@ export function MyTrainingWorkspace({ primaryHeading = false }: { primaryHeading
         <p>Practice results do not count toward official training completion.</p>
         <DemoTrainingLesson key={selected.id} courseCode={selected.courseCode} assignmentId={selected.id} employeePractice />
       </>}
-      <button type="button" className="secondary-button" onClick={closeCourse}>Back to current assignments</button>
     </section>}
-    <details onToggle={event => {
+    <details hidden={Boolean(selected)} onToggle={event => {
       const open = event.currentTarget.open;
       if (open && !historyOpen) prepareHistory(historyView);
       setHistoryOpen(open);
@@ -268,7 +272,7 @@ export function MyTrainingWorkspace({ primaryHeading = false }: { primaryHeading
             <input type="search" value={historyQuery} onChange={event => setHistoryQuery(event.target.value)}
               placeholder="Course title or code" />
           </label>
-          <button type="button" disabled={historyLoading || (historyView === "assignments" && !!selected)} onClick={refreshHistory}>
+          <button type="button" disabled={historyLoading} onClick={refreshHistory}>
             Refresh history
           </button>
         </div>
