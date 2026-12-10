@@ -3,7 +3,7 @@ import { db } from "../db";
 import { evaluateAuthorization, requireAuthorization, type AuthorizationContext } from "../security/authorization";
 import { readableReviewSnapshotSources } from "./management-review-snapshots";
 import { reviewEvidenceAccess } from "./management-review-evidence";
-import type { ReviewDetail, ReviewSummary } from "./management-review-workspace";
+import type { AssignedReviewAction, ReviewDetail, ReviewSummary } from "./management-review-workspace";
 
 export function listManagementReviews(context: AuthorizationContext) {
   const { organizationId } = context;
@@ -23,6 +23,20 @@ export function listManagementReviewOwners(context: AuthorizationContext) {
     select: { id: true, firstName: true, lastName: true },
     orderBy: [{ lastName: "asc" }, { firstName: "asc" }, { id: "asc" }],
   });
+}
+
+export function listAssignedReviewActions(context: AuthorizationContext) {
+  const { organizationId, userId } = context;
+  requireAuthorization(context, { organizationId, permission: "management_review.read" });
+  return db.$queryRaw<AssignedReviewAction[]>`
+    SELECT a.id, r.id AS "reviewId", r."reviewNumber", a.description, a.status, a."dueAt",
+      COALESCE(a."dueAt" < CURRENT_TIMESTAMP, false) AS overdue
+    FROM "ManagementReviewAction" a
+    JOIN "ManagementReview" r ON r."organizationId" = a."organizationId" AND r.id = a."managementReviewId"
+    WHERE a."organizationId" = ${organizationId}::uuid AND a."ownerUserId" = ${userId}::uuid
+      AND a.status IN ('OPEN', 'IN_PROGRESS')
+    ORDER BY overdue DESC, a."dueAt" ASC NULLS LAST, a.id
+  `;
 }
 
 export async function getManagementReview(context: AuthorizationContext, reviewId: string) {

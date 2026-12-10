@@ -5,7 +5,7 @@ import { GET, POST } from "./route";
 import { GET as downloadEvidence } from "./[reviewId]/evidence/[inputId]/route";
 
 const mocks = vi.hoisted(() => ({
-  authenticate: vi.fn(), list: vi.fn(), detail: vi.fn(), owners: vi.fn(),
+  authenticate: vi.fn(), list: vi.fn(), detail: vi.fn(), owners: vi.fn(), assigned: vi.fn(),
   addInput: vi.fn(), addSourceSnapshot: vi.fn(), findEvidence: vi.fn(), download: vi.fn(),
 }));
 vi.mock("@/lib/security/authenticated-request", () => ({
@@ -13,6 +13,7 @@ vi.mock("@/lib/security/authenticated-request", () => ({
 }));
 vi.mock("@/lib/audits/management-review-records", () => ({
   getManagementReview: mocks.detail, listManagementReviews: mocks.list, listManagementReviewOwners: mocks.owners,
+  listAssignedReviewActions: mocks.assigned,
 }));
 vi.mock("@/lib/audits/management-reviews", () => ({
   ManagementReviewError: class extends Error {},
@@ -58,6 +59,24 @@ describe("management review workspace routes", () => {
     expect(response.headers.get("Cache-Control")).toBe("private, no-store");
     expect(await response.json()).toEqual({ data: { canManage: false, reviews: [], owners: [], snapshotSources: [] } });
     expect(mocks.list).toHaveBeenCalledWith(context);
+    expect(mocks.owners).not.toHaveBeenCalled();
+    expect(mocks.assigned).not.toHaveBeenCalled();
+  });
+
+  it("uses the authenticated reader for personal follow-ups without loading management controls", async () => {
+    const request = new NextRequest(endpoint + "?assignedToMe=1&userId=" + inputId);
+    authorize("management_review.manage");
+    expect((await GET(request)).status).toBe(403);
+    expect(mocks.assigned).not.toHaveBeenCalled();
+    const context = authorize("management_review.read");
+    const assigned = [{ id: inputId, reviewId, status: "OPEN" }];
+    mocks.list.mockResolvedValue([]);
+    mocks.assigned.mockResolvedValue(assigned);
+    const response = await GET(request);
+    expect(await response.json()).toEqual({ data: {
+      reviews: [], owners: [], canManage: false, assignedActions: assigned, snapshotSources: [],
+    } });
+    expect(mocks.assigned).toHaveBeenCalledWith(context);
     expect(mocks.owners).not.toHaveBeenCalled();
   });
 

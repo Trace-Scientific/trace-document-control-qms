@@ -6,7 +6,8 @@ import { GovernedEvidenceFilePicker } from "@/components/governed-evidence-file-
 import { requirementSourceUrl } from "@/lib/audits/requirement-source-types";
 import {
   availableReviewActionTransitions, availableReviewTransitions, groupReviewActions, reviewInputTypes, reviewSnapshotLabels,
-  type ReviewDetail, type ReviewInputType, type ReviewSummary, type ReviewSnapshotSource, type ReviewTransition,
+  type AssignedReviewAction, type ReviewDetail, type ReviewInputType, type ReviewSummary, type ReviewSnapshotSource,
+  type ReviewTransition,
 } from "@/lib/audits/management-review-workspace";
 
 const endpoint = "/api/audits/management-reviews";
@@ -22,7 +23,10 @@ const reviewTransitionLabels: Record<ReviewTransition, string> = {
 };
 const displayTime = (value: string) => new Date(value).toLocaleString();
 type Owner = { id: string; firstName: string; lastName: string };
-type Worklist = { reviews: ReviewSummary[]; owners: Owner[]; canManage: boolean; snapshotSources: ReviewSnapshotSource[] };
+type Worklist = {
+  reviews: ReviewSummary[]; owners: Owner[]; canManage: boolean; snapshotSources: ReviewSnapshotSource[];
+  assignedActions?: AssignedReviewAction[];
+};
 type ReviewView = "active" | "closed" | "all";
 type FollowUpFilter = { query: string; overdueOnly: boolean };
 const defaultFollowUpFilter: FollowUpFilter = { query: "", overdueOnly: false };
@@ -48,8 +52,8 @@ function Field({ name, maxLength, children, multiline }: {
   </label>;
 }
 
-export function ManagementReviewWorkspace({ initialReviewId, initialInputId }: {
-  initialReviewId?: string; initialInputId?: string;
+export function ManagementReviewWorkspace({ initialReviewId, initialInputId, showAssignedActions = false }: {
+  initialReviewId?: string; initialInputId?: string; showAssignedActions?: boolean;
 } = {}) {
   const [worklist, setWorklist] = useState<Worklist | null>(null);
   const [reviewId, setReviewId] = useState(initialReviewId ?? "");
@@ -58,6 +62,7 @@ export function ManagementReviewWorkspace({ initialReviewId, initialInputId }: {
   const [followUpFilter, setFollowUpFilter] = useState(defaultFollowUpFilter);
   const [section, setSection] = useState<ReviewSection>(initialInputId ? "inputs" : "overview");
   const [linkedInputId, setLinkedInputId] = useState(initialInputId);
+  const [linkedActionId, setLinkedActionId] = useState<string>();
   const [revision, setRevision] = useState(0);
   const [loaded, setLoaded] = useState(-1);
   const [busy, setBusy] = useState(false);
@@ -77,7 +82,7 @@ export function ManagementReviewWorkspace({ initialReviewId, initialInputId }: {
 
   useEffect(() => {
     const controller = new AbortController();
-    requestReview<Worklist>(endpoint, { signal: controller.signal })
+    requestReview<Worklist>(endpoint + (showAssignedActions ? "?assignedToMe=1" : ""), { signal: controller.signal })
       .then(data => {
         if (controller.signal.aborted) return;
         setWorklist(data);
@@ -90,7 +95,17 @@ export function ManagementReviewWorkspace({ initialReviewId, initialInputId }: {
         setLoaded(revision);
       });
     return () => controller.abort();
-  }, [revision]);
+  }, [revision, showAssignedActions]);
+
+  function openAssignedAction(action: AssignedReviewAction) {
+    setReviewId(action.reviewId);
+    setSection("actions");
+    setFollowUpFilter(defaultFollowUpFilter);
+    setLinkedInputId(undefined);
+    setLinkedActionId(action.id);
+    setError("");
+    setNotice("");
+  }
 
   const save: Save = async (event, operation, message, fields = {}) => {
     event.preventDefault();
@@ -115,6 +130,7 @@ export function ManagementReviewWorkspace({ initialReviewId, initialInputId }: {
         setReviewId(result.id);
         setSection("overview");
         setLinkedInputId(undefined);
+        setLinkedActionId(undefined);
         setFollowUpFilter(defaultFollowUpFilter);
       }
       setNotice(operation === "add-source-snapshot" && result.created === false
@@ -139,6 +155,17 @@ export function ManagementReviewWorkspace({ initialReviewId, initialInputId }: {
     {error && <p role="alert">{error}</p>}
     {loading && <p role="status">Loading management reviews…</p>}
     {worklist && <>
+      {showAssignedActions && <section aria-labelledby="my-review-follow-ups">
+        <h3 id="my-review-follow-ups">My review follow-ups</h3>
+        {worklist.assignedActions?.length ? <ul>{worklist.assignedActions.map(action => <li key={action.id}>
+          <button type="button" className="management-review-record-text" disabled={locked}
+            onClick={() => openAssignedAction(action)}>{action.description}</button>
+          <p>{action.reviewNumber} · {statusLabels[action.status]}
+            {action.dueAt && <> · Due <time dateTime={action.dueAt}>{displayTime(action.dueAt)}</time></>}
+            {action.overdue && <> · <strong>Overdue</strong></>}
+          </p>
+        </li>)}</ul> : <p>No open review follow-ups are assigned to you.</p>}
+      </section>}
       <section>
         <h3>Reviews</h3>
         {worklist.reviews.length === 0 ? <p>No management reviews have been scheduled.</p> : <>
@@ -162,6 +189,7 @@ export function ManagementReviewWorkspace({ initialReviewId, initialInputId }: {
             <select value={selected?.id ?? ""} disabled={locked} onChange={event => {
               setReviewId(event.target.value); setSection("overview"); setFollowUpFilter(defaultFollowUpFilter);
               setLinkedInputId(undefined);
+              setLinkedActionId(undefined);
               setError(""); setNotice("");
             }}>
               <option value="">Select a review</option>
@@ -179,7 +207,8 @@ export function ManagementReviewWorkspace({ initialReviewId, initialInputId }: {
       {selected && <ReviewRecord key={selected.id} reviewId={selected.id} revision={loaded}
         owners={worklist.owners} canManage={worklist.canManage} snapshotSources={worklist.snapshotSources} workspaceLocked={locked}
         followUpFilter={followUpFilter} onFollowUpFilterChange={setFollowUpFilter}
-        section={section} onSectionChange={setSection} linkedInputId={linkedInputId}
+        section={section} onSectionChange={setSection} linkedInputId={linkedInputId} linkedActionId={linkedActionId}
+        onActionOpened={() => setLinkedActionId(undefined)}
         onInputOpened={() => setLinkedInputId(undefined)} save={save} />}
       {worklist.canManage && <details className="workspace-disclosure">
         <summary>Schedule a review</summary>
@@ -198,12 +227,12 @@ export function ManagementReviewWorkspace({ initialReviewId, initialInputId }: {
 }
 
 function ReviewRecord({ reviewId, revision, owners, canManage, snapshotSources, workspaceLocked, followUpFilter, onFollowUpFilterChange,
-  section, onSectionChange, linkedInputId, onInputOpened, save }: {
+  section, onSectionChange, linkedInputId, linkedActionId, onInputOpened, onActionOpened, save }: {
   reviewId: string; revision: number; owners: Owner[]; canManage: boolean;
   snapshotSources: ReviewSnapshotSource[]; workspaceLocked: boolean;
   followUpFilter: FollowUpFilter; onFollowUpFilterChange: (filter: FollowUpFilter) => void;
   section: ReviewSection; onSectionChange: (section: ReviewSection) => void;
-  linkedInputId?: string; onInputOpened: () => void; save: Save;
+  linkedInputId?: string; linkedActionId?: string; onInputOpened: () => void; onActionOpened: () => void; save: Save;
 }) {
   const [review, setReview] = useState<ReviewDetail | null>(null);
   const [loadedRevision, setLoadedRevision] = useState(-1);
@@ -234,6 +263,15 @@ function ReviewRecord({ reviewId, revision, owners, canManage, snapshotSources, 
     disclosure.open = true;
     disclosure.querySelector<HTMLElement>("select, textarea")?.focus();
   }, [section]);
+
+  useEffect(() => {
+    if (!review || section !== "actions" || !linkedActionId) return;
+    const action = document.getElementById(`review-action-${linkedActionId}`);
+    const history = action?.closest("details");
+    if (history) history.open = true;
+    action?.focus();
+    onActionOpened();
+  }, [review, section, linkedActionId, onActionOpened]);
 
   if (error) return <p role="alert">{error}</p>;
   if (!review) return <p role="status">Loading review record…</p>;
@@ -443,7 +481,7 @@ function FollowUpAction({ action, hidden, canManage, locked, save }: {
   action: ReviewDetail["actions"][number]; hidden?: boolean; canManage: boolean; locked: boolean; save: Save;
 }) {
   const transitions = availableReviewActionTransitions(action.status);
-  return <li hidden={hidden}>
+  return <li id={`review-action-${action.id}`} tabIndex={-1} hidden={hidden}>
     <strong>{action.description}</strong>
     <p>{statusLabels[action.status]} · {action.ownerName}
       {action.dueAt && <> · Due <time dateTime={action.dueAt}>{displayTime(action.dueAt)}</time></>}

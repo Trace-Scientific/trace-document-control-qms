@@ -37,7 +37,7 @@ import { resolveCustomerEntitlement } from "@/lib/platform/subscriptions";
 
 export const dynamic = "force-dynamic";
 
-export default async function HomePage({ searchParams }: { searchParams: Promise<Partial<Record<"qualityEvent" | "managementReview" | "managementReviewInput" | "audit" | "validationProject" | "ptEvent", string | string[]>>> }) {
+export default async function HomePage({ searchParams }: { searchParams: Promise<Partial<Record<"qualityEvent" | "managementReview" | "managementReviewInput" | "reviewFollowUps" | "audit" | "validationProject" | "ptEvent", string | string[]>>> }) {
   const token = (await cookies()).get("qms_session")?.value;
   if (!token) redirect("/login");
   const session = await db.session.findUnique({
@@ -191,6 +191,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   const linkedEvent = linkedId(destination.qualityEvent);
   const linkedReview = canReadManagementReviews ? linkedId(destination.managementReview) : undefined;
   const linkedReviewInput = linkedReview ? linkedId(destination.managementReviewInput) : undefined;
+  const showAssignedReviewActions = canReadManagementReviews && destination.reviewFollowUps === "mine";
   const linkedAudit = canReadAccreditation && workspaceGrants.some(grant => grant.key === "audit.read") ? linkedId(destination.audit) : undefined;
   const linkedValidation = canReadLabTests ? linkedId(destination.validationProject) : undefined;
   const linkedPt = canReadLabTests ? linkedId(destination.ptEvent) : undefined;
@@ -207,14 +208,14 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
     <ReportingWorkspace canManage={visibility.reportingManage} canExport={visibility.reportingExport} />
   ) : null;
 
-  const initialSection = linkedEvent && quality ? "quality-events" : linkedReview ? "management-review"
+  const initialSection = linkedEvent && quality ? "quality-events" : linkedReview || showAssignedReviewActions ? "management-review"
     : linkedAudit ? "audits-accreditation" : linkedPt ? "proficiency-testing" : linkedValidation ? "validation-projects" : undefined;
   const initialModule = initialSection === "proficiency-testing" || initialSection === "validation-projects"
     ? "laboratory" : initialSection ? "quality" : undefined;
 
   const operationalWorkspaces = (
     <QmsModuleShell
-      key={[initialSection, linkedEvent, linkedReview, linkedReviewInput, linkedAudit, linkedPt, linkedValidation].join(":")}
+      key={[initialSection, linkedEvent, linkedReview, linkedReviewInput, showAssignedReviewActions, linkedAudit, linkedPt, linkedValidation].join(":")}
       initialModule={initialModule} initialSection={initialSection}
       modules={[
         {
@@ -303,7 +304,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
               label: "Management review",
               description: "Review inputs, decisions, and follow-up actions.",
               content: canReadManagementReviews ? <ManagementReviewWorkspace initialReviewId={linkedReview}
-                initialInputId={linkedReviewInput} /> : null,
+                initialInputId={linkedReviewInput} showAssignedActions={showAssignedReviewActions} /> : null,
             },
             {
               id: "audits-accreditation",
@@ -357,11 +358,13 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
       <DocumentControlDashboard
         developmentPreview={developmentPreview}
         personalActions={(
-          session.scope === "LABORATORY" && (employee || visibility.acknowledgments)
+          session.scope === "LABORATORY" && (employee || visibility.acknowledgments || canReadManagementReviews)
         ) ? (
           <>
             {employee && <Link className="secondary-button" href="/my-training">My Training</Link>}
             {visibility.acknowledgments && <MyAcknowledgments organizationId={session.organizationId} />}
+            {canReadManagementReviews && <Link href="/?reviewFollowUps=mine#operational-workspaces"
+              prefetch={false}>My review follow-ups</Link>}
           </>
         ) : null}
         operationalWorkspaces={operationalWorkspaces}

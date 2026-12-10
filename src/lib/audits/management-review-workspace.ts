@@ -21,6 +21,16 @@ export type ReviewSummary = {
   scheduledAt: string | null;
 };
 
+export type AssignedReviewAction = {
+  id: string;
+  reviewId: string;
+  reviewNumber: string;
+  description: string;
+  status: "OPEN" | "IN_PROGRESS";
+  dueAt: string | null;
+  overdue: boolean;
+};
+
 type HistoryEntry<T> = { id: string; toStatus: T; reason: string; recordedAt: string };
 
 export type ReviewDetail = ReviewSummary & {

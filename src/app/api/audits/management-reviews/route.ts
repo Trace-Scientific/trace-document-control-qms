@@ -1,6 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { getManagementReview, listManagementReviews, listManagementReviewOwners } from "@/lib/audits/management-review-records";
+import { getManagementReview, listAssignedReviewActions, listManagementReviews, listManagementReviewOwners } from "@/lib/audits/management-review-records";
 import { readableReviewSnapshotSources } from "@/lib/audits/management-review-snapshots";
 import { reviewInputTypes, reviewSnapshotSources } from "@/lib/audits/management-review-workspace";
 import { ManagementReviewError, ManagementReviewService } from "@/lib/audits/management-reviews";
@@ -50,11 +50,14 @@ export async function GET(request: NextRequest) {
       return review ? reply({ data: review }) : reply({ error: "Management review not found" }, 404);
     }
     const canManage = evaluateAuthorization(context, { organizationId, permission: "management_review.manage" }).allowed;
-    const [reviews, owners] = await Promise.all([
+    const assigned = request.nextUrl.searchParams.get("assignedToMe") === "1";
+    const [reviews, owners, assignedActions] = await Promise.all([
       listManagementReviews(context),
       canManage ? listManagementReviewOwners(context) : [],
+      assigned ? listAssignedReviewActions(context) : undefined,
     ]);
-    return reply({ data: { reviews, owners, canManage, snapshotSources: canManage ? readableReviewSnapshotSources(context) : [] } });
+    return reply({ data: { reviews, owners, canManage, assignedActions,
+      snapshotSources: canManage ? readableReviewSnapshotSources(context) : [] } });
   } catch (error) {
     return failure(error);
   }

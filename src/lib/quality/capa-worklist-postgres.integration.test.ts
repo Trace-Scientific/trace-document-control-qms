@@ -11,7 +11,7 @@ import { getAuditRecord, listAccreditationWork, listProgramRequirements } from "
 import { exportAccreditationCoverage } from "../audits/accreditation-coverage-export";
 import { RequirementEvidenceService } from "../audits/requirement-evidence";
 import { findAccreditationFile } from "../audits/accreditation-files";
-import { getManagementReview, listManagementReviews, listManagementReviewOwners } from "../audits/management-review-records";
+import { getManagementReview, listAssignedReviewActions, listManagementReviews, listManagementReviewOwners } from "../audits/management-review-records";
 import { findReviewInputEvidence, listReviewEvidence } from "../audits/management-review-evidence";
 import { ManagementReviewService } from "../audits/management-reviews";
 import { createHash, randomUUID } from "node:crypto";
@@ -329,6 +329,15 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
       ...fields, ownerUserId: tenant.ownerId, description: "Follow up after meeting", dueAt: "2020-01-01T12:00:00Z",
     });
     await service.transitionReview(context, complete);
+    const coworker = await db.user.create({ data: {
+      organizationId, email: "follow-up-coworker@example.invalid", firstName: "Review", lastName: "Coworker",
+    } });
+    await expect(listAssignedReviewActions(context)).resolves.toMatchObject([
+      { id: action.id, reviewId: review.id, reviewNumber: "MR-WORKSPACE", status: "OPEN", overdue: true },
+    ]);
+    await expect(listAssignedReviewActions({ ...context, userId: coworker.id })).resolves.toEqual([]);
+    await expect(listAssignedReviewActions({ ...context, organizationId: other.organizationId, userId: other.ownerId }))
+      .resolves.toEqual([]);
     await expect(service.addDecision(context, { ...fields, decision: "Too late", rationale: "Synthetic finding" }))
       .rejects.toThrow(/IN_PROGRESS/);
     await expect(getManagementReview(context, review.id)).resolves.toMatchObject({
@@ -339,6 +348,7 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     await service.transitionAction(context, {
       organizationId, managementReviewActionId: action.id, toStatus: "COMPLETED", reason: "Follow-up confirmed",
     });
+    await expect(listAssignedReviewActions(context)).resolves.toEqual([]);
     await expect(getManagementReview(context, review.id)).resolves.toMatchObject({
       actions: [{ id: action.id, status: "COMPLETED", overdue: false, history: [{ reason: "Follow-up confirmed" }] }],
     });
