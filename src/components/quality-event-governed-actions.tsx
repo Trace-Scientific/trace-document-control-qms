@@ -15,6 +15,17 @@ type Capa={id:string;actionType:"CORRECTIVE"|"PREVENTIVE";description:string;own
 type EffectivenessCheck = Omit<CapaEffectivenessHistoryEntry, "checkedAt"> & { checkedAt: string };
 type OwnerOption={id:string;email:string;firstName:string;lastName:string};
 type Section="investigation"|"capa"|"closure";
+type Attachment = { fileId: string; pending: boolean };
+const emptyAttachment: Attachment = { fileId: "", pending: false };
+
+function updateAttachment(
+  attachments: Record<string, Attachment>, actionId: string, update: Partial<Attachment>,
+) {
+  const current = attachments[actionId] ?? emptyAttachment;
+  const next = { ...current, ...update };
+  return next.fileId === current.fileId && next.pending === current.pending
+    ? attachments : { ...attachments, [actionId]: next };
+}
 
 async function json(response:Response){return response.json().catch(()=>null);}
 
@@ -46,6 +57,7 @@ export function QualityEventGovernedActions({event,canManage,onChanged,onOpenLif
   const [affectedScope,setAffectedScope]=useState("");
   const [evidenceSummary,setEvidenceSummary]=useState("");
   const [investigationEvidenceFileId,setInvestigationEvidenceFileId]=useState("");
+  const [investigationEvidencePending,setInvestigationEvidencePending]=useState(false);
   const [rootCauseMethod,setRootCauseMethod]=useState<RootCauseMethod>("FIVE_WHYS");
   const [rootCause,setRootCause]=useState("");
   const [riskLikelihood,setRiskLikelihood]=useState(1);
@@ -55,9 +67,9 @@ export function QualityEventGovernedActions({event,canManage,onChanged,onOpenLif
   const [ownerUserId,setOwnerUserId]=useState("");
   const [dueAt,setDueAt]=useState("");
   const [completionEvidence,setCompletionEvidence]=useState<Record<string,string>>({});
-  const [completionEvidenceFileId,setCompletionEvidenceFileId]=useState<Record<string,string>>({});
+  const [completionAttachments, setCompletionAttachments] = useState<Record<string, Attachment>>({});
   const [verificationEvidence,setVerificationEvidence]=useState<Record<string,string>>({});
-  const [verificationEvidenceFileId,setVerificationEvidenceFileId]=useState<Record<string,string>>({});
+  const [verificationAttachments, setVerificationAttachments] = useState<Record<string, Attachment>>({});
   const [verificationResult,setVerificationResult]=useState<Record<string,"PASS"|"FAIL">>({});
   const [closureReason,setClosureReason]=useState("");
   const [password,setPassword]=useState("");
@@ -140,10 +152,46 @@ export function QualityEventGovernedActions({event,canManage,onChanged,onOpenLif
       return false;
     } finally {submissionLock.current=false;setBusy(false);}
   }
-  async function addInvestigation(e:FormEvent){e.preventDefault();if(await submit(`/api/quality/events/${event.id}/investigations`,{findings,affectedScope,evidenceSummary:evidenceSummary||null,evidenceFileId:investigationEvidenceFileId||null,rootCauseMethod,rootCause,riskLikelihood,riskImpact},"Investigation evidence recorded.")){setFindings("");setAffectedScope("");setEvidenceSummary("");setInvestigationEvidenceFileId("");setInvestigationPickerVersion(v=>v+1);setRootCause("");}}
+  async function addInvestigation(e: FormEvent) {
+    e.preventDefault();
+    if (investigationEvidencePending) return;
+    if (await submit(`/api/quality/events/${event.id}/investigations`, {
+      findings, affectedScope, evidenceSummary: evidenceSummary || null,
+      evidenceFileId: investigationEvidenceFileId || null, rootCauseMethod, rootCause, riskLikelihood, riskImpact,
+    }, "Investigation evidence recorded.")) {
+      setFindings("");
+      setAffectedScope("");
+      setEvidenceSummary("");
+      setInvestigationEvidenceFileId("");
+      setInvestigationPickerVersion(value => value + 1);
+      setRootCause("");
+    }
+  }
   async function addCapa(e:FormEvent){e.preventDefault();if(await submit(`/api/quality/events/${event.id}/capa`,{actionType,description,ownerUserId,dueAt},"CAPA action created.")){setDescription("");setOwnerUserId("");setDueAt("");}}
-  async function complete(capa:Capa){if(await submit(`/api/quality/events/${event.id}/capa/${capa.id}`,{operation:"COMPLETE",completionEvidence:completionEvidence[capa.id]??"",completionEvidenceFileId:completionEvidenceFileId[capa.id]||null},"CAPA action completed.")){setCompletionEvidence(v=>({...v,[capa.id]:""}));setCompletionEvidenceFileId(v=>({...v,[capa.id]:""}));}}
-  async function verify(capa:Capa){if(await submit(`/api/quality/events/${event.id}/capa/${capa.id}`,{operation:"VERIFY",result:verificationResult[capa.id]??"PASS",evidence:verificationEvidence[capa.id]??"",evidenceFileId:verificationEvidenceFileId[capa.id]||null},"Effectiveness check recorded.")){setVerificationEvidence(v=>({...v,[capa.id]:""}));setVerificationEvidenceFileId(v=>({...v,[capa.id]:""}));setVerificationPickerVersions(v=>({...v,[capa.id]:(v[capa.id]??0)+1}));}}
+  async function complete(capa: Capa) {
+    const attachment = completionAttachments[capa.id] ?? emptyAttachment;
+    if (attachment.pending) return;
+    if (await submit(`/api/quality/events/${event.id}/capa/${capa.id}`, {
+      operation: "COMPLETE", completionEvidence: completionEvidence[capa.id] ?? "",
+      completionEvidenceFileId: attachment.fileId || null,
+    }, "CAPA action completed.")) {
+      setCompletionEvidence(current => ({ ...current, [capa.id]: "" }));
+      setCompletionAttachments(current => updateAttachment(current, capa.id, emptyAttachment));
+    }
+  }
+
+  async function verify(capa: Capa) {
+    const attachment = verificationAttachments[capa.id] ?? emptyAttachment;
+    if (attachment.pending) return;
+    if (await submit(`/api/quality/events/${event.id}/capa/${capa.id}`, {
+      operation: "VERIFY", result: verificationResult[capa.id] ?? "PASS",
+      evidence: verificationEvidence[capa.id] ?? "", evidenceFileId: attachment.fileId || null,
+    }, "Effectiveness check recorded.")) {
+      setVerificationEvidence(current => ({ ...current, [capa.id]: "" }));
+      setVerificationAttachments(current => updateAttachment(current, capa.id, emptyAttachment));
+      setVerificationPickerVersions(current => ({ ...current, [capa.id]: (current[capa.id] ?? 0) + 1 }));
+    }
+  }
   async function close(e:FormEvent){e.preventDefault();if(await submit(`/api/quality/events/${event.id}/closure`,{closureReason,password,confirmed},"Quality event closed with electronic signature.")){setClosureReason("");setPassword("");setConfirmed(false);}}
 
   const canChangeCapa = canManage && event.status !== "CLOSED";
@@ -187,14 +235,15 @@ export function QualityEventGovernedActions({event,canManage,onChanged,onOpenLif
           <label>Affected scope<textarea required value={affectedScope} onChange={e => setAffectedScope(e.target.value)} maxLength={5000} /></label>
           <label>Evidence summary<textarea value={evidenceSummary} onChange={e => setEvidenceSummary(e.target.value)} maxLength={5000} /></label>
           <GovernedEvidenceFilePicker key={investigationPickerVersion} domain="quality" name="evidenceFileId"
-            disabled={busy || refreshRequired} onSelectionChange={setInvestigationEvidenceFileId} />
+            disabled={busy || refreshRequired} onSelectionChange={setInvestigationEvidenceFileId}
+            onAttachmentPendingChange={setInvestigationEvidencePending} />
           <label>Root-cause method<select value={rootCauseMethod} onChange={e => setRootCauseMethod(e.target.value as RootCauseMethod)}>
             {Object.entries(rootCauseMethodLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select></label>
           <label>Root cause<textarea required value={rootCause} onChange={e => setRootCause(e.target.value)} maxLength={5000} /></label>
           <label>Likelihood (1–5)<input type="number" min={1} max={5} value={riskLikelihood} onChange={e => setRiskLikelihood(Number(e.target.value))} /></label>
           <label>Impact (1–5)<input type="number" min={1} max={5} value={riskImpact} onChange={e => setRiskImpact(Number(e.target.value))} /></label>
-          <button disabled={busy || refreshRequired}>{busy ? "Recording investigation…" : "Record investigation"}</button>
+          <button disabled={busy || refreshRequired || investigationEvidencePending}>{busy ? "Recording investigation…" : "Record investigation"}</button>
         </form>}
       </div>
     </div>}
@@ -245,8 +294,10 @@ export function QualityEventGovernedActions({event,canManage,onChanged,onOpenLif
                 </label>
                 <GovernedEvidenceFilePicker key={verificationPickerVersions[action.id] ?? 0} domain="quality"
                   name={`effectivenessEvidenceFileId-${action.id}`} disabled={busy || refreshRequired}
-                  onSelectionChange={fileId => setVerificationEvidenceFileId(current => ({ ...current, [action.id]: fileId }))} />
-                <button type="button" disabled={busy || refreshRequired || !(verificationEvidence[action.id] ?? "").trim()}
+                  onSelectionChange={fileId => setVerificationAttachments(current => updateAttachment(current, action.id, { fileId }))}
+                  onAttachmentPendingChange={pending => setVerificationAttachments(current => updateAttachment(current, action.id, { pending }))} />
+                <button type="button" disabled={busy || refreshRequired || verificationAttachments[action.id]?.pending ||
+                  !(verificationEvidence[action.id] ?? "").trim()}
                   onClick={() => void verify(action)}>{busy ? "Recording effectiveness…" : "Record effectiveness"}</button>
               </div> : <div className="quality-capa-evidence-entry">
                 <label>Completion evidence
@@ -255,8 +306,10 @@ export function QualityEventGovernedActions({event,canManage,onChanged,onOpenLif
                 </label>
                 <GovernedEvidenceFilePicker domain="quality" name={`completionEvidenceFileId-${action.id}`}
                   disabled={busy || refreshRequired}
-                  onSelectionChange={fileId => setCompletionEvidenceFileId(current => ({ ...current, [action.id]: fileId }))} />
-                <button type="button" disabled={busy || refreshRequired || !(completionEvidence[action.id] ?? "").trim()}
+                  onSelectionChange={fileId => setCompletionAttachments(current => updateAttachment(current, action.id, { fileId }))}
+                  onAttachmentPendingChange={pending => setCompletionAttachments(current => updateAttachment(current, action.id, { pending }))} />
+                <button type="button" disabled={busy || refreshRequired || completionAttachments[action.id]?.pending ||
+                  !(completionEvidence[action.id] ?? "").trim()}
                   onClick={() => void complete(action)}>{busy ? "Saving CAPA…" : "Complete CAPA"}</button>
               </div>)}
             </div>
