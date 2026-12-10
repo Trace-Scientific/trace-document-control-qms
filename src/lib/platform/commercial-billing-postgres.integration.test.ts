@@ -694,6 +694,9 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(await invoiceRows("EUR", "DAYS_1_30")).toEqual([]);
     expect(await invoiceRows("USD", "DAYS_31_60")).toEqual([]);
     expect(await invoiceRows("EUR", "DAYS_31_60", other.customerAccountId)).toEqual([]);
+    expect(await historyRows("currency=EUR&status=OVERDUE")).toMatchObject([{ id: eur, remainingCents: "20000" }]);
+    expect(await historyRows("currency=USD&status=OVERDUE")).toEqual([]);
+    expect(await historyRows("currency=EUR&status=OVERDUE", other.customerAccountId)).toEqual([]);
     const invoiceActivity = (kind: string, number = usd.invoiceNumber, actor?: string) =>
       historyRows(`kind=${kind}&number=${number}`, actor);
     expect(await invoiceActivity("INVOICES")).toMatchObject([{ id: usd.id }]);
