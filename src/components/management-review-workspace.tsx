@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "rea
 import { GovernedEvidenceFilePicker } from "@/components/governed-evidence-file-picker";
 import {
   availableReviewActionTransitions, availableReviewTransitions, groupReviewActions, reviewInputTypes, reviewSnapshotLabels,
-  type ReviewDetail, type ReviewSummary, type ReviewSnapshotSource, type ReviewTransition,
+  type ReviewDetail, type ReviewInputType, type ReviewSummary, type ReviewSnapshotSource, type ReviewTransition,
 } from "@/lib/audits/management-review-workspace";
 
 const endpoint = "/api/audits/management-reviews";
@@ -250,15 +250,6 @@ function ReviewRecord({ reviewId, owners, canManage, snapshotSources, locked, sa
       </details>}
     </section>
     <h4>Review inputs</h4>
-    {review.inputs.length ? <ul>{review.inputs.map(input => <li key={input.id}>
-      <strong>{inputLabels[input.inputType]}</strong> · <time dateTime={input.recordedAt}>{displayTime(input.recordedAt)}</time>
-      {input.qaPlanId && <span> · QA program snapshot</span>}
-      <p style={{ whiteSpace: "pre-wrap" }}>{input.summary}</p>
-      {input.evidence && <p>{input.evidence.available
-        ? <a href={endpoint + "/" + review.id + "/evidence/" + input.id}>Download {input.evidence.name}</a>
-        : <>Evidence unavailable · {input.evidence.name}</>}
-      </p>}
-    </li>)}</ul> : <p>{review.hasInputs ? "The recorded inputs require additional source permissions." : "No inputs have been recorded."}</p>}
     {canManage && (review.status === "PLANNED" || review.status === "IN_PROGRESS") && <>
       {snapshotSources.length > 0 && <details className="workspace-disclosure"><summary>Capture module snapshot</summary>
         <div className="workspace-disclosure-content">
@@ -280,13 +271,9 @@ function ReviewRecord({ reviewId, owners, canManage, snapshotSources, locked, sa
         </div>
       </details>
     </>}
+    <RecordedReviewInputs review={review} />
 
     <h4>Decisions</h4>
-    {review.decisions.length ? <ul>{review.decisions.map(decision => <li key={decision.id}>
-      <strong>{decision.decision}</strong>
-      <p>{decision.rationale}</p>
-      <time dateTime={decision.recordedAt}>{displayTime(decision.recordedAt)}</time>
-    </li>)}</ul> : <p>No decisions have been recorded.</p>}
     {canManage && inProgress && <details ref={decisionForm} className="workspace-disclosure">
       <summary>Record a decision</summary>
       <div className="workspace-disclosure-content">
@@ -299,8 +286,55 @@ function ReviewRecord({ reviewId, owners, canManage, snapshotSources, locked, sa
         </form>
       </div>
     </details>}
+    {review.decisions.length ? review.decisions.map(decision => {
+      const preview = decision.decision.replace(/\s+/g, " ").trim();
+      const title = preview.length > 120 ? preview.slice(0, 117).trimEnd() + "…" : preview;
+      return <details key={decision.id} className="workspace-disclosure">
+        <summary>{title} · <time dateTime={decision.recordedAt}>{displayTime(decision.recordedAt)}</time></summary>
+        <div className="workspace-disclosure-content">
+          {title !== decision.decision && <p className="management-review-record-text">{decision.decision}</p>}
+          <p className="management-review-record-text">{decision.rationale}</p>
+        </div>
+      </details>;
+    }) : <p>No decisions have been recorded.</p>}
     <StatusHistory label="Review status history" entries={review.history} />
   </section>;
+}
+
+function RecordedReviewInputs({ review }: { review: ReviewDetail }) {
+  const [filter, setFilter] = useState<ReviewInputType | "all">("all");
+  if (!review.inputs.length) return <p>{review.hasInputs
+    ? "The recorded inputs require additional source permissions."
+    : "No inputs have been recorded."}</p>;
+  const types = new Set(review.inputs.map(input => input.inputType));
+  const visibleCount = filter === "all" ? review.inputs.length : review.inputs.filter(input => input.inputType === filter).length;
+  return <>
+    {types.size > 1 && <>
+      <label>Input type filter
+        <select value={filter} onChange={event => setFilter(event.target.value as ReviewInputType | "all")}>
+          <option value="all">All input types</option>
+          {reviewInputTypes.filter(type => types.has(type)).map(type =>
+            <option key={type} value={type}>{inputLabels[type]}</option>)}
+        </select>
+      </label>
+      <p role="status">Showing {visibleCount} of {review.inputs.length} visible inputs</p>
+    </>}
+    {review.inputs.map(input => <details key={input.id} className="workspace-disclosure"
+      hidden={filter !== "all" && filter !== input.inputType}>
+      <summary>{inputLabels[input.inputType]}
+        {input.qaPlanId ? " · QA program snapshot" : input.snapshotSource ? ` · ${reviewSnapshotLabels[input.snapshotSource]}` : ""}
+        {" · "}<time dateTime={input.recordedAt}>{displayTime(input.recordedAt)}</time>
+        {input.evidence?.available && " · Evidence attached"}
+      </summary>
+      <div className="workspace-disclosure-content">
+        <p className="management-review-record-text">{input.summary}</p>
+        {input.evidence && <p>{input.evidence.available
+          ? <a href={endpoint + "/" + review.id + "/evidence/" + input.id}>Download {input.evidence.name}</a>
+          : <>Evidence unavailable · {input.evidence.name}</>}
+        </p>}
+      </div>
+    </details>)}
+  </>;
 }
 
 const actionTransitionLabels = { IN_PROGRESS: "Start action", COMPLETED: "Complete action", CANCELLED: "Cancel action" };

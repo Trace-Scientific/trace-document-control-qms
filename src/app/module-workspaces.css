@@ -183,6 +183,11 @@
   white-space: pre-wrap;
 }
 
+.management-review-record-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .quality-capa-evidence-entry {
   width: 100%;
   display: grid;
