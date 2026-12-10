@@ -21,6 +21,7 @@ const reviewTransitionLabels: Record<ReviewTransition, string> = {
 const displayTime = (value: string) => new Date(value).toLocaleString();
 type Owner = { id: string; firstName: string; lastName: string };
 type Worklist = { reviews: ReviewSummary[]; owners: Owner[]; canManage: boolean; snapshotSources: ReviewSnapshotSource[] };
+type ReviewView = "active" | "closed" | "all";
 type Save = (event: FormEvent<HTMLFormElement>, operation: string, message: string, fields?: Record<string, string>) => Promise<void>;
 
 async function requestReview<T>(url: string, options?: RequestInit): Promise<T> {
@@ -42,6 +43,8 @@ function Field({ name, maxLength, children, multiline }: {
 export function ManagementReviewWorkspace({ initialReviewId }: { initialReviewId?: string } = {}) {
   const [worklist, setWorklist] = useState<Worklist | null>(null);
   const [reviewId, setReviewId] = useState(initialReviewId ?? "");
+  const [view, setView] = useState<ReviewView>("active");
+  const [query, setQuery] = useState("");
   const [revision, setRevision] = useState(0);
   const [loaded, setLoaded] = useState(-1);
   const [busy, setBusy] = useState(false);
@@ -51,6 +54,13 @@ export function ManagementReviewWorkspace({ initialReviewId }: { initialReviewId
   const loading = revision !== loaded;
   const locked = busy || loading;
   const selected = worklist?.reviews.find(review => review.id === reviewId);
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const matchingReviews = worklist?.reviews.filter(review => {
+    const active = review.status === "PLANNED" || review.status === "IN_PROGRESS";
+    const text = `${review.reviewNumber} ${review.title}`.toLowerCase();
+    return (view === "all" || active === (view === "active")) && terms.every(term => text.includes(term));
+  }) ?? [];
+  const pinnedReview = selected && !matchingReviews.some(review => review.id === selected.id) ? selected : undefined;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -109,17 +119,38 @@ export function ManagementReviewWorkspace({ initialReviewId }: { initialReviewId
     {worklist && <>
       <section>
         <h3>Reviews</h3>
-        {worklist.reviews.length === 0 ? <p>No management reviews have been scheduled.</p> :
-          <label>Review
+        {worklist.reviews.length === 0 ? <p>No management reviews have been scheduled.</p> : <>
+          <div className="management-review-filters">
+            <label>Review status
+              <select value={view} onChange={event => setView(event.target.value as ReviewView)}>
+                <option value="active">Active reviews</option>
+                <option value="closed">Completed or cancelled</option>
+                <option value="all">All reviews</option>
+              </select>
+            </label>
+            <label>Find a review
+              <input type="search" value={query} onChange={event => setQuery(event.target.value)}
+                placeholder="Review number or title" />
+            </label>
+          </div>
+          <p role="status">{matchingReviews.length > 0
+            ? `${matchingReviews.length} ${matchingReviews.length === 1 ? "review matches" : "reviews match"}`
+            : "No reviews match these filters."}</p>
+          {(matchingReviews.length > 0 || pinnedReview) && <label>Review
             <select value={selected?.id ?? ""} disabled={locked} onChange={event => {
               setReviewId(event.target.value); setError(""); setNotice("");
             }}>
               <option value="">Select a review</option>
-              {worklist.reviews.map(review => <option key={review.id} value={review.id}>
+              {pinnedReview && <option value={pinnedReview.id}>
+                {pinnedReview.reviewNumber} · {pinnedReview.title} · {statusLabels[pinnedReview.status]} (current selection)
+              </option>}
+              {matchingReviews.map(review => <option key={review.id} value={review.id}>
                 {review.reviewNumber} · {review.title} · {statusLabels[review.status]}
               </option>)}
             </select>
           </label>}
+        </>}
+        {!loading && reviewId && !selected && <p role="status">The selected review is unavailable.</p>}
       </section>
       {selected && <ReviewRecord key={selected.id + ":" + loaded} reviewId={selected.id}
         owners={worklist.owners} canManage={worklist.canManage} snapshotSources={worklist.snapshotSources} locked={locked} save={save} />}
