@@ -37,7 +37,7 @@ type AuditView = "active" | "closed" | "all";
 type CoverageFilter = "all" | "no-current-evidence" | "not-assessed";
 type Save = (event: FormEvent<HTMLFormElement>, operation: string, notice: string, options?: {
   fields?: Record<string, string>; endpoint?: string;
-}) => Promise<void>;
+}) => Promise<boolean>;
 
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const response = await fetch(url, { ...options, cache: "no-store" });
@@ -91,7 +91,7 @@ export function AccreditationWorkspace({ initialAuditId }: { initialAuditId?: st
 
   const save: Save = async (event, operation, message, options = {}) => {
     event.preventDefault();
-    if (saving.current || locked) return;
+    if (saving.current || locked) return false;
     const form = event.currentTarget;
     const { scheduledStartAt, effectiveAt, expiresAt, ...values } = Object.fromEntries(new FormData(form));
     const localInstant = (value: FormDataEntryValue | undefined) => typeof value === "string" && value
@@ -112,8 +112,10 @@ export function AccreditationWorkspace({ initialAuditId }: { initialAuditId?: st
       if (result.id && operation === "add-requirement") setRequirementId(result.id);
       setNotice(message);
       setRevision(value => value + 1);
+      return true;
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : "The change could not be saved.");
+      return false;
     } finally {
       saving.current = false;
       setBusy(false);
@@ -328,9 +330,8 @@ function ProgramRecord({ program, requirementId, onSelect, revision, permissions
       <h5 ref={requirementHeading} tabIndex={-1}>{selected.requirementCode} · {selected.title}</h5>
       <button type="button" onClick={() => searchInput.current?.focus()}>Back to requirement search</button>
       {"requirementText" in selected && <p>{selected.requirementText}</p>}
-      {permissions.evidenceRead && <><RequirementSourceRecords key={selected.id} requirementId={selected.id} locked={selectionLocked} />
-        <EvidenceRecord key={selected.id + ":files"} requirementId={selected.id} revision={revision}
-        canManage={permissions.evidenceManage} locked={selectionLocked} save={save} /></>}
+      {permissions.evidenceRead && <EvidenceRecord key={selected.id} requirementId={selected.id} revision={revision}
+        canManage={permissions.evidenceManage} locked={selectionLocked} save={save} />}
     </section>}
     {program.status === "ACTIVE" && permissions.programRead && permissions.programManage &&
       <details className="workspace-disclosure"><summary>Add a requirement</summary>
@@ -346,34 +347,40 @@ function ProgramRecord({ program, requirementId, onSelect, revision, permissions
   </>;
 }
 
+const requirementViews = [
+  ["files", "Evidence files"], ["sources", "Linked records"], ["assessments", "Internal assessments"],
+] as const;
+
 function EvidenceRecord({ requirementId, revision, canManage, locked, save }: {
   requirementId: string; revision: number; canManage: boolean; locked: boolean; save: Save;
 }) {
   const record = useRecords<RequirementEvidenceRecord>(evidenceEndpoint + "?requirementId=" + encodeURIComponent(requirementId), revision);
+  const [view, setView] = useState<typeof requirementViews[number][0]>("files");
+  const [sourcesOpened, setSourcesOpened] = useState(false);
   const [pending, setPending] = useState(false);
+  const [attachmentRevision, setAttachmentRevision] = useState(0);
   const fields = { accreditationRequirementId: requirementId };
   const options = { endpoint: evidenceEndpoint, fields };
   return <>
+    <nav className="audit-detail-sections" aria-label="Selected requirement sections">
+      {requirementViews.map(([value, label]) => <button type="button" key={value}
+        aria-current={view === value ? "page" : undefined} aria-controls={`requirement-${requirementId}-${value}`}
+        onClick={() => {
+          setView(value);
+          if (value === "sources") setSourcesOpened(true);
+        }}>{label}</button>)}
+    </nav>
+    <div id={`requirement-${requirementId}-sources`} hidden={view !== "sources"}>
+      {sourcesOpened && <RequirementSourceRecords requirementId={requirementId} locked={locked} />}
+    </div>
     <LoadState loading={record.loading} error={record.error} />
-    {record.data && <>
-      <h6>Mapped evidence</h6>
-      {record.data.evidence.length ? <ul>{record.data.evidence.map(item => <li key={item.id}>
-        <strong>{evidenceLabels[item.evidenceType]} · {evidenceStates[item.state]}</strong>
-        <p>{item.description}</p>
-        {item.effectiveAt && <p>Effective {time(item.effectiveAt)}</p>}
-        {item.expiresAt && <p>Expires {time(item.expiresAt)}</p>}
-        {item.file?.available && <a href={evidenceEndpoint + "/" + requirementId + "/files/" + item.id}>Download {item.file.name}</a>}
-      </li>)}</ul> : <p>No evidence has been mapped.</p>}
-      <h6>Internal assessment history</h6>
-      {record.data.assessments.length ? <ul>{record.data.assessments.map(item => <li key={item.id}>
-        <strong>{outcomes[item.outcome]}</strong> · <time dateTime={item.assessedAt}>{time(item.assessedAt)}</time>
-        <p>{item.rationale}</p>
-      </li>)}</ul> : <p>No internal assessment has been recorded.</p>}
-      {canManage && <>
-        <details className="workspace-disclosure"><summary>Map supporting evidence</summary>
-          <form key={"evidence-" + revision} onSubmit={event => {
+    <div id={`requirement-${requirementId}-files`} hidden={view !== "files"}>
+      {record.data && <>
+        {canManage && <details className="workspace-disclosure">
+          <summary>Map supporting evidence</summary>
+          <form onSubmit={async event => {
             if (pending) { event.preventDefault(); return; }
-            void save(event, "add-evidence", "Evidence mapped.", options);
+            if (await save(event, "add-evidence", "Evidence mapped.", options)) setAttachmentRevision(value => value + 1);
           }}>
             <fieldset disabled={locked || record.loading}><legend>Evidence mapping</legend>
               <label>Evidence type<select name="evidenceType" required>
@@ -383,13 +390,26 @@ function EvidenceRecord({ requirementId, revision, canManage, locked, save }: {
               <Field name="description" maxLength={10000} multiline>Description</Field>
               <label>Effective date and time (local)<input type="datetime-local" name="effectiveAt" /></label>
               <label>Expiration date and time (local)<input type="datetime-local" name="expiresAt" /></label>
-              <GovernedEvidenceFilePicker domain="accreditation" name="evidenceFileId" required
+              <GovernedEvidenceFilePicker key={attachmentRevision} domain="accreditation" name="evidenceFileId" required
                 disabled={locked || record.loading} onAttachmentPendingChange={setPending} />
               <button disabled={pending}>Map evidence</button>
             </fieldset>
           </form>
-        </details>
-        <details className="workspace-disclosure"><summary>Record an internal assessment</summary>
+        </details>}
+        <h6>Mapped evidence</h6>
+        {record.data.evidence.length ? <ul>{record.data.evidence.map(item => <li key={item.id}>
+          <strong>{evidenceLabels[item.evidenceType]} · {evidenceStates[item.state]}</strong>
+          <p>{item.description}</p>
+          {item.effectiveAt && <p>Effective {time(item.effectiveAt)}</p>}
+          {item.expiresAt && <p>Expires {time(item.expiresAt)}</p>}
+          {item.file?.available && <a href={evidenceEndpoint + "/" + requirementId + "/files/" + item.id}>Download {item.file.name}</a>}
+        </li>)}</ul> : <p>No evidence has been mapped.</p>}
+      </>}
+    </div>
+    <div id={`requirement-${requirementId}-assessments`} hidden={view !== "assessments"}>
+      {record.data && <>
+        {canManage && <details className="workspace-disclosure">
+          <summary>Record an internal assessment</summary>
           <form onSubmit={event => save(event, "assess-requirement", "Internal assessment recorded.", options)}>
             <fieldset disabled={locked || record.loading}><legend>Internal assessment</legend>
               <label>Outcome<select name="outcome" required>
@@ -401,9 +421,14 @@ function EvidenceRecord({ requirementId, revision, canManage, locked, save }: {
               <button>Record assessment</button>
             </fieldset>
           </form>
-        </details>
+        </details>}
+        <h6>Internal assessment history</h6>
+        {record.data.assessments.length ? <ul>{record.data.assessments.map(item => <li key={item.id}>
+          <strong>{outcomes[item.outcome]}</strong> · <time dateTime={item.assessedAt}>{time(item.assessedAt)}</time>
+          <p>{item.rationale}</p>
+        </li>)}</ul> : <p>No internal assessment has been recorded.</p>}
       </>}
-    </>}
+    </div>
   </>;
 }
 
@@ -542,7 +567,7 @@ function AuditFinding({ finding, hidden, canManage, locked, save }: {
 
 function AuditStatusAction({ transitions, locked, onSubmit }: {
   transitions: readonly Exclude<AuditStatus, "PLANNED">[]; locked: boolean;
-  onSubmit: (event: FormEvent<HTMLFormElement>, toStatus: Exclude<AuditStatus, "PLANNED">) => Promise<void>;
+  onSubmit: (event: FormEvent<HTMLFormElement>, toStatus: Exclude<AuditStatus, "PLANNED">) => Promise<boolean>;
 }) {
   const [choice, setChoice] = useState("");
   const transition = transitions.find(status => status === choice);
