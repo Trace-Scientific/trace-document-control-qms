@@ -196,7 +196,8 @@
   white-space: pre-wrap;
 }
 
-.management-review-record-text {
+.management-review-record-text,
+.accreditation-record-text {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }

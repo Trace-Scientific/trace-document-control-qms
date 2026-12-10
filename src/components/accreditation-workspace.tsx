@@ -7,7 +7,7 @@ import { GovernedEvidenceFilePicker } from "@/components/governed-evidence-file-
 import {
   allowedAuditTransitions, allowedFindingTransitions, assessmentOutcomes, evidenceTypes, findingSeverities,
   type AccreditationProgram, type AuditRecord, type AuditStatus, type AuditSummary, type Requirement,
-  type RequirementCoverage, type RequirementEvidenceRecord,
+  type EvidenceState, type RequirementCoverage, type RequirementEvidenceRecord,
 } from "@/lib/audits/accreditation-workspace";
 
 const auditEndpoint = "/api/audits/accreditation";
@@ -390,6 +390,8 @@ function EvidenceRecord({ requirementId, revision, canManage, locked, save }: {
   const [attachmentRevision, setAttachmentRevision] = useState(0);
   const fields = { accreditationRequirementId: requirementId };
   const options = { endpoint: evidenceEndpoint, fields };
+  const currentEvidence = record.data?.evidence.some(item => item.state === "CURRENT");
+  const [latestAssessment, ...earlierAssessments] = record.data?.assessments ?? [];
   return <>
     <nav className="audit-detail-sections" aria-label="Selected requirement sections">
       {requirementViews.map(([value, label]) => <button type="button" key={value}
@@ -425,14 +427,7 @@ function EvidenceRecord({ requirementId, revision, canManage, locked, save }: {
             </fieldset>
           </form>
         </details>}
-        <h6>Mapped evidence</h6>
-        {record.data.evidence.length ? <ul>{record.data.evidence.map(item => <li key={item.id}>
-          <strong>{evidenceLabels[item.evidenceType]} · {evidenceStates[item.state]}</strong>
-          <p>{item.description}</p>
-          {item.effectiveAt && <p>Effective {time(item.effectiveAt)}</p>}
-          {item.expiresAt && <p>Expires {time(item.expiresAt)}</p>}
-          {item.file?.available && <a href={evidenceEndpoint + "/" + requirementId + "/files/" + item.id}>Download {item.file.name}</a>}
-        </li>)}</ul> : <p>No evidence has been mapped.</p>}
+        <MappedEvidence requirementId={requirementId} evidence={record.data.evidence} />
       </>}
     </div>
     <div id={`requirement-${requirementId}-assessments`} hidden={view !== "assessments"}>
@@ -444,20 +439,62 @@ function EvidenceRecord({ requirementId, revision, canManage, locked, save }: {
               <label>Outcome<select name="outcome" required>
                 <option value="">Select an outcome</option>
                 {assessmentOutcomes.map(outcome => <option key={outcome} value={outcome}
-                  disabled={outcome === "COMPLIANT" && !record.data?.evidence.some(item => item.state === "CURRENT")}>{outcomes[outcome]}</option>)}
+                  disabled={outcome === "COMPLIANT" && !currentEvidence}>{outcomes[outcome]}</option>)}
               </select></label>
               <Field name="rationale" maxLength={10000} multiline>Rationale</Field>
               <button>Record assessment</button>
             </fieldset>
           </form>
         </details>}
-        <h6>Internal assessment history</h6>
-        {record.data.assessments.length ? <ul>{record.data.assessments.map(item => <li key={item.id}>
-          <strong>{outcomes[item.outcome]}</strong> · <time dateTime={item.assessedAt}>{time(item.assessedAt)}</time>
-          <p>{item.rationale}</p>
-        </li>)}</ul> : <p>No internal assessment has been recorded.</p>}
+        <h6>Latest internal assessment</h6>
+        {latestAssessment ? <>
+          <p><strong>{outcomes[latestAssessment.outcome]}</strong> · <time dateTime={latestAssessment.assessedAt}>
+            {time(latestAssessment.assessedAt)}</time></p>
+          <p className="accreditation-record-text">{latestAssessment.rationale}</p>
+        </> : <p>No internal assessment has been recorded.</p>}
+        {earlierAssessments.length > 0 && <details className="workspace-disclosure">
+          <summary>Earlier assessments ({earlierAssessments.length})</summary>
+          <div className="workspace-disclosure-content">
+            <ul>{earlierAssessments.map(item => <li key={item.id}>
+              <strong>{outcomes[item.outcome]}</strong> · <time dateTime={item.assessedAt}>{time(item.assessedAt)}</time>
+              <p className="accreditation-record-text">{item.rationale}</p>
+            </li>)}</ul>
+          </div>
+        </details>}
       </>}
     </div>
+  </>;
+}
+
+function MappedEvidence({ requirementId, evidence }: {
+  requirementId: string; evidence: RequirementEvidenceRecord["evidence"];
+}) {
+  const [state, setState] = useState<EvidenceState | "all">("all");
+  const ordered = [...evidence].sort((left, right) => Number(right.state === "CURRENT") - Number(left.state === "CURRENT"));
+  const count = state === "all" ? evidence.length : evidence.filter(item => item.state === state).length;
+  return <>
+    <h6>Mapped evidence</h6>
+    {evidence.length > 0 ? <>
+      <label>Evidence status
+        <select value={state} onChange={event => setState(event.target.value as EvidenceState | "all")}>
+          <option value="all">All mapped evidence</option>
+          {(Object.keys(evidenceStates) as EvidenceState[]).map(value =>
+            <option key={value} value={value}>{evidenceStates[value]}</option>)}
+        </select>
+      </label>
+      <p role="status">{count ? `Showing ${count} of ${evidence.length} mapped records` : "No evidence matches this status."}</p>
+      {ordered.map(item => <details key={item.id} className="workspace-disclosure" hidden={state !== "all" && item.state !== state}>
+        <summary className="accreditation-record-text">{evidenceLabels[item.evidenceType]} · {evidenceStates[item.state]}
+          {item.file?.name && <> · {item.file.name}</>}
+        </summary>
+        <div className="workspace-disclosure-content">
+          <p className="accreditation-record-text">{item.description}</p>
+          {item.effectiveAt && <p>Effective <time dateTime={item.effectiveAt}>{time(item.effectiveAt)}</time></p>}
+          {item.expiresAt && <p>Expires <time dateTime={item.expiresAt}>{time(item.expiresAt)}</time></p>}
+          {item.file?.available && <a href={evidenceEndpoint + "/" + requirementId + "/files/" + item.id}>Download {item.file.name}</a>}
+        </div>
+      </details>)}
+    </> : <p>No evidence has been mapped.</p>}
   </>;
 }
 
