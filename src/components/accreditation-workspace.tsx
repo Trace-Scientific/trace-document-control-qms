@@ -32,6 +32,7 @@ type Permissions = {
   evidenceRead: boolean; evidenceManage: boolean; reportExport: boolean;
 };
 type Worklist = { programs: AccreditationProgram[]; audits: AuditSummary[]; permissions: Permissions };
+type AuditView = "active" | "closed" | "all";
 type Save = (event: FormEvent<HTMLFormElement>, operation: string, notice: string, options?: {
   fields?: Record<string, string>; endpoint?: string;
 }) => Promise<void>;
@@ -74,6 +75,8 @@ export function AccreditationWorkspace({ initialAuditId }: { initialAuditId?: st
   const [section, setSection] = useState<"audits" | "programs">("audits");
   const [programId, setProgramId] = useState("");
   const [auditId, setAuditId] = useState(initialAuditId ?? "");
+  const [auditView, setAuditView] = useState<AuditView>("active");
+  const [auditQuery, setAuditQuery] = useState("");
   const [requirementId, setRequirementId] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
@@ -120,8 +123,13 @@ export function AccreditationWorkspace({ initialAuditId }: { initialAuditId?: st
   const showPrograms = Boolean(permissions?.programRead || permissions?.evidenceRead);
   const activeSection = !showAudits ? "programs" : !showPrograms ? "audits" : section;
   const audits = work.data?.audits ?? [];
-  const activeAudits = audits.filter(audit => audit.status === "IN_PROGRESS" || audit.status === "PLANNED");
-  const historicalAudits = audits.filter(audit => audit.status === "COMPLETED" || audit.status === "CANCELLED");
+  const auditTerms = auditQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const matchingAudits = audits.filter(audit => {
+    const active = audit.status === "IN_PROGRESS" || audit.status === "PLANNED";
+    const text = `${audit.auditNumber} ${audit.title}`.toLowerCase();
+    return (auditView === "all" || active === (auditView === "active")) && auditTerms.every(term => text.includes(term));
+  });
+  const pinnedAudit = selectedAudit && !matchingAudits.some(audit => audit.id === selectedAudit.id) ? selectedAudit : undefined;
   return <div className="client-billing-center">
     <h2>Audits and accreditation evidence</h2>
     <button type="button" disabled={locked} onClick={() => {
@@ -166,22 +174,37 @@ export function AccreditationWorkspace({ initialAuditId }: { initialAuditId?: st
       </section>}
       {showAudits && activeSection === "audits" && <section>
         <h3>Audits</h3>
-        {work.data.audits.length ? <label>Audit
-          <select value={selectedAudit?.id ?? ""} disabled={locked} onChange={event => setAuditId(event.target.value)}>
-            <option value="">Select an audit</option>
-            {activeAudits.length > 0 && <optgroup label="Planned and in progress">
-              {activeAudits.map(audit => <option key={audit.id} value={audit.id}>
+        {audits.length ? <>
+          <div className="audit-record-filters">
+            <label>Audit status
+              <select value={auditView} onChange={event => setAuditView(event.target.value as AuditView)}>
+                <option value="active">Active audits</option>
+                <option value="closed">Completed or cancelled</option>
+                <option value="all">All audits</option>
+              </select>
+            </label>
+            <label>Find an audit
+              <input type="search" value={auditQuery} placeholder="Audit number or title"
+                onChange={event => setAuditQuery(event.target.value)} />
+            </label>
+          </div>
+          <p role="status">{matchingAudits.length
+            ? `${matchingAudits.length} ${matchingAudits.length === 1 ? "audit matches" : "audits match"}`
+            : "No audits match these filters."}</p>
+          {(pinnedAudit || matchingAudits.length > 0) && <label>Audit
+            <select value={selectedAudit?.id ?? ""} disabled={locked} onChange={event => setAuditId(event.target.value)}>
+              <option value="">Select an audit</option>
+              {pinnedAudit && <option value={pinnedAudit.id}>
+                {pinnedAudit.auditNumber} · {pinnedAudit.title} · {statuses[pinnedAudit.status]} (current selection)
+              </option>}
+              {matchingAudits.map(audit => <option key={audit.id} value={audit.id}>
                 {audit.auditNumber} · {audit.title} · {statuses[audit.status]}
               </option>)}
-            </optgroup>}
-            {historicalAudits.length > 0 && <optgroup label="Completed and cancelled">
-              {historicalAudits.map(audit => <option key={audit.id} value={audit.id}>
-                {audit.auditNumber} · {audit.title} · {statuses[audit.status]}
-              </option>)}
-            </optgroup>}
-          </select>
-        </label> : <p>No audits have been scheduled.</p>}
-        {selectedAudit && <AuditDetails auditId={selectedAudit.id} revision={revision}
+            </select>
+          </label>}
+        </> : <p>No audits have been scheduled.</p>}
+        {!work.loading && auditId && !selectedAudit && <p role="status">The selected audit is unavailable.</p>}
+        {selectedAudit && <AuditDetails key={selectedAudit.id} auditId={selectedAudit.id} revision={revision}
           locked={locked} canManage={permissions.auditManage} save={save} />}
         {permissions.auditManage && <details className="workspace-disclosure"><summary>Schedule an audit</summary>
           <form onSubmit={event => save(event, "create-audit", "Audit created.")}>
@@ -331,6 +354,8 @@ function EvidenceRecord({ requirementId, revision, canManage, locked, save }: {
 function AuditDetails({ auditId, revision, locked, canManage, save }: {
   auditId: string; revision: number; locked: boolean; canManage: boolean; save: Save;
 }) {
+  const [findingQuery, setFindingQuery] = useState("");
+  const [severityFilter, setSeverityFilter] = useState<typeof findingSeverities[number] | "all">("all");
   const record = useRecords<AuditRecord>(auditEndpoint + "?auditId=" + encodeURIComponent(auditId), revision);
   const audit = record.data;
   if (!audit) return <LoadState loading={record.loading} error={record.error} />;
@@ -338,6 +363,13 @@ function AuditDetails({ auditId, revision, locked, canManage, save }: {
     .sort((left, right) => findingSeverities.indexOf(right.severity) - findingSeverities.indexOf(left.severity));
   const closedFindings = audit.findings.filter(finding => finding.status === "CLOSED");
   const hasOpen = activeFindings.length > 0;
+  const findingTerms = findingQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const findings = activeFindings.map(finding => {
+    const text = `${finding.findingNumber} ${finding.description} ${finding.requirementCode ?? ""}`.toLowerCase();
+    return { finding, visible: (severityFilter === "all" || severityFilter === finding.severity) &&
+      findingTerms.every(term => text.includes(term)) };
+  });
+  const visibleCount = findings.filter(item => item.visible).length;
   const disabled = locked || record.loading;
   const changeAudit = { IN_PROGRESS: "Start audit", COMPLETED: "Complete audit", CANCELLED: "Cancel audit" };
   return <section>
@@ -347,9 +379,25 @@ function AuditDetails({ auditId, revision, locked, canManage, save }: {
     <p>{audit.scope}</p>
     <LoadState loading={record.loading} error={record.error} />
     <h5>Findings</h5>
-    {hasOpen ? <ul>{activeFindings.map(finding => (
-      <AuditFinding key={finding.id} finding={finding} canManage={canManage} locked={disabled} save={save} />
-    ))}</ul> : <p>{closedFindings.length > 0 ? "No open findings." : "No findings have been recorded."}</p>}
+    {hasOpen ? <>
+      <div className="audit-record-filters">
+        <label>Find open findings
+          <input type="search" value={findingQuery} placeholder="Number, description, or requirement"
+            onChange={event => setFindingQuery(event.target.value)} />
+        </label>
+        <label>Severity
+          <select value={severityFilter} onChange={event => setSeverityFilter(event.target.value as typeof severityFilter)}>
+            <option value="all">All severities</option>
+            {findingSeverities.map(severity => <option key={severity} value={severity}>{severities[severity]}</option>)}
+          </select>
+        </label>
+      </div>
+      <p role="status">{visibleCount ? `Showing ${visibleCount} of ${activeFindings.length} open findings`
+        : "No open findings match these filters."}</p>
+      <ul>{findings.map(({ finding, visible }) => (
+        <AuditFinding key={finding.id} finding={finding} hidden={!visible} canManage={canManage} locked={disabled} save={save} />
+      ))}</ul>
+    </> : <p>{closedFindings.length > 0 ? "No open findings." : "No findings have been recorded."}</p>}
     {closedFindings.length > 0 && <details className="workspace-disclosure">
       <summary>Closed findings ({closedFindings.length})</summary>
       <div className="workspace-disclosure-content"><ul>{closedFindings.map(finding => (
@@ -385,11 +433,11 @@ function AuditDetails({ auditId, revision, locked, canManage, save }: {
 
 const findingTransitionLabels = { OPEN: "Return to open", UNDER_REVIEW: "Begin finding review", CLOSED: "Close finding" };
 
-function AuditFinding({ finding, canManage, locked, save }: {
-  finding: AuditRecord["findings"][number]; canManage: boolean; locked: boolean; save: Save;
+function AuditFinding({ finding, hidden, canManage, locked, save }: {
+  finding: AuditRecord["findings"][number]; hidden?: boolean; canManage: boolean; locked: boolean; save: Save;
 }) {
   const transitions = allowedFindingTransitions(finding.status);
-  return <li>
+  return <li hidden={hidden}>
     <strong>{finding.findingNumber} · {severities[finding.severity]} · {statuses[finding.status]}</strong>
     {finding.requirementCode && <p>Requirement {finding.requirementCode}</p>}
     <p>{finding.description}</p>

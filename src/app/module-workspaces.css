@@ -158,7 +158,8 @@
 }
 
 .qa-objective-filters,
-.management-review-filters {
+.management-review-filters,
+.audit-record-filters {
   display: flex;
   flex-wrap: wrap;
   align-items: end;
