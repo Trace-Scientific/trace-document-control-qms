@@ -137,20 +137,23 @@
 
 .client-billing-center .qa-plan-sections,
 .client-billing-center .management-review-sections,
-.client-billing-center .audit-detail-sections {
+.client-billing-center .audit-detail-sections,
+.client-billing-center .client-billing-sections {
   padding-block-end: 10px;
   border-bottom: 1px solid var(--line);
 }
 
 .client-billing-center .qa-plan-sections > button,
 .client-billing-center .management-review-sections > button,
-.client-billing-center .audit-detail-sections > button {
+.client-billing-center .audit-detail-sections > button,
+.client-billing-center .client-billing-sections > button {
   margin: 0;
 }
 
 .client-billing-center .qa-plan-sections > button[aria-current="page"],
 .client-billing-center .management-review-sections > button[aria-current="page"],
-.client-billing-center .audit-detail-sections > button[aria-current="page"] {
+.client-billing-center .audit-detail-sections > button[aria-current="page"],
+.client-billing-center .client-billing-sections > button[aria-current="page"] {
   background: var(--navy);
   border-color: var(--navy);
 }
