@@ -357,7 +357,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
         personalActions={(
           session.scope === "LABORATORY" && (employee || visibility.acknowledgments)
         ) ? (
-          <nav aria-label="My work" className="my-work-actions">
+          <nav aria-label="Personal assignments" className="my-work-actions">
             {employee && <Link className="secondary-button" href="/my-training">My Training</Link>}
             {visibility.acknowledgments && <MyAcknowledgments organizationId={session.organizationId} />}
           </nav>

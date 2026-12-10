@@ -1184,26 +1184,65 @@ td.due {
 .detail-backdrop {
   z-index: 55;
 }
+.my-work-menu {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.my-work-menu > summary {
+  cursor: pointer;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.my-work-menu > summary:hover,
+.my-work-menu[open] > summary {
+  background: #eaf2ff;
+}
+
+.my-work-menu > summary:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
 .my-work-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 18px;
+  position: absolute;
+  z-index: 25;
+  inset-inline-end: 0;
+  inset-block-start: calc(100% + 8px);
+  display: grid;
+  width: max-content;
+  max-width: min(240px, calc(100vw - 32px));
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 8px 22px #1c2c4526;
 }
 
 .my-work-actions > :is(a, button) {
-  padding: 9px 14px;
-  border: 1px solid #d9dee7;
-  border-radius: 6px;
+  padding: 9px 12px;
+  border: 0;
+  border-radius: 5px;
   background: #fff;
-  color: #1c2c45;
+  color: var(--ink);
   font: inherit;
   font-weight: 700;
+  text-align: start;
   text-decoration: none;
 }
 
 .my-work-actions > :is(a, button):hover {
   background: #eaf2ff;
+}
+
+@media (max-width: 480px) {
+  .my-work-actions {
+    inset-inline-end: -32px;
+  }
 }
 
 .modal.acknowledgment-dialog {

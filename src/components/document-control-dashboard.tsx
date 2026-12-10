@@ -854,6 +854,16 @@ export function DocumentControlDashboard({
             />
             <kbd>⌘ K</kbd>
           </div>}
+          {personalActions && <details className="my-work-menu" onKeyDown={event => {
+            if (event.key !== "Escape" || !event.currentTarget.open ||
+              (event.target instanceof Element && event.target.closest("dialog"))) return;
+            event.preventDefault();
+            event.currentTarget.open = false;
+            event.currentTarget.querySelector("summary")?.focus();
+          }}>
+            <summary>My work</summary>
+            {personalActions}
+          </details>}
           <button
             className="icon-button"
             aria-label={`${unread} unread notifications`}
@@ -948,7 +958,6 @@ export function DocumentControlDashboard({
               </button>
             )}
           </div>
-          {personalActions}
           {notice && (
             <div className="notice" role="status">
               <Icon name="check" />

@@ -66,7 +66,7 @@ it("keeps the usual workspace for a linked user with another workspace permissio
   });
   const markup = renderToStaticMarkup(await HomePage({ searchParams: Promise.resolve({}) }));
   expect(markup).toContain("<h1>Documents</h1>");
-  expect(markup).toContain('aria-label="My work"');
+  expect(markup).toContain('aria-label="Personal assignments"');
   expect(markup).toContain('href="/my-training"');
   expect(markup).not.toContain("My acknowledgments");
 });
@@ -85,7 +85,7 @@ it("shows acknowledgments directly for authorized users without a training emplo
     user: { ...session.user, roles: [{ role: { permissions: [{ permission: { key: "document.acknowledge" } }] } }] },
   });
   const markup = renderToStaticMarkup(await HomePage({ searchParams: Promise.resolve({}) }));
-  expect(markup).toContain('aria-label="My work"');
+  expect(markup).toContain('aria-label="Personal assignments"');
   expect(markup).toContain("My acknowledgments");
   expect(markup).not.toContain('href="/my-training"');
 });
@@ -111,4 +111,18 @@ it("renders training with account controls and excludes the document dashboard",
   expect(markup).not.toContain("Controlled documents");
   expect(markup).not.toContain("Workspace summary");
   expect(markup).not.toContain("Primary navigation");
+});
+
+it("places authorized personal work links in a collapsed dashboard header menu", async () => {
+  const { DocumentControlDashboard } = await vi.importActual<typeof import("@/components/document-control-dashboard")>(
+    "@/components/document-control-dashboard",
+  );
+  const markup = renderToStaticMarkup(React.createElement(DocumentControlDashboard, {
+    personalActions: React.createElement("nav", { "aria-label": "Personal assignments" },
+      React.createElement("a", { href: "/my-training" }, "My Training")),
+  }));
+  const header = markup.slice(markup.indexOf('<header class="topbar">'), markup.indexOf("</header>"));
+  expect(header).toContain('<details class="my-work-menu"><summary>My work</summary>');
+  expect(header).toContain('href="/my-training"');
+  expect(markup.indexOf('href="/my-training"')).toBe(markup.lastIndexOf('href="/my-training"'));
 });
