@@ -44,26 +44,33 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
  const [status,setStatus]=useState("");
  const [history,setHistory]=useState<History|null>(null);
  const [historyError,setHistoryError]=useState("");
+ const [statementOrigin, setStatementOrigin] = useState<HTMLButtonElement | null>(null);
  const historyHeading = useRef<HTMLHeadingElement>(null);
  const focusHistory = useRef(false);
+ const returnFocus = useRef<HTMLButtonElement | null>(null);
  useEffect(()=>{if(!canRead)return;const c=new AbortController();read<{balances:Balance[]}>("/api/billing/overview",c.signal).then(v=>{if(!c.signal.aborted)setBalances(v.balances);}).catch(e=>{if(!c.signal.aborted)setOverviewError(e.message);});return()=>c.abort();},[canRead]);
  useEffect(()=>{if(!historyOpened)return;const c=new AbortController();read<History>("/api/billing/history?"+new URLSearchParams({kind,page:String(page),...(number?{number}:{}),...(kind==="INVOICES"&&status?{status}:{})}).toString(),c.signal).then(v=>{if(!c.signal.aborted)setHistory(v);}).catch(e=>{if(!c.signal.aborted)setHistoryError(e.message);});return()=>c.abort();},[historyOpened,kind,page,number,status]);
  useEffect(() => {
-   if (section !== "history" || !focusHistory.current) return;
-   focusHistory.current = false;
-   historyHeading.current?.focus();
+   if (section === "history" && focusHistory.current) {
+     focusHistory.current = false;
+     historyHeading.current?.focus();
+   }
+   if (section === "statements" && returnFocus.current) {
+     returnFocus.current.focus();
+     returnFocus.current = null;
+   }
  }, [section]);
  function navigate(nextKind:Kind,nextPage:number){if(nextKind===kind&&nextPage===page)return;setHistory(null);setHistoryError("");if(nextKind!==kind)setStatus("");setKind(nextKind);setPage(nextPage);}
- function openOverdueInvoices() {
-   if (kind !== "INVOICES" || status !== "OVERDUE" || page !== 1 || number) {
+ function openInvoiceHistory(nextNumber: string, nextStatus: string) {
+   if (kind !== "INVOICES" || status !== nextStatus || page !== 1 || number !== nextNumber) {
      setHistory(null);
      setHistoryError("");
    }
    setKind("INVOICES");
-   setStatus("OVERDUE");
+   setStatus(nextStatus);
    setPage(1);
-   setNumber("");
-   setNumberDraft("");
+   setNumber(nextNumber);
+   setNumberDraft(nextNumber);
    focusHistory.current = true;
    showSection("history");
  }
@@ -76,13 +83,19 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
    {availableSections.length > 1 && <nav className="client-billing-sections" aria-label="Billing sections">
      {availableSections.map(([value, label]) => <button key={value} type="button"
        aria-current={section === value ? "page" : undefined} aria-controls={`billing-panel-${value}`}
-       onClick={() => showSection(value)}>{label}</button>)}
+       onClick={() => {
+         if (value !== "history") setStatementOrigin(null);
+         showSection(value);
+       }}>{label}</button>)}
    </nav>}
    {canRead && <>
      <div id="billing-panel-overview" hidden={section !== "overview"}>
       <h2>Account overview</h2>{overviewError?<p role="alert">{overviewError}</p>:balances===null?<p role="status">Loading balances…</p>:balances.length===0?<p>No issued invoices.</p>:balances.map(b=><section key={b.currency}><h3>{b.currency}</h3><dl><dt>Outstanding balance</dt><dd>{money(b.outstandingCents,b.currency)}</dd><dt>Past due</dt><dd>{money(b.overdueCents,b.currency)}</dd><dt>Payments received (net)</dt><dd>{money(b.netPaidCents,b.currency)}</dd></dl><details className="workspace-disclosure"><summary>Balance by age</summary><div className="workspace-disclosure-content"><table><thead><tr><th>Age</th><th>Balance</th></tr></thead><tbody>{([["Current",b.currentCents],["1–30 days",b.days1to30Cents],["31–60 days",b.days31to60Cents],["61–90 days",b.days61to90Cents],["91–120 days",b.days91to120Cents],["Over 120 days",b.over120Cents]]).map(([label,value])=><tr key={label}><th scope="row">{label}</th><td>{money(value,b.currency)}</td></tr>)}</tbody></table></div></details></section>)}
       {balances?.some(balance => Number(balance.overdueCents) > 0) &&
-        <button type="button" onClick={openOverdueInvoices}>View overdue invoices</button>}
+        <button type="button" onClick={() => {
+          setStatementOrigin(null);
+          openInvoiceHistory("", "OVERDUE");
+        }}>View overdue invoices</button>}
       {balances!==null&&<details className="workspace-disclosure">
         <summary>Download an aging report</summary>
         <div className="workspace-disclosure-content"><a href="/api/billing/download?kind=aging">CSV</a> · <a href="/api/billing/download?kind=aging&format=print">Printable report</a> · <a href="/api/billing/download?kind=aging&format=pdf">PDF</a></div>
@@ -91,6 +104,11 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
      <div id="billing-panel-history" hidden={section !== "history"}>
        {historyOpened && <>
         <h2 ref={historyHeading} tabIndex={-1}>Financial history</h2>
+        {statementOrigin && <button type="button" onClick={() => {
+          returnFocus.current = statementOrigin;
+          setStatementOrigin(null);
+          showSection("statements");
+        }}>Back to statement</button>}
         <nav aria-label="Transaction types">{(["INVOICES","PAYMENTS","CREDITS"] as const).map(k=><button type="button" key={k} aria-pressed={kind===k} onClick={()=>navigate(k,1)}>{k==="INVOICES"?"Invoices":k==="PAYMENTS"?"Payments":"Credits"}</button>)}</nav>
         <form onSubmit={e=>{e.preventDefault();const next=numberDraft.trim();if(next===number&&page===1)return;setHistory(null);setHistoryError("");setNumber(next);setPage(1);}}><label>Invoice number <input value={numberDraft} onChange={e=>setNumberDraft(e.target.value)} pattern="[0-9]{1,19}" maxLength={19} inputMode="numeric" placeholder="Exact invoice number"/></label><button type="submit">Search</button><button type="button" onClick={()=>{setNumberDraft("");if(number||status||page!==1){setHistory(null);setHistoryError("");setNumber("");setStatus("");setPage(1);}}}>Clear filters</button>{kind==="INVOICES"&&<label>Invoice status <select value={status} onChange={e=>{setHistory(null);setHistoryError("");setStatus(e.target.value);setPage(1);}}><option value="">All statuses</option>{invoiceStatuses.map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>}</form>
         {historyError ? <p role="alert">{historyError}</p> : history === null ? <p role="status">Loading history…</p> :
@@ -133,7 +151,10 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
        </>}
      </div>
      <div id="billing-panel-statements" hidden={section !== "statements"}>
-       {opened.includes("statements") && <ClientStatementPanel />}
+       {opened.includes("statements") && <ClientStatementPanel onOpenInvoice={(invoiceNumber, origin) => {
+         setStatementOrigin(origin);
+         openInvoiceHistory(invoiceNumber, "");
+       }} />}
      </div>
      <div id="billing-panel-subscription" hidden={section !== "subscription"}>
        {opened.includes("subscription") && <ClientSubscriptionPanel />}

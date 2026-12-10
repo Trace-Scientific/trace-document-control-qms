@@ -163,6 +163,15 @@
   border: 0;
 }
 
+.client-billing-center .billing-statement-invoice {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--blue);
+  text-decoration: underline;
+}
+
 .qa-objective-filters,
 .management-review-filters,
 .audit-record-filters {
