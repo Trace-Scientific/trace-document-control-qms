@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { getStatementPeriodDates, statementPeriodOptions, type StatementPeriod } from "@/lib/billing/client-statement-period";
 import type { getClientBillingStatement } from "@/lib/billing/client-statement";
 
 type StatementResult = Awaited<ReturnType<typeof getClientBillingStatement>>;
@@ -23,8 +24,9 @@ function decimal(cents: string) {
 export function ClientStatementPanel({ onOpenInvoice }: {
   onOpenInvoice: (invoiceNumber: string, origin: HTMLButtonElement) => void;
 }) {
-  const [start, setStart] = useState("");
-  const [end, setEnd] = useState("");
+  const [period, setPeriod] = useState<StatementPeriod>("this-month");
+  const [customStart, setCustomStart] = useState("");
+  const [customEnd, setCustomEnd] = useState("");
   const [request, setRequest] = useState<StatementRequest | null>(null);
   const [statement, setStatement] = useState<Statement | null>(null);
   const [error, setError] = useState("");
@@ -32,7 +34,11 @@ export function ClientStatementPanel({ onOpenInvoice }: {
   const resultHeading = useRef<HTMLHeadingElement>(null);
   const focusResult = useRef(false);
   const pending = Boolean(request && !statement && !error);
-  const today = new Date().toISOString().slice(0, 10);
+  const now = new Date();
+  const today = now.toISOString().slice(0, 10);
+  const { start, end } = period === "custom"
+    ? { start: customStart, end: customEnd }
+    : getStatementPeriodDates(period, now);
   const span = Date.parse(end) - Date.parse(start);
   const validRange = Number.isFinite(span) && span >= 0 && span <= 365 * 86400000 && end <= today;
 
@@ -75,7 +81,7 @@ export function ClientStatementPanel({ onOpenInvoice }: {
     load({ start, end, page: 1 });
   }
 
-  const downloadable = statement ?? (validRange && !pending ? { start, end, page: 1 } : null);
+  const downloadable = pending ? null : statement ?? request ?? (validRange ? { start, end, page: 1 } : null);
   const download = downloadable ? "/api/billing/download?" + new URLSearchParams({
     kind: "statement", start: downloadable.start, end: downloadable.end, page: String(downloadable.page),
   }) : "";
@@ -83,12 +89,22 @@ export function ClientStatementPanel({ onOpenInvoice }: {
   return <section>
     <h2>Account statements</h2>
     <form onSubmit={preview}>
-      <label>Start date <input type="date" required max={today} value={start} onChange={event => {
-        setStart(event.target.value); setDateError("");
-      }} /></label>
-      <label>End date <input type="date" required max={today} value={end} onChange={event => {
-        setEnd(event.target.value); setDateError("");
-      }} /></label>
+      <label>Statement period <select value={period} onChange={event => {
+        setPeriod(event.target.value as StatementPeriod);
+        setDateError("");
+      }}>
+        {statementPeriodOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+      </select></label>
+      {period === "custom" ? <>
+        <label>Start date <input type="date" required max={today} value={customStart} onChange={event => {
+          setCustomStart(event.target.value);
+          setDateError("");
+        }} /></label>
+        <label>End date <input type="date" required max={today} value={customEnd} onChange={event => {
+          setCustomEnd(event.target.value);
+          setDateError("");
+        }} /></label>
+      </> : <span>{start} to {end} (UTC)</span>}
       <button type="submit" disabled={pending}>View statement</button>
     </form>
     {dateError && <p role="alert">{dateError}</p>}
@@ -139,7 +155,7 @@ export function ClientStatementPanel({ onOpenInvoice }: {
       {statement.hasMore && statement.page === 100 && <p>Select a shorter date range to view the remaining transactions.</p>}
     </>}
     {downloadable && <details className="workspace-disclosure">
-        <summary>Download statement page {downloadable.page}</summary>
+        <summary>Download statement page {downloadable.page}{!statement && ` · ${downloadable.start} to ${downloadable.end} (UTC)`}</summary>
         <div className="workspace-disclosure-content">
           <a href={download}>CSV</a> · <a href={download + "&format=print"}>Printable statement</a> ·
           {" "}<a href={download + "&format=pdf"}>PDF</a>
