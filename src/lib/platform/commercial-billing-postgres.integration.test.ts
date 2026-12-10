@@ -59,6 +59,12 @@ async function data<T>(response: NextResponse, status: number): Promise<T> {
   return body.data;
 }
 
+async function administrationPermission() {
+  const key = "administration.manage";
+  await db.permission.createMany({ data: { key }, skipDuplicates: true });
+  return db.permission.findUniqueOrThrow({ where: { key } });
+}
+
 async function customer(includedFullUsers = 10, {
   includedSites = null,
   onboarding = false,
@@ -307,13 +313,46 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(audit.count).toBe(0);
   });
 
+  it("redeems administrator enrollments for separate laboratories concurrently", async () => {
+    const accounts = new CustomerAccountService();
+    const customers = [];
+    for (const label of ["One", "Two"]) {
+      const code = `uat-${randomUUID()}`;
+      const email = `${code}@example.invalid`;
+      const account = await accounts.create(reviewer, {
+        accountCode: code, legalName: `Synthetic lab ${label}`, displayName: `Synthetic lab ${label}`, reason,
+      });
+      const onboarding = await accounts.transitionStatus(reviewer, {
+        customerAccountId: account.id, expectedLockVersion: account.lockVersion, toStatus: "ONBOARDING", reason,
+      });
+      const linked = await accounts.provisionInactiveOrganization(reviewer, {
+        customerAccountId: account.id, expectedLockVersion: onboarding.lockVersion, loginCode: code, reason,
+      });
+      const enrollment = await issueAdministratorEnrollment(reviewer, {
+        customerAccountId: account.id, expectedLockVersion: linked.lockVersion, email, firstName: "Synthetic",
+        lastName: label, reason, replaceOutstanding: false, expectedInvitationId: null,
+      });
+      if (!linked.organizationId) throw new Error("Synthetic laboratory was not provisioned");
+      customers.push({ organizationId: linked.organizationId, email, token: enrollment.token });
+    }
+    expect(await Promise.all(customers.map(({ token }) => redeemAdministratorEnrollment(token, randomUUID())))).toEqual([true, true]);
+    for (const { organizationId, email, token } of customers) {
+      expect(await db.user.count({ where: { organizationId } })).toBe(1);
+      const administrator = await db.user.findUniqueOrThrow({
+        where: { organizationId_email: { organizationId, email } },
+        include: { roles: { include: { role: { include: { permissions: { include: { permission: true } } } } } } },
+      });
+      expect(administrator.roles.flatMap(assignment => assignment.role.permissions.map(grant => grant.permission.key)))
+        .toContain("administration.manage");
+      expect(await redeemAdministratorEnrollment(token, randomUUID())).toBe(false);
+    }
+  });
+
   it("manages laboratory access with audit, session revocation and shared full-user capacity", async () => {
     const { customerAccountId } = await customer(2);
     const { organizationId, userId: adminId } = labActors.get(customerAccountId)!;
     const { loginCode } = await db.organization.findUniqueOrThrow({ where: { id: organizationId } });
-    const permission = await db.permission.upsert({
-      where: { key: "administration.manage" }, create: { key: "administration.manage" }, update: {},
-    });
+    const permission = await administrationPermission();
     const adminAssignment = await db.userRole.findFirstOrThrow({ where: { organizationId, userId: adminId } });
     const targetEmail = `${randomUUID()}@example.invalid`;
     const password = randomUUID();
@@ -382,9 +421,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
   it("uses the limited-user allowance and keeps platform accounts protected", async () => {
     const { customerAccountId, subscriptionId } = await customer(1);
     const { organizationId, userId } = labActors.get(customerAccountId)!;
-    const permission = await db.permission.upsert({
-      where: { key: "administration.manage" }, create: { key: "administration.manage" }, update: {},
-    });
+    const permission = await administrationPermission();
     const assignment = await db.userRole.findFirstOrThrow({ where: { organizationId, userId } });
     await db.rolePermission.create({ data: { roleId: assignment.roleId, permissionId: permission.id } });
     const limited = await db.user.create({ data: { organizationId, email: `${randomUUID()}@example.invalid`, firstName: "Limited", lastName: "Synthetic", status: "INACTIVE" } });

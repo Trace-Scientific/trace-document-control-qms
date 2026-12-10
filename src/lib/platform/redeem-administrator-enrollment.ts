@@ -23,47 +23,53 @@ export async function redeemAdministratorEnrollment(token:string,password:string
   const digest=hashAdministratorEnrollmentToken(token);
   const salt=randomBytes(16);
   const passwordHash=["scrypt",16384,8,1,salt.toString("base64url"),scryptSync(password,salt,64,{N:16384,r:8,p:1,maxmem:64*1024*1024}).toString("base64url")].join("$");
-  try{
-    return await db.$transaction(async tx=>{
-      const candidates=await tx.$queryRaw<Array<{customerAccountId:string;organizationId:string}>>(Prisma.sql`
-        SELECT "customerAccountId","organizationId" FROM "AdministratorEnrollment" WHERE "tokenHash"=${digest}
-      `);
-      if(candidates.length!==1)return false;
-      const candidate=candidates[0];
-      const accounts=await tx.$queryRaw<Array<{organizationId:string|null;status:string}>>(Prisma.sql`
-        SELECT "organizationId","status"::text AS "status" FROM "CustomerAccount" WHERE "id"=${candidate.customerAccountId}::uuid FOR UPDATE
-      `);
-      if(accounts.length!==1||accounts[0].organizationId!==candidate.organizationId||!["PROSPECT","ONBOARDING"].includes(accounts[0].status))return false;
-      const organizations=await tx.$queryRaw<Array<{active:boolean}>>(Prisma.sql`
-        SELECT "active" FROM "Organization" WHERE "id"=${candidate.organizationId}::uuid FOR UPDATE
-      `);
-      if(organizations.length!==1||organizations[0].active)return false;
-      if(await tx.user.count({where:{organizationId:candidate.organizationId}})||await tx.credential.count({where:{organizationId:candidate.organizationId}}))return false;
-      const rows=await tx.$queryRaw<Array<{id:string;email:string;firstName:string;lastName:string}>>(Prisma.sql`
-        UPDATE "AdministratorEnrollment" SET "consumedAt"=CURRENT_TIMESTAMP
-        WHERE "tokenHash"=${digest} AND "customerAccountId"=${candidate.customerAccountId}::uuid
-          AND "organizationId"=${candidate.organizationId}::uuid AND "consumedAt" IS NULL AND "revokedAt" IS NULL AND "expiresAt">CURRENT_TIMESTAMP
-        RETURNING "id","email","firstName","lastName"
-      `);
-      if(rows.length!==1)return false;
-      const invitation=rows[0],organizationId=candidate.organizationId;
-      const user=await tx.user.create({data:{organizationId,email:invitation.email,firstName:invitation.firstName,lastName:invitation.lastName,status:"ACTIVE"}});
-      await tx.$executeRaw`
-        UPDATE "User" SET "commercialLicenseClass" = 'FULL'
-        WHERE "id" = ${user.id}::uuid AND "organizationId" = ${organizationId}::uuid
-      `;
-      await tx.credential.create({data:{organizationId,userId:user.id,passwordHash}});
-      const role=await tx.role.create({data:{organizationId,name:"System Administrator",description:"Initial controlled administrator",systemRole:true}});
-      for(const key of permissions){
-        const permission=await tx.permission.upsert({where:{key},update:{},create:{key}});
-        await tx.rolePermission.create({data:{roleId:role.id,permissionId:permission.id}});
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return await db.$transaction(async tx=>{
+        const candidates=await tx.$queryRaw<Array<{customerAccountId:string;organizationId:string}>>(Prisma.sql`
+          SELECT "customerAccountId","organizationId" FROM "AdministratorEnrollment" WHERE "tokenHash"=${digest}
+        `);
+        if(candidates.length!==1)return false;
+        const candidate=candidates[0];
+        const accounts=await tx.$queryRaw<Array<{organizationId:string|null;status:string}>>(Prisma.sql`
+          SELECT "organizationId","status"::text AS "status" FROM "CustomerAccount" WHERE "id"=${candidate.customerAccountId}::uuid FOR UPDATE
+        `);
+        if(accounts.length!==1||accounts[0].organizationId!==candidate.organizationId||!["PROSPECT","ONBOARDING"].includes(accounts[0].status))return false;
+        const organizations=await tx.$queryRaw<Array<{active:boolean}>>(Prisma.sql`
+          SELECT "active" FROM "Organization" WHERE "id"=${candidate.organizationId}::uuid FOR UPDATE
+        `);
+        if(organizations.length!==1||organizations[0].active)return false;
+        if(await tx.user.count({where:{organizationId:candidate.organizationId}})||await tx.credential.count({where:{organizationId:candidate.organizationId}}))return false;
+        const rows=await tx.$queryRaw<Array<{id:string;email:string;firstName:string;lastName:string}>>(Prisma.sql`
+          UPDATE "AdministratorEnrollment" SET "consumedAt"=CURRENT_TIMESTAMP
+          WHERE "tokenHash"=${digest} AND "customerAccountId"=${candidate.customerAccountId}::uuid
+            AND "organizationId"=${candidate.organizationId}::uuid AND "consumedAt" IS NULL AND "revokedAt" IS NULL AND "expiresAt">CURRENT_TIMESTAMP
+          RETURNING "id","email","firstName","lastName"
+        `);
+        if(rows.length!==1)return false;
+        const invitation=rows[0],organizationId=candidate.organizationId;
+        const user=await tx.user.create({data:{organizationId,email:invitation.email,firstName:invitation.firstName,lastName:invitation.lastName,status:"ACTIVE"}});
+        await tx.$executeRaw`
+          UPDATE "User" SET "commercialLicenseClass" = 'FULL'
+          WHERE "id" = ${user.id}::uuid AND "organizationId" = ${organizationId}::uuid
+        `;
+        await tx.credential.create({data:{organizationId,userId:user.id,passwordHash}});
+        const role=await tx.role.create({data:{organizationId,name:"System Administrator",description:"Initial controlled administrator",systemRole:true}});
+        // The permission catalog is shared across laboratories.
+        await tx.permission.createMany({data:permissions.map(key=>({key})),skipDuplicates:true});
+        const grants=await tx.permission.findMany({where:{key:{in:permissions}},select:{id:true}});
+        await tx.rolePermission.createMany({data:grants.map(permission=>({roleId:role.id,permissionId:permission.id}))});
+        await tx.userRole.create({data:{organizationId,userId:user.id,roleId:role.id,assignedBy:user.id}});
+        await tx.auditEvent.create({data:{organizationId,actorUserId:user.id,action:"BOOTSTRAP_ADMIN_CREATED",entityType:"User",entityId:user.id,reason:"Controlled first-administrator enrollment",metadata:{enrollmentId:invitation.id,role:role.name,licenseClass:"FULL"}}});
+        return true;
+      },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable});
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError) {
+        if (error.code === "P2034") continue;
+        if (error.code === "P2002") return false;
       }
-      await tx.userRole.create({data:{organizationId,userId:user.id,roleId:role.id,assignedBy:user.id}});
-      await tx.auditEvent.create({data:{organizationId,actorUserId:user.id,action:"BOOTSTRAP_ADMIN_CREATED",entityType:"User",entityId:user.id,reason:"Controlled first-administrator enrollment",metadata:{enrollmentId:invitation.id,role:role.name,licenseClass:"FULL"}}});
-      return true;
-    },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable});
-  }catch(error){
-    if(error instanceof Prisma.PrismaClientKnownRequestError&&["P2034","P2002"].includes(error.code))return false;
-    throw error;
+      throw error;
+    }
   }
+  return false;
 }
