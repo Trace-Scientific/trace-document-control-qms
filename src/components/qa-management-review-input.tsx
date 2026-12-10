@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 
 type Review = { id: string; reviewNumber: string; title: string };
@@ -13,6 +13,7 @@ export function QaManagementReviewInput({ plan, canOpenReview }: {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [recordedInputHref, setRecordedInputHref] = useState("");
+  const submitting = useRef(false);
   const path = `/api/qa/plans/${plan.id}/management-review-input`;
 
   useEffect(() => {
@@ -34,8 +35,9 @@ export function QaManagementReviewInput({ plan, canOpenReview }: {
 
   async function recordInput(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy) return;
+    if (submitting.current) return;
     const values = Object.fromEntries(new FormData(event.currentTarget));
+    submitting.current = true;
     setBusy(true);
     setMessage("");
     setRecordedInputHref("");
@@ -57,6 +59,7 @@ export function QaManagementReviewInput({ plan, canOpenReview }: {
     } catch {
       setMessage("Unable to confirm submission. Retry to check the recorded summary.");
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   }

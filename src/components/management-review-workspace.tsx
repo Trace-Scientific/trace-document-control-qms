@@ -1,7 +1,9 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { GovernedEvidenceFilePicker } from "@/components/governed-evidence-file-picker";
+import { requirementSourceUrl } from "@/lib/audits/requirement-source-types";
 import {
   availableReviewActionTransitions, availableReviewTransitions, groupReviewActions, reviewInputTypes, reviewSnapshotLabels,
   type ReviewDetail, type ReviewInputType, type ReviewSummary, type ReviewSnapshotSource, type ReviewTransition,
@@ -410,6 +412,8 @@ function RecordedReviewInputs({ review, linkedInputId, onInputOpened }: {
       </summary>
       <div className="workspace-disclosure-content">
         <p className="management-review-record-text">{input.summary}</p>
+        {input.qaPlanId && <p><Link href={requirementSourceUrl("QA_PLAN", input.qaPlanId) + "&section=indicators"}
+          prefetch={false}>Open source QA indicators</Link></p>}
         {input.evidence && <p>{input.evidence.available
           ? <a href={endpoint + "/" + review.id + "/evidence/" + input.id}>Download {input.evidence.name}</a>
           : <>Evidence unavailable · {input.evidence.name}</>}

@@ -7,7 +7,7 @@ import {authenticateRequest, AuthenticationRequiredError} from "@/lib/security/a
 import {evaluateAuthorization} from "@/lib/security/authorization";
 import {QaPlanWorkspace} from "@/components/qa-plan-workspace";
 export const dynamic="force-dynamic";
-export default async function QaPage({searchParams}:{searchParams:Promise<{planId?:string|string[]}>}){
+export default async function QaPage({searchParams}:{searchParams:Promise<{planId?:string|string[];section?:string|string[]}>}){
  const token=(await cookies()).get("qms_session")?.value;
  if(!token)redirect("/login");
  const request=new NextRequest("http://localhost/qa");
@@ -20,10 +20,12 @@ export default async function QaPage({searchParams}:{searchParams:Promise<{planI
    organizationId: context.organizationId, permission,
  }).allowed;
  if(!allowed("qa.read"))redirect("/");
- const planId=z.uuid().safeParse((await searchParams).planId).data?.toLowerCase();
+ const destination = await searchParams;
+ const planId = z.uuid().safeParse(destination.planId).data?.toLowerCase();
+ const initialSection = planId && destination.section === "indicators" ? "indicators" : "objectives";
  return <main>
    <nav className="client-billing-navigation" aria-label="Return to QMS"><Link href="/">Return to QMS dashboard</Link></nav>
-   <QaPlanWorkspace key={planId} initialPlanId={planId}
+   <QaPlanWorkspace key={`${planId ?? ""}:${initialSection}`} initialPlanId={planId} initialSection={initialSection}
      canExportReports={allowed("report.export")}
      canAddManagementReviewInput={allowed("management_review.manage")}
      canOpenManagementReview={allowed("management_review.read")} />

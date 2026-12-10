@@ -23,8 +23,10 @@ const labels: Record<string, string> = {
   DRAFT: "Draft", IN_REVIEW: "In review", APPROVED: "Approved", CANCELLED: "Cancelled", CLOSED: "Closed",
 };
 
-export function QaPlanWorkspace({ initialPlanId, canExportReports, canAddManagementReviewInput, canOpenManagementReview }: {
+export function QaPlanWorkspace({ initialPlanId, initialSection = "objectives",
+  canExportReports, canAddManagementReviewInput, canOpenManagementReview }: {
   initialPlanId?: string;
+  initialSection?: "objectives" | "indicators";
   canExportReports: boolean;
   canAddManagementReviewInput: boolean;
   canOpenManagementReview: boolean;
@@ -39,8 +41,8 @@ export function QaPlanWorkspace({ initialPlanId, canExportReports, canAddManagem
   const [creationNotice, setCreationNotice] = useState("");
   const [loading, setLoading] = useState(true);
   const [revision, setRevision] = useState(0);
-  const [planSection, setPlanSection] = useState<PlanSection>("objectives");
-  const [openedSections, setOpenedSections] = useState<PlanSection[]>(["objectives"]);
+  const [planSection, setPlanSection] = useState<PlanSection>(initialSection);
+  const [openedSections, setOpenedSections] = useState<PlanSection[]>([initialSection]);
   const planHeading = useRef<HTMLHeadingElement>(null);
   const focusPlan = useRef(false);
   const activePlan = detail?.id === selected ? detail : null;
