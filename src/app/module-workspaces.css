@@ -581,3 +581,29 @@
   gap: 6px;
   padding: 8px;
 }
+
+.assignment-history .review-assignment {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+}
+
+.assignment-history .review-assignment-summary {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.assignment-history .review-assignment-actions {
+  margin-block: 0;
+}
+
+.assignment-history .review-assignment-actions form {
+  padding: 12px;
+}
+
+.assignment-history .review-assignment-actions small {
+  color: var(--muted);
+}

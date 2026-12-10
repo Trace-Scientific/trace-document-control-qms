@@ -1,11 +1,12 @@
 "use client";
 
 import { ReviewDecisionForm } from "./review-decision-form";
+import { ReviewAssignmentActions, type ReviewAssignmentCommand, type ReviewAssignmentResult } from "./review-assignment-actions";
 import { DocumentRevisionAttachment } from "./document-revision-attachment";
 import type { DocumentDetailVersion } from "@/lib/documents/query";
 import { reviewOutcomeMessage } from "../lib/documents/review-outcome-message";
 
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { Icon, type IconName } from "./icon";
 import {
@@ -280,6 +281,7 @@ export function DocumentControlDashboard({
   const [detail, setDetail] = useState<DocumentDetail | null>(null),
     [detailLoading, setDetailLoading] = useState(false),
     [detailError, setDetailError] = useState(""),
+    [reviewAssignmentNotice, setReviewAssignmentNotice] = useState(""),
     [compareId, setCompareId] = useState(""),
     [approvalOpen, setApprovalOpen] = useState(false),
     [showApprovalPassword, setShowApprovalPassword] = useState(false),
@@ -287,6 +289,7 @@ export function DocumentControlDashboard({
     [templates, setTemplates] = useState<WorkflowTemplate[]>([]),
     [templatesError, setTemplatesError] = useState(""),
     [templateStageCount, setTemplateStageCount] = useState(2);
+  const savingReviewAssignment = useRef(false);
   const visible = useMemo(
     () =>
       live
@@ -400,15 +403,17 @@ export function DocumentControlDashboard({
       const body = await response.json().catch(() => null);
       if (!response.ok || !body?.data) {
         setDetailError(body?.error || "Unable to load document detail");
-        return;
+        return false;
       }
       setDetail(body.data);
       setCompareId(
         body.data.versions.find((row: DetailVersion) => row.id !== versionId)
           ?.id || "",
       );
+      return true;
     } catch {
       setDetailError("Unable to load document detail");
+      return false;
     } finally {
       setDetailLoading(false);
     }
@@ -544,31 +549,44 @@ export function DocumentControlDashboard({
       "Successor revision created from the selected controlled version.",
     );
   }
-  async function transferReview(
-    taskId: string,
-    mode: "REASSIGN" | "DELEGATE",
-    selectedReviewerId?: string,
-  ) {
-    if (!detail) return;
-    const newAssigneeUserId = selectedReviewerId,
-      reason = newAssigneeUserId
-        ? window.prompt("Enter the required reason for this transfer")
-        : null;
-    if (!newAssigneeUserId?.trim() || !reason?.trim()) return;
+  async function changeReviewAssignment(taskId: string, command: ReviewAssignmentCommand): Promise<ReviewAssignmentResult> {
+    if (!detail || submitting || savingReviewAssignment.current) {
+      return { status: "rejected", message: "Wait for the current action to finish." };
+    }
+    const revisionId = detail.selected.id;
+    const correction = command.operation === "CORRECT_LAST_REVIEW";
+    const unconfirmed = { status: "check-history", message: "The change could not be confirmed. Reopen the revision and check its review history before retrying." } as const;
+    savingReviewAssignment.current = true;
     setSubmitting(true);
-    const response = await fetch("/api/documents/workflow", {
+    setReviewAssignmentNotice("");
+    try {
+      const response = await fetch("/api/documents/workflow", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ operation: mode, taskId, newAssigneeUserId, reason }),
-      }),
-      body = await response.json().catch(() => null);
-    setSubmitting(false);
-    if (!response.ok) {
-      setDetailError(body?.error || "The reviewer transfer could not be completed.");
-      return;
+        body: JSON.stringify({ taskId, ...command }),
+      });
+      const body = await response.json().catch(() => null);
+      if (!response.ok && response.status >= 400 && response.status < 500 && response.status !== 408) {
+        return { status: "rejected", message: body?.error || "Unable to change the review assignment." };
+      }
+      if (!response.ok || !body || typeof body !== "object" || Array.isArray(body) ||
+        (correction && body.data?.result !== "AWAITING_APPROVAL")) return unconfirmed;
+      setDocumentReload(value => value + 1);
+      const message = correction
+        ? "Review assignment corrected. The designated final approver can now sign."
+        : command.operation === "DELEGATE" ? "Review stage delegated." : "Reviewer reassigned.";
+      const refreshed = await loadDetail(revisionId);
+      setReviewAssignmentNotice(message);
+      if (!refreshed) {
+        return { status: "check-history", message: "The change was saved. Reopen the revision to see the latest assignments." };
+      }
+      return { status: "saved" };
+    } catch {
+      return unconfirmed;
+    } finally {
+      savingReviewAssignment.current = false;
+      setSubmitting(false);
     }
-    await loadDetail(detail.selected.id);
-    setNotice(mode === "DELEGATE" ? "Review stage delegated and audited." : "Review stage reassigned and audited.");
   }
   async function createWorkflowTemplate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -638,27 +656,6 @@ export function DocumentControlDashboard({
     await loadDetail(revisionId);
     setDocumentReload((value) => value + 1);
     setNotice(reviewOutcomeMessage(body.data.result));
-  }
-  async function correctLastReview(taskId: string) {
-    if (!detail || !live?.capabilities.canManageReviews) return;
-    if (!window.confirm("Cancel this outstanding review assignment and activate the existing final approval stage? Completed reviews will be preserved. This action is audited.")) return;
-    const reason = window.prompt("Required correction reason (recorded in the audit trail)");
-    if (!reason?.trim()) return;
-    setSubmitting(true);
-    const response = await fetch("/api/documents/workflow", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ operation: "CORRECT_LAST_REVIEW", taskId, reason: reason.trim() }),
-    });
-    const body = await response.json().catch(() => null);
-    setSubmitting(false);
-    if (!response.ok) {
-      setDetailError(body?.error || "Unable to correct the review assignment.");
-      return;
-    }
-    await loadDetail(detail.selected.id);
-    setDocumentReload((value) => value + 1);
-    setNotice("Review assignment correction audited. The designated final approver can now sign.");
   }
   async function monitorWorkflowOverdue() {
     setSubmitting(true);
@@ -753,6 +750,16 @@ export function DocumentControlDashboard({
       );
     }
   }
+  const revisionAssignments = detail?.assignments.filter(item => item.versionId === detail.selected.id) ?? [];
+  const outstandingReviews = revisionAssignments.filter(item =>
+    item.stepKey.startsWith("REVIEW_") && (item.status === "PENDING" || item.status === "IN_PROGRESS"),
+  );
+  const finalApproval = revisionAssignments.find(item =>
+    item.stepKey === "APPROVAL" && (item.status === "PENDING" || item.status === "IN_PROGRESS"),
+  );
+  const hasAcceptedReview = revisionAssignments.some(item =>
+    item.stepKey.startsWith("REVIEW_") && item.status === "COMPLETED" && item.decision === "ACCEPT",
+  );
   const comparison = detail?.versions.find((row) => row.id === compareId);
   const redline =
     detail && comparison
@@ -1308,10 +1315,12 @@ export function DocumentControlDashboard({
               <button
                 aria-label="Close document detail"
                 onClick={() => {
+                  if (savingReviewAssignment.current) return;
                   setDetail(null);
                   setApprovalOpen(false);
                   setRevisionOpen(false);
                   setDetailError("");
+                  setReviewAssignmentNotice("");
                 }}
               >
                 <Icon name="close" />
@@ -1434,91 +1443,42 @@ export function DocumentControlDashboard({
               </details>}
               <section className="assignment-history">
                 <h3>Revision review history</h3>
-                {detail.assignments
-                  .filter((item) => item.versionId === detail.selected.id)
-                  .map((item) => (
-                    <article key={item.id}>
+                {reviewAssignmentNotice && <div className="notice" role="status">{reviewAssignmentNotice}</div>}
+                {revisionAssignments.map(item => {
+                  const isTechnicalReview = item.stepKey.startsWith("REVIEW_");
+                  const ownActiveReview = Boolean(isTechnicalReview && item.status === "IN_PROGRESS" && live && item.assignee?.id === live.userId);
+                  const canReassign = Boolean(live?.capabilities.canManageReviews && outstandingReviews.includes(item));
+                  const correctionApprover = canReassign && item.status === "IN_PROGRESS" && outstandingReviews.length === 1 &&
+                    hasAcceptedReview && finalApproval?.status === "PENDING" ? finalApproval.assignee?.name : undefined;
+                  const reviewers = detail.reviewers.filter(reviewer =>
+                    reviewer.id !== item.assignee?.id && reviewer.id !== live?.userId && reviewer.id !== finalApproval?.assignee?.id,
+                  );
+                  return <article className="review-assignment" key={`${item.id}:${item.assignee?.id ?? ""}`}>
+                    <div className="review-assignment-summary">
                       <div>
                         <strong>
-                          {item.assignee?.name || "Unassigned workflow task"}
-                          {" · "}
-                          {item.stepKey === "APPROVAL" ? "Final approval" : item.stepKey.startsWith("REVIEW_") ? "Technical review" : item.stepKey}
+                          {item.assignee?.name || "Unassigned workflow task"} · {item.stepKey === "APPROVAL" ? "Final approval" : isTechnicalReview ? "Technical review" : item.stepKey}
                         </strong>
-                        <span>
-                          {item.status.replaceAll("_", " ")} · Due{" "}
-                          {date(item.dueAt)}
-                        </span>
+                        <span>{item.status.replaceAll("_", " ")} · Due {date(item.dueAt)}</span>
                       </div>
-                      <p>
-                        {item.comments ||
-                          item.decision ||
-                          "No reviewer comment recorded."}
-                      </p>
-                      {item.status === "IN_PROGRESS" &&
-                        item.stepKey.startsWith("REVIEW_") &&
-                        item.assignee?.id === live?.userId && (
-                          <div className="review-decisions">
-                            <select
-                              aria-label="Delegate this stage"
-                              defaultValue=""
-                              disabled={submitting}
-                              onChange={(event) => {
-                                if (event.target.value)
-                                  transferReview(item.id, "DELEGATE", event.target.value);
-                                event.target.value = "";
-                              }}
-                            >
-                              <option value="">Delegate…</option>
-                              {detail.reviewers.filter((reviewer) => reviewer.id !== live?.userId).map((reviewer) => <option key={reviewer.id} value={reviewer.id}>{reviewer.name}</option>)}
-                            </select>
-                            <ReviewDecisionForm key={item.id} busy={submitting} onDecide={(decision, comment) => decideReview(item.id, decision, comment)} />
-                          </div>
-                        )}
-                      {["PENDING", "IN_PROGRESS"].includes(item.status) &&
-                        item.stepKey.startsWith("REVIEW_") &&
-                        live?.capabilities.canManageReviews && (
-                          <>
-                          {item.status === "IN_PROGRESS" &&
-                            detail.assignments.some((other) =>
-                              other.versionId === detail.selected.id &&
-                              other.stepKey.startsWith("REVIEW_") &&
-                              other.status === "COMPLETED" &&
-                              other.decision === "ACCEPT"
-                            ) &&
-                            !detail.assignments.some((other) =>
-                              other.versionId === detail.selected.id &&
-                              other.id !== item.id &&
-                              other.stepKey.startsWith("REVIEW_") &&
-                              ["PENDING", "IN_PROGRESS"].includes(other.status)
-                            ) && (
-                              <button disabled={submitting} onClick={() => correctLastReview(item.id)}>
-                                Correct mistaken final review stage
-                              </button>
-                            )}
-                          <select
-                            aria-label="Reassign reviewer"
-                            defaultValue=""
-                            disabled={submitting}
-                            onChange={(event) => {
-                              if (event.target.value)
-                                transferReview(item.id, "REASSIGN", event.target.value);
-                              event.target.value = "";
-                            }}
-                          >
-                            <option value="">Reassign…</option>
-                            {detail.reviewers.filter((reviewer) => reviewer.id !== item.assignee?.id).map((reviewer) => <option key={reviewer.id} value={reviewer.id}>{reviewer.name}</option>)}
-                          </select>
-                          </>
-                        )}
-                    </article>
-                  ))}
-                {!detail.assignments.some(
-                  (item) => item.versionId === detail.selected.id,
-                ) && (
-                  <div className="comparison-empty">
-                    No review assignment exists for this revision.
-                  </div>
-                )}
+                      <p>{item.comments || item.decision || "No reviewer comment recorded."}</p>
+                    </div>
+                    {ownActiveReview && <div className="review-decisions">
+                      <ReviewDecisionForm busy={submitting} onDecide={(decision, comment) => decideReview(item.id, decision, comment)} />
+                    </div>}
+                    {(ownActiveReview || canReassign) && <ReviewAssignmentActions
+                      canDelegate={Boolean(ownActiveReview && live?.capabilities.canReviewDocuments)}
+                      canReassign={canReassign}
+                      correctionApprover={correctionApprover}
+                      reviewers={reviewers}
+                      busy={submitting}
+                      onSubmit={command => changeReviewAssignment(item.id, command)}
+                    />}
+                  </article>;
+                })}
+                {revisionAssignments.length === 0 && <div className="comparison-empty">
+                  No review assignment exists for this revision.
+                </div>}
               </section>
               {detail.selected.status === "APPROVED" && <div className="notice"><strong>{detail.selected.effectiveAt ? "Scheduled for release" : "Approved — awaiting controlled release"}</strong><p>{detail.selected.effectiveAt ? `Scheduled effective date: ${new Date(detail.selected.effectiveAt).toLocaleString()}` : "Making this revision effective releases it for operational use and supersedes any prior current revision. Employee acknowledgment distribution is a separate action."}</p></div>}
               {detail.selected.status === "EFFECTIVE" && <div className="notice"><strong>Effective controlled revision</strong><p>Effective: {detail.selected.effectiveAt ? new Date(detail.selected.effectiveAt).toLocaleString() : "Date not recorded"}. Use acknowledgment distribution for required employee read-and-understand assignments.</p></div>}
