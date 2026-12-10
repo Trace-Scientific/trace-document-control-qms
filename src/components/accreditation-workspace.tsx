@@ -71,6 +71,7 @@ function Field({ name, maxLength, children, multiline }: {
 
 export function AccreditationWorkspace({ initialAuditId }: { initialAuditId?: string } = {}) {
   const [revision, setRevision] = useState(0);
+  const [section, setSection] = useState<"audits" | "programs">("audits");
   const [programId, setProgramId] = useState("");
   const [auditId, setAuditId] = useState(initialAuditId ?? "");
   const [requirementId, setRequirementId] = useState("");
@@ -115,6 +116,12 @@ export function AccreditationWorkspace({ initialAuditId }: { initialAuditId?: st
   };
 
   const permissions = work.data?.permissions;
+  const showAudits = Boolean(permissions?.auditRead);
+  const showPrograms = Boolean(permissions?.programRead || permissions?.evidenceRead);
+  const activeSection = !showAudits ? "programs" : !showPrograms ? "audits" : section;
+  const audits = work.data?.audits ?? [];
+  const activeAudits = audits.filter(audit => audit.status === "IN_PROGRESS" || audit.status === "PLANNED");
+  const historicalAudits = audits.filter(audit => audit.status === "COMPLETED" || audit.status === "CANCELLED");
   return <div className="client-billing-center">
     <h2>Audits and accreditation evidence</h2>
     <button type="button" disabled={locked} onClick={() => {
@@ -124,7 +131,15 @@ export function AccreditationWorkspace({ initialAuditId }: { initialAuditId?: st
     {notice && <p role="status">{notice}</p>}
     {error && <p role="alert">{error}</p>}
     {work.data && permissions && <>
-      {(permissions.programRead || permissions.evidenceRead) && <section>
+      {showAudits && showPrograms && <nav className="section-nav" aria-label="Audit workspace sections">
+        <button type="button" aria-current={activeSection === "audits" ? "page" : undefined}
+          className={activeSection === "audits" ? "active" : ""} disabled={locked}
+          onClick={() => { setSection("audits"); setError(""); setNotice(""); }}>Audits</button>
+        <button type="button" aria-current={activeSection === "programs" ? "page" : undefined}
+          className={activeSection === "programs" ? "active" : ""} disabled={locked}
+          onClick={() => { setSection("programs"); setError(""); setNotice(""); }}>Accreditation programs</button>
+      </nav>}
+      {showPrograms && activeSection === "programs" && <section>
         <h3>Accreditation programs</h3>
         {work.data.programs.length ? <label>Program
           <select value={selectedProgram?.id ?? ""} disabled={locked} onChange={event => {
@@ -138,7 +153,7 @@ export function AccreditationWorkspace({ initialAuditId }: { initialAuditId?: st
         </label> : <p>No accreditation programs have been recorded.</p>}
         {selectedProgram && <ProgramRecord program={selectedProgram} requirementId={requirementId}
           onSelect={setRequirementId} revision={revision} permissions={permissions} locked={locked} save={save} />}
-        {permissions.programRead && permissions.programManage && <details><summary>Create an accreditation program</summary>
+        {permissions.programRead && permissions.programManage && <details className="workspace-disclosure"><summary>Create an accreditation program</summary>
           <form onSubmit={event => save(event, "create-program", "Accreditation program created.")}>
             <fieldset disabled={locked}><legend>Program details</legend>
               <Field name="programCode" maxLength={120}>Program code</Field>
@@ -149,19 +164,26 @@ export function AccreditationWorkspace({ initialAuditId }: { initialAuditId?: st
           </form>
         </details>}
       </section>}
-      {permissions.auditRead && <section>
+      {showAudits && activeSection === "audits" && <section>
         <h3>Audits</h3>
         {work.data.audits.length ? <label>Audit
           <select value={selectedAudit?.id ?? ""} disabled={locked} onChange={event => setAuditId(event.target.value)}>
             <option value="">Select an audit</option>
-            {work.data.audits.map(audit => <option key={audit.id} value={audit.id}>
-              {audit.auditNumber} · {audit.title} · {statuses[audit.status]}
-            </option>)}
+            {activeAudits.length > 0 && <optgroup label="Planned and in progress">
+              {activeAudits.map(audit => <option key={audit.id} value={audit.id}>
+                {audit.auditNumber} · {audit.title} · {statuses[audit.status]}
+              </option>)}
+            </optgroup>}
+            {historicalAudits.length > 0 && <optgroup label="Completed and cancelled">
+              {historicalAudits.map(audit => <option key={audit.id} value={audit.id}>
+                {audit.auditNumber} · {audit.title} · {statuses[audit.status]}
+              </option>)}
+            </optgroup>}
           </select>
         </label> : <p>No audits have been scheduled.</p>}
         {selectedAudit && <AuditDetails auditId={selectedAudit.id} revision={revision}
           locked={locked} canManage={permissions.auditManage} save={save} />}
-        {permissions.auditManage && <details><summary>Schedule an audit</summary>
+        {permissions.auditManage && <details className="workspace-disclosure"><summary>Schedule an audit</summary>
           <form onSubmit={event => save(event, "create-audit", "Audit created.")}>
             <fieldset disabled={locked}><legend>Audit details</legend>
               <Field name="auditNumber" maxLength={120}>Audit number</Field>
@@ -232,7 +254,7 @@ function ProgramRecord({ program, requirementId, onSelect, revision, permissions
         canManage={permissions.evidenceManage} locked={selectionLocked} save={save} /></>}
     </section>}
     {program.status === "ACTIVE" && permissions.programRead && permissions.programManage &&
-      <details><summary>Add a requirement</summary>
+      <details className="workspace-disclosure"><summary>Add a requirement</summary>
         <form onSubmit={event => save(event, "add-requirement", "Requirement added.", { fields: { accreditationProgramId: program.id } })}>
           <fieldset disabled={selectionLocked}><legend>Requirement details</legend>
             <Field name="requirementCode" maxLength={120}>Requirement code</Field>
@@ -269,7 +291,7 @@ function EvidenceRecord({ requirementId, revision, canManage, locked, save }: {
         <p>{item.rationale}</p>
       </li>)}</ul> : <p>No internal assessment has been recorded.</p>}
       {canManage && <>
-        <details><summary>Map supporting evidence</summary>
+        <details className="workspace-disclosure"><summary>Map supporting evidence</summary>
           <form key={"evidence-" + revision} onSubmit={event => {
             if (pending) { event.preventDefault(); return; }
             void save(event, "add-evidence", "Evidence mapped.", options);
@@ -288,7 +310,7 @@ function EvidenceRecord({ requirementId, revision, canManage, locked, save }: {
             </fieldset>
           </form>
         </details>
-        <details><summary>Record an internal assessment</summary>
+        <details className="workspace-disclosure"><summary>Record an internal assessment</summary>
           <form onSubmit={event => save(event, "assess-requirement", "Internal assessment recorded.", options)}>
             <fieldset disabled={locked || record.loading}><legend>Internal assessment</legend>
               <label>Outcome<select name="outcome" required>
@@ -312,10 +334,12 @@ function AuditDetails({ auditId, revision, locked, canManage, save }: {
   const record = useRecords<AuditRecord>(auditEndpoint + "?auditId=" + encodeURIComponent(auditId), revision);
   const audit = record.data;
   if (!audit) return <LoadState loading={record.loading} error={record.error} />;
-  const hasOpen = audit.findings.some(finding => finding.status !== "CLOSED");
+  const activeFindings = audit.findings.filter(finding => finding.status !== "CLOSED")
+    .sort((left, right) => findingSeverities.indexOf(right.severity) - findingSeverities.indexOf(left.severity));
+  const closedFindings = audit.findings.filter(finding => finding.status === "CLOSED");
+  const hasOpen = activeFindings.length > 0;
   const disabled = locked || record.loading;
   const changeAudit = { IN_PROGRESS: "Start audit", COMPLETED: "Complete audit", CANCELLED: "Cancel audit" };
-  const changeFinding = { OPEN: "Return to open", UNDER_REVIEW: "Begin finding review", CLOSED: "Close finding" };
   return <section>
     <h4>{audit.auditNumber} · {audit.title}</h4>
     <p>{statuses[audit.status]}{audit.programName && <> · {audit.programName}</>}</p>
@@ -323,17 +347,16 @@ function AuditDetails({ auditId, revision, locked, canManage, save }: {
     <p>{audit.scope}</p>
     <LoadState loading={record.loading} error={record.error} />
     <h5>Findings</h5>
-    {audit.findings.length ? <ul>{audit.findings.map(finding => <li key={finding.id}>
-      <strong>{finding.findingNumber} · {severities[finding.severity]} · {statuses[finding.status]}</strong>
-      {finding.requirementCode && <p>Requirement {finding.requirementCode}</p>}
-      <p>{finding.description}</p>
-      {canManage && allowedFindingTransitions(finding.status).map(toStatus => <ReasonAction key={toStatus}
-        locked={disabled} label={changeFinding[toStatus]} onSubmit={event => save(event, "transition-finding", "Finding status updated.", {
-          fields: { auditFindingId: finding.id, toStatus },
-        })} />)}
-      <History label="Finding status history" entries={finding.history} />
-    </li>)}</ul> : <p>No findings have been recorded.</p>}
-    {canManage && audit.status === "IN_PROGRESS" && <details><summary>Record an audit finding</summary>
+    {hasOpen ? <ul>{activeFindings.map(finding => (
+      <AuditFinding key={finding.id} finding={finding} canManage={canManage} locked={disabled} save={save} />
+    ))}</ul> : <p>{closedFindings.length > 0 ? "No open findings." : "No findings have been recorded."}</p>}
+    {closedFindings.length > 0 && <details className="workspace-disclosure">
+      <summary>Closed findings ({closedFindings.length})</summary>
+      <div className="workspace-disclosure-content"><ul>{closedFindings.map(finding => (
+        <AuditFinding key={finding.id} finding={finding} canManage={canManage} locked={disabled} save={save} />
+      ))}</ul></div>
+    </details>}
+    {canManage && audit.status === "IN_PROGRESS" && <details className="workspace-disclosure"><summary>Record an audit finding</summary>
       <form onSubmit={event => save(event, "add-finding", "Finding recorded.", { fields: { auditId } })}>
         <fieldset disabled={disabled}><legend>Finding details</legend>
           <Field name="findingNumber" maxLength={120}>Finding number</Field>
@@ -360,10 +383,41 @@ function AuditDetails({ auditId, revision, locked, canManage, save }: {
   </section>;
 }
 
+const findingTransitionLabels = { OPEN: "Return to open", UNDER_REVIEW: "Begin finding review", CLOSED: "Close finding" };
+
+function AuditFinding({ finding, canManage, locked, save }: {
+  finding: AuditRecord["findings"][number]; canManage: boolean; locked: boolean; save: Save;
+}) {
+  const transitions = allowedFindingTransitions(finding.status);
+  return <li>
+    <strong>{finding.findingNumber} · {severities[finding.severity]} · {statuses[finding.status]}</strong>
+    {finding.requirementCode && <p>Requirement {finding.requirementCode}</p>}
+    <p>{finding.description}</p>
+    {canManage && transitions.length > 0 && <details className="workspace-disclosure">
+      <summary>Update finding status</summary>
+      <div className="workspace-disclosure-content">
+        <form onSubmit={event => save(event, "transition-finding", "Finding status updated.", {
+          fields: { auditFindingId: finding.id },
+        })}>
+          <fieldset disabled={locked}>
+            <label>Status change<select required name="toStatus" defaultValue="">
+              <option value="" disabled>Choose a status change</option>
+              {transitions.map(transition => <option key={transition} value={transition}>{findingTransitionLabels[transition]}</option>)}
+            </select></label>
+            <Field name="reason" maxLength={2000} multiline>Reason</Field>
+            <button>Save finding status</button>
+          </fieldset>
+        </form>
+      </div>
+    </details>}
+    <History label="Finding status history" entries={finding.history} />
+  </li>;
+}
+
 function ReasonAction({ label, locked, onSubmit }: {
   label: string; locked: boolean; onSubmit: (event: FormEvent<HTMLFormElement>) => Promise<void>;
 }) {
-  return <details><summary>{label}</summary><form onSubmit={onSubmit}>
+  return <details className="workspace-disclosure"><summary>{label}</summary><form onSubmit={onSubmit}>
     <fieldset disabled={locked}><legend>{label}</legend>
       <Field name="reason" maxLength={2000} multiline>Reason</Field>
       <button>{label}</button>
@@ -375,7 +429,7 @@ function History({ label, entries }: {
   label: string; entries: { id: string; status: keyof typeof statuses; reason: string; recordedAt: string }[];
 }) {
   if (!entries.length) return null;
-  return <details><summary>{label}</summary><ul>{entries.map(entry => <li key={entry.id}>
+  return <details className="workspace-disclosure"><summary>{label}</summary><ul>{entries.map(entry => <li key={entry.id}>
     <time dateTime={entry.recordedAt}>{time(entry.recordedAt)}</time> · {statuses[entry.status]} · {entry.reason}
   </li>)}</ul></details>;
 }
