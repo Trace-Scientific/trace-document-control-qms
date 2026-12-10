@@ -11,7 +11,7 @@ Approved development scope; not a release or deployment authorization.
 - Payment history, credits, adjustments and reversals; never silently remove historical ledger events.
 - Downloadable invoices, receipts and account statements with server-side authorization on every download.
 - **Full statement CSV** exports the entire selected date range in UTC order. It records the organization, actor, date range and transaction count in the audit log. Periods above 10,000 transactions require shorter date ranges. Page downloads are available in CSV, print and PDF.
-- In **Financial history**, use an invoice's **Actions** menu to view its payments or credits. Select the invoice number in either list to return to the invoice. The **Invoice status** control shows any applied status when collapsed.
+- In **Financial history**, use an invoice's **Actions** menu to view its payments or credits. Select the invoice number in either list to return to the invoice. **Filters** shows the applied status and date range when collapsed. Dates refer to invoice issue, payment receipt, or credit posting and include both selected UTC calendar days.
 - Subscription package, licensed modules, user capacity, renewal and next scheduled billing date when known.
 - In **Subscription → Module access**, compare plan inclusion and current access in one row per module. Plan inclusion appears when a current contract is confirmed.
 - Billing contact management, separately authorized from financial read access.

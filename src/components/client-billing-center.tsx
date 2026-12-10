@@ -19,6 +19,7 @@ const transactionTypes = [
 ] as const;
 type Kind = typeof transactionTypes[number][0];
 type InvoiceScope = { currency: string; agingBucket?: ClientAgingBucket };
+const emptyDates = { start: "", end: "" };
 const invoiceStatuses = [
   ["OPEN", "Open"], ["PARTIAL", "Partially settled"], ["PAID", "Paid"], ["OVERDUE", "Overdue"],
   ["CREDITED", "Credited"], ["SETTLED", "Settled"], ["NO_BALANCE", "No balance"], ["VOIDED", "Voided"],
@@ -48,6 +49,9 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
  const [numberDraft,setNumberDraft]=useState("");
  const [number,setNumber]=useState("");
  const [status,setStatus]=useState("");
+ const [dates, setDates] = useState(emptyDates);
+ const [draftDates, setDraftDates] = useState(emptyDates);
+ const [dateError, setDateError] = useState("");
  const [invoiceScope, setInvoiceScope] = useState<InvoiceScope | null>(null);
  const [history,setHistory]=useState<History|null>(null);
  const [historyError,setHistoryError]=useState("");
@@ -61,6 +65,8 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
    if(!historyOpened)return;
    const c=new AbortController();
    const params = new URLSearchParams({ kind, page: String(page), ...(number ? { number } : {}) });
+   if (dates.start) params.set("start", dates.start);
+   if (dates.end) params.set("end", dates.end);
    if (kind === "INVOICES") {
      if (status) params.set("status", status);
      if (invoiceScope) {
@@ -71,7 +77,7 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
    read<History>("/api/billing/history?" + params,c.signal)
      .then(v=>{if(!c.signal.aborted)setHistory(v);}).catch(e=>{if(!c.signal.aborted)setHistoryError(e.message);});
    return()=>c.abort();
- },[historyOpened,kind,page,number,status,invoiceScope]);
+ },[historyOpened,kind,page,number,status,invoiceScope,dates]);
  useEffect(() => {
    if (section === "history" && focusHistory.current) {
      focusHistory.current = false;
@@ -85,10 +91,13 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
  function navigate(nextKind:Kind,nextPage:number){if(nextKind===kind&&nextPage===page)return;setHistory(null);setHistoryError("");if(nextKind!==kind){setStatus("");setInvoiceScope(null);}setKind(nextKind);setPage(nextPage);}
  function showInvoiceActivity(nextKind: Kind, nextNumber: string, nextStatus = "", nextScope: InvoiceScope | null = null) {
    const scopeChanged = nextScope?.currency !== invoiceScope?.currency || nextScope?.agingBucket !== invoiceScope?.agingBucket;
-   if (kind !== nextKind || status !== nextStatus || page !== 1 || number !== nextNumber || scopeChanged) {
+   if (kind !== nextKind || status !== nextStatus || page !== 1 || number !== nextNumber || scopeChanged || dates.start || dates.end) {
      setHistory(null);
      setHistoryError("");
    }
+   if (dates.start || dates.end) setDates(emptyDates);
+   setDraftDates(emptyDates);
+   setDateError("");
    setKind(nextKind);
    setStatus(nextStatus);
    if (scopeChanged) setInvoiceScope(nextScope);
@@ -110,6 +119,9 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
      : status === "OVERDUE" ? "No overdue invoices match."
        : `No ${transactionLabel} on this page.`;
  const agingLabel = clientAgingBuckets.find(bucket => bucket.key === invoiceScope?.agingBucket)?.label;
+ const dateLabel = dates.start && dates.end ? `${dates.start} to ${dates.end} (UTC)`
+   : dates.start ? `From ${dates.start} (UTC)` : dates.end ? `Through ${dates.end} (UTC)` : "";
+ const hasFilters = Boolean(number || status || invoiceScope || dateLabel);
  const hasDocuments = kind !== "CREDITS";
  const availableSections = sections.filter(([value]) => value === "settings" ? canOpenSettings : canRead);
  const settingsLabel = canEditContacts && canManagePayment ? "Settings"
@@ -190,23 +202,26 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
           <label>Invoice number <input ref={numberInput} value={numberDraft} onChange={event => setNumberDraft(event.target.value)}
             pattern="[0-9]{1,19}" maxLength={19} inputMode="numeric" /></label>
           <button type="submit">Search</button>
-          {(numberDraft || number || status || invoiceScope) && <button type="button" onClick={() => {
+          {(numberDraft || hasFilters || draftDates.start || draftDates.end || dateError) && <button type="button" onClick={() => {
             setNumberDraft("");
-            if (number || status || invoiceScope) {
+            setDraftDates(emptyDates);
+            setDateError("");
+            if (hasFilters) {
               setHistory(null);
               setHistoryError("");
               setNumber("");
               setStatus("");
               setInvoiceScope(null);
+              setDates(emptyDates);
               setPage(1);
             }
             numberInput.current?.focus();
           }}>Clear filters</button>}
         </form>
-        {isInvoiceHistory && <details className="workspace-disclosure">
-          <summary>Invoice status{activeStatus && ` · ${activeStatus}`}</summary>
+        <details className="workspace-disclosure">
+          <summary>Filters{activeStatus && ` · ${activeStatus}`}{dateLabel && ` · ${dateLabel}`}</summary>
           <div className="workspace-disclosure-content">
-            <label>Status <select value={status} onChange={event => {
+            {isInvoiceHistory && <label>Invoice status <select value={status} onChange={event => {
               setHistory(null);
               setHistoryError("");
               setStatus(event.target.value);
@@ -214,9 +229,32 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
             }}>
               <option value="">All statuses</option>
               {invoiceStatuses.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-            </select></label>
+            </select></label>}
+            <form onSubmit={event => {
+              event.preventDefault();
+              if (draftDates.start && draftDates.end && draftDates.start > draftDates.end) {
+                setDateError("Enter an end date on or after the start date.");
+                return;
+              }
+              if (draftDates.start === dates.start && draftDates.end === dates.end) return;
+              setHistory(null);
+              setHistoryError("");
+              setDates(draftDates);
+              setPage(1);
+            }}>
+              <label>From date (UTC) <input type="date" max="9999-12-31" value={draftDates.start} onChange={event => {
+                setDraftDates({ ...draftDates, start: event.target.value });
+                setDateError("");
+              }} /></label>
+              <label>Through date (UTC) <input type="date" max="9999-12-31" value={draftDates.end} onChange={event => {
+                setDraftDates({ ...draftDates, end: event.target.value });
+                setDateError("");
+              }} /></label>
+              <button type="submit">Apply dates</button>
+            </form>
+            {dateError && <p role="alert">{dateError}</p>}
           </div>
-        </details>}
+        </details>
         {historyError ? <p role="alert">{historyError}</p> : history === null ? <p role="status">Loading history…</p> :
           history.rows.length === 0 ? <p>{emptyHistory}</p> :
           <div className="table-wrap">

@@ -675,8 +675,12 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       UPDATE "CommercialInvoice" SET "status"='ISSUED', "issuedAt"=now()-interval '60 days', "dueAt"=now()-interval '45 days'
       WHERE "id"=${eur}::uuid
     `;
+    const receivedAt = new Date(Date.now() - 86400000);
+    receivedAt.setUTCHours(23, 59, 59, 999);
+    const receivedDay = receivedAt.toISOString().slice(0, 10);
+    const followingDay = new Date(receivedAt.getTime() + 1).toISOString().slice(0, 10);
     const payment = await service.recordInvoicePayment(reviewer, {
-      invoiceId: usd.id, amountCents: 11000, method: "ACH", receivedAt: new Date(), reference: "payment-1", reason,
+      invoiceId: usd.id, amountCents: 11000, method: "ACH", receivedAt, reference: "payment-1", reason,
     });
     const credit = await service.recordInvoiceCredit(reviewer, { invoiceId: usd.id, amountCents: 4000, reference: "credit-1", reason });
     const balances = () => overview(req("/overview", customerAccountId)).then(r => data<{ balances: Record<string, unknown>[] }>(r, 200));
@@ -697,6 +701,12 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(await historyRows("currency=EUR&status=OVERDUE")).toMatchObject([{ id: eur, remainingCents: "20000" }]);
     expect(await historyRows("currency=USD&status=OVERDUE")).toEqual([]);
     expect(await historyRows("currency=EUR&status=OVERDUE", other.customerAccountId)).toEqual([]);
+    expect(await historyRows(`kind=INVOICES&end=${receivedDay}`)).toMatchObject([{ id: eur }]);
+    expect(await historyRows(`kind=PAYMENTS&start=${receivedDay}&end=${receivedDay}`)).toMatchObject([{ id: payment.id }]);
+    expect(await historyRows(`kind=PAYMENTS&start=${followingDay}`)).toEqual([]);
+    expect(await historyRows(`kind=CREDITS&start=${followingDay}`)).toMatchObject([{ id: credit.id }]);
+    expect(await historyRows(`kind=CREDITS&end=${receivedDay}`)).toEqual([]);
+    expect(await historyRows(`kind=PAYMENTS&end=${receivedDay}`, other.customerAccountId)).toEqual([]);
     const invoiceActivity = (kind: string, number = usd.invoiceNumber, actor?: string) =>
       historyRows(`kind=${kind}&number=${number}`, actor);
     expect(await invoiceActivity("INVOICES")).toMatchObject([{ id: usd.id }]);

@@ -4,6 +4,8 @@ import { Prisma } from "@prisma/client";
 import { withClientBillingScope } from "./client-authorization";
 import { clientAgingBuckets } from "./client-aging-buckets";
 
+const utcDate = z.iso.date().refine(value => !value.startsWith("0000"));
+
 export const historyInput = z.object({
  page: z.coerce.number().int().min(1).max(10000).default(1),
  invoiceId: z.string().uuid().optional(),
@@ -12,9 +14,19 @@ export const historyInput = z.object({
  status: z.enum(["OPEN", "PARTIAL", "PAID", "CREDITED", "SETTLED", "NO_BALANCE", "VOIDED", "OVERDUE"]).optional(),
  currency: z.string().regex(/^[A-Z]{3}$/).optional(),
  agingBucket: z.enum(clientAgingBuckets.map(bucket => bucket.key)).optional(),
+ start: utcDate.optional(),
+ end: utcDate.optional(),
 }).strict()
  .refine(v => v.kind === "INVOICES" || (!v.status && !v.agingBucket && !v.currency), { message: "Filters require invoice history" })
- .refine(v => !v.agingBucket || Boolean(v.currency), { message: "Aging filter requires a currency" });
+ .refine(v => !v.agingBucket || Boolean(v.currency), { message: "Aging filter requires a currency" })
+ .refine(v => !v.start || !v.end || v.start <= v.end, { message: "End date must be on or after start date" });
+
+function historyDateFilter(column: Prisma.Sql, { start, end }: Pick<z.infer<typeof historyInput>, "start" | "end">) {
+ return Prisma.sql`
+   ${start ? Prisma.sql`AND ${column} >= (${start}::date::timestamp AT TIME ZONE 'UTC')` : Prisma.empty}
+   ${end ? Prisma.sql`AND ${column} < ((${end}::date + 1)::timestamp AT TIME ZONE 'UTC')` : Prisma.empty}
+ `;
+}
 export async function getClientBillingHistory(request:NextRequest,input:z.infer<typeof historyInput>){
  const v=historyInput.parse(input);
  return withClientBillingScope(request,"billing.read",async(tx,scope)=>{
@@ -22,15 +34,16 @@ export async function getClientBillingHistory(request:NextRequest,input:z.infer<
  const offset=(v.page-1)*50;
  if(v.kind==="PAYMENTS"||v.kind==="CREDITS"){
  const payment=v.kind==="PAYMENTS";
+ const transactionDate = payment ? Prisma.sql`t."receivedAt"` : Prisma.sql`t."createdAt"`;
  const rows=await tx.$queryRaw<Array<Record<string,unknown>>>(Prisma.sql`
  SELECT t."id",i."id" AS "invoiceId",i."invoiceNumber"::text AS "invoiceNumber",i."currency",t."amountCents",
- ${payment?Prisma.sql`t."receivedAt"`:Prisma.sql`t."createdAt"`} AS "transactionAt",
+ ${transactionDate} AS "transactionAt",
  ${payment?Prisma.sql`t."method"`:Prisma.sql`NULL::text`} AS "method",
  r."createdAt" AS "reversedAt"
  FROM ${payment?Prisma.sql`"CommercialPayment"`:Prisma.sql`"CommercialInvoiceCredit"`} t
  JOIN "CommercialInvoice" i ON i."id"=t."invoiceId"
  LEFT JOIN ${payment?Prisma.sql`"CommercialPaymentReversal" r ON r."paymentId"=t."id"`:Prisma.sql`"CommercialCreditReversal" r ON r."creditId"=t."id"`}
- WHERE ${filter}
+ WHERE ${filter} ${historyDateFilter(transactionDate, v)}
  ORDER BY "transactionAt" DESC,t."id" DESC LIMIT 51 OFFSET ${offset}
  `);
  return {kind:v.kind,page:v.page,rows:rows.slice(0,50),hasMore:rows.length>50};
@@ -45,7 +58,7 @@ export async function getClientBillingHistory(request:NextRequest,input:z.infer<
  (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date - (i."dueAt" AT TIME ZONE 'UTC')::date AS days,
  COALESCE((SELECT SUM(p."amountCents") FROM "CommercialPayment" p WHERE p."invoiceId"=i."id" AND NOT EXISTS(SELECT 1 FROM "CommercialPaymentReversal" r WHERE r."paymentId"=p."id")),0) AS paid,
  COALESCE((SELECT SUM(c."amountCents") FROM "CommercialInvoiceCredit" c WHERE c."invoiceId"=i."id" AND NOT EXISTS(SELECT 1 FROM "CommercialCreditReversal" r WHERE r."creditId"=c."id")),0) AS credits
- FROM "CommercialInvoice" i WHERE ${filter}
+ FROM "CommercialInvoice" i WHERE ${filter} ${historyDateFilter(Prisma.sql`i."issuedAt"`, v)}
  
  ), balances AS (SELECT *,CASE WHEN "status"='VOIDED' THEN 0 ELSE "baseAmountCents"-paid-credits END AS remaining FROM invoices)
  , classified AS (SELECT "id","invoiceNumber","currency","baseAmountCents","status","issuedAt","dueAt","voidedAt","periodStartsAt","periodEndsAt",
