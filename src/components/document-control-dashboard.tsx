@@ -294,7 +294,11 @@ export function DocumentControlDashboard({
   const [uploadFocusRequest, setUploadFocusRequest] = useState(0);
   const [draftError, setDraftError] = useState("");
   const [draftNeedsRefresh, setDraftNeedsRefresh] = useState(false);
+  const [attachmentDraft, setAttachmentDraft] = useState<Pick<DetailVersion, "id" | "documentNumber" | "title" | "revisionLabel"> | null>(null);
   const uploadInput = useRef<HTMLInputElement>(null);
+  const draftEditor = useRef<HTMLFormElement>(null);
+  const detailHeading = useRef<HTMLHeadingElement>(null);
+  const returningToDraft = useRef(false);
   const addDocumentMenu = useRef<HTMLDetailsElement>(null);
   const savingDraft = useRef(false);
   const savingReviewAssignment = useRef(false);
@@ -302,6 +306,12 @@ export function DocumentControlDashboard({
   useEffect(() => {
     if (uploadFocusRequest) uploadInput.current?.focus();
   }, [uploadFocusRequest]);
+  useEffect(() => {
+    if (detail && documentSection === "library" && returningToDraft.current) {
+      returningToDraft.current = false;
+      detailHeading.current?.focus();
+    }
+  }, [detail, documentSection]);
   const visible = useMemo(
     () =>
       live
@@ -466,6 +476,34 @@ export function DocumentControlDashboard({
       command === "MAKE_EFFECTIVE" ? "Revision made effective. Use acknowledgment distribution to assign employees who must read it." : "Document submitted with audit evidence.",
     );
   }
+  function openFilesForDraft() {
+    if (!detail || submitting || detail.selected.status !== "DRAFT") return;
+    const fields = draftEditor.current && new FormData(draftEditor.current);
+    if (fields && (fields.get("detailContent") !== (detail.selected.contentText ?? "") ||
+      fields.get("detailSummary") !== detail.selected.changeSummary)) {
+      setDetailError("Save your draft edits before opening controlled files.");
+      return;
+    }
+    setAttachmentDraft(detail.selected);
+    setDocumentSection("files");
+    setDetail(null);
+    setDetailError("");
+    setUploadFocusRequest(value => value + 1);
+  }
+
+  async function returnToAttachmentDraft(versionId: string) {
+    if (returningToDraft.current || detailLoading) return;
+    returningToDraft.current = true;
+    if (!await loadDetail(versionId)) {
+      returningToDraft.current = false;
+      setNotice("Unable to reopen the draft. Try returning again.");
+      return;
+    }
+    setNotice("");
+    setAttachmentDraft(null);
+    setDocumentSection("library");
+  }
+
   async function saveDraft(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!detail) return;
@@ -990,6 +1028,7 @@ export function DocumentControlDashboard({
                   }}>Write a draft</button>
                   {live.capabilities.canReadDocuments && <button type="button" onClick={() => {
                     if (addDocumentMenu.current) addDocumentMenu.current.open = false;
+                    setAttachmentDraft(null);
                     setDocumentSection("files");
                     setUploadFocusRequest(value => value + 1);
                   }}>Upload a file</button>}
@@ -1066,9 +1105,13 @@ export function DocumentControlDashboard({
           {view === "Documents" && (
             <>
             {live?.capabilities.canReadDocuments && <>
-              <DocumentsContentTabs section={documentSection} onSelect={setDocumentSection} />
+              <DocumentsContentTabs section={documentSection} onSelect={section => {
+                if (section === "library") setAttachmentDraft(null);
+                setDocumentSection(section);
+              }} />
               <ControlledFiles canCreate={live.capabilities.canCreateDocuments} hidden={documentSection !== "files"}
-                uploadInputRef={uploadInput} draftRevision={documentReload} />
+                uploadInputRef={uploadInput} draftRevision={documentReload}
+                targetDraft={attachmentDraft} onReturnToDraft={returnToAttachmentDraft} />
             </>}
             <section className="panel documents-panel" hidden={documentSection === "files" && Boolean(live?.capabilities.canReadDocuments)}>
               <div className="panel-header">
@@ -1357,7 +1400,7 @@ export function DocumentControlDashboard({
                   <Icon name="file" />
                 </span>
                 <div>
-                  <h2 id="detail-title">{detail.selected.title}</h2>
+                  <h2 id="detail-title" ref={detailHeading} tabIndex={-1}>{detail.selected.title}</h2>
                   <p>
                     {detail.selected.documentNumber} · {detail.selected.type} ·
                     Version {detail.selected.revisionLabel}
@@ -1396,6 +1439,7 @@ export function DocumentControlDashboard({
               live?.capabilities.canCreateDocuments ? (
                 <form
                   className="detail-edit"
+                  ref={draftEditor}
                   key={`${detail.selected.id}-${detail.selected.lockVersion}`}
                   onSubmit={saveDraft}
                 >
@@ -1438,6 +1482,9 @@ export function DocumentControlDashboard({
                 </section>
               )}
               <DocumentRevisionAttachment key={detail.selected.id} file={detail.selected.file} />
+              {detail.selected.status === "DRAFT" && !detail.selected.file && live?.capabilities.canReadDocuments &&
+                live.capabilities.canCreateDocuments && <button type="button" className="secondary-button"
+                  disabled={submitting || detailLoading} onClick={openFilesForDraft}>Attach controlled file</button>}
               {detail.versions.some(row => row.id !== detail.selected.id) && <details key={detail.selected.id} className="workspace-disclosure">
                 <summary>Compare versions</summary>
                 <div className="comparison workspace-disclosure-content">
