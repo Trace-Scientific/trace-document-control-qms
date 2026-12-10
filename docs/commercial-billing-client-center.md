@@ -11,6 +11,7 @@ Approved development scope; not a release or deployment authorization.
 - Downloadable invoices, receipts and account statements with server-side authorization on every download.
 - In **Financial history**, use an invoice's **Actions** menu to view its payments or credits. Select the invoice number in either list to return to the invoice. The **Invoice status** control shows any applied status when collapsed.
 - Subscription package, licensed modules, user capacity, renewal and next scheduled billing date when known.
+- In **Subscription → Module access**, compare plan inclusion and current access in one row per module. Plan inclusion appears when a current contract is confirmed.
 - Billing contact management, separately authorized from financial read access.
 - Billing contacts open first for users with both settings permissions. Expand **Payment settings** to check payment availability. If a contact save conflicts with another edit, the draft stays visible until the user confirms a reload and the latest contacts load successfully.
 - Online payments, automatic payment enrollment and reminders: separate provider configuration and acceptance; no live charges or messages by default.

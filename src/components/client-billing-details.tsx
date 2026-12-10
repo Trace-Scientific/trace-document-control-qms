@@ -28,6 +28,10 @@ export function ClientSubscriptionPanel() {
   </section>;
 
   const { subscription, usage, amendments, effectiveModules } = data;
+  const contractedByKey = new Map(subscription?.contractedModules.map(module => [module.key, module]));
+  const effectiveByKey = new Map(effectiveModules.map(module => [module.key, module]));
+  const modulesByKey = new Map([...contractedByKey, ...effectiveByKey]);
+  const modules = [...modulesByKey.values()].sort((first, second) => first.name.localeCompare(second.name));
   const renewal = renewalWarning(subscription?.renewalDate ?? null, data.observedAt);
   const capacity = [
     { label: "Full-user seats", used: usage.occupiedFullUsers, allowance: subscription?.includedFullUsers ?? null },
@@ -97,14 +101,23 @@ export function ClientSubscriptionPanel() {
     <details className="workspace-disclosure">
       <summary>Module access</summary>
       <div className="workspace-disclosure-content">
-        {subscription && <><h3>Contracted modules</h3>
-          {subscription.contractedModules.length > 0 ? <ul>{subscription.contractedModules.map(module =>
-            <li key={module.key}>{module.name}</li>)}</ul> : <p>No contracted modules recorded.</p>}
-        </>}
-        <h3>Effective access</h3>
-        {effectiveModules.length > 0 ? <ul>{effectiveModules.map(module =>
-          <li key={module.key}>{module.name} · {module.entitled ? "Enabled" : "Disabled"}</li>)}</ul> :
-          <p>No module access recorded.</p>}
+        {modules.length === 0 ? <p>No modules recorded.</p> : <div className="table-wrap">
+          <table aria-label="Module access">
+            <thead><tr>
+              <th scope="col">Module</th>
+              {subscription && <th scope="col">Plan inclusion</th>}
+              <th scope="col">Current access</th>
+            </tr></thead>
+            <tbody>{modules.map(module => {
+              const access = effectiveByKey.get(module.key);
+              return <tr key={module.key}>
+                <th scope="row">{module.name}</th>
+                {subscription && <td>{contractedByKey.has(module.key) ? "Included" : "Outside plan"}</td>}
+                <td>{access ? (access.entitled ? "Enabled" : "Disabled") : "No access recorded"}</td>
+              </tr>;
+            })}</tbody>
+          </table>
+        </div>}
       </div>
     </details>
     {amendments.length > 0 && <details className="workspace-disclosure">
