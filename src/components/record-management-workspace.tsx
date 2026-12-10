@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { loadWorkspaceRecords, submitWorkspaceChange } from "@/lib/workspace-submission";
 import { GovernedEvidenceFilePicker } from "./governed-evidence-file-picker";
 
@@ -12,6 +12,12 @@ export function RecordManagementWorkspace({ canCreate, canArchive, canExport, ca
   const [types, setTypes] = useState<RecordType[]>([]);
   const [records, setRecords] = useState<QualityRecord[]>([]);
   const [query, setQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<QualityRecord["status"] | "ALL">("ALL");
+  const [managedRecordId, setManagedRecordId] = useState("");
+  const [recordAction, setRecordAction] = useState<"" | "archive" | "export">("");
+  const libraryHeading = useRef<HTMLHeadingElement>(null);
+  const manageButton = useRef<HTMLButtonElement | null>(null);
+  const restoreFocus = useRef(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [pending, setPending] = useState("");
@@ -22,8 +28,6 @@ export function RecordManagementWorkspace({ canCreate, canArchive, canExport, ca
   const [attachmentPending, setAttachmentPending] = useState(false);
   const [section, setSection] = useState<Section>("library");
   const operationInProgress = useRef(false);
-  const archiveDraft = useRef<{ id: string; reason: string } | null>(null);
-  const exportDraft = useRef<{ id: string; reason: string } | null>(null);
   const busy = Boolean(pending);
   const actionsDisabled = busy || loading || loadError || refreshRequired;
 
@@ -55,12 +59,27 @@ export function RecordManagementWorkspace({ canCreate, canArchive, canExport, ca
   const typeById = useMemo(() => new Map(types.map((type) => [type.id, type])), [types]);
   const visibleRecords = useMemo(() => {
     const normalized = query.trim().toLowerCase();
-    if (!normalized) return records;
     return records.filter((record) => {
+      if (statusFilter !== "ALL" && record.status !== statusFilter) return false;
+      if (!normalized) return true;
       const type = typeById.get(record.recordTypeId);
       return [record.recordNumber, record.title, record.status, type?.code ?? "", type?.name ?? ""].some((value) => value.toLowerCase().includes(normalized));
     });
-  }, [query, records, typeById]);
+  }, [query, records, statusFilter, typeById]);
+  const showActionError = section === "library" && visibleRecords.some(record => record.id === managedRecordId);
+
+  useEffect(() => {
+    if (managedRecordId || !restoreFocus.current) return;
+    restoreFocus.current = false;
+    if (manageButton.current?.isConnected) manageButton.current.focus();
+    else libraryHeading.current?.focus();
+  }, [managedRecordId]);
+
+  function closeRecordActions() {
+    restoreFocus.current = true;
+    setManagedRecordId("");
+    setRecordAction("");
+  }
 
   async function saveChange(
     path: string,
@@ -142,25 +161,27 @@ export function RecordManagementWorkspace({ canCreate, canArchive, canExport, ca
     }, form)) setPickerVersion((current) => current + 1);
   }
 
-  async function archiveRecord(record: QualityRecord) {
-    if (!canArchive || actionsDisabled || operationInProgress.current) return;
-    const previousReason = archiveDraft.current?.id === record.id ? archiveDraft.current.reason : "";
-    const reason = window.prompt(`Archive ${record.recordNumber}. Enter the controlled disposition reason:`, previousReason);
-    if (!reason?.trim()) return;
-    archiveDraft.current = { id: record.id, reason };
+  async function submitRecordAction(event: FormEvent<HTMLFormElement>, record: QualityRecord) {
+    event.preventDefault();
+    if (!recordAction || actionsDisabled || operationInProgress.current) return;
+    const reason = String(new FormData(event.currentTarget).get("reason") ?? "").trim();
+    if (!reason) {
+      setError("Enter a reason for this record action.");
+      return;
+    }
+    if (recordAction === "export") {
+      if (canExport && record.fileId) await exportRecord(record, reason);
+      return;
+    }
+    if (!canArchive || record.status !== "ACTIVE") return;
     if (await saveChange("/api/records", { operation: "ARCHIVE", recordId: record.id, reason }, {
       saving: "Archiving regulated record…",
       success: `Record ${record.recordNumber} archived with retention and audit evidence.`,
       failure: "Record could not be archived.",
-    })) archiveDraft.current = null;
+    })) closeRecordActions();
   }
 
-  async function exportRecord(record: QualityRecord) {
-    if (!canExport || actionsDisabled || operationInProgress.current) return;
-    const previousReason = exportDraft.current?.id === record.id ? exportDraft.current.reason : "";
-    const reason = window.prompt(`Export ${record.recordNumber}. Enter the controlled export reason:`, previousReason);
-    if (!reason?.trim()) return;
-    exportDraft.current = { id: record.id, reason };
+  async function exportRecord(record: QualityRecord, reason: string) {
     operationInProgress.current = true;
     setPending("Preparing verified record export…");
     setNotice("");
@@ -194,7 +215,7 @@ export function RecordManagementWorkspace({ canCreate, canArchive, canExport, ca
         link.remove();
         URL.revokeObjectURL(url);
       }
-      exportDraft.current = null;
+      closeRecordActions();
       setNotice(`Verified export for record ${record.recordNumber} sent to the browser for download.`);
     } catch {
       setError("The download could not be confirmed. Check your browser downloads before retrying.");
@@ -212,23 +233,85 @@ export function RecordManagementWorkspace({ canCreate, canArchive, canExport, ca
   ].filter((item) => item.visible);
 
   return <section className="workspace-section" aria-labelledby="record-management-heading">
-    <div className="section-heading"><div><p className="eyebrow">Regulated records</p><h2 id="record-management-heading">Record management</h2><p>Open one governed record function at a time without rewriting historical record identity.</p></div></div>
+    <div className="section-heading"><div><p className="eyebrow">Regulated records</p><h2 id="record-management-heading">Record management</h2></div></div>
     <nav className="module-subnav" aria-label="Record management sections">
-      {sections.map((item) => <button key={item.id} type="button" className={section === item.id ? "active" : ""} disabled={busy} onClick={() => setSection(item.id)}><strong>{item.label}</strong><span>{item.description}</span></button>)}
+      {sections.map((item) => <button key={item.id} type="button" className={section === item.id ? "active" : ""} disabled={busy} onClick={() => { setSection(item.id); setManagedRecordId(""); setRecordAction(""); setError(""); }}><strong>{item.label}</strong><span>{item.description}</span></button>)}
     </nav>
     <div role="status">{pending || (loading ? "Loading regulated records…" : notice)}</div>
-    {error && <p role="alert">{error}</p>}
+    {error && !showActionError && <p role="alert">{error}</p>}
     {loadError && !refreshRequired && (
       <div><p role="alert">Some record information could not be loaded.</p><button type="button" onClick={retryLoad}>Retry loading records</button></div>
     )}
 
     {section === "library" && <div className="module-section-stack">
-      <div className="section-heading"><div><h3>Record library</h3><p>Browse tenant-scoped regulated records and controlled historical state.</p></div></div>
-      <label>Search records<input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Number, title, type, or status" /></label>
-      <div className="table-wrap"><table><thead><tr><th>Record</th><th>Title</th><th>Type</th><th>Status</th><th>Occurred</th><th>Created</th><th>Actions</th></tr></thead><tbody>
-        {visibleRecords.map((record) => { const type = typeById.get(record.recordTypeId); return <tr key={record.id}><td>{record.recordNumber}</td><td>{record.title}</td><td>{type ? `${type.code} · ${type.name}` : record.recordTypeId}</td><td>{record.status}</td><td>{record.occurredAt ? new Date(record.occurredAt).toLocaleString() : "—"}</td><td>{new Date(record.createdAt).toLocaleString()}</td><td>{canExport && record.fileId && <button type="button" disabled={actionsDisabled} onClick={() => void exportRecord(record)}>Export exact file</button>}{canArchive && record.status === "ACTIVE" && <button type="button" disabled={actionsDisabled} onClick={() => void archiveRecord(record)}>Archive</button>}{!((canExport && record.fileId) || (canArchive && record.status === "ACTIVE")) && "—"}</td></tr>; })}
-        {!loading && !loadError && !visibleRecords.length && <tr><td colSpan={7}>{records.length ? "No records match the current search." : "No regulated records have been created."}</td></tr>}
-      </tbody></table></div>
+      <div className="section-heading"><h3 ref={libraryHeading} tabIndex={-1}>Record library</h3></div>
+      <div className="admin-form">
+        <label>Search records<input type="search" value={query} onChange={event => setQuery(event.target.value)}
+          placeholder="Number, title, or type" /></label>
+        <label>Record status<select value={statusFilter} onChange={event => setStatusFilter(event.target.value as typeof statusFilter)}>
+          <option value="ALL">All statuses</option>
+          <option value="ACTIVE">Active</option>
+          <option value="ARCHIVED">Archived</option>
+        </select></label>
+      </div>
+      <div className="table-wrap"><table>
+        <thead><tr><th>Record</th><th>Title</th><th>Type</th><th>Status</th><th>Occurred</th><th>Created</th>{(canArchive || canExport) && <th>Actions</th>}</tr></thead>
+        <tbody>
+          {visibleRecords.map(record => {
+            const type = typeById.get(record.recordTypeId);
+            const mayArchive = canArchive && record.status === "ACTIVE";
+            const mayExport = canExport && Boolean(record.fileId);
+            const open = (mayArchive || mayExport) && managedRecordId === record.id;
+            const actionsId = `record-actions-${record.id}`;
+            return <Fragment key={record.id}>
+              <tr>
+                <th scope="row">{record.recordNumber}</th>
+                <td>{record.title}</td>
+                <td>{type ? `${type.code} · ${type.name}` : record.recordTypeId}</td>
+                <td>{record.status === "ACTIVE" ? "Active" : "Archived"}</td>
+                <td>{record.occurredAt ? new Date(record.occurredAt).toLocaleString() : "—"}</td>
+                <td>{new Date(record.createdAt).toLocaleString()}</td>
+                {(canArchive || canExport) && <td>{mayArchive || mayExport ? <button type="button"
+                  aria-label={`Manage record ${record.recordNumber}`} aria-expanded={open} aria-controls={open ? actionsId : undefined}
+                  disabled={actionsDisabled} onClick={event => {
+                    setError("");
+                    if (open) {
+                      closeRecordActions();
+                      return;
+                    }
+                    manageButton.current = event.currentTarget;
+                    setManagedRecordId(record.id);
+                    setRecordAction("");
+                  }}>Manage</button> : "—"}</td>}
+              </tr>
+              {open && <tr id={actionsId}><td colSpan={7}>
+                <form className="admin-form" aria-label={`Actions for record ${record.recordNumber}`}
+                  onSubmit={event => void submitRecordAction(event, record)}>
+                  <label>Action<select value={recordAction} disabled={actionsDisabled}
+                    onChange={event => { setRecordAction(event.target.value as typeof recordAction); setError(""); }}>
+                    <option value="">Choose an action</option>
+                    {mayExport && <option value="export">Export exact file</option>}
+                    {mayArchive && <option value="archive">Archive record</option>}
+                  </select></label>
+                  {recordAction && <>
+                    <label>Reason for the audit record
+                      <textarea key={recordAction} name="reason" maxLength={recordAction === "export" ? 500 : 1000}
+                        required rows={2} disabled={actionsDisabled} />
+                    </label>
+                    <button type="submit" disabled={actionsDisabled || (recordAction === "export" ? !mayExport : !mayArchive)}>
+                      {recordAction === "export" ? "Export exact file" : "Archive record"}
+                    </button>
+                  </>}
+                </form>
+                {error && <p role="alert">{error}</p>}
+              </td></tr>}
+            </Fragment>;
+          })}
+          {!loading && !loadError && !visibleRecords.length && <tr><td colSpan={canArchive || canExport ? 7 : 6}>
+            {records.length ? "No records match the current filters." : "No regulated records have been created."}
+          </td></tr>}
+        </tbody>
+      </table></div>
     </div>}
 
     {section === "create" && canCreate && <div className="module-section-stack"><div className="section-heading"><div><h3>Create record</h3><p>Create a governed record using an active approved record type.</p></div></div>{!loading && !loadError && !activeTypes.length && <p>Configure an active record type before creating a regulated record.</p>}<form onSubmit={createRecord} className="admin-form">
