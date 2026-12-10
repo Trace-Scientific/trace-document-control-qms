@@ -35,6 +35,7 @@ export function QaPlanWorkspace({ initialPlanId, canExportReports, canAddManagem
   const [detail, setDetail] = useState<Detail | null>(null);
   const [error, setError] = useState("");
   const [detailError, setDetailError] = useState("");
+  const [creationNotice, setCreationNotice] = useState("");
   const [loading, setLoading] = useState(true);
   const [revision, setRevision] = useState(0);
   const [planSection, setPlanSection] = useState<PlanSection>("objectives");
@@ -97,6 +98,7 @@ export function QaPlanWorkspace({ initialPlanId, canExportReports, canAddManagem
       return;
     }
     focusPlan.current = navigate;
+    setCreationNotice("");
     setDetail(null);
     setDetailError("");
     setSelected(id);
@@ -112,6 +114,14 @@ export function QaPlanWorkspace({ initialPlanId, canExportReports, canAddManagem
   function refreshDetail() {
     setDetail(null);
     setDetailError("");
+    setRevision(value => value + 1);
+  }
+
+  function planActionSaved(createdPlanId?: string) {
+    if (createdPlanId) {
+      openPlan(createdPlanId, true);
+      setCreationNotice("QA plan created.");
+    }
     setRevision(value => value + 1);
   }
 
@@ -140,6 +150,7 @@ export function QaPlanWorkspace({ initialPlanId, canExportReports, canAddManagem
         </div>}
       </details>
     </>}
+    {creationNotice && <p role="status">{creationNotice}</p>}
     {detailError && <p role="alert">{detailError}</p>}
     {!loading && !error && selected && !activePlan && !detailError && <p role="status">Loading selected plan…</p>}
     {!loading && !error && activePlan && <section aria-labelledby="qa-selected-plan-heading">
@@ -166,6 +177,6 @@ export function QaPlanWorkspace({ initialPlanId, canExportReports, canAddManagem
         </>}
       </div>}
     </section>}
-    {!loading && !error && <QaPlanActions parents={plans} key={selected} plan={activePlan} onSaved={refreshDetail} />}
+    {!loading && !error && <QaPlanActions parents={plans} key={selected} plan={activePlan} onSaved={planActionSaved} />}
   </section>;
 }
