@@ -117,10 +117,12 @@ export function ValidationProjectWorkspace({ initialProjectId }: { initialProjec
       </section>
       {selected && <ProjectRecord key={selected.id + ":" + loadedRevision} id={selected.id}
         canManage={Boolean(workspace.catalog)} locked={locked} save={save} />}
-      {workspace.catalog && <section>
-        <h3>Create a validation project</h3>
-        <CreateProject key={loadedRevision} catalog={workspace.catalog} locked={locked} save={save} />
-      </section>}
+      {workspace.catalog && <details className="workspace-disclosure">
+        <summary>Create a validation project</summary>
+        <div className="workspace-disclosure-content">
+          <CreateProject key={loadedRevision} catalog={workspace.catalog} locked={locked} save={save} />
+        </div>
+      </details>}
     </>}
   </div>;
 }
@@ -159,6 +161,7 @@ function CreateProject({ catalog, locked, save }: { catalog: LaboratoryCatalog; 
 function ProjectRecord({ id, canManage, locked, save }: { id: string; canManage: boolean; locked: boolean; save: Save }) {
   const [project, setProject] = useState<ValidationProjectDetail | null>(null);
   const [error, setError] = useState("");
+  const [resultCriterionId, setResultCriterionId] = useState("");
   useEffect(() => {
     const controller = new AbortController();
     validationRequest<ValidationProjectDetail>(endpoint + "?projectId=" + encodeURIComponent(id), { signal: controller.signal })
@@ -197,7 +200,20 @@ function ProjectRecord({ id, canManage, locked, save }: { id: string; canManage:
               Download {criterion.result.evidence.name}
             </a> : <>Evidence unavailable · {criterion.result.evidence.name}</>}
           </p>}
-        </> : <p>Result pending</p>}
+        </> : <>
+          <p>Result pending</p>
+          {canManage && project.status === "IN_PROGRESS" && <>
+            <button type="button" disabled={locked}
+              aria-label={`Record result for ${criterion.criterionCode}`}
+              aria-expanded={resultCriterionId === criterion.id}
+              aria-controls={resultCriterionId === criterion.id ? `validation-result-${criterion.id}` : undefined}
+              onClick={() => setResultCriterionId(current => current === criterion.id ? "" : criterion.id)}>
+              {resultCriterionId === criterion.id ? "Hide result form" : "Record result"}
+            </button>
+            {resultCriterionId === criterion.id && <RecordResult validationProjectId={project.id}
+              validationCriterionId={criterion.id} locked={locked} save={save} />}
+          </>}
+        </>}
       </li>)}
     </ul>}
     {canManage && project.status === "DRAFT" && <>
@@ -214,7 +230,6 @@ function ProjectRecord({ id, canManage, locked, save }: { id: string; canManage:
         save(event, "transition-project", "Validation project started.", { ...fields, toStatus: "IN_PROGRESS" })} />}
     </>}
     {canManage && project.status === "IN_PROGRESS" && <>
-      <RecordResult project={project} locked={locked} save={save} />
       {completeError && <p>{completeError}</p>}
       {!completeError && <ReasonAction label="Complete project" locked={locked} onSubmit={event =>
         save(event, "transition-project", "Validation project completed.", { ...fields, toStatus: "COMPLETED" })} />}
@@ -249,44 +264,29 @@ function ReasonAction({ label, onSubmit, locked }: {
   </details>;
 }
 
-function RecordResult({ project, locked, save }: { project: ValidationProjectDetail; locked: boolean; save: Save }) {
-  const [criterionId, setCriterionId] = useState("");
+function RecordResult({ validationProjectId, validationCriterionId, locked, save }: {
+  validationProjectId: string; validationCriterionId: string; locked: boolean; save: Save;
+}) {
   const [attachmentPending, setAttachmentPending] = useState(false);
-  const pending = project.criteria.filter(criterion => !criterion.result);
-  if (!pending.length) return null;
-  return <form onSubmit={event => {
+  return <form id={`validation-result-${validationCriterionId}`} onSubmit={event => {
     if (attachmentPending) {
       event.preventDefault();
       return;
     }
-    void save(event, "record-result", "Criterion result recorded.", { validationProjectId: project.id });
+    void save(event, "record-result", "Criterion result recorded.", { validationProjectId, validationCriterionId });
   }}>
     <fieldset disabled={locked}><legend>Record criterion result</legend>
-      <label>Criterion
-        <select name="validationCriterionId" required value={criterionId} onChange={event => {
-          setCriterionId(event.target.value); setAttachmentPending(false);
-        }}>
-          <option value="">Select a criterion</option>
-          {pending.map(criterion => <option key={criterion.id} value={criterion.id}>
-            {criterion.criterionCode} · {criterion.description}
-          </option>)}
+      <label>Outcome
+        <select name="outcome" required defaultValue="">
+          <option value="">Select an outcome</option>
+          <option value="PASS">Pass</option>
+          <option value="FAIL">Fail</option>
         </select>
       </label>
-      {criterionId && <>
-        <div key={criterionId}>
-          <label>Outcome
-            <select name="outcome" required>
-              <option value="">Select an outcome</option>
-              <option value="PASS">Pass</option>
-              <option value="FAIL">Fail</option>
-            </select>
-          </label>
-          <Field name="observedResult" maxLength={10000} multiline>Observed result</Field>
-          <GovernedEvidenceFilePicker domain="validation" name="evidenceFileId" disabled={locked}
-            onAttachmentPendingChange={setAttachmentPending} />
-        </div>
-        <button disabled={attachmentPending}>Record result</button>
-      </>}
+      <Field name="observedResult" maxLength={10000} multiline>Observed result</Field>
+      <GovernedEvidenceFilePicker domain="validation" name="evidenceFileId" disabled={locked}
+        onAttachmentPendingChange={setAttachmentPending} />
+      <button disabled={attachmentPending}>Save result</button>
     </fieldset>
   </form>;
 }
