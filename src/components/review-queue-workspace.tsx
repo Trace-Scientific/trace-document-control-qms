@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Fragment, useEffect, useRef, useState, type FormEvent } from "react";
 import { ApprovalOperations } from "./approval-operations";
 import type { PeriodicReviewer } from "@/lib/reviews/service";
 import { matchesReviewSearch } from "@/lib/documents/review-queue-search";
@@ -230,37 +230,63 @@ export function ReviewQueueWorkspace({
         <input id="review-queue-search" type="search" value={search} disabled={busy}
           onChange={(event) => setSearch(event.target.value)}
           placeholder="Search title, document number, or revision" />
-        <div className="table-wrap">
+        <div className="table-wrap periodic-review-table">
           <table>
             <thead><tr><th>Document</th><th>Version</th><th>Review due</th><th>Status</th>{organizationView && <th>Reviewer</th>}<th>Action</th></tr></thead>
             <tbody>{rows.map((review) => (
-              <tr key={review.id}>
-                <td>
-                  {canReadDocuments && review.documentVersionId ? (
-                    <button type="button" className="document-link" disabled={documentLoading}
-                      onClick={() => onOpenDocument(review.documentVersionId)}>
-                      {review.title}
+              <Fragment key={review.id}>
+                <tr>
+                  <td>
+                    {canReadDocuments && review.documentVersionId ? (
+                      <button type="button" className="document-link" disabled={documentLoading}
+                        onClick={() => onOpenDocument(review.documentVersionId)}>
+                        {review.title}
+                      </button>
+                    ) : <strong>{review.title}</strong>}
+                    <span>{review.documentNumber}</span>
+                  </td>
+                  <td>v{review.revisionLabel}</td>
+                  <td className={review.overdue ? "due" : ""}>{new Date(review.dueAt).toLocaleString()}</td>
+                  <td>
+                    <span className={`status ${review.overdue ? "status-review-due" : "status-effective"}`}>
+                      <span />{review.overdue ? "Overdue" : review.reviewState === "DUE" ? "Due today" : "Scheduled"}
+                    </span>
+                  </td>
+                  {organizationView && <td>{!review.assignedToUserId ? "Unassigned"
+                    : reviewerNames.get(review.assignedToUserId) ?? (reviewers ? "Assigned · reviewer unavailable" : "Assigned")}</td>}
+                  <td><button type="button" disabled={busy || (organizationView && !reviewers)} aria-expanded={selected?.id === review.id}
+                    aria-controls={selected?.id === review.id ? "periodic-review-form" : undefined}
+                    onClick={() => {
+                      setReviewId(reviewId === review.id ? "" : review.id);
+                      setActionError("");
+                    }}>{reviewId === review.id ? "Hide form"
+                      : organizationView ? review.assignedToUserId ? "Reassign reviewer" : "Assign reviewer" : "Record review"}</button></td>
+                </tr>
+                {selected?.id === review.id && <tr className="periodic-review-form-row"><td colSpan={organizationView ? 6 : 5}>
+                  <form id="periodic-review-form" className="admin-form"
+                    aria-labelledby="periodic-review-form-heading" onSubmit={recordReview}>
+                    <p id="periodic-review-form-heading" ref={reviewHeading} tabIndex={-1}>{organizationView ? "Assign review for" : "Review"} {selected.documentNumber} v{selected.revisionLabel} · {selected.title}</p>
+                    {organizationView ? <label>Reviewer<select name="reviewerId" disabled={busy || eligibleReviewers.length === 0} required defaultValue="">
+                      <option value="" disabled>{eligibleReviewers.length ? "Choose a reviewer" : "No other eligible reviewers"}</option>
+                      {eligibleReviewers.map(reviewer => <option key={reviewer.id} value={reviewer.id}>
+                        {reviewer.lastName}, {reviewer.firstName}
+                      </option>)}
+                    </select></label> : <label>Outcome<select name="outcome" disabled={busy} required defaultValue="">
+                      <option value="" disabled>Choose an outcome</option>
+                      <option value="NO_CHANGE">No change needed</option>
+                      <option value="REVISION_REQUIRED">Revision required</option>
+                      <option value="RETIREMENT_REQUIRED">Retirement required</option>
+                    </select></label>}
+                    <label>{organizationView ? "Assignment reason" : "Review comments"}
+                      <textarea name="comment" disabled={busy} required minLength={3} maxLength={4000} rows={2} />
+                    </label>
+                    <button type="submit" disabled={busy || (organizationView && eligibleReviewers.length === 0)}>
+                      {busy ? "Saving review…" : organizationView ? "Save assignment" : "Save periodic review"}
                     </button>
-                  ) : <strong>{review.title}</strong>}
-                  <span>{review.documentNumber}</span>
-                </td>
-                <td>v{review.revisionLabel}</td>
-                <td className={review.overdue ? "due" : ""}>{new Date(review.dueAt).toLocaleString()}</td>
-                <td>
-                  <span className={`status ${review.overdue ? "status-review-due" : "status-effective"}`}>
-                    <span />{review.overdue ? "Overdue" : review.reviewState === "DUE" ? "Due today" : "Scheduled"}
-                  </span>
-                </td>
-                {organizationView && <td>{!review.assignedToUserId ? "Unassigned"
-                  : reviewerNames.get(review.assignedToUserId) ?? (reviewers ? "Assigned · reviewer unavailable" : "Assigned")}</td>}
-                <td><button type="button" disabled={busy || (organizationView && !reviewers)} aria-expanded={reviewId === review.id}
-                  aria-controls={selected?.id === review.id ? "periodic-review-form" : undefined}
-                  onClick={() => {
-                    setReviewId(reviewId === review.id ? "" : review.id);
-                    setActionError("");
-                  }}>{reviewId === review.id ? "Hide review form"
-                    : organizationView ? review.assignedToUserId ? "Reassign reviewer" : "Assign reviewer" : "Record review"}</button></td>
-              </tr>
+                    {actionError && <p role="alert">{actionError}</p>}
+                  </form>
+                </td></tr>}
+              </Fragment>
             ))}</tbody>
           </table>
           {!rows.length && <div className="empty-state">
@@ -270,27 +296,6 @@ export function ReviewQueueWorkspace({
           </div>}
         </div>
       </div>}
-      {selected && <form id="periodic-review-form" key={selected.id} className="admin-form" onSubmit={recordReview}>
-        <p ref={reviewHeading} tabIndex={-1}>{organizationView ? "Assign review for" : "Review"} {selected.documentNumber} v{selected.revisionLabel} · {selected.title}</p>
-        {organizationView ? <label>Reviewer<select name="reviewerId" disabled={busy || eligibleReviewers.length === 0} required defaultValue="">
-          <option value="" disabled>{eligibleReviewers.length ? "Choose a reviewer" : "No other eligible reviewers"}</option>
-          {eligibleReviewers.map(reviewer => <option key={reviewer.id} value={reviewer.id}>
-            {reviewer.lastName}, {reviewer.firstName}
-          </option>)}
-        </select></label> : <label>Outcome<select name="outcome" disabled={busy} required defaultValue="">
-          <option value="" disabled>Choose an outcome</option>
-          <option value="NO_CHANGE">No change needed</option>
-          <option value="REVISION_REQUIRED">Revision required</option>
-          <option value="RETIREMENT_REQUIRED">Retirement required</option>
-        </select></label>}
-        <label>{organizationView ? "Assignment reason" : "Review comments"}
-          <textarea name="comment" disabled={busy} required minLength={3} maxLength={4000} rows={2} />
-        </label>
-        <button type="submit" disabled={busy || (organizationView && eligibleReviewers.length === 0)}>
-          {busy ? "Saving review…" : organizationView ? "Save assignment" : "Save periodic review"}
-        </button>
-        {actionError && <p role="alert">{actionError}</p>}
-      </form>}
     </div>}
     {section === "assignments" && canManage && <ApprovalOperations embedded />}
   </section>;

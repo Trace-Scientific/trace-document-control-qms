@@ -136,6 +136,19 @@
   grid-column: span 6;
 }
 
+.periodic-review-table {
+  container-type: inline-size;
+}
+
+.periodic-review-form-row .admin-form {
+  max-inline-size: min(38rem, calc(100cqw - 26px));
+}
+
+.periodic-review-form-row .admin-form > p {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
 .admin-form > button,
 .workspace-section > button,
 .workspace-section td button {
