@@ -22,6 +22,7 @@ type DashboardPayload = {
   reviews: ReviewRow[];
 };
 export type ReviewQueueSection = "mine" | "periodic" | "overdue" | "assignments";
+export type PersonalReviewJump = { taskId: string | null };
 const sections: { id: ReviewQueueSection; label: string }[] = [
   { id: "mine", label: "My periodic reviews" },
   { id: "periodic", label: "Organization reviews" },
@@ -33,16 +34,20 @@ export function ReviewQueueWorkspace({
   active,
   selectedSection,
   onSelectSection,
+  personalReviewJump,
   documentLoading,
   onOpenDocument,
 }: {
   active: boolean;
   selectedSection: ReviewQueueSection | null;
   onSelectSection: (section: ReviewQueueSection) => void;
+  personalReviewJump: PersonalReviewJump | null;
   documentLoading: boolean;
   onOpenDocument: (versionId: string) => void;
 }) {
   const [previousSection, setPreviousSection] = useState(selectedSection);
+  const [previousJump, setPreviousJump] = useState<PersonalReviewJump | null>(null);
+  const [targetTaskId, setTargetTaskId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [data, setData] = useState<DashboardPayload | null>(null);
   const [error, setError] = useState("");
@@ -57,11 +62,22 @@ export function ReviewQueueWorkspace({
   const [revision, setRevision] = useState(0);
   const submitting = useRef(false);
   const reviewHeading = useRef<HTMLParagraphElement>(null);
-  if (selectedSection !== previousSection) {
+  const sectionHeading = useRef<HTMLHeadingElement>(null);
+  if (selectedSection !== previousSection || personalReviewJump !== previousJump) {
+    const jumped = personalReviewJump !== previousJump;
     setPreviousSection(selectedSection);
+    setPreviousJump(personalReviewJump);
     setSearch("");
     setReviewId("");
     setActionError("");
+    setTargetTaskId(jumped ? personalReviewJump?.taskId ?? null : null);
+    if (jumped && personalReviewJump?.taskId) {
+      setData(null);
+      setPersonalRows(null);
+      setPersonalError("");
+      setError("");
+      setNotice("");
+    }
   }
   useEffect(() => {
     if (reviewId) reviewHeading.current?.focus();
@@ -99,12 +115,12 @@ export function ReviewQueueWorkspace({
         }
       });
     return () => controller.abort();
-  }, [active, revision]);
+  }, [active, revision, personalReviewJump]);
 
   const canManage = data?.capabilities.canManageReviews ?? false;
   const canComplete = data?.capabilities.canCompletePeriodicReviews ?? false;
   const canReadDocuments = data?.capabilities.canReadDocuments ?? false;
-  const section = selectedSection === "mine" && canComplete ? "mine"
+  const section = selectedSection === "mine" && (canComplete || targetTaskId) ? "mine"
     : selectedSection && selectedSection !== "mine" && canManage ? selectedSection
       : canComplete ? "mine" : "periodic";
   const organizationView = canManage && (section === "periodic" || section === "overdue");
@@ -133,7 +149,9 @@ export function ReviewQueueWorkspace({
   if (!active) return null;
   const availableRows = section === "mine" ? personalRows ?? []
     : data?.reviews.filter(review => !overdueOnly || review.overdue) ?? [];
-  const rows = availableRows.filter(review => matchesReviewSearch(review, search));
+  const targetedReview = section === "mine" && targetTaskId
+    ? personalRows?.find(review => review.id === targetTaskId) : undefined;
+  const rows = targetedReview ? [targetedReview] : availableRows.filter(review => matchesReviewSearch(review, search));
   const selected = rows.find(review => review.id === reviewId);
   const eligibleReviewers = reviewers?.filter(reviewer => reviewer.id !== selected?.assignedToUserId) ?? [];
   const reviewerNames = new Map(reviewers?.map(reviewer => [reviewer.id, `${reviewer.firstName} ${reviewer.lastName}`]));
@@ -181,6 +199,7 @@ export function ReviewQueueWorkspace({
       }
       if (!response.ok || body?.data?.[assignment ? "assigned" : "completed"] !== true) throw new Error(uncertain);
       setReviewId("");
+      if (!assignment) setTargetTaskId(null);
       const reviewer = eligibleReviewers.find(item => item.id === assignedToUserId);
       setNotice(assignment && reviewer
         ? `${selected.documentNumber} assigned to ${reviewer.firstName} ${reviewer.lastName}.`
@@ -215,21 +234,31 @@ export function ReviewQueueWorkspace({
     {notice && <p role="status">{notice}</p>}
     {section !== "assignments" && <div className="admin-section-stack">
       <div className="section-heading">
-        <h3>{section === "mine" ? "My periodic reviews" : overdueOnly ? "Overdue reviews" : "Periodic reviews"}</h3>
+        <h3 ref={sectionHeading} tabIndex={-1}>{section === "mine" ? "My periodic reviews" : overdueOnly ? "Overdue reviews" : "Periodic reviews"}</h3>
       </div>
       {!data && !error && <p>Loading review queue…</p>}
-      {data && !canManage && !canComplete && <div className="permission-state">
+      {data && section === "mine" && !canComplete && <p role="status">Your account cannot open this assigned review.</p>}
+      {data && section !== "mine" && !canManage && !canComplete && <div className="permission-state">
         <strong>Review management access required</strong>
         <span>Your account cannot view the organization-wide periodic review queue.</span>
       </div>}
       {organizationView && reviewerError && <p role="alert">{reviewerError} <button type="button" onClick={refresh}>Retry</button></p>}
       {section === "mine" && personalError && <p role="alert">{personalError} <button type="button" onClick={refresh}>Retry</button></p>}
-      {section === "mine" && !personalRows && !personalError && <p role="status">Loading assigned reviews…</p>}
+      {section === "mine" && canComplete && !personalRows && !personalError && <p role="status">Loading assigned reviews…</p>}
+      {section === "mine" && targetTaskId && personalRows && !targetedReview &&
+        <p role="status">This review is no longer in your assigned queue.</p>}
       {(section === "mine" ? Boolean(personalRows) : canManage) && <div className="admin-section-stack">
-        <label htmlFor="review-queue-search">Find a document</label>
-        <input id="review-queue-search" type="search" value={search} disabled={busy}
-          onChange={(event) => setSearch(event.target.value)}
-          placeholder="Search title, document number, or revision" />
+        {targetedReview ? <button className="secondary-button" type="button" disabled={busy} onClick={() => {
+          setTargetTaskId(null);
+          sectionHeading.current?.focus();
+        }}>
+          Show all assigned reviews
+        </button> : <>
+          <label htmlFor="review-queue-search">Find a document</label>
+          <input id="review-queue-search" type="search" value={search} disabled={busy}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder="Search title, document number, or revision" />
+        </>}
         <div className="table-wrap periodic-review-table">
           <table>
             <thead><tr><th>Document</th><th>Version</th><th>Review due</th><th>Status</th>{organizationView && <th>Reviewer</th>}<th>Action</th></tr></thead>

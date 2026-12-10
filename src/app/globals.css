@@ -1697,6 +1697,11 @@ td.due {
 .notification-item button {
   font-size: 11px;
 }
+.notification-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
 .notification-item button[aria-disabled="true"] {
   opacity: 0.65;
 }

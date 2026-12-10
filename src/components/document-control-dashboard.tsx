@@ -17,7 +17,7 @@ import { diffLines } from "@/lib/documents/diff";
 import { AccessAdministration } from "./access-administration";
 import { ControlledFiles } from "./controlled-files";
 import { DocumentsContentTabs, type DocumentContentSection } from "./documents-content-tabs";
-import { ReviewQueueWorkspace, type ReviewQueueSection } from "./review-queue-workspace";
+import { ReviewQueueWorkspace, type PersonalReviewJump, type ReviewQueueSection } from "./review-queue-workspace";
 import { DashboardVisibilityGate } from "./dashboard-visibility-gate";
 
 type ApiStatus =
@@ -235,6 +235,12 @@ function payloadSummary(payload: unknown) {
     ? `Document ${p.documentId.slice(0, 8)} · escalation level ${String(p.level ?? 1)}`
     : "Quality system notification";
 }
+function periodicReviewTaskId(item: NotificationRow) {
+  const { payload } = item;
+  if (item.templateKey !== "DOCUMENT_PERIODIC_REVIEW_ASSIGNED" || !payload || typeof payload !== "object") return null;
+  const taskId = "reviewTaskId" in payload ? payload.reviewTaskId : null;
+  return typeof taskId === "string" && taskId.trim() ? taskId : null;
+}
 function mapDocument(row: DocumentApiRow): DocumentRow {
   const mappedStatus =
     row.reviewDueAt &&
@@ -296,7 +302,7 @@ export function DocumentControlDashboard({
   const [readingNotificationIds, setReadingNotificationIds] = useState<string[]>([]);
   const [inboxError, setInboxError] = useState("");
   const [reviewSection, setReviewSection] = useState<ReviewQueueSection | null>(null);
-  const [personalReviewJump, setPersonalReviewJump] = useState(0);
+  const [personalReviewJump, setPersonalReviewJump] = useState<PersonalReviewJump | null>(null);
   const [documentSearchJump, setDocumentSearchJump] = useState(0);
   const [uploadFocusRequest, setUploadFocusRequest] = useState(0);
   const [draftError, setDraftError] = useState("");
@@ -811,6 +817,14 @@ export function DocumentControlDashboard({
     inboxButton.current?.focus();
   }
 
+  function openPersonalReviews(taskId: string | null) {
+    if (myWorkMenu.current) myWorkMenu.current.open = false;
+    setInboxOpen(false);
+    setReviewSection("mine");
+    setView("Review queue");
+    setPersonalReviewJump({ taskId });
+  }
+
   async function markRead(item: NotificationRow, button: HTMLButtonElement) {
     if (!live || item.readAt || readingNotificationIds.includes(item.id)) return;
     const organizationId = live.organizationId;
@@ -974,12 +988,7 @@ export function DocumentControlDashboard({
             <summary>My work</summary>
             <nav aria-label="Personal assignments" className="my-work-actions">
               {personalActions}
-              {canOpenPersonalReviews && <button type="button" onClick={() => {
-                if (myWorkMenu.current) myWorkMenu.current.open = false;
-                setReviewSection("mine");
-                setView("Review queue");
-                setPersonalReviewJump(value => value + 1);
-              }}>My periodic reviews</button>}
+              {canOpenPersonalReviews && <button type="button" onClick={() => openPersonalReviews(null)}>My periodic reviews</button>}
             </nav>
           </details>}
           <button
@@ -1032,20 +1041,24 @@ export function DocumentControlDashboard({
                 {visibleNotifications.map(item => {
                   const title = item.templateKey.toLowerCase().replaceAll("_", " ");
                   const saving = readingNotificationIds.includes(item.id);
+                  const taskId = canOpenPersonalReviews ? periodicReviewTaskId(item) : null;
                   return <li key={item.id} className={`notification-item ${item.readAt ? "" : "unread"}`}>
                     <div>
                       <strong>{title}</strong>
-                      <small>{payloadSummary(item.payload)}</small>
+                      {item.templateKey !== "DOCUMENT_PERIODIC_REVIEW_ASSIGNED" && <small>{payloadSummary(item.payload)}</small>}
                       <small>{showReadNotifications && (item.readAt ? "Read" : "Unread")}
                         {showReadNotifications && item.sentAt && " · "}
                         {item.sentAt && <time dateTime={item.sentAt}>{date(item.sentAt)}</time>}
                       </small>
                     </div>
-                    {!item.readAt && <button type="button" aria-disabled={saving}
-                      aria-label={`Mark as read: ${title}`}
-                      onClick={event => void markRead(item, event.currentTarget)}>
-                      {saving ? "Marking as read…" : "Mark as read"}
-                    </button>}
+                    {(taskId || !item.readAt) && <span className="notification-actions">
+                      {taskId && <button type="button" onClick={() => openPersonalReviews(taskId)}>Open assigned review</button>}
+                      {!item.readAt && <button type="button" aria-disabled={saving}
+                        aria-label={`Mark as read: ${title}`}
+                        onClick={event => void markRead(item, event.currentTarget)}>
+                        {saving ? "Marking as read…" : "Mark as read"}
+                      </button>}
+                    </span>}
                   </li>;
                 })}
               </ul>
@@ -1342,6 +1355,7 @@ export function DocumentControlDashboard({
             active={view === "Review queue"}
             selectedSection={reviewSection}
             onSelectSection={setReviewSection}
+            personalReviewJump={personalReviewJump}
             documentLoading={detailLoading}
             onOpenDocument={loadDetail}
           />
