@@ -72,6 +72,10 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
   const [section, setSection] = useState<Section>("assignments");
   const [preselectedCourseId, setPreselectedCourseId] = useState("");
   const [completionAssignmentId, setCompletionAssignmentId] = useState("");
+  const [completionFromAssignment, setCompletionFromAssignment] = useState(false);
+  const completionHeading = useRef<HTMLHeadingElement>(null);
+  const assignmentListHeading = useRef<HTMLDivElement>(null);
+  const returnToAssignmentList = useRef(false);
   const [completionEvidenceFileId, setCompletionEvidenceFileId] = useState("");
   const [completionEvidencePending, setCompletionEvidencePending] = useState(false);
   const [employeeOverviewQuery, setEmployeeOverviewQuery] = useState("");
@@ -264,6 +268,13 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
   useEffect(() => {
     if (section === "lifecycle" && lifecycleAssignmentId) lifecycleHeading.current?.focus();
   }, [section, lifecycleAssignmentId]);
+  useEffect(() => {
+    if (section === "complete" && completionFromAssignment) completionHeading.current?.focus();
+    if (section === "assignments" && returnToAssignmentList.current) {
+      returnToAssignmentList.current = false;
+      assignmentListHeading.current?.focus();
+    }
+  }, [section, completionFromAssignment]);
   const activeCourses = courses.filter((course) => course.active);
   const visibleCourses = courses.filter((course) => {
     if (courseCategoryFilter !== "All categories" && courseCategory(course) !== courseCategoryFilter) return false;
@@ -272,7 +283,9 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
     return courseQuery.trim().toLowerCase().split(/\s+/).filter(Boolean).every((word) => `${course.code} ${course.title}`.toLowerCase().includes(word));
   });
   const eligibleEmployees = employees.filter((employee) => employee.status === "ACTIVE");
-  const completionAssignment = assignments.find((assignment) => assignment.id === completionAssignmentId);
+  const completionAssignment = activeAssignments.find((assignment) => assignment.id === completionAssignmentId);
+  const completionEmployee = completionAssignment && employeeById.get(completionAssignment.employeeId);
+  const completionCourse = completionAssignment && courseById.get(completionAssignment.courseId);
   const completionAttempts = assessmentResults.filter((attempt) => attempt.assignmentId === completionAssignmentId);
   const latestAssessment = completionAttempts[0];
   const passingAssessment = completionAttempts.find((attempt) => attempt.passed);
@@ -283,7 +296,7 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
       : latestAssessment
         ? `Latest assessment: ${latestAssessment.scorePercent}% (${latestAssessment.passed ? "passed" : "not passed"}). No passing attempt found in the most recent 200 results; server will validate full history.`
         : "No assessment found in the most recent 200 results; server will validate full history.";
-  const completionCourseCode = completionAssignment ? courseById.get(completionAssignment.courseId)?.code : undefined;
+  const completionCourseCode = completionCourse?.code;
   const demoCompletionEvidenceRequired = completionCourseCode === "DEMO-HIPAA" || completionCourseCode === "DEMO-BBP";
 
   // Existing assignment due dates are authoritative; no inferred annual renewal interval.
@@ -530,8 +543,17 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
 
   function startCompletion(assignment: Assignment) {
     selectCompletionAssignment(assignment.id);
+    setCompletionFromAssignment(true);
     setAssessmentReportStatus("loading");
     setSection("complete");
+  }
+
+  function backToTrainingAssignments() {
+    setCompletionFromAssignment(false);
+    setAssessmentReportStatus("loading");
+    returnToAssignmentList.current = true;
+    setSection("assignments");
+    refreshCompetencyCoverage();
   }
 
   function startLifecycle(assignment: Assignment) {
@@ -571,6 +593,7 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
         const message = "Saved successfully, but the register could not be refreshed. Reload before making further changes.";
         if (assigning) setAssignmentFeedback(message); else setNotice(message);
       }
+      return true;
     } catch {
       const message = "Unable to confirm the save. Check the assignment register before retrying.";
       if (assigning) setAssignmentFeedback(message); else setNotice(message);
@@ -615,7 +638,12 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
       setNotice("Select an AVAILABLE governed evidence file before recording this demo training completion.");
       return;
     }
-    await submit("/api/training/completions", { assignmentId: String(form.get("assignmentId")), completedAt: new Date(String(form.get("completedAt"))).toISOString(), result: String(form.get("result")) || null, fileId: fileId || null }, event.currentTarget);
+    const saved = await submit("/api/training/completions", { assignmentId: completionAssignmentId, completedAt: new Date(String(form.get("completedAt"))).toISOString(), result: String(form.get("result")) || null, fileId: fileId || null }, event.currentTarget);
+    if (saved && completionFromAssignment) {
+      setAssignments(current => current.map(assignment => assignment.id === completionAssignmentId
+        ? { ...assignment, status: "COMPLETED" } : assignment));
+      backToTrainingAssignments();
+    }
   }
 
   const pendingReviews = courseReviews.filter(review => review.status === "PENDING");
@@ -630,7 +658,7 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
 
   return <section className="workspace-section" aria-labelledby="training-heading">
     <div className="section-heading"><div><p className="eyebrow">Training & competency</p><h2 id="training-heading">Training management</h2></div></div>
-    <nav className="module-subnav" aria-label="Training management sections">{sections.map((item) => <button key={item.id} type="button" className={section === item.id ? "active" : ""} aria-current={section === item.id ? "page" : undefined} disabled={busy} onClick={() => { setPreselectedCourseId(""); selectCompletionAssignment(""); setLifecycleAssignmentId(""); setLifecycleAction(""); setAssessmentReportStatus("loading"); setSection(item.id); setNotice(""); if (item.id === "assignments") refreshCompetencyCoverage(); void load(); }}><strong>{item.label}</strong></button>)}</nav>
+    <nav className="module-subnav" aria-label="Training management sections">{sections.map((item) => <button key={item.id} type="button" className={section === item.id ? "active" : ""} aria-current={section === item.id ? "page" : undefined} disabled={busy} onClick={() => { setPreselectedCourseId(""); selectCompletionAssignment(""); setCompletionFromAssignment(false); setLifecycleAssignmentId(""); setLifecycleAction(""); setAssessmentReportStatus("loading"); setSection(item.id); setNotice(""); if (item.id === "assignments") refreshCompetencyCoverage(); void load(); }}><strong>{item.label}</strong></button>)}</nav>
     {notice && <p role="status">{notice}</p>}
 
     {section === "assignments" && <div className="module-section-stack">
@@ -648,7 +676,7 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
               setAssignmentEmployeeId("");
               setAssignmentQuery("");
               setAssignmentStatus("AWAITING_VERIFICATION");
-              document.getElementById("training-assignment-list")?.focus();
+              assignmentListHeading.current?.focus();
             }}>Passing assessments to verify ({awaitingVerification.length})</button>}
 
           {courses.length > 0 && <details className="workspace-disclosure">
@@ -659,7 +687,7 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
           </details>}
         </>}
       </section>
-      <div id="training-assignment-list" tabIndex={-1} className="section-heading"><div><h3>Training assignments</h3><p>Browse governed training assignments and their current lifecycle state.</p></div></div>
+      <div ref={assignmentListHeading} id="training-assignment-list" tabIndex={-1} className="section-heading"><div><h3>Training assignments</h3><p>Browse governed training assignments and their current lifecycle state.</p></div></div>
       {unscheduledCount > 0 && <p>{unscheduledCount} open assignment{unscheduledCount === 1 ? "" : "s"} without a due date.</p>}
       <div className="admin-form">
         {assignmentEmployeeId && <p>Filtered to {employeeById.get(assignmentEmployeeId)?.employeeNumber ?? assignmentEmployeeId} <button type="button" onClick={() => setAssignmentEmployeeId("")}>Clear employee filter</button></p>}
@@ -796,11 +824,20 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
 
     {section === "complete" && canManage && <div className="module-section-stack">
       <div className="section-heading"><div>
-        <h3>Record completion</h3>
+        <h3 ref={completionHeading} tabIndex={-1}>Record completion</h3>
         <p>Record completion results with governed supporting evidence. Demo HIPAA and Bloodborne Pathogens assignments require an available evidence file. Practice quiz scores do not qualify as official completion evidence.</p>
       </div></div>
+      {completionFromAssignment && <>
+        {completionAssignment ? <p><strong>{completionCourse ? `${completionCourse.code} · ${completionCourse.title}` : completionAssignment.courseId}</strong>
+          {" for "}{completionEmployee ? `${completionEmployee.employeeNumber} · ${completionEmployee.firstName} ${completionEmployee.lastName}` : completionAssignment.employeeId}</p>
+          : <p role="status">This assignment is no longer open for completion.</p>}
+        <button type="button" className="secondary-button" disabled={busy} onClick={() => {
+          selectCompletionAssignment("");
+          backToTrainingAssignments();
+        }}>Back to training assignments</button>
+      </>}
       <form key={completionAssignmentId} onSubmit={complete} className="admin-form">
-        <label>Assignment
+        {!completionFromAssignment && <label>Assignment
           <select name="assignmentId" value={completionAssignmentId}
             onChange={(event) => selectCompletionAssignment(event.target.value)} disabled={busy} required>
             <option value="" disabled>Select active assignment</option>
@@ -808,7 +845,7 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
               {employeeById.get(assignment.employeeId)?.employeeNumber ?? assignment.employeeId} · {courseById.get(assignment.courseId)?.code ?? assignment.courseId}
             </option>)}
           </select>
-        </label>
+        </label>}
         {completionAssignmentId && <p role="status"><strong>Assessment evidence:</strong> {completionAssessmentStatus}</p>}
         <label>Completed at<input name="completedAt" type="datetime-local" defaultValue={localDateTimeInputValue(new Date())} required /></label>
         <label>Result<input name="result" maxLength={500} /></label>
@@ -816,7 +853,7 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
         {completionAssignmentId && <GovernedEvidenceFilePicker domain="training" disabled={busy}
           required={demoCompletionEvidenceRequired} onSelectionChange={setCompletionEvidenceFileId}
           onAttachmentPendingChange={setCompletionEvidencePending} />}
-        <button type="submit" disabled={busy || !completionAssignmentId || completionEvidencePending ||
+        <button type="submit" disabled={busy || !completionAssignment || completionEvidencePending ||
           (demoCompletionEvidenceRequired && !completionEvidenceFileId)}>Record completion</button>
       </form>
     </div>}
