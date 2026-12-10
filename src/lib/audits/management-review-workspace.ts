@@ -1,3 +1,18 @@
+import { z } from "zod";
+
+const assignmentTarget = z.object({ managementReviewId: z.uuid(), managementReviewActionId: z.uuid() });
+
+export function reviewFollowUpNotificationUrl(topicKey: string | null | undefined, payload: unknown) {
+  if (topicKey !== "management_review.action.created") return null;
+  const target = assignmentTarget.safeParse(payload);
+  if (!target.success) return null;
+  const query = new URLSearchParams({
+    managementReview: target.data.managementReviewId,
+    managementReviewAction: target.data.managementReviewActionId,
+  });
+  return `/?${query}#operational-workspaces`;
+}
+
 export const reviewInputTypes = [
   "AUDIT_SUMMARY", "QUALITY_METRICS", "CAPA_STATUS", "RISK_TRENDS",
   "RESOURCE_NEEDS", "CUSTOMER_FEEDBACK", "OTHER",

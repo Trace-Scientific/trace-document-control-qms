@@ -52,17 +52,17 @@ function Field({ name, maxLength, children, multiline }: {
   </label>;
 }
 
-export function ManagementReviewWorkspace({ initialReviewId, initialInputId, showAssignedActions = false }: {
-  initialReviewId?: string; initialInputId?: string; showAssignedActions?: boolean;
+export function ManagementReviewWorkspace({ initialReviewId, initialInputId, initialActionId, showAssignedActions = false }: {
+  initialReviewId?: string; initialInputId?: string; initialActionId?: string; showAssignedActions?: boolean;
 } = {}) {
   const [worklist, setWorklist] = useState<Worklist | null>(null);
   const [reviewId, setReviewId] = useState(initialReviewId ?? "");
   const [view, setView] = useState<ReviewView>("active");
   const [query, setQuery] = useState("");
   const [followUpFilter, setFollowUpFilter] = useState(defaultFollowUpFilter);
-  const [section, setSection] = useState<ReviewSection>(initialInputId ? "inputs" : "overview");
+  const [section, setSection] = useState<ReviewSection>(initialInputId ? "inputs" : initialActionId ? "actions" : "overview");
   const [linkedInputId, setLinkedInputId] = useState(initialInputId);
-  const [linkedActionId, setLinkedActionId] = useState<string>();
+  const [linkedActionId, setLinkedActionId] = useState(initialActionId);
   const [revision, setRevision] = useState(0);
   const [loaded, setLoaded] = useState(-1);
   const [busy, setBusy] = useState(false);
@@ -267,9 +267,10 @@ function ReviewRecord({ reviewId, revision, owners, canManage, snapshotSources, 
   useEffect(() => {
     if (!review || section !== "actions" || !linkedActionId) return;
     const action = document.getElementById(`review-action-${linkedActionId}`);
-    const history = action?.closest("details");
+    if (!action) return;
+    const history = action.closest("details");
     if (history) history.open = true;
-    action?.focus();
+    action.focus();
     onActionOpened();
   }, [review, section, linkedActionId, onActionOpened]);
 
@@ -326,6 +327,8 @@ function ReviewRecord({ reviewId, revision, owners, canManage, snapshotSources, 
     <div id={`review-${review.id}-actions`} hidden={section !== "actions"}>
       <section aria-labelledby={`review-actions-${review.id}`}>
         <h4 id={`review-actions-${review.id}`}>Follow-up actions</h4>
+        {linkedActionId && !review.actions.some(action => action.id === linkedActionId) &&
+          <p role="status">The linked follow-up is unavailable.</p>}
         {canManage && review.status === "IN_PROGRESS" && <details className="workspace-disclosure">
           <summary>Assign a follow-up action</summary>
           <div className="workspace-disclosure-content">

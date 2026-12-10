@@ -19,6 +19,7 @@ import { ControlledFiles } from "./controlled-files";
 import { DocumentsContentTabs, type DocumentContentSection } from "./documents-content-tabs";
 import { ReviewQueueWorkspace, type PersonalReviewJump, type ReviewQueueSection } from "./review-queue-workspace";
 import { DashboardVisibilityGate } from "./dashboard-visibility-gate";
+import { reviewFollowUpNotificationUrl } from "@/lib/audits/management-review-workspace";
 
 type ApiStatus =
   | "DRAFT"
@@ -74,6 +75,7 @@ type ReviewRow = {
 type NotificationRow = {
   id: string;
   templateKey: string;
+  topicKey?: string | null;
   payload: unknown;
   sentAt: string | null;
   readAt: string | null;
@@ -281,7 +283,9 @@ export function DocumentControlDashboard({
   trainingHome = false,
   operationalWorkspaces,
   personalActions,
-}: Readonly<{ developmentPreview?: boolean; trainingHome?: boolean; operationalWorkspaces?: ReactNode; personalActions?: ReactNode }>) {
+  canReadManagementReviews = false,
+}: Readonly<{ developmentPreview?: boolean; trainingHome?: boolean; operationalWorkspaces?: ReactNode; personalActions?: ReactNode;
+  canReadManagementReviews?: boolean }>) {
   const router = useRouter();
   const [documents, setDocuments] = useState(initialDocuments),
     [documentTypes, setDocumentTypes] = useState<DocumentTypeOption[]>([]),
@@ -1097,20 +1101,25 @@ export function DocumentControlDashboard({
             {visibleNotifications.length ? (
               <ul className="notification-list">
                 {visibleNotifications.map(item => {
-                  const title = item.templateKey.toLowerCase().replaceAll("_", " ");
+                  const followUpUrl = canReadManagementReviews ? reviewFollowUpNotificationUrl(item.topicKey, item.payload) : null;
+                  const title = followUpUrl ? "Management review follow-up" : item.templateKey.toLowerCase().replaceAll("_", " ");
                   const saving = readingNotificationIds.includes(item.id);
                   const taskId = canOpenPersonalReviews ? periodicReviewTaskId(item) : null;
                   const versionId = !trainingHome && live?.capabilities.canReadDocuments ? workflowNotificationVersionId(item) : null;
                   return <li key={item.id} className={`notification-item ${item.readAt ? "" : "unread"}`}>
                     <div>
                       <strong>{title}</strong>
-                      {item.templateKey !== "DOCUMENT_PERIODIC_REVIEW_ASSIGNED" && <small>{payloadSummary(item.payload)}</small>}
+                      {!followUpUrl && item.templateKey !== "DOCUMENT_PERIODIC_REVIEW_ASSIGNED" && <small>{payloadSummary(item.payload)}</small>}
                       <small>{showReadNotifications && (item.readAt ? "Read" : "Unread")}
                         {showReadNotifications && item.sentAt && " · "}
                         {item.sentAt && <time dateTime={item.sentAt}>{date(item.sentAt)}</time>}
                       </small>
                     </div>
-                    {(taskId || versionId || !item.readAt) && <span className="notification-actions">
+                    {(taskId || versionId || followUpUrl || !item.readAt) && <span className="notification-actions">
+                      {followUpUrl && <button type="button" onClick={() => {
+                        closeInbox();
+                        router.push(followUpUrl);
+                      }}>Open follow-up</button>}
                       {taskId && <button type="button" onClick={() => openPersonalReviews(taskId)}>Open assigned review</button>}
                       {versionId && <button type="button" aria-disabled={detailLoading}
                         onClick={() => void openNotificationRevision(item.id, versionId)}>

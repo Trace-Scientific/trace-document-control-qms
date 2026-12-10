@@ -37,7 +37,7 @@ import { resolveCustomerEntitlement } from "@/lib/platform/subscriptions";
 
 export const dynamic = "force-dynamic";
 
-export default async function HomePage({ searchParams }: { searchParams: Promise<Partial<Record<"qualityEvent" | "managementReview" | "managementReviewInput" | "reviewFollowUps" | "audit" | "validationProject" | "ptEvent", string | string[]>>> }) {
+export default async function HomePage({ searchParams }: { searchParams: Promise<Partial<Record<"qualityEvent" | "managementReview" | "managementReviewInput" | "managementReviewAction" | "reviewFollowUps" | "audit" | "validationProject" | "ptEvent", string | string[]>>> }) {
   const token = (await cookies()).get("qms_session")?.value;
   if (!token) redirect("/login");
   const session = await db.session.findUnique({
@@ -191,6 +191,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   const linkedEvent = linkedId(destination.qualityEvent);
   const linkedReview = canReadManagementReviews ? linkedId(destination.managementReview) : undefined;
   const linkedReviewInput = linkedReview ? linkedId(destination.managementReviewInput) : undefined;
+  const linkedReviewAction = linkedReview && !linkedReviewInput ? linkedId(destination.managementReviewAction) : undefined;
   const showAssignedReviewActions = canReadManagementReviews && destination.reviewFollowUps === "mine";
   const linkedAudit = canReadAccreditation && workspaceGrants.some(grant => grant.key === "audit.read") ? linkedId(destination.audit) : undefined;
   const linkedValidation = canReadLabTests ? linkedId(destination.validationProject) : undefined;
@@ -215,7 +216,8 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
 
   const operationalWorkspaces = (
     <QmsModuleShell
-      key={[initialSection, linkedEvent, linkedReview, linkedReviewInput, showAssignedReviewActions, linkedAudit, linkedPt, linkedValidation].join(":")}
+      key={[initialSection, linkedEvent, linkedReview, linkedReviewInput, linkedReviewAction, showAssignedReviewActions,
+        linkedAudit, linkedPt, linkedValidation].join(":")}
       initialModule={initialModule} initialSection={initialSection}
       modules={[
         {
@@ -304,7 +306,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
               label: "Management review",
               description: "Review inputs, decisions, and follow-up actions.",
               content: canReadManagementReviews ? <ManagementReviewWorkspace initialReviewId={linkedReview}
-                initialInputId={linkedReviewInput} showAssignedActions={showAssignedReviewActions} /> : null,
+                initialInputId={linkedReviewInput} initialActionId={linkedReviewAction} showAssignedActions={showAssignedReviewActions} /> : null,
             },
             {
               id: "audits-accreditation",
@@ -357,6 +359,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
       {billingGrants.length===1 && <nav aria-label="Customer billing" className="client-billing-navigation"><a href="/billing">Billing &amp; subscription</a></nav>}
       <DocumentControlDashboard
         developmentPreview={developmentPreview}
+        canReadManagementReviews={canReadManagementReviews}
         personalActions={(
           session.scope === "LABORATORY" && (employee || visibility.acknowledgments || canReadManagementReviews)
         ) ? (

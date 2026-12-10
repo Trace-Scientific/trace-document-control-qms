@@ -14,6 +14,7 @@ import { findAccreditationFile } from "../audits/accreditation-files";
 import { getManagementReview, listAssignedReviewActions, listManagementReviews, listManagementReviewOwners } from "../audits/management-review-records";
 import { findReviewInputEvidence, listReviewEvidence } from "../audits/management-review-evidence";
 import { ManagementReviewService } from "../audits/management-reviews";
+import { PrismaDeliveryStore } from "../notifications/prisma-store";
 import { createHash, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { exportQaInspectionEvidence } from "../qa/inspection-evidence";
@@ -332,6 +333,18 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     const coworker = await db.user.create({ data: {
       organizationId, email: "follow-up-coworker@example.invalid", firstName: "Review", lastName: "Coworker",
     } });
+    const assignmentPayload = { managementReviewId: review.id, managementReviewActionId: action.id };
+    await db.$executeRaw`
+      INSERT INTO "NotificationOutbox" ("organizationId", "eventKey", "recipientUserId", channel, status,
+        "templateKey", "topicKey", payload, "sentAt")
+      VALUES (${organizationId}::uuid, ${"review-action-" + action.id}, ${tenant.ownerId}::uuid, 'IN_APP', 'SENT',
+        'LAB_CONFIGURED_TEMPLATE', 'management_review.action.created', ${JSON.stringify(assignmentPayload)}::jsonb, CURRENT_TIMESTAMP)
+    `;
+    const inbox = new PrismaDeliveryStore();
+    await expect(inbox.listInbox(organizationId, tenant.ownerId)).resolves.toMatchObject([
+      { topicKey: "management_review.action.created", payload: assignmentPayload },
+    ]);
+    await expect(inbox.listInbox(organizationId, coworker.id)).resolves.toEqual([]);
     await expect(listAssignedReviewActions(context)).resolves.toMatchObject([
       { id: action.id, reviewId: review.id, reviewNumber: "MR-WORKSPACE", status: "OPEN", overdue: true },
     ]);
