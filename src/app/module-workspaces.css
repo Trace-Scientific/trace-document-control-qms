@@ -135,6 +135,34 @@
   border-radius: 6px;
 }
 
+.qa-objective-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+}
+
+.qa-objective-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.qa-objective-list > li {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.qa-objective-list > li > :is(h4, p) {
+  margin: 0 0 4px;
+}
+
+.qa-objective-notes {
+  white-space: pre-wrap;
+}
+
 .quality-capa-evidence-entry {
   width: 100%;
   display: grid;

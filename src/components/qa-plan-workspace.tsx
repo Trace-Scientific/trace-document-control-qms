@@ -127,7 +127,7 @@ export function QaPlanWorkspace({ initialPlanId }: { initialPlanId?: string } = 
         <QaPerformanceReport key={activePlan.id} plan={activePlan} />
         {["APPROVED", "CLOSED"].includes(activePlan.status) &&
           <QaManagementReviewInput key={activePlan.id} plan={activePlan} />}
-        <QaObjectiveReviews planId={activePlan.id} objectives={activePlan.objectives}
+        <QaObjectiveReviews key={activePlan.id} planId={activePlan.id} objectives={activePlan.objectives}
           canRecord={activePlan.canRecordObjectiveReviews} onSaved={() => setRevision(value => value + 1)} />
       </section>
       <QaIndicators key={activePlan.id} plan={activePlan} onSaved={() => setRevision(value => value + 1)}
