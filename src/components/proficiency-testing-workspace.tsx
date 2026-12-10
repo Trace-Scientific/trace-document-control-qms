@@ -131,10 +131,6 @@ export function ProficiencyTestingWorkspace({ canManage, initialEventId }: { can
               </option>)}
             </select>
           </label>}
-        {canManage && <fieldset disabled={locked}>
-          <legend>Enroll a program</legend>
-          <EnrollProgram catalog={data.catalog} save={save} />
-        </fieldset>}
       </section>
       {program && <section key={program.id}>
         <h3>{program.programCode} · {program.providerName}</h3>
@@ -151,13 +147,23 @@ export function ProficiencyTestingWorkspace({ canManage, initialEventId }: { can
               </option>)}
             </select>
           </label>}
-        {canManage && program.status === "ACTIVE" && <fieldset disabled={locked}>
-          <legend>Schedule an event</legend>
-          <ScheduleEvent program={program} catalog={data.catalog} save={save} />
-        </fieldset>}
         {event && <EventWorkspace key={event.id + ":" + loadedRevision} event={event} catalog={data.catalog}
           canManage={canManage} canEscalate={data.canEscalate} busy={locked} save={save} />}
+        {canManage && program.status === "ACTIVE" && <details className="workspace-disclosure">
+          <summary>Schedule an event</summary>
+          <div className="workspace-disclosure-content">
+            <fieldset disabled={locked}>
+              <ScheduleEvent key={loadedRevision} program={program} catalog={data.catalog} save={save} />
+            </fieldset>
+          </div>
+        </details>}
       </section>}
+      {canManage && <details className="workspace-disclosure">
+        <summary>Enroll a provider program</summary>
+        <div className="workspace-disclosure-content">
+          <fieldset disabled={locked}><EnrollProgram key={loadedRevision} catalog={data.catalog} save={save} /></fieldset>
+        </div>
+      </details>}
       {canManage && <CatalogSetup catalog={data.catalog} busy={locked} save={save} />}
     </>}
   </div>;
@@ -197,7 +203,7 @@ function ScheduleEvent({ program, catalog, save }: { program: PtProgram; catalog
   })}>
     <Field name="eventCode" maxLength={120}>Event code</Field>
     <label>Method version
-      <select name="laboratoryMethodVersionId" required>
+      <select name="laboratoryMethodVersionId" required defaultValue={versions.length === 1 ? versions[0].id : ""}>
         <option value="">Select a version</option>
         {versions.map(version => <option key={version.id} value={version.id}>{version.versionLabel}</option>)}
       </select>
@@ -223,6 +229,19 @@ function EventWorkspace({ event, catalog, canManage, canEscalate, busy, save }: 
 
   const fields = { proficiencyTestingEventId: event.id };
   const status = record?.status ?? event.status;
+  const transitions = record ? ptEventTransitions(status, record) : [];
+  const nextTransition = transitions.find(transition => transition !== "CANCELLED");
+  const needsFollowUp = status === "SCORED" && record?.score?.outcome === "UNSATISFACTORY" && record.followUps.length === 0;
+  const canAddOptionalFollowUp = canManage && status === "SCORED" && !needsFollowUp;
+  const canCancel = canManage && transitions.some(transition => transition === "CANCELLED");
+  const canLinkQualityEvent = canEscalate && record?.score?.outcome === "UNSATISFACTORY" &&
+    !record.qualityEvent && (status === "SCORED" || status === "CLOSED");
+  const followUpForm = <PtEvidenceForm busy={busy} legend="Document corrective follow-up" label="Save follow-up"
+    onSubmit={form => save(form, "add_follow_up", "Corrective follow-up recorded.", fields)}>
+    {needsFollowUp && <p>Document corrective follow-up before closing this unsatisfactory event.</p>}
+    <Field name="description" maxLength={10000} multiline>Investigation and corrective follow-up</Field>
+  </PtEvidenceForm>;
+
   return <section>
     <h4>{event.eventCode} · {statuses[status]}</h4>
     {event.dueAt && <p>Due <time dateTime={event.dueAt}>{displayTime(event.dueAt)}</time></p>}
@@ -230,6 +249,27 @@ function EventWorkspace({ event, catalog, canManage, canEscalate, busy, save }: 
     {error && <p role="alert">{error}</p>}
     {!record && !error && <p role="status">Loading event record…</p>}
     {record && <>
+      {canManage && status === "OPEN" && <section aria-label="Next step">
+        <PtEvidenceForm busy={busy} legend="Record the reported result" label="Save reported result"
+          onSubmit={form => save(form, "submit_result", "Reported result saved.", fields)}>
+          <Field name="reportedResult" maxLength={10000} multiline>Reported result</Field>
+          <Field name="reason" maxLength={2000} multiline>Submission reason</Field>
+        </PtEvidenceForm>
+      </section>}
+      {canManage && status === "SUBMITTED" && <section aria-label="Next step">
+        <PtEvidenceForm busy={busy} legend="Record provider score" label="Save provider score"
+          onSubmit={form => save(form, "score_event", "Provider score recorded.", fields)}>
+            <label>Outcome<select name="outcome" required>
+              <option value="">Select an outcome</option>
+              <option value="SATISFACTORY">Satisfactory</option>
+              <option value="UNSATISFACTORY">Unsatisfactory</option>
+            </select></label>
+            <Field name="scoreSummary" maxLength={10000} multiline>Score summary</Field>
+            <Field name="reason" maxLength={2000} multiline>Scoring reason</Field>
+        </PtEvidenceForm>
+      </section>}
+      {canManage && nextTransition && <EventTransition transition={nextTransition} eventId={event.id} busy={busy} save={save} />}
+      {canManage && needsFollowUp && followUpForm}
       {record.submission && <div><h5>Reported result</h5><p>{record.submission.reportedResult}</p>
         <time dateTime={record.submission.submittedAt}>{displayTime(record.submission.submittedAt)}</time><PtEvidenceLink eventId={event.id} evidence={record.submission.evidence} /></div>}
       {record.score && <div><h5>Provider score</h5>
@@ -242,64 +282,60 @@ function EventWorkspace({ event, catalog, canManage, canEscalate, busy, save }: 
           <PtEvidenceLink eventId={event.id} evidence={item.evidence} />
         </li>)}
       </ul></div>}
-      {record.actions.length > 0 && <details><summary>Event history</summary><ul>
+      {record.actions.length > 0 && <details className="workspace-disclosure"><summary>Event history</summary><ul>
         {record.actions.map(item => <li key={item.id}>
           <time dateTime={item.createdAt}>{displayTime(item.createdAt)}</time> · {statuses[item.toStatus]} · {item.reason}
         </li>)}
       </ul></details>}
       {record.qualityEvent && <div><h5>Linked quality event</h5><QaMeasurementFollowUp event={record.qualityEvent} /></div>}
-      {canEscalate && !record.qualityEvent && record.score?.outcome === "UNSATISFACTORY" &&
-        (status === "SCORED" || status === "CLOSED") && <details>
-          <summary>Escalate to a quality event</summary>
-          <form onSubmit={form => save(form, "escalate_event", "Quality event linked.", fields)}>
-            <fieldset disabled={busy}><legend>Escalate unsatisfactory proficiency testing</legend>
-              <label>Severity<select name="severity" required>
-                <option value="">Select severity</option>
-                <option value="LOW">Low</option>
-                <option value="MEDIUM">Medium</option>
-                <option value="HIGH">High</option>
-                <option value="CRITICAL">Critical</option>
-              </select></label>
-              <Field name="reason" maxLength={2000} multiline>Escalation reason</Field>
-              <button>Create and link quality event</button>
-            </fieldset>
-          </form>
-        </details>}
-      {canManage && <>
-        {ptEventTransitions(status, record).map(status => <details key={status}>
-          <summary>{transitionLabels[status]}</summary>
-          <form onSubmit={form => save(form, "transition_event", "Event status updated.", { ...fields, toStatus: status })}>
-            <fieldset disabled={busy}>
-              <legend>{transitionLabels[status]}</legend>
-              <Field name="reason" maxLength={2000} multiline>Reason</Field>
-              <button>{transitionLabels[status]}</button>
-            </fieldset>
-          </form>
-        </details>)}
-        {status === "OPEN" && <PtEvidenceForm busy={busy} legend="Record the reported result" label="Save reported result"
-          onSubmit={form => save(form, "submit_result", "Reported result saved.", fields)}>
-            <Field name="reportedResult" maxLength={10000} multiline>Reported result</Field>
-            <Field name="reason" maxLength={2000} multiline>Submission reason</Field>
-        </PtEvidenceForm>}
-        {status === "SUBMITTED" && <PtEvidenceForm busy={busy} legend="Record provider score" label="Save provider score"
-          onSubmit={form => save(form, "score_event", "Provider score recorded.", fields)}>
-            <label>Outcome<select name="outcome" required>
-              <option value="">Select an outcome</option>
-              <option value="SATISFACTORY">Satisfactory</option>
-              <option value="UNSATISFACTORY">Unsatisfactory</option>
-            </select></label>
-            <Field name="scoreSummary" maxLength={10000} multiline>Score summary</Field>
-            <Field name="reason" maxLength={2000} multiline>Scoring reason</Field>
-        </PtEvidenceForm>}
-        {status === "SCORED" && <PtEvidenceForm busy={busy} legend="Document corrective follow-up" label="Save follow-up"
-          onSubmit={form => save(form, "add_follow_up", "Corrective follow-up recorded.", fields)}>
-            {record.score?.outcome === "UNSATISFACTORY" && record.followUps.length === 0 &&
-              <p>Document corrective follow-up before closing this unsatisfactory event.</p>}
-            <Field name="description" maxLength={10000} multiline>Investigation and corrective follow-up</Field>
-        </PtEvidenceForm>}
-      </>}
+
+      {(canCancel || canLinkQualityEvent || canAddOptionalFollowUp) && <details className="workspace-disclosure">
+        <summary>More event actions</summary>
+        <div className="workspace-disclosure-content">
+          {canAddOptionalFollowUp && <details className="workspace-disclosure">
+            <summary>Add follow-up</summary>
+            {followUpForm}
+          </details>}
+          {canCancel && <EventTransition transition="CANCELLED" eventId={event.id} busy={busy} save={save} />}
+          {canLinkQualityEvent && <details className="workspace-disclosure">
+            <summary>Escalate to a quality event</summary>
+            <form onSubmit={form => save(form, "escalate_event", "Quality event linked.", fields)}>
+              <fieldset disabled={busy}><legend>Escalate unsatisfactory proficiency testing</legend>
+                <label>Severity<select name="severity" required>
+                  <option value="">Select severity</option>
+                  <option value="LOW">Low</option>
+                  <option value="MEDIUM">Medium</option>
+                  <option value="HIGH">High</option>
+                  <option value="CRITICAL">Critical</option>
+                </select></label>
+                <Field name="reason" maxLength={2000} multiline>Escalation reason</Field>
+                <button>Create and link quality event</button>
+              </fieldset>
+            </form>
+          </details>}
+        </div>
+      </details>}
     </>}
   </section>;
+}
+
+function EventTransition({ transition, eventId, busy, save }: {
+  transition: keyof typeof transitionLabels; eventId: string; busy: boolean; save: Save;
+}) {
+  const label = transitionLabels[transition];
+  return <details className="workspace-disclosure">
+    <summary>{label}</summary>
+    <div className="workspace-disclosure-content">
+      <form onSubmit={form => save(form, "transition_event", "Event status updated.", {
+        proficiencyTestingEventId: eventId, toStatus: transition,
+      })}>
+        <fieldset disabled={busy}>
+          <Field name="reason" maxLength={2000} multiline>Reason</Field>
+          <button>{label}</button>
+        </fieldset>
+      </form>
+    </div>
+  </details>;
 }
 
 function PtEvidenceLink({ eventId, evidence }: { eventId: string; evidence?: PtEvidence | null }) {
@@ -330,7 +366,7 @@ function PtEvidenceForm({ busy, legend, label, children, onSubmit }: {
 function CatalogSetup({ catalog, busy, save }: { catalog: LaboratoryCatalog; busy: boolean; save: Save }) {
   const tests = catalog.tests.filter(test => test.status !== "RETIRED");
   const methods = catalog.methods.filter(method => method.status !== "RETIRED");
-  return <details>
+  return <details className="workspace-disclosure">
     <summary>Test and method setup</summary>
     <form onSubmit={event => save(event, "create_test", "Laboratory test added.", {}, catalogEndpoint)}>
       <fieldset disabled={busy}><legend>Add a test</legend>
