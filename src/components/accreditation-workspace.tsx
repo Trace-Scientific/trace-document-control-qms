@@ -34,6 +34,7 @@ type Permissions = {
 };
 type Worklist = { programs: AccreditationProgram[]; audits: AuditSummary[]; permissions: Permissions };
 type AuditView = "active" | "closed" | "all";
+type CoverageFilter = "all" | "no-current-evidence" | "not-assessed";
 type Save = (event: FormEvent<HTMLFormElement>, operation: string, notice: string, options?: {
   fields?: Record<string, string>; endpoint?: string;
 }) => Promise<void>;
@@ -160,7 +161,7 @@ export function AccreditationWorkspace({ initialAuditId }: { initialAuditId?: st
             </option>)}
           </select>
         </label> : <p>No accreditation programs have been recorded.</p>}
-        {selectedProgram && <ProgramRecord program={selectedProgram} requirementId={requirementId}
+        {selectedProgram && <ProgramRecord key={selectedProgram.id} program={selectedProgram} requirementId={requirementId}
           onSelect={setRequirementId} revision={revision} permissions={permissions} locked={locked} save={save} />}
         {permissions.programRead && permissions.programManage && <details className="workspace-disclosure"><summary>Create an accreditation program</summary>
           <form onSubmit={event => save(event, "create-program", "Accreditation program created.")}>
@@ -234,44 +235,98 @@ function ProgramRecord({ program, requirementId, onSelect, revision, permissions
   program: AccreditationProgram; requirementId: string; onSelect: (id: string) => void;
   revision: number; permissions: Permissions; locked: boolean; save: Save;
 }) {
+  const [requirementQuery, setRequirementQuery] = useState("");
+  const [coverageFilter, setCoverageFilter] = useState<CoverageFilter>("all");
+  const searchInput = useRef<HTMLInputElement>(null);
+  const requirementHeading = useRef<HTMLHeadingElement>(null);
+  const focusRequirement = useRef(false);
   const query = "?programId=" + encodeURIComponent(program.id);
   const requirements = useRecords<Requirement[]>(permissions.programRead ? auditEndpoint + query : "", revision);
   const coverage = useRecords<RequirementCoverage[]>(permissions.evidenceRead ? evidenceEndpoint + query : "", revision);
   const rows = requirements.data ?? coverage.data;
   const selected = rows?.find(row => row.id === requirementId);
   const selectionLocked = locked || requirements.loading || coverage.loading;
+  const terms = requirementQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const matchesQuery = (row: Pick<Requirement, "requirementCode" | "title">) => {
+    const text = `${row.requirementCode} ${row.title}`.toLowerCase();
+    return terms.every(term => text.includes(term));
+  };
+  const coverageRows = coverage.data?.filter(row => matchesQuery(row) &&
+    (coverageFilter === "all" || (coverageFilter === "no-current-evidence" ? row.currentEvidenceCount === 0 :
+      !row.latestOutcome || row.latestOutcome === "NOT_ASSESSED")));
+  const matchingRequirements = coverageRows ?? rows?.filter(matchesQuery) ?? [];
+
+  useEffect(() => {
+    if (!selected || !focusRequirement.current) return;
+    focusRequirement.current = false;
+    requirementHeading.current?.focus();
+  }, [selected]);
+
+  function selectRequirement(id: string) {
+    if (id === requirementId) {
+      requirementHeading.current?.focus();
+      return;
+    }
+    focusRequirement.current = Boolean(id);
+    onSelect(id);
+  }
+
   return <>
     <h4>{program.programCode} · {program.name}</h4>
     <p>{program.authorityName} · {program.status === "ACTIVE" ? "Active" : "Inactive"}</p>
-    {permissions.evidenceRead && permissions.reportExport && <>
-      <p><a href={evidenceEndpoint + "?exportProgramId=" + encodeURIComponent(program.id)}>Download coverage CSV</a></p>
-      <EvidenceDownloadButton key={program.id} method="POST"
-        endpoint={evidenceEndpoint + "/inspection-packet/" + encodeURIComponent(program.id)}
-        fallbackName={`accreditation-inspection-${program.id}.zip`} label="Download inspection packet"
-        errorMessage="Unable to download the inspection packet." />
-    </>}
+    {permissions.evidenceRead && permissions.reportExport && <details className="workspace-disclosure">
+      <summary>Reports and inspection exports</summary>
+      <div className="workspace-disclosure-content">
+        <p><a href={evidenceEndpoint + "?exportProgramId=" + encodeURIComponent(program.id)}>Download coverage CSV</a></p>
+        <EvidenceDownloadButton method="POST"
+          endpoint={evidenceEndpoint + "/inspection-packet/" + encodeURIComponent(program.id)}
+          fallbackName={`accreditation-inspection-${program.id}.zip`} label="Download inspection packet"
+          errorMessage="Unable to download the inspection packet." />
+      </div>
+    </details>}
     <LoadState loading={requirements.loading || coverage.loading} error={requirements.error ?? coverage.error} />
     {rows?.length === 0 && <p>No requirements have been recorded.</p>}
-    {!!rows?.length && <label>Requirement
-      <select value={selected?.id ?? ""} disabled={selectionLocked} onChange={event => onSelect(event.target.value)}>
+    {!!rows?.length && <>
+      <div className="audit-record-filters">
+        <label>Find a requirement
+          <input type="search" ref={searchInput} value={requirementQuery} placeholder="Requirement code or title"
+            onChange={event => setRequirementQuery(event.target.value)} />
+        </label>
+        {!!coverage.data?.length && <label>Coverage filter
+          <select value={coverageFilter} onChange={event => setCoverageFilter(event.target.value as CoverageFilter)}>
+            <option value="all">All requirements</option>
+            <option value="no-current-evidence">No current evidence</option>
+            <option value="not-assessed">Not assessed</option>
+          </select>
+        </label>}
+      </div>
+      <p role="status">{matchingRequirements.length
+        ? `Showing ${matchingRequirements.length} of ${rows.length} requirements` : "No requirements match these filters."}</p>
+    </>}
+    {!coverageRows && !coverage.loading && !!matchingRequirements.length && <label>Requirement
+      <select value={selected?.id ?? ""} disabled={selectionLocked} onChange={event => selectRequirement(event.target.value)}>
         <option value="">Select a requirement</option>
-        {rows.map(row => <option key={row.id} value={row.id}>{row.requirementCode} · {row.title}</option>)}
+        {selected && !matchingRequirements.some(row => row.id === selected.id) && <option value={selected.id}>
+          {selected.requirementCode} · {selected.title} (current selection)
+        </option>}
+        {matchingRequirements.map(row => <option key={row.id} value={row.id}>{row.requirementCode} · {row.title}</option>)}
       </select>
     </label>}
-    {!!coverage.data?.length && <div style={{ overflowX: "auto" }}>
+    {!!coverageRows?.length && <div className="table-wrap">
       <table>
         <caption>Requirement evidence coverage</caption>
         <thead><tr><th scope="col">Requirement</th><th scope="col">Mapped evidence</th>
           <th scope="col">Current evidence</th><th scope="col">Latest internal assessment</th></tr></thead>
-        <tbody>{coverage.data.map(row => <tr key={row.id}>
+        <tbody>{coverageRows.map(row => <tr key={row.id}>
           <th scope="row"><button type="button" disabled={selectionLocked} aria-pressed={requirementId === row.id}
-            onClick={() => onSelect(row.id)}>{row.requirementCode} · {row.title}</button></th>
+            onClick={() => selectRequirement(row.id)}>{row.requirementCode} · {row.title}</button></th>
           <td>{row.evidenceCount}</td><td>{row.currentEvidenceCount}</td><td>{outcomes[row.latestOutcome ?? "NOT_ASSESSED"]}</td>
         </tr>)}</tbody>
       </table>
     </div>}
     {selected && <section>
-      <h5>{selected.requirementCode} · {selected.title}</h5>
+      <h5 ref={requirementHeading} tabIndex={-1}>{selected.requirementCode} · {selected.title}</h5>
+      <button type="button" onClick={() => searchInput.current?.focus()}>Back to requirement search</button>
       {"requirementText" in selected && <p>{selected.requirementText}</p>}
       {permissions.evidenceRead && <><RequirementSourceRecords key={selected.id} requirementId={selected.id} locked={selectionLocked} />
         <EvidenceRecord key={selected.id + ":files"} requirementId={selected.id} revision={revision}
