@@ -30,7 +30,7 @@ const reviewSections = [
   ["overview", "Overview"], ["inputs", "Inputs"], ["decisions", "Decisions"], ["actions", "Follow-up actions"],
 ] as const;
 type ReviewSection = typeof reviewSections[number][0];
-type Save = (event: FormEvent<HTMLFormElement>, operation: string, message: string, fields?: Record<string, string>) => Promise<void>;
+type Save = (event: FormEvent<HTMLFormElement>, operation: string, message: string, fields?: Record<string, string>) => Promise<boolean>;
 
 async function requestReview<T>(url: string, options?: RequestInit): Promise<T> {
   const response = await fetch(url, { ...options, cache: "no-store" });
@@ -94,8 +94,9 @@ export function ManagementReviewWorkspace({ initialReviewId, initialInputId }: {
 
   const save: Save = async (event, operation, message, fields = {}) => {
     event.preventDefault();
-    if (submitting.current || loading) return;
-    const values = Object.fromEntries(new FormData(event.currentTarget));
+    if (submitting.current || loading) return false;
+    const form = event.currentTarget;
+    const values = Object.fromEntries(new FormData(form));
     const { evidenceFileId, scheduledAt, dueAt, ...body } = values;
     const instant = (value?: FormDataEntryValue) => typeof value === "string" && value
       ? new Date(value).toISOString() : undefined;
@@ -109,6 +110,7 @@ export function ManagementReviewWorkspace({ initialReviewId, initialInputId }: {
         body: JSON.stringify({ operation, ...body, ...fields, evidenceFileId: evidenceFileId || undefined,
           scheduledAt: instant(scheduledAt), dueAt: instant(dueAt) }),
       });
+      form.reset();
       if (operation === "create-review" && result.id) {
         setReviewId(result.id);
         setSection("overview");
@@ -118,8 +120,10 @@ export function ManagementReviewWorkspace({ initialReviewId, initialInputId }: {
       setNotice(operation === "add-source-snapshot" && result.created === false
         ? "The same snapshot was already recorded today." : message);
       setRevision(value => value + 1);
+      return true;
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : "The change could not be saved.");
+      return false;
     } finally {
       submitting.current = false;
       setBusy(false);
@@ -172,14 +176,14 @@ export function ManagementReviewWorkspace({ initialReviewId, initialInputId }: {
         </>}
         {!loading && reviewId && !selected && <p role="status">The selected review is unavailable.</p>}
       </section>
-      {selected && <ReviewRecord key={selected.id + ":" + loaded} reviewId={selected.id}
-        owners={worklist.owners} canManage={worklist.canManage} snapshotSources={worklist.snapshotSources} locked={locked}
+      {selected && <ReviewRecord key={selected.id} reviewId={selected.id} revision={loaded}
+        owners={worklist.owners} canManage={worklist.canManage} snapshotSources={worklist.snapshotSources} workspaceLocked={locked}
         followUpFilter={followUpFilter} onFollowUpFilterChange={setFollowUpFilter}
         section={section} onSectionChange={setSection} linkedInputId={linkedInputId}
         onInputOpened={() => setLinkedInputId(undefined)} save={save} />}
       {worklist.canManage && <details className="workspace-disclosure">
         <summary>Schedule a review</summary>
-        <form key={loaded} onSubmit={event => save(event, "create-review", "Management review created.")}>
+        <form onSubmit={event => save(event, "create-review", "Management review created.")}>
           <fieldset disabled={locked}>
             <legend>Review details</legend>
             <Field name="reviewNumber" maxLength={120}>Review number</Field>
@@ -193,25 +197,34 @@ export function ManagementReviewWorkspace({ initialReviewId, initialInputId }: {
   </div>;
 }
 
-function ReviewRecord({ reviewId, owners, canManage, snapshotSources, locked, followUpFilter, onFollowUpFilterChange,
+function ReviewRecord({ reviewId, revision, owners, canManage, snapshotSources, workspaceLocked, followUpFilter, onFollowUpFilterChange,
   section, onSectionChange, linkedInputId, onInputOpened, save }: {
-  reviewId: string; owners: Owner[]; canManage: boolean; snapshotSources: ReviewSnapshotSource[]; locked: boolean;
+  reviewId: string; revision: number; owners: Owner[]; canManage: boolean;
+  snapshotSources: ReviewSnapshotSource[]; workspaceLocked: boolean;
   followUpFilter: FollowUpFilter; onFollowUpFilterChange: (filter: FollowUpFilter) => void;
   section: ReviewSection; onSectionChange: (section: ReviewSection) => void;
   linkedInputId?: string; onInputOpened: () => void; save: Save;
 }) {
   const [review, setReview] = useState<ReviewDetail | null>(null);
+  const [loadedRevision, setLoadedRevision] = useState(-1);
   const [error, setError] = useState("");
   const inputForm = useRef<HTMLDetailsElement>(null);
   const decisionForm = useRef<HTMLDetailsElement>(null);
   const formToOpen = useRef<"inputs" | "decisions" | null>(null);
+  const refreshing = revision !== loadedRevision;
+  const locked = workspaceLocked || refreshing;
   useEffect(() => {
     const controller = new AbortController();
     requestReview<ReviewDetail>(endpoint + "?reviewId=" + encodeURIComponent(reviewId), { signal: controller.signal })
-      .then(data => { if (!controller.signal.aborted) setReview(data); })
+      .then(data => {
+        if (controller.signal.aborted) return;
+        setReview(data);
+        setLoadedRevision(revision);
+        setError("");
+      })
       .catch(problem => { if (!controller.signal.aborted) setError(problem.message); });
     return () => controller.abort();
-  }, [reviewId]);
+  }, [reviewId, revision]);
 
   useEffect(() => {
     if (formToOpen.current !== section) return;
@@ -245,6 +258,7 @@ function ReviewRecord({ reviewId, owners, canManage, snapshotSources, locked, fo
 
   return <section>
     <h3>{review.reviewNumber} · {review.title}</h3>
+    {refreshing && <p role="status">Refreshing review record…</p>}
     <dl>
       <div><dt>Status</dt><dd>{statusLabels[review.status]}</dd></div>
       {review.scheduledAt && <div><dt>Scheduled</dt><dd>{displayTime(review.scheduledAt)}</dd></div>}
@@ -454,14 +468,15 @@ function FollowUpAction({ action, hidden, canManage, locked, save }: {
   </li>;
 }
 
-function AddReviewInput({ locked, onSave }: { locked: boolean; onSave: (event: FormEvent<HTMLFormElement>) => Promise<void> }) {
+function AddReviewInput({ locked, onSave }: { locked: boolean; onSave: (event: FormEvent<HTMLFormElement>) => Promise<boolean> }) {
   const [attachmentPending, setAttachmentPending] = useState(false);
-  return <form onSubmit={event => {
+  const [attachmentRevision, setAttachmentRevision] = useState(0);
+  return <form onSubmit={async event => {
     if (attachmentPending) {
       event.preventDefault();
       return;
     }
-    void onSave(event);
+    if (await onSave(event)) setAttachmentRevision(value => value + 1);
   }}>
     <fieldset disabled={locked}><legend>Record a review input</legend>
       <label>Input type<select name="inputType" required>
@@ -469,7 +484,7 @@ function AddReviewInput({ locked, onSave }: { locked: boolean; onSave: (event: F
         {reviewInputTypes.map(type => <option key={type} value={type}>{inputLabels[type]}</option>)}
       </select></label>
       <Field name="summary" maxLength={10000} multiline>Summary</Field>
-      <GovernedEvidenceFilePicker domain="management-review" name="evidenceFileId" disabled={locked}
+      <GovernedEvidenceFilePicker key={attachmentRevision} domain="management-review" name="evidenceFileId" disabled={locked}
         onAttachmentPendingChange={setAttachmentPending} />
       <button disabled={attachmentPending}>Record input</button>
     </fieldset>
@@ -479,16 +494,16 @@ function AddReviewInput({ locked, onSave }: { locked: boolean; onSave: (event: F
 function ReviewStatusAction({ transitions, locked, onSubmit }: {
   transitions: ReviewTransition[];
   locked: boolean;
-  onSubmit: (event: FormEvent<HTMLFormElement>, toStatus: ReviewTransition) => Promise<void>;
+  onSubmit: (event: FormEvent<HTMLFormElement>, toStatus: ReviewTransition) => Promise<boolean>;
 }) {
   const [selected, setSelected] = useState("");
   const transition = transitions.find(status => status === selected);
   return <details className="workspace-disclosure">
     <summary>Update review status</summary>
     <div className="workspace-disclosure-content">
-      <form onSubmit={event => {
+      <form onSubmit={async event => {
         event.preventDefault();
-        if (transition) void onSubmit(event, transition);
+        if (transition && !locked && await onSubmit(event, transition)) setSelected("");
       }}>
         <fieldset disabled={locked}>
           <label>Status change
