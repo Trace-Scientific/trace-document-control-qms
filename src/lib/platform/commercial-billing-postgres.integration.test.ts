@@ -345,6 +345,10 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       expect(administrator.roles.flatMap(assignment => assignment.role.permissions.map(grant => grant.permission.key)))
         .toContain("administration.manage");
       expect(await redeemAdministratorEnrollment(token, randomUUID())).toBe(false);
+      expect(await db.credential.count({ where: { organizationId, userId: administrator.id } })).toBe(1);
+      expect(await db.auditEvent.count({
+        where: { organizationId, entityId: administrator.id, action: "BOOTSTRAP_ADMIN_CREATED" },
+      })).toBe(1);
     }
   });
 

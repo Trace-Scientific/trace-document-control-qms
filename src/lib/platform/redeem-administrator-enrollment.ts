@@ -65,7 +65,8 @@ export async function redeemAdministratorEnrollment(token:string,password:string
       },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable});
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError) {
-        if (error.code === "P2034") continue;
+        // Raw SQL calls wrap PostgreSQL serialization failures in P2010.
+        if (error.code === "P2034" || (error.code === "P2010" && error.meta?.code === "40001")) continue;
         if (error.code === "P2002") return false;
       }
       throw error;
