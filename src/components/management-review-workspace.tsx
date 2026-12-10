@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "rea
 import { GovernedEvidenceFilePicker } from "@/components/governed-evidence-file-picker";
 import {
   availableReviewActionTransitions, availableReviewTransitions, groupReviewActions, reviewInputTypes, reviewSnapshotLabels,
-  type ReviewDetail, type ReviewSummary, type ReviewSnapshotSource,
+  type ReviewDetail, type ReviewSummary, type ReviewSnapshotSource, type ReviewTransition,
 } from "@/lib/audits/management-review-workspace";
 
 const endpoint = "/api/audits/management-reviews";
@@ -14,6 +14,9 @@ const inputLabels = {
 };
 const statusLabels = {
   PLANNED: "Planned", OPEN: "Open", IN_PROGRESS: "In progress", COMPLETED: "Completed", CANCELLED: "Cancelled",
+};
+const reviewTransitionLabels: Record<ReviewTransition, string> = {
+  IN_PROGRESS: "Start review", COMPLETED: "Complete review", CANCELLED: "Cancel review",
 };
 const displayTime = (value: string) => new Date(value).toLocaleString();
 type Owner = { id: string; firstName: string; lastName: string };
@@ -141,6 +144,8 @@ function ReviewRecord({ reviewId, owners, canManage, snapshotSources, locked, sa
 }) {
   const [review, setReview] = useState<ReviewDetail | null>(null);
   const [error, setError] = useState("");
+  const inputForm = useRef<HTMLDetailsElement>(null);
+  const decisionForm = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
     const controller = new AbortController();
     requestReview<ReviewDetail>(endpoint + "?reviewId=" + encodeURIComponent(reviewId), { signal: controller.signal })
@@ -153,8 +158,17 @@ function ReviewRecord({ reviewId, owners, canManage, snapshotSources, locked, sa
   if (!review) return <p role="status">Loading review record…</p>;
   const fields = { managementReviewId: review.id };
   const { openActions, closedActions } = groupReviewActions(review.actions);
-  const ready = review.hasInputs && review.decisions.length > 0;
-  const transitionNames = { IN_PROGRESS: "Start review", COMPLETED: "Complete review", CANCELLED: "Cancel review" };
+  const hasDecision = review.decisions.length > 0;
+  const inProgress = review.status === "IN_PROGRESS";
+  const transitions = availableReviewTransitions(review.status).filter(status =>
+    status !== "COMPLETED" || (review.hasInputs && hasDecision));
+
+  function openForm(disclosure: HTMLDetailsElement | null) {
+    if (!disclosure) return;
+    disclosure.open = true;
+    disclosure.querySelector<HTMLElement>("select, textarea")?.focus();
+  }
+
   return <section>
     <h3>{review.reviewNumber} · {review.title}</h3>
     <dl>
@@ -163,6 +177,19 @@ function ReviewRecord({ reviewId, owners, canManage, snapshotSources, locked, sa
       {review.startedAt && <div><dt>Started</dt><dd>{displayTime(review.startedAt)}</dd></div>}
       {review.completedAt && <div><dt>Completed</dt><dd>{displayTime(review.completedAt)}</dd></div>}
     </dl>
+    {canManage && inProgress && <div aria-label="Completion requirements" role="group">
+      <h4>Ready to complete?</h4>
+      <ul>
+        <li>{review.hasInputs ? "Review input recorded" : <>
+          Review input needed · <button type="button" disabled={locked} onClick={() => openForm(inputForm.current)}>Record input</button>
+        </>}</li>
+        <li>{hasDecision ? "Decision recorded" : <>
+          Decision needed · <button type="button" disabled={locked} onClick={() => openForm(decisionForm.current)}>Record decision</button>
+        </>}</li>
+      </ul>
+    </div>}
+    {canManage && transitions.length > 0 && <ReviewStatusAction transitions={transitions} locked={locked}
+      onSubmit={(event, toStatus) => save(event, "transition-review", "Review status updated.", { ...fields, toStatus })} />}
     <section aria-labelledby={`review-actions-${review.id}`}>
       <h4 id={`review-actions-${review.id}`}>Follow-up actions</h4>
       {openActions.length > 0 ? <ul>{openActions.map(action =>
@@ -202,19 +229,21 @@ function ReviewRecord({ reviewId, owners, canManage, snapshotSources, locked, sa
       </p>}
     </li>)}</ul> : <p>{review.hasInputs ? "The recorded inputs require additional source permissions." : "No inputs have been recorded."}</p>}
     {canManage && (review.status === "PLANNED" || review.status === "IN_PROGRESS") && <>
-      {snapshotSources.length > 0 && <details><summary>Capture module snapshot</summary>
-        <form onSubmit={event => save(event, "add-source-snapshot", "Module snapshot recorded.", fields)}>
-          <fieldset disabled={locked}><legend>Source module</legend>
-            <label>Module<select name="source" required>
-              <option value="">Select a module</option>
-              {snapshotSources.map(source => <option key={source} value={source}>{reviewSnapshotLabels[source]}</option>)}
-            </select></label>
-            <p>Capture current organization totals as a dated input to this review.</p>
-            <button>Capture snapshot</button>
-          </fieldset>
-        </form>
+      {snapshotSources.length > 0 && <details className="workspace-disclosure"><summary>Capture module snapshot</summary>
+        <div className="workspace-disclosure-content">
+          <form onSubmit={event => save(event, "add-source-snapshot", "Module snapshot recorded.", fields)}>
+            <fieldset disabled={locked}><legend>Source module</legend>
+              <label>Module<select name="source" required>
+                <option value="">Select a module</option>
+                {snapshotSources.map(source => <option key={source} value={source}>{reviewSnapshotLabels[source]}</option>)}
+              </select></label>
+              <p>Capture current organization totals as a dated input to this review.</p>
+              <button>Capture snapshot</button>
+            </fieldset>
+          </form>
+        </div>
       </details>}
-      <details className="workspace-disclosure"><summary>Record a review input</summary>
+      <details ref={inputForm} className="workspace-disclosure"><summary>Record a review input</summary>
         <div className="workspace-disclosure-content">
           <AddReviewInput locked={locked} onSave={event => save(event, "add-input", "Review input recorded.", fields)} />
         </div>
@@ -227,22 +256,18 @@ function ReviewRecord({ reviewId, owners, canManage, snapshotSources, locked, sa
       <p>{decision.rationale}</p>
       <time dateTime={decision.recordedAt}>{displayTime(decision.recordedAt)}</time>
     </li>)}</ul> : <p>No decisions have been recorded.</p>}
-    {canManage && review.status === "IN_PROGRESS" && <details className="workspace-disclosure">
+    {canManage && inProgress && <details ref={decisionForm} className="workspace-disclosure">
       <summary>Record a decision</summary>
-      <form onSubmit={event => save(event, "add-decision", "Decision recorded.", fields)}>
-        <fieldset disabled={locked}><legend>Record a decision</legend>
-          <Field name="decision" maxLength={10000} multiline>Decision</Field>
-          <Field name="rationale" maxLength={10000} multiline>Rationale</Field>
-          <button>Record decision</button>
-        </fieldset>
-      </form>
+      <div className="workspace-disclosure-content">
+        <form onSubmit={event => save(event, "add-decision", "Decision recorded.", fields)}>
+          <fieldset disabled={locked}><legend>Record a decision</legend>
+            <Field name="decision" maxLength={10000} multiline>Decision</Field>
+            <Field name="rationale" maxLength={10000} multiline>Rationale</Field>
+            <button>Record decision</button>
+          </fieldset>
+        </form>
+      </div>
     </details>}
-
-    {canManage && review.status === "IN_PROGRESS" && !ready &&
-      <p>Record at least one input and one decision before completing the review.</p>}
-    {canManage && availableReviewTransitions(review.status).filter(toStatus => toStatus !== "COMPLETED" || ready)
-      .map(toStatus => <ReasonAction key={toStatus} label={transitionNames[toStatus]} locked={locked}
-        onSubmit={event => save(event, "transition-review", "Review status updated.", { ...fields, toStatus })} />)}
     <StatusHistory label="Review status history" entries={review.history} />
   </section>;
 }
@@ -300,16 +325,34 @@ function AddReviewInput({ locked, onSave }: { locked: boolean; onSave: (event: F
   </form>;
 }
 
-function ReasonAction({ label, locked, onSubmit }: {
-  label: string; locked: boolean; onSubmit: (event: FormEvent<HTMLFormElement>) => Promise<void>;
+function ReviewStatusAction({ transitions, locked, onSubmit }: {
+  transitions: ReviewTransition[];
+  locked: boolean;
+  onSubmit: (event: FormEvent<HTMLFormElement>, toStatus: ReviewTransition) => Promise<void>;
 }) {
-  return <details><summary>{label}</summary>
-    <form onSubmit={onSubmit}>
-      <fieldset disabled={locked}><legend>{label}</legend>
-        <Field name="reason" maxLength={2000} multiline>Reason</Field>
-        <button>{label}</button>
-      </fieldset>
-    </form>
+  const [selected, setSelected] = useState("");
+  const transition = transitions.find(status => status === selected);
+  return <details className="workspace-disclosure">
+    <summary>Update review status</summary>
+    <div className="workspace-disclosure-content">
+      <form onSubmit={event => {
+        event.preventDefault();
+        if (transition) void onSubmit(event, transition);
+      }}>
+        <fieldset disabled={locked}>
+          <label>Status change
+            <select value={selected} onChange={event => setSelected(event.target.value)} required>
+              <option value="">Select a status change</option>
+              {transitions.map(status => <option value={status} key={status}>{reviewTransitionLabels[status]}</option>)}
+            </select>
+          </label>
+          {transition && <>
+            <Field key={transition} name="reason" maxLength={2000} multiline>Reason</Field>
+            <button>{reviewTransitionLabels[transition]}</button>
+          </>}
+        </fieldset>
+      </form>
+    </div>
   </details>;
 }
 
