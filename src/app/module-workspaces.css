@@ -619,3 +619,51 @@
   display: grid;
   gap: 4px;
 }
+
+.document-add-menu {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.document-add-menu > summary {
+  cursor: pointer;
+  padding: 9px 12px;
+  border-radius: 7px;
+  color: #fff;
+  background: var(--blue);
+  font-weight: 700;
+}
+
+.document-add-menu > summary:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+.document-add-options {
+  position: absolute;
+  z-index: 12;
+  inset-inline-end: 0;
+  inset-block-start: calc(100% + 8px);
+  display: grid;
+  min-width: 156px;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: #fff;
+  box-shadow: 0 8px 18px #1c2c4526;
+}
+
+.document-add-options > button {
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 5px;
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+  text-align: start;
+}
+
+.document-add-options > button:hover,
+.document-add-options > button:focus-visible {
+  background: #eaf2ff;
+}

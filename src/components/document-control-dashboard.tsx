@@ -16,6 +16,7 @@ import {
 import { diffLines } from "@/lib/documents/diff";
 import { AccessAdministration } from "./access-administration";
 import { ControlledFiles } from "./controlled-files";
+import { DocumentsContentTabs, type DocumentContentSection } from "./documents-content-tabs";
 import { ReviewQueueWorkspace } from "./review-queue-workspace";
 import { DashboardVisibilityGate } from "./dashboard-visibility-gate";
 
@@ -289,7 +290,18 @@ export function DocumentControlDashboard({
     [templates, setTemplates] = useState<WorkflowTemplate[]>([]),
     [templatesError, setTemplatesError] = useState(""),
     [templateStageCount, setTemplateStageCount] = useState(2);
+  const [documentSection, setDocumentSection] = useState<DocumentContentSection>("library");
+  const [uploadFocusRequest, setUploadFocusRequest] = useState(0);
+  const [draftError, setDraftError] = useState("");
+  const [draftNeedsRefresh, setDraftNeedsRefresh] = useState(false);
+  const uploadInput = useRef<HTMLInputElement>(null);
+  const addDocumentMenu = useRef<HTMLDetailsElement>(null);
+  const savingDraft = useRef(false);
   const savingReviewAssignment = useRef(false);
+
+  useEffect(() => {
+    if (uploadFocusRequest) uploadInput.current?.focus();
+  }, [uploadFocusRequest]);
   const visible = useMemo(
     () =>
       live
@@ -672,41 +684,62 @@ export function DocumentControlDashboard({
         : body?.error || "Unable to monitor overdue assignments.",
     );
   }
+  function closeDraft() {
+    if (savingDraft.current) return;
+    setDialog(false);
+    addDocumentMenu.current?.querySelector("summary")?.focus();
+  }
+
   async function createDraft(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!live?.capabilities.canCreateDocuments) return;
-    setSubmitting(true);
-    setNotice("");
+    if (!live?.capabilities.canCreateDocuments || submitting || savingDraft.current || draftNeedsRefresh) return;
     const form = new FormData(event.currentTarget);
-    const response = await fetch("/api/documents/commands", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        operation: "CREATE_DRAFT",
-        documentTypeId: String(form.get("type")),
-        documentNumber: String(form.get("number")),
-        title: String(form.get("title")),
-        versionNumber: 1,
-        revisionLabel: "0.1",
-        contentText: String(form.get("content")),
-        changeSummary: String(form.get("summary")),
-      }),
-    });
-    const body = await response.json().catch(() => null);
-    setSubmitting(false);
-    if (!response.ok) {
-      setNotice(body?.error || "The draft could not be created.");
-      return;
+    const documentNumber = String(form.get("number"));
+    setDraftError("");
+    setNotice("");
+    setSubmitting(true);
+    savingDraft.current = true;
+    const unconfirmed = "The draft save could not be confirmed. Close this form and check the Library before retrying.";
+    try {
+      const response = await fetch("/api/documents/commands", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          operation: "CREATE_DRAFT",
+          documentTypeId: String(form.get("type")),
+          documentNumber,
+          title: String(form.get("title")),
+          versionNumber: 1,
+          revisionLabel: "0.1",
+          contentText: String(form.get("content")),
+          changeSummary: String(form.get("summary")),
+        }),
+      });
+      const body = await response.json().catch(() => null);
+      if (response.status >= 400 && response.status < 500 && response.status !== 408) {
+        setDraftError(body?.error || "The draft could not be created.");
+        return;
+      }
+      if (!response.ok || typeof body?.data?.id !== "string" || !body.data.id) {
+        throw new Error(unconfirmed);
+      }
+      setDialog(false);
+      setDocumentSection("library");
+      window.dispatchEvent(new CustomEvent("trace-qms:open-controlled-submission", {
+        detail: { documentNumber, versionId: body.data.id },
+      }));
+      resetDocumentQuery("", "ALL");
+      setDocumentReload(value => value + 1);
+      setNotice(`${documentNumber} was saved as draft v0.1. Choose reviewers and a final approver when you’re ready to submit it.`);
+    } catch {
+      setDraftNeedsRefresh(true);
+      setDraftError(unconfirmed);
+      setDocumentSection("library");
+      setDocumentReload(value => value + 1);
+    } finally {
+      savingDraft.current = false;
+      setSubmitting(false);
     }
-    setDialog(false);
-    window.dispatchEvent(new CustomEvent("trace-qms:open-controlled-submission", {
-      detail: { documentNumber: String(form.get("number")), versionId: body?.data?.id },
-    }));
-    resetDocumentQuery("", "ALL");
-    setDocumentReload((value) => value + 1);
-    setNotice(
-      `${String(form.get("number"))} was saved as controlled draft version 0.1. Next: select reviewers and a final approver in the submission dialog.`,
-    );
   }
   async function markRead(item: NotificationRow) {
     if (!live || item.readAt) return;
@@ -945,17 +978,23 @@ export function DocumentControlDashboard({
                     : "Manage your organization, access, workflow templates, and audit history."}
               </p>
             </div>
-            {view === "Documents" && (
-              <button
-                className="primary-button"
-                disabled={
-                  live !== null && !live.capabilities.canCreateDocuments
-                }
-                onClick={() => setDialog(true)}
-              >
-                <Icon name="plus" />
-                New document
-              </button>
+            {view === "Documents" && live?.capabilities.canCreateDocuments && (
+              <details className="document-add-menu" ref={addDocumentMenu}>
+                <summary>Add document</summary>
+                <div className="document-add-options">
+                  <button type="button" onClick={() => {
+                    if (addDocumentMenu.current) addDocumentMenu.current.open = false;
+                    setDraftError("");
+                    setDraftNeedsRefresh(false);
+                    setDialog(true);
+                  }}>Write a draft</button>
+                  {live.capabilities.canReadDocuments && <button type="button" onClick={() => {
+                    if (addDocumentMenu.current) addDocumentMenu.current.open = false;
+                    setDocumentSection("files");
+                    setUploadFocusRequest(value => value + 1);
+                  }}>Upload a file</button>}
+                </div>
+              </details>
             )}
           </div>
           {notice && (
@@ -1026,8 +1065,12 @@ export function DocumentControlDashboard({
           )}
           {view === "Documents" && (
             <>
-            {live?.capabilities.canReadDocuments && <ControlledFiles canCreate={live.capabilities.canCreateDocuments} />}
-            <section className="panel documents-panel">
+            {live?.capabilities.canReadDocuments && <>
+              <DocumentsContentTabs section={documentSection} onSelect={setDocumentSection} />
+              <ControlledFiles canCreate={live.capabilities.canCreateDocuments} hidden={documentSection !== "files"}
+                uploadInputRef={uploadInput} draftRevision={documentReload} />
+            </>}
+            <section className="panel documents-panel" hidden={documentSection === "files" && Boolean(live?.capabilities.canReadDocuments)}>
               <div className="panel-header">
                 <div>
                   <h2>Controlled documents</h2>
@@ -1671,7 +1714,7 @@ export function DocumentControlDashboard({
         <div
           className="modal-backdrop"
           role="presentation"
-          onMouseDown={(e) => e.target === e.currentTarget && setDialog(false)}
+          onMouseDown={event => { if (event.target === event.currentTarget) closeDraft(); }}
         >
           <div
             className="modal"
@@ -1685,25 +1728,21 @@ export function DocumentControlDashboard({
                   <Icon name="file" />
                 </span>
                 <div>
-                  <h2 id="new-title">Create controlled document</h2>
-                  <p>Step 1 of 2: save a controlled draft. Next, submit it for review and approval.</p>
+                  <h2 id="new-title">Write a controlled draft</h2>
+                  <p>Save the draft first, then choose reviewers and a final approver.</p>
                 </div>
               </div>
               <button
                 aria-label="Close dialog"
-                onClick={() => setDialog(false)}
+                disabled={submitting}
+                onClick={closeDraft}
               >
                 <Icon name="close" />
               </button>
             </div>
             {live?.capabilities.canCreateDocuments ? (
               <form onSubmit={createDraft}>
-                <div className="form-note" role="note">
-                  <Icon name="file" />
-                  <span>
-                    <strong>Draft → Review → Approval.</strong> Enter the document details and content below. After saving, the submission form opens for your new draft. Choose the technical reviewer and final approver, then confirm submission. If you close the form, reopen the draft and select Submit for review.
-                  </span>
-                </div>
+                {draftError && <div className="detail-error" role="alert">{draftError}</div>}
                 <label>
                   Document title
                   <input name="title" required maxLength={500} autoFocus />
@@ -1737,22 +1776,14 @@ export function DocumentControlDashboard({
                   Change summary
                   <textarea name="summary" required maxLength={4000} />
                 </label>
-                <div className="form-note">
-                  <Icon name="shield" />
-                  <span>
-                    The server derives the tenant and author from the session,
-                    hashes the content, and writes the draft with audit
-                    evidence.
-                  </span>
-                </div>
                 <div className="modal-actions">
-                  <button type="button" onClick={() => setDialog(false)}>
+                  <button type="button" disabled={submitting} onClick={closeDraft}>
                     Cancel
                   </button>
                   <button
                     className="primary-button"
                     type="submit"
-                    disabled={submitting || !documentTypes.length}
+                    disabled={submitting || draftNeedsRefresh || !documentTypes.length}
                   >
                     {submitting ? "Creating…" : "Create draft"}
                   </button>

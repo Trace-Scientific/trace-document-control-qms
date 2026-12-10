@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type Ref } from "react";
 
 type Row = {
   id: string;
@@ -18,7 +18,9 @@ type DraftRow = {
   status: string;
 };
 
-export function ControlledFiles({ canCreate }: { canCreate: boolean }) {
+export function ControlledFiles({ canCreate, hidden, uploadInputRef, draftRevision }: {
+  canCreate: boolean; hidden: boolean; uploadInputRef: Ref<HTMLInputElement>; draftRevision: number;
+}) {
   const [rows, setRows] = useState<Row[]>([]),
     [filesLoaded, setFilesLoaded] = useState(false),
     [drafts, setDrafts] = useState<DraftRow[]>([]),
@@ -44,31 +46,40 @@ export function ControlledFiles({ canCreate }: { canCreate: boolean }) {
   }
 
   useEffect(() => {
-    let active = true;
-    Promise.all([
-      fetch("/api/files").then(async (response) => ({
-        response,
-        body: await response.json().catch(() => null),
-      })),
-      fetch("/api/documents?status=DRAFT&limit=25").then(async (response) => ({
-        response,
-        body: await response.json().catch(() => null),
-      })),
-    ]).then(([fileResult, draftResult]) => {
-      if (!active) return;
-      if (fileResult.response.ok) {
-        setRows(fileResult.body.data);
+    const controller = new AbortController();
+    fetch("/api/files", { signal: controller.signal })
+      .then(async response => {
+        const body = await response.json().catch(() => null);
+        if (controller.signal.aborted) return;
+        if (!response.ok || !Array.isArray(body?.data)) {
+          setError(body?.error ?? "Files could not be loaded.");
+          return;
+        }
+        setRows(body.data);
         setFilesLoaded(true);
-      } else setError(fileResult.body?.error ?? "Files could not be loaded.");
-      if (draftResult.response.ok) setDrafts(draftResult.body.data?.items ?? []);
-      else setError(draftResult.body?.error ?? "Draft documents could not be loaded.");
-    }).catch(() => {
-      if (active) setError("Files and drafts could not be loaded.");
-    });
-    return () => {
-      active = false;
-    };
+      }).catch(() => {
+        if (!controller.signal.aborted) setError("Files could not be loaded.");
+      });
+    return () => controller.abort();
   }, []);
+
+  useEffect(() => {
+    if (!canCreate) return;
+    const controller = new AbortController();
+    fetch("/api/documents?status=DRAFT&limit=25", { signal: controller.signal, cache: "no-store" })
+      .then(async response => {
+        const body = await response.json().catch(() => null);
+        if (controller.signal.aborted) return;
+        if (!response.ok) {
+          setError(body?.error ?? "Draft documents could not be loaded.");
+          return;
+        }
+        setDrafts(body?.data?.items ?? []);
+      }).catch(() => {
+        if (!controller.signal.aborted) setError("Draft documents could not be loaded.");
+      });
+    return () => controller.abort();
+  }, [canCreate, draftRevision]);
 
   async function upload(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -126,7 +137,7 @@ export function ControlledFiles({ canCreate }: { canCreate: boolean }) {
   }
 
   return (
-    <section className="panel documents-panel">
+    <section className="panel documents-panel" hidden={hidden}>
       <div className="panel-header">
         <div>
           <h2>Private controlled files</h2>
@@ -137,6 +148,7 @@ export function ControlledFiles({ canCreate }: { canCreate: boolean }) {
       {canCreate && (
         <form className="controlled-file-upload" onSubmit={upload}>
           <input
+            ref={uploadInputRef}
             name="file"
             type="file"
             aria-label="Choose a controlled file"
