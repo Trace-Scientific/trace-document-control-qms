@@ -193,6 +193,8 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   const linkedReviewInput = linkedReview ? linkedId(destination.managementReviewInput) : undefined;
   const linkedReviewAction = linkedReview && !linkedReviewInput ? linkedId(destination.managementReviewAction) : undefined;
   const showAssignedReviewActions = canReadManagementReviews && destination.reviewFollowUps === "mine";
+  const openManagementReviews = linkedReview || showAssignedReviewActions ||
+    (canReadManagementReviews && destination.reviewFollowUps === "all");
   const linkedAudit = canReadAccreditation && workspaceGrants.some(grant => grant.key === "audit.read") ? linkedId(destination.audit) : undefined;
   const linkedValidation = canReadLabTests ? linkedId(destination.validationProject) : undefined;
   const linkedPt = canReadLabTests ? linkedId(destination.ptEvent) : undefined;
@@ -209,7 +211,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
     <ReportingWorkspace canManage={visibility.reportingManage} canExport={visibility.reportingExport} />
   ) : null;
 
-  const initialSection = linkedEvent && quality ? "quality-events" : linkedReview || showAssignedReviewActions ? "management-review"
+  const initialSection = linkedEvent && quality ? "quality-events" : openManagementReviews ? "management-review"
     : linkedAudit ? "audits-accreditation" : linkedPt ? "proficiency-testing" : linkedValidation ? "validation-projects" : undefined;
   const initialModule = initialSection === "proficiency-testing" || initialSection === "validation-projects"
     ? "laboratory" : initialSection ? "quality" : undefined;

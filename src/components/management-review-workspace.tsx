@@ -63,12 +63,15 @@ export function ManagementReviewWorkspace({ initialReviewId, initialInputId, ini
   const [section, setSection] = useState<ReviewSection>(initialInputId ? "inputs" : initialActionId ? "actions" : "overview");
   const [linkedInputId, setLinkedInputId] = useState(initialInputId);
   const [linkedActionId, setLinkedActionId] = useState(initialActionId);
+  const [assignedActionOpen, setAssignedActionOpen] = useState(initialActionId ?? "");
   const [revision, setRevision] = useState(0);
   const [loaded, setLoaded] = useState(-1);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const submitting = useRef(false);
+  const returnFocusAction = useRef("");
+  const assignmentHeading = useRef<HTMLHeadingElement>(null);
   const loading = revision !== loaded;
   const locked = busy || loading;
   const selected = worklist?.reviews.find(review => review.id === reviewId);
@@ -97,12 +100,20 @@ export function ManagementReviewWorkspace({ initialReviewId, initialInputId, ini
     return () => controller.abort();
   }, [revision, showAssignedActions]);
 
+  useEffect(() => {
+    if (assignedActionOpen || !returnFocusAction.current || !worklist) return;
+    const previous = document.getElementById(`my-review-follow-up-${returnFocusAction.current}`);
+    (previous ?? assignmentHeading.current)?.focus();
+    returnFocusAction.current = "";
+  }, [assignedActionOpen, worklist]);
+
   function openAssignedAction(action: AssignedReviewAction) {
     setReviewId(action.reviewId);
     setSection("actions");
     setFollowUpFilter(defaultFollowUpFilter);
     setLinkedInputId(undefined);
     setLinkedActionId(action.id);
+    setAssignedActionOpen(action.id);
     setError("");
     setNotice("");
   }
@@ -155,18 +166,21 @@ export function ManagementReviewWorkspace({ initialReviewId, initialInputId, ini
     {error && <p role="alert">{error}</p>}
     {loading && <p role="status">Loading management reviews…</p>}
     {worklist && <>
-      {showAssignedActions && <section aria-labelledby="my-review-follow-ups">
-        <h3 id="my-review-follow-ups">My review follow-ups</h3>
-        {worklist.assignedActions?.length ? <ul>{worklist.assignedActions.map(action => <li key={action.id}>
-          <button type="button" className="management-review-record-text" disabled={locked}
-            onClick={() => openAssignedAction(action)}>{action.description}</button>
-          <p>{action.reviewNumber} · {statusLabels[action.status]}
-            {action.dueAt && <> · Due <time dateTime={action.dueAt}>{displayTime(action.dueAt)}</time></>}
-            {action.overdue && <> · <strong>Overdue</strong></>}
-          </p>
-        </li>)}</ul> : <p>No open review follow-ups are assigned to you.</p>}
-      </section>}
-      <section>
+      {showAssignedActions && <div hidden={Boolean(assignedActionOpen)}>
+        <section aria-labelledby="my-review-follow-ups">
+          <h3 id="my-review-follow-ups" tabIndex={-1} ref={assignmentHeading}>My review follow-ups</h3>
+          <p><Link href="/?reviewFollowUps=all#operational-workspaces" prefetch={false}>Browse all management reviews</Link></p>
+          {worklist.assignedActions?.length ? <ul>{worklist.assignedActions.map(action => <li key={action.id}>
+            <button id={`my-review-follow-up-${action.id}`} type="button" className="management-review-record-text" disabled={locked}
+              onClick={() => openAssignedAction(action)}>{action.description}</button>
+            <p>{action.reviewNumber} · {statusLabels[action.status]}
+              {action.dueAt && <> · Due <time dateTime={action.dueAt}>{displayTime(action.dueAt)}</time></>}
+              {action.overdue && <> · <strong>Overdue</strong></>}
+            </p>
+          </li>)}</ul> : <p>No open review follow-ups are assigned to you.</p>}
+        </section>
+      </div>}
+      {!showAssignedActions && <section>
         <h3>Reviews</h3>
         {worklist.reviews.length === 0 ? <p>No management reviews have been scheduled.</p> : <>
           <div className="management-review-filters">
@@ -203,14 +217,21 @@ export function ManagementReviewWorkspace({ initialReviewId, initialInputId, ini
           </label>}
         </>}
         {!loading && reviewId && !selected && <p role="status">The selected review is unavailable.</p>}
-      </section>
-      {selected && <ReviewRecord key={selected.id} reviewId={selected.id} revision={loaded}
-        owners={worklist.owners} canManage={worklist.canManage} snapshotSources={worklist.snapshotSources} workspaceLocked={locked}
-        followUpFilter={followUpFilter} onFollowUpFilterChange={setFollowUpFilter}
-        section={section} onSectionChange={setSection} linkedInputId={linkedInputId} linkedActionId={linkedActionId}
-        onActionOpened={() => setLinkedActionId(undefined)}
-        onInputOpened={() => setLinkedInputId(undefined)} save={save} />}
-      {worklist.canManage && <details className="workspace-disclosure">
+      </section>}
+      <div hidden={showAssignedActions && !assignedActionOpen}>
+        {showAssignedActions && <button type="button" disabled={locked} onClick={() => {
+          returnFocusAction.current = assignedActionOpen;
+          setAssignedActionOpen("");
+        }}>Back to my review follow-ups</button>}
+        {showAssignedActions && !loading && reviewId && !selected && <p role="status">The selected review is unavailable.</p>}
+        {selected && <ReviewRecord key={selected.id} reviewId={selected.id} revision={loaded}
+          owners={worklist.owners} canManage={worklist.canManage} snapshotSources={worklist.snapshotSources} workspaceLocked={locked}
+          followUpFilter={followUpFilter} onFollowUpFilterChange={setFollowUpFilter}
+          section={section} onSectionChange={setSection} linkedInputId={linkedInputId} linkedActionId={linkedActionId}
+          onActionOpened={() => setLinkedActionId(undefined)}
+          onInputOpened={() => setLinkedInputId(undefined)} save={save} />}
+      </div>
+      {!showAssignedActions && worklist.canManage && <details className="workspace-disclosure">
         <summary>Schedule a review</summary>
         <form onSubmit={event => save(event, "create-review", "Management review created.")}>
           <fieldset disabled={locked}>
