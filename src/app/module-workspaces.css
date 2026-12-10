@@ -680,12 +680,12 @@
   gap: 8px 16px;
 }
 
-.document-add-menu {
+:is(.document-add-menu, .training-actions-menu) {
   position: relative;
   flex: 0 0 auto;
 }
 
-.document-add-menu > summary {
+:is(.document-add-menu, .training-actions-menu) > summary {
   cursor: pointer;
   padding: 9px 12px;
   border-radius: 7px;
@@ -694,12 +694,12 @@
   font-weight: 700;
 }
 
-.document-add-menu > summary:focus-visible {
+:is(.document-add-menu, .training-actions-menu) > summary:focus-visible {
   outline: 2px solid var(--blue);
   outline-offset: 2px;
 }
 
-.document-add-options {
+:is(.document-add-options, .training-menu-actions) {
   position: absolute;
   z-index: 12;
   inset-inline-end: 0;
@@ -713,7 +713,7 @@
   box-shadow: 0 8px 18px #1c2c4526;
 }
 
-.document-add-options > button {
+:is(.document-add-options, .training-menu-actions) > button {
   padding: 8px 10px;
   border: 0;
   border-radius: 5px;
@@ -723,7 +723,12 @@
   text-align: start;
 }
 
-.document-add-options > button:hover,
-.document-add-options > button:focus-visible {
+:is(.document-add-options, .training-menu-actions) > button:hover,
+:is(.document-add-options, .training-menu-actions) > button:focus-visible,
+.training-menu-actions > button[aria-current="page"] {
   background: #eaf2ff;
+}
+
+.training-actions-menu:not([open]) > .training-menu-actions {
+  display: none;
 }

@@ -30,6 +30,16 @@ function courseCategory(course: Course): CourseCategory {
 }
 
 type Section = "assignments" | "assign" | "complete" | "history" | "lifecycle" | "courses";
+const sections = [
+  { id: "assignments", label: "Training assignments" },
+  { id: "history", label: "Completion history" },
+  { id: "courses", label: "Course configuration" },
+] as const;
+const trainingActions = [
+  { id: "assign", label: "Assign training" },
+  { id: "complete", label: "Record completion" },
+  { id: "lifecycle", label: "Cancel or reassign" },
+] as const;
 
 function formatDateOnly(value: string | null) {
   if (!value) return "—";
@@ -72,6 +82,8 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
   const [renewalForecastOpened, setRenewalForecastOpened] = useState(false);
   const [assessmentReportOpened, setAssessmentReportOpened] = useState(false);
   const [section, setSection] = useState<Section>("assignments");
+  const trainingActionsMenu = useRef<HTMLDetailsElement>(null);
+  const assignmentFormHeading = useRef<HTMLHeadingElement>(null);
   const [preselectedCourseId, setPreselectedCourseId] = useState("");
   const [completionAssignmentId, setCompletionAssignmentId] = useState("");
   const [completionFromAssignment, setCompletionFromAssignment] = useState(false);
@@ -272,10 +284,11 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
   const lifecycleAssignment = activeAssignments.find(assignment => assignment.id === lifecycleAssignmentId);
 
   useEffect(() => {
-    if (section === "lifecycle" && lifecycleAssignmentId) lifecycleHeading.current?.focus();
-  }, [section, lifecycleAssignmentId]);
+    if (section === "assign") assignmentFormHeading.current?.focus();
+    if (section === "lifecycle") lifecycleHeading.current?.focus();
+  }, [section]);
   useEffect(() => {
-    if (section === "complete" && completionFromAssignment) completionHeading.current?.focus();
+    if (section === "complete") completionHeading.current?.focus();
     if (section === "assignments" && returnToAssignmentList.current) {
       returnToAssignmentList.current = false;
       assignmentListHeading.current?.focus();
@@ -558,6 +571,26 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
     setSection("lifecycle");
   }
 
+  function navigateTraining(nextSection: Section) {
+    if (busy) return;
+    if (trainingActionsMenu.current?.open) {
+      const actionMenu = trainingActionsMenu.current;
+      const restoreMenuFocus = actionMenu.contains(document.activeElement);
+      actionMenu.open = false;
+      if (restoreMenuFocus) actionMenu.querySelector("summary")?.focus();
+    }
+    if (nextSection === section) return;
+    setPreselectedCourseId("");
+    selectCompletionAssignment("");
+    setCompletionFromAssignment(false);
+    setLifecycleAssignmentId("");
+    setLifecycleAction("");
+    refreshAssessmentEvidence();
+    setSection(nextSection);
+    if (nextSection === "assignments") refreshCompetencyCoverage();
+    void load();
+  }
+
   async function submit(path: string, payload: unknown, form: HTMLFormElement) {
     if (submissionLock.current || busy) return;
     submissionLock.current = true;
@@ -642,18 +675,26 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
   }
 
   const pendingReviews = courseReviews.filter(review => review.status === "PENDING");
-  const sections = [
-    { id: "assignments" as const, label: "Training assignments" },
-    { id: "assign" as const, label: "Assign training" },
-    { id: "complete" as const, label: "Record completion" },
-    { id: "history" as const, label: "Completion history" },
-    { id: "lifecycle" as const, label: "Lifecycle actions" },
-    { id: "courses" as const, label: "Course configuration" },
-  ].filter((item) => canManage || item.id === "assignments" || item.id === "history" || item.id === "courses");
-
   return <section className="workspace-section" aria-labelledby="training-heading">
     <div className="section-heading"><div><p className="eyebrow">Training & competency</p><h2 id="training-heading">Training management</h2></div></div>
-    <nav className="module-subnav" aria-label="Training management sections">{sections.map((item) => <button key={item.id} type="button" className={section === item.id ? "active" : ""} aria-current={section === item.id ? "page" : undefined} disabled={busy} onClick={() => { setPreselectedCourseId(""); selectCompletionAssignment(""); setCompletionFromAssignment(false); setLifecycleAssignmentId(""); setLifecycleAction(""); refreshAssessmentEvidence(); setSection(item.id); setNotice(""); if (item.id === "assignments") refreshCompetencyCoverage(); void load(); }}><strong>{item.label}</strong></button>)}</nav>
+    <nav className="module-subnav" aria-label="Training management sections">
+      {sections.map(item => <button key={item.id} type="button" className={section === item.id ? "active" : ""}
+        aria-current={section === item.id ? "page" : undefined} disabled={busy} onClick={() => navigateTraining(item.id)}>
+        <strong>{item.label}</strong>
+      </button>)}
+      {canManage && <details className="training-actions-menu" ref={trainingActionsMenu} onKeyDown={event => {
+        if (event.key !== "Escape" || !event.currentTarget.open) return;
+        event.preventDefault();
+        event.currentTarget.open = false;
+        event.currentTarget.querySelector("summary")?.focus();
+      }}>
+        <summary aria-disabled={busy} onClick={event => { if (busy) event.preventDefault(); }}>Training actions</summary>
+        <div className="training-menu-actions">
+          {trainingActions.map(item => <button key={item.id} type="button" disabled={busy}
+            aria-current={section === item.id ? "page" : undefined} onClick={() => navigateTraining(item.id)}>{item.label}</button>)}
+        </div>
+      </details>}
+    </nav>
     {notice && <p role="status">{notice}</p>}
 
     {section === "assignments" && <div className="module-section-stack">
@@ -802,7 +843,7 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
     </div>}
 
     {section === "assign" && canManage && <div className="module-section-stack">
-      <div className="section-heading"><div><h3>Assign training</h3><p>Assign an active course to an eligible employee with governed dates.</p></div></div>
+      <div className="section-heading"><div><h3 ref={assignmentFormHeading} tabIndex={-1}>Assign training</h3><p>Assign an active course to an eligible employee with governed dates.</p></div></div>
       {!eligibleEmployees.length && <p>No eligible employees are available. Check Personnel and your access to employee records.</p>}
       <form key={assignmentFormVersion} onSubmit={createAssignment} className="admin-form" aria-busy={busy}>
         <label>Employee<select disabled={busy} name="employeeId" defaultValue="" required><option value="" disabled>Select employee</option>{eligibleEmployees.map((employee) => (
