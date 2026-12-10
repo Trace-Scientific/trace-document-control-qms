@@ -116,7 +116,7 @@ export function ClientStatementPanel({ onOpenInvoice }: {
           <tbody>{statement.transactions.map(transaction => <tr key={transaction.id}>
             <td><time dateTime={transaction.effectiveAt}>{transaction.effectiveAt.slice(0, 10)}</time></td>
             <th scope="row">
-              <button type="button" className="billing-statement-invoice" aria-label={`Open invoice ${transaction.invoiceNumber}`}
+              <button type="button" className="billing-inline-action" aria-label={`Open invoice ${transaction.invoiceNumber}`}
                 onClick={event => onOpenInvoice(transaction.invoiceNumber, event.currentTarget)}>{transaction.invoiceNumber}</button>
             </th>
             <td>{transactionLabels[transaction.kind] ?? transaction.kind}</td><td>{transaction.currency}</td>

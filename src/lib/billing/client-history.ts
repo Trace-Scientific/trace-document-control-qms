@@ -2,11 +2,23 @@ import type { NextRequest } from "next/server";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import { withClientBillingScope } from "./client-authorization";
-export const historyInput=z.object({page:z.coerce.number().int().min(1).max(10000).default(1),invoiceId:z.string().uuid().optional(),kind:z.enum(["INVOICES","PAYMENTS","CREDITS"]).default("INVOICES"),number:z.string().regex(/^[0-9]{1,19}$/).optional(),status:z.enum(["OPEN","PARTIAL","PAID","CREDITED","SETTLED","NO_BALANCE","VOIDED","OVERDUE"]).optional()}).strict().refine(v=>!v.status||v.kind==="INVOICES",{message:"Status filter requires invoice history"});
+import { clientAgingBuckets } from "./client-aging-buckets";
+
+export const historyInput = z.object({
+ page: z.coerce.number().int().min(1).max(10000).default(1),
+ invoiceId: z.string().uuid().optional(),
+ kind: z.enum(["INVOICES", "PAYMENTS", "CREDITS"]).default("INVOICES"),
+ number: z.string().regex(/^[0-9]{1,19}$/).optional(),
+ status: z.enum(["OPEN", "PARTIAL", "PAID", "CREDITED", "SETTLED", "NO_BALANCE", "VOIDED", "OVERDUE"]).optional(),
+ currency: z.string().regex(/^[A-Z]{3}$/).optional(),
+ agingBucket: z.enum(clientAgingBuckets.map(bucket => bucket.key)).optional(),
+}).strict()
+ .refine(v => v.kind === "INVOICES" || (!v.status && !v.agingBucket && !v.currency), { message: "Filters require invoice history" })
+ .refine(v => !v.agingBucket || Boolean(v.currency), { message: "Aging filter requires a currency" });
 export async function getClientBillingHistory(request:NextRequest,input:z.infer<typeof historyInput>){
  const v=historyInput.parse(input);
  return withClientBillingScope(request,"billing.read",async(tx,scope)=>{
- const filter=Prisma.sql`i."customerAccountId"=${scope.customerAccountId}::uuid AND i."issuedAt" IS NOT NULL AND i."status" IN ('ISSUED','VOIDED') ${v.invoiceId?Prisma.sql`AND i."id"=${v.invoiceId}::uuid`:Prisma.empty} ${v.number?Prisma.sql`AND i."invoiceNumber"::text=${v.number}`:Prisma.empty}`;
+ const filter=Prisma.sql`i."customerAccountId"=${scope.customerAccountId}::uuid AND i."issuedAt" IS NOT NULL AND i."status" IN ('ISSUED','VOIDED') ${v.invoiceId?Prisma.sql`AND i."id"=${v.invoiceId}::uuid`:Prisma.empty} ${v.number?Prisma.sql`AND i."invoiceNumber"::text=${v.number}`:Prisma.empty} ${v.currency ? Prisma.sql`AND i."currency" = ${v.currency}` : Prisma.empty}`;
  const offset=(v.page-1)*50;
  if(v.kind==="PAYMENTS"||v.kind==="CREDITS"){
  const payment=v.kind==="PAYMENTS";
@@ -23,9 +35,14 @@ export async function getClientBillingHistory(request:NextRequest,input:z.infer<
  `);
  return {kind:v.kind,page:v.page,rows:rows.slice(0,50),hasMore:rows.length>50};
  }
+ const bucket = clientAgingBuckets.find(item => item.key === v.agingBucket);
+ const agingFilter = bucket ? Prisma.sql`WHERE "status" = 'ISSUED' AND remaining > 0
+   ${bucket.min === null ? Prisma.empty : Prisma.sql`AND days >= ${bucket.min}`}
+   ${bucket.max === null ? Prisma.empty : Prisma.sql`AND days <= ${bucket.max}`}` : Prisma.empty;
  const rows=await tx.$queryRaw<Array<Record<string,unknown>>>(Prisma.sql`
  WITH invoices AS (
  SELECT i."id",i."invoiceNumber"::text AS "invoiceNumber",i."currency",i."baseAmountCents",i."status",i."issuedAt",i."dueAt",i."voidedAt",i."periodStartsAt",i."periodEndsAt",
+ (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date - (i."dueAt" AT TIME ZONE 'UTC')::date AS days,
  COALESCE((SELECT SUM(p."amountCents") FROM "CommercialPayment" p WHERE p."invoiceId"=i."id" AND NOT EXISTS(SELECT 1 FROM "CommercialPaymentReversal" r WHERE r."paymentId"=p."id")),0) AS paid,
  COALESCE((SELECT SUM(c."amountCents") FROM "CommercialInvoiceCredit" c WHERE c."invoiceId"=i."id" AND NOT EXISTS(SELECT 1 FROM "CommercialCreditReversal" r WHERE r."creditId"=c."id")),0) AS credits
  FROM "CommercialInvoice" i WHERE ${filter}
@@ -34,8 +51,8 @@ export async function getClientBillingHistory(request:NextRequest,input:z.infer<
  , classified AS (SELECT "id","invoiceNumber","currency","baseAmountCents","status","issuedAt","dueAt","voidedAt","periodStartsAt","periodEndsAt",
  paid::text AS "paidCents",credits::text AS "creditCents",remaining::text AS "remainingCents",
  CASE WHEN "status"='VOIDED' THEN 'VOIDED' WHEN remaining=0 AND credits>0 AND paid=0 THEN 'CREDITED' WHEN remaining=0 AND credits>0 THEN 'SETTLED' WHEN remaining=0 AND "baseAmountCents"=0 THEN 'NO_BALANCE' WHEN remaining=0 THEN 'PAID' WHEN paid+credits>0 THEN 'PARTIAL' ELSE 'OPEN' END AS "settlementStatus",
- ("status"='ISSUED' AND remaining>0 AND ("dueAt" AT TIME ZONE 'UTC')::date<(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date) AS overdue
- FROM balances) SELECT * FROM classified WHERE ${v.status==="OVERDUE"?Prisma.sql`overdue=true`:v.status?Prisma.sql`"settlementStatus"=${v.status}`:Prisma.sql`true`} ORDER BY "issuedAt" DESC,"id" DESC LIMIT 51 OFFSET ${offset}
+ ("status"='ISSUED' AND remaining>0 AND days>0) AS overdue
+ FROM balances ${agingFilter}) SELECT * FROM classified WHERE ${v.status==="OVERDUE"?Prisma.sql`overdue=true`:v.status?Prisma.sql`"settlementStatus"=${v.status}`:Prisma.sql`true`} ORDER BY "issuedAt" DESC,"id" DESC LIMIT 51 OFFSET ${offset}
  `);
  return {kind:v.kind,page:v.page,rows:rows.slice(0,50),hasMore:rows.length>50};
  });

@@ -4,6 +4,7 @@ import {ClientSubscriptionPanel,ClientPaymentPanel} from "./client-billing-detai
 import { ClientStatementPanel } from "./client-statement-panel";
 import {ClientBillingContacts} from "./client-billing-contacts";
 import type { ClientBillingPermission } from "@/lib/billing/client-authorization";
+import { clientAgingBuckets, type ClientAgingBucket } from "@/lib/billing/client-aging-buckets";
 
 const sections = [
   ["overview", "Overview"], ["history", "Financial history"], ["statements", "Statements"],
@@ -14,6 +15,7 @@ type Balance={currency:string;outstandingCents:string;overdueCents:string;netPai
 type Entry={id:string;invoiceNumber:string;currency:string;baseAmountCents?:number;amountCents?:number;remainingCents?:string;settlementStatus?:string;overdue?:boolean;issuedAt?:string;dueAt?:string;transactionAt?:string;reversedAt?:string|null};
 type History={rows:Entry[];hasMore:boolean};
 type Kind="INVOICES"|"PAYMENTS"|"CREDITS";
+type AgingFilter = { currency: string; agingBucket: ClientAgingBucket };
 const invoiceStatuses = [
   ["OPEN", "Open"], ["PARTIAL", "Partially settled"], ["PAID", "Paid"], ["OVERDUE", "Overdue"],
   ["CREDITED", "Credited"], ["SETTLED", "Settled"], ["NO_BALANCE", "No balance"], ["VOIDED", "Voided"],
@@ -42,6 +44,7 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
  const [numberDraft,setNumberDraft]=useState("");
  const [number,setNumber]=useState("");
  const [status,setStatus]=useState("");
+ const [agingFilter, setAgingFilter] = useState<AgingFilter | null>(null);
  const [history,setHistory]=useState<History|null>(null);
  const [historyError,setHistoryError]=useState("");
  const [statementOrigin, setStatementOrigin] = useState<HTMLButtonElement | null>(null);
@@ -49,7 +52,21 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
  const focusHistory = useRef(false);
  const returnFocus = useRef<HTMLButtonElement | null>(null);
  useEffect(()=>{if(!canRead)return;const c=new AbortController();read<{balances:Balance[]}>("/api/billing/overview",c.signal).then(v=>{if(!c.signal.aborted)setBalances(v.balances);}).catch(e=>{if(!c.signal.aborted)setOverviewError(e.message);});return()=>c.abort();},[canRead]);
- useEffect(()=>{if(!historyOpened)return;const c=new AbortController();read<History>("/api/billing/history?"+new URLSearchParams({kind,page:String(page),...(number?{number}:{}),...(kind==="INVOICES"&&status?{status}:{})}).toString(),c.signal).then(v=>{if(!c.signal.aborted)setHistory(v);}).catch(e=>{if(!c.signal.aborted)setHistoryError(e.message);});return()=>c.abort();},[historyOpened,kind,page,number,status]);
+ useEffect(()=>{
+   if(!historyOpened)return;
+   const c=new AbortController();
+   const params = new URLSearchParams({ kind, page: String(page), ...(number ? { number } : {}) });
+   if (kind === "INVOICES") {
+     if (status) params.set("status", status);
+     if (agingFilter) {
+       params.set("currency", agingFilter.currency);
+       params.set("agingBucket", agingFilter.agingBucket);
+     }
+   }
+   read<History>("/api/billing/history?" + params,c.signal)
+     .then(v=>{if(!c.signal.aborted)setHistory(v);}).catch(e=>{if(!c.signal.aborted)setHistoryError(e.message);});
+   return()=>c.abort();
+ },[historyOpened,kind,page,number,status,agingFilter]);
  useEffect(() => {
    if (section === "history" && focusHistory.current) {
      focusHistory.current = false;
@@ -60,14 +77,16 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
      returnFocus.current = null;
    }
  }, [section]);
- function navigate(nextKind:Kind,nextPage:number){if(nextKind===kind&&nextPage===page)return;setHistory(null);setHistoryError("");if(nextKind!==kind)setStatus("");setKind(nextKind);setPage(nextPage);}
- function openInvoiceHistory(nextNumber: string, nextStatus: string) {
-   if (kind !== "INVOICES" || status !== nextStatus || page !== 1 || number !== nextNumber) {
+ function navigate(nextKind:Kind,nextPage:number){if(nextKind===kind&&nextPage===page)return;setHistory(null);setHistoryError("");if(nextKind!==kind){setStatus("");setAgingFilter(null);}setKind(nextKind);setPage(nextPage);}
+ function openInvoiceHistory(nextNumber: string, nextStatus: string, nextAging: AgingFilter | null = null) {
+   const agingChanged = nextAging?.currency !== agingFilter?.currency || nextAging?.agingBucket !== agingFilter?.agingBucket;
+   if (kind !== "INVOICES" || status !== nextStatus || page !== 1 || number !== nextNumber || agingChanged) {
      setHistory(null);
      setHistoryError("");
    }
    setKind("INVOICES");
    setStatus(nextStatus);
+   if (agingChanged) setAgingFilter(nextAging);
    setPage(1);
    setNumber(nextNumber);
    setNumberDraft(nextNumber);
@@ -75,6 +94,7 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
    showSection("history");
  }
  const isInvoiceHistory = kind === "INVOICES";
+ const agingLabel = agingFilter && clientAgingBuckets.find(bucket => bucket.key === agingFilter.agingBucket)?.label;
  const hasDocuments = kind !== "CREDITS";
  const availableSections = sections.filter(([value]) => value === "settings" ? canOpenSettings : canRead);
  return <section className="client-billing-center">
@@ -90,7 +110,33 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
    </nav>}
    {canRead && <>
      <div id="billing-panel-overview" hidden={section !== "overview"}>
-      <h2>Account overview</h2>{overviewError?<p role="alert">{overviewError}</p>:balances===null?<p role="status">Loading balances…</p>:balances.length===0?<p>No issued invoices.</p>:balances.map(b=><section key={b.currency}><h3>{b.currency}</h3><dl><dt>Outstanding balance</dt><dd>{money(b.outstandingCents,b.currency)}</dd><dt>Past due</dt><dd>{money(b.overdueCents,b.currency)}</dd><dt>Payments received (net)</dt><dd>{money(b.netPaidCents,b.currency)}</dd></dl><details className="workspace-disclosure"><summary>Balance by age</summary><div className="workspace-disclosure-content"><table><thead><tr><th>Age</th><th>Balance</th></tr></thead><tbody>{([["Current",b.currentCents],["1–30 days",b.days1to30Cents],["31–60 days",b.days31to60Cents],["61–90 days",b.days61to90Cents],["91–120 days",b.days91to120Cents],["Over 120 days",b.over120Cents]]).map(([label,value])=><tr key={label}><th scope="row">{label}</th><td>{money(value,b.currency)}</td></tr>)}</tbody></table></div></details></section>)}
+      <h2>Account overview</h2>
+      {overviewError ? <p role="alert">{overviewError}</p> : balances === null ? <p role="status">Loading balances…</p> :
+        balances.length === 0 ? <p>No issued invoices.</p> : balances.map(balance => <section key={balance.currency}>
+          <h3>{balance.currency}</h3>
+          <dl>
+            <dt>Outstanding balance</dt><dd>{money(balance.outstandingCents, balance.currency)}</dd>
+            <dt>Past due</dt><dd>{money(balance.overdueCents, balance.currency)}</dd>
+            <dt>Payments received (net)</dt><dd>{money(balance.netPaidCents, balance.currency)}</dd>
+          </dl>
+          <details className="workspace-disclosure">
+            <summary>Balance by age</summary>
+            <div className="workspace-disclosure-content"><table>
+              <thead><tr><th scope="col">Age</th><th scope="col">Balance</th></tr></thead>
+              <tbody>{clientAgingBuckets.map(bucket => <tr key={bucket.key}>
+                <th scope="row">{bucket.label}</th>
+                <td>{Number(balance[bucket.amount]) > 0
+                  ? <button type="button" className="billing-inline-action"
+                    aria-label={`View ${balance.currency} invoices, ${bucket.label}`}
+                    onClick={() => {
+                      setStatementOrigin(null);
+                      openInvoiceHistory("", "", { currency: balance.currency, agingBucket: bucket.key });
+                    }}>{money(balance[bucket.amount], balance.currency)}</button>
+                  : money(balance[bucket.amount], balance.currency)}</td>
+              </tr>)}</tbody>
+            </table></div>
+          </details>
+        </section>)}
       {balances?.some(balance => Number(balance.overdueCents) > 0) &&
         <button type="button" onClick={() => {
           setStatementOrigin(null);
@@ -110,9 +156,11 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
           showSection("statements");
         }}>Back to statement</button>}
         <nav aria-label="Transaction types">{(["INVOICES","PAYMENTS","CREDITS"] as const).map(k=><button type="button" key={k} aria-pressed={kind===k} onClick={()=>navigate(k,1)}>{k==="INVOICES"?"Invoices":k==="PAYMENTS"?"Payments":"Credits"}</button>)}</nav>
-        <form onSubmit={e=>{e.preventDefault();const next=numberDraft.trim();if(next===number&&page===1)return;setHistory(null);setHistoryError("");setNumber(next);setPage(1);}}><label>Invoice number <input value={numberDraft} onChange={e=>setNumberDraft(e.target.value)} pattern="[0-9]{1,19}" maxLength={19} inputMode="numeric" placeholder="Exact invoice number"/></label><button type="submit">Search</button><button type="button" onClick={()=>{setNumberDraft("");if(number||status||page!==1){setHistory(null);setHistoryError("");setNumber("");setStatus("");setPage(1);}}}>Clear filters</button>{kind==="INVOICES"&&<label>Invoice status <select value={status} onChange={e=>{setHistory(null);setHistoryError("");setStatus(e.target.value);setPage(1);}}><option value="">All statuses</option>{invoiceStatuses.map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>}</form>
+        {agingFilter && <p role="status">Invoice balances · {agingFilter.currency} · {agingLabel}</p>}
+        <form onSubmit={e=>{e.preventDefault();const next=numberDraft.trim();if(next===number&&page===1)return;setHistory(null);setHistoryError("");setNumber(next);setPage(1);}}><label>Invoice number <input value={numberDraft} onChange={e=>setNumberDraft(e.target.value)} pattern="[0-9]{1,19}" maxLength={19} inputMode="numeric" placeholder="Exact invoice number"/></label><button type="submit">Search</button><button type="button" onClick={()=>{setNumberDraft("");if(number||status||agingFilter||page!==1){setHistory(null);setHistoryError("");setNumber("");setStatus("");setAgingFilter(null);setPage(1);}}}>Clear filters</button>{kind==="INVOICES"&&<label>Invoice status <select value={status} onChange={e=>{setHistory(null);setHistoryError("");setStatus(e.target.value);setPage(1);}}><option value="">All statuses</option>{invoiceStatuses.map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>}</form>
         {historyError ? <p role="alert">{historyError}</p> : history === null ? <p role="status">Loading history…</p> :
-          history.rows.length === 0 ? <p>{isInvoiceHistory && status === "OVERDUE" ? "No overdue invoices match." : "No records on this page."}</p> :
+          history.rows.length === 0 ? <p>{agingFilter ? "No outstanding invoices match this aging range." :
+            isInvoiceHistory && status === "OVERDUE" ? "No overdue invoices match." : "No records on this page."}</p> :
           <div className="table-wrap">
             <table>
               <thead><tr>

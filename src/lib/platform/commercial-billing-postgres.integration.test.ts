@@ -10,6 +10,7 @@ import { POST as administer } from "@/app/api/admin/commands/route";
 import { PATCH as bulkClassify } from "@/app/api/platform/customers/[customerAccountId]/licenses/bulk/route";
 import { GET as download } from "@/app/api/billing/download/route";
 import { GET as overview } from "@/app/api/billing/overview/route";
+import { GET as clientHistory } from "@/app/api/billing/history/route";
 import { GET as clientSubscription } from "@/app/api/billing/subscription/route";
 import { POST as activate } from "@/app/api/platform/subscriptions/[subscriptionId]/seat-amendments/activate/route";
 import { POST as cancel } from "@/app/api/platform/subscriptions/[subscriptionId]/seat-amendments/cancel/route";
@@ -639,6 +640,14 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       { currency: "EUR", invoiceCount: "1", outstandingCents: "20000", currentCents: "0", days31to60Cents: "20000" },
       { currency: "USD", invoiceCount: "1", outstandingCents: "35000", currentCents: "35000", netPaidCents: "11000", netCreditCents: "4000" },
     ]);
+    const invoiceRows = (currency: string, agingBucket: string, actor = customerAccountId) =>
+      clientHistory(req(`/history?currency=${currency}&agingBucket=${agingBucket}`, actor))
+        .then(response => data<{ rows: Record<string, unknown>[] }>(response, 200)).then(value => value.rows);
+    expect(await invoiceRows("EUR", "DAYS_31_60")).toMatchObject([{ id: eur, remainingCents: "20000", overdue: true }]);
+    expect(await invoiceRows("USD", "CURRENT")).toMatchObject([{ id: usd.id, remainingCents: "35000", overdue: false }]);
+    expect(await invoiceRows("EUR", "DAYS_1_30")).toEqual([]);
+    expect(await invoiceRows("USD", "DAYS_31_60")).toEqual([]);
+    expect(await invoiceRows("EUR", "DAYS_31_60", other.customerAccountId)).toEqual([]);
     await service.reverseInvoicePayment(reviewer, { paymentId: payment.id, reason });
     await service.reverseInvoiceCredit(reviewer, { creditId: credit.id, reason });
     expect((await balances()).balances[1]).toMatchObject({ currency: "USD", outstandingCents: "50000", netPaidCents: "0", netCreditCents: "0" });
