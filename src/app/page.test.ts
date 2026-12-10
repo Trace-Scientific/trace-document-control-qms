@@ -22,7 +22,8 @@ vi.mock("@/components/document-control-dashboard", () => ({
     operationalWorkspaces: ReactNode;
     personalActions: ReactNode;
   }) => trainingHome ? operationalWorkspaces : React.createElement(React.Fragment, null,
-    React.createElement("h1", null, "Documents"), personalActions),
+    React.createElement("h1", null, "Documents"),
+    personalActions && React.createElement("nav", { "aria-label": "Personal assignments" }, personalActions)),
 }));
 vi.mock("@/components/my-training-workspace", () => ({
   MyTrainingWorkspace: ({ primaryHeading }: { primaryHeading?: boolean }) =>
@@ -118,11 +119,11 @@ it("places authorized personal work links in a collapsed dashboard header menu",
     "@/components/document-control-dashboard",
   );
   const markup = renderToStaticMarkup(React.createElement(DocumentControlDashboard, {
-    personalActions: React.createElement("nav", { "aria-label": "Personal assignments" },
-      React.createElement("a", { href: "/my-training" }, "My Training")),
+    personalActions: React.createElement("a", { href: "/my-training" }, "My Training"),
   }));
   const header = markup.slice(markup.indexOf('<header class="topbar">'), markup.indexOf("</header>"));
   expect(header).toContain('<details class="my-work-menu"><summary>My work</summary>');
+  expect(header).toContain('aria-label="Personal assignments"');
   expect(header).toContain('href="/my-training"');
   expect(markup.indexOf('href="/my-training"')).toBe(markup.lastIndexOf('href="/my-training"'));
 });

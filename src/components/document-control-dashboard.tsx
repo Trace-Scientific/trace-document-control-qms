@@ -17,7 +17,7 @@ import { diffLines } from "@/lib/documents/diff";
 import { AccessAdministration } from "./access-administration";
 import { ControlledFiles } from "./controlled-files";
 import { DocumentsContentTabs, type DocumentContentSection } from "./documents-content-tabs";
-import { ReviewQueueWorkspace } from "./review-queue-workspace";
+import { ReviewQueueWorkspace, type ReviewQueueSection } from "./review-queue-workspace";
 import { DashboardVisibilityGate } from "./dashboard-visibility-gate";
 
 type ApiStatus =
@@ -133,6 +133,7 @@ type LiveData = {
     canApproveDocuments: boolean;
     canMakeDocumentsEffective: boolean;
     canManageReviews: boolean;
+    canCompletePeriodicReviews: boolean;
     canManageNotifications: boolean;
     canManageAccess: boolean;
   };
@@ -291,6 +292,8 @@ export function DocumentControlDashboard({
     [templatesError, setTemplatesError] = useState(""),
     [templateStageCount, setTemplateStageCount] = useState(2);
   const [documentSection, setDocumentSection] = useState<DocumentContentSection>("library");
+  const [reviewSection, setReviewSection] = useState<ReviewQueueSection | null>(null);
+  const [personalReviewJump, setPersonalReviewJump] = useState(0);
   const [uploadFocusRequest, setUploadFocusRequest] = useState(0);
   const [draftError, setDraftError] = useState("");
   const [draftNeedsRefresh, setDraftNeedsRefresh] = useState(false);
@@ -300,12 +303,17 @@ export function DocumentControlDashboard({
   const detailHeading = useRef<HTMLHeadingElement>(null);
   const returningToDraft = useRef(false);
   const addDocumentMenu = useRef<HTMLDetailsElement>(null);
+  const myWorkMenu = useRef<HTMLDetailsElement>(null);
+  const pageHeading = useRef<HTMLHeadingElement>(null);
   const savingDraft = useRef(false);
   const savingReviewAssignment = useRef(false);
 
   useEffect(() => {
     if (uploadFocusRequest) uploadInput.current?.focus();
   }, [uploadFocusRequest]);
+  useEffect(() => {
+    if (personalReviewJump) pageHeading.current?.focus();
+  }, [personalReviewJump]);
   useEffect(() => {
     if (detail && documentSection === "library" && returningToDraft.current) {
       returningToDraft.current = false;
@@ -333,6 +341,7 @@ export function DocumentControlDashboard({
     unread = summary.unread,
     overdue = summary.overdue;
   const initials = live ? `${live.user.firstName[0] ?? ""}${live.user.lastName[0] ?? ""}` : "";
+  const canOpenPersonalReviews = !trainingHome && live?.capabilities.canCompletePeriodicReviews;
 
   async function logout() {
     await fetch("/api/auth/logout", { method: "POST" });
@@ -925,7 +934,7 @@ export function DocumentControlDashboard({
             />
             <kbd>⌘ K</kbd>
           </div>}
-          {personalActions && <details className="my-work-menu" onKeyDown={event => {
+          {(personalActions || canOpenPersonalReviews) && <details className="my-work-menu" ref={myWorkMenu} onKeyDown={event => {
             if (event.key !== "Escape" || !event.currentTarget.open ||
               (event.target instanceof Element && event.target.closest("dialog"))) return;
             event.preventDefault();
@@ -933,7 +942,15 @@ export function DocumentControlDashboard({
             event.currentTarget.querySelector("summary")?.focus();
           }}>
             <summary>My work</summary>
-            {personalActions}
+            <nav aria-label="Personal assignments" className="my-work-actions">
+              {personalActions}
+              {canOpenPersonalReviews && <button type="button" onClick={() => {
+                if (myWorkMenu.current) myWorkMenu.current.open = false;
+                setReviewSection("mine");
+                setView("Review queue");
+                setPersonalReviewJump(value => value + 1);
+              }}>My periodic reviews</button>}
+            </nav>
           </details>}
           <button
             className="icon-button"
@@ -1007,7 +1024,7 @@ export function DocumentControlDashboard({
           <div className="page-heading">
             <div>
               <p className="eyebrow">QMS WORKSPACE</p>
-              <h1>{view}</h1>
+              <h1 ref={pageHeading} tabIndex={-1}>{view}</h1>
               <p>
                 {view === "Documents"
                   ? "Manage controlled content, approvals, effective versions, and review schedules."
@@ -1261,6 +1278,8 @@ export function DocumentControlDashboard({
           )}
           <ReviewQueueWorkspace
             active={view === "Review queue"}
+            selectedSection={reviewSection}
+            onSelectSection={setReviewSection}
             documentLoading={detailLoading}
             onOpenDocument={loadDetail}
           />

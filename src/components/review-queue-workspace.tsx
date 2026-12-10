@@ -21,8 +21,8 @@ type DashboardPayload = {
   capabilities: { canManageReviews: boolean; canReadDocuments: boolean; canCompletePeriodicReviews?: boolean };
   reviews: ReviewRow[];
 };
-type Section = "mine" | "periodic" | "overdue" | "assignments";
-const sections: { id: Section; label: string }[] = [
+export type ReviewQueueSection = "mine" | "periodic" | "overdue" | "assignments";
+const sections: { id: ReviewQueueSection; label: string }[] = [
   { id: "mine", label: "My periodic reviews" },
   { id: "periodic", label: "Organization reviews" },
   { id: "overdue", label: "Overdue" },
@@ -31,14 +31,18 @@ const sections: { id: Section; label: string }[] = [
 
 export function ReviewQueueWorkspace({
   active,
+  selectedSection,
+  onSelectSection,
   documentLoading,
   onOpenDocument,
 }: {
   active: boolean;
+  selectedSection: ReviewQueueSection | null;
+  onSelectSection: (section: ReviewQueueSection) => void;
   documentLoading: boolean;
   onOpenDocument: (versionId: string) => void;
 }) {
-  const [selectedSection, setSection] = useState<Section | null>(null);
+  const [previousSection, setPreviousSection] = useState(selectedSection);
   const [search, setSearch] = useState("");
   const [data, setData] = useState<DashboardPayload | null>(null);
   const [error, setError] = useState("");
@@ -53,6 +57,12 @@ export function ReviewQueueWorkspace({
   const [revision, setRevision] = useState(0);
   const submitting = useRef(false);
   const reviewHeading = useRef<HTMLParagraphElement>(null);
+  if (selectedSection !== previousSection) {
+    setPreviousSection(selectedSection);
+    setSearch("");
+    setReviewId("");
+    setActionError("");
+  }
   useEffect(() => {
     if (reviewId) reviewHeading.current?.focus();
   }, [reviewId]);
@@ -195,9 +205,8 @@ export function ReviewQueueWorkspace({
     <nav className="section-nav" aria-label="Review queue sections">
       {sections.filter(item => item.id === "mine" ? canComplete : canManage).map((item) => (
         <button type="button" key={item.id} className={section === item.id ? "active" : ""}
-          aria-current={section === item.id ? "page" : undefined} disabled={busy} onClick={() => {
-            setSection(item.id); setSearch(""); setReviewId(""); setActionError("");
-          }}>
+          aria-current={section === item.id ? "page" : undefined} disabled={busy}
+          onClick={() => onSelectSection(item.id)}>
           {item.label}
         </button>
       ))}
