@@ -59,6 +59,7 @@ export function QualityEventWorkspace({canManage,today,userId,initialEventId}:{c
   const [selectedId,setSelectedId]=useState(initialEventId ?? "");
   const [capaSelection, setCapaSelection] = useState<CapaWorkItem | null>(null);
   const [section,setSection]=useState<Section>(initialEventId ? "governed" : "register");
+  const [closureRoute, setClosureRoute] = useState<"lifecycle" | "returning" | null>(null);
   const [returnList, setReturnList] = useState<EventList>("register");
   const [worklistFilters, setWorklistFilters] = useState<CapaWorklistFilters>({ owner: "all", stage: "" });
   const eventHeading = useRef<HTMLHeadingElement>(null);
@@ -112,9 +113,11 @@ export function QualityEventWorkspace({canManage,today,userId,initialEventId}:{c
   const eventSection = section === "lifecycle" || section === "governed";
   const selectedEventNumber = selected?.eventNumber;
   useEffect(() => {
-    if (eventSection && selectedEventNumber) eventHeading.current?.focus();
+    if (eventSection && selectedEventNumber && !(section === "governed" && closureRoute === "returning")) {
+      eventHeading.current?.focus();
+    }
     if (section === "create") createHeading.current?.focus();
-  }, [eventSection, section, selectedId, selectedEventNumber]);
+  }, [eventSection, section, selectedId, selectedEventNumber, closureRoute]);
   const ownerById=useMemo(()=>new Map(owners.map(owner=>[owner.id,owner])),[owners]);
   const visibleEvents = filterQualityEvents(events, filters, userId, today);
   const ownerLabel=(id:string|null, recordedName?:string|null)=>{if(!id)return "Unassigned";const owner=ownerById.get(id);return owner?`${owner.firstName} ${owner.lastName} · ${owner.email}`:recordedName || "Assigned user";};
@@ -128,11 +131,13 @@ export function QualityEventWorkspace({canManage,today,userId,initialEventId}:{c
     }
     setSelectedId(id);
     setCapaSelection(action);
+    setClosureRoute(null);
     setReturnList(section === "capa-worklist" ? "capa-worklist" : "register");
     setSection(destination);
   }
 
   function returnToList() {
+    setClosureRoute(null);
     setSection(returnList);
     (returnList === "capa-worklist" ? worklistButton : registerButton).current?.focus();
   }
@@ -226,10 +231,18 @@ export function QualityEventWorkspace({canManage,today,userId,initialEventId}:{c
         <nav className="section-nav" aria-label="Selected quality event">
           <button type="button" className={section === "lifecycle" ? "active" : ""}
             aria-current={section === "lifecycle" ? "page" : undefined} disabled={busy}
-            onClick={() => setSection("lifecycle")}>Lifecycle</button>
+            onClick={() => {
+              if (section === "lifecycle") return;
+              setClosureRoute(null);
+              setSection("lifecycle");
+            }}>Lifecycle</button>
           <button type="button" className={section === "governed" ? "active" : ""}
             aria-current={section === "governed" ? "page" : undefined} disabled={busy}
-            onClick={() => setSection("governed")}>Investigation &amp; CAPA</button>
+            onClick={() => {
+              if (section === "governed") return;
+              setClosureRoute(null);
+              setSection("governed");
+            }}>Investigation &amp; CAPA</button>
         </nav>
       </>}
       {!selected && registerState === "loading" && <p role="status">Loading quality event…</p>}
@@ -315,6 +328,10 @@ export function QualityEventWorkspace({canManage,today,userId,initialEventId}:{c
     </form></div>}
 
     {section==="lifecycle"&&selected&&<div className="module-section-stack"><div className="section-heading"><div><h4>Status and ownership</h4><p>Advance the regulated event status or update assignment and due date with a required reason.</p></div></div>
+      {closureRoute === "lifecycle" && <button type="button" className="text-button" disabled={busy} onClick={() => {
+        setClosureRoute("returning");
+        setSection("governed");
+      }}>Back to closure checklist</button>}
       <QualityEventOriginalReport key={selected.id} eventId={selected.id} />
       {selectedRecord && <dl className="quality-record-details">
         <dt>Current owner</dt><dd>{ownerLabel(selectedRecord.ownerUserId, selectedRecord.ownerName)}</dd>
@@ -354,6 +371,17 @@ export function QualityEventWorkspace({canManage,today,userId,initialEventId}:{c
       <QualityEventLifecycleHistory key={`${selected.id}:${historyRevision}`} eventId={selected.id} />
     </div>}
 
-    {section==="governed"&&selected&&<QualityEventGovernedActions key={selected.id} initialActionId={capaSelection?.id} event={{id:selected.id,eventNumber:selected.eventNumber,status:selected.status}} canManage={canManage} onOpenLifecycle={() => setSection("lifecycle")} onChanged={async () => { await load(); }}/>}
+    {section === "governed" && selected && <QualityEventGovernedActions
+      key={selected.id}
+      initialActionId={closureRoute === "returning" ? undefined : capaSelection?.id}
+      openClosureInitially={closureRoute === "returning"}
+      event={{ id: selected.id, eventNumber: selected.eventNumber, status: selected.status }}
+      canManage={canManage}
+      onOpenLifecycle={() => {
+        setClosureRoute("lifecycle");
+        setSection("lifecycle");
+      }}
+      onChanged={async () => { await load(); }}
+    />}
   </section>;
 }
