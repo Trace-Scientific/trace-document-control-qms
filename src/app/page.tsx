@@ -37,7 +37,7 @@ import { resolveCustomerEntitlement } from "@/lib/platform/subscriptions";
 
 export const dynamic = "force-dynamic";
 
-export default async function HomePage({ searchParams }: { searchParams: Promise<Partial<Record<"qualityEvent" | "managementReview" | "audit" | "validationProject" | "ptEvent", string | string[]>>> }) {
+export default async function HomePage({ searchParams }: { searchParams: Promise<Partial<Record<"qualityEvent" | "managementReview" | "managementReviewInput" | "audit" | "validationProject" | "ptEvent", string | string[]>>> }) {
   const token = (await cookies()).get("qms_session")?.value;
   if (!token) redirect("/login");
   const session = await db.session.findUnique({
@@ -190,6 +190,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   const linkedId = (value: string | string[] | undefined) => z.uuid().safeParse(value).data?.toLowerCase();
   const linkedEvent = linkedId(destination.qualityEvent);
   const linkedReview = canReadManagementReviews ? linkedId(destination.managementReview) : undefined;
+  const linkedReviewInput = linkedReview ? linkedId(destination.managementReviewInput) : undefined;
   const linkedAudit = canReadAccreditation && workspaceGrants.some(grant => grant.key === "audit.read") ? linkedId(destination.audit) : undefined;
   const linkedValidation = canReadLabTests ? linkedId(destination.validationProject) : undefined;
   const linkedPt = canReadLabTests ? linkedId(destination.ptEvent) : undefined;
@@ -213,7 +214,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
 
   const operationalWorkspaces = (
     <QmsModuleShell
-      key={[initialSection, linkedEvent, linkedReview, linkedAudit, linkedPt, linkedValidation].join(":")}
+      key={[initialSection, linkedEvent, linkedReview, linkedReviewInput, linkedAudit, linkedPt, linkedValidation].join(":")}
       initialModule={initialModule} initialSection={initialSection}
       modules={[
         {
@@ -301,7 +302,8 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
               id: "management-review",
               label: "Management review",
               description: "Review inputs, decisions, and follow-up actions.",
-              content: canReadManagementReviews ? <ManagementReviewWorkspace initialReviewId={linkedReview} /> : null,
+              content: canReadManagementReviews ? <ManagementReviewWorkspace initialReviewId={linkedReview}
+                initialInputId={linkedReviewInput} /> : null,
             },
             {
               id: "audits-accreditation",

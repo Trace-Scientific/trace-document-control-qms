@@ -25,6 +25,7 @@ export default async function QaPage({searchParams}:{searchParams:Promise<{planI
    <nav className="client-billing-navigation" aria-label="Return to QMS"><Link href="/">Return to QMS dashboard</Link></nav>
    <QaPlanWorkspace key={planId} initialPlanId={planId}
      canExportReports={allowed("report.export")}
-     canAddManagementReviewInput={allowed("management_review.manage")} />
+     canAddManagementReviewInput={allowed("management_review.manage")}
+     canOpenManagementReview={allowed("management_review.read")} />
  </main>;
 }

@@ -1,13 +1,18 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
+import Link from "next/link";
 
 type Review = { id: string; reviewNumber: string; title: string };
 
-export function QaManagementReviewInput({ plan }: { plan: { id: string; periodStart: string; periodEnd: string } }) {
+export function QaManagementReviewInput({ plan, canOpenReview }: {
+  plan: { id: string; periodStart: string; periodEnd: string };
+  canOpenReview: boolean;
+}) {
   const [reviews, setReviews] = useState<Review[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [recordedInputHref, setRecordedInputHref] = useState("");
   const path = `/api/qa/plans/${plan.id}/management-review-input`;
 
   useEffect(() => {
@@ -30,12 +35,14 @@ export function QaManagementReviewInput({ plan }: { plan: { id: string; periodSt
   async function recordInput(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
+    const values = Object.fromEntries(new FormData(event.currentTarget));
     setBusy(true);
     setMessage("");
+    setRecordedInputHref("");
     try {
       const response = await fetch(path, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(Object.fromEntries(new FormData(event.currentTarget))),
+        body: JSON.stringify(values),
       });
       const body = await response.json();
       if (!response.ok) {
@@ -43,6 +50,10 @@ export function QaManagementReviewInput({ plan }: { plan: { id: string; periodSt
         return;
       }
       setMessage(body.data.created ? "QA performance added to the management review." : "This QA performance summary is already recorded.");
+      if (canOpenReview && typeof values.managementReviewId === "string" && typeof body.data.id === "string") {
+        const query = new URLSearchParams({ managementReview: values.managementReviewId, managementReviewInput: body.data.id });
+        setRecordedInputHref(`/?${query}#operational-workspaces`);
+      }
     } catch {
       setMessage("Unable to confirm submission. Retry to check the recorded summary.");
     } finally {
@@ -67,5 +78,6 @@ export function QaManagementReviewInput({ plan }: { plan: { id: string; periodSt
       </fieldset>
     </form>}
     {message && <p role="status">{message}</p>}
+    {recordedInputHref && <p><Link href={recordedInputHref} prefetch={false}>Open recorded review input</Link></p>}
   </details>;
 }

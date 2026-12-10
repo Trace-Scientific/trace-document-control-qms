@@ -23,10 +23,11 @@ const labels: Record<string, string> = {
   DRAFT: "Draft", IN_REVIEW: "In review", APPROVED: "Approved", CANCELLED: "Cancelled", CLOSED: "Closed",
 };
 
-export function QaPlanWorkspace({ initialPlanId, canExportReports, canAddManagementReviewInput }: {
+export function QaPlanWorkspace({ initialPlanId, canExportReports, canAddManagementReviewInput, canOpenManagementReview }: {
   initialPlanId?: string;
   canExportReports: boolean;
   canAddManagementReviewInput: boolean;
+  canOpenManagementReview: boolean;
 }) {
   const [performanceRevision, setPerformanceRevision] = useState(0);
   const [performanceOpened, setPerformanceOpened] = useState(false);
@@ -173,7 +174,8 @@ export function QaPlanWorkspace({ initialPlanId, canExportReports, canAddManagem
       {showReports && <div id="qa-plan-panel-reports" className="qa-plan-panel" hidden={visibleSection !== "reports"}>
         {openedSections.includes("reports") && <>
           {canExportReports && <QaPerformanceReport key={activePlan.id} plan={activePlan} />}
-          {showManagementReview && <QaManagementReviewInput key={activePlan.id + "-review"} plan={activePlan} />}
+          {showManagementReview && <QaManagementReviewInput key={activePlan.id + "-review"} plan={activePlan}
+            canOpenReview={canOpenManagementReview} />}
         </>}
       </div>}
     </section>}

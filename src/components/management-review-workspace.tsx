@@ -46,13 +46,16 @@ function Field({ name, maxLength, children, multiline }: {
   </label>;
 }
 
-export function ManagementReviewWorkspace({ initialReviewId }: { initialReviewId?: string } = {}) {
+export function ManagementReviewWorkspace({ initialReviewId, initialInputId }: {
+  initialReviewId?: string; initialInputId?: string;
+} = {}) {
   const [worklist, setWorklist] = useState<Worklist | null>(null);
   const [reviewId, setReviewId] = useState(initialReviewId ?? "");
   const [view, setView] = useState<ReviewView>("active");
   const [query, setQuery] = useState("");
   const [followUpFilter, setFollowUpFilter] = useState(defaultFollowUpFilter);
-  const [section, setSection] = useState<ReviewSection>("overview");
+  const [section, setSection] = useState<ReviewSection>(initialInputId ? "inputs" : "overview");
+  const [linkedInputId, setLinkedInputId] = useState(initialInputId);
   const [revision, setRevision] = useState(0);
   const [loaded, setLoaded] = useState(-1);
   const [busy, setBusy] = useState(false);
@@ -107,6 +110,7 @@ export function ManagementReviewWorkspace({ initialReviewId }: { initialReviewId
       if (operation === "create-review" && result.id) {
         setReviewId(result.id);
         setSection("overview");
+        setLinkedInputId(undefined);
         setFollowUpFilter(defaultFollowUpFilter);
       }
       setNotice(operation === "add-source-snapshot" && result.created === false
@@ -151,6 +155,7 @@ export function ManagementReviewWorkspace({ initialReviewId }: { initialReviewId
           {(matchingReviews.length > 0 || pinnedReview) && <label>Review
             <select value={selected?.id ?? ""} disabled={locked} onChange={event => {
               setReviewId(event.target.value); setSection("overview"); setFollowUpFilter(defaultFollowUpFilter);
+              setLinkedInputId(undefined);
               setError(""); setNotice("");
             }}>
               <option value="">Select a review</option>
@@ -168,7 +173,8 @@ export function ManagementReviewWorkspace({ initialReviewId }: { initialReviewId
       {selected && <ReviewRecord key={selected.id + ":" + loaded} reviewId={selected.id}
         owners={worklist.owners} canManage={worklist.canManage} snapshotSources={worklist.snapshotSources} locked={locked}
         followUpFilter={followUpFilter} onFollowUpFilterChange={setFollowUpFilter}
-        section={section} onSectionChange={setSection} save={save} />}
+        section={section} onSectionChange={setSection} linkedInputId={linkedInputId}
+        onInputOpened={() => setLinkedInputId(undefined)} save={save} />}
       {worklist.canManage && <details className="workspace-disclosure">
         <summary>Schedule a review</summary>
         <form key={loaded} onSubmit={event => save(event, "create-review", "Management review created.")}>
@@ -186,10 +192,11 @@ export function ManagementReviewWorkspace({ initialReviewId }: { initialReviewId
 }
 
 function ReviewRecord({ reviewId, owners, canManage, snapshotSources, locked, followUpFilter, onFollowUpFilterChange,
-  section, onSectionChange, save }: {
+  section, onSectionChange, linkedInputId, onInputOpened, save }: {
   reviewId: string; owners: Owner[]; canManage: boolean; snapshotSources: ReviewSnapshotSource[]; locked: boolean;
   followUpFilter: FollowUpFilter; onFollowUpFilterChange: (filter: FollowUpFilter) => void;
-  section: ReviewSection; onSectionChange: (section: ReviewSection) => void; save: Save;
+  section: ReviewSection; onSectionChange: (section: ReviewSection) => void;
+  linkedInputId?: string; onInputOpened: () => void; save: Save;
 }) {
   const [review, setReview] = useState<ReviewDetail | null>(null);
   const [error, setError] = useState("");
@@ -331,7 +338,8 @@ function ReviewRecord({ reviewId, owners, canManage, snapshotSources, locked, fo
           </div>
         </details>
       </>}
-      <RecordedReviewInputs review={review} />
+      <RecordedReviewInputs review={review} linkedInputId={section === "inputs" ? linkedInputId : undefined}
+        onInputOpened={onInputOpened} />
     </div>
     <div id={`review-${review.id}-decisions`} hidden={section !== "decisions"}>
       <h4>Decisions</h4>
@@ -362,14 +370,26 @@ function ReviewRecord({ reviewId, owners, canManage, snapshotSources, locked, fo
   </section>;
 }
 
-function RecordedReviewInputs({ review }: { review: ReviewDetail }) {
+function RecordedReviewInputs({ review, linkedInputId, onInputOpened }: {
+  review: ReviewDetail; linkedInputId?: string; onInputOpened: () => void;
+}) {
   const [filter, setFilter] = useState<ReviewInputType | "all">("all");
-  if (!review.inputs.length) return <p>{review.hasInputs
-    ? "The recorded inputs require additional source permissions."
-    : "No inputs have been recorded."}</p>;
+  const linkedInput = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    const details = linkedInput.current;
+    if (!linkedInputId || !details) return;
+    details.open = true;
+    details.querySelector("summary")?.focus();
+    onInputOpened();
+  }, [linkedInputId, onInputOpened]);
+  const unavailable = linkedInputId && !review.inputs.some(input => input.id === linkedInputId);
   const types = new Set(review.inputs.map(input => input.inputType));
   const visibleCount = filter === "all" ? review.inputs.length : review.inputs.filter(input => input.inputType === filter).length;
   return <>
+    {unavailable && <p role="status">The linked review input is unavailable.</p>}
+    {!review.inputs.length && <p>{review.hasInputs
+      ? "The recorded inputs require additional source permissions."
+      : "No inputs have been recorded."}</p>}
     {types.size > 1 && <>
       <label>Input type filter
         <select value={filter} onChange={event => setFilter(event.target.value as ReviewInputType | "all")}>
@@ -381,6 +401,7 @@ function RecordedReviewInputs({ review }: { review: ReviewDetail }) {
       <p role="status">Showing {visibleCount} of {review.inputs.length} visible inputs</p>
     </>}
     {review.inputs.map(input => <details key={input.id} className="workspace-disclosure"
+      ref={input.id === linkedInputId ? linkedInput : undefined}
       hidden={filter !== "all" && filter !== input.inputType}>
       <summary>{inputLabels[input.inputType]}
         {input.qaPlanId ? " · QA program snapshot" : input.snapshotSource ? ` · ${reviewSnapshotLabels[input.snapshotSource]}` : ""}
