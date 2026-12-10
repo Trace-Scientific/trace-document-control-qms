@@ -1182,7 +1182,10 @@ export function DocumentControlDashboard({
                 <article><div><span>PERIODIC REVIEWS OPEN</span><strong>{live.reviews.length}</strong><small>Current effective versions</small></div></article>
                 <article><div><span>PERIODIC REVIEWS OVERDUE</span><strong>{live.reviews.filter((review) => review.overdue).length}</strong><small>Past review due date</small></div></article>
               </div>
-              <button type="button" onClick={() => setView("Review queue")}>View periodic review queue</button>
+              <button type="button" onClick={() => {
+                setReviewSection("periodic");
+                setView("Review queue");
+              }}>View organization reviews</button>
             </section>
           )}
           {view === "Documents" && (

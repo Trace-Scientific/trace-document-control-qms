@@ -5,6 +5,8 @@ import { ApprovalOperations } from "./approval-operations";
 import type { PeriodicReviewer } from "@/lib/reviews/service";
 import { matchesReviewSearch } from "@/lib/documents/review-queue-search";
 
+type ReviewStatus = "UPCOMING" | "DUE" | "OVERDUE";
+
 type ReviewRow = {
   id: string;
   documentVersionId: string;
@@ -14,21 +16,34 @@ type ReviewRow = {
   dueAt: string;
   overdue: boolean;
   assignedToUserId?: string | null;
-  reviewState?: "UPCOMING" | "DUE" | "OVERDUE";
+  reviewState?: ReviewStatus;
 };
 type DashboardPayload = {
   organizationId: string;
   capabilities: { canManageReviews: boolean; canReadDocuments: boolean; canCompletePeriodicReviews?: boolean };
   reviews: ReviewRow[];
 };
-export type ReviewQueueSection = "mine" | "periodic" | "overdue" | "assignments";
+export type ReviewQueueSection = "mine" | "periodic" | "assignments";
 export type PersonalReviewJump = { taskId: string | null };
 const sections: { id: ReviewQueueSection; label: string }[] = [
   { id: "mine", label: "My periodic reviews" },
   { id: "periodic", label: "Organization reviews" },
-  { id: "overdue", label: "Overdue" },
   { id: "assignments", label: "Approval assignments" },
 ];
+const reviewStatusLabel: Record<ReviewStatus, string> = {
+  OVERDUE: "Overdue",
+  DUE: "Due today",
+  UPCOMING: "Scheduled",
+};
+const emptyStatusLabel: Record<ReviewStatus, string> = {
+  OVERDUE: "No overdue reviews",
+  DUE: "No reviews due today",
+  UPCOMING: "No scheduled reviews",
+};
+
+function reviewStatus(review: ReviewRow): ReviewStatus {
+  return review.overdue ? "OVERDUE" : review.reviewState ?? "UPCOMING";
+}
 
 export function ReviewQueueWorkspace({
   active,
@@ -49,6 +64,7 @@ export function ReviewQueueWorkspace({
   const [previousJump, setPreviousJump] = useState<PersonalReviewJump | null>(null);
   const [targetTaskId, setTargetTaskId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
+  const [reviewFilter, setReviewFilter] = useState<ReviewStatus | "all">("all");
   const [data, setData] = useState<DashboardPayload | null>(null);
   const [error, setError] = useState("");
   const [personalRows, setPersonalRows] = useState<ReviewRow[] | null>(null);
@@ -123,8 +139,8 @@ export function ReviewQueueWorkspace({
   const section = selectedSection === "mine" && (canComplete || targetTaskId) ? "mine"
     : selectedSection && selectedSection !== "mine" && canManage ? selectedSection
       : canComplete ? "mine" : "periodic";
-  const organizationView = canManage && (section === "periodic" || section === "overdue");
-  const overdueOnly = section === "overdue";
+  const organizationView = canManage && section === "periodic";
+  const statusFilter = organizationView ? reviewFilter : "all";
 
   useEffect(() => {
     if (!active || !organizationView) return;
@@ -148,7 +164,7 @@ export function ReviewQueueWorkspace({
 
   if (!active) return null;
   const availableRows = section === "mine" ? personalRows ?? []
-    : data?.reviews.filter(review => !overdueOnly || review.overdue) ?? [];
+    : data?.reviews.filter(review => statusFilter === "all" || reviewStatus(review) === statusFilter) ?? [];
   const targetedReview = section === "mine" && targetTaskId
     ? personalRows?.find(review => review.id === targetTaskId) : undefined;
   const rows = targetedReview ? [targetedReview] : availableRows.filter(review => matchesReviewSearch(review, search));
@@ -234,7 +250,7 @@ export function ReviewQueueWorkspace({
     {notice && <p role="status">{notice}</p>}
     {section !== "assignments" && <div className="admin-section-stack">
       <div className="section-heading">
-        <h3 ref={sectionHeading} tabIndex={-1}>{section === "mine" ? "My periodic reviews" : overdueOnly ? "Overdue reviews" : "Periodic reviews"}</h3>
+        <h3 ref={sectionHeading} tabIndex={-1}>{section === "mine" ? "My periodic reviews" : "Organization reviews"}</h3>
       </div>
       {!data && !error && <p>Loading review queue…</p>}
       {data && section === "mine" && !canComplete && <p role="status">Your account cannot open this assigned review.</p>}
@@ -253,12 +269,26 @@ export function ReviewQueueWorkspace({
           sectionHeading.current?.focus();
         }}>
           Show all assigned reviews
-        </button> : <>
-          <label htmlFor="review-queue-search">Find a document</label>
-          <input id="review-queue-search" type="search" value={search} disabled={busy}
-            onChange={(event) => setSearch(event.target.value)}
-            placeholder="Search title, document number, or revision" />
-        </>}
+        </button> : <div className="review-queue-filters">
+          <label>Find a document
+            <input id="review-queue-search" type="search" value={search} disabled={busy}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Search title, document number, or revision" />
+          </label>
+          {organizationView && <label>Status
+            <select value={reviewFilter} disabled={busy} onChange={event => {
+              const filter = event.target.value as ReviewStatus | "all";
+              setReviewFilter(filter);
+              if (selected && filter !== "all" && reviewStatus(selected) !== filter) {
+                setReviewId("");
+                setActionError("");
+              }
+            }}>
+              <option value="all">All open reviews</option>
+              {Object.entries(reviewStatusLabel).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+          </label>}
+        </div>}
         <div className="table-wrap periodic-review-table">
           <table>
             <thead><tr><th>Document</th><th>Version</th><th>Review due</th><th>Status</th>{organizationView && <th>Reviewer</th>}<th>Action</th></tr></thead>
@@ -278,7 +308,7 @@ export function ReviewQueueWorkspace({
                   <td className={review.overdue ? "due" : ""}>{new Date(review.dueAt).toLocaleString()}</td>
                   <td>
                     <span className={`status ${review.overdue ? "status-review-due" : "status-effective"}`}>
-                      <span />{review.overdue ? "Overdue" : review.reviewState === "DUE" ? "Due today" : "Scheduled"}
+                      <span />{reviewStatusLabel[reviewStatus(review)]}
                     </span>
                   </td>
                   {organizationView && <td>{!review.assignedToUserId ? "Unassigned"
@@ -320,8 +350,9 @@ export function ReviewQueueWorkspace({
           </table>
           {!rows.length && <div className="empty-state">
             <strong>{search.trim() && availableRows.length ? "No matching reviews"
-              : section === "mine" ? "No assigned periodic reviews" : overdueOnly ? "No overdue reviews" : "No outstanding reviews"}</strong>
-            <span>{search.trim() && availableRows.length ? "Try a different document title, number, or revision." : overdueOnly ? "No periodic reviews are currently overdue." : section === "mine" ? "New assigned reviews will appear here." : "All current effective versions are within schedule."}</span>
+              : section === "mine" ? "No assigned periodic reviews"
+                : statusFilter === "all" ? "No outstanding reviews" : emptyStatusLabel[statusFilter]}</strong>
+            {search.trim() && availableRows.length > 0 && <span>Try a different document title, number, or revision.</span>}
           </div>}
         </div>
       </div>}
