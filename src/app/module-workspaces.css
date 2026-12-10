@@ -659,6 +659,10 @@
   gap: 4px;
 }
 
+.my-training-filters > button {
+  align-self: end;
+}
+
 .document-add-menu {
   position: relative;
   flex: 0 0 auto;
