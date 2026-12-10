@@ -1635,35 +1635,70 @@ td.due {
 .drawer-head svg {
   width: 16px;
 }
-.notification-item {
-  width: 100%;
+.notification-filter {
   display: flex;
-  gap: 11px;
-  padding: 14px 18px;
-  border: 0;
-  border-bottom: 1px solid #eef0f3;
-  background: #fff;
-  text-align: left;
-  color: var(--ink);
+  align-items: center;
+  gap: 8px;
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
 }
-.notification-item:hover {
-  background: #f8fafc;
+.notification-filter select,
+.notification-item button {
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+}
+.notification-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.notification-error {
+  margin: 10px 18px;
+  color: #a52832;
+  font-size: 12px;
+}
+.notification-item {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 12px 18px;
+  border-bottom: 1px solid #eef0f3;
+  color: var(--ink);
 }
 .notification-item.unread {
   background: #f3f7ff;
 }
-.notification-item > span:last-child {
+.notification-item > div {
+  flex: 1 1 145px;
+  min-width: 0;
   display: grid;
   gap: 4px;
+  overflow-wrap: anywhere;
 }
 .notification-item strong {
-  font-size: 10px;
-  text-transform: capitalize;
+  font-size: 12px;
 }
-.notification-item small,
-.notification-item time {
+.notification-item strong::first-letter {
+  text-transform: uppercase;
+}
+.notification-item small {
   color: var(--muted);
-  font-size: 9px;
+  font-size: 11px;
+}
+.notification-item button {
+  font-size: 11px;
+}
+.notification-item button[aria-disabled="true"] {
+  opacity: 0.65;
 }
 .drawer-empty,
 .permission-state {

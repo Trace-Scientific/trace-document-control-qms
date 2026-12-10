@@ -292,6 +292,9 @@ export function DocumentControlDashboard({
     [templatesError, setTemplatesError] = useState(""),
     [templateStageCount, setTemplateStageCount] = useState(2);
   const [documentSection, setDocumentSection] = useState<DocumentContentSection>("library");
+  const [showReadNotifications, setShowReadNotifications] = useState(false);
+  const [readingNotificationIds, setReadingNotificationIds] = useState<string[]>([]);
+  const [inboxError, setInboxError] = useState("");
   const [reviewSection, setReviewSection] = useState<ReviewQueueSection | null>(null);
   const [personalReviewJump, setPersonalReviewJump] = useState(0);
   const [documentSearchJump, setDocumentSearchJump] = useState(0);
@@ -306,6 +309,8 @@ export function DocumentControlDashboard({
   const returningToDraft = useRef(false);
   const addDocumentMenu = useRef<HTMLDetailsElement>(null);
   const myWorkMenu = useRef<HTMLDetailsElement>(null);
+  const inboxButton = useRef<HTMLButtonElement>(null);
+  const inboxFilter = useRef<HTMLSelectElement>(null);
   const pageHeading = useRef<HTMLHeadingElement>(null);
   const savingDraft = useRef(false);
   const savingReviewAssignment = useRef(false);
@@ -319,6 +324,9 @@ export function DocumentControlDashboard({
   useEffect(() => {
     if (documentSearchJump) documentSearch.current?.focus();
   }, [documentSearchJump]);
+  useEffect(() => {
+    if (inboxOpen) inboxFilter.current?.focus();
+  }, [inboxOpen]);
   useEffect(() => {
     if (detail && documentSection === "library" && returningToDraft.current) {
       returningToDraft.current = false;
@@ -347,6 +355,7 @@ export function DocumentControlDashboard({
     overdue = summary.overdue;
   const initials = live ? `${live.user.firstName[0] ?? ""}${live.user.lastName[0] ?? ""}` : "";
   const canOpenPersonalReviews = !trainingHome && live?.capabilities.canCompletePeriodicReviews;
+  const visibleNotifications = live?.notifications.filter(item => showReadNotifications || !item.readAt) ?? [];
 
   async function logout() {
     await fetch("/api/auth/logout", { method: "POST" });
@@ -797,26 +806,35 @@ export function DocumentControlDashboard({
       setSubmitting(false);
     }
   }
-  async function markRead(item: NotificationRow) {
-    if (!live || item.readAt) return;
-    const response = await fetch("/api/notifications", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        operation: "READ",
-        organizationId: live.organizationId,
-        notificationId: item.id,
-      }),
-    });
-    if (response.ok)
-      setLive({
-        ...live,
-        notifications: live.notifications.map((row) =>
-          row.id === item.id
-            ? { ...row, readAt: new Date().toISOString() }
-            : row,
-        ),
+  function closeInbox() {
+    setInboxOpen(false);
+    inboxButton.current?.focus();
+  }
+
+  async function markRead(item: NotificationRow, button: HTMLButtonElement) {
+    if (!live || item.readAt || readingNotificationIds.includes(item.id)) return;
+    const organizationId = live.organizationId;
+    setReadingNotificationIds(ids => [...ids, item.id]);
+    setInboxError("");
+    try {
+      const response = await fetch("/api/notifications", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ operation: "READ", organizationId, notificationId: item.id }),
       });
+      const body = await response.json().catch(() => null);
+      if (!response.ok || body?.data?.read !== true) throw new Error("Read was not confirmed");
+      if (document.activeElement === button) inboxFilter.current?.focus();
+      const readAt = new Date().toISOString();
+      setLive(current => current?.organizationId === organizationId ? {
+        ...current,
+        notifications: current.notifications.map(row => row.id === item.id ? { ...row, readAt } : row),
+      } : current);
+    } catch {
+      setInboxError("Could not mark the notification as read. Try again.");
+    } finally {
+      setReadingNotificationIds(ids => ids.filter(id => id !== item.id));
+    }
   }
   async function requeue(item: FailureRow) {
     if (!live) return;
@@ -830,10 +848,10 @@ export function DocumentControlDashboard({
       }),
     });
     if (response.ok) {
-      setLive({
-        ...live,
-        failures: live.failures.filter((row) => row.id !== item.id),
-      });
+      setLive(current => current?.organizationId === live.organizationId ? {
+        ...current,
+        failures: current.failures.filter(row => row.id !== item.id),
+      } : current);
       setNotice(
         "Dead-letter notification was requeued and the action was audited.",
       );
@@ -965,10 +983,16 @@ export function DocumentControlDashboard({
             </nav>
           </details>}
           <button
+            ref={inboxButton}
+            type="button"
             className="icon-button"
             aria-label={`${unread} unread notifications`}
             aria-expanded={inboxOpen}
-            onClick={() => setInboxOpen(!inboxOpen)}
+            aria-controls={inboxOpen ? "notification-drawer" : undefined}
+            onClick={() => {
+              if (!inboxOpen) setShowReadNotifications(false);
+              setInboxOpen(!inboxOpen);
+            }}
           >
             <Icon name="bell" />
             {unread > 0 && <span className="notification-count">{unread}</span>}
@@ -976,43 +1000,60 @@ export function DocumentControlDashboard({
           <div className="top-avatar">{initials}</div>
         </header>
         {inboxOpen && (
-          <aside className="notification-drawer" aria-label="Notifications">
+          <aside id="notification-drawer" className="notification-drawer" aria-labelledby="notification-heading" onKeyDown={event => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              closeInbox();
+            }
+          }}>
             <div className="drawer-head">
               <div>
-                <h2>Notifications</h2>
-                <p>{unread} unread</p>
+                <h2 id="notification-heading">Notifications</h2>
+                <p aria-live="polite">{unread} unread</p>
               </div>
               <button
+                type="button"
                 aria-label="Close notifications"
-                onClick={() => setInboxOpen(false)}
+                onClick={closeInbox}
               >
                 <Icon name="close" />
               </button>
             </div>
-            {live?.notifications.length ? (
-              live.notifications.map((item) => (
-                <button
-                  key={item.id}
-                  className={`notification-item ${item.readAt ? "" : "unread"}`}
-                  onClick={() => markRead(item)}
-                >
-                  <span className="activity-dot amber">
-                    <Icon name="clock" />
-                  </span>
-                  <span>
-                    <strong>{item.templateKey.replaceAll("_", " ")}</strong>
-                    <small>{payloadSummary(item.payload)}</small>
-                    <time>{date(item.sentAt)}</time>
-                  </span>
-                </button>
-              ))
+            <label className="notification-filter">Show
+              <select ref={inboxFilter} value={showReadNotifications ? "all" : "unread"}
+                onChange={event => setShowReadNotifications(event.target.value === "all")}>
+                <option value="unread">Unread</option>
+                <option value="all">All recent</option>
+              </select>
+            </label>
+            {inboxError && <p className="notification-error" role="alert">{inboxError}</p>}
+            {visibleNotifications.length ? (
+              <ul className="notification-list">
+                {visibleNotifications.map(item => {
+                  const title = item.templateKey.toLowerCase().replaceAll("_", " ");
+                  const saving = readingNotificationIds.includes(item.id);
+                  return <li key={item.id} className={`notification-item ${item.readAt ? "" : "unread"}`}>
+                    <div>
+                      <strong>{title}</strong>
+                      <small>{payloadSummary(item.payload)}</small>
+                      <small>{showReadNotifications && (item.readAt ? "Read" : "Unread")}
+                        {showReadNotifications && item.sentAt && " · "}
+                        {item.sentAt && <time dateTime={item.sentAt}>{date(item.sentAt)}</time>}
+                      </small>
+                    </div>
+                    {!item.readAt && <button type="button" aria-disabled={saving}
+                      aria-label={`Mark as read: ${title}`}
+                      onClick={event => void markRead(item, event.currentTarget)}>
+                      {saving ? "Marking as read…" : "Mark as read"}
+                    </button>}
+                  </li>;
+                })}
+              </ul>
             ) : (
               <div className="drawer-empty">
                 <Icon name="bell" />
-                <strong>No notifications</strong>
-                <span>
-                  {loading ? "Loading your inbox…" : "You are all caught up."}
-                </span>
+                <strong>{loading ? "Loading your inbox…" : !live ? "Inbox unavailable"
+                  : showReadNotifications ? "No recent notifications" : "No unread notifications"}</strong>
               </div>
             )}
           </aside>
