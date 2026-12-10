@@ -14,7 +14,10 @@ type BillingSection = typeof sections[number][0];
 type Balance={currency:string;outstandingCents:string;overdueCents:string;netPaidCents:string;currentCents:string;days1to30Cents:string;days31to60Cents:string;days61to90Cents:string;days91to120Cents:string;over120Cents:string};
 type Entry={id:string;invoiceNumber:string;currency:string;baseAmountCents?:number;amountCents?:number;remainingCents?:string;settlementStatus?:string;overdue?:boolean;issuedAt?:string;dueAt?:string;transactionAt?:string;reversedAt?:string|null};
 type History={rows:Entry[];hasMore:boolean};
-type Kind="INVOICES"|"PAYMENTS"|"CREDITS";
+const transactionTypes = [
+  ["INVOICES", "Invoices"], ["PAYMENTS", "Payments"], ["CREDITS", "Credits"],
+] as const;
+type Kind = typeof transactionTypes[number][0];
 type AgingFilter = { currency: string; agingBucket: ClientAgingBucket };
 const invoiceStatuses = [
   ["OPEN", "Open"], ["PARTIAL", "Partially settled"], ["PAID", "Paid"], ["OVERDUE", "Overdue"],
@@ -49,6 +52,7 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
  const [historyError,setHistoryError]=useState("");
  const [statementOrigin, setStatementOrigin] = useState<HTMLButtonElement | null>(null);
  const historyHeading = useRef<HTMLHeadingElement>(null);
+ const numberInput = useRef<HTMLInputElement>(null);
  const focusHistory = useRef(false);
  const returnFocus = useRef<HTMLButtonElement | null>(null);
  useEffect(()=>{if(!canRead)return;const c=new AbortController();read<{balances:Balance[]}>("/api/billing/overview",c.signal).then(v=>{if(!c.signal.aborted)setBalances(v.balances);}).catch(e=>{if(!c.signal.aborted)setOverviewError(e.message);});return()=>c.abort();},[canRead]);
@@ -78,22 +82,32 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
    }
  }, [section]);
  function navigate(nextKind:Kind,nextPage:number){if(nextKind===kind&&nextPage===page)return;setHistory(null);setHistoryError("");if(nextKind!==kind){setStatus("");setAgingFilter(null);}setKind(nextKind);setPage(nextPage);}
- function openInvoiceHistory(nextNumber: string, nextStatus: string, nextAging: AgingFilter | null = null) {
+ function showInvoiceActivity(nextKind: Kind, nextNumber: string, nextStatus = "", nextAging: AgingFilter | null = null) {
    const agingChanged = nextAging?.currency !== agingFilter?.currency || nextAging?.agingBucket !== agingFilter?.agingBucket;
-   if (kind !== "INVOICES" || status !== nextStatus || page !== 1 || number !== nextNumber || agingChanged) {
+   if (kind !== nextKind || status !== nextStatus || page !== 1 || number !== nextNumber || agingChanged) {
      setHistory(null);
      setHistoryError("");
    }
-   setKind("INVOICES");
+   setKind(nextKind);
    setStatus(nextStatus);
    if (agingChanged) setAgingFilter(nextAging);
    setPage(1);
    setNumber(nextNumber);
    setNumberDraft(nextNumber);
-   focusHistory.current = true;
-   showSection("history");
+   if (section === "history") {
+     historyHeading.current?.focus();
+   } else {
+     focusHistory.current = true;
+     showSection("history");
+   }
  }
  const isInvoiceHistory = kind === "INVOICES";
+ const activeStatus = invoiceStatuses.find(([value]) => value === status)?.[1];
+ const transactionLabel = transactionTypes.find(([value]) => value === kind)![1].toLowerCase();
+ const emptyHistory = number ? `No ${transactionLabel} found for invoice ${number}.`
+   : agingFilter ? "No outstanding invoices match this aging range."
+     : status === "OVERDUE" ? "No overdue invoices match."
+       : `No ${transactionLabel} on this page.`;
  const agingLabel = agingFilter && clientAgingBuckets.find(bucket => bucket.key === agingFilter.agingBucket)?.label;
  const hasDocuments = kind !== "CREDITS";
  const availableSections = sections.filter(([value]) => value === "settings" ? canOpenSettings : canRead);
@@ -130,7 +144,7 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
                     aria-label={`View ${balance.currency} invoices, ${bucket.label}`}
                     onClick={() => {
                       setStatementOrigin(null);
-                      openInvoiceHistory("", "", { currency: balance.currency, agingBucket: bucket.key });
+                      showInvoiceActivity("INVOICES", "", "", { currency: balance.currency, agingBucket: bucket.key });
                     }}>{money(balance[bucket.amount], balance.currency)}</button>
                   : money(balance[bucket.amount], balance.currency)}</td>
               </tr>)}</tbody>
@@ -140,7 +154,7 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
       {balances?.some(balance => Number(balance.overdueCents) > 0) &&
         <button type="button" onClick={() => {
           setStatementOrigin(null);
-          openInvoiceHistory("", "OVERDUE");
+          showInvoiceActivity("INVOICES", "", "OVERDUE");
         }}>View overdue invoices</button>}
       {balances!==null&&<details className="workspace-disclosure">
         <summary>Download an aging report</summary>
@@ -155,12 +169,51 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
           setStatementOrigin(null);
           showSection("statements");
         }}>Back to statement</button>}
-        <nav aria-label="Transaction types">{(["INVOICES","PAYMENTS","CREDITS"] as const).map(k=><button type="button" key={k} aria-pressed={kind===k} onClick={()=>navigate(k,1)}>{k==="INVOICES"?"Invoices":k==="PAYMENTS"?"Payments":"Credits"}</button>)}</nav>
+        <nav aria-label="Transaction types">{transactionTypes.map(([value, label]) =>
+          <button type="button" key={value} aria-pressed={kind === value} onClick={() => navigate(value, 1)}>{label}</button>
+        )}</nav>
         {agingFilter && <p role="status">Invoice balances · {agingFilter.currency} · {agingLabel}</p>}
-        <form onSubmit={e=>{e.preventDefault();const next=numberDraft.trim();if(next===number&&page===1)return;setHistory(null);setHistoryError("");setNumber(next);setPage(1);}}><label>Invoice number <input value={numberDraft} onChange={e=>setNumberDraft(e.target.value)} pattern="[0-9]{1,19}" maxLength={19} inputMode="numeric" placeholder="Exact invoice number"/></label><button type="submit">Search</button><button type="button" onClick={()=>{setNumberDraft("");if(number||status||agingFilter||page!==1){setHistory(null);setHistoryError("");setNumber("");setStatus("");setAgingFilter(null);setPage(1);}}}>Clear filters</button>{kind==="INVOICES"&&<label>Invoice status <select value={status} onChange={e=>{setHistory(null);setHistoryError("");setStatus(e.target.value);setPage(1);}}><option value="">All statuses</option>{invoiceStatuses.map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>}</form>
+        <form onSubmit={event => {
+          event.preventDefault();
+          const next = numberDraft.trim();
+          if (next === number && page === 1) return;
+          setHistory(null);
+          setHistoryError("");
+          setNumber(next);
+          setPage(1);
+        }}>
+          <label>Invoice number <input ref={numberInput} value={numberDraft} onChange={event => setNumberDraft(event.target.value)}
+            pattern="[0-9]{1,19}" maxLength={19} inputMode="numeric" /></label>
+          <button type="submit">Search</button>
+          {(numberDraft || number || status || agingFilter) && <button type="button" onClick={() => {
+            setNumberDraft("");
+            if (number || status || agingFilter) {
+              setHistory(null);
+              setHistoryError("");
+              setNumber("");
+              setStatus("");
+              setAgingFilter(null);
+              setPage(1);
+            }
+            numberInput.current?.focus();
+          }}>Clear filters</button>}
+        </form>
+        {isInvoiceHistory && <details className="workspace-disclosure">
+          <summary>Invoice status{activeStatus && ` · ${activeStatus}`}</summary>
+          <div className="workspace-disclosure-content">
+            <label>Status <select value={status} onChange={event => {
+              setHistory(null);
+              setHistoryError("");
+              setStatus(event.target.value);
+              setPage(1);
+            }}>
+              <option value="">All statuses</option>
+              {invoiceStatuses.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select></label>
+          </div>
+        </details>}
         {historyError ? <p role="alert">{historyError}</p> : history === null ? <p role="status">Loading history…</p> :
-          history.rows.length === 0 ? <p>{agingFilter ? "No outstanding invoices match this aging range." :
-            isInvoiceHistory && status === "OVERDUE" ? "No overdue invoices match." : "No records on this page."}</p> :
+          history.rows.length === 0 ? <p>{emptyHistory}</p> :
           <div className="table-wrap">
             <table>
               <thead><tr>
@@ -170,7 +223,7 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
                 <th scope="col">Amount</th>
                 <th scope="col">Status</th>
                 {isInvoiceHistory && <th scope="col">Balance due</th>}
-                {hasDocuments && <th scope="col">Document</th>}
+                {hasDocuments && <th scope="col">{isInvoiceHistory ? "Actions" : "Receipt"}</th>}
               </tr></thead>
               <tbody>{history.rows.map(row => {
                 const download = "/api/billing/download?" + new URLSearchParams({
@@ -178,7 +231,10 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
                 });
                 const invoiceStatus = invoiceStatuses.find(([value]) => value === row.settlementStatus)?.[1] ?? "—";
                 return <tr key={row.id}>
-                  <th scope="row">{row.invoiceNumber}</th>
+                  <th scope="row">{isInvoiceHistory ? row.invoiceNumber :
+                    <button type="button" className="billing-inline-action" aria-label={`Open invoice ${row.invoiceNumber}`}
+                      onClick={() => showInvoiceActivity("INVOICES", row.invoiceNumber)}>{row.invoiceNumber}</button>}
+                  </th>
                   <td>{date(row.issuedAt ?? row.transactionAt)}</td>
                   {isInvoiceHistory && <td>{date(row.dueAt)}</td>}
                   <td>{money(row.baseAmountCents ?? row.amountCents, row.currency)}</td>
@@ -186,7 +242,15 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
                   {isInvoiceHistory && <td>{money(row.remainingCents, row.currency)}</td>}
                   {hasDocuments && <td>
                     <details>
-                      <summary aria-label={`Downloads for invoice ${row.invoiceNumber}`}>Downloads</summary>
+                      <summary aria-label={`${isInvoiceHistory ? "Actions" : "Receipt downloads"} for invoice ${row.invoiceNumber}`}>
+                        {isInvoiceHistory ? "Actions" : "Downloads"}
+                      </summary>
+                      {isInvoiceHistory && <ul>
+                        <li><button type="button" className="billing-inline-action"
+                          onClick={() => showInvoiceActivity("PAYMENTS", row.invoiceNumber)}>View payments</button></li>
+                        <li><button type="button" className="billing-inline-action"
+                          onClick={() => showInvoiceActivity("CREDITS", row.invoiceNumber)}>View credits</button></li>
+                      </ul>}
                       <p><a href={download}>CSV</a> · <a href={download + "&format=print"}>Print</a> ·
                         {" "}<a href={download + "&format=pdf"}>PDF</a></p>
                     </details>
@@ -195,13 +259,17 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
               })}</tbody>
             </table>
           </div>}
-        <p><button type="button" disabled={page===1} onClick={()=>navigate(kind,page-1)}>Previous</button> Page {page} <button type="button" disabled={!history?.hasMore||page>=10000} onClick={()=>navigate(kind,page+1)}>Next</button></p>
+        {(page > 1 || history?.hasMore) && <nav aria-label="Financial history pages">
+          <button type="button" disabled={page === 1} onClick={() => navigate(kind, page - 1)}>Previous</button>
+          <p>Page {page}</p>
+          <button type="button" disabled={!history?.hasMore || page >= 10000} onClick={() => navigate(kind, page + 1)}>Next</button>
+        </nav>}
        </>}
      </div>
      <div id="billing-panel-statements" hidden={section !== "statements"}>
        {opened.includes("statements") && <ClientStatementPanel onOpenInvoice={(invoiceNumber, origin) => {
          setStatementOrigin(origin);
-         openInvoiceHistory(invoiceNumber, "");
+         showInvoiceActivity("INVOICES", invoiceNumber);
        }} />}
      </div>
      <div id="billing-panel-subscription" hidden={section !== "subscription"}>
