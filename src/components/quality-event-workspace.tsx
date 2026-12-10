@@ -5,7 +5,7 @@ import type { CapaWorkItem } from "@/lib/quality/capa";
 import { getLifecycleAssignmentChanges } from "@/lib/quality/lifecycle-assignment";
 import { filterQualityEvents, isQualityEventOverdue, type QualityEventSort, type QualityEventView } from "@/lib/quality/event-register";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { QualityCapaWorklist } from "./quality-capa-worklist";
+import { QualityCapaWorklist, type CapaWorklistFilters } from "./quality-capa-worklist";
 import { QualityEventOriginalReport } from "./quality-event-original-report";
 import { QualityEventLifecycleHistory } from "./quality-event-lifecycle-history";
 import { QualityEventGovernedActions } from "./quality-event-governed-actions";
@@ -15,6 +15,7 @@ type EventRecord={id:string;eventNumber:string;type:string;severity:QualityEvent
 type OwnerOption={id:string;email:string;firstName:string;lastName:string};
 type Analytics={total:number;open:number;overdue:number;closed:number;byType:Array<{type:string;count:number}>;monthly:Array<{month:string;count:number}>};
 type Section="register"|"capa-worklist"|"create"|"lifecycle"|"governed";
+type EventList = "register" | "capa-worklist";
 
 const nextStatus:Partial<Record<Status,Status>>={OPEN:"INVESTIGATING",INVESTIGATING:"ACTION_REQUIRED",ACTION_REQUIRED:"VERIFICATION"};
 const eventTypes=["NONCONFORMANCE","PATIENT_COMPLAINT","PHYSICIAN_COMPLAINT","SPECIMEN_PROBLEM","TESTING_ERROR","QC_FAILURE","PT_FAILURE","EQUIPMENT_FAILURE","REPORTING_ERROR","BILLING_ADMINISTRATIVE","SAFETY_EVENT","PERSONNEL_EVENT","DEVIATION","OTHER"];
@@ -58,6 +59,12 @@ export function QualityEventWorkspace({canManage,today,userId,initialEventId}:{c
   const [selectedId,setSelectedId]=useState(initialEventId ?? "");
   const [capaSelection, setCapaSelection] = useState<CapaWorkItem | null>(null);
   const [section,setSection]=useState<Section>(initialEventId ? "governed" : "register");
+  const [returnList, setReturnList] = useState<EventList>("register");
+  const [worklistFilters, setWorklistFilters] = useState<CapaWorklistFilters>({ owner: "all", stage: "" });
+  const eventHeading = useRef<HTMLHeadingElement>(null);
+  const createHeading = useRef<HTMLHeadingElement>(null);
+  const registerButton = useRef<HTMLButtonElement>(null);
+  const worklistButton = useRef<HTMLButtonElement>(null);
   const [reason,setReason]=useState("");
   const [assignmentDraft, setAssignmentDraft] = useState<{ ownerUserId?: string | null; dueAt?: string | null }>({});
   const [error,setError]=useState("");
@@ -102,6 +109,12 @@ export function QualityEventWorkspace({canManage,today,userId,initialEventId}:{c
       status: capaSelection.eventStatus,
     } : null
   );
+  const eventSection = section === "lifecycle" || section === "governed";
+  const selectedEventNumber = selected?.eventNumber;
+  useEffect(() => {
+    if (eventSection && selectedEventNumber) eventHeading.current?.focus();
+    if (section === "create") createHeading.current?.focus();
+  }, [eventSection, section, selectedId, selectedEventNumber]);
   const ownerById=useMemo(()=>new Map(owners.map(owner=>[owner.id,owner])),[owners]);
   const visibleEvents = filterQualityEvents(events, filters, userId, today);
   const ownerLabel=(id:string|null, recordedName?:string|null)=>{if(!id)return "Unassigned";const owner=ownerById.get(id);return owner?`${owner.firstName} ${owner.lastName} · ${owner.email}`:recordedName || "Assigned user";};
@@ -115,7 +128,13 @@ export function QualityEventWorkspace({canManage,today,userId,initialEventId}:{c
     }
     setSelectedId(id);
     setCapaSelection(action);
+    setReturnList(section === "capa-worklist" ? "capa-worklist" : "register");
     setSection(destination);
+  }
+
+  function returnToList() {
+    setSection(returnList);
+    (returnList === "capa-worklist" ? worklistButton : registerButton).current?.focus();
   }
 
   async function createEvent(event:FormEvent<HTMLFormElement>){
@@ -130,7 +149,9 @@ export function QualityEventWorkspace({canManage,today,userId,initialEventId}:{c
     const body=await response.json().catch(()=>null);
     if(!response.ok){setError(body?.error??"Quality event could not be created");return;}
     if (!body?.data?.id || !body.data.eventNumber) throw new Error("Invalid creation response");
-    formElement.reset();openEvent(body.data.id, "lifecycle");
+    formElement.reset();
+    setRegisterState("loading");
+    openEvent(body.data.id, "lifecycle");
     const confirmation = `Quality event ${body.data.eventNumber} created with audit evidence.`;
     setNotice(confirmation);
     try { if (!await load()) setNotice(`${confirmation} Register refresh failed; reload before retrying.`); }
@@ -181,18 +202,39 @@ export function QualityEventWorkspace({canManage,today,userId,initialEventId}:{c
     if (selectedRecord && Object.keys(assignmentChanges).length > 0) void update(assignmentChanges);
   }
 
-  const sections=[
-    {id:"register" as const,label:"Quality events",description:"Review the event register, status, severity, ownership, and due dates.",visible:true},
-    {id:"capa-worklist" as const,label:"CAPA worklist",description:"Find open actions and effectiveness checks across quality events.",visible:true},
-    {id:"create" as const,label:"Create event",description:"Open a new manually reported quality event.",visible:canManage},
-    {id:"lifecycle" as const,label:"Lifecycle",description:"Advance status and manage event ownership or due dates.",visible:!!selected},
-    {id:"governed" as const,label:"Investigation & CAPA",description:"Investigation, root cause, CAPA, effectiveness, and controlled closure.",visible:!!selected},
-  ].filter(item=>item.visible);
-
   return <section className="panel" aria-labelledby="quality-event-workspace-heading">
-    <div className="section-heading"><div><p className="eyebrow">Quality</p><h2 id="quality-event-workspace-heading">Quality event management</h2><p>Open one governed quality function at a time while preserving event lifecycle, investigation, CAPA, effectiveness, and closure history.</p></div></div>
-    <nav className="module-subnav" aria-label="Quality event sections">{sections.map(item=><button key={item.id} type="button" className={section===item.id?"active":""} onClick={()=>setSection(item.id)}><strong>{item.label}</strong><span>{item.description}</span></button>)}</nav>
-    {selected&&<p><strong>Selected event:</strong> {selected.eventNumber} · {selected.summary} · {selected.status}</p>}
+    <div className="panel-header">
+      <h2 id="quality-event-workspace-heading">Quality event management</h2>
+      {canManage && !eventSection && section !== "create" && <button type="button" className="primary-button"
+        disabled={busy} onClick={() => setSection("create")}>Create event</button>}
+    </div>
+    <nav className="section-nav" aria-label="Quality event sections">
+      <button ref={registerButton} type="button" className={section === "register" ? "active" : ""}
+        aria-current={section === "register" ? "page" : undefined} disabled={busy}
+        onClick={() => setSection("register")}>Quality events</button>
+      <button ref={worklistButton} type="button" className={section === "capa-worklist" ? "active" : ""}
+        aria-current={section === "capa-worklist" ? "page" : undefined} disabled={busy}
+        onClick={() => setSection("capa-worklist")}>CAPA worklist</button>
+    </nav>
+    {eventSection && <div className="quality-event-context">
+      <button type="button" className="text-button" disabled={busy} onClick={returnToList}>
+        {returnList === "capa-worklist" ? "Back to CAPA worklist" : "Back to quality events"}
+      </button>
+      {selected && <>
+        <h3 ref={eventHeading} tabIndex={-1}>{selected.eventNumber} · {selected.summary}</h3>
+        <p>{selected.status.replaceAll("_", " ")}</p>
+        <nav className="section-nav" aria-label="Selected quality event">
+          <button type="button" className={section === "lifecycle" ? "active" : ""}
+            aria-current={section === "lifecycle" ? "page" : undefined} disabled={busy}
+            onClick={() => setSection("lifecycle")}>Lifecycle</button>
+          <button type="button" className={section === "governed" ? "active" : ""}
+            aria-current={section === "governed" ? "page" : undefined} disabled={busy}
+            onClick={() => setSection("governed")}>Investigation &amp; CAPA</button>
+        </nav>
+      </>}
+      {!selected && registerState === "loading" && <p role="status">Loading quality event…</p>}
+      {!selected && registerState === "ready" && <p role="status">Quality event unavailable.</p>}
+    </div>}
     {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}{busy&&<p role="status">Saving quality event changes…</p>}
 
     {section==="register"&&<div className="module-section-stack">
@@ -262,16 +304,17 @@ export function QualityEventWorkspace({canManage,today,userId,initialEventId}:{c
       {registerState === "loading" && <p role="status">Loading quality events…</p>}
     </div>}
 
-    {section === "capa-worklist" && <QualityCapaWorklist userId={userId} today={today}
+    {section === "capa-worklist" && <QualityCapaWorklist userId={userId} today={today} filters={worklistFilters}
+      onFiltersChange={setWorklistFilters}
       onOpen={item => openEvent(item.eventId, "governed", item)} />}
 
-    {section==="create"&&canManage&&<div className="module-section-stack"><div className="section-heading"><div><h3>Create quality event</h3><p>Record a manually discovered quality event. Ownership may be assigned after creation.</p></div></div><form onSubmit={createEvent} className="admin-form" aria-busy={busy}>
+    {section==="create"&&canManage&&<div className="module-section-stack"><div className="section-heading"><div><h3 ref={createHeading} tabIndex={-1}>Create quality event</h3><p>Record a manually discovered quality event. Ownership may be assigned after creation.</p></div></div><form onSubmit={createEvent} className="admin-form" aria-busy={busy}>
       <label>Event type<select disabled={busy} name="type" defaultValue="NONCONFORMANCE" required>{eventTypes.map(type=><option key={type} value={type}>{type.replaceAll("_"," ")}</option>)}</select></label>
       <label>Severity<select disabled={busy} name="severity" defaultValue="MEDIUM" required>{severities.map(severity=><option key={severity} value={severity}>{severity}</option>)}</select></label>
       <label>Summary<input disabled={busy} name="summary" maxLength={240} required /></label><label>Description<textarea disabled={busy} name="description" maxLength={5000}/></label><label>Discovered at<input disabled={busy} name="discoveredAt" type="datetime-local" required/></label><label>Due date<input disabled={busy} name="dueAt" type="date"/></label><button type="submit" disabled={busy}>{busy ? "Creating quality event…" : "Create quality event"}</button>
     </form></div>}
 
-    {section==="lifecycle"&&selected&&<div className="module-section-stack"><div className="section-heading"><div><h3>Governed lifecycle — {selected.eventNumber}</h3><p>Advance the regulated event status or update assignment and due date with a required reason.</p></div></div>
+    {section==="lifecycle"&&selected&&<div className="module-section-stack"><div className="section-heading"><div><h4>Status and ownership</h4><p>Advance the regulated event status or update assignment and due date with a required reason.</p></div></div>
       <QualityEventOriginalReport key={selected.id} eventId={selected.id} />
       {selectedRecord && <dl className="quality-record-details">
         <dt>Current owner</dt><dd>{ownerLabel(selectedRecord.ownerUserId, selectedRecord.ownerName)}</dd>
@@ -311,8 +354,6 @@ export function QualityEventWorkspace({canManage,today,userId,initialEventId}:{c
       <QualityEventLifecycleHistory key={`${selected.id}:${historyRevision}`} eventId={selected.id} />
     </div>}
 
-    {section === "governed" && !selected && registerState === "loading" && <p role="status">Loading quality event…</p>}
-    {section === "governed" && !selected && registerState === "ready" && <p role="status">Quality event unavailable.</p>}
     {section==="governed"&&selected&&<QualityEventGovernedActions key={selected.id} initialActionId={capaSelection?.id} event={{id:selected.id,eventNumber:selected.eventNumber,status:selected.status}} canManage={canManage} onChanged={async () => { await load(); }}/>}
   </section>;
 }

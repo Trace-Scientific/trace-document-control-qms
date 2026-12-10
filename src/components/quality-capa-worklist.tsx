@@ -9,16 +9,19 @@ const stages = {
   FAILED_CHECK: "Failed effectiveness check",
 };
 
-export function QualityCapaWorklist({ userId, today, onOpen }: {
+export type CapaWorklistFilters = { owner: "all" | "mine"; stage: "" | CapaWorkItem["stage"] };
+
+export function QualityCapaWorklist({ userId, today, filters, onFiltersChange, onOpen }: {
   userId: string;
   today: string;
+  filters: CapaWorklistFilters;
+  onFiltersChange: (filters: CapaWorklistFilters) => void;
   onOpen: (item: CapaWorkItem) => void;
 }) {
   const [items, setItems] = useState<CapaWorkItem[] | null>(null);
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
-  const [owner, setOwner] = useState("all");
-  const [stage, setStage] = useState("");
+  const { owner, stage } = filters;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -51,11 +54,14 @@ export function QualityCapaWorklist({ userId, today, onOpen }: {
       <p>Find open actions and completed actions that still need a passing effectiveness check.</p>
     </div></div>
     <div className="admin-form">
-      <label>Action owner<select value={owner} onChange={event => setOwner(event.target.value)}>
+      <label>Action owner<select value={owner} onChange={event => {
+        onFiltersChange({ ...filters, owner: event.target.value === "mine" ? "mine" : "all" });
+      }}>
         <option value="all">All action owners</option>
         <option value="mine">My assigned actions</option>
       </select></label>
-      <label>Work status<select value={stage} onChange={event => setStage(event.target.value)}>
+      <label>Work status<select value={stage}
+        onChange={event => onFiltersChange({ ...filters, stage: event.target.value as CapaWorklistFilters["stage"] })}>
         <option value="">All pending work</option>
         {Object.entries(stages).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </select></label>

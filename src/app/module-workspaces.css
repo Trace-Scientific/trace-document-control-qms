@@ -560,6 +560,26 @@
   min-height: 6em;
 }
 
+.quality-event-context {
+  display: grid;
+  gap: 8px;
+  padding: 14px 18px 0;
+}
+
+.quality-event-context > :is(h3, p) {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.quality-event-context > button {
+  justify-self: start;
+  padding-inline: 0;
+}
+
+.quality-event-context > nav {
+  padding: 0 0 12px;
+}
+
 .quality-record-details > dd {
   margin-inline-start: 0;
   margin-bottom: 0.75rem;
