@@ -3,7 +3,7 @@ import {useEffect,useState} from "react";
 import {capacityWarning,renewalWarning} from "@/lib/billing/capacity-warning";
 type Subscription={planName:string;status:string;startsAt:string;endsAt:string|null;cadence:string|null;currency:string|null;baseAmountCents:number|null;includedFullUsers:number|null;includedLimitedUsers:number|null;storageAllowanceGb:number|null;nextScheduledBillingDate:string|null;renewalDate:string|null;renewalDateSource:string|null;contractedModules:{key:string;name:string}[]};
 type Amendment={id:string;currentAllowance:number;requestedAllowance:number;currentRecurringCents:number;revisedRecurringCents:number;currency:string;cadence:string;effectiveAt:string;activatedAt:string|null;cancelledAt:string|null};
-type SubscriptionView={amendments:Amendment[];subscription:Subscription|null;usage:{recordedStorageBytes:string;activeUsers:number;occupiedFullUsers:number;occupiedLimitedUsers:number;fullUsers:number;limitedUsers:number;nonBillableUsers:number;unclassifiedUsers:number;activeSites:number;siteCapacity:number|null};effectiveModules:{key:string;name:string;entitled:boolean}[];availability:string};
+type SubscriptionView={amendments:Amendment[];subscription:Subscription|null;usage:{recordedStorageBytes:string;activeUsers:number;occupiedFullUsers:number;occupiedLimitedUsers:number;fullUsers:number;limitedUsers:number;nonBillableUsers:number;unclassifiedUsers:number;activeSites:number;siteCapacity:number|null};effectiveModules:{key:string;name:string;entitled:boolean}[];availability:string;observedAt:string};
 type PaymentView={onlinePaymentsAvailable:boolean;autopayAvailable:boolean;autopayEnabled:boolean};
 function useBillingData<T>(path:string){
  const [data,setData]=useState<T|null>(null);const [error,setError]=useState("");
@@ -11,15 +11,122 @@ function useBillingData<T>(path:string){
  return {data,error};
 }
 function date(v:string|null){return v?.slice(0,10)??"Not recorded";}
-export function ClientSubscriptionPanel(){
- const {data,error}=useBillingData<SubscriptionView>("/api/billing/subscription");
- const s=data?.subscription;
- const warnings:string[]=[];
- if(data&&s){const checks=[{label:"Laboratory sites",used:data.usage.activeSites,allowance:data.usage.siteCapacity},{label:"Full users",used:data.usage.occupiedFullUsers,allowance:s.includedFullUsers},{label:"Limited users",used:data.usage.occupiedLimitedUsers,allowance:s.includedLimitedUsers}];for(const c of checks){const state=capacityWarning(c.used,c.allowance);if(state==="NEAR"||state==="AT_LIMIT"||state==="OVER")warnings.push(c.label+": "+(state==="NEAR"?"Approaching allowance":state==="AT_LIMIT"?"At allowance":"Above allowance"));}const renewal=renewalWarning(s.renewalDate,new Date().toISOString());if(renewal==="DUE_SOON")warnings.push("Recorded renewal date is within 30 days.");if(renewal==="PAST")warnings.push("Recorded renewal date has passed; review contract status.");}
- return <section><h2>Subscription and capacity</h2>{error?<p role="alert">{error}</p>:!data?<p role="status">Loading subscription…</p>:<>
- {s?<><dl><dt>Package</dt><dd>{s.planName}</dd><dt>Status</dt><dd>{s.status}</dd><dt>Billing cadence</dt><dd>{s.cadence??"Not recorded"}</dd><dt>Contract base price</dt><dd>{s.baseAmountCents!==null&&s.currency?new Intl.NumberFormat(undefined,{style:"currency",currency:s.currency}).format(s.baseAmountCents/100):"Not recorded"}</dd><dt>Contract start</dt><dd>{date(s.startsAt)}</dd><dt>Contract end</dt><dd>{date(s.endsAt)}</dd><dt>Next scheduled billing</dt><dd>{date(s.nextScheduledBillingDate)}</dd><dt>Renewal date</dt><dd>{date(s.renewalDate)}{s.renewalDateSource==="CUSTOMER_ACCOUNT"?" (recorded account date)":s.renewalDateSource==="SUCCESSOR_CONTRACT"?" (successor contract)":""}</dd><dt>Included full users</dt><dd>{s.includedFullUsers??"Not recorded"}</dd><dt>Included limited users</dt><dd>{s.includedLimitedUsers??"Not recorded"}</dd><dt>Storage allowance (GB)</dt><dd>{s.storageAllowanceGb??"Not recorded"}</dd></dl><h3>Contracted modules</h3><ul>{s.contractedModules.map(m=><li key={m.key}>{m.name}</li>)}</ul></>:<p>{data.availability==="AMBIGUOUS"?"Contract information requires review.":"No current contract recorded."}</p>}
- {warnings.length>0&&<section aria-label="Capacity and renewal notices"><h3>Capacity and renewal notices</h3><ul>{warnings.map(w=><li key={w}>{w}</li>)}</ul><p>No automatic charges. New user creation and license changes are subject to contracted capacity.</p></section>}<h3>Current usage</h3><dl><dt>Recorded file storage (GB)</dt><dd>{(Number(data.usage.recordedStorageBytes)/1e9).toLocaleString(undefined,{maximumFractionDigits:3})}</dd><dt>Active organization users (not billable seat count)</dt><dd>{data.usage.activeUsers}</dd><dt>Classified full users (active, pending or locked)</dt><dd>{data.usage.fullUsers}</dd><dt>Classified limited users (active, pending or locked)</dt><dd>{data.usage.limitedUsers}</dd><dt>Classified non-billable users</dt><dd>{data.usage.nonBillableUsers}</dd><dt>Unclassified users</dt><dd>{data.usage.unclassifiedUsers}</dd>{s&&<><dt>Occupied full-user seats</dt><dd>{data.usage.occupiedFullUsers}</dd><dt>Available full-user seats</dt><dd>{s.includedFullUsers===null?"Not recorded":Math.max(0,s.includedFullUsers-data.usage.occupiedFullUsers)}</dd><dt>Occupied limited-user seats</dt><dd>{data.usage.occupiedLimitedUsers}</dd><dt>Available limited-user seats</dt><dd>{s.includedLimitedUsers===null?"Not recorded":Math.max(0,s.includedLimitedUsers-data.usage.occupiedLimitedUsers)}</dd><dt>Full users above allowance</dt><dd>{s.includedFullUsers===null?"Not recorded":Math.max(0,data.usage.occupiedFullUsers-s.includedFullUsers)}</dd><dt>Limited users above allowance</dt><dd>{s.includedLimitedUsers===null?"Not recorded":Math.max(0,data.usage.occupiedLimitedUsers-s.includedLimitedUsers)}</dd></>}<dt>Active laboratory sites</dt><dd>{data.usage.activeSites}</dd><dt>Contracted site capacity</dt><dd>{data.usage.siteCapacity??"Not recorded"}</dd>{data.usage.siteCapacity!==null&&<><dt>Remaining site allowance</dt><dd>{Math.max(0,data.usage.siteCapacity-data.usage.activeSites)}</dd><dt>Sites above allowance</dt><dd>{Math.max(0,data.usage.activeSites-data.usage.siteCapacity)}</dd></>}</dl><p>Recorded storage includes all file records, including archived and quarantined files. It is not a physical storage or billable usage measurement.</p>{data.usage.unclassifiedUsers>0&&<p role="status">Unclassified users count toward full-user capacity until classified.</p>}<h3>Approved subscription amendments</h3><p>Capacity and recurring charges change on activation.</p>{data.amendments.length===0?<p>No approved amendments recorded.</p>:<div style={{overflowX:"auto"}}><table><thead><tr><th scope="col">Effective date (UTC)</th><th scope="col">Full-user allowance</th><th scope="col">Previous recurring amount</th><th scope="col">Revised recurring amount</th><th scope="col">Status</th></tr></thead><tbody>{data.amendments.map(a=><tr key={a.id}><td>{date(a.effectiveAt)}</td><td>{a.currentAllowance} → {a.requestedAllowance}</td><td>{new Intl.NumberFormat(undefined,{style:"currency",currency:a.currency}).format(a.currentRecurringCents/100)}</td><td>{new Intl.NumberFormat(undefined,{style:"currency",currency:a.currency}).format(a.revisedRecurringCents/100)} / {a.cadence==="ANNUAL"?"year":"month"}</td><td>{a.cancelledAt?"Cancelled "+date(a.cancelledAt):a.activatedAt?"Activated "+date(a.activatedAt):"Approved — awaiting activation"}</td></tr>)}</tbody></table></div>}<h3>Effective module access</h3><ul>{data.effectiveModules.map(m=><li key={m.key}>{m.name}: {m.entitled?"Enabled":"Disabled"}</li>)}</ul></>}</section>;
+const capacityLabels = {
+  UNKNOWN: "Allowance unavailable", WITHIN: "Within allowance", NEAR: "Approaching allowance",
+  AT_LIMIT: "At allowance", OVER: "Above allowance",
+};
+
+function price(cents: number, currency: string) {
+  return new Intl.NumberFormat(undefined, { style: "currency", currency }).format(cents / 100);
 }
+
+export function ClientSubscriptionPanel() {
+  const { data, error } = useBillingData<SubscriptionView>("/api/billing/subscription");
+  if (!data) return <section>
+    <h2>Subscription and capacity</h2>
+    {error ? <p role="alert">{error}</p> : <p role="status">Loading subscription…</p>}
+  </section>;
+
+  const { subscription, usage, amendments, effectiveModules } = data;
+  const renewal = renewalWarning(subscription?.renewalDate ?? null, data.observedAt);
+  const capacity = [
+    { label: "Full-user seats", used: usage.occupiedFullUsers, allowance: subscription?.includedFullUsers ?? null },
+    { label: "Limited-user seats", used: usage.occupiedLimitedUsers, allowance: subscription?.includedLimitedUsers ?? null },
+    { label: "Laboratory sites", used: usage.activeSites, allowance: usage.siteCapacity },
+  ];
+
+  return <section>
+    <h2>Subscription and capacity</h2>
+    {subscription ? <>
+      <h3>{subscription.planName}</h3>
+      <dl>
+        <div><dt>Status</dt><dd>{subscription.status === "ACTIVE" ? "Active" : subscription.status === "SUSPENDED" ? "Suspended" : subscription.status}</dd></div>
+        <div><dt>Next scheduled billing</dt><dd>{date(subscription.nextScheduledBillingDate)}</dd></div>
+        <div><dt>Renewal date</dt><dd>{date(subscription.renewalDate)}
+          {subscription.renewalDateSource === "CUSTOMER_ACCOUNT" && " (account date)"}
+          {subscription.renewalDateSource === "SUCCESSOR_CONTRACT" && " (successor contract)"}
+        </dd></div>
+      </dl>
+      {renewal === "DUE_SOON" && <p role="status">Recorded renewal date is within 30 days.</p>}
+      {renewal === "PAST" && <p role="status">Recorded renewal date has passed. Review contract status.</p>}
+    </> : <p>{data.availability === "AMBIGUOUS" ? "Contract information requires review." : "No current contract recorded."}</p>}
+    <div className="table-wrap">
+      <table>
+        <caption>Seat and site capacity</caption>
+        <thead><tr><th scope="col">Capacity</th><th scope="col">In use</th><th scope="col">Allowance</th>
+          <th scope="col">Remaining</th><th scope="col">Status</th></tr></thead>
+        <tbody>{capacity.map(({ label, used, allowance }) => {
+          const state = capacityWarning(used, allowance);
+          return <tr key={label}>
+            <th scope="row">{label}</th><td>{used}</td>
+            <td>{allowance ?? "—"}</td><td>{allowance === null ? "—" : Math.max(0, allowance - used)}</td>
+            <td>{state === "OVER" && allowance !== null ? `${used - allowance} above allowance` : capacityLabels[state]}</td>
+          </tr>;
+        })}</tbody>
+      </table>
+    </div>
+    {usage.unclassifiedUsers > 0 && <p role="status">Unclassified users count toward full-user capacity until classified.</p>}
+
+    {subscription && <details className="workspace-disclosure">
+      <summary>Contract terms</summary>
+      <div className="workspace-disclosure-content"><dl>
+        <div><dt>Billing cadence</dt><dd>{subscription.cadence === "MONTHLY" ? "Monthly" :
+          subscription.cadence === "ANNUAL" ? "Annual" : subscription.cadence ?? "Not recorded"}</dd></div>
+        <div><dt>Contract base price</dt><dd>{subscription.baseAmountCents !== null && subscription.currency
+          ? price(subscription.baseAmountCents, subscription.currency) : "Not recorded"}</dd></div>
+        <div><dt>Contract start</dt><dd>{date(subscription.startsAt)}</dd></div>
+        <div><dt>Contract end</dt><dd>{date(subscription.endsAt)}</dd></div>
+        <div><dt>Storage allowance (GB)</dt><dd>{subscription.storageAllowanceGb ?? "Not recorded"}</dd></div>
+      </dl></div>
+    </details>}
+    <details className="workspace-disclosure">
+      <summary>Usage details</summary>
+      <div className="workspace-disclosure-content">
+        <dl>
+          <div><dt>Active organization users</dt><dd>{usage.activeUsers}</dd></div>
+          <div><dt>Classified full users</dt><dd>{usage.fullUsers}</dd></div>
+          <div><dt>Classified limited users</dt><dd>{usage.limitedUsers}</dd></div>
+          <div><dt>Classified non-billable users</dt><dd>{usage.nonBillableUsers}</dd></div>
+          <div><dt>Unclassified users</dt><dd>{usage.unclassifiedUsers}</dd></div>
+          <div><dt>Recorded file storage (GB)</dt><dd>{(Number(usage.recordedStorageBytes) / 1e9)
+            .toLocaleString(undefined, { maximumFractionDigits: 3 })}</dd></div>
+        </dl>
+        <p>Seat usage includes active, pending, and locked users. Recorded storage includes archived and quarantined files.</p>
+      </div>
+    </details>
+    <details className="workspace-disclosure">
+      <summary>Module access</summary>
+      <div className="workspace-disclosure-content">
+        {subscription && <><h3>Contracted modules</h3>
+          {subscription.contractedModules.length > 0 ? <ul>{subscription.contractedModules.map(module =>
+            <li key={module.key}>{module.name}</li>)}</ul> : <p>No contracted modules recorded.</p>}
+        </>}
+        <h3>Effective access</h3>
+        {effectiveModules.length > 0 ? <ul>{effectiveModules.map(module =>
+          <li key={module.key}>{module.name} · {module.entitled ? "Enabled" : "Disabled"}</li>)}</ul> :
+          <p>No module access recorded.</p>}
+      </div>
+    </details>
+    {amendments.length > 0 && <details className="workspace-disclosure">
+      <summary>Approved amendments ({amendments.length})</summary>
+      <div className="workspace-disclosure-content">
+        <p>Capacity and recurring charges change on activation.</p>
+        <div className="table-wrap"><table>
+          <thead><tr><th scope="col">Effective date (UTC)</th><th scope="col">Full-user allowance</th>
+            <th scope="col">Previous recurring amount</th><th scope="col">Revised recurring amount</th><th scope="col">Status</th></tr></thead>
+          <tbody>{amendments.map(amendment => <tr key={amendment.id}>
+            <td>{date(amendment.effectiveAt)}</td><td>{amendment.currentAllowance} → {amendment.requestedAllowance}</td>
+            <td>{price(amendment.currentRecurringCents, amendment.currency)}</td>
+            <td>{price(amendment.revisedRecurringCents, amendment.currency)} / {amendment.cadence === "ANNUAL" ? "year" : "month"}</td>
+            <td>{amendment.cancelledAt ? "Cancelled " + date(amendment.cancelledAt) : amendment.activatedAt
+              ? "Activated " + date(amendment.activatedAt) : "Approved · awaiting activation"}</td>
+          </tr>)}</tbody>
+        </table></div>
+      </div>
+    </details>}
+  </section>;
+}
+
 export function ClientPaymentPanel(){
  const {data,error}=useBillingData<PaymentView>("/api/billing/payment");
  return <section><h2>Payment settings</h2>{error?<p role="alert">{error}</p>:!data?<p role="status">Loading payment settings…</p>:<dl><dt>Online payments</dt><dd>{data.onlinePaymentsAvailable?"Available":"Not activated"}</dd><dt>Automatic payments</dt><dd>{data.autopayEnabled?"Enabled":data.autopayAvailable?"Not enrolled":"Not activated"}</dd></dl>}</section>;
