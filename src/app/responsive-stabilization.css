@@ -119,6 +119,15 @@ button {
     flex: 1 1 180px;
   }
 
+  .document-library-toolbar {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .document-library-toolbar :is(.table-search, select:last-child) {
+    grid-column: 1 / -1;
+  }
+
   .panel-header {
     align-items: flex-start;
   }
@@ -132,10 +141,6 @@ button {
   .topbar {
     padding-left: 14px;
     padding-right: 14px;
-  }
-
-  .global-search {
-    width: min(300px, 100%);
   }
 
   .page-heading,

@@ -294,11 +294,13 @@ export function DocumentControlDashboard({
   const [documentSection, setDocumentSection] = useState<DocumentContentSection>("library");
   const [reviewSection, setReviewSection] = useState<ReviewQueueSection | null>(null);
   const [personalReviewJump, setPersonalReviewJump] = useState(0);
+  const [documentSearchJump, setDocumentSearchJump] = useState(0);
   const [uploadFocusRequest, setUploadFocusRequest] = useState(0);
   const [draftError, setDraftError] = useState("");
   const [draftNeedsRefresh, setDraftNeedsRefresh] = useState(false);
   const [attachmentDraft, setAttachmentDraft] = useState<Pick<DetailVersion, "id" | "documentNumber" | "title" | "revisionLabel"> | null>(null);
   const uploadInput = useRef<HTMLInputElement>(null);
+  const documentSearch = useRef<HTMLInputElement>(null);
   const draftEditor = useRef<HTMLFormElement>(null);
   const detailHeading = useRef<HTMLHeadingElement>(null);
   const returningToDraft = useRef(false);
@@ -314,6 +316,9 @@ export function DocumentControlDashboard({
   useEffect(() => {
     if (personalReviewJump) pageHeading.current?.focus();
   }, [personalReviewJump]);
+  useEffect(() => {
+    if (documentSearchJump) documentSearch.current?.focus();
+  }, [documentSearchJump]);
   useEffect(() => {
     if (detail && documentSection === "library" && returningToDraft.current) {
       returningToDraft.current = false;
@@ -397,15 +402,18 @@ export function DocumentControlDashboard({
             return body.data as DocumentPage;
           })
           .then((page) => {
+            if (controller.signal.aborted) return;
             setDocuments(page.items.map(mapDocument));
             setDocumentTypes(page.types);
             setNextCursor(page.nextCursor);
           })
           .catch((error) => {
-            if (error instanceof Error && error.name !== "AbortError")
+            if (!controller.signal.aborted && error instanceof Error)
               setDocumentsError("Controlled documents could not be loaded.");
           })
-          .finally(() => setDocumentsLoading(false));
+          .finally(() => {
+            if (!controller.signal.aborted) setDocumentsLoading(false);
+          });
       }, 250);
     return () => {
       clearTimeout(timer);
@@ -423,6 +431,7 @@ export function DocumentControlDashboard({
     if (nextFilter !== undefined) setFilter(nextFilter);
     setCursor(null);
     setCursorHistory([]);
+    setNextCursor(null);
   }
   async function loadDetail(versionId: string) {
     setDetailLoading(true);
@@ -926,14 +935,17 @@ export function DocumentControlDashboard({
           >
             <Icon name="menu" />
           </button>
-          {!trainingHome && <div className="global-search">
-            <Icon name="search" />
-            <input
-              aria-label="Global search"
-              placeholder="Search QMS records"
-            />
-            <kbd>⌘ K</kbd>
-          </div>}
+          {!trainingHome && live?.capabilities.canReadDocuments && (view !== "Documents" || documentSection !== "library") && (
+            <button type="button" className="document-search-shortcut" aria-label="Find documents" onClick={() => {
+              setAttachmentDraft(null);
+              setDocumentSection("library");
+              setView("Documents");
+              setDocumentSearchJump(value => value + 1);
+            }}>
+              <Icon name="search" />
+              <span>Find documents</span>
+            </button>
+          )}
           {(personalActions || canOpenPersonalReviews) && <details className="my-work-menu" ref={myWorkMenu} onKeyDown={event => {
             if (event.key !== "Escape" || !event.currentTarget.open ||
               (event.target instanceof Element && event.target.closest("dialog"))) return;
@@ -1141,11 +1153,14 @@ export function DocumentControlDashboard({
                   </p>
                 </div>
               </div>
-              <div className="toolbar">
+              {(!live || live.capabilities.canReadDocuments) && <div className="toolbar document-library-toolbar">
                 <div className="table-search">
                   <Icon name="search" />
                   <input
+                    ref={documentSearch}
+                    type="search"
                     value={query}
+                    maxLength={100}
                     onChange={(e) =>
                       resetDocumentQuery(e.target.value, undefined)
                     }
@@ -1168,7 +1183,13 @@ export function DocumentControlDashboard({
                   <option value="SUPERSEDED">Superseded</option>
                   <option value="RETIRED">Retired</option>
                 </select>
-              </div>
+                {(query !== "" || filter !== "ALL") && (
+                  <button className="document-filter-clear" type="button" onClick={() => {
+                    resetDocumentQuery("", "ALL");
+                    documentSearch.current?.focus();
+                  }}>Clear search and filters</button>
+                )}
+              </div>}
               {documentsError && (
                 <div className="permission-state">
                   <Icon name="shield" />
@@ -1186,7 +1207,7 @@ export function DocumentControlDashboard({
                 </div>
               ) : (
                 <>
-                  <div className="table-wrap">
+                  <div className="table-wrap" aria-busy={documentsLoading}>
                     <table>
                       <thead>
                         <tr>

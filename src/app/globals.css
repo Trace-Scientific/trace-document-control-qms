@@ -288,37 +288,34 @@ nav b {
   background: #fff;
   border-bottom: 1px solid var(--line);
 }
-.global-search {
-  width: 300px;
-  height: 36px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
+.document-search-shortcut,
+.document-filter-clear {
+  min-height: 36px;
   padding: 0 10px;
-  background: #f7f8fa;
-  border: 1px solid #e4e7ec;
-  border-radius: 7px;
-}
-.global-search svg {
-  width: 16px;
-  color: #8892a3;
-}
-.global-search input {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  outline: 0;
-  background: transparent;
-  color: var(--ink);
-  font-size: 11px;
-}
-kbd {
-  padding: 2px 5px;
-  border: 1px solid #d9dde5;
-  border-radius: 4px;
-  color: #8a93a2;
+  border: 1px solid var(--line);
+  border-radius: 6px;
   background: #fff;
-  font-size: 9px;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 700;
+}
+.document-search-shortcut {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 8px;
+}
+.document-search-shortcut svg {
+  width: 16px;
+}
+.document-search-shortcut:hover,
+.document-filter-clear:hover {
+  background: #eaf2ff;
+}
+@media (max-width: 480px) {
+  .document-search-shortcut span {
+    display: none;
+  }
 }
 .icon-button {
   position: relative;
@@ -599,6 +596,10 @@ kbd {
   border: 0;
   outline: 0;
   font-size: 10px;
+}
+.table-search:focus-within {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
 }
 .toolbar select {
   min-width: 130px;
@@ -1096,9 +1097,6 @@ td.due {
   }
   .mobile-menu svg {
     width: 18px;
-  }
-  .global-search {
-    display: none;
   }
   .workspace-main {
     padding: 22px 16px 40px;
