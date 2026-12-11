@@ -1,3 +1,4 @@
+import { isSameOriginBrowserMutation } from "@/lib/security/browser-mutation-origin";
 import { type NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { authenticateRequest, AuthenticationRequiredError } from "@/lib/security/authenticated-request";
@@ -8,7 +9,7 @@ const headers = { "Cache-Control": "private, no-store", Vary: "Cookie" };
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ planId: string }> }) {
   try {
-    if (request.headers.get("origin") !== request.nextUrl.origin) {
+    if (!isSameOriginBrowserMutation(request)) {
       return NextResponse.json({ error: "Invalid origin" }, { status: 403, headers });
     }
     const context = await authenticateRequest(request);

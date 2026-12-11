@@ -1,3 +1,4 @@
+import { isSameOriginBrowserMutation } from "@/lib/security/browser-mutation-origin";
 import {NextRequest,NextResponse} from "next/server";
 import {z} from "zod";
 import {authenticateRequest,AuthenticationRequiredError} from "@/lib/security/authenticated-request";
@@ -21,7 +22,7 @@ export async function GET(request:NextRequest){
 }
 export async function POST(request:NextRequest){
  try{
- if(request.headers.get("origin")!==request.nextUrl.origin)return reply({error:"Invalid origin"},403);
+ if(!isSameOriginBrowserMutation(request))return reply({error:"Invalid origin"},403);
  if(!request.headers.get("content-type")?.toLowerCase().startsWith("application/json"))return reply({error:"JSON required"},415);
  const context=await authenticateRequest(request);
  const body=operation.parse(await request.json());

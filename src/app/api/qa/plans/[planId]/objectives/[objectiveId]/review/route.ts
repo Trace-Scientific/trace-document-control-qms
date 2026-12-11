@@ -1,3 +1,4 @@
+import { isSameOriginBrowserMutation } from "@/lib/security/browser-mutation-origin";
 import { type NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { recordQaObjectiveReview } from "@/lib/qa/objective-reviews";
@@ -11,7 +12,7 @@ function reply(body: unknown, status = 200) {
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ planId: string; objectiveId: string }> }) {
   try {
-    if (request.headers.get("origin") !== request.nextUrl.origin) return reply({ error: "Invalid origin" }, 403);
+    if (!isSameOriginBrowserMutation(request)) return reply({ error: "Invalid origin" }, 403);
     if (request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
       return reply({ error: "JSON required" }, 415);
     }

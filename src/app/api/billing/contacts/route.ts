@@ -1,3 +1,4 @@
+import { isSameOriginBrowserMutation } from "@/lib/security/browser-mutation-origin";
 import { NextResponse,type NextRequest } from "next/server";
 import { getBillingContacts,saveBillingContacts,BillingContactConflict } from "@/lib/billing/client-contacts";
 import { billingContactsInput } from "@/lib/billing/client-contact-input";
@@ -17,7 +18,7 @@ export async function GET(request:NextRequest){
  try{return NextResponse.json({data:await getBillingContacts(request)},{headers});}catch(error){return failure(error);}
 }
 export async function PUT(request:NextRequest){
- if(request.headers.get("origin")!==request.nextUrl.origin||!request.headers.get("content-type")?.toLowerCase().startsWith("application/json"))
+ if(!isSameOriginBrowserMutation(request)||!request.headers.get("content-type")?.toLowerCase().startsWith("application/json"))
  return NextResponse.json({error:"Invalid request origin or content type"},{status:403,headers});
  let body:unknown;
  try{body=await request.json();}catch{return NextResponse.json({error:"Invalid JSON"},{status:400,headers});}
