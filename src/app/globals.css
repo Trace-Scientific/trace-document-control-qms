@@ -185,7 +185,8 @@ nav b {
   margin-top: auto;
   padding: 14px;
 }
-.sidebar-help-link {
+.sidebar-help-link,
+.sidebar-billing-link {
   display: block;
   margin-bottom: 10px;
   padding: 10px 11px;
@@ -197,7 +198,9 @@ nav b {
   font-weight: 700;
 }
 .sidebar-help-link:hover,
-.sidebar-help-link:focus-visible {
+.sidebar-help-link:focus-visible,
+.sidebar-billing-link:hover,
+.sidebar-billing-link:focus-visible {
   background: rgba(255, 255, 255, 0.06);
   color: #fff;
 }

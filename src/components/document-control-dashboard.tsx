@@ -284,8 +284,9 @@ export function DocumentControlDashboard({
   operationalWorkspaces,
   personalActions,
   canReadManagementReviews = false,
+  canOpenBilling = false,
 }: Readonly<{ developmentPreview?: boolean; trainingHome?: boolean; operationalWorkspaces?: ReactNode; personalActions?: ReactNode;
-  canReadManagementReviews?: boolean }>) {
+  canReadManagementReviews?: boolean; canOpenBilling?: boolean }>) {
   const router = useRouter();
   const [documents, setDocuments] = useState(initialDocuments),
     [documentTypes, setDocumentTypes] = useState<DocumentTypeOption[]>([]),
@@ -992,6 +993,7 @@ export function DocumentControlDashboard({
           ))}
         </nav>}
         <div className="sidebar-foot">
+          {canOpenBilling && <a className="sidebar-billing-link" href="/billing">Billing &amp; subscription</a>}
           <a
             className="sidebar-help-link"
             href={`/help?context=${trainingHome ? "training" : encodeURIComponent(view.toLowerCase().replaceAll(" ", "-"))}`}

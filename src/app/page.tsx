@@ -34,6 +34,7 @@ import { validateSession } from "@/lib/security/session";
 import { workspaceVisibility } from "@/lib/security/workspace-visibility";
 import { filterLicensedPermissions } from "@/lib/security/module-entitlements";
 import { resolveCustomerEntitlement } from "@/lib/platform/subscriptions";
+import { canOpenClientBilling } from "@/lib/billing/client-authorization";
 
 export const dynamic = "force-dynamic";
 
@@ -96,18 +97,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
         operationalWorkspaces={<MyTrainingWorkspace primaryHeading />} />
     </>;
   }
-  const billingGrants = permissionKeys.some(key=>["billing.read","billing.contacts.manage","billing.payment.manage"].includes(key)) ? await db.$queryRaw<Array<{id:string}>>`
-    SELECT u."id" FROM "User" u JOIN "Organization" o ON o."id"=u."organizationId"
-    JOIN "UserRole" ur ON ur."organizationId"=u."organizationId" AND ur."userId"=u."id"
-    JOIN "RolePermission" rp ON rp."roleId"=ur."roleId"
-    JOIN "Permission" p ON p."id"=rp."permissionId"
-    WHERE u."id"=${session.userId}::uuid AND u."organizationId"=${session.organizationId}::uuid
-    AND u."status"='ACTIVE' AND o."active"=true AND ur."scopeType"='ORGANIZATION' AND ur."scopeId" IS NULL
-    AND p."key" IN ('billing.read','billing.contacts.manage','billing.payment.manage')
-    AND (SELECT COUNT(*) FROM "CustomerAccount" a WHERE a."organizationId"=u."organizationId")=1
-    AND EXISTS (SELECT 1 FROM "CustomerAccount" a WHERE a."organizationId"=u."organizationId" AND a."status"='ACTIVE')
-    LIMIT 1
-  ` : [];
+  const canOpenBilling = await canOpenClientBilling(session, permissionKeys);
   const qaGrants = permissionKeys.includes("qa.read") ? await db.$queryRaw<Array<{id:string}>>`
     SELECT u.id FROM "User" u JOIN "Organization" o ON o.id=u."organizationId"
     JOIN "UserRole" ur ON ur."organizationId"=u."organizationId" AND ur."userId"=u.id
@@ -358,9 +348,9 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
     <>
       {securityNavigation}
       {qaGrants.length===1 && <nav aria-label="Quality assurance" className="client-billing-navigation"><a href="/qa">Quality Assurance Program</a></nav>}
-      {billingGrants.length===1 && <nav aria-label="Customer billing" className="client-billing-navigation"><a href="/billing">Billing &amp; subscription</a></nav>}
       <DocumentControlDashboard
         developmentPreview={developmentPreview}
+        canOpenBilling={canOpenBilling}
         canReadManagementReviews={canReadManagementReviews}
         personalActions={(
           session.scope === "LABORATORY" && (employee || visibility.acknowledgments || canReadManagementReviews)

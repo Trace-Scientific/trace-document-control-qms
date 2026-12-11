@@ -17,6 +17,7 @@ import { POST as activate } from "@/app/api/platform/subscriptions/[subscription
 import { POST as cancel } from "@/app/api/platform/subscriptions/[subscriptionId]/seat-amendments/cancel/route";
 import { GET as history, PATCH as decide, POST as propose } from "@/app/api/platform/subscriptions/[subscriptionId]/seat-amendments/route";
 import { db } from "@/lib/db";
+import { canOpenClientBilling } from "@/lib/billing/client-authorization";
 import { login, LoginRejectedError } from "@/lib/security/login";
 import { authenticateRequest, AuthenticationRequiredError } from "@/lib/security/authenticated-request";
 import { authenticatePlatformRequest, PlatformAuthenticationRequiredError } from "./authenticated-request";
@@ -750,7 +751,10 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect((await download(req(`/download?kind=invoice&id=${usd.id}&format=pdf`, customerAccountId))).status).toBe(422);
 
     const otherActor = labActors.get(other.customerAccountId)!;
+    const otherSession = { ...otherActor, scope: "LABORATORY" } as const;
+    expect(await canOpenClientBilling(otherSession, ["billing.read"])).toBe(true);
     await db.$executeRaw`DELETE FROM "UserRole" WHERE "userId"=${otherActor.userId}::uuid`;
+    expect(await canOpenClientBilling(otherSession, ["billing.read"])).toBe(false);
     expect((await download(req("/download?kind=aging", other.customerAccountId))).status).toBe(403);
     expect(await db.auditEvent.count({
       where: { organizationId: otherActor.organizationId, action: "BILLING_DOCUMENT_EXPORTED" },
