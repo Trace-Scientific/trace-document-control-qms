@@ -1,13 +1,27 @@
 // Bounded, text-only PDF renderer. No external resources or executable PDF actions.
 export class UnsupportedPdfText extends Error {}
-function literal(value:string){
- if(/[^\x20-\x7e]/.test(value))throw new UnsupportedPdfText("Use printable HTML for non-ASCII text");
- return "("+value.replace(/[\\()]/g,"\\$&")+")";
+// WinAnsi assigns these characters to the printable slots between 0x80 and 0x9f.
+const winAnsiExtensions = "€\0‚ƒ„…†‡ˆ‰Š‹Œ\0Ž\0\0‘’“”•–—˜™š›œ\0žŸ";
+
+function literal(value: string): string {
+  let encoded = "";
+  for (const character of value) {
+    const code = character.charCodeAt(0);
+    if (code >= 0x20 && code <= 0x7e) {
+      encoded += /[\\()]/.test(character) ? "\\" + character : character;
+      continue;
+    }
+    const extension = winAnsiExtensions.indexOf(character);
+    const byte = code >= 0xa0 && code <= 0xff ? code : extension >= 0 && code !== 0 ? 0x80 + extension : null;
+    if (byte === null) throw new UnsupportedPdfText("Use printable HTML for characters outside WinAnsi");
+    // Octal escapes keep the PDF stream ASCII so its byte offsets stay exact.
+    encoded += "\\" + byte.toString(8).padStart(3, "0");
+  }
+  return "(" + encoded + ")";
 }
-function lines(value:unknown):string[]{
- const text=(value instanceof Date?value.toISOString():value==null?"":String(value)).replace(/[\r\n\t]/g," ");
- literal(text);
- return text.match(/.{1,86}/g)??[""];
+
+function lines(text: string): string[] {
+  return text.normalize("NFC").replace(/[\r\n\t]/g, " ").match(/[\s\S]{1,86}/g) ?? [""];
 }
 export function financialPdf(rows:readonly (readonly unknown[])[]):Uint8Array{
  const title=String(rows[0]?.[1]??"Financial document");
@@ -15,7 +29,7 @@ export function financialPdf(rows:readonly (readonly unknown[])[]):Uint8Array{
  if(body.length>10000)throw new Error("PDF document too large");
  const pages:string[][]=[];
  for(let i=0;i<Math.max(1,body.length);i+=40)pages.push(body.slice(i,i+40));
- const objects:string[]=["<< /Type /Catalog /Pages 2 0 R >>","", "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>"];
+ const objects:string[]=["<< /Type /Catalog /Pages 2 0 R >>","", "<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>"];
  const kids:number[]=[];
  for(const [index,page] of pages.entries()){
  const pageId=objects.length+1,streamId=pageId+1;kids.push(pageId);

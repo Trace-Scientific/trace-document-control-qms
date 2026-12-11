@@ -748,7 +748,12 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(agingPrint.status).toBe(200);
     expect(agingPrint.headers.get("content-type")).toContain("text/html");
     await db.$executeRaw`UPDATE "CustomerAccount" SET "displayName"='Laboratório de teste' WHERE "id"=${customerAccountId}::uuid`;
-    expect((await download(req(`/download?kind=invoice&id=${usd.id}&format=pdf`, customerAccountId))).status).toBe(422);
+    const invoicePdf = () => download(req(`/download?kind=invoice&id=${usd.id}&format=pdf`, customerAccountId));
+    const accentedInvoice = await invoicePdf();
+    expect(accentedInvoice.status).toBe(200);
+    expect(await accentedInvoice.text()).toContain(String.raw`Laborat\363rio de teste`);
+    await db.$executeRaw`UPDATE "CustomerAccount" SET "displayName"='東京' WHERE "id"=${customerAccountId}::uuid`;
+    expect((await invoicePdf()).status).toBe(422);
 
     const otherActor = labActors.get(other.customerAccountId)!;
     const otherSession = { ...otherActor, scope: "LABORATORY" } as const;
@@ -764,10 +769,11 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const exports = await db.auditEvent.findMany({
       where: { organizationId: actor.organizationId, action: "BILLING_DOCUMENT_EXPORTED" },
     });
-    expect(exports).toHaveLength(3);
+    expect(exports).toHaveLength(4);
     expect(exports.every(event => event.actorUserId === actor.userId && event.entityId === customerAccountId)).toBe(true);
     expect(exports.map(event => event.metadata)).toEqual(expect.arrayContaining([
       { kind: "invoice", format: "csv", documentId: usd.id },
+      { kind: "invoice", format: "pdf", documentId: usd.id },
       { kind: "receipt", format: "pdf", documentId: payment.id },
       { kind: "aging", format: "print", observedAt: expect.any(String) },
     ]));

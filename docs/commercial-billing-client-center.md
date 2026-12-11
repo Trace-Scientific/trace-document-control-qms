@@ -10,7 +10,7 @@ Approved development scope; not a release or deployment authorization.
 - Invoice detail, due dates, paid, partially paid, credited, open and overdue balances.
 - Aging based on due date: current, 1–30, 31–60, 61–90, 91–120 and over 120 days. Define UTC calendar-day semantics consistently across client and platform reports.
 - Payment history, credits, adjustments and reversals; never silently remove historical ledger events.
-- Downloadable invoices, receipts and account statements with server-side authorization on every download.
+- Downloadable invoices, receipts and account statements with server-side authorization on every download. PDF downloads support Western European accents and common currency symbols. Printable HTML supports customer names that use other scripts.
 - **Full statement CSV** exports the entire selected date range in UTC order. Periods above 10,000 transactions require shorter date ranges. Page downloads are available in CSV, print and PDF.
 - In **Financial history**, use an invoice's **Actions** menu to view its payments or credits. Select the invoice number in either list to return to the invoice. **Filters** shows the applied status and date range when collapsed. Dates refer to invoice issue, payment receipt, or credit posting and include both selected UTC calendar days.
 - Subscription package, licensed modules, user capacity, renewal and next scheduled billing date when known.

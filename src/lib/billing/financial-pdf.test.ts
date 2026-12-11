@@ -18,7 +18,16 @@ describe("native financial PDF",()=>{
  expect(pdf).toContain("Transaction 99");
  expect(pdf).toContain("Page 5 of 5");
  });
- it("rejects unsupported text rather than corrupting it",()=>expect(()=>decode([["Trace QMS","Invoice"],["Customer","Jos\u00e9"]])).toThrow(UnsupportedPdfText));
+ it("encodes accented names, punctuation, and currency symbols using WinAnsi", () => {
+ const pdf = decode([["Trace QMS", "Invoice"], ["Customer", "Jose\u0301 — Laboratório (€)"]]);
+ expect(pdf).toContain("/Encoding /WinAnsiEncoding");
+ expect(pdf).toContain(String.raw`Jos\351 \227 Laborat\363rio \(\200\)`);
+ const xref = Number(pdf.match(/startxref\n(\d+)/)?.[1]);
+ expect(pdf.slice(xref, xref + 4)).toBe("xref");
+ });
+ it.each(["東京", "Invalid\u0000text"])("keeps the printable fallback for unsupported input", name => {
+ expect(() => decode([["Trace QMS", "Invoice"], ["Customer", name]])).toThrow(UnsupportedPdfText);
+ });
  it("sets private attachment headers",()=>{
  const r=pdfFinancialDownload("invoice.csv",[["Trace QMS","Invoice"]]);
  expect(r.headers.get("Content-Type")).toBe("application/pdf");
