@@ -121,8 +121,10 @@ it("offers the billing link only for a laboratory session with a persisted, elig
 
   findSession.mockResolvedValue({ ...biller, scope: "PLATFORM" });
   transaction.mockClear();
-  expect(renderToStaticMarkup(await HomePage({ searchParams: Promise.resolve({}) }))).not.toContain('href="/billing"');
+  findEmployee.mockClear();
+  await expect(HomePage({ searchParams: Promise.resolve({}) })).rejects.toThrow("Redirect to /platform");
   expect(transaction).not.toHaveBeenCalled();
+  expect(findEmployee).not.toHaveBeenCalled();
 });
 
 it.each([
@@ -146,6 +148,12 @@ it.each([
     if (query.includes("p.key='qa.read'") && organizationGrant) return [{ id: userId }];
     return [];
   });
+  if (scope === "PLATFORM") {
+    await expect(HomePage({ searchParams: Promise.resolve({}) })).rejects.toThrow("Redirect to /platform");
+    expect(findEmployee).not.toHaveBeenCalled();
+    expect(resolveEntitlement).not.toHaveBeenCalled();
+    return;
+  }
   const markup = renderToStaticMarkup(await HomePage({ searchParams: Promise.resolve({}) }));
   expect(markup.includes('href="/qa"')).toBe(visible);
 });
