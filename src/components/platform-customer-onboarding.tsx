@@ -42,10 +42,11 @@ export function PlatformCustomerOnboarding({ customerId, onOpenSubscriptions }: 
     }
   }
 
-  return <details onToggle={event => {
+  return <details className="workspace-disclosure" onToggle={event => {
     if (event.currentTarget.open && !loading) void loadProgress();
   }}>
     <summary>Onboarding checklist</summary>
+    <div className="workspace-disclosure-content">
     {loading && <p role="status">Loading onboarding status…</p>}
     {error && <p role="alert">Onboarding status could not be loaded.</p>}
     {!loading && !error && progress && <ol>
@@ -74,5 +75,6 @@ export function PlatformCustomerOnboarding({ customerId, onOpenSubscriptions }: 
         ? "Link a laboratory to see its setup" : `${progress.activeSites} active sites, ${progress.activeDepartments} active departments`}</li>
     </ol>}
     <button type="button" disabled={loading} onClick={() => void loadProgress()}>Refresh checklist</button>
+    </div>
   </details>;
 }

@@ -100,10 +100,30 @@ export function PlatformAdministrationShell() {
     : undefined;
 
   return <div className={styles.shell}>
-    <header className={styles.header}><div className={styles.brandBlock}><p className={styles.eyebrow}>TRACE SCIENTIFIC CONTROL PLANE</p><h1>Platform Administration</h1><p className={styles.contextNote}>Platform authority is separate from tenant QMS roles and permissions.</p></div><Link className={styles.returnLink} href="/">Open tenant QMS</Link></header>
-    <div className={styles.body}><nav className={styles.nav} aria-label="Platform Administration"><ul className={styles.navList}>{visibleSections.map((section) => <li key={section.id}><button type="button" className={`${styles.navButton} ${active?.id === section.id ? styles.navButtonActive : ""}`} onClick={() => selectSection(section.id)}>{section.label}</button></li>)}</ul></nav>
+    <header className={styles.header}>
+      <div>
+        <p className={styles.eyebrow}>TRACE SCIENTIFIC CONTROL PLANE</p>
+        <h1>Platform Administration</h1>
+        <p className={styles.contextNote}>Platform authority is separate from tenant QMS roles and permissions.</p>
+      </div>
+      <Link className={styles.returnLink} href="/">Open tenant QMS</Link>
+    </header>
+    <div className={styles.body}>
+      <nav className={styles.nav} aria-label="Platform Administration">
+        <ul className={styles.navList}>
+          {visibleSections.map((section) => {
+            const isCurrent = active?.id === section.id;
+            return <li key={section.id}>
+              <button type="button" className={isCurrent ? "active" : undefined}
+                aria-current={isCurrent ? "page" : undefined} onClick={() => selectSection(section.id)}>
+                {section.label}
+              </button>
+            </li>;
+          })}
+        </ul>
+      </nav>
       <main className={styles.main}>{active ? <><div className={styles.sectionHeader}><div><p className={styles.eyebrow}>PLATFORM WORKSPACE</p><h2>{active.label}</h2><p className={styles.contextNote}>{active.description}</p></div><PhaseBadge phase={active.phase} /></div>
-        {active.id === "subscriptions" && subscriptionCustomer && <div className={styles.notice}>
+        {active.id === "subscriptions" && subscriptionCustomer && <div className={`${styles.notice} ${styles.toolbar}`}>
           <strong id="focused-subscription-customer" tabIndex={-1}>{subscriptionCustomer.displayName}</strong> · {subscriptionCustomer.accountCode}{" "}
           <button type="button" onClick={() => selectSection("customers")}>Back to customers</button>{" "}
           <button type="button" onClick={() => selectSection("subscriptions")}>All subscriptions</button>

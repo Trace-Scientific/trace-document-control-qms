@@ -28,6 +28,10 @@ function discount(basisPoints:number|null){
   return basisPoints===null ? "Not set" : (basisPoints/100).toFixed(2)+"%";
 }
 
+function isLaboratoryLoginCode(code: string) {
+  return /^[a-z0-9][a-z0-9-]{2,62}$/.test(code) && code !== "trace-qms";
+}
+
 function customerStatusAction(customer: CommercialCustomerAccount) {
   if (customer.status === "PROSPECT") return {
     toStatus: "ONBOARDING",
@@ -62,7 +66,7 @@ export function PlatformCustomersPanel({
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState<string|null>(null);
   const [notice,setNotice]=useState<string|null>(null);
-  const [statusDraft, setStatusDraft] = useState<{ id: string; status: string } | null>(null);
+  const [statusDraft, setStatusDraft] = useState<{ id: string; status: string; enrolled?: boolean } | null>(null);
   const [statusReason, setStatusReason] = useState("");
   const updatingStatus = useRef(false);
   const statusId = customers.find((customer) =>
@@ -100,9 +104,10 @@ export function PlatformCustomersPanel({
         setRefreshRequired(true);
         setError("The customer status could not be confirmed. Refresh customer accounts before trying again.");
       } else {
-        setStatusDraft(null);
-        setStatusReason("");
         setNotice(action.confirmation);
+        const showActivation = action.toStatus === "ONBOARDING" && statusDraft?.enrolled;
+        setStatusDraft(showActivation ? { id: customer.id, status: "ONBOARDING" } : null);
+        setStatusReason(showActivation ? reason : "");
         try {
           await onReload();
         } catch {
@@ -129,21 +134,31 @@ export function PlatformCustomersPanel({
     }
   }
   function openProvision(customer:CommercialCustomerAccount){
-    setTenantCode("");setTenantReason("");setTenantConfirmed(false);setError(null);setNotice(null);setProvisioning(customer);
+    const suggestedCode = customer.accountCode.trim().toLowerCase();
+    setTenantCode(isLaboratoryLoginCode(suggestedCode) ? suggestedCode : "");
+    setTenantReason("");setTenantConfirmed(false);setError(null);setNotice(null);setProvisioning(customer);
   }
   async function provision(){
     if(!provisioning||busy||refreshRequired||!canManage||!tenantConfirmed)return;
-    if(!/^[a-z0-9][a-z0-9-]{2,62}$/.test(tenantCode)||tenantCode==="trace-qms"||!tenantReason.trim()){
+    const loginCode = tenantCode.trim();
+    const reason = tenantReason.trim();
+    if(!isLaboratoryLoginCode(loginCode)||!reason){
       setError("Enter a valid non-reserved login code and reason.");return;
     }
     setBusy(true);setError(null);setNotice(null);
     try{
-      const r=await fetch("/api/platform/customers/"+encodeURIComponent(provisioning.id)+"/provision-organization",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({loginCode:tenantCode,expectedLockVersion:provisioning.lockVersion,reason:tenantReason.trim(),confirmation:"CREATE_INACTIVE_TENANT"})});
+      const r=await fetch("/api/platform/customers/"+encodeURIComponent(provisioning.id)+"/provision-organization",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({loginCode,expectedLockVersion:provisioning.lockVersion,reason,confirmation:"CREATE_INACTIVE_TENANT"})});
       const p=await r.json().catch(()=>null);
       if(!r.ok)throw new Error(p?.error||"Laboratory organization could not be created.");
       setProvisioning(null);setTenantCode("");setTenantReason("");setTenantConfirmed(false);
-      setNotice("Inactive laboratory organization created and linked. No users or credentials were created.");
-      try{await onReload();}catch{setRefreshRequired(true);setError("Organization created, but the list could not refresh. Reload before further changes.");}
+      setNotice("Inactive laboratory created. Invite its first administrator to continue.");
+      try {
+        await onReload();
+        await loadEnrollment(p.data, { openInvite: true, reason });
+      } catch {
+        setRefreshRequired(true);
+        setError("Organization created, but the list could not refresh. Reload before further changes.");
+      }
     }catch(e){setError(e instanceof Error?e.message:"Laboratory organization could not be created.");}
     finally{setBusy(false);}
   }
@@ -239,7 +254,8 @@ export function PlatformCustomersPanel({
   }
 
 
-  const [enrollmentCustomer,setEnrollmentCustomer]=useState<CommercialCustomerAccount|null>(null);
+  const [enrollmentCustomerId, setEnrollmentCustomerId] = useState<string | null>(null);
+  const enrollmentCustomer = customers.find(customer => customer.id === enrollmentCustomerId) ?? null;
   const [enrollments,setEnrollments]=useState<Array<{id:string;email:string;firstName:string;lastName:string;issuedAt:string;expiresAt:string;status:string}>>([]);
   const [revoking,setRevoking]=useState<string|null>(null);
   const [revokeReason,setRevokeReason]=useState("");
@@ -262,8 +278,14 @@ export function PlatformCustomersPanel({
   const [invitationConfirmed,setInvitationConfirmed]=useState(false);
   const [sendingForm,setSendingForm]=useState(false);
   const outstanding=enrollments.find(item=>["PENDING","EXPIRED"].includes(item.status));
+  const enrollmentCompleted = enrollments.some(item => item.status === "COMPLETED");
+  const canInvite = enrollmentCustomer?.status === "PROSPECT" || enrollmentCustomer?.status === "ONBOARDING";
+  const enrolledStatusAction = enrollmentCustomer?.organizationId && enrollmentCompleted
+    ? customerStatusAction(enrollmentCustomer)
+    : null;
+
   async function sendInvitation(){
-    if(!enrollmentCustomer||busy||!canManage||!invitationConfirmed||Object.values(invitationDraft).some(v=>!v.trim()))return;
+    if(!enrollmentCustomer||busy||refreshRequired||!canManage||!canInvite||enrollmentCompleted||!invitationConfirmed||Object.values(invitationDraft).some(v=>!v.trim()))return;
     const customer=enrollmentCustomer;
     setBusy(true);setError(null);setNotice(null);
     try{
@@ -275,20 +297,26 @@ export function PlatformCustomersPanel({
     }catch(e){setSendingForm(false);setInvitationConfirmed(false);setError(e instanceof Error?e.message:"Invitation delivery could not be confirmed. Refresh history before retrying.");}
     finally{setBusy(false);}
   }
-  async function loadEnrollment(customer:CommercialCustomerAccount){
-    setSendingForm(false);setInvitationConfirmed(false);setInvitationDraft({firstName:"",lastName:"",email:"",reason:""});
+  async function loadEnrollment(customer: CommercialCustomerAccount, options?: { openInvite: boolean; reason?: string }) {
+    setSendingForm(false);setInvitationConfirmed(false);setInvitationDraft({firstName:"",lastName:"",email:"",reason:options?.reason ?? ""});
     setRevoking(null);setRevokeReason("");setRevokeConfirmed(false);
-    setBusy(true);setError(null);setNotice(null);setEnrollments([]);setEnrollmentCustomer(customer);
+    setBusy(true);setError(null);setEnrollments([]);setEnrollmentCustomerId(customer.id);
     try{
       const response=await fetch("/api/platform/customers/"+encodeURIComponent(customer.id)+"/administrator-enrollment",{cache:"no-store"});
       const payload=await response.json();
       if(!response.ok||!Array.isArray(payload.data))throw new Error("Enrollment history could not be loaded.");
       setEnrollments(payload.data);
-    }catch{setEnrollmentCustomer(null);setError("Enrollment history could not be loaded.");}
+      if (options?.openInvite && (customer.status === "PROSPECT" || customer.status === "ONBOARDING") &&
+        !payload.data.some((item: { status: string }) => ["PENDING", "EXPIRED", "COMPLETED"].includes(item.status))) {
+        setSendingForm(true);
+      }
+    }catch{setEnrollmentCustomerId(null);setError("Enrollment history could not be loaded.");}
     finally{setBusy(false);}
   }
-  return <div className={styles.grid}>
-    {canManage&&!creating?<button type="button" disabled={busy||refreshRequired||statusId!==null||provisioning!==null||linking!==null||editing!==null} onClick={()=>{setDraft({accountCode:"",legalName:"",displayName:"",reason:""});setError(null);setNotice(null);setCreating(true);}}>Create customer prospect</button>:null}
+  return <div className={`${styles.grid} ${styles.customerGrid}`}>
+    {error && <div className={styles.error} role="alert">{error}</div>}
+    {notice && <div className={styles.notice} role="status">{notice}</div>}
+    {canManage&&!creating?<div className={styles.customerToolbar}><button className="primary-button" type="button" disabled={busy||refreshRequired||statusId!==null||provisioning!==null||linking!==null||editing!==null||enrollmentCustomer!==null} onClick={()=>{setDraft({accountCode:"",legalName:"",displayName:"",reason:""});setError(null);setNotice(null);setCreating(true);}}>Create customer prospect</button></div>:null}
     {creating&&canManage?<article className={styles.card}>
       <h3>Create customer prospect</h3>
       <p>This creates a commercial account only. Tenant provisioning and subscription activation are separate actions.</p>
@@ -298,7 +326,7 @@ export function PlatformCustomersPanel({
           <label>Legal name<input required maxLength={300} value={draft.legalName} onChange={e=>setDraft({...draft,legalName:e.target.value})}/></label>
           <label>Display name<input required maxLength={300} value={draft.displayName} onChange={e=>setDraft({...draft,displayName:e.target.value})}/></label>
           <label>Reason for creation<textarea required maxLength={1000} value={draft.reason} onChange={e=>setDraft({...draft,reason:e.target.value})}/></label>
-          <div><button type="submit">{busy?"Creating…":"Create prospect"}</button>{" "}<button type="button" onClick={()=>{setCreating(false);setError(null);}}>Cancel</button></div>
+          <div className={styles.toolbar}><button type="submit">{busy?"Creating…":"Create prospect"}</button>{" "}<button type="button" onClick={()=>{setCreating(false);setError(null);}}>Cancel</button></div>
         </fieldset>
       </form>
     </article>:null}
@@ -312,14 +340,18 @@ export function PlatformCustomersPanel({
       <p>Lead/source: {customer.leadSource||"Not set"}</p>
       <p>Contract: {customer.contractAt?new Date(customer.contractAt).toLocaleDateString():"Not set"} · Renewal: {customer.renewalAt?new Date(customer.renewalAt).toLocaleDateString():"Not set"}</p>
       <p>Onboarding charge: {money(customer.onboardingAmountCents)} · Discount: {discount(customer.discountBasisPoints)}</p>
-      <p>Plan, billing cadence, subscription amount, enabled modules, and subscription status remain governed in Subscriptions & entitlements rather than duplicated here.</p>
+      <p>Manage subscription terms in Subscriptions &amp; entitlements.</p>
       <PlatformCustomerOnboarding customerId={customer.id}
         onOpenSubscriptions={onOpenSubscriptions && (() => onOpenSubscriptions(customer.id))} />
-      {canManage&&customer.status!=="TERMINATED"?<button type="button" disabled={busy||refreshRequired||statusId!==null||provisioning!==null||linking!==null||creating||editing!==null} onClick={()=>editProfile(customer)}>Edit commercial profile</button>:null}
+      {canManage && <div className={styles.toolbar}>
+      {customer.status!=="TERMINATED"?<button type="button" disabled={busy||refreshRequired||statusId!==null||provisioning!==null||linking!==null||creating||editing!==null} onClick={()=>editProfile(customer)}>Edit commercial profile</button>:null}
       {canManage&&!customer.organizationId&&customer.status!=="TERMINATED"?<button type="button" disabled={busy||refreshRequired||statusId!==null||provisioning!==null||creating||editing!==null||linking!==null} onClick={()=>void openLink(customer)}>Link existing organization</button>:null}
       {canManage&&!customer.organizationId&&["PROSPECT","ONBOARDING"].includes(customer.status)?<button type="button" disabled={busy||refreshRequired||statusId!==null||creating||editing!==null||linking!==null||provisioning!==null} onClick={()=>openProvision(customer)}>Create laboratory organization</button>:null}
-      {canManage&&customer.organizationId?<button type="button" disabled={busy||statusId!==null||creating||editing!==null||linking!==null||provisioning!==null} onClick={()=>void loadEnrollment(customer)}>Administrator enrollment history</button>:null}
-      {canManage && action && statusId !== customer.id && (
+      {canManage&&customer.organizationId?<button type="button" disabled={busy||refreshRequired||statusId!==null||creating||editing!==null||linking!==null||provisioning!==null} onClick={()=>{
+        setNotice(null);
+        void loadEnrollment(customer, { openInvite: true });
+      }}>Administrator enrollment</button>:null}
+      {action && statusId !== customer.id && (
         <button type="button"
           disabled={busy || refreshRequired || statusId !== null || creating || editing !== null ||
             linking !== null || provisioning !== null || enrollmentCustomer !== null}
@@ -332,6 +364,7 @@ export function PlatformCustomersPanel({
           {action.label}
         </button>
       )}
+      </div>}
       {canManage && action && statusId === customer.id && (
         <form onSubmit={(event) => { event.preventDefault(); void updateCustomerStatus(customer); }}>
           <fieldset disabled={busy} style={{ display: "grid", gap: 12, border: 0, padding: 0 }}>
@@ -343,7 +376,7 @@ export function PlatformCustomersPanel({
               <textarea required maxLength={1000} value={statusReason}
                 onChange={(event) => setStatusReason(event.target.value)} />
             </label>
-            <div>
+            <div className={styles.toolbar}>
               <button type="submit" disabled={refreshRequired || !statusReason.trim()}>
                 {busy ? action.pendingLabel : action.confirmLabel}
               </button>{" "}
@@ -356,8 +389,8 @@ export function PlatformCustomersPanel({
     })}
     {enrollmentCustomer&&canManage?<article className={styles.card}>
       <h3>Administrator enrollment — {enrollmentCustomer.displayName}</h3>
-      {busy?<p role="status">Loading enrollment history…</p>:enrollments.length===0?<p>No administrator invitations recorded.</p>:<ul>{enrollments.map(item=><li key={item.id}><strong>{item.firstName} {item.lastName} — {item.status}</strong><p>{item.email}</p><p>Issued: {new Date(item.issuedAt).toLocaleString()} · Expires: {new Date(item.expiresAt).toLocaleString()}</p>{["PENDING","EXPIRED"].includes(item.status)&&<button type="button" disabled={busy||revoking!==null} onClick={()=>{setRevoking(item.id);setRevokeReason("");setRevokeConfirmed(false);setError(null);setNotice(null);}}>Revoke invitation</button>}{revoking===item.id&&<form onSubmit={event=>{event.preventDefault();void revokeInvitation();}}><fieldset disabled={busy} style={{display:"grid",gap:12,border:0,padding:0}}><label>Reason for revocation<textarea required maxLength={1000} value={revokeReason} onChange={event=>setRevokeReason(event.target.value)}/></label><label><input type="checkbox" required checked={revokeConfirmed} onChange={event=>setRevokeConfirmed(event.target.checked)}/> Invalidate this invitation permanently.</label><div><button type="submit" disabled={!revokeConfirmed||!revokeReason.trim()}>{busy?"Revoking…":"Confirm revocation"}</button>{" "}<button type="button" onClick={()=>{setRevoking(null);setRevokeReason("");setRevokeConfirmed(false);}}>Cancel</button></div></fieldset></form>}</li>)}</ul>}
-      {["PROSPECT","ONBOARDING"].includes(enrollmentCustomer.status)&&!enrollments.some(item=>item.status==="COMPLETED")&&!sendingForm&&<button type="button" disabled={busy||revoking!==null} onClick={()=>{setSendingForm(true);setInvitationConfirmed(false);setInvitationDraft({firstName:"",lastName:"",email:"",reason:""});setError(null);setNotice(null);}}>{outstanding?"Replace outstanding invitation":"Send administrator invitation"}</button>}
+      {busy?<p role="status">Loading enrollment history…</p>:enrollments.length===0?<p>No administrator invitations recorded.</p>:<ul>{enrollments.map(item=><li key={item.id}><strong>{item.firstName} {item.lastName} — {item.status}</strong><p>{item.email}</p><p>Issued: {new Date(item.issuedAt).toLocaleString()} · Expires: {new Date(item.expiresAt).toLocaleString()}</p>{["PENDING","EXPIRED"].includes(item.status)&&<button type="button" disabled={busy||revoking!==null} onClick={()=>{setRevoking(item.id);setRevokeReason("");setRevokeConfirmed(false);setError(null);setNotice(null);}}>Revoke invitation</button>}{revoking===item.id&&<form onSubmit={event=>{event.preventDefault();void revokeInvitation();}}><fieldset disabled={busy} style={{display:"grid",gap:12,border:0,padding:0}}><label>Reason for revocation<textarea required maxLength={1000} value={revokeReason} onChange={event=>setRevokeReason(event.target.value)}/></label><label><input type="checkbox" required checked={revokeConfirmed} onChange={event=>setRevokeConfirmed(event.target.checked)}/> Invalidate this invitation permanently.</label><div className={styles.toolbar}><button type="submit" disabled={!revokeConfirmed||!revokeReason.trim()}>{busy?"Revoking…":"Confirm revocation"}</button>{" "}<button type="button" onClick={()=>{setRevoking(null);setRevokeReason("");setRevokeConfirmed(false);}}>Cancel</button></div></fieldset></form>}</li>)}</ul>}
+      {!sendingForm && canInvite && !enrollmentCompleted && <div className={styles.toolbar}><button type="button" disabled={busy||refreshRequired||revoking!==null} onClick={()=>{setSendingForm(true);setInvitationConfirmed(false);setInvitationDraft({firstName:"",lastName:"",email:"",reason:""});setError(null);setNotice(null);}}>{outstanding?"Replace outstanding invitation":"Send administrator invitation"}</button></div>}
       {sendingForm&&<form onSubmit={event=>{event.preventDefault();void sendInvitation();}}><fieldset disabled={busy} style={{display:"grid",gap:12,border:0,padding:0}}>
         <p>Delivery requires configured email service and an allowed recipient. {outstanding?"The existing invitation will be invalidated before the new email is sent.":""}</p>
         <label>First name<input required maxLength={120} value={invitationDraft.firstName} onChange={event=>{setInvitationDraft({...invitationDraft,firstName:event.target.value});setInvitationConfirmed(false);}}/></label>
@@ -365,20 +398,32 @@ export function PlatformCustomersPanel({
         <label>Email<input type="email" required maxLength={320} value={invitationDraft.email} onChange={event=>{setInvitationDraft({...invitationDraft,email:event.target.value});setInvitationConfirmed(false);}}/></label>
         <label>Reason<textarea required maxLength={1000} value={invitationDraft.reason} onChange={event=>setInvitationDraft({...invitationDraft,reason:event.target.value})}/></label>
         <label><input type="checkbox" required checked={invitationConfirmed} onChange={event=>setInvitationConfirmed(event.target.checked)}/> I verified the recipient and authorize {outstanding?"replacement and delivery":"invitation delivery"}.</label>
-        <div><button type="submit" disabled={!invitationConfirmed}>{busy?"Sending…":"Confirm and send"}</button>{" "}<button type="button" onClick={()=>{setSendingForm(false);setInvitationConfirmed(false);}}>Cancel</button></div>
+        <div className={styles.toolbar}><button type="submit" disabled={refreshRequired||!invitationConfirmed}>{busy?"Sending…":"Confirm and send"}</button>{" "}<button type="button" onClick={()=>{setSendingForm(false);setInvitationConfirmed(false);}}>Cancel</button></div>
       </fieldset></form>}
-      <button type="button" disabled={busy} onClick={()=>void loadEnrollment(enrollmentCustomer)}>Refresh history</button>{" "}<button type="button" disabled={busy} onClick={()=>{setEnrollmentCustomer(null);setEnrollments([]);setRevoking(null);setRevokeReason("");setRevokeConfirmed(false);}}>Close</button>
+      <div className={styles.toolbar}>
+      {enrolledStatusAction && <button type="button" disabled={busy || refreshRequired} onClick={() => {
+        setStatusDraft({ id: enrollmentCustomer.id, status: enrollmentCustomer.status, enrolled: true });
+        setStatusReason("");
+        setEnrollmentCustomerId(null);
+        setError(null);
+        setNotice(null);
+      }}>{enrolledStatusAction.toStatus === "ONBOARDING" ? "Continue to activation" : enrolledStatusAction.label}</button>}
+      <button type="button" disabled={busy} onClick={()=>{
+        setNotice(null);
+        void loadEnrollment(enrollmentCustomer);
+      }}>Refresh history</button>{" "}<button type="button" disabled={busy} onClick={()=>{setEnrollmentCustomerId(null);setEnrollments([]);setRevoking(null);setRevokeReason("");setRevokeConfirmed(false);}}>Close</button>
+      </div>
     </article>:null}
     {provisioning&&canManage?<article className={styles.card}>
       <h3>Create laboratory organization — {provisioning.displayName}</h3>
       <p>The organization will use the customer&apos;s legal and display names, remain inactive, and be permanently linked to this account. Administrator setup and activation are separate steps.</p>
       <form onSubmit={e=>{e.preventDefault();void provision();}}>
         <fieldset disabled={busy||refreshRequired} style={{display:"grid",gap:12,border:0,padding:0}}>
-          <label>Organization login code<input required minLength={3} maxLength={63} pattern="[a-z0-9][a-z0-9\\-]{2,62}" value={tenantCode} onChange={e=>{setTenantCode(e.target.value);setTenantConfirmed(false);}}/></label>
+          <label>Organization login code<input required minLength={3} maxLength={63} pattern={"[a-z0-9][a-z0-9\\-]{2,62}"} value={tenantCode} onChange={e=>{setTenantCode(e.target.value);setTenantConfirmed(false);}} onBlur={e=>setTenantCode(e.target.value.trim())}/></label>
           <p>Use lowercase letters, numbers and hyphens. This code identifies the laboratory at sign-in.</p>
           <label>Reason for provisioning<textarea required maxLength={1000} value={tenantReason} onChange={e=>setTenantReason(e.target.value)}/></label>
           <label><input type="checkbox" required checked={tenantConfirmed} onChange={e=>setTenantConfirmed(e.target.checked)}/> I verified the customer and login code and authorize creation of an inactive organization.</label>
-          <div><button type="submit" disabled={!tenantConfirmed||!tenantReason.trim()||!tenantCode}>{busy?"Creating…":"Create inactive organization"}</button>{" "}<button type="button" onClick={()=>{setProvisioning(null);setError(null);}}>Cancel</button></div>
+          <div className={styles.toolbar}><button type="submit" disabled={!tenantConfirmed||!tenantReason.trim()||!tenantCode}>{busy?"Creating…":"Create inactive organization"}</button>{" "}<button type="button" onClick={()=>{setProvisioning(null);setError(null);}}>Cancel</button></div>
         </fieldset>
       </form>
     </article>:null}
@@ -391,7 +436,7 @@ export function PlatformCustomersPanel({
           {choices.length===0?<p>No active unbound organizations are available.</p>:null}
           <label>Reason for linking<textarea required maxLength={1000} value={linkReason} onChange={e=>setLinkReason(e.target.value)}/></label>
           <label><input type="checkbox" required checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I verified the organization and understand the binding cannot be reassigned.</label>
-          <div><button type="submit" disabled={!organizationId||!confirmed||!linkReason.trim()}>{busy?"Linking…":"Link organization"}</button>{" "}<button type="button" onClick={()=>{setLinking(null);setError(null);}}>Cancel</button></div>
+          <div className={styles.toolbar}><button type="submit" disabled={!organizationId||!confirmed||!linkReason.trim()}>{busy?"Linking…":"Link organization"}</button>{" "}<button type="button" onClick={()=>{setLinking(null);setError(null);}}>Cancel</button></div>
         </fieldset>
       </form>
     </article>:null}
@@ -405,12 +450,10 @@ export function PlatformCustomersPanel({
           <label>Onboarding charge (USD)<input inputMode="decimal" value={form.onboarding} onChange={e=>setForm({...form,onboarding:e.target.value})}/></label>
           <label>Discount (%)<input inputMode="decimal" value={form.discount} onChange={e=>setForm({...form,discount:e.target.value})}/></label>
           <label>Reason for updating customer commercial profile<textarea required maxLength={1000} value={form.reason} onChange={e=>setForm({...form,reason:e.target.value})}/></label>
-          <div><button type="submit" disabled={busy}>{busy?"Saving…":"Save commercial profile"}</button>{" "}<button type="button" onClick={()=>{setEditing(null);setError(null);}}>Cancel</button></div>
+          <div className={styles.toolbar}><button type="submit" disabled={busy}>{busy?"Saving…":"Save commercial profile"}</button>{" "}<button type="button" onClick={()=>{setEditing(null);setError(null);}}>Cancel</button></div>
         </fieldset>
       </form>
     </article>:null}
-    {error?<div className={styles.error} role="alert">{error}</div>:null}
-    {notice?<div className={styles.notice} role="status">{notice}</div>:null}
     {refreshRequired && (
       <button type="button" disabled={busy} onClick={() => void refreshCustomerAccounts()}>
         Refresh customer accounts
