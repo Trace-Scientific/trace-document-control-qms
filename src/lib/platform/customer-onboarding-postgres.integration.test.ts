@@ -11,6 +11,12 @@ import { GET as clientBilling } from "@/app/api/billing/subscription/route";
 import { POST as administer } from "@/app/api/admin/commands/route";
 import { PUT as saveBillingContacts } from "@/app/api/billing/contacts/route";
 import { POST as submitQaPlan } from "@/app/api/qa/plans/route";
+import { GET as readQaPlan } from "@/app/api/qa/plans/[planId]/route";
+import { POST as createQaIndicator } from "@/app/api/qa/plans/[planId]/indicators/route";
+import { GET as listQaMeasurements, POST as recordQaMeasurement } from "@/app/api/qa/indicators/[indicatorId]/measurements/route";
+import { GET as readQaSchedule } from "@/app/api/qa/indicators/[indicatorId]/schedule/route";
+import { POST as reviewQaObjective } from "@/app/api/qa/plans/[planId]/objectives/[objectiveId]/review/route";
+import { POST as escalateQaMeasurement } from "@/app/api/qa/measurements/[measurementId]/quality-event/route";
 import { tenantRolePresets } from "@/lib/security/tenant-role-presets";
 import { POST as login } from "@/app/api/auth/login/route";
 import { POST as createCustomer } from "@/app/api/platform/customers/route";
@@ -324,20 +330,36 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
       await readQaCapabilities(request("/api/qa/capabilities", administratorSession)), 200,
     );
     const ownerUserId = adminCapabilities.userId;
+    const annualPlan = await dataFrom<{ id: string }>(await submitQaPlan(request(qaPath, administratorSession, {
+      operation: "create", input: {
+        planNumber: "QA-UAT-ANNUAL", title: "Synthetic annual QA plan", periodStart: "2025-01-01",
+        periodEnd: "2025-12-31", periodType: "ANNUAL", ownerUserId,
+      },
+    })), 201);
     const qaPlan = await dataFrom<{ id: string }>(await submitQaPlan(request(qaPath, administratorSession, {
       operation: "create", input: {
-        planNumber: "QA-DELEGATE-01", title: "Synthetic QA plan", periodStart: "2026-12-01",
-        periodEnd: "2026-12-31", periodType: "MONTHLY", ownerUserId,
+        planNumber: "QA-DELEGATE-01", title: "Synthetic QA plan", periodStart: "2025-12-01",
+        periodEnd: "2025-12-31", periodType: "MONTHLY", ownerUserId, annualPlanId: annualPlan.id,
       },
     })), 201);
-    const objective = await dataFrom<{ lockVersion: number }>(await submitQaPlan(request(qaPath, administratorSession, {
+    const objective = await dataFrom<{ id: string; lockVersion: number }>(await submitQaPlan(request(qaPath, administratorSession, {
       operation: "add-objective", planId: qaPlan.id, input: {
         title: "Verify QA setup", description: "Synthetic objective", phase: "SYSTEM", ownerUserId,
-        reviewDueOn: "2026-12-30", expectedLockVersion: 0,
+        reviewDueOn: "2025-12-30", expectedLockVersion: 0,
       },
     })), 201);
+    const planPath = `${qaPath}/${qaPlan.id}`;
+    const planParams = { params: Promise.resolve({ planId: qaPlan.id }) };
+    const indicator = await dataFrom<{ id: string; lockVersion: number }>(await createQaIndicator(
+      request(`${planPath}/indicators`, administratorSession, {
+        indicatorNumber: "QA-UAT-COUNT", title: "Track exceptions", description: "Monthly exception count",
+        phase: "SYSTEM", ownerUserId, frequency: "MONTHLY", measurementType: "COUNT",
+        numeratorDefinition: "Exceptions", denominatorDefinition: null, direction: "LOWER_IS_BETTER",
+        target: 1, warningThreshold: 3, expectedLockVersion: objective.lockVersion,
+      }), planParams,
+    ), 201);
     const submittedQa = await dataFrom<{ lockVersion: number }>(await submitQaPlan(request(qaPath, administratorSession, {
-      operation: "transition", planId: qaPlan.id, input: { action: "SUBMIT", expectedLockVersion: objective.lockVersion, reason },
+      operation: "transition", planId: qaPlan.id, input: { action: "SUBMIT", expectedLockVersion: indicator.lockVersion, reason },
     })), 200);
     const approve = (actorSession?: string) => submitQaPlan(request(qaPath, actorSession, {
       operation: "transition", planId: qaPlan.id, input: { action: "APPROVE", expectedLockVersion: submittedQa.lockVersion, reason },
@@ -345,10 +367,51 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
     expect((await approve(administratorSession)).status).toBe(403);
     expect(await dataFrom(await approve(delegateSession), 200)).toMatchObject({ status: "APPROVED" });
 
+    const detail = () => readQaPlan(request(planPath, administratorSession), planParams);
+    expect(await dataFrom(await detail(), 200)).toMatchObject({
+      annualPlanId: annualPlan.id, status: "APPROVED",
+      objectives: [{ id: objective.id, reviewStatus: "OVERDUE" }],
+    });
+    const indicatorPath = `/api/qa/indicators/${indicator.id}`;
+    const indicatorParams = { params: Promise.resolve({ indicatorId: indicator.id }) };
+    const schedule = () => readQaSchedule(request(`${indicatorPath}/schedule?year=2025`, administratorSession), indicatorParams);
+    expect(await dataFrom(await schedule(), 200)).toMatchObject({ windows: [{ status: "OVERDUE" }] });
+
+    const measure = (actorSession?: string) => recordQaMeasurement(
+      request(`${indicatorPath}/measurements`, actorSession, {
+        periodStart: "2025-12-01", periodEnd: "2025-12-31", numerator: 5, denominator: null,
+        sourceNote: "Synthetic monthly measurement",
+      }), indicatorParams,
+    );
+    expect((await measure(delegateSession)).status).toBe(403);
+    const measurement = await dataFrom<{ id: string; classification: string }>(await measure(administratorSession), 201);
+    expect(measurement.classification).toBe("OUTSIDE_LIMIT");
+    expect(await dataFrom(await schedule(), 200)).toMatchObject({ windows: [{ status: "RECORDED", missingDays: 0 }] });
+
+    const reviewPath = `${planPath}/objectives/${objective.id}/review`;
+    const reviewParams = { params: Promise.resolve({ planId: qaPlan.id, objectiveId: objective.id }) };
+    const review = (actorSession?: string) => reviewQaObjective(request(reviewPath, actorSession, { notes: reason }), reviewParams);
+    expect((await review(delegateSession)).status).toBe(403);
+    expect(await dataFrom(await review(administratorSession), 201)).toMatchObject({ created: true });
+    expect(await dataFrom(await detail(), 200)).toMatchObject({
+      objectives: [{ id: objective.id, reviewStatus: "REVIEWED", review: { notes: reason } }],
+    });
+
+    const escalate = () => escalateQaMeasurement(
+      request(`/api/qa/measurements/${measurement.id}/quality-event`, administratorSession, { severity: "MEDIUM", reason }),
+      { params: Promise.resolve({ measurementId: measurement.id }) },
+    );
+    const event = await dataFrom<{ eventId: string }>(await escalate(), 201);
+    expect(await dataFrom(await escalate(), 200)).toMatchObject({ eventId: event.eventId, created: false });
+    expect(await dataFrom(await listQaMeasurements(request(`${indicatorPath}/measurements`, administratorSession), indicatorParams), 200))
+      .toMatchObject([{ id: measurement.id, qualityEvent: { id: event.eventId } }]);
+
     await catalog.transitionSubscription(context, {
       subscriptionId: currentContract.id, toStatus: "SUSPENDED", expectedLockVersion: currentContract.lockVersion, reason,
     });
     await checkModuleAccess(403);
+    expect((await detail()).status).toBe(403);
+    expect((await schedule()).status).toBe(403);
 
     const packageVersion = await catalog.createPlanVersion(context, { planId: plan.id, reason });
     const packagePath = `/api/platform/catalog/plan-versions/${packageVersion.id}/commercial-terms`;
