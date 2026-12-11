@@ -4,9 +4,8 @@ import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import styles from "./page.module.css";
 
-export function LoginForm({ environmentLabel }: { environmentLabel?: string }) {
+export function LoginForm({ environmentLabel, platformLogin = false }: { environmentLabel?: string; platformLogin?: boolean }) {
   const router = useRouter();
-  const [platformLogin, setPlatformLogin] = useState(false);
   const [recovering, setRecovering] = useState(false);
   const [recoveryNotice, setRecoveryNotice] = useState("");
   const [error, setError] = useState("");
@@ -21,7 +20,7 @@ export function LoginForm({ environmentLabel }: { environmentLabel?: string }) {
     if (submitting) return;
     const form = new FormData(event.currentTarget);
     const organizationCode = platformLogin ? "trace-qms" : String(form.get("organizationCode") ?? "").trim().toLowerCase();
-    if (!platformLogin && organizationCode === "trace-qms") return setError("Use Platform administrator login instead.");
+    if (!platformLogin && organizationCode === "trace-qms") return setError("Invalid laboratory organization code.");
     const target = platformLogin ? "/platform" : "/";
     setDestination(target);
     setSubmitting(true);
@@ -91,7 +90,7 @@ export function LoginForm({ environmentLabel }: { environmentLabel?: string }) {
     setError("");
     setRecoveryNotice("");
     const organizationCode = platformLogin ? "trace-qms" : String(form.get("organizationCode") ?? "").trim().toLowerCase();
-    if (!platformLogin && organizationCode === "trace-qms") { setSubmitting(false); return setError("Use Platform administrator login instead."); }
+    if (!platformLogin && organizationCode === "trace-qms") { setSubmitting(false); return setError("Invalid laboratory organization code."); }
     try {
       const response = await fetch("/api/auth/password-reset/request", {
         method: "POST", cache: "no-store", headers: { "content-type": "application/json" },
@@ -151,7 +150,6 @@ export function LoginForm({ environmentLabel }: { environmentLabel?: string }) {
       {error && <p className={styles.error} role="alert">{error}</p>}
       <button type="submit" disabled={submitting}>{submitting ? "Signing in…" : "Log in securely"}</button>
       <button type="button" disabled={submitting} onClick={() => { setError(""); setRecovering(true); }}>Forgot password?</button>
-      <button type="button" disabled={submitting} onClick={() => { setPlatformLogin(current => !current); setError(""); setShowPassword(false); }}> {platformLogin ? "Return to laboratory login" : "Platform administrator login"} </button>
       {environmentLabel && <small className={styles.previewNote}>{environmentLabel} · Synthetic data only</small>}
     </form>
   );
