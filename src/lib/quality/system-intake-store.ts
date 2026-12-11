@@ -42,7 +42,7 @@ export class PrismaQualityEventSystemIntakeStore {
       const eventNumber=`QE-${input.discoveredAt.getUTCFullYear()}-${String(sequence).padStart(6,"0")}`;
       const rows=await tx.$queryRaw<QualityEventRecord[]>(Prisma.sql`
         INSERT INTO "QualityEvent" ("organizationId","eventNumber","type","severity","source","summary","description","discoveredAt","reportedByUserId","ownerUserId","dueAt")
-        VALUES (${input.organizationId}::uuid,${eventNumber},${input.type}::"QualityEventType",${input.severity}::"QualityEventSeverity",'SYSTEM',${input.summary},${input.description},${input.discoveredAt},${input.reportedByUserId}::uuid,${input.ownerUserId}::uuid,${input.dueAt}) RETURNING *
+        VALUES (${input.organizationId}::uuid,${eventNumber},${input.type}::"QualityEventType",${input.severity}::"QualityEventSeverity",'SYSTEM',${input.summary},${input.description},${input.discoveredAt},${input.reportedByUserId}::uuid,${input.ownerUserId}::uuid,${input.dueAt?.toISOString().slice(0, 10) ?? null}::date) RETURNING *
       `);
       const event=rows[0];
       if(!event) throw new QualityEventValidationError("System quality event could not be created");

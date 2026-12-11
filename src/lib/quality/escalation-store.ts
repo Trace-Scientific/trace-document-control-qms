@@ -13,13 +13,14 @@ type OverdueEvent = {
 
 export class PrismaQualityEventEscalationStore {
   async notifyAllOverdue(now: Date) {
+    const today = now.toISOString().slice(0, 10);
     const rows = await db.$queryRaw<OverdueEvent[]>(Prisma.sql`
       SELECT "id", "organizationId", "eventNumber", "ownerUserId", "dueAt",
-             GREATEST(1, FLOOR(EXTRACT(EPOCH FROM (${now}::timestamptz - "dueAt"::timestamptz)) / 86400))::int AS "overdueDays"
+             (${today}::date - "dueAt") AS "overdueDays"
       FROM "QualityEvent"
       WHERE "status" <> 'CLOSED'
         AND "dueAt" IS NOT NULL
-        AND "dueAt" < ${now}::date
+        AND "dueAt" < ${today}::date
       ORDER BY "dueAt" ASC
     `);
 
