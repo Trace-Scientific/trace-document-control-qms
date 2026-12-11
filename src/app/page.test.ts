@@ -4,12 +4,13 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { hashOpaqueToken } from "@/lib/security/crypto";
 import HomePage from "./page";
 
-const { getCookie, findSession, findEmployee, billingQuery, transaction } = vi.hoisted(() => ({
+const { getCookie, findSession, findEmployee, billingQuery, transaction, resolveEntitlement } = vi.hoisted(() => ({
   getCookie: vi.fn(),
   findSession: vi.fn(),
   findEmployee: vi.fn(),
   billingQuery: vi.fn(),
   transaction: vi.fn(),
+  resolveEntitlement: vi.fn(),
 }));
 
 vi.mock("next/headers", () => ({ cookies: async () => ({ get: getCookie }) }));
@@ -18,14 +19,17 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ replace: vi.fn(), refresh: vi.fn() }),
 }));
 vi.mock("@/lib/db", () => ({ db: { session: { findUnique: findSession }, $queryRaw: findEmployee, $transaction: transaction } }));
+vi.mock("@/lib/platform/subscriptions", () => ({ resolveCustomerEntitlement: resolveEntitlement }));
 vi.mock("@/components/document-control-dashboard", () => ({
-  DocumentControlDashboard: ({ trainingHome, operationalWorkspaces, personalActions, canOpenBilling }: {
+  DocumentControlDashboard: ({ trainingHome, operationalWorkspaces, personalActions, canOpenBilling, canOpenQa }: {
     trainingHome?: boolean;
     operationalWorkspaces: ReactNode;
     personalActions: ReactNode;
     canOpenBilling?: boolean;
+    canOpenQa?: boolean;
   }) => trainingHome ? operationalWorkspaces : React.createElement(React.Fragment, null,
     React.createElement("h1", null, "Documents"),
+    canOpenQa && React.createElement("a", { href: "/qa" }, "Quality assurance"),
     canOpenBilling && React.createElement("a", { href: "/billing" }, "Billing & subscription"),
     personalActions && React.createElement("nav", { "aria-label": "Personal assignments" }, personalActions)),
 }));
@@ -121,6 +125,31 @@ it("offers the billing link only for a laboratory session with a persisted, elig
   expect(transaction).not.toHaveBeenCalled();
 });
 
+it.each([
+  { scope: "LABORATORY", licensed: true, organizationGrant: true, visible: true },
+  { scope: "LABORATORY", licensed: false, organizationGrant: true, visible: false },
+  { scope: "LABORATORY", licensed: true, organizationGrant: false, visible: false },
+  { scope: "PLATFORM", licensed: true, organizationGrant: true, visible: false },
+])("gates QA navigation for $scope sessions (licensed=$licensed, organization grant=$organizationGrant)", async ({
+  scope, licensed, organizationGrant, visible,
+}) => {
+  findSession.mockResolvedValue({
+    ...session, scope,
+    user: { ...session.user, roles: [{ role: { permissions: [{ permission: { key: "qa.read" } }] } }] },
+  });
+  resolveEntitlement.mockImplementation(async (_organizationId, module) => ({
+    entitled: module === "quality_events" && licensed,
+  }));
+  findEmployee.mockImplementation(async (sql: TemplateStringsArray) => {
+    const query = sql.join("");
+    if (query.includes('"CustomerAccount"')) return [{ id: "customer" }];
+    if (query.includes("p.key='qa.read'") && organizationGrant) return [{ id: userId }];
+    return [];
+  });
+  const markup = renderToStaticMarkup(await HomePage({ searchParams: Promise.resolve({}) }));
+  expect(markup.includes('href="/qa"')).toBe(visible);
+});
+
 it("renders training with account controls and excludes the document dashboard", async () => {
   const { DocumentControlDashboard } = await vi.importActual<typeof import("@/components/document-control-dashboard")>(
     "@/components/document-control-dashboard",
@@ -160,4 +189,14 @@ it("places the billing link once in the dashboard sidebar", async () => {
   const sidebar = markup.slice(markup.indexOf("<aside"), markup.indexOf("</aside>"));
   expect(sidebar).toContain('href="/billing"');
   expect(markup.match(/href="\/billing"/g)).toHaveLength(1);
+});
+
+it("places the authorized QA link once in the main dashboard navigation", async () => {
+  const { DocumentControlDashboard } = await vi.importActual<typeof import("@/components/document-control-dashboard")>(
+    "@/components/document-control-dashboard",
+  );
+  const markup = renderToStaticMarkup(React.createElement(DocumentControlDashboard, { canOpenQa: true }));
+  const navigation = markup.slice(markup.indexOf('<nav aria-label="Primary navigation">'), markup.indexOf("</nav>"));
+  expect(navigation).toContain('href="/qa"');
+  expect(markup.match(/href="\/qa"/g)).toHaveLength(1);
 });

@@ -144,7 +144,8 @@ nav {
   display: grid;
   gap: 4px;
 }
-nav button {
+nav button,
+.sidebar-nav-link {
   display: flex;
   align-items: center;
   gap: 12px;
@@ -155,10 +156,13 @@ nav button {
   color: #9fb0c6;
   background: transparent;
   text-align: left;
+  text-decoration: none;
   font-weight: 600;
   font-size: 12px;
 }
-nav button:hover {
+nav button:hover,
+.sidebar-nav-link:hover,
+.sidebar-nav-link:focus-visible {
   background: rgba(255, 255, 255, 0.05);
   color: white;
 }

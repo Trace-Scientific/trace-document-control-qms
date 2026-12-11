@@ -98,7 +98,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
     </>;
   }
   const canOpenBilling = await canOpenClientBilling(session, permissionKeys);
-  const qaGrants = permissionKeys.includes("qa.read") ? await db.$queryRaw<Array<{id:string}>>`
+  const qaGrants = session.scope === "LABORATORY" && permissionKeys.includes("qa.read") ? await db.$queryRaw<Array<{id:string}>>`
     SELECT u.id FROM "User" u JOIN "Organization" o ON o.id=u."organizationId"
     JOIN "UserRole" ur ON ur."organizationId"=u."organizationId" AND ur."userId"=u.id
     JOIN "RolePermission" rp ON rp."roleId"=ur."roleId"
@@ -347,10 +347,10 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   return (
     <>
       {securityNavigation}
-      {qaGrants.length===1 && <nav aria-label="Quality assurance" className="client-billing-navigation"><a href="/qa">Quality Assurance Program</a></nav>}
       <DocumentControlDashboard
         developmentPreview={developmentPreview}
         canOpenBilling={canOpenBilling}
+        canOpenQa={qaGrants.length === 1}
         canReadManagementReviews={canReadManagementReviews}
         personalActions={(
           session.scope === "LABORATORY" && (employee || visibility.acknowledgments || canReadManagementReviews)

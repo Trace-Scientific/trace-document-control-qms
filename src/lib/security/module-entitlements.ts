@@ -4,7 +4,7 @@ export function moduleForPermission(permission: string): string | undefined {
   if (["equipment.", "lab_test.", "inventory."].some(prefix => permission.startsWith(prefix))) {
     return "laboratory_operations";
   }
-  if (["qa.", "management_review.", "audit.", "accreditation.", "quality_event."].some(prefix => permission.startsWith(prefix))) {
+  if (["qa.", "management_review.", "audit.", "accreditation.", "requirement_evidence.", "quality_event."].some(prefix => permission.startsWith(prefix))) {
     return "quality_events";
   }
   if (permission.startsWith("document.")) return "document_control";

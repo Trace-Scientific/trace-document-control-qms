@@ -1,14 +1,20 @@
 import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { hashOpaqueToken } from "@/lib/security/crypto";
 import type { AuthorizationContext } from "@/lib/security/authorization";
 import { GET, POST } from "./route";
 
 const mocks = vi.hoisted(() => ({
+  findSession: vi.fn(), refreshSession: vi.fn(), query: vi.fn(), resolveEntitlement: vi.fn(),
   authenticate: vi.fn(), assess: vi.fn(), coverage: vi.fn(), detail: vi.fn(), report: vi.fn(),
 }));
 vi.mock("@/lib/security/authenticated-request", () => ({
   authenticateRequest: mocks.authenticate, AuthenticationRequiredError: class extends Error {},
 }));
+vi.mock("@/lib/db", () => ({
+  db: { session: { findUnique: mocks.findSession, updateMany: mocks.refreshSession }, $queryRaw: mocks.query },
+}));
+vi.mock("@/lib/platform/subscriptions", () => ({ resolveCustomerEntitlement: mocks.resolveEntitlement }));
 vi.mock("@/lib/audits/requirement-evidence", () => ({
   RequirementEvidenceError: class extends Error {},
   RequirementEvidenceService: class {
@@ -48,6 +54,48 @@ describe("accreditation requirement evidence", () => {
     authorize("accreditation.read");
     expect((await GET(new NextRequest(endpoint + "?requirementId=" + requirementId))).status).toBe(403);
     expect(mocks.detail).not.toHaveBeenCalled();
+  });
+
+  it("requires the Quality Events entitlement for direct evidence requests from linked customers", async () => {
+    const { authenticateRequest } = await vi.importActual<typeof import("@/lib/security/authenticated-request")>(
+      "@/lib/security/authenticated-request",
+    );
+    mocks.authenticate.mockImplementation(authenticateRequest);
+    const token = "synthetic-accreditation-session";
+    const userId = "20000000-0000-4000-8000-000000000004";
+    const roleId = "20000000-0000-4000-8000-000000000005";
+    mocks.findSession.mockResolvedValue({
+      id: "synthetic-session", userId, organizationId, scope: "LABORATORY", tokenHash: hashOpaqueToken(token),
+      idleExpiresAt: new Date("2099-01-01"), absoluteExpiresAt: new Date("2099-01-01"), revokedAt: null,
+      user: { status: "ACTIVE", roles: [{
+        roleId, role: { permissions: ["requirement_evidence.read", "requirement_evidence.manage"]
+          .map(key => ({ permission: { key } })) },
+      }] },
+    });
+    mocks.refreshSession.mockResolvedValue({ count: 1 });
+    mocks.query.mockImplementation(async ({ strings }) => strings.join("").includes('"CustomerAccount"')
+      ? [{ id: "linked-customer" }]
+      : [{ roleId, scopeType: "ORGANIZATION", scopeId: null }]);
+    mocks.resolveEntitlement.mockResolvedValue({ entitled: false });
+    const read = new NextRequest(`${endpoint}?requirementId=${requirementId}`, {
+      headers: { Cookie: `qms_session=${token}` },
+    });
+    const write = new NextRequest(endpoint, {
+      method: "POST", headers: { "Content-Type": "application/json", Cookie: `qms_session=${token}` },
+      body: JSON.stringify({ operation: "assess-requirement", accreditationRequirementId: requirementId,
+        outcome: "COMPLIANT", rationale: "Synthetic reason" }),
+    });
+
+    expect((await GET(read)).status).toBe(403);
+    expect((await POST(write)).status).toBe(403);
+    expect(mocks.detail).not.toHaveBeenCalled();
+    expect(mocks.assess).not.toHaveBeenCalled();
+    expect(mocks.resolveEntitlement).toHaveBeenCalledWith(organizationId, "quality_events", expect.any(Date));
+
+    mocks.resolveEntitlement.mockResolvedValue({ entitled: true });
+    mocks.detail.mockResolvedValue({ id: requirementId });
+    expect((await GET(read)).status).toBe(200);
+    expect(mocks.detail).toHaveBeenCalledWith(expect.objectContaining({ organizationId }), requirementId);
   });
 
   it("requires both evidence read access and export permission for the CSV", async () => {

@@ -17,7 +17,7 @@ describe("commercial module permission filtering", () => {
   it.each(["inventory.read", "inventory.manage"])("maps %s to laboratory operations", permission => {
     expect(moduleForPermission(permission)).toBe("laboratory_operations");
   });
-  it.each(["qa.read", "qa.approve", "management_review.manage", "audit.manage", "accreditation.manage", "quality_event.read", "quality_event.manage"])(
+  it.each(["qa.read", "qa.approve", "management_review.manage", "audit.manage", "accreditation.manage", "requirement_evidence.read", "requirement_evidence.manage", "quality_event.read", "quality_event.manage"])(
     "maps %s to quality events", permission => {
       expect(moduleForPermission(permission)).toBe("quality_events");
     },

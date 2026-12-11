@@ -285,8 +285,9 @@ export function DocumentControlDashboard({
   personalActions,
   canReadManagementReviews = false,
   canOpenBilling = false,
+  canOpenQa = false,
 }: Readonly<{ developmentPreview?: boolean; trainingHome?: boolean; operationalWorkspaces?: ReactNode; personalActions?: ReactNode;
-  canReadManagementReviews?: boolean; canOpenBilling?: boolean }>) {
+  canReadManagementReviews?: boolean; canOpenBilling?: boolean; canOpenQa?: boolean }>) {
   const router = useRouter();
   const [documents, setDocuments] = useState(initialDocuments),
     [documentTypes, setDocumentTypes] = useState<DocumentTypeOption[]>([]),
@@ -991,6 +992,10 @@ export function DocumentControlDashboard({
               {item.label === "Review queue" && overdue > 0 && <b>{overdue}</b>}
             </button>
           ))}
+          {canOpenQa && <a className="sidebar-nav-link" href="/qa">
+            <Icon name="chart" />
+            <span>Quality assurance</span>
+          </a>}
         </nav>}
         <div className="sidebar-foot">
           {canOpenBilling && <a className="sidebar-billing-link" href="/billing">Billing &amp; subscription</a>}
