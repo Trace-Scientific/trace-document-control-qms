@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { PlatformControlledUserManualPanel } from "./platform-controlled-user-manual-panel";
 import { PlatformReviewedHelpBaselinePanel } from "./platform-reviewed-help-baseline-panel";
@@ -42,6 +41,20 @@ function canSee(section: SectionDefinition, permissions: readonly PlatformPermis
 function PhaseBadge({ phase }: { phase: SectionDefinition["phase"] }) { return <span className={styles.badge}>{phase === "available" ? "Available" : phase === "foundation" ? "Foundation" : "Planned"}</span>; }
 
 export function PlatformAdministrationShell() {
+  const [signingOut, setSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState("");
+  async function signOut() {
+    setSigningOut(true);
+    setSignOutError("");
+    try {
+      const response = await fetch("/api/auth/logout", { method: "POST", cache: "no-store" });
+      if (!response.ok) throw new Error("Sign out failed.");
+      window.location.replace("/platform/login");
+    } catch {
+      setSignOutError("Unable to sign out. Please try again.");
+      setSigningOut(false);
+    }
+  }
   const [context, setContext] = useState<PlatformContextPayload | null>(null);
   const [contextError, setContextError] = useState<string | null>(null);
   const [activeSection, setActiveSection] = useState<SectionId>("overview");
@@ -84,7 +97,7 @@ export function PlatformAdministrationShell() {
     }
   }, [activeSection, subscriptionCustomerId]);
 
-  if (contextError) return <main className={styles.main}><div className={styles.error} role="alert"><strong>Platform Administration unavailable.</strong><p>{contextError}</p><Link className={styles.cardLink} href="/">Return to tenant QMS</Link></div></main>;
+  if (contextError) return <main className={styles.main}><div className={styles.error} role="alert"><strong>Platform Administration unavailable.</strong><p>{contextError}</p><a className={styles.cardLink} href="/platform/login">Return to platform login</a></div></main>;
   if (!context) return <main className={styles.main}><div className={styles.notice}>Loading platform authorization…</div></main>;
   const active = visibleSections.find((section) => section.id === activeSection) ?? visibleSections[0];
   const subscriptionCustomer = customers?.find(customer => customer.id === subscriptionCustomerId);
@@ -106,7 +119,7 @@ export function PlatformAdministrationShell() {
         <h1>Platform Administration</h1>
         <p className={styles.contextNote}>Platform authority is separate from tenant QMS roles and permissions.</p>
       </div>
-      <Link className={styles.returnLink} href="/">Open tenant QMS</Link>
+      <div><button type="button" className={styles.returnLink} disabled={signingOut} onClick={signOut}>{signingOut ? "Signing out…" : "Sign out"}</button>{signOutError && <p role="alert">{signOutError}</p>}</div>
     </header>
     <div className={styles.body}>
       <nav className={styles.nav} aria-label="Platform Administration">
