@@ -60,6 +60,8 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
     },
   });
   if (!session || !validateSession(token, session).valid || session.user.status !== "ACTIVE") redirect("/login");
+  // Platform identities must never render the laboratory workspace, even with a valid session.
+  if (session.scope !== "LABORATORY") redirect("/platform");
 
   const rawPermissionKeys = session.user.roles.flatMap(({ role }) => role.permissions.map(({ permission }) => permission.key));
   const linked = session.scope === "LABORATORY" && (await db.$queryRaw<Array<{id:string}>>`
