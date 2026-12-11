@@ -6,6 +6,7 @@ import styles from "./page.module.css";
 
 export function LoginForm({ environmentLabel }: { environmentLabel?: string }) {
   const router = useRouter();
+  const [platformLogin, setPlatformLogin] = useState(false);
   const [recovering, setRecovering] = useState(false);
   const [recoveryNotice, setRecoveryNotice] = useState("");
   const [error, setError] = useState("");
@@ -19,7 +20,9 @@ export function LoginForm({ environmentLabel }: { environmentLabel?: string }) {
     event.preventDefault();
     if (submitting) return;
     const form = new FormData(event.currentTarget);
-    const target = String(form.get("organizationCode") ?? "").trim().toLowerCase() === "trace-qms" ? "/platform" : "/";
+    const organizationCode = platformLogin ? "trace-qms" : String(form.get("organizationCode") ?? "").trim().toLowerCase();
+    if (!platformLogin && organizationCode === "trace-qms") return setError("Use Platform administrator login instead.");
+    const target = platformLogin ? "/platform" : "/";
     setDestination(target);
     setSubmitting(true);
     setError("");
@@ -28,7 +31,7 @@ export function LoginForm({ environmentLabel }: { environmentLabel?: string }) {
         method: "POST",
         headers: { "content-type": "application/json" },
         cache: "no-store",
-        body: JSON.stringify({ organizationCode: form.get("organizationCode"), email: form.get("email"), password: form.get("password") }),
+        body: JSON.stringify({ organizationCode, email: form.get("email"), password: form.get("password") }),
       });
       const body = await response.json().catch(() => null);
       if (!response.ok) return setError(body?.error ?? "Sign-in failed.");
@@ -87,10 +90,12 @@ export function LoginForm({ environmentLabel }: { environmentLabel?: string }) {
     setSubmitting(true);
     setError("");
     setRecoveryNotice("");
+    const organizationCode = platformLogin ? "trace-qms" : String(form.get("organizationCode") ?? "").trim().toLowerCase();
+    if (!platformLogin && organizationCode === "trace-qms") { setSubmitting(false); return setError("Use Platform administrator login instead."); }
     try {
       const response = await fetch("/api/auth/password-reset/request", {
         method: "POST", cache: "no-store", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ organizationCode: form.get("organizationCode"), email: form.get("email") }),
+        body: JSON.stringify({ organizationCode, email: form.get("email") }),
       });
       if (response.status === 202) setRecoveryNotice("If the account is eligible, password recovery instructions will be sent.");
       else setError("Password recovery is unavailable. Contact your authorized administrator or try again later.");
@@ -102,10 +107,10 @@ export function LoginForm({ environmentLabel }: { environmentLabel?: string }) {
     <form className={styles.loginCard} onSubmit={requestRecovery}>
       <div className={styles.loginHeading}>
         <h2>Password recovery</h2>
-        <p>Enter your organization code and account email to request recovery instructions.</p>
+        <p>{platformLogin ? "Enter your platform account email to request recovery instructions." : "Enter your organization code and account email to request recovery instructions."}</p>
       </div>
       <div className={styles.loginFields}>
-        <label><span>Organization code</span><input name="organizationCode" autoComplete="organization" required maxLength={50} /></label>
+        {!platformLogin && <label><span>Organization code</span><input name="organizationCode" autoComplete="organization" required maxLength={50} /></label>}
         <label><span>Email address</span><input name="email" type="email" autoComplete="username" required maxLength={254} /></label>
       </div>
       {error && <p className={styles.error} role="alert">{error}</p>}
@@ -135,17 +140,18 @@ export function LoginForm({ environmentLabel }: { environmentLabel?: string }) {
     <form className={styles.loginCard} id="login" onSubmit={submit}>
       <div className={styles.loginHeading}>
         <p className={styles.eyebrow}>Secure workspace access</p>
-        <h2>Log in to Trace QMS</h2>
-        <p>Use your assigned organization and account credentials. Platform administrators use the trace-qms organization code.</p>
+        <h2>{platformLogin ? "Platform administrator login" : "Laboratory login"}</h2>
+        <p>{platformLogin ? "Trace Scientific authorized platform administrators only." : "Use your assigned laboratory organization and account credentials."}</p>
       </div>
-      <div className={styles.loginFields}>
-        <label><span>Organization code</span><input name="organizationCode" placeholder="Enter your organization code" autoComplete="organization" required /></label>
+      <div className={styles.loginFields} key={platformLogin ? "platform" : "laboratory"}>
+        {!platformLogin && <label><span>Organization code</span><input name="organizationCode" placeholder="Enter your organization code" autoComplete="organization" required maxLength={50} /></label>}
         <label><span>Email address</span><input name="email" type="email" autoComplete="username" required /></label>
         <label><span>Password</span><span style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}><input name="password" type={showPassword ? "text" : "password"} autoComplete="current-password" required style={{ flex: 1, minWidth: 0 }} /><button type="button" aria-label={showPassword ? "Hide password" : "Show password"} aria-pressed={showPassword} onClick={() => setShowPassword((current) => !current)} style={{ width: "auto", flexShrink: 0 }}>{showPassword ? "Hide" : "Show"}</button></span></label>
       </div>
       {error && <p className={styles.error} role="alert">{error}</p>}
       <button type="submit" disabled={submitting}>{submitting ? "Signing in…" : "Log in securely"}</button>
       <button type="button" disabled={submitting} onClick={() => { setError(""); setRecovering(true); }}>Forgot password?</button>
+      <button type="button" disabled={submitting} onClick={() => { setPlatformLogin(current => !current); setError(""); setShowPassword(false); }}> {platformLogin ? "Return to laboratory login" : "Platform administrator login"} </button>
       {environmentLabel && <small className={styles.previewNote}>{environmentLabel} · Synthetic data only</small>}
     </form>
   );
