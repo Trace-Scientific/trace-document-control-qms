@@ -12,7 +12,7 @@ import { PlatformCapacityEditor } from "./platform-capacity-editor";
 import { TraceQmsQuotePanel } from "./trace-qms-quote-panel";
 
 type Customer={id:string;accountCode:string;displayName:string;legalName:string;status:string;organizationId:string|null};
-type Plan={planVersionId:string;planId:string;planCode:string;planName:string;version:number;billingCadence:"MONTHLY"|"ANNUAL"|"CUSTOM"|null;currency:string|null;baseAmountCents:number|null;includedFullUsers:number|null;additionalUserRateCents:number|null;storageAllowanceGb:number|null};
+type Plan={planVersionId:string;planId:string;planCode:string;planName:string;version:number;billingCadence:"MONTHLY"|"ANNUAL"|"CUSTOM"|null;currency:string|null;baseAmountCents:number|null;includedFullUsers:number|null;additionalUserRateCents:number|null;storageAllowanceGb:number|null;includedModules?:Array<{key:string;name:string;status:string}>};
 type Subscription={id:string;customerAccountId:string;planVersionId:string;commercialProposalId:string|null;predecessorSubscriptionId:string|null;contractedModules:Array<{key:string;name:string;status:string}>;status:"PENDING"|"ACTIVE"|"SUSPENDED"|"CANCELLED"|"EXPIRED";startsAt:string;endsAt:string|null;lockVersion:number;customerCode:string;customerName:string;planCode:string;planName:string;planVersion:number;contractBillingCadence:"MONTHLY"|"ANNUAL"|"CUSTOM"|null;contractCurrency:string|null;contractBaseAmountCents:number|null;contractIncludedFullUsers:number|null;contractAdditionalUserRateCents:number|null;contractStorageAllowanceGb:number|null;contractTermsNote:string|null;effectiveBillingCadence:"MONTHLY"|"ANNUAL"|"CUSTOM"|null;effectiveCurrency:string|null;effectiveBaseAmountCents:number|null;effectiveIncludedFullUsers:number|null;effectiveAdditionalUserRateCents:number|null;effectiveStorageAllowanceGb:number|null};
 type Override={id:string;customerAccountId:string;customerCode:string;customerName:string;featureKey:string;featureName:string;decision:"ENABLE"|"DISABLE";effectiveFrom:string;effectiveTo:string|null;reason:string;createdAt:string};
 type ActiveFeature={id:string;key:string;name:string;productId:string};
@@ -317,6 +317,9 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
               <p>{money(selectedPlan.currency, selectedPlan.baseAmountCents)} · {selectedPlan.billingCadence ?? "Cadence not set"}</p>
               <p>{selectedPlan.includedFullUsers ?? "Not set"} included full users · Additional user rate: {money(selectedPlan.currency, selectedPlan.additionalUserRateCents)}</p>
               <p>Storage allowance: {selectedPlan.storageAllowanceGb == null ? "Not set" : selectedPlan.storageAllowanceGb + " GB"}</p>
+              <strong>Included modules</strong>
+              {selectedPlan.includedModules === undefined ? <p>Module preview unavailable.</p> : selectedPlan.includedModules.length === 0 ? <p>No enabled modules configured.</p> : <ul>{selectedPlan.includedModules.map(module => <li key={module.key}>{module.name}{module.status !== "ACTIVE" ? " (" + module.status.toLowerCase() + ")" : ""}</li>)}</ul>}
+              <p>Configured plan modules only. Effective customer access also depends on entitlement overrides and laboratory permissions.</p>
               {(customTerms || useApprovedProposal) && <p>Standard plan reference only. The approved proposal or customer-specific terms determine the contracted amounts.</p>}
             </section>}
             <label>
