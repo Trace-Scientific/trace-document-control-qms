@@ -1739,6 +1739,16 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const registerUrl = `/api/platform/invoices?customerAccountId=${customerAccountId}`;
     expect(await data(await platformInvoiceRegister(req(registerUrl + "&currency=USD&agingBucket=CURRENT", "viewer")), 200))
       .toMatchObject([{ id: usd.id, paidCents: 11000, creditCents: 4000, isOverdue: false }]);
+    const scopedRegister = (params: string, actor = "viewer") =>
+      platformInvoiceRegister(req("/api/platform/invoices?" + params, actor));
+    const bySubscription = await data<{ id: string }[]>(await scopedRegister(`subscriptionId=${subscriptionId}`), 200);
+    expect(bySubscription.map(row => row.id)).toEqual([usd.id, draft.id]);
+    expect(await data(await scopedRegister(`customerAccountId=${customerAccountId}&invoiceId=${draft.id}`), 200))
+      .toMatchObject([{ id: draft.id, status: "DRAFT" }]);
+    expect(await data(await scopedRegister(`customerAccountId=${other.customerAccountId}&invoiceId=${draft.id}`), 200)).toEqual([]);
+    expect(await data(await scopedRegister(`customerAccountId=${other.customerAccountId}&subscriptionId=${subscriptionId}`), 200)).toEqual([]);
+    expect((await scopedRegister(`invoiceId=${draft.id}`, "customer-viewer")).status).toBe(403);
+    expect((await scopedRegister("invoiceId=invalid")).status).toBe(422);
     const draftSearch = await data<{ id: string; status: string; isOverdue: boolean }[]>(await platformInvoiceRegister(req(
       registerUrl + "&search=" + encodeURIComponent(draft.invoiceNumber), "viewer",
     )), 200);

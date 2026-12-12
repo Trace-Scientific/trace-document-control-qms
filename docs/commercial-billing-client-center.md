@@ -30,6 +30,10 @@ Select a positive customer balance under an age bucket or **Total outstanding** 
 
 Each successful export records the platform actor, scope, timestamp, row count, and SHA-256 digest. The audit event excludes the search text and balances. Previewing, permission denial, and rejected requests create no completed-export event.
 
+## Billing schedule and invoice register
+
+Open **Preview contract billing schedules** in the customer billing workspace or across all commercial accounts. Periods already covered by an invoice show the stored invoice number and status and are removed from the draft picker. A newly saved draft appears against its period after the schedule refreshes. Select the invoice number to open that exact record in the register, then use **Back to billing schedule** to return and refresh its status.
+
 ## Local payment and credit corrections
 
 In the platform invoice register, record an external payment or apply a credit with its reference and reason. The register keeps confirmation visible while refreshing the balance. If the outcome is unconfirmed, check history or retry with the same reference and details. An exact retry by the original operator returns the existing entry and creates no additional balance change or audit event. A reversed or mismatched entry requires review of the existing history before a new submission.

@@ -28,6 +28,8 @@ export async function GET(request: NextRequest) {
       search: z.string().trim().max(120),
       offset: z.coerce.number().int().min(0).max(1000000),
       customerAccountId: z.string().uuid().optional(),
+      subscriptionId: z.string().uuid().optional(),
+      invoiceId: z.string().uuid().optional(),
       bucket: z.enum(receivablesAgingColumns.map(([, , key]) => key)).optional(),
       currency: z.string().regex(/^[A-Z]{3}$/).optional(),
     }).refine(({ bucket, currency, customerAccountId }) => (!bucket && !currency) || (bucket && currency && customerAccountId))
@@ -35,6 +37,8 @@ export async function GET(request: NextRequest) {
         search: params.get("search") ?? "",
         offset: params.get("offset") ?? "0",
         customerAccountId: params.get("customerAccountId") ?? undefined,
+        subscriptionId: params.get("subscriptionId") ?? undefined,
+        invoiceId: params.get("invoiceId") ?? undefined,
         bucket: params.get("agingBucket") ?? undefined,
         currency: params.get("currency") ?? undefined,
       });
