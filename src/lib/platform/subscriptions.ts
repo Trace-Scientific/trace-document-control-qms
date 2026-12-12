@@ -103,13 +103,14 @@ const SUBSCRIPTION_TRANSITIONS: Readonly<Record<SubscriptionStatus, readonly Sub
 import { billingSchedule } from "./billing-schedule";
 
 export class SubscriptionCatalogService {
-  async accountsReceivableAging(context:PlatformAuthorizationContext) {
+  async accountsReceivableAging(context:PlatformAuthorizationContext,customerAccountId?:string) {
     requirePlatformAuthorization(context,{permission:"platform.subscription.read"});
     return db.$queryRaw<Array<{customerAccountId:string;customerName:string;customerCode:string;currency:string;currentCents:string;days1to30Cents:string;days31to60Cents:string;days61to90Cents:string;days91to120Cents:string;over120Cents:string;over90Cents:string;totalCents:string;invoiceCount:string}>>(Prisma.sql`
       WITH balances AS (
         SELECT i."customerAccountId",i."currency",commercial_invoice_remaining(i."id") AS remaining,
           (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date-(i."dueAt" AT TIME ZONE 'UTC')::date AS days
         FROM "CommercialInvoice" i WHERE i."status"='ISSUED'
+          ${customerAccountId ? Prisma.sql`AND i."customerAccountId"=${customerAccountId}::uuid` : Prisma.empty}
       )
       SELECT b."customerAccountId",ca."displayName" AS "customerName",ca."accountCode" AS "customerCode",b."currency",
         COALESCE(SUM(remaining) FILTER (WHERE days<=0),0)::text AS "currentCents",
