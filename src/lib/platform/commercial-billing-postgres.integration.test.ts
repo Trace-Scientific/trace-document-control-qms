@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { NextRequest, type NextResponse } from "next/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { GET as getOnboarding } from "@/app/api/platform/customers/[customerAccountId]/onboarding/route";
@@ -9,6 +9,7 @@ import { GET as readCapacity, PATCH as updateCapacity } from "@/app/api/platform
 import { POST as administer } from "@/app/api/admin/commands/route";
 import { PATCH as bulkClassify } from "@/app/api/platform/customers/[customerAccountId]/licenses/bulk/route";
 import { GET as download } from "@/app/api/billing/download/route";
+import { GET as platformAging } from "@/app/api/platform/invoices/aging/route";
 import { GET as overview } from "@/app/api/billing/overview/route";
 import { GET as statementPreview } from "@/app/api/billing/statement/route";
 import { GET as clientHistory } from "@/app/api/billing/history/route";
@@ -730,11 +731,59 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(await invoiceActivity("PAYMENTS")).toMatchObject([{ id: payment.id, reversedAt: expect.any(String) }]);
     expect(await invoiceActivity("CREDITS")).toMatchObject([{ id: credit.id, reversedAt: expect.any(String) }]);
     expect((await balances()).balances[1]).toMatchObject({ currency: "USD", outstandingCents: "50000", netPaidCents: "0", netCreditCents: "0" });
-    const aging = (await service.accountsReceivableAging(reviewer)).filter(row => row.customerAccountId === customerAccountId);
+    const { rows: aging } = await service.accountsReceivableAging(reviewer, customerAccountId);
     expect(aging).toMatchObject([
       { currency: "EUR", totalCents: "20000", days31to60Cents: "20000" },
       { currency: "USD", totalCents: "50000", currentCents: "50000" },
     ]);
+
+    const platformExport = (params: string, actor?: string) =>
+      platformAging(req("/platform/aging?format=csv&" + params, actor));
+    const customerScope = `customerAccountId=${customerAccountId}`;
+    const readAging = await platformAging(req("/platform/aging?" + customerScope, "viewer"));
+    expect(await readAging.json()).toMatchObject({ data: aging, asOf: expect.any(String) });
+    expect((await platformExport(customerScope, customerAccountId)).status).toBe(401);
+    expect((await platformExport(customerScope, "customer-viewer")).status).toBe(403);
+    expect((await platformExport("customerAccountId=" + randomUUID(), "viewer")).status).toBe(404);
+    expect((await platformExport("customerAccountId=invalid", "viewer")).status).toBe(422);
+
+    const otherInvoice = await service.createDraftInvoice(reviewer, {
+      subscriptionId: other.subscriptionId, periodStartsAt: month(-2), reason,
+    });
+    await service.transitionInvoice(reviewer, {
+      invoiceId: otherInvoice.id, action: "ISSUE", expectedStatus: "DRAFT", dueAt, reason,
+    });
+    await db.$executeRaw`
+      UPDATE "CustomerAccount" SET "displayName"='=Synthetic lab' WHERE "id"=${customerAccountId}::uuid
+    `;
+    const exported = await platformExport(customerScope + "&search=eur", "viewer");
+    expect(exported.status).toBe(200);
+    expect(exported.headers.get("cache-control")).toBe("private, no-store");
+    expect(exported.headers.get("content-disposition")).toContain("attachment");
+    const csv = await exported.text();
+    expect(csv).toContain(`"${customerAccountId}","'=Synthetic lab","EUR","1","0.00","0.00","200.00"`);
+    expect(csv).not.toContain('"USD"');
+    expect(csv).not.toContain(other.customerAccountId);
+
+    const portfolio = await platformExport("search=" + other.customerAccountId, "viewer");
+    expect(portfolio.status).toBe(200);
+    const portfolioCsv = await portfolio.text();
+    expect(portfolioCsv).toContain(`"${other.customerAccountId}","Synthetic lab","USD","1","500.00"`);
+    expect(portfolioCsv).not.toContain(customerAccountId);
+
+    const viewer = platformActors.get("viewer")!;
+    const audit = await db.$queryRaw<{ metadata: unknown }[]>`
+      SELECT "metadata" FROM "PlatformAuditEvent" WHERE "action"='invoice.aging.exported'
+        AND "actorIdentityId"=${viewer.platformIdentityId}::uuid
+        AND "actorMembershipId"=${viewer.platformMembershipId}::uuid
+    `;
+    expect(audit).toHaveLength(2);
+    expect(audit.map(row => row.metadata)).toEqual(expect.arrayContaining([
+      { scope: "CUSTOMER", customerAccountId, filtered: true, format: "csv", asOf: expect.any(String),
+        rowCount: 1, sha256: createHash("sha256").update(csv).digest("hex") },
+      { scope: "PORTFOLIO", customerAccountId: null, filtered: true, format: "csv", asOf: expect.any(String),
+        rowCount: 1, sha256: createHash("sha256").update(portfolioCsv).digest("hex") },
+    ]));
 
     const document = (invoiceId: string, actor?: string) => download(req(`/download?kind=invoice&id=${invoiceId}`, actor));
     expect((await document(usd.id, customerAccountId)).status).toBe(200);

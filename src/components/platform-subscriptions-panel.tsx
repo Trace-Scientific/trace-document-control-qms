@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { downloadCommercialCsv } from "@/lib/platform/commercial-csv";
+import { downloadCommercialCsv, downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
+import { formatReceivablesAmount, receivablesAgingColumns, type ReceivablesAgingRow } from "@/lib/platform/receivables-aging";
 import { billingSchedule } from "@/lib/platform/billing-schedule";
 import { submitWorkspaceChange } from "@/lib/workspace-submission";
 import styles from "./platform-administration-shell.module.css";
@@ -1041,21 +1042,18 @@ function CustomerBillingDashboard({customers,focusedCustomerId}:{customers:Array
   </section>;
 }
 
-type AgingRow={customerAccountId:string;customerName:string;customerCode:string;currency:string;currentCents:string;days1to30Cents:string;days31to60Cents:string;days61to90Cents:string;days91to120Cents:string;over120Cents:string;totalCents:string;invoiceCount:string};
-const agingColumns=[["currentCents","Current"],["days1to30Cents","1–30 days"],["days31to60Cents","31–60 days"],["days61to90Cents","61–90 days"],["days91to120Cents","91–120 days"],["over120Cents","Over 120 days"],["totalCents","Total outstanding"]] as const;
-function agingDecimal(cents:string){
-  const value=BigInt(cents);
-  return (value/BigInt(100)).toString()+"."+(value%BigInt(100)).toString().padStart(2,"0");
-}
 function AccountsReceivableAgingReport({focusedCustomerId}:{focusedCustomerId?:string}){
-  const [report,setReport]=useState<{rows:AgingRow[];asOf:string}|null>(null);
+  const [report,setReport]=useState<{rows:ReceivablesAgingRow[];asOf:string}|null>(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
   const [search,setSearch]=useState("");
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState("");
+  const exportInFlight = useRef(false);
   const inFlight=useRef(false);
   async function refresh(){
     if(inFlight.current)return;
-    inFlight.current=true;setBusy(true);setReport(null);setError("");
+    inFlight.current=true;setBusy(true);setReport(null);setError("");setExportError("");
     try{
       const response=await fetch("/api/platform/invoices/aging"+(focusedCustomerId?"?customerAccountId="+encodeURIComponent(focusedCustomerId):""),{credentials:"same-origin",cache:"no-store"});
       const body=await response.json();
@@ -1064,21 +1062,50 @@ function AccountsReceivableAgingReport({focusedCustomerId}:{focusedCustomerId?:s
     }catch{setError("Accounts receivable report unavailable.");}
     finally{inFlight.current=false;setBusy(false);}
   }
+  async function exportCsv() {
+    if (exportInFlight.current) return;
+    exportInFlight.current = true;
+    setExporting(true);
+    setExportError("");
+    try {
+      const params = new URLSearchParams({ format: "csv", search: search.trim() });
+      if (focusedCustomerId) params.set("customerAccountId", focusedCustomerId);
+      const response = await fetch("/api/platform/invoices/aging?" + params, {
+        credentials: "same-origin", cache: "no-store",
+      });
+      if (!response.ok) {
+        const body = await response.json();
+        setExportError(typeof body.error === "string" ? body.error : "Unable to download the aging report.");
+        return;
+      }
+      if (!response.headers.get("content-type")?.startsWith("text/csv")) {
+        throw new Error("Aging report CSV unavailable");
+      }
+      downloadCommercialCsvFile("trace-qms-receivables-aging.csv", await response.blob());
+    } catch {
+      setExportError("Unable to download the aging report.");
+    } finally {
+      exportInFlight.current = false;
+      setExporting(false);
+    }
+  }
   const term=search.trim().toLowerCase();
   const visible=report?.rows.filter(row=>(row.customerName+" "+row.customerCode+" "+row.currency).toLowerCase().includes(term))??[];
   const currencies=Array.from(new Set(visible.map(row=>row.currency))).sort();
   return <section>
     <h4>Accounts receivable aging</h4>
     <p>Issued invoices with positive unpaid balances, net of payment and credit reversals. Aging uses UTC calendar dates; invoices due today are current. Currency totals are separate.</p>
-    <button type="button" disabled={busy} onClick={()=>void refresh()}>{busy?"Loading…":"Refresh aging report"}</button>
+    <button type="button" disabled={busy || exporting} onClick={()=>void refresh()}>{busy?"Loading…":"Refresh aging report"}</button>
     {error&&<p role="alert">{error}</p>}
     {report&&<div>
-      <p>Retrieved {new Date(report.asOf).toLocaleString()}. Refresh before exporting updated balances.</p>
-      <label>{focusedCustomerId?"Filter currency":"Filter customer or currency"} <input value={search} onChange={event=>setSearch(event.target.value)}/></label>
-      <button type="button" disabled={busy||visible.length===0} onClick={()=>downloadCommercialCsv("trace-qms-receivables-aging.csv",[
-        ["Retrieved UTC","Customer code","Customer","Currency","Open invoices",...agingColumns.map(([,label])=>label)],
-        ...visible.map(row=>[report.asOf,row.customerCode,row.customerName,row.currency,row.invoiceCount,...agingColumns.map(([key])=>agingDecimal(row[key]))])
-      ])}>Export displayed aging rows (CSV)</button>
+      <p>Retrieved {new Date(report.asOf).toLocaleString()}. Downloads use balances at the time of export.</p>
+      <label>{focusedCustomerId ? "Filter currency" : "Filter customer or currency"}
+        <input value={search} maxLength={120} onChange={event => setSearch(event.target.value)} />
+      </label>
+      <button type="button" disabled={busy || exporting || visible.length === 0} onClick={() => void exportCsv()}>
+        {exporting ? "Exporting…" : "Export aging CSV"}
+      </button>
+      {exportError && <p role="alert">{exportError}</p>}
       {visible.length===0&&<p>No matching outstanding receivables.</p>}
       {currencies.map(currency=>{
         const rows=visible.filter(row=>row.currency===currency);
@@ -1086,9 +1113,9 @@ function AccountsReceivableAgingReport({focusedCustomerId}:{focusedCustomerId?:s
           <h5>{currency}</h5>
           <table>
             <caption>Outstanding balances — {currency}</caption>
-            <thead><tr><th scope="col">Customer</th><th scope="col">Open invoices</th>{agingColumns.map(([key,label])=><th scope="col" key={key}>{label}</th>)}</tr></thead>
-            <tbody>{rows.map(row=><tr key={row.customerAccountId}><th scope="row">{row.customerName} · {row.customerCode}</th><td>{row.invoiceCount}</td>{agingColumns.map(([key])=><td key={key}>{agingDecimal(row[key])}</td>)}</tr>)}</tbody>
-            <tfoot><tr><th scope="row">Displayed total</th><td>{rows.reduce((sum,row)=>sum+BigInt(row.invoiceCount),BigInt(0)).toString()}</td>{agingColumns.map(([key])=><td key={key}>{agingDecimal(rows.reduce((sum,row)=>sum+BigInt(row[key]),BigInt(0)).toString())}</td>)}</tr></tfoot>
+            <thead><tr><th scope="col">Customer</th><th scope="col">Open invoices</th>{receivablesAgingColumns.map(([key,label])=><th scope="col" key={key}>{label}</th>)}</tr></thead>
+            <tbody>{rows.map(row=><tr key={row.customerAccountId}><th scope="row">{row.customerName} · {row.customerCode}</th><td>{row.invoiceCount}</td>{receivablesAgingColumns.map(([key])=><td key={key}>{formatReceivablesAmount(row[key])}</td>)}</tr>)}</tbody>
+            <tfoot><tr><th scope="row">Displayed total</th><td>{rows.reduce((sum,row)=>sum+BigInt(row.invoiceCount),BigInt(0)).toString()}</td>{receivablesAgingColumns.map(([key])=><td key={key}>{formatReceivablesAmount(rows.reduce((sum,row)=>sum+BigInt(row[key]),BigInt(0)).toString())}</td>)}</tr></tfoot>
           </table>
         </div>;
       })}

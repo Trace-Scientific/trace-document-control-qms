@@ -19,6 +19,12 @@ Approved development scope; not a release or deployment authorization.
 - Billing contacts open first for users with both settings permissions. Expand **Payment settings** to check payment availability. If a contact save conflicts with another edit, the draft stays visible until the user confirms a reload and the latest contacts load successfully.
 - Online payments, automatic payment enrollment and reminders: separate provider configuration and acceptance; no live charges or messages by default.
 
+## Platform receivables exports
+
+In **Subscriptions & entitlements → Accounts receivable aging**, refresh the report and optionally filter by customer or currency before selecting **Export aging CSV**. A customer-focused workspace limits the download to that customer. The server rechecks platform subscription access and generates the CSV using balances at export time. The report uses UTC due dates and separates currencies. If the export exceeds 10,000 customer-currency rows, narrow the filter or open the customer workspace.
+
+Each successful export records the platform actor, scope, timestamp, row count, and SHA-256 digest. The audit event excludes the search text and balances. Previewing, permission denial, and rejected requests create no completed-export event.
+
 ## Security and architecture
 Use the existing commercial ledger, not a second balance store. Resolve customer account from the authenticated laboratory organization and verified account association on the server. Never trust a customer account ID supplied by the browser. Deny ambiguous or missing associations. Require explicit billing permissions; ordinary laboratory employees have no default access. Platform and laboratory sessions remain separate. Billing viewer is read-only. Financial read access does not imply contact or payment-method management. No cross-tenant cache or document URLs. Do not expose provider credentials or internal synchronization metadata.
 

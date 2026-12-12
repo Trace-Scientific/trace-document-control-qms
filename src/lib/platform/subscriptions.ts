@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from "node:crypto";
 import { countOccupiedSeats } from "../billing/occupied-seats";
 import { amendmentPeriodPrice } from "../billing/amendment-pricing";
 import { Prisma } from "@prisma/client";
@@ -8,6 +9,9 @@ import {
   type PlatformAuthorizationContext,
 } from "./authorization";
 import { TRACE_QMS_OPTIONAL_MODULES, traceQmsDraftTerms, type TraceQmsDraftPricing } from "./trace-qms-pricing";
+import { commercialCsv } from "./commercial-csv";
+import { CustomerAccountNotFoundError } from "./customer-accounts";
+import { formatReceivablesAmount, receivablesAgingColumns, type ReceivablesAgingRow } from "./receivables-aging";
 
 export type CatalogRecordStatus = "DRAFT" | "ACTIVE" | "RETIRED";
 export type SubscriptionStatus = "PENDING" | "ACTIVE" | "SUSPENDED" | "CANCELLED" | "EXPIRED";
@@ -103,28 +107,49 @@ const SUBSCRIPTION_TRANSITIONS: Readonly<Record<SubscriptionStatus, readonly Sub
 import { billingSchedule } from "./billing-schedule";
 
 export class SubscriptionCatalogService {
-  async accountsReceivableAging(context:PlatformAuthorizationContext,customerAccountId?:string) {
-    requirePlatformAuthorization(context,{permission:"platform.subscription.read"});
-    return db.$queryRaw<Array<{customerAccountId:string;customerName:string;customerCode:string;currency:string;currentCents:string;days1to30Cents:string;days31to60Cents:string;days61to90Cents:string;days91to120Cents:string;over120Cents:string;over90Cents:string;totalCents:string;invoiceCount:string}>>(Prisma.sql`
-      WITH balances AS (
-        SELECT i."customerAccountId",i."currency",commercial_invoice_remaining(i."id") AS remaining,
-          (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date-(i."dueAt" AT TIME ZONE 'UTC')::date AS days
-        FROM "CommercialInvoice" i WHERE i."status"='ISSUED'
-          ${customerAccountId ? Prisma.sql`AND i."customerAccountId"=${customerAccountId}::uuid` : Prisma.empty}
-      )
-      SELECT b."customerAccountId",ca."displayName" AS "customerName",ca."accountCode" AS "customerCode",b."currency",
-        COALESCE(SUM(remaining) FILTER (WHERE days<=0),0)::text AS "currentCents",
-        COALESCE(SUM(remaining) FILTER (WHERE days BETWEEN 1 AND 30),0)::text AS "days1to30Cents",
-        COALESCE(SUM(remaining) FILTER (WHERE days BETWEEN 31 AND 60),0)::text AS "days31to60Cents",
-        COALESCE(SUM(remaining) FILTER (WHERE days BETWEEN 61 AND 90),0)::text AS "days61to90Cents",
-        COALESCE(SUM(remaining) FILTER (WHERE days BETWEEN 91 AND 120),0)::text AS "days91to120Cents",
-        COALESCE(SUM(remaining) FILTER (WHERE days>120),0)::text AS "over120Cents",
-        COALESCE(SUM(remaining) FILTER (WHERE days>90),0)::text AS "over90Cents",
-        SUM(remaining)::text AS "totalCents",COUNT(*)::text AS "invoiceCount"
-      FROM balances b JOIN "CustomerAccount" ca ON ca."id"=b."customerAccountId"
-      WHERE remaining>0 GROUP BY b."customerAccountId",ca."displayName",ca."accountCode",b."currency"
-      ORDER BY ca."displayName",b."customerAccountId",b."currency"
-    `);
+  async accountsReceivableAging(context: PlatformAuthorizationContext, customerAccountId?: string) {
+    requirePlatformAuthorization(context, { permission: "platform.subscription.read" });
+    return db.$transaction(
+      tx => readReceivablesAging(tx, customerAccountId),
+      { isolationLevel: "RepeatableRead" },
+    );
+  }
+
+  async exportAccountsReceivableAging(
+    context: PlatformAuthorizationContext,
+    { customerAccountId, search }: { customerAccountId?: string; search: string },
+  ) {
+    requirePlatformAuthorization(context, { permission: "platform.subscription.read" });
+    return db.$transaction(async tx => {
+      if (customerAccountId) {
+        const accounts = await tx.$queryRaw<{ id: string }[]>`
+          SELECT "id" FROM "CustomerAccount" WHERE "id" = ${customerAccountId}::uuid
+        `;
+        if (!accounts.length) throw new CustomerAccountNotFoundError();
+      }
+      const { rows, asOf } = await readReceivablesAging(tx, customerAccountId, { search });
+      if (rows.length > receivablesExportLimit) {
+        throw new SubscriptionValidationError("More than 10,000 aging rows match. Narrow the filter and try again.");
+      }
+      const csv = commercialCsv([
+        ["Retrieved UTC", "Customer code", "Customer", "Currency", "Open invoices", ...receivablesAgingColumns.map(([, label]) => label)],
+        ...rows.map(row => [
+          asOf, row.customerCode, row.customerName, row.currency, row.invoiceCount,
+          ...receivablesAgingColumns.map(([field]) => formatReceivablesAmount(row[field])),
+        ]),
+      ]);
+      await writePlatformAudit(tx, context, "invoice.aging.exported", "ReceivablesAgingExport", randomUUID(),
+        "Download accounts receivable aging", {
+          scope: customerAccountId ? "CUSTOMER" : "PORTFOLIO",
+          customerAccountId: customerAccountId ?? null,
+          filtered: Boolean(search),
+          format: "csv",
+          asOf,
+          rowCount: rows.length,
+          sha256: createHash("sha256").update(csv).digest("hex"),
+        });
+      return csv;
+    }, { isolationLevel: "RepeatableRead" });
   }
 
   async customerBillingSummary(context:PlatformAuthorizationContext,customerAccountId:string) {
@@ -1111,6 +1136,43 @@ async function insertSubscriptionChange(
       ${reason.trim()}, ${JSON.stringify(metadata)}::jsonb
     )
   `);
+}
+
+const receivablesExportLimit = 10_000;
+
+async function readReceivablesAging(
+  tx: Prisma.TransactionClient,
+  customerAccountId?: string,
+  exportFilter?: { search: string },
+) {
+  const [{ asOf }] = await tx.$queryRaw<{ asOf: Date }[]>`SELECT CURRENT_TIMESTAMP AS "asOf"`;
+  const rows = await tx.$queryRaw<ReceivablesAgingRow[]>(Prisma.sql`
+      WITH balances AS (
+        SELECT i."customerAccountId",i."currency",ca."displayName",ca."accountCode",
+          commercial_invoice_remaining(i."id") AS remaining,
+          (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date-(i."dueAt" AT TIME ZONE 'UTC')::date AS days
+        FROM "CommercialInvoice" i JOIN "CustomerAccount" ca ON ca."id"=i."customerAccountId"
+        WHERE i."status"='ISSUED'
+          ${customerAccountId ? Prisma.sql`AND i."customerAccountId"=${customerAccountId}::uuid` : Prisma.empty}
+          ${exportFilter?.search ? Prisma.sql`
+            AND strpos(lower(concat(ca."displayName", ' ', ca."accountCode", ' ', i."currency")), lower(${exportFilter.search})) > 0
+          ` : Prisma.empty}
+      )
+      SELECT "customerAccountId","displayName" AS "customerName","accountCode" AS "customerCode","currency",
+        COALESCE(SUM(remaining) FILTER (WHERE days<=0),0)::text AS "currentCents",
+        COALESCE(SUM(remaining) FILTER (WHERE days BETWEEN 1 AND 30),0)::text AS "days1to30Cents",
+        COALESCE(SUM(remaining) FILTER (WHERE days BETWEEN 31 AND 60),0)::text AS "days31to60Cents",
+        COALESCE(SUM(remaining) FILTER (WHERE days BETWEEN 61 AND 90),0)::text AS "days61to90Cents",
+        COALESCE(SUM(remaining) FILTER (WHERE days BETWEEN 91 AND 120),0)::text AS "days91to120Cents",
+        COALESCE(SUM(remaining) FILTER (WHERE days>120),0)::text AS "over120Cents",
+        COALESCE(SUM(remaining) FILTER (WHERE days>90),0)::text AS "over90Cents",
+        SUM(remaining)::text AS "totalCents",COUNT(*)::text AS "invoiceCount"
+      FROM balances
+      WHERE remaining>0 GROUP BY "customerAccountId","displayName","accountCode","currency"
+      ORDER BY "displayName","customerAccountId","currency"
+      ${exportFilter ? Prisma.sql`LIMIT ${receivablesExportLimit + 1}` : Prisma.empty}
+    `);
+  return { rows, asOf: asOf.toISOString() };
 }
 
 async function writePlatformAudit(
