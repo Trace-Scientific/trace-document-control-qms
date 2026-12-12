@@ -1,6 +1,6 @@
-import { randomUUID } from "node:crypto";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { NextRequest, type NextResponse } from "next/server";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { GET as listInventory, POST as createMaterial } from "@/app/api/inventory/materials/route";
 import { GET as listLaboratoryMethods } from "@/app/api/laboratory/tests-methods/route";
 import { GET as listProficiencyPrograms } from "@/app/api/laboratory/proficiency-testing/route";
@@ -19,6 +19,9 @@ import { POST as reviewQaObjective } from "@/app/api/qa/plans/[planId]/objective
 import { POST as escalateQaMeasurement } from "@/app/api/qa/measurements/[measurementId]/quality-event/route";
 import { tenantRolePresets } from "@/lib/security/tenant-role-presets";
 import { POST as login } from "@/app/api/auth/login/route";
+import { POST as startMfaEnrollment } from "@/app/api/auth/mfa/enroll/start/route";
+import { POST as confirmMfaEnrollment } from "@/app/api/auth/mfa/enroll/confirm/route";
+import { POST as verifyMfa } from "@/app/api/auth/mfa/verify/route";
 import { POST as createCustomer } from "@/app/api/platform/customers/route";
 import { GET as getOnboarding } from "@/app/api/platform/customers/[customerAccountId]/onboarding/route";
 import { POST as provision } from "@/app/api/platform/customers/[customerAccountId]/provision-organization/route";
@@ -28,6 +31,7 @@ import { GET as getPlatformContext } from "@/app/api/platform/me/route";
 import { POST as createSubscription } from "@/app/api/platform/subscriptions/route";
 import { db } from "@/lib/db";
 import { hashPassword } from "@/lib/security/crypto";
+import { decryptTotpSecret } from "@/lib/security/mfa-totp-encryption";
 import { issueAdministratorEnrollment } from "./administrator-enrollment";
 import { authenticatePlatformRequest } from "./authenticated-request";
 import { activateFeature } from "./catalog-lifecycle";
@@ -60,6 +64,14 @@ async function dataFrom<T>(response: NextResponse, status: number): Promise<T> {
   const body = await response.json();
   expect(response.status, JSON.stringify(body)).toBe(status);
   return body.data;
+}
+
+function authenticatorCode(secret: Uint8Array, step: number): string {
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(step));
+  const digest = createHmac("sha1", secret).update(counter).digest();
+  const offset = digest[digest.length - 1] & 15;
+  return ((digest.readUInt32BE(offset) & 0x7fffffff) % 1000000).toString().padStart(6, "0");
 }
 
 describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
@@ -540,6 +552,71 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
       FROM "PlatformAuditEvent" WHERE "entityId" = ${successor.id}::uuid AND "action" = 'subscription.created'
     `;
     expect(renewalAudit.predecessor).toBe(approved.id);
+
+    const encryptionKeyBase64 = randomBytes(32).toString("base64");
+    vi.stubEnv("QMS_MFA_ENROLLMENT_ENABLED", "true");
+    vi.stubEnv("QMS_MFA_TOTP_ENCRYPTION_KEY", encryptionKeyBase64);
+    vi.stubEnv("QMS_PUBLIC_ORIGIN", "https://qms.example.test");
+    try {
+      const body = { password, scope: "PLATFORM" };
+      const start = (token?: string) => startMfaEnrollment(request("/api/auth/mfa/enroll/start", token, body));
+      expect((await start(laboratorySession)).status).toBe(403);
+      const enrolled = await start(session);
+      expect(enrolled.status).toBe(200);
+      expect(enrolled.headers.get("cache-control")).toBe("no-store");
+      expect(await enrolled.json()).toMatchObject({ data: { provisioningUri: expect.stringMatching(/^otpauth:\/\/totp\//) } });
+
+      const factor = await db.mfaTotpFactor.findUniqueOrThrow({
+        where: { organizationId_userId: { organizationId: organization.id, userId: user.id } },
+      });
+      const secret = decryptTotpSecret({
+        organizationId: organization.id, userId: user.id, encryptedSecret: factor.encryptedSecret,
+        keyVersion: factor.keyVersion, encryptionKeyBase64,
+      });
+      // Freeze only the application clock after the database has created the factor.
+      const now = new Date(Math.max(Date.now(), factor.enrolledAt.getTime()));
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(now);
+      const step = Math.floor(now.getTime() / 30000);
+      const enrollmentCode = authenticatorCode(secret, step);
+      const loginCode = authenticatorCode(secret, step + 1);
+      secret.fill(0);
+
+      const confirm = (token?: string) => confirmMfaEnrollment(request("/api/auth/mfa/enroll/confirm", token, {
+        ...body, code: enrollmentCode,
+      }));
+      expect((await confirm(laboratorySession)).status).toBe(403);
+      expect((await confirm(session)).status).toBe(200);
+      expect((await getPlatformContext(platformRequest)).status).toBe(401);
+      const audit = await db.$queryRaw<{ actorMembershipId: string }[]>`
+        SELECT "actorMembershipId" FROM "PlatformAuditEvent"
+        WHERE "entityId"=${identity.id}::uuid AND "action"='security.mfa.enrolled'
+      `;
+      expect(audit).toEqual([{ actorMembershipId: membership.id }]);
+
+      const passwordPhase = await login(request("/api/auth/login", undefined, {
+        organizationCode: "trace-qms", email: user.email, password,
+      }));
+      expect(passwordPhase.cookies.get("qms_session")).toBeUndefined();
+      const challenge = await dataFrom<{ mfaRequired: boolean; challengeToken: string }>(passwordPhase, 200);
+      expect(challenge.mfaRequired).toBe(true);
+      const verify = () => verifyMfa(request("/api/auth/mfa/verify", undefined, {
+        challengeToken: challenge.challengeToken, code: loginCode,
+      }));
+      await db.$executeRaw`UPDATE "PlatformMembership" SET "status"='INACTIVE' WHERE "id"=${membership.id}::uuid`;
+      expect((await verify()).status).toBe(401);
+      await db.$executeRaw`UPDATE "PlatformMembership" SET "status"='ACTIVE' WHERE "id"=${membership.id}::uuid`;
+      const verified = await verify();
+      expect(verified.status).toBe(200);
+      const mfaSession = verified.cookies.get("qms_session")?.value;
+      expect(mfaSession).toBeTruthy();
+      expect((await getPlatformContext(request("/api/platform/me", mfaSession))).status).toBe(200);
+      expect((await readQaCapabilities(request("/api/qa/capabilities", mfaSession))).status).toBe(401);
+      expect((await verify()).status).toBe(401);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
 
   });
 });

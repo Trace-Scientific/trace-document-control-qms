@@ -40,7 +40,7 @@ const sections: SectionDefinition[] = [
 function canSee(section: SectionDefinition, permissions: readonly PlatformPermissionKey[]) { return !section.anyPermission || section.anyPermission.some((permission) => permissions.includes(permission)); }
 function PhaseBadge({ phase }: { phase: SectionDefinition["phase"] }) { return <span className={styles.badge}>{phase === "available" ? "Available" : phase === "foundation" ? "Foundation" : "Planned"}</span>; }
 
-export function PlatformAdministrationShell() {
+export function PlatformAdministrationShell({ mfaEnrollmentEnabled }: { mfaEnrollmentEnabled: boolean }) {
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState("");
   async function signOut() {
@@ -119,7 +119,13 @@ export function PlatformAdministrationShell() {
         <h1>Platform Administration</h1>
         <p className={styles.contextNote}>Platform authority is separate from tenant QMS roles and permissions.</p>
       </div>
-      <div><button type="button" className={styles.returnLink} disabled={signingOut} onClick={signOut}>{signingOut ? "Signing out…" : "Sign out"}</button>{signOutError && <p role="alert">{signOutError}</p>}</div>
+      <div className={styles.toolbar}>
+        {mfaEnrollmentEnabled && <a className={styles.cardLink} href="/platform/security">Authenticator security</a>}
+        <button type="button" className={styles.returnLink} disabled={signingOut} onClick={signOut}>
+          {signingOut ? "Signing out…" : "Sign out"}
+        </button>
+        {signOutError && <p role="alert">{signOutError}</p>}
+      </div>
     </header>
     <div className={styles.body}>
       <nav className={styles.nav} aria-label="Platform Administration">

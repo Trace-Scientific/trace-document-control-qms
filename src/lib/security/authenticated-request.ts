@@ -10,12 +10,19 @@ import type { AuthorizationContext, ScopeType } from "./authorization";
 const IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 
 export async function authenticateRequest(request: NextRequest, expectedScope: "LABORATORY" | "PLATFORM" = "LABORATORY"): Promise<AuthorizationContext> {
-  const token = request.cookies.get("qms_session")?.value;
+  return authenticateSession(request.cookies.get("qms_session")?.value, expectedScope);
+}
+
+export async function authenticateSession(
+  token: string | undefined,
+  expectedScope: "LABORATORY" | "PLATFORM",
+): Promise<AuthorizationContext> {
   if (!token) throw new AuthenticationRequiredError();
 
   const record = await db.session.findUnique({
     where: { tokenHash: hashOpaqueToken(token) },
     include: {
+      authenticationEvent: { select: { method: true } },
       user: {
         include: {
           roles: {
@@ -40,6 +47,9 @@ export async function authenticateRequest(request: NextRequest, expectedScope: "
   }
 
   if (expectedScope === "PLATFORM") {
+    if (record.user.mfaEnabled && record.authenticationEvent.method !== "MFA") {
+      throw new AuthenticationRequiredError();
+    }
     const refreshed = await db.session.updateMany({
       where: { id: record.id, organizationId: record.organizationId, revokedAt: null },
       data: { lastSeenAt: now, idleExpiresAt: nextIdleExpiration(now, record.absoluteExpiresAt, IDLE_TIMEOUT_MS) },
