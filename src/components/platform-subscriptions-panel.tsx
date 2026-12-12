@@ -1922,7 +1922,12 @@ function QuickBooksOperationsPanel({connectionId,canManage,canWithdrawIntent}:{
  try{
  const response=await fetch(endpoint,{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"RECORD_REVIEW",connectionId,jobId:verification.id,externalInvoiceId:verification.externalInvoiceId,expectedVersion:verification.externalVersion,reason:reviewReason.trim(),confirmed:true})});
  const body=await response.json();
- setNotice(response.ok&&body.data?.decision==="MATCH_RECORDED_NO_ADOPTION"?"Matching evidence recorded. Job remains review required; no invoice adopted.":"Review recording not confirmed. Check audit history before another submission.");
+ if (response.status === 409) {
+   setVerification(null);
+   setNotice("Invoice evidence changed. Verify the candidate again before recording a review.");
+ } else {
+   setNotice(response.ok&&body.data?.decision==="MATCH_RECORDED_NO_ADOPTION"?"Matching evidence recorded. Job remains review required; no invoice adopted.":"Review recording not confirmed. Check audit history before another submission.");
+ }
  }catch{setNotice("Review recording outcome unconfirmed. Check audit history before another submission.");}
  finally{setReviewConfirmed(false);setBusy(false);lock.current=false;}
  }

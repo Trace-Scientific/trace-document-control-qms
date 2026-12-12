@@ -1,15 +1,20 @@
 import { z } from "zod";
 import { db } from "../db";
 import { requirePlatformAuthorization,type PlatformAuthorizationContext } from "./authorization";
-import { invoiceRecoveryVerificationInput,verifyInvoiceRecoveryCandidate } from "./quickbooks-invoice-recovery-verification";
+import { SubscriptionConflictError } from "./subscriptions";
+import { invoiceRecoveryVerificationInput,lockInvoiceRecoverySource,verifyInvoiceRecoveryCandidate } from "./quickbooks-invoice-recovery-verification";
 export const invoiceRecoveryReviewInput=invoiceRecoveryVerificationInput.extend({expectedVersion:z.string().regex(/^[0-9]{1,100}$/),reason:z.string().trim().min(1).max(1000),confirmed:z.literal(true)});
 export async function recordInvoiceRecoveryReview(context:PlatformAuthorizationContext,input:z.infer<typeof invoiceRecoveryReviewInput>){
  requirePlatformAuthorization(context,{permission:"platform.subscription.manage"});
  if(process.env.QBO_SANDBOX_AUTHORIZATION_ENABLED!=="true")throw new Error("Sandbox review disabled");
  const v=invoiceRecoveryReviewInput.parse(input);
  const evidence=await verifyInvoiceRecoveryCandidate(context,{connectionId:v.connectionId,jobId:v.jobId,externalInvoiceId:v.externalInvoiceId});
- if(!evidence.fieldsMatch||evidence.externalVersion!==v.expectedVersion)throw new Error("Invoice evidence changed or requires review");
+ if(!evidence.fieldsMatch||evidence.externalVersion!==v.expectedVersion)throw new SubscriptionConflictError("Invoice evidence changed or requires review");
  return db.$transaction(async tx=>{
+ const source = await lockInvoiceRecoverySource(tx, v);
+ if (!source?.localEligible || source.mappingConflict) {
+   throw new SubscriptionConflictError("Local invoice changed during verification. Inspect the candidate again.");
+ }
  const rows=await tx.$queryRaw<Array<{id:string}>>`
  INSERT INTO "CommercialAccountingInvoiceRecoveryReview" ("jobId","connectionId","externalInvoiceId","externalVersion","reviewedByIdentityId","reviewedByMembershipId","reviewReason","verifiedAt","decision")
  VALUES (${v.jobId}::uuid,${v.connectionId}::uuid,${v.externalInvoiceId},${evidence.externalVersion},${context.platformIdentityId}::uuid,${context.platformMembershipId}::uuid,${v.reason},${evidence.verifiedAt}::timestamptz,'MATCH_RECORDED_NO_ADOPTION') RETURNING "id"

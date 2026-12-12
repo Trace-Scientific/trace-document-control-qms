@@ -296,7 +296,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(otherPage.events).toHaveLength(1);
   });
 
-  it("withdraws a QuickBooks invoice adoption intent once and retains the original evidence", async () => {
+  it("records current QuickBooks invoice evidence and withdraws an adoption intent once", async () => {
     vi.stubEnv("QBO_SANDBOX_AUTHORIZATION_ENABLED", "true");
     vi.stubEnv("QBO_SANDBOX_REDIRECT_URI", origin + "/oauth");
     vi.stubEnv("QBO_SANDBOX_ENCRYPTION_KEY", randomBytes(32).toString("base64"));
@@ -336,14 +336,43 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
         UPDATE "CommercialAccountingSyncJob" SET "status"='REVIEW_REQUIRED',"attemptCount"=1
         WHERE "id"=${jobId}::uuid
       `;
-      const reviewId = randomUUID();
-      const authorizationId = randomUUID();
-      await db.$executeRaw`
-        INSERT INTO "CommercialAccountingInvoiceRecoveryReview" ("id","jobId","connectionId","externalInvoiceId","externalVersion",
-          "reviewedByIdentityId","reviewedByMembershipId","reviewReason","verifiedAt","decision")
-        VALUES (${reviewId}::uuid,${jobId}::uuid,${connectionId}::uuid,'44','1',
-          ${reviewer.platformIdentityId}::uuid,${reviewer.platformMembershipId}::uuid,${reason},clock_timestamp(),'MATCH_RECORDED_NO_ADOPTION')
+      const [dates] = await db.$queryRaw<{ issuedAt: Date; dueAt: Date }[]>`
+        SELECT "issuedAt","dueAt" FROM "CommercialInvoice" WHERE "id"=${invoice.id}::uuid
       `;
+      const providerInvoice = {
+        Id: "44", SyncToken: "1", DocNumber: "TQ-" + invoice.invoiceNumber,
+        CustomerRef: { value: "11" }, CurrencyRef: { value: "USD" },
+        TxnDate: dates.issuedAt.toISOString().slice(0, 10), DueDate: dates.dueAt.toISOString().slice(0, 10),
+        TotalAmt: 500, Balance: 500, TxnTaxDetail: { TotalTax: 0 },
+        Line: [{ Amount: 500, DetailType: "SalesItemLineDetail", SalesItemLineDetail: {
+          ItemRef: { value: "22" }, TaxCodeRef: { value: "33" },
+        } }],
+      };
+      const providerFetch = vi.fn<typeof fetch>();
+      vi.stubGlobal("fetch", providerFetch);
+      const path = "/accounting/operations";
+      const scope = { connectionId, jobId, externalInvoiceId: providerInvoice.Id };
+      const verify = () => recordAccountingDecision(req(path, "reviewer", { ...scope, action: "VERIFY_INVOICE" }));
+      const record = (expectedVersion = "1") => recordAccountingDecision(req(path, "reviewer", {
+        ...scope, expectedVersion, reason, confirmed: true, action: "RECORD_REVIEW",
+      }));
+      providerFetch.mockImplementation(async () => Response.json({
+        Invoice: { ...providerInvoice, LinkedTxn: [{ TxnId: "55", TxnType: "Payment" }] },
+      }));
+      expect(await data(await verify(), 200)).toMatchObject({
+        fieldsMatch: false, blockers: ["EXTERNAL_LINKED_TRANSACTION_REVIEW_REQUIRED"],
+      });
+      expect((await record()).status).toBe(409);
+      providerFetch.mockImplementation(async () => Response.json({
+        Invoice: { ...providerInvoice, Line: [{ ...providerInvoice.Line[0], LinkedTxn: [{ TxnId: "55" }] }] },
+      }));
+      expect(await data(await verify(), 200)).toMatchObject({
+        fieldsMatch: false, blockers: ["EXTERNAL_LINKED_TRANSACTION_REVIEW_REQUIRED"],
+      });
+      providerFetch.mockImplementation(async () => Response.json({ Invoice: providerInvoice }));
+      expect((await record("2")).status).toBe(409);
+      const { id: reviewId } = await data<{ id: string }>(await record(), 201);
+      const authorizationId = randomUUID();
       await db.$executeRaw`
         INSERT INTO "CommercialAccountingInvoiceAdoptionAuthorization" ("id","reviewId","authorizedByIdentityId",
           "authorizedByMembershipId","authorizationReason","verifiedAt","decision")
@@ -351,7 +380,6 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
           ${reviewer.platformMembershipId}::uuid,${reason},clock_timestamp(),'ADOPTION_INTENT_EXECUTION_DISABLED')
       `;
 
-      const path = "/accounting/operations";
       const change = {
         action: "WITHDRAW_ADOPTION_INTENT", connectionId, jobId, reviewId, authorizationId,
         confirmed: true, reason: "Synthetic provider records are under review",
@@ -368,6 +396,21 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
         id: authorizationId, withdrawnAt: expect.any(String), adoptionEnabled: false, retryEnabled: false,
       });
 
+      // Payment posts after the first local read, before the mocked provider returns.
+      providerFetch.mockImplementationOnce(async () => {
+        await service.recordInvoicePayment(reviewer, {
+          invoiceId: invoice.id, amountCents: 1000, method: "ACH", receivedAt: new Date(),
+          reference: "Synthetic concurrent accounting settlement", reason,
+        });
+        return Response.json({ Invoice: providerInvoice });
+      });
+      const staleReview = await record();
+      expect(staleReview.status).toBe(409);
+      expect(await staleReview.json()).toMatchObject({ error: expect.stringContaining("Local invoice changed") });
+      expect(await data(await verify(), 200)).toMatchObject({
+        fieldsMatch: false, blockers: ["LOCAL_SOURCE_CHANGED"],
+      });
+
       const snapshot = await data<{ reviews: unknown[]; events: AccountingEvent[]; jobs: unknown[] }>(
         await readAccountingOperations(req(path + "?connectionId=" + connectionId, "viewer")), 200,
       );
@@ -375,6 +418,8 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
         id: reviewId, authorizationId, intentRecordedAt: expect.any(String), intentWithdrawnAt: expect.any(String),
         intentWithdrawnByIdentityId: reviewer.platformIdentityId, intentWithdrawalReason: change.reason,
       }]);
+      expect(snapshot.reviews).toHaveLength(1);
+      expect(snapshot.events.filter(event => event.action === "accounting.invoice.recovery.reviewed")).toHaveLength(1);
       expect(snapshot.events.filter(event => event.action === "accounting.invoice.adoption.intent.withdrawn")).toMatchObject([{
         entityId: jobId, actorMembershipId: reviewer.platformMembershipId, reason: change.reason,
       }]);
@@ -387,6 +432,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
         DELETE FROM "CommercialAccountingInvoiceAdoptionWithdrawal" WHERE "authorizationId"=${authorizationId}::uuid
       `).rejects.toThrow("Adoption intent withdrawals are immutable");
     } finally {
+      vi.unstubAllGlobals();
       vi.unstubAllEnvs();
     }
   });
