@@ -273,14 +273,15 @@ export class SubscriptionCatalogService {
     });
   }
 
-  async listInvoices(context: PlatformAuthorizationContext, search: string, offset: number) {
+  async listInvoices(context: PlatformAuthorizationContext, search: string, offset: number, customerAccountId?: string) {
     requirePlatformAuthorization(context, { permission: "platform.subscription.read" });
     const pattern = "%" + search.replace(/[\\%_]/g, value => "\\" + value) + "%";
     return db.$queryRaw<Array<{id:string;invoiceNumber:string;customerName:string;customerCode:string;subscriptionId:string;periodStartsAt:Date;periodEndsAt:Date;currency:string;baseAmountCents:number;status:string;createdAt:Date}>>(Prisma.sql`
       SELECT i."id", i."invoiceNumber"::text, ca."displayName" AS "customerName", ca."accountCode" AS "customerCode",
         i."subscriptionId", i."periodStartsAt", i."periodEndsAt", i."currency", i."baseAmountCents", i."status", i."createdAt", i."issuedAt", i."dueAt", i."voidedAt", COALESCE((SELECT SUM(p."amountCents") FROM "CommercialPayment" p WHERE p."invoiceId" = i."id" AND NOT EXISTS (SELECT 1 FROM "CommercialPaymentReversal" r WHERE r."paymentId" = p."id")),0)::integer AS "paidCents", COALESCE((SELECT SUM(c."amountCents") FROM "CommercialInvoiceCredit" c WHERE c."invoiceId"=i."id" AND NOT EXISTS (SELECT 1 FROM "CommercialCreditReversal" r WHERE r."creditId"=c."id")),0)::integer AS "creditCents"
       FROM "CommercialInvoice" i JOIN "CustomerAccount" ca ON ca."id" = i."customerAccountId"
-      WHERE ca."displayName" ILIKE ${pattern} OR ca."accountCode" ILIKE ${pattern} OR i."invoiceNumber"::text ILIKE ${pattern}
+      WHERE (ca."displayName" ILIKE ${pattern} OR ca."accountCode" ILIKE ${pattern} OR i."invoiceNumber"::text ILIKE ${pattern})
+        ${customerAccountId ? Prisma.sql`AND i."customerAccountId" = ${customerAccountId}::uuid` : Prisma.empty}
       ORDER BY i."invoiceNumber" DESC LIMIT 51 OFFSET ${offset}
     `);
   }
