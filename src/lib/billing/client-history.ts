@@ -33,6 +33,7 @@ type ClientSettlementHistoryRow = {
  invoiceNumber: string;
  currency: string;
  amountCents: number;
+ netAmountCents: number;
  transactionAt: Date;
  method: string | null;
  reversedAt: Date | null;
@@ -81,6 +82,7 @@ export async function readClientBillingHistory(
  const transactionDate = payment ? Prisma.sql`t."receivedAt"` : Prisma.sql`t."createdAt"`;
  const rows=await tx.$queryRaw<ClientSettlementHistoryRow[]>(Prisma.sql`
  SELECT t."id",i."id" AS "invoiceId",i."invoiceNumber"::text AS "invoiceNumber",i."currency",t."amountCents",
+ CASE WHEN r."createdAt" IS NULL THEN t."amountCents" ELSE 0 END AS "netAmountCents",
  ${transactionDate} AS "transactionAt",
  ${payment?Prisma.sql`t."method"`:Prisma.sql`NULL::text`} AS "method",
  r."createdAt" AS "reversedAt"

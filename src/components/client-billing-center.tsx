@@ -22,7 +22,7 @@ const billingHelp: Record<BillingSection, string> = {
  settings: "The settings shown here depend on your billing permissions and account configuration.",
 };
 type Balance={currency:string;outstandingCents:string;overdueCents:string;netPaidCents:string;ytdNetPaidCents:string;netCreditCents:string;currentCents:string;days1to30Cents:string;days31to60Cents:string;days61to90Cents:string;days91to120Cents:string;over120Cents:string};
-type Entry={id:string;invoiceId?:string;invoiceNumber:string;currency:string;baseAmountCents?:number;amountCents?:number;remainingCents?:string;settlementStatus?:string;overdue?:boolean;issuedAt?:string;dueAt?:string;transactionAt?:string;reversedAt?:string|null};
+type Entry={id:string;invoiceId?:string;invoiceNumber:string;currency:string;baseAmountCents?:number;amountCents?:number;netAmountCents?:number;method?:string|null;remainingCents?:string;settlementStatus?:string;overdue?:boolean;issuedAt?:string;dueAt?:string;transactionAt?:string;reversedAt?:string|null};
 type History={rows:Entry[];hasMore:boolean};
 const transactionTypes = [
   ["INVOICES", "Invoices"], ["PAYMENTS", "Payments"], ["CREDITS", "Credits"],
@@ -159,6 +159,8 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
    }
  }
  const isInvoiceHistory = kind === "INVOICES";
+ const isPaymentHistory = kind === "PAYMENTS";
+ const transactionDateLabel = isInvoiceHistory ? "Issued (UTC)" : isPaymentHistory ? "Received (UTC)" : "Applied (UTC)";
  const activeStatus = status === "OUTSTANDING" ? "Outstanding" : invoiceStatuses.find(([value]) => value === status)?.[1];
  const transactionLabel = transactionTypes.find(([value]) => value === kind)![1].toLowerCase();
  const emptyHistory = number ? `No ${transactionLabel} found for invoice ${number}.`
@@ -348,9 +350,11 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
             <table>
               <thead><tr>
                 <th scope="col">Invoice</th>
-                <th scope="col">{isInvoiceHistory ? "Issued (UTC)" : "Date (UTC)"}</th>
+                <th scope="col">{transactionDateLabel}</th>
                 {isInvoiceHistory && <th scope="col">Due (UTC)</th>}
-                <th scope="col">Amount</th>
+                <th scope="col">{isInvoiceHistory ? "Amount" : "Original amount"}</th>
+                {!isInvoiceHistory && <th scope="col">Net amount</th>}
+                {isPaymentHistory && <th scope="col">Method</th>}
                 <th scope="col">Status</th>
                 {isInvoiceHistory && <th scope="col">Balance due</th>}
                 <th scope="col">{documentLabel}</th>
@@ -371,7 +375,11 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
                   <td>{date(row.issuedAt ?? row.transactionAt)}</td>
                   {isInvoiceHistory && <td>{date(row.dueAt)}</td>}
                   <td>{money(row.baseAmountCents ?? row.amountCents, row.currency)}</td>
-                  <td>{isInvoiceHistory ? invoiceStatus + (row.overdue ? " · Overdue" : "") : row.reversedAt ? "Reversed" : "Recorded"}</td>
+                  {!isInvoiceHistory && <td>{money(row.netAmountCents, row.currency)}</td>}
+                  {isPaymentHistory && <td>{row.method ?? "—"}</td>}
+                  <td>{isInvoiceHistory ? invoiceStatus + (row.overdue ? " · Overdue" : "")
+                    : row.reversedAt ? <>Reversed <time dateTime={row.reversedAt}>{date(row.reversedAt)} (UTC)</time></>
+                      : "Recorded"}</td>
                   {isInvoiceHistory && <td>{money(row.remainingCents, row.currency)}</td>}
                   <td>
                     <details>

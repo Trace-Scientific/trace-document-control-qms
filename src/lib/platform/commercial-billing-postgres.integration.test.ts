@@ -1734,8 +1734,12 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const invoiceActivity = (kind: string, number = usd.invoiceNumber, actor?: string) =>
       historyRows(`kind=${kind}&number=${number}`, actor);
     expect(await invoiceActivity("INVOICES")).toMatchObject([{ id: usd.id }]);
-    expect(await invoiceActivity("PAYMENTS")).toMatchObject([{ id: payment.id, invoiceId: usd.id, reversedAt: null }]);
-    expect(await invoiceActivity("CREDITS")).toMatchObject([{ id: credit.id, invoiceId: usd.id, reversedAt: null }]);
+    expect(await invoiceActivity("PAYMENTS")).toMatchObject([{
+      id: payment.id, invoiceId: usd.id, amountCents: 11000, netAmountCents: 11000, method: "ACH", reversedAt: null,
+    }]);
+    expect(await invoiceActivity("CREDITS")).toMatchObject([{
+      id: credit.id, invoiceId: usd.id, amountCents: 4000, netAmountCents: 4000, reversedAt: null,
+    }]);
     expect(await invoiceActivity("INVOICES", draft.invoiceNumber)).toEqual([]);
     for (const kind of ["INVOICES", "PAYMENTS", "CREDITS"]) {
       expect(await invoiceActivity(kind, usd.invoiceNumber, other.customerAccountId)).toEqual([]);
@@ -1774,8 +1778,12 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const otherStatement = await data<{ transactions: unknown[] }>(await statementPreview(req(statementPath, other.customerAccountId)), 200);
     expect(otherStatement.transactions).toEqual([]);
 
-    expect(await invoiceActivity("PAYMENTS")).toMatchObject([{ id: payment.id, reversedAt: expect.any(String) }]);
-    expect(await invoiceActivity("CREDITS")).toMatchObject([{ id: credit.id, reversedAt: expect.any(String) }]);
+    expect(await invoiceActivity("PAYMENTS")).toMatchObject([{
+      id: payment.id, amountCents: 11000, netAmountCents: 0, method: "ACH", reversedAt: expect.any(String),
+    }]);
+    expect(await invoiceActivity("CREDITS")).toMatchObject([{
+      id: credit.id, amountCents: 4000, netAmountCents: 0, reversedAt: expect.any(String),
+    }]);
     expect((await balances()).balances[1]).toMatchObject({ currency: "USD", outstandingCents: "50000", netPaidCents: "0", netCreditCents: "0" });
     const { rows: aging } = await service.accountsReceivableAging(reviewer, customerAccountId);
     expect(aging).toMatchObject([

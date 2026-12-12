@@ -32,7 +32,7 @@ export async function GET(request: NextRequest) {
           ...(history.kind === "PAYMENTS" ? ["Method"] : [])],
         ...history.rows.map(row => [
           row.invoiceNumber, row.id, row.currency, row.transactionAt, row.amountCents,
-          row.reversedAt ? 0 : row.amountCents, row.reversedAt ? "Reversed" : "Recorded", row.reversedAt,
+          row.netAmountCents, row.reversedAt ? "Reversed" : "Recorded", row.reversedAt,
           ...(history.kind === "PAYMENTS" ? [row.method] : []),
         ]),
       ];
