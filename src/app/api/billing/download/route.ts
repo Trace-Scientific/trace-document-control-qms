@@ -15,12 +15,33 @@ export const dynamic = "force-dynamic";
 const inputSchema = z.discriminatedUnion("kind", [
   documentInput.extend({ kind: z.literal("invoice") }),
   documentInput.extend({ kind: z.literal("receipt") }),
+  documentInput.extend({ kind: z.literal("credit") }),
   z.object({ kind: z.literal("aging") }).strict(),
   z.object({
     kind: z.literal("statement"), start: z.string(), end: z.string(),
     page: z.string().optional(), scope: z.literal("period").optional(),
   }).strict(),
 ]);
+
+const documentTemplates = {
+  invoice: {
+    title: "Invoice", filename: "trace-qms-invoice.csv",
+    fields: ["customerName", "invoiceNumber", "currency", "invoiceCents", "status", "issuedAt", "dueAt",
+      "voidedAt", "periodStartsAt", "periodEndsAt", "outstandingCents"].map(key => [key, key]),
+  },
+  receipt: {
+    title: "Payment receipt", filename: "trace-qms-receipt.csv",
+    fields: ["customerName", "invoiceNumber", "currency", "paymentCents", "receivedAt", "method", "reversedAt"].map(key => [key, key]),
+  },
+  credit: {
+    title: "Credit memo", filename: "trace-qms-credit-memo.csv",
+    fields: [
+      ["Customer", "customerName"], ["Invoice", "invoiceNumber"], ["Credit memo ID", "creditId"],
+      ["Currency", "currency"], ["Original credit (cents)", "creditCents"], ["Status", "status"],
+      ["Net applied credit (cents)", "netAppliedCents"], ["Applied at (UTC)", "appliedAt"], ["Reversed at (UTC)", "reversedAt"],
+    ],
+  },
+};
 
 export async function GET(request: NextRequest) {
   const headers = { "Cache-Control": "private, no-store" };
@@ -47,15 +68,13 @@ export async function GET(request: NextRequest) {
         return response;
       }
 
-      if (input.kind === "invoice" || input.kind === "receipt") {
+      if (input.kind === "invoice" || input.kind === "receipt" || input.kind === "credit") {
         const data = await readClientFinancialDocument(tx, actor.customerAccountId, input);
         if (!data) return NextResponse.json({ error: "Document not found" }, { status: 404, headers });
-        const keys = input.kind === "invoice"
-          ? ["customerName", "invoiceNumber", "currency", "invoiceCents", "status", "issuedAt", "dueAt", "voidedAt", "periodStartsAt", "periodEndsAt", "outstandingCents"]
-          : ["customerName", "invoiceNumber", "currency", "paymentCents", "receivedAt", "method", "reversedAt"];
-        return exportDocument("trace-qms-" + input.kind + ".csv", [
-          ["Trace QMS", input.kind === "invoice" ? "Invoice" : "Payment receipt"],
-          ["Field", "Value"], ...keys.map(key => [key, data[key]]),
+        const { title, filename, fields } = documentTemplates[input.kind];
+        return exportDocument(filename, [
+          ["Trace QMS", title], ["Field", "Value"],
+          ...fields.map(([label, key]) => [label, data[key]]),
         ], { documentId: input.id });
       }
 

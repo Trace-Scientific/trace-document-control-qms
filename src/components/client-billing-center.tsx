@@ -138,7 +138,8 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
  const dateLabel = dates.start && dates.end ? `${dates.start} to ${dates.end} (UTC)`
    : dates.start ? `From ${dates.start} (UTC)` : dates.end ? `Through ${dates.end} (UTC)` : "";
  const hasFilters = Boolean(number || status || invoiceScope || dateLabel);
- const hasDocuments = kind !== "CREDITS";
+ const documentKind = isInvoiceHistory ? "invoice" : kind === "PAYMENTS" ? "receipt" : "credit";
+ const documentLabel = isInvoiceHistory ? "Invoice file" : kind === "PAYMENTS" ? "Receipt" : "Credit memo";
  const availableSections = sections.filter(([value]) => value === "settings" ? canOpenSettings : canRead);
  const settingsLabel = canEditContacts && canManagePayment ? "Settings"
    : canEditContacts ? "Billing contacts" : "Payment settings";
@@ -299,11 +300,11 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
                 <th scope="col">Amount</th>
                 <th scope="col">Status</th>
                 {isInvoiceHistory && <th scope="col">Balance due</th>}
-                {hasDocuments && <th scope="col">{isInvoiceHistory ? "Invoice file" : "Receipt"}</th>}
+                <th scope="col">{documentLabel}</th>
               </tr></thead>
               <tbody>{history.rows.map(row => {
                 const download = "/api/billing/download?" + new URLSearchParams({
-                  kind: isInvoiceHistory ? "invoice" : "receipt", id: row.id,
+                  kind: documentKind, id: row.id,
                 });
                 const invoiceStatus = invoiceStatuses.find(([value]) => value === row.settlementStatus)?.[1] ?? "—";
                 const detailId = isInvoiceHistory ? row.id : row.invoiceId;
@@ -319,15 +320,15 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
                   <td>{money(row.baseAmountCents ?? row.amountCents, row.currency)}</td>
                   <td>{isInvoiceHistory ? invoiceStatus + (row.overdue ? " · Overdue" : "") : row.reversedAt ? "Reversed" : "Recorded"}</td>
                   {isInvoiceHistory && <td>{money(row.remainingCents, row.currency)}</td>}
-                  {hasDocuments && <td>
+                  <td>
                     <details>
-                      <summary aria-label={`${isInvoiceHistory ? "Invoice downloads" : "Receipt downloads"} for invoice ${row.invoiceNumber}`}>
+                      <summary aria-label={`${documentLabel} downloads for invoice ${row.invoiceNumber}`}>
                         Downloads
                       </summary>
                       <p><a href={download}>CSV</a> · <a href={download + "&format=print"}>Print</a> ·
                         {" "}<a href={download + "&format=pdf"}>PDF</a></p>
                     </details>
-                  </td>}
+                  </td>
                 </tr>;
               })}</tbody>
             </table>

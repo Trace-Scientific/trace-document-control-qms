@@ -14,6 +14,9 @@ const transactionLabels: Record<string, string> = {
   INVOICE_ISSUED: "Invoice issued", INVOICE_VOIDED: "Invoice voided", PAYMENT: "Payment",
   PAYMENT_REVERSAL: "Payment reversal", CREDIT: "Credit", CREDIT_REVERSAL: "Credit reversal",
 };
+const documentKinds: Partial<Record<string, "receipt" | "credit">> = {
+  PAYMENT: "receipt", PAYMENT_REVERSAL: "receipt", CREDIT: "credit", CREDIT_REVERSAL: "credit",
+};
 
 function decimal(cents: string) {
   const negative = cents.startsWith("-");
@@ -128,16 +131,25 @@ export function ClientStatementPanel({ onOpenInvoice }: {
         <div className="table-wrap"><table>
           <caption>Statement transactions</caption>
           <thead><tr><th scope="col">Effective date (UTC)</th><th scope="col">Invoice</th><th scope="col">Transaction</th>
-            <th scope="col">Currency</th><th scope="col">Amount</th><th scope="col">Running balance</th></tr></thead>
-          <tbody>{statement.transactions.map(transaction => <tr key={transaction.id}>
-            <td><time dateTime={transaction.effectiveAt}>{transaction.effectiveAt.slice(0, 10)}</time></td>
-            <th scope="row">
-              <button type="button" className="billing-inline-action" aria-label={`Open invoice ${transaction.invoiceNumber}`}
-                onClick={event => onOpenInvoice(transaction.invoiceId, transaction.invoiceNumber, event.currentTarget)}>{transaction.invoiceNumber}</button>
-            </th>
-            <td>{transactionLabels[transaction.kind] ?? transaction.kind}</td><td>{transaction.currency}</td>
-            <td>{decimal(transaction.amountCents)}</td><td>{decimal(transaction.runningBalanceCents)}</td>
-          </tr>)}</tbody>
+            <th scope="col">Currency</th><th scope="col">Amount</th><th scope="col">Running balance</th>
+            <th scope="col">Current document</th></tr></thead>
+          <tbody>{statement.transactions.map(transaction => {
+            const kind = documentKinds[transaction.kind];
+            const documentLabel = kind === "receipt" ? "Payment receipt" : "Credit memo";
+            return <tr key={transaction.id}>
+              <td><time dateTime={transaction.effectiveAt}>{transaction.effectiveAt.slice(0, 10)}</time></td>
+              <th scope="row">
+                <button type="button" className="billing-inline-action" aria-label={`Open invoice ${transaction.invoiceNumber}`}
+                  onClick={event => onOpenInvoice(transaction.invoiceId, transaction.invoiceNumber, event.currentTarget)}>{transaction.invoiceNumber}</button>
+              </th>
+              <td>{transactionLabels[transaction.kind] ?? transaction.kind}</td><td>{transaction.currency}</td>
+              <td>{decimal(transaction.amountCents)}</td><td>{decimal(transaction.runningBalanceCents)}</td>
+              <td>{transaction.documentId && kind ? <a aria-label={`${documentLabel} for invoice ${transaction.invoiceNumber}`}
+                href={"/api/billing/download?" + new URLSearchParams({ kind, format: "print", id: transaction.documentId })}>
+                {documentLabel}
+              </a> : "—"}</td>
+            </tr>;
+          })}</tbody>
         </table></div>}
       {(statement.page > 1 || statement.hasMore) && <nav aria-label="Statement pages">
         <button type="button" disabled={statement.page === 1}

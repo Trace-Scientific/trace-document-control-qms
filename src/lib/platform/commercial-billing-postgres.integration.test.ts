@@ -1022,6 +1022,23 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       invoiceId: usd.id, amountCents: 11000, method: "ACH", receivedAt, reference: "payment-1", reason,
     });
     const credit = await service.recordInvoiceCredit(reviewer, { invoiceId: usd.id, amountCents: 4000, reference: "credit-1", reason });
+    const creditDocument = (actor?: string, format = "csv", id = credit.id) =>
+      download(req(`/download?kind=credit&id=${id}&format=${format}`, actor));
+    const appliedMemo = await creditDocument(customerAccountId);
+    expect(appliedMemo.status).toBe(200);
+    expect(appliedMemo.headers.get("cache-control")).toBe("private, no-store");
+    expect(appliedMemo.headers.get("content-disposition")).toContain("trace-qms-credit-memo.csv");
+    const appliedMemoText = await appliedMemo.text();
+    expect(appliedMemoText).toContain('"Status","Applied"');
+    expect(appliedMemoText).toContain('"Net applied credit (cents)","4000"');
+    expect(appliedMemoText).toContain(`"Credit memo ID","${credit.id}"`);
+    expect(appliedMemoText).not.toContain("credit-1");
+    expect(appliedMemoText).not.toContain(reason);
+    expect((await creditDocument()).status).toBe(401);
+    const crossTenantMemo = await creditDocument(other.customerAccountId);
+    expect(crossTenantMemo.status).toBe(404);
+    expect(await crossTenantMemo.json()).toEqual({ error: "Document not found" });
+    expect((await creditDocument(customerAccountId, "csv", payment.id)).status).toBe(404);
     const balances = () => overview(req("/overview", customerAccountId)).then(r => data<{ balances: Record<string, unknown>[] }>(r, 200));
     expect((await balances()).balances).toMatchObject([
       { currency: "EUR", invoiceCount: "1", outstandingCents: "20000", currentCents: "0", days31to60Cents: "20000" },
@@ -1072,6 +1089,28 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     }
     await service.reverseInvoicePayment(reviewer, { paymentId: payment.id, reason });
     await service.reverseInvoiceCredit(reviewer, { creditId: credit.id, reason });
+    const reversedMemo = await creditDocument(customerAccountId, "print");
+    expect(reversedMemo.status).toBe(200);
+    expect(reversedMemo.headers.get("content-type")).toContain("text/html");
+    expect(await reversedMemo.text()).toMatch(/<td>Status<\/td><td>Reversed<\/td>.*<td>Net applied credit \(cents\)<\/td><td>0<\/td>.*<td>Reversed at \(UTC\)<\/td><td>\d{4}-/);
+    const reversedPdf = await creditDocument(customerAccountId, "pdf");
+    expect(reversedPdf.status).toBe(200);
+    expect(reversedPdf.headers.get("content-type")).toBe("application/pdf");
+    expect(reversedPdf.headers.get("content-disposition")).toContain("trace-qms-credit-memo.pdf");
+    expect(await reversedPdf.text()).toContain("Status | Reversed");
+
+    const statementPath = `/statement?start=${receivedDay}&end=${followingDay}`;
+    const statement = await data<{ transactions: unknown[] }>(await statementPreview(req(statementPath, customerAccountId)), 200);
+    expect(statement.transactions).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "INVOICE_ISSUED", invoiceId: usd.id, documentId: null }),
+      expect.objectContaining({ kind: "PAYMENT", invoiceId: usd.id, documentId: payment.id, amountCents: "-11000" }),
+      expect.objectContaining({ kind: "PAYMENT_REVERSAL", invoiceId: usd.id, documentId: payment.id, amountCents: "11000" }),
+      expect.objectContaining({ kind: "CREDIT", invoiceId: usd.id, documentId: credit.id, amountCents: "-4000" }),
+      expect.objectContaining({ kind: "CREDIT_REVERSAL", invoiceId: usd.id, documentId: credit.id, amountCents: "4000" }),
+    ]));
+    const otherStatement = await data<{ transactions: unknown[] }>(await statementPreview(req(statementPath, other.customerAccountId)), 200);
+    expect(otherStatement.transactions).toEqual([]);
+
     expect(await invoiceActivity("PAYMENTS")).toMatchObject([{ id: payment.id, reversedAt: expect.any(String) }]);
     expect(await invoiceActivity("CREDITS")).toMatchObject([{ id: credit.id, reversedAt: expect.any(String) }]);
     expect((await balances()).balances[1]).toMatchObject({ currency: "USD", outstandingCents: "50000", netPaidCents: "0", netCreditCents: "0" });
@@ -1177,13 +1216,16 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const exports = await db.auditEvent.findMany({
       where: { organizationId: actor.organizationId, action: "BILLING_DOCUMENT_EXPORTED" },
     });
-    expect(exports).toHaveLength(4);
+    expect(exports).toHaveLength(7);
     expect(exports.every(event => event.actorUserId === actor.userId && event.entityId === customerAccountId)).toBe(true);
     expect(exports.map(event => event.metadata)).toEqual(expect.arrayContaining([
       { kind: "invoice", format: "csv", documentId: usd.id },
       { kind: "invoice", format: "pdf", documentId: usd.id },
       { kind: "receipt", format: "pdf", documentId: payment.id },
       { kind: "aging", format: "print", observedAt: expect.any(String) },
+      { kind: "credit", format: "csv", documentId: credit.id },
+      { kind: "credit", format: "print", documentId: credit.id },
+      { kind: "credit", format: "pdf", documentId: credit.id },
     ]));
   });
 });

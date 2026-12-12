@@ -28,7 +28,7 @@ export const statementInput = z.object({
 
 type TotalsRow = {currency:string;openingCents:string;closingCents:string;periodChangeCents:string};
 type StatementRow = {
-  id:string;invoiceId:string;invoiceNumber:string;currency:string;
+  id:string;invoiceId:string;invoiceNumber:string;currency:string;documentId:string|null;
   kind:string;effectiveAt:Date;recordedAt:Date;amountCents:string;
   runningBalanceCents:string;
 };
@@ -45,34 +45,34 @@ function ledgerEvents(customerId:string) {
     SELECT i."id"::text AS "invoiceId",i."invoiceNumber"::text AS "invoiceNumber",
       ('ISSUE:'||i."id"::text) AS id,i."currency",'INVOICE_ISSUED'::text AS kind,
       i."issuedAt" AS "effectiveAt",i."issuedAt" AS "recordedAt",
-      i."baseAmountCents"::bigint AS amount
+      i."baseAmountCents"::bigint AS amount,NULL::uuid AS "documentId"
     FROM "CommercialInvoice" i
     WHERE ${account} AND i."issuedAt" IS NOT NULL
     UNION ALL
     SELECT i."id"::text,i."invoiceNumber"::text,('VOID:'||i."id"::text),i."currency",
-      'INVOICE_VOIDED',i."voidedAt",i."voidedAt",(-i."baseAmountCents")::bigint
+      'INVOICE_VOIDED',i."voidedAt",i."voidedAt",(-i."baseAmountCents")::bigint,NULL::uuid
     FROM "CommercialInvoice" i
     WHERE ${account} AND i."issuedAt" IS NOT NULL AND i."voidedAt" IS NOT NULL
     UNION ALL
     SELECT i."id"::text,i."invoiceNumber"::text,('PAY:'||p."id"::text),i."currency",
-      'PAYMENT',p."receivedAt",p."createdAt",(-p."amountCents")::bigint
+      'PAYMENT',p."receivedAt",p."createdAt",(-p."amountCents")::bigint,p."id"
     FROM "CommercialPayment" p JOIN "CommercialInvoice" i ON i."id"=p."invoiceId"
     WHERE ${account} AND i."issuedAt" IS NOT NULL
     UNION ALL
     SELECT i."id"::text,i."invoiceNumber"::text,('PAY_REV:'||r."id"::text),i."currency",
-      'PAYMENT_REVERSAL',r."createdAt",r."createdAt",p."amountCents"::bigint
+      'PAYMENT_REVERSAL',r."createdAt",r."createdAt",p."amountCents"::bigint,p."id"
     FROM "CommercialPaymentReversal" r
     JOIN "CommercialPayment" p ON p."id"=r."paymentId"
     JOIN "CommercialInvoice" i ON i."id"=p."invoiceId"
     WHERE ${account} AND i."issuedAt" IS NOT NULL
     UNION ALL
     SELECT i."id"::text,i."invoiceNumber"::text,('CREDIT:'||c."id"::text),i."currency",
-      'CREDIT',c."createdAt",c."createdAt",(-c."amountCents")::bigint
+      'CREDIT',c."createdAt",c."createdAt",(-c."amountCents")::bigint,c."id"
     FROM "CommercialInvoiceCredit" c JOIN "CommercialInvoice" i ON i."id"=c."invoiceId"
     WHERE ${account} AND i."issuedAt" IS NOT NULL
     UNION ALL
     SELECT i."id"::text,i."invoiceNumber"::text,('CREDIT_REV:'||r."id"::text),i."currency",
-      'CREDIT_REVERSAL',r."createdAt",r."createdAt",c."amountCents"::bigint
+      'CREDIT_REVERSAL',r."createdAt",r."createdAt",c."amountCents"::bigint,c."id"
     FROM "CommercialCreditReversal" r
     JOIN "CommercialInvoiceCredit" c ON c."id"=r."creditId"
     JOIN "CommercialInvoice" i ON i."id"=c."invoiceId"
@@ -105,7 +105,7 @@ export async function readClientBillingStatement(
   const rows=await tx.$queryRaw<StatementRow[]>(Prisma.sql`
     WITH events AS (${events}),
     ordered AS (
-      SELECT id,"invoiceId","invoiceNumber","currency",kind,"effectiveAt","recordedAt",
+      SELECT id,"invoiceId","invoiceNumber","currency",kind,"effectiveAt","recordedAt","documentId",
         amount::text AS "amountCents",
         SUM(amount) OVER (PARTITION BY "currency"
           ORDER BY "effectiveAt","recordedAt",id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)::text AS "runningBalanceCents"
