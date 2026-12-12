@@ -397,6 +397,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
     {focusedCustomerId && <article className={styles.card}>
       <h3>Customer billing</h3>
       <CustomerBillingDashboard key={focusedCustomerId} customers={customers.filter(customer => customer.id === focusedCustomerId)} focusedCustomerId={focusedCustomerId} />
+      <CommercialInvoiceRegister key={focusedCustomerId} canManage={canManage} focusedCustomerId={focusedCustomerId} />
     </article>}
     {!focusedCustomerId && <>
     <article className={styles.card}>
@@ -742,7 +743,7 @@ function BillingSchedulePreview({item, canCreate}: {item: Subscription; canCreat
 
 type InvoiceRegisterRow = {id:string;invoiceNumber:string;customerName:string;customerCode:string;subscriptionId:string;periodStartsAt:string;periodEndsAt:string;currency:string;baseAmountCents:number;status:string;createdAt:string;issuedAt:string|null;dueAt:string|null;voidedAt:string|null;paidCents:number;creditCents:number};
 
-function CommercialInvoiceRegister({canManage}:{canManage:boolean}) {
+function CommercialInvoiceRegister({canManage,focusedCustomerId}:{canManage:boolean;focusedCustomerId?:string}) {
   const [action,setAction] = useState<{id:string;kind:"ISSUE"|"VOID"}|null>(null);
   const [reason,setReason] = useState("");
   const [due,setDue] = useState("");
@@ -763,6 +764,7 @@ function CommercialInvoiceRegister({canManage}:{canManage:boolean}) {
     setBusy(true);setError("");setAction(null);setRows([]);setLoaded(false);setMore(false);
     try {
       const query = new URLSearchParams({search:term,offset:String(nextOffset)});
+      if (focusedCustomerId) query.set("customerAccountId",focusedCustomerId);
       const response = await fetch("/api/platform/invoices?" + query.toString(), {credentials:"same-origin",cache:"no-store"});
       if (!response.ok) throw new Error("Invoice register unavailable.");
       const body = await response.json();
