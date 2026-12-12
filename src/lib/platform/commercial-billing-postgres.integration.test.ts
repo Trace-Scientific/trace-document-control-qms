@@ -296,7 +296,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(otherPage.events).toHaveLength(1);
   });
 
-  it("records current QuickBooks invoice evidence and withdraws an adoption intent once", async () => {
+  it("requires current evidence, limits each export to one adoption intent, and permits a replacement after withdrawal", async () => {
     vi.stubEnv("QBO_SANDBOX_AUTHORIZATION_ENABLED", "true");
     vi.stubEnv("QBO_SANDBOX_REDIRECT_URI", origin + "/oauth");
     vi.stubEnv("QBO_SANDBOX_ENCRYPTION_KEY", randomBytes(32).toString("base64"));
@@ -411,13 +411,28 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       serveProvider();
       expect((await record("2")).status).toBe(409);
       const { id: reviewId } = await data<{ id: string }>(await record(), 201);
-      const recordIntent = () => recordAccountingDecision(req(path, "reviewer", {
-        connectionId, jobId, reviewId, reason, confirmed: true, action: "RECORD_ADOPTION_INTENT",
+      const recordIntent = (targetReviewId: string) => recordAccountingDecision(req(path, "reviewer", {
+        connectionId, jobId, reviewId: targetReviewId, reason, confirmed: true, action: "RECORD_ADOPTION_INTENT",
       }));
       serveProvider({ candidates: [candidate], totalCount: 2 });
-      expect((await recordIntent()).status).toBe(409);
+      expect((await recordIntent(reviewId)).status).toBe(409);
       serveProvider();
-      const { id: authorizationId } = await data<{ id: string }>(await recordIntent(), 201);
+      const { id: authorizationId } = await data<{ id: string }>(await recordIntent(reviewId), 201);
+
+      const laterProviderInvoice = { ...providerInvoice, SyncToken: "2" };
+      serveProvider({ invoiceResponse: laterProviderInvoice });
+      const { id: laterReviewId } = await data<{ id: string }>(await record("2"), 201);
+      const competingIntent = await recordIntent(laterReviewId);
+      expect(competingIntent.status).toBe(409);
+      expect(await competingIntent.json()).toMatchObject({ error: expect.stringContaining("Withdraw the outstanding") });
+
+      // Even a direct database write through another review cannot claim an occupied slot.
+      await expect(db.$executeRaw`
+        INSERT INTO "CommercialAccountingInvoiceAdoptionAuthorization"
+          ("reviewId","authorizedByIdentityId","authorizedByMembershipId","authorizationReason","verifiedAt","decision")
+        VALUES (${laterReviewId}::uuid,${reviewer.platformIdentityId}::uuid,${reviewer.platformMembershipId}::uuid,
+          ${reason},clock_timestamp(),'ADOPTION_INTENT_EXECUTION_DISABLED')
+      `).rejects.toThrow("An outstanding adoption intent already exists");
 
       const change = {
         action: "WITHDRAW_ADOPTION_INTENT", connectionId, jobId, reviewId, authorizationId,
@@ -434,6 +449,9 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       expect(await data(results.find(result => result.status === 201)!, 201)).toMatchObject({
         id: authorizationId, withdrawnAt: expect.any(String), adoptionEnabled: false, retryEnabled: false,
       });
+
+      const { id: replacementId } = await data<{ id: string }>(await recordIntent(laterReviewId), 201);
+      expect(replacementId).not.toBe(authorizationId);
 
       // Payment posts after the first local read, before the mocked provider returns.
       serveProvider({
@@ -453,16 +471,20 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       const snapshot = await data<{ reviews: unknown[]; events: AccountingEvent[]; jobs: unknown[] }>(
         await readAccountingOperations(req(path + "?connectionId=" + connectionId, "viewer")), 200,
       );
-      expect(snapshot.reviews).toMatchObject([{
-        id: reviewId, authorizationId, intentRecordedAt: expect.any(String), intentWithdrawnAt: expect.any(String),
-        intentWithdrawnByIdentityId: reviewer.platformIdentityId, intentWithdrawalReason: change.reason,
-      }]);
-      expect(snapshot.reviews).toHaveLength(1);
-      expect(snapshot.events.filter(event => event.action === "accounting.invoice.recovery.reviewed")).toHaveLength(1);
+      expect(snapshot.reviews).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          id: reviewId, authorizationId, intentRecordedAt: expect.any(String), intentWithdrawnAt: expect.any(String),
+          intentWithdrawnByIdentityId: reviewer.platformIdentityId, intentWithdrawalReason: change.reason,
+        }),
+        expect.objectContaining({ id: laterReviewId, authorizationId: replacementId, intentWithdrawnAt: null }),
+      ]));
+      expect(snapshot.reviews).toHaveLength(2);
+      expect(snapshot.events.filter(event => event.action === "accounting.invoice.recovery.reviewed")).toHaveLength(2);
+      expect(snapshot.events.filter(event => event.action === "accounting.invoice.adoption.intent")).toHaveLength(2);
       expect(snapshot.events.filter(event => event.action === "accounting.invoice.adoption.intent.withdrawn")).toMatchObject([{
         entityId: jobId, actorMembershipId: reviewer.platformMembershipId, reason: change.reason,
       }]);
-      expect(snapshot.jobs).toMatchObject([{ id: jobId, status: "REVIEW_REQUIRED", attemptCount: 1 }]);
+      expect(snapshot.jobs).toMatchObject([{ id: jobId, status: "REVIEW_REQUIRED", attemptCount: 1, hasOutstandingIntent: true }]);
       await expect(executeInvoiceAdoption(reviewer, {
         connectionId, jobId, reviewId, authorizationId, confirmed: true, reason,
       })).rejects.toThrow("Invoice adoption execution disabled");

@@ -1818,7 +1818,7 @@ function QuickBooksCreditPanel({connectionId,canManage}:{connectionId:string;can
  </details>;
 }
 
-type AccountingOperationJob={id:string;operation:string;sourceKey:string;status:string;attemptCount:number;nextAttemptAt:string;leaseExpiresAt:string|null;updatedAt:string;lastErrorCode:string|null;expired:boolean;retryPolicy:{firstAttemptCandidate:boolean;retryEnabled:boolean;blockers:string[];requiresReconciliation:boolean}};
+type AccountingOperationJob={id:string;operation:string;sourceKey:string;status:string;attemptCount:number;nextAttemptAt:string;leaseExpiresAt:string|null;updatedAt:string;lastErrorCode:string|null;expired:boolean;hasOutstandingIntent:boolean;retryPolicy:{firstAttemptCandidate:boolean;retryEnabled:boolean;blockers:string[];requiresReconciliation:boolean}};
 type AccountingReview = {
   id: string; jobId: string; externalInvoiceId: string; externalVersion: string; reviewedByIdentityId: string;
   reviewedByMembershipId: string; reviewReason: string; verifiedAt: string; reviewedAt: string; decision: string;
@@ -1999,7 +1999,8 @@ function QuickBooksOperationsPanel({connectionId,canManage,canWithdrawIntent}:{
  {snapshot.jobs.length===0&&<p>No synchronization jobs recorded.</p>}
  {snapshot.jobs.map(j=><div key={j.id}><strong>{j.operation} · {j.status}{j.expired?" · Expired lease":""}</strong>
  <p>Job {j.id} · Source {j.sourceKey} · Attempts {j.attemptCount} · Updated {j.updatedAt}</p>
- <p>Lease {j.leaseExpiresAt??"None"} · Next attempt {j.nextAttemptAt} · Error {j.lastErrorCode??"None"}</p> 
+ <p>Lease {j.leaseExpiresAt??"None"} · Next attempt {j.nextAttemptAt} · Error {j.lastErrorCode??"None"}</p>
+ {j.hasOutstandingIntent&&<p>Withdraw the outstanding adoption intent in invoice reconciliation review history before recording another.</p>}
  <details><summary>Execution and retry policy</summary><p>{j.retryPolicy.firstAttemptCandidate?"First-attempt candidate only; execution requires separate preflight.":j.retryPolicy.requiresReconciliation?"Reconciliation required before any further attempt.":"Not eligible for first attempt."}</p><p>Retry execution disabled.</p>{j.retryPolicy.blockers.map(b=><p key={b}>{b}</p>)}</details>
  {canManage&&j.expired&&j.status==="PROCESSING"&&<button type="button" disabled={busy} onClick={()=>{clearSelection();setSelected(j.id);}}>Review expired job</button>}
  {canManage&&j.status==="REVIEW_REQUIRED"&&["CUSTOMER_EXPORT","INVOICE_EXPORT"].includes(j.operation)&&<button type="button" disabled={busy} onClick={()=>void inspectOutcome(j.id)}>Inspect external outcome</button>}</div>)}
@@ -2027,7 +2028,7 @@ function QuickBooksOperationsPanel({connectionId,canManage,canWithdrawIntent}:{
    <p>Justification: {review.reviewReason}</p>
    {review.intentRecordedAt && <p>Adoption intent recorded {review.intentRecordedAt}</p>}
    {review.intentWithdrawnAt && <p>Withdrawn {review.intentWithdrawnAt} · Actor {review.intentWithdrawnByIdentityId} · {review.intentWithdrawalReason}</p>}
-   {canManage && !review.authorizationId && snapshot.jobs.some(job => job.id === review.jobId && job.status === "REVIEW_REQUIRED") &&
+   {canManage && !review.authorizationId && snapshot.jobs.some(job => job.id === review.jobId && job.status === "REVIEW_REQUIRED" && !job.hasOutstandingIntent) &&
      <button type="button" disabled={busy} onClick={() => void inspectEligibility(review.jobId, review.id)}>Inspect recovery eligibility</button>}
    {canWithdrawIntent && review.authorizationId && !review.intentWithdrawnAt &&
      (withdrawalReviewId === review.id ? <form method="post" onSubmit={event => { event.preventDefault(); void withdrawIntent(review); }}>

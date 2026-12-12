@@ -22,11 +22,17 @@ export async function inspectQuickBooksOperations(context:PlatformAuthorizationC
  SELECT "operation","status",count(*)::integer AS "count",count(*) FILTER (WHERE "status"='PROCESSING' AND "leaseExpiresAt"<=CURRENT_TIMESTAMP)::integer AS "expiredCount"
  FROM "CommercialAccountingSyncJob" WHERE "connectionId"=${connectionId}::uuid GROUP BY "operation","status" ORDER BY "operation","status"
  `;
- const jobs=await tx.$queryRaw<Array<{id:string;operation:string;sourceKey:string;status:string;attemptCount:number;nextAttemptAt:Date;leaseExpiresAt:Date|null;updatedAt:Date;lastErrorCode:string|null;expired:boolean}>>`
- SELECT "id","operation","sourceKey","status","attemptCount","nextAttemptAt","leaseExpiresAt","updatedAt","lastErrorCode",
- COALESCE("status"='PROCESSING' AND "leaseExpiresAt"<=CURRENT_TIMESTAMP,false) AS "expired"
- FROM "CommercialAccountingSyncJob" WHERE "connectionId"=${connectionId}::uuid
- ORDER BY CASE WHEN "status"='REVIEW_REQUIRED' OR ("status"='PROCESSING' AND "leaseExpiresAt"<=CURRENT_TIMESTAMP) THEN 0 WHEN "status"='FAILED' THEN 1 ELSE 2 END,"updatedAt" DESC,"id" LIMIT 501
+ const jobs=await tx.$queryRaw<Array<{id:string;operation:string;sourceKey:string;status:string;attemptCount:number;nextAttemptAt:Date;leaseExpiresAt:Date|null;updatedAt:Date;lastErrorCode:string|null;expired:boolean;hasOutstandingIntent:boolean}>>`
+ SELECT j."id",j."operation",j."sourceKey",j."status",j."attemptCount",j."nextAttemptAt",
+   j."leaseExpiresAt",j."updatedAt",j."lastErrorCode",
+   COALESCE(j."status"='PROCESSING' AND j."leaseExpiresAt"<=CURRENT_TIMESTAMP,false) AS "expired",
+   COALESCE(intent."outstandingCount">0,false) AS "hasOutstandingIntent"
+ FROM "CommercialAccountingSyncJob" j
+ LEFT JOIN "CommercialAccountingInvoiceAdoptionIntentCount" intent ON intent."jobId"=j."id"
+ WHERE j."connectionId"=${connectionId}::uuid
+ ORDER BY CASE WHEN j."status"='REVIEW_REQUIRED'
+   OR (j."status"='PROCESSING' AND j."leaseExpiresAt"<=CURRENT_TIMESTAMP) THEN 0
+   WHEN j."status"='FAILED' THEN 1 ELSE 2 END,j."updatedAt" DESC,j."id" LIMIT 501
  `;
  const reviews = await tx.$queryRaw<Array<{
    id: string; jobId: string; externalInvoiceId: string; externalVersion: string;

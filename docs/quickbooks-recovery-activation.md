@@ -22,3 +22,5 @@ In **Invoice reconciliation review history**, select **Withdraw adoption intent*
 Recording matching evidence requires a fresh provider check and a local recheck while holding the invoice and job locks. If the invoice changes during verification, the operator must inspect the candidate again. Provider responses that report linked transactions require manual review even when the invoice balance matches.
 
 Each verification searches QuickBooks by the approved invoice number, then reads the selected invoice. The search must return exactly one candidate with the selected ID. Incomplete, ambiguous, and empty search results block a matching-evidence review even when a direct read succeeds. This check also applies when an operator records a review or an adoption intent.
+
+An invoice export job can have one outstanding adoption intent. Withdraw the existing intent before recording a replacement from a separate evidence review. If a job already has several outstanding intents from earlier records, withdraw each one before recording another. The review history retains all decisions.
