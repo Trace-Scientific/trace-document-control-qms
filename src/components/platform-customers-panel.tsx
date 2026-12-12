@@ -28,6 +28,11 @@ function discount(basisPoints:number|null){
   return basisPoints===null ? "Not set" : (basisPoints/100).toFixed(2)+"%";
 }
 
+function suggestAccountCode(name: string) {
+  const code = name.toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 63).replace(/-+$/g, "");
+  return code === "trace-qms" ? "" : code;
+}
+
 function isLaboratoryLoginCode(code: string) {
   return /^[a-z0-9][a-z0-9-]{2,62}$/.test(code) && code !== "trace-qms";
 }
@@ -190,6 +195,9 @@ export function PlatformCustomersPanel({
     finally{setBusy(false);}
   }
   const [creating,setCreating]=useState(false);
+  const [customerSearch,setCustomerSearch]=useState("");
+  const [customerStatusFilter,setCustomerStatusFilter]=useState("");
+  const visibleCustomers=customers.filter(customer=>(!customerStatusFilter||customer.status===customerStatusFilter)&&[customer.displayName,customer.legalName,customer.accountCode].some(value=>value.toLowerCase().includes(customerSearch.trim().toLowerCase())));
   const [draft,setDraft]=useState({accountCode:"",legalName:"",displayName:"",reason:""});
   async function createCustomer(){
     if(busy||refreshRequired||!canManage)return;
@@ -323,7 +331,7 @@ export function PlatformCustomersPanel({
       <form onSubmit={e=>{e.preventDefault();void createCustomer();}}>
         <fieldset disabled={busy} style={{display:"grid",gap:12,border:0,padding:0}}>
           <label>Account code<input required maxLength={120} value={draft.accountCode} onChange={e=>setDraft({...draft,accountCode:e.target.value})}/></label>
-          <label>Legal name<input required maxLength={300} value={draft.legalName} onChange={e=>{const legalName=e.target.value;setDraft(previous=>({...previous,legalName,displayName:previous.displayName===previous.legalName?legalName:previous.displayName}));}}/></label>
+          <label>Legal name<input required maxLength={300} value={draft.legalName} onChange={e=>{const legalName=e.target.value;setDraft(previous=>({...previous,legalName,displayName:previous.displayName===previous.legalName?legalName:previous.displayName,accountCode:previous.accountCode===suggestAccountCode(previous.legalName)?suggestAccountCode(legalName):previous.accountCode}));}}/></label>
           <label>Display name<input required maxLength={300} value={draft.displayName} onChange={e=>setDraft({...draft,displayName:e.target.value})}/></label>
           <label>Reason for creation<textarea required maxLength={1000} value={draft.reason} onChange={e=>setDraft({...draft,reason:e.target.value})}/></label>
           <div className={styles.toolbar}><button type="submit">{busy?"Creating…":"Create prospect"}</button>{" "}<button type="button" onClick={()=>{setCreating(false);setError(null);}}>Cancel</button></div>
@@ -331,7 +339,8 @@ export function PlatformCustomersPanel({
       </form>
     </article>:null}
     {customers.length===0?<div className={styles.notice}>No customer accounts are configured.</div>:null}
-    {customers.map(customer => {
+    {!creating && <div className={styles.customerToolbar}><label>Search customers<input type="search" value={customerSearch} onChange={event=>setCustomerSearch(event.target.value)} placeholder="Name or account code"/></label><label>Status<select value={customerStatusFilter} onChange={event=>setCustomerStatusFilter(event.target.value)}><option value="">All statuses</option>{Array.from(new Set(customers.map(customer=>customer.status))).sort().map(status=><option key={status} value={status}>{status}</option>)}</select></label><p role="status">{visibleCustomers.length} of {customers.length} customers</p></div>}
+    {visibleCustomers.map(customer => {
       const action = customerStatusAction(customer);
       return <article className={styles.card} key={customer.id}>
       <h3>{customer.displayName}</h3>
