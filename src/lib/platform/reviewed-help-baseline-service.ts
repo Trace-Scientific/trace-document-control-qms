@@ -1,7 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { requirePlatformAuthorization, type PlatformAuthorizationContext } from "@/lib/platform/authorization";
-import { HelpContentValidationError } from "@/lib/platform/help-content";
+import { HelpContentConflictError, HelpContentNotFoundError, HelpContentValidationError } from "@/lib/platform/help-content";
 import { REVIEWED_HELP_BASELINE } from "@/lib/platform/reviewed-help-baseline";
 
 async function audit(tx:Prisma.TransactionClient, context:PlatformAuthorizationContext, action:string, entityType:string, entityId:string, reason:string, metadata:Prisma.InputJsonObject={}) {
@@ -11,15 +11,76 @@ async function audit(tx:Prisma.TransactionClient, context:PlatformAuthorizationC
   `);
 }
 
+type BaselinePublicationState = "NEEDS_ASSEMBLY" | "READY" | "CURRENT" | "ARCHIVED" | "NEWER_PUBLISHED";
+
+type BaselineArticle = {
+  slug: string;
+  id: string | null;
+  status: "DRAFT" | "PUBLISHED" | "ARCHIVED" | null;
+  publishedRevisionId: string | null;
+  publishedRevisionNumber: number | null;
+  reviewedRevisionId: string | null;
+  reviewedRevisionNumber: number | null;
+};
+
+const baselineSlugs = REVIEWED_HELP_BASELINE.map((article) => article.slug);
+
+async function readBaseline(tx: Prisma.TransactionClient) {
+  const source = REVIEWED_HELP_BASELINE.map((article) =>
+    Prisma.sql`(${article.slug}, ${article.body}, ${article.changeSummary})`,
+  );
+  const rows = await tx.$queryRaw<BaselineArticle[]>(Prisma.sql`
+    SELECT source.slug, ha."id", ha."status"::text AS "status", ha."publishedRevisionId",
+           published."revisionNumber" AS "publishedRevisionNumber",
+           reviewed."id" AS "reviewedRevisionId", reviewed."revisionNumber" AS "reviewedRevisionNumber"
+    FROM (VALUES ${Prisma.join(source)}) AS source(slug, body, change_summary)
+    LEFT JOIN "HelpArticle" ha ON ha."slug" = source.slug
+    LEFT JOIN "HelpArticleRevision" published ON published."id" = ha."publishedRevisionId"
+    LEFT JOIN LATERAL (
+      SELECT har."id", har."revisionNumber"
+      FROM "HelpArticleRevision" har
+      WHERE har."articleId" = ha."id" AND har."body" = source.body AND har."changeSummary" = source.change_summary
+      ORDER BY (har."id" IS NOT DISTINCT FROM ha."publishedRevisionId") DESC, har."revisionNumber" DESC
+      LIMIT 1
+    ) reviewed ON true
+  `);
+  const bySlug = new Map(rows.map((row) => [row.slug, row]));
+  return REVIEWED_HELP_BASELINE.map((article) => {
+    const row = bySlug.get(article.slug)!;
+    return { ...row, title: article.title, publicationState: publicationState(row) };
+  });
+}
+
+function publicationState(row: BaselineArticle): BaselinePublicationState {
+  if (row.status === "ARCHIVED") return "ARCHIVED";
+  if (!row.reviewedRevisionId) return "NEEDS_ASSEMBLY";
+  if (row.status !== "PUBLISHED") return "READY";
+  if (row.publishedRevisionId === row.reviewedRevisionId) return "CURRENT";
+  if (row.publishedRevisionNumber !== null && row.reviewedRevisionNumber !== null &&
+      row.publishedRevisionNumber > row.reviewedRevisionNumber) return "NEWER_PUBLISHED";
+  return "READY";
+}
+
 export class ReviewedHelpBaselineService {
-  async status(context:PlatformAuthorizationContext) {
-    requirePlatformAuthorization(context,{permission:"platform.help.manage"});
-    const rows=await db.$queryRaw<Array<{slug:string;status:string;publishedRevisionId:string|null}>>(Prisma.sql`
-      SELECT "slug","status"::text AS "status","publishedRevisionId" FROM "HelpArticle"
-      WHERE "slug" = ANY(${REVIEWED_HELP_BASELINE.map((a)=>a.slug)}::text[])
-    `);
-    const bySlug=new Map(rows.map((r)=>[r.slug,r]));
-    return REVIEWED_HELP_BASELINE.map((article)=>({slug:article.slug,title:article.title,status:bySlug.get(article.slug)?.status ?? "MISSING",published:Boolean(bySlug.get(article.slug)?.publishedRevisionId)}));
+  async status(context: PlatformAuthorizationContext) {
+    requirePlatformAuthorization(context, { permission: "platform.help.manage" });
+    return (await readBaseline(db)).map((article) => ({
+      slug: article.slug,
+      title: article.title,
+      status: article.status ?? "MISSING",
+      published: article.status === "PUBLISHED",
+      publicationState: article.publicationState,
+      reviewedRevisionNumber: article.reviewedRevisionNumber,
+      publishedRevisionNumber: article.publishedRevisionNumber,
+    }));
+  }
+
+  preview(context: PlatformAuthorizationContext, slug: string) {
+    requirePlatformAuthorization(context, { permission: "platform.help.manage" });
+    const article = REVIEWED_HELP_BASELINE.find((item) => item.slug === slug);
+    if (!article) throw new HelpContentNotFoundError("Reviewed Help article not found");
+    const { title, summary, body, changeSummary } = article;
+    return { slug, title, summary, body, changeSummary };
   }
 
   async assemble(context:PlatformAuthorizationContext, reason:string) {
@@ -40,6 +101,7 @@ export class ReviewedHelpBaselineService {
           categoryId=rows[0].id;
         }
         const articles=await tx.$queryRaw<Array<{id:string;status:string}>>(Prisma.sql`SELECT "id","status"::text AS "status" FROM "HelpArticle" WHERE "slug"=${item.slug} FOR UPDATE`);
+        if (articles[0]?.status === "ARCHIVED") continue;
         let articleId=articles[0]?.id;
         if(!articleId){
           const rows=await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`
@@ -53,9 +115,21 @@ export class ReviewedHelpBaselineService {
         `);
         if(!identical[0]){
           const next=await tx.$queryRaw<Array<{n:number}>>(Prisma.sql`SELECT COALESCE(MAX("revisionNumber"),0)+1 AS "n" FROM "HelpArticleRevision" WHERE "articleId"=${articleId}::uuid`);
-          await tx.$executeRaw(Prisma.sql`
+          const [revision] = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
             INSERT INTO "HelpArticleRevision" ("id","articleId","revisionNumber","body","changeSummary","createdByIdentityId","createdByMembershipId")
             VALUES (gen_random_uuid(),${articleId}::uuid,${next[0].n},${item.body},${item.changeSummary},${context.platformIdentityId}::uuid,${context.platformMembershipId}::uuid)
+            RETURNING "id"
+          `);
+          if (articles[0]) {
+            await tx.$executeRaw(Prisma.sql`
+              UPDATE "HelpArticle" SET "lockVersion" = "lockVersion"+1, "updatedAt" = CURRENT_TIMESTAMP
+              WHERE "id" = ${articleId}::uuid
+            `);
+          }
+          await tx.$executeRaw(Prisma.sql`
+            INSERT INTO "HelpArticleEvent" ("id","articleId","revisionId","action","actorIdentityId","actorMembershipId","reason")
+            VALUES (gen_random_uuid(),${articleId}::uuid,${revision.id}::uuid,${articles[0] ? "REVISION_CREATED" : "CREATED"},
+                    ${context.platformIdentityId}::uuid,${context.platformMembershipId}::uuid,${reason})
           `);
           revised+=1;
         }
@@ -65,27 +139,44 @@ export class ReviewedHelpBaselineService {
     });
   }
 
-  async publish(context:PlatformAuthorizationContext, reason:string) {
-    requirePlatformAuthorization(context,{permission:"platform.help.manage"});
-    if(!reason.trim()) throw new HelpContentValidationError("A reason is required");
-    return db.$transaction(async(tx)=>{
-      let published=0;
-      for(const item of REVIEWED_HELP_BASELINE){
-        const rows=await tx.$queryRaw<Array<{id:string;revisionId:string}>>(Prisma.sql`
-          SELECT ha."id",har."id" AS "revisionId" FROM "HelpArticle" ha
-          INNER JOIN "HelpArticleRevision" har ON har."articleId"=ha."id"
-          WHERE ha."slug"=${item.slug} AND har."body"=${item.body} AND har."changeSummary"=${item.changeSummary}
-          ORDER BY har."revisionNumber" DESC LIMIT 1
-        `);
-        if(!rows[0]) throw new HelpContentValidationError(`Reviewed article ${item.slug} has not been assembled`);
+  async publish(context: PlatformAuthorizationContext, reason: string) {
+    requirePlatformAuthorization(context, { permission: "platform.help.manage" });
+    if (!reason.trim()) throw new HelpContentValidationError("A reason is required");
+    return db.$transaction(async (tx) => {
+      await tx.$executeRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtext('reviewed-help-baseline'))`);
+      const locked = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+        SELECT "id" FROM "HelpArticle" WHERE "slug" = ANY(${baselineSlugs}::text[])
+        ORDER BY "slug" FOR UPDATE
+      `);
+      const rows = await readBaseline(tx);
+      const missing = rows.find((article) => article.publicationState === "NEEDS_ASSEMBLY");
+      if (missing) throw new HelpContentValidationError(`Reviewed article ${missing.slug} has not been assembled`);
+      const lockedIds = new Set(locked.map(({ id }) => id));
+      const ready = rows.filter((article) => article.publicationState === "READY");
+      for (const article of ready) {
+        if (!article.id || !article.reviewedRevisionId || !lockedIds.has(article.id)) {
+          throw new HelpContentConflictError();
+        }
         await tx.$executeRaw(Prisma.sql`
-          UPDATE "HelpArticle" SET "status"='PUBLISHED',"publishedRevisionId"=${rows[0].revisionId}::uuid,"publishedAt"=CURRENT_TIMESTAMP,"lockVersion"="lockVersion"+1,"updatedAt"=CURRENT_TIMESTAMP
-          WHERE "id"=${rows[0].id}::uuid
+          UPDATE "HelpArticle"
+          SET "status" = 'PUBLISHED', "publishedRevisionId" = ${article.reviewedRevisionId}::uuid,
+              "publishedAt" = CURRENT_TIMESTAMP, "lockVersion" = "lockVersion"+1, "updatedAt" = CURRENT_TIMESTAMP
+          WHERE "id" = ${article.id}::uuid
         `);
-        await audit(tx,context,"help.article.published","HelpArticle",rows[0].id,reason,{slug:item.slug,source:"reviewed-launch-baseline"});
-        published+=1;
+        await tx.$executeRaw(Prisma.sql`
+          INSERT INTO "HelpArticleEvent" ("id","articleId","revisionId","action","actorIdentityId","actorMembershipId","reason")
+          VALUES (gen_random_uuid(),${article.id}::uuid,${article.reviewedRevisionId}::uuid,'PUBLISHED',
+                  ${context.platformIdentityId}::uuid,${context.platformMembershipId}::uuid,${reason})
+        `);
+        await audit(tx, context, "help.article.published", "HelpArticle", article.id, reason, {
+          slug: article.slug,
+          revisionId: article.reviewedRevisionId,
+          revisionNumber: article.reviewedRevisionNumber,
+          previousRevisionId: article.publishedRevisionId,
+          source: "reviewed-launch-baseline",
+        });
       }
-      return {published};
+      return { published: ready.length };
     });
   }
 }

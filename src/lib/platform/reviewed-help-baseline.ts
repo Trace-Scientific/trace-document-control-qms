@@ -41,12 +41,12 @@ Subscription shows the current package, licensed modules, user capacity, and ren
     summary: "Manage billing contacts and troubleshoot access in the laboratory workspace.",
     body: `A linked active customer account and an organization-wide billing permission are required to open Billing & subscription. Ask your laboratory administrator to confirm the required billing role when the workspace or a tab is unavailable.
 
-Billing Viewer grants access to balances, documents, and subscription information. Billing Contact Manager grants access to manage billing contacts. Users can have either or both roles according to their responsibilities.
+Billing Viewer grants access to balances, documents, and subscription information. Billing Contact Manager includes read access and can also manage billing contacts. A laboratory administrator can assign the role with organization-wide scope.
 
 In Billing contacts, save the contact changes. If another user edits the contacts first, your draft remains available while you decide whether to reload the current records. Review the latest contacts before applying your changes again.
 
 Payment settings shows whether payment management is available for your account. Use your established billing contact for payment arrangements when online payments are unavailable.`,
-    changeSummary: "Adds billing role and contact management guidance.",
+    changeSummary: "Clarifies the standard Billing Viewer and Billing Contact Manager presets and their organization scope.",
   },
 
 ] as const;

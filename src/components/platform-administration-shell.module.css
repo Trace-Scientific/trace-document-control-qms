@@ -111,6 +111,10 @@
   line-height: 1.5;
 }
 
+.reviewedHelpBody {
+  white-space: pre-wrap;
+}
+
 .cardLink {
   color: #2c67bd;
   font-size: 12px;

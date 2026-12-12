@@ -22,8 +22,8 @@ describe("reviewed Help baseline",()=>{
     expect(service).toContain("async assemble");
     expect(service).toContain("async publish");
     expect(service).toContain("'DRAFT'");
-    expect(panel).toContain("Assembly creates or reconciles draft revisions only");
-    expect(panel).toContain("Publication is a separate explicit");
+    expect(panel).toContain("Assemble reviewed drafts");
+    expect(panel).toContain("Publish ready revisions");
   });
   it("publishes exact reviewed revisions and audits publication",()=>{
     expect(service).toContain('"publishedRevisionId"');
@@ -32,6 +32,6 @@ describe("reviewed Help baseline",()=>{
   });
   it("exposes only authenticated platform management operations",()=>{
     expect(route).toContain("authenticatePlatformRequest");
-    expect(route).toContain('z.enum(["assemble","publish"])');
+    expect(route).toContain('z.enum(["assemble", "publish"])');
   });
 });

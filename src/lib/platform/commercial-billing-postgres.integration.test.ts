@@ -24,7 +24,7 @@ import { HelpContentService } from "./help-content";
 import { POST as assembleManual } from "@/app/api/platform/help/manuals/assemble-reviewed-draft/route";
 import { POST as publishManual } from "@/app/api/platform/help/manual-releases/[releaseId]/publish/route";
 import { CONTROLLED_USER_MANUAL } from "./controlled-user-manual";
-import { ReviewedHelpBaselineService } from "./reviewed-help-baseline-service";
+import { GET as readHelpBaseline, POST as changeHelpBaseline } from "@/app/api/platform/help/reviewed-baseline/route";
 import { GET as clientHistory } from "@/app/api/billing/history/route";
 import { GET as exportBillingHistory } from "@/app/api/billing/history/export/route";
 import { GET as clientInvoice } from "@/app/api/billing/invoices/[invoiceId]/route";
@@ -185,7 +185,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
   });
   afterAll(() => db.$disconnect());
 
-  it("shows billing Help recommendations only after the corresponding draft is published", async () => {
+  it("publishes exact reviewed Help updates while preserving article history and protected revisions", async () => {
     const { customerAccountId } = await customer();
     const editor = await platformActor("help-editor", ["platform.help.manage"]);
     const billingReader = labActors.get(customerAccountId)!;
@@ -196,7 +196,41 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
         { permission: "billing.contacts.manage", scopeType: "ORGANIZATION" as const, scopeId: null },
       ],
     };
-    await new ReviewedHelpBaselineService().assemble(editor, reason);
+    const help = new HelpContentService();
+    const baselinePath = "/api/platform/help/reviewed-baseline";
+    const editBaseline = (action: "assemble" | "publish", actor = "help-editor") =>
+      changeHelpBaseline(req(baselinePath, actor, { action, reason }));
+    const contactsSlug = "billing-contacts-and-access";
+    const category = await help.createCategory(editor, { code: "SYNTHETIC_BILLING_HELP", name: "Synthetic Help", reason });
+    const legacy = await help.createArticle(editor, {
+      categoryId: category.id, slug: contactsSlug, title: "Billing contacts and access",
+      summary: "Synthetic legacy summary", body: "Synthetic legacy billing guidance.",
+      changeSummary: "Synthetic legacy baseline", reason,
+    });
+    const legacyRelease = await help.publishArticleRevision(editor, {
+      articleId: legacy.id, revisionId: legacy.revision.id, expectedLockVersion: 1, reason,
+    });
+
+    expect((await editBaseline("publish", "viewer")).status).toBe(403);
+    expect((await editBaseline("publish")).status).toBe(409);
+    expect((await readHelpBaseline(req(baselinePath + "?slug=" + contactsSlug, "viewer"))).status).toBe(403);
+    const preview = await readHelpBaseline(req(baselinePath + "?slug=" + contactsSlug, "help-editor"));
+    expect(preview.headers.get("cache-control")).toBe("private, no-store");
+    expect(await data(preview, 200)).toMatchObject({
+      slug: contactsSlug, body: expect.stringContaining("Billing Contact Manager includes read access"),
+    });
+    expect(await data(await editBaseline("assemble"), 200)).toMatchObject({
+      created: expect.any(Number), revised: expect.any(Number),
+    });
+    expect(await data(await editBaseline("assemble"), 200)).toMatchObject({ created: 0, revised: 0 });
+    const statuses = () => readHelpBaseline(req(baselinePath, "help-editor"));
+    expect(await data(await statuses(), 200)).toEqual(expect.arrayContaining([expect.objectContaining({
+      slug: contactsSlug, published: true, publicationState: "READY", publishedRevisionNumber: 1, reviewedRevisionNumber: 2,
+    })]));
+    expect(await help.getPublishedArticle(contactsSlug)).toMatchObject({ body: "Synthetic legacy billing guidance." });
+    await expect(help.addArticleRevision(editor, {
+      articleId: legacy.id, expectedLockVersion: legacyRelease.lockVersion, reason, body: "Stale edit", changeSummary: "Stale draft",
+    })).rejects.toThrow("Help content changed");
     const slug = "billing-and-subscriptions";
     const helpRoute = () => publishedHelp(req("/help/articles/" + slug, customerAccountId), { params: Promise.resolve({ slug }) });
     const recommendations = () => {
@@ -204,7 +238,9 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       return recommendedHelp(req("/help/recommendations?context=billing", customerAccountId));
     };
     expect((await helpRoute()).status).toBe(404);
-    expect(await data(await recommendations(), 200)).toEqual([]);
+    expect(await data(await recommendations(), 200)).toEqual([
+      expect.objectContaining({ key: "billing-contacts", articleSlug: contactsSlug }),
+    ]);
 
     const [article] = await db.$queryRaw<{ id: string; revisionId: string; lockVersion: number }[]>`
       SELECT ha."id",ha."lockVersion",har."id" AS "revisionId"
@@ -216,10 +252,57 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     });
     const response = await recommendations();
     expect(response.headers.get("cache-control")).toBe("private, no-store");
-    expect(await data(response, 200)).toMatchObject([{ key: "billing", articleSlug: slug }]);
+    expect(await data(response, 200)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ key: "billing", articleSlug: slug }),
+      expect.objectContaining({ key: "billing-contacts", articleSlug: contactsSlug }),
+    ]));
     expect(await data(await helpRoute(), 200)).toMatchObject({
       slug, body: expect.stringContaining("The history CSV includes all rows matching the applied filters"),
     });
+
+    const [archived, newer] = await Promise.all(["quality-events", "equipment-operations"].map(async (articleSlug) => {
+      const [row] = await db.$queryRaw<{ id: string; lockVersion: number }[]>`
+        SELECT "id","lockVersion" FROM "HelpArticle" WHERE "slug"=${articleSlug}
+      `;
+      return { ...row, slug: articleSlug };
+    }));
+    await help.archiveArticle(editor, { articleId: archived.id, expectedLockVersion: archived.lockVersion, reason });
+    const newerRevision = await help.addArticleRevision(editor, {
+      articleId: newer.id, expectedLockVersion: newer.lockVersion, reason,
+      body: "Synthetic independently released operating guidance.", changeSummary: "Synthetic independent edit",
+    });
+    await help.publishArticleRevision(editor, {
+      articleId: newer.id, revisionId: newerRevision.id, expectedLockVersion: newer.lockVersion + 1, reason,
+    });
+    const readyStates = await data<{ slug: string; publicationState: string }[]>(await statuses(), 200);
+    expect(readyStates).toEqual(expect.arrayContaining([
+      expect.objectContaining({ slug: archived.slug, publicationState: "ARCHIVED" }),
+      expect.objectContaining({ slug: newer.slug, publicationState: "NEWER_PUBLISHED" }),
+      expect.objectContaining({ slug, publicationState: "CURRENT" }),
+    ]));
+    const released = await data<{ published: number }>(await editBaseline("publish"), 200);
+    expect(released.published).toBe(readyStates.filter((row) => row.publicationState === "READY").length);
+    expect(await data(await editBaseline("publish"), 200)).toEqual({ published: 0 });
+    await expect(help.getPublishedArticle(archived.slug)).rejects.toThrow("Published help article not found");
+    expect(await help.getPublishedArticle(newer.slug)).toMatchObject({ body: "Synthetic independently released operating guidance." });
+    const reviewed = await help.getPublishedArticle(contactsSlug);
+    expect(reviewed).toMatchObject({ revisionNumber: 2, body: expect.stringContaining("Billing Contact Manager includes read access") });
+    const history = await db.$queryRaw<{ action: string; revisionNumber: number; actorIdentityId: string; reason: string }[]>`
+      SELECT event."action", revision."revisionNumber", event."actorIdentityId", event."reason"
+      FROM "HelpArticleEvent" event
+      JOIN "HelpArticleRevision" revision ON revision."id"=event."revisionId"
+      WHERE event."articleId"=${legacy.id}::uuid
+      ORDER BY revision."revisionNumber", event."action"
+    `;
+    expect(history.map(({ action, revisionNumber }) => [action, revisionNumber])).toEqual([
+      ["CREATED", 1], ["PUBLISHED", 1], ["PUBLISHED", 2], ["REVISION_CREATED", 2],
+    ]);
+    expect(history.every((event) => event.actorIdentityId === editor.platformIdentityId && event.reason === reason)).toBe(true);
+    const [audit] = await db.$queryRaw<{ metadata: unknown }[]>`
+      SELECT "metadata" FROM "PlatformAuditEvent" WHERE "entityId"=${legacy.id}::uuid
+      AND "action"='help.article.published' AND "metadata"->>'source'='reviewed-launch-baseline'
+    `;
+    expect(audit.metadata).toMatchObject({ slug: contactsSlug, previousRevisionId: legacy.revision.id, revisionNumber: 2 });
   });
 
   it("assembles later manual versions and publishes only the reviewed release at its effective date", async () => {
