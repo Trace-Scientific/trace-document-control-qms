@@ -1592,7 +1592,15 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const bucketRows = (bucket: string) =>
       register(scope + "&agingBucket=" + bucket).then((response) => data<RegisterRow[]>(response, 200));
     expect(await bucketRows("DAYS_1_30")).toMatchObject([{ id: cases[3].id, isOverdue: true }]);
+    const customerOutstanding = () => clientHistory(req("/history?status=OUTSTANDING", customerAccountId))
+      .then(response => data<{ rows: { id: string }[] }>(response, 200));
+    const beforeReversal = await customerOutstanding();
+    expect(beforeReversal.rows).toHaveLength(cases.length - 1);
+    expect(beforeReversal.rows.map(row => row.id)).not.toContain(recentlyOverdue);
     await service.reverseInvoiceCredit(reviewer, { creditId: credit.id, reason });
+    const afterReversal = await customerOutstanding();
+    expect(afterReversal.rows).toHaveLength(cases.length);
+    expect(afterReversal.rows).toContainEqual(expect.objectContaining({ id: recentlyOverdue, remainingCents: "10000" }));
     expect((await register(scope + "&agingBucket=CURRENT")).headers.get("cache-control")).toBe("private, no-store");
     expect((await register(scope + "&agingBucket=CURRENT", "customer-viewer")).status).toBe(403);
     expect((await register(scope + "&agingBucket=CURRENT", customerAccountId)).status).toBe(401);
@@ -1703,6 +1711,20 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(await historyRows("currency=EUR&status=OVERDUE")).toMatchObject([{ id: eur, remainingCents: "20000" }]);
     expect(await historyRows("currency=USD&status=OVERDUE")).toEqual([]);
     expect(await historyRows("currency=EUR&status=OVERDUE", other.customerAccountId)).toEqual([]);
+    expect(await historyRows("status=OUTSTANDING")).toMatchObject([
+      { id: usd.id, remainingCents: "35000", settlementStatus: "PARTIAL", overdue: false },
+      { id: eur, remainingCents: "20000", settlementStatus: "OPEN", overdue: true },
+    ]);
+    expect(await historyRows("currency=USD&status=OUTSTANDING")).toMatchObject([{ id: usd.id }]);
+    expect(await historyRows("currency=EUR&status=OUTSTANDING")).toMatchObject([{ id: eur }]);
+
+    const outstandingCsv = await exportBillingHistory(req("/history/export?currency=USD&status=OUTSTANDING", customerAccountId));
+    expect(outstandingCsv.status).toBe(200);
+    expect(outstandingCsv.headers.get("cache-control")).toBe("private, no-store");
+    const outstandingExport = await outstandingCsv.text();
+    expect(outstandingExport.trimEnd().split("\r\n")).toHaveLength(2);
+    expect(outstandingExport).toContain('"50000","11000","4000","35000","PARTIAL","No"');
+    expect(outstandingExport).not.toContain('"EUR"');
     expect(await historyRows(`kind=INVOICES&end=${receivedDay}`)).toMatchObject([{ id: eur }]);
     expect(await historyRows(`kind=PAYMENTS&start=${receivedDay}&end=${receivedDay}`)).toMatchObject([{ id: payment.id }]);
     expect(await historyRows(`kind=PAYMENTS&start=${followingDay}`)).toEqual([]);
@@ -1777,6 +1799,8 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     await service.transitionInvoice(reviewer, {
       invoiceId: otherInvoice.id, action: "ISSUE", expectedStatus: "DRAFT", dueAt, reason,
     });
+    expect(await historyRows("currency=USD&status=OUTSTANDING", other.customerAccountId)).toMatchObject([{ id: otherInvoice.id }]);
+    expect(await historyRows("currency=USD&status=OUTSTANDING")).toMatchObject([{ id: usd.id }]);
     await db.$executeRaw`
       UPDATE "CustomerAccount" SET "displayName"='=Synthetic lab' WHERE "id"=${customerAccountId}::uuid
     `;
@@ -1822,6 +1846,9 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       id: voided.id, status: "VOIDED", settlementStatus: "VOIDED", remainingCents: "0",
       baseAmountCents: 50000, overdue: false, voidedAt: expect.any(String),
     });
+
+    expect(await historyRows("currency=USD&status=OUTSTANDING")).toMatchObject([{ id: usd.id }]);
+    expect(await historyRows("currency=USD&status=VOIDED")).toMatchObject([{ id: voided.id }]);
 
     const document = (invoiceId: string, actor?: string) => download(req(`/download?kind=invoice&id=${invoiceId}`, actor));
     expect((await document(usd.id, customerAccountId)).status).toBe(200);

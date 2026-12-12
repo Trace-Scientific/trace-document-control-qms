@@ -10,7 +10,7 @@ export const historyExportInput = z.object({
  invoiceId: z.string().uuid().optional(),
  kind: z.enum(["INVOICES", "PAYMENTS", "CREDITS"]).default("INVOICES"),
  number: z.string().regex(/^[0-9]{1,19}$/).optional(),
- status: z.enum(["OPEN", "PARTIAL", "PAID", "CREDITED", "SETTLED", "NO_BALANCE", "VOIDED", "OVERDUE"]).optional(),
+ status: z.enum(["OPEN", "PARTIAL", "PAID", "CREDITED", "SETTLED", "NO_BALANCE", "VOIDED", "OVERDUE", "OUTSTANDING"]).optional(),
  currency: z.string().regex(/^[A-Z]{3}$/).optional(),
  agingBucket: z.enum(clientAgingBuckets.map(bucket => bucket.key)).optional(),
  start: utcDate.optional(),
@@ -93,9 +93,14 @@ export async function readClientBillingHistory(
  return {kind:v.kind,page:v.page,rows:rows.slice(0,limit),hasMore:rows.length>limit};
  }
  const bucket = clientAgingBuckets.find(item => item.key === v.agingBucket);
- const agingFilter = bucket ? Prisma.sql`WHERE "status" = 'ISSUED' AND remaining > 0
+ const outstandingFilter = bucket || v.status === "OUTSTANDING"
+   ? Prisma.sql`WHERE "status" = 'ISSUED' AND remaining > 0`
+   : Prisma.empty;
+ const agingFilter = bucket ? Prisma.sql`
    ${bucket.min === null ? Prisma.empty : Prisma.sql`AND days >= ${bucket.min}`}
    ${bucket.max === null ? Prisma.empty : Prisma.sql`AND days <= ${bucket.max}`}` : Prisma.empty;
+ const statusFilter = v.status === "OVERDUE" ? Prisma.sql`WHERE overdue`
+   : v.status && v.status !== "OUTSTANDING" ? Prisma.sql`WHERE "settlementStatus" = ${v.status}` : Prisma.empty;
  const rows=await tx.$queryRaw<ClientInvoiceHistoryRow[]>(Prisma.sql`
  WITH invoices AS (
  SELECT i."id",i."invoiceNumber"::text AS "invoiceNumber",i."currency",i."baseAmountCents",i."status",i."issuedAt",i."dueAt",i."voidedAt",i."periodStartsAt",i."periodEndsAt",
@@ -109,7 +114,9 @@ export async function readClientBillingHistory(
  paid::text AS "paidCents",credits::text AS "creditCents",remaining::text AS "remainingCents",
  CASE WHEN "status"='VOIDED' THEN 'VOIDED' WHEN remaining=0 AND credits>0 AND paid=0 THEN 'CREDITED' WHEN remaining=0 AND credits>0 THEN 'SETTLED' WHEN remaining=0 AND "baseAmountCents"=0 THEN 'NO_BALANCE' WHEN remaining=0 THEN 'PAID' WHEN paid+credits>0 THEN 'PARTIAL' ELSE 'OPEN' END AS "settlementStatus",
  ("status"='ISSUED' AND remaining>0 AND days>0) AS overdue
- FROM balances ${agingFilter}) SELECT * FROM classified WHERE ${v.status==="OVERDUE"?Prisma.sql`overdue=true`:v.status?Prisma.sql`"settlementStatus"=${v.status}`:Prisma.sql`true`} ORDER BY "issuedAt" DESC,"id" DESC LIMIT ${limit + 1} OFFSET ${offset}
+ FROM balances ${outstandingFilter} ${agingFilter})
+ SELECT * FROM classified ${statusFilter}
+ ORDER BY "issuedAt" DESC,"id" DESC LIMIT ${limit + 1} OFFSET ${offset}
  `);
  return {kind:v.kind,page:v.page,rows:rows.slice(0,limit),hasMore:rows.length>limit};
 }

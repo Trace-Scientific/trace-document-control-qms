@@ -5,7 +5,7 @@ Approved development scope; not a release or deployment authorization.
 ## Client experience
 - Open **Billing & subscription** from the laboratory dashboard sidebar. It appears when the active customer account is linked and the user has an organization-wide billing permission.
 - Billing overview: current, outstanding, overdue and year-to-date net payments, separated by currency.
-- Select a positive **Past due** balance to view overdue invoices in that currency. Use **Balance by age** to open the invoices in a specific age range.
+- Select a positive **Outstanding balance** to view issued invoices with a balance due in that currency, including partially settled invoices. Select **Past due** to see only overdue invoices, or use **Balance by age** to open a specific age range. Select **Outstanding** in the invoice status filter to see all currencies when no currency filter is applied. The invoice CSV uses the applied filters.
 - Issued and historical invoices, including voided records; exclude drafts from customer visibility.
 - Invoice detail, due dates, paid, partially paid, credited, open and overdue balances.
 - Aging based on due date: current, 1–30, 31–60, 61–90, 91–120 and over 120 days. Define UTC calendar-day semantics consistently across client and platform reports.

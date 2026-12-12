@@ -15,7 +15,7 @@ const sections = [
 ] as const;
 type BillingSection = typeof sections[number][0];
 const billingHelp: Record<BillingSection, string> = {
- overview: "Select a past-due amount or an aging range to see the matching invoices.",
+ overview: "Select an outstanding balance, past-due amount, or aging range to see the matching invoices.",
  history: "Select an invoice number to see its balance and documents. The CSV includes every row matching the applied filters.",
  statements: "Choose a period to see opening, closing, and running balances. Reversals appear as separate transactions.",
  subscription: "Review your plan, licensed modules, account capacity, and renewal information.",
@@ -159,12 +159,13 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
    }
  }
  const isInvoiceHistory = kind === "INVOICES";
- const activeStatus = invoiceStatuses.find(([value]) => value === status)?.[1];
+ const activeStatus = status === "OUTSTANDING" ? "Outstanding" : invoiceStatuses.find(([value]) => value === status)?.[1];
  const transactionLabel = transactionTypes.find(([value]) => value === kind)![1].toLowerCase();
  const emptyHistory = number ? `No ${transactionLabel} found for invoice ${number}.`
    : invoiceScope?.agingBucket ? "No outstanding invoices match this aging range."
-     : status === "OVERDUE" ? "No overdue invoices match."
-       : `No ${transactionLabel} on this page.`;
+     : status === "OUTSTANDING" ? "No outstanding invoices match."
+       : status === "OVERDUE" ? "No overdue invoices match."
+         : `No ${transactionLabel} on this page.`;
  const agingLabel = clientAgingBuckets.find(bucket => bucket.key === invoiceScope?.agingBucket)?.label;
  const dateLabel = dates.start && dates.end ? `${dates.start} to ${dates.end} (UTC)`
    : dates.start ? `From ${dates.start} (UTC)` : dates.end ? `Through ${dates.end} (UTC)` : "";
@@ -214,7 +215,14 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
         balances.length === 0 ? <p>No issued invoices.</p> : balances.map(balance => <section key={balance.currency}>
           <h3>{balance.currency}</h3>
           <dl>
-            <div><dt>Outstanding balance</dt><dd>{money(balance.outstandingCents, balance.currency)}</dd></div>
+            <div><dt>Outstanding balance</dt><dd>{Number(balance.outstandingCents) > 0
+              ? <button type="button" className="billing-inline-action"
+                aria-label={`View outstanding ${balance.currency} invoices`}
+                onClick={() => {
+                  setStatementOrigin(null);
+                  showInvoiceActivity("INVOICES", "", "OUTSTANDING", { currency: balance.currency });
+                }}>{money(balance.outstandingCents, balance.currency)}</button>
+              : money(balance.outstandingCents, balance.currency)}</dd></div>
             <div><dt>Past due</dt><dd>{Number(balance.overdueCents) > 0
               ? <button type="button" className="billing-inline-action"
                 aria-label={`View overdue ${balance.currency} invoices`}
@@ -306,6 +314,7 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
               setPage(1);
             }}>
               <option value="">All statuses</option>
+              <option value="OUTSTANDING">Outstanding</option>
               {invoiceStatuses.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select></label>}
             <form onSubmit={event => {
