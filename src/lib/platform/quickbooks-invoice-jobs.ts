@@ -9,7 +9,7 @@ export async function claimInvoiceExport(context:PlatformAuthorizationContext,jo
  return db.$transaction(async tx=>{
  const invoices=await tx.$queryRaw<Array<{id:string}>>`
  SELECT i."id" FROM "CommercialInvoice" i JOIN "CommercialAccountingInvoiceExportApproval" p ON p."invoiceId"=i."id"
- WHERE p."jobId"=${jobId}::uuid FOR UPDATE OF i
+ WHERE p."jobId"=${jobId}::uuid AND i."status"='ISSUED' FOR UPDATE OF i
  `;
  if(!invoices.length)return null;
  const rows=await tx.$queryRaw<Array<{id:string;connectionId:string;requestId:string;attemptCount:number;invoiceId:string}>>`

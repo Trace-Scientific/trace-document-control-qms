@@ -38,6 +38,8 @@ Search payment or credit history by any part of the reference, or leave the sear
 
 Reversals preserve the original entry and record the correction reason. Retrying the same reversal by the original operator returns the existing reversal. Entries linked to QuickBooks are marked in history and require accounting review. These actions operate on the Trace QMS ledger.
 
+Voiding an eligible invoice preserves the invoice and cancels any queued accounting exports that have never been attempted. The invoice void and each cancellation are recorded together. Invoices with payment or credit history, an accounting link, or any prior export attempt require a separate correction review.
+
 ## Security and architecture
 Use the existing commercial ledger, not a second balance store. Resolve customer account from the authenticated laboratory organization and verified account association on the server. Never trust a customer account ID supplied by the browser. Deny ambiguous or missing associations. Require explicit billing permissions; ordinary laboratory employees have no default access. Platform and laboratory sessions remain separate. Billing viewer is read-only. Financial read access does not imply contact or payment-method management. No cross-tenant cache or document URLs. Do not expose provider credentials or internal synchronization metadata.
 

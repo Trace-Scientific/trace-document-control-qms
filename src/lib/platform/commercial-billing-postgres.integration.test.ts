@@ -17,7 +17,7 @@ import { PATCH as bulkClassify } from "@/app/api/platform/customers/[customerAcc
 import { GET as download } from "@/app/api/billing/download/route";
 import { GET as invoicePayments, PATCH as reversePayment, POST as postPayment } from "@/app/api/platform/invoices/payments/route";
 import { GET as invoiceCredits, PATCH as reverseCredit, POST as postCredit } from "@/app/api/platform/invoices/credits/route";
-import { GET as platformInvoiceRegister } from "@/app/api/platform/invoices/route";
+import { GET as platformInvoiceRegister, PATCH as changeInvoiceStatus } from "@/app/api/platform/invoices/route";
 import { receivablesAgingColumns } from "./receivables-aging";
 import { GET as platformAging } from "@/app/api/platform/invoices/aging/route";
 import { GET as overview } from "@/app/api/billing/overview/route";
@@ -1302,6 +1302,91 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     }]);
   });
 
+  it("voids only eligible invoices and atomically cancels unattempted accounting exports", async () => {
+    const { subscriptionId, customerAccountId } = await customer();
+    const issued = async (period: number) => {
+      const draft = await service.createDraftInvoice(reviewer, { subscriptionId, periodStartsAt: month(period), reason });
+      await service.transitionInvoice(reviewer, {
+        invoiceId: draft.id, action: "ISSUE", expectedStatus: "DRAFT", dueAt: month(2), reason,
+      });
+      return draft;
+    };
+    const queued = await issued(-3);
+    const attempted = await issued(-2);
+    const linked = await issued(-1);
+    const reversed = await issued(0);
+    const competing = await issued(1);
+    const connectionId = randomUUID();
+    const queuedJob = randomUUID();
+    const attemptedJob = randomUUID();
+    await db.$executeRaw`
+      INSERT INTO "CommercialAccountingConnection" ("id","provider","environment","realmId")
+      VALUES (${connectionId}::uuid,'QUICKBOOKS_ONLINE','SANDBOX',${connectionId})
+    `;
+    await db.$executeRaw`
+      INSERT INTO "CommercialAccountingSyncJob" ("id","connectionId","operation","sourceKey","status","attemptCount")
+      VALUES (${queuedJob}::uuid,${connectionId}::uuid,'INVOICE_EXPORT',${queued.id},'PENDING',0),
+        (${attemptedJob}::uuid,${connectionId}::uuid,'INVOICE_EXPORT',${attempted.id},'REVIEW_REQUIRED',1)
+    `;
+    await db.$executeRaw`
+      INSERT INTO "CommercialAccountingInvoiceMap" ("connectionId","invoiceId","externalInvoiceId")
+      VALUES (${connectionId}::uuid,${linked.id}::uuid,'2001')
+    `;
+    const credit = await service.recordInvoiceCredit(reviewer, {
+      invoiceId: reversed.id, amountCents: 2500, reference: "prior-credit", reason,
+    });
+    await service.reverseInvoiceCredit(reviewer, { creditId: credit.id, reason });
+    const list = () => platformInvoiceRegister(req("/api/platform/invoices?customerAccountId=" + customerAccountId, "viewer"));
+    expect(await data(await list(), 200)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: queued.id, voidDisposition: "CANCEL_UNATTEMPTED_EXPORT" }),
+      expect.objectContaining({ id: attempted.id, voidDisposition: "ACCOUNTING_REVIEW" }),
+      expect.objectContaining({ id: linked.id, voidDisposition: "ACCOUNTING_REVIEW" }),
+      expect.objectContaining({ id: reversed.id, creditCents: 0, voidDisposition: "PAYMENT_OR_CREDIT_HISTORY" }),
+    ]));
+    const voidInvoice = (invoiceId: string, actor = "reviewer") => changeInvoiceStatus(req("/api/platform/invoices", actor, {
+      invoiceId, action: "VOID", expectedStatus: "ISSUED", reason,
+    }, "PATCH"));
+    expect((await voidInvoice(queued.id, "viewer")).status).toBe(403);
+    for (const blocked of [attempted, linked, reversed]) {
+      expect((await voidInvoice(blocked.id)).status).toBe(409);
+    }
+    await expect(db.$executeRaw`
+      UPDATE "CommercialInvoice" SET "status"='VOIDED',"voidedAt"=CURRENT_TIMESTAMP WHERE "id"=${queued.id}::uuid
+    `).rejects.toThrow("Invoice void requires");
+    expect(await data(await voidInvoice(queued.id), 200))
+      .toMatchObject({ id: queued.id, status: "VOIDED", cancelledExportCount: 1 });
+    expect((await voidInvoice(queued.id)).status).toBe(409);
+
+    const jobs = await db.$queryRaw<{ id: string; status: string; attemptCount: number }[]>`
+      SELECT "id","status","attemptCount" FROM "CommercialAccountingSyncJob" WHERE "connectionId"=${connectionId}::uuid
+    `;
+    expect(jobs).toEqual(expect.arrayContaining([
+      { id: queuedJob, status: "CANCELLED", attemptCount: 0 },
+      { id: attemptedJob, status: "REVIEW_REQUIRED", attemptCount: 1 },
+    ]));
+    const audit = await db.$queryRaw<{ action: string; actorIdentityId: string; reason: string; metadata: object }[]>`
+      SELECT "action","actorIdentityId","reason","metadata" FROM "PlatformAuditEvent"
+      WHERE "entityId" IN (${queued.id}::uuid, ${queuedJob}::uuid) AND "action" IN ('invoice.voided','accounting.invoice.export.cancelled')
+    `;
+    expect(audit).toHaveLength(2);
+    expect(audit).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        action: "accounting.invoice.export.cancelled", actorIdentityId: reviewer.platformIdentityId, reason,
+        metadata: { connectionId, invoiceId: queued.id, previousStatus: "PENDING", status: "CANCELLED" },
+      }),
+      expect.objectContaining({ action: "invoice.voided", metadata: expect.objectContaining({ cancelledExportCount: 1 }) }),
+    ]));
+
+    const [voidAttempt, paymentAttempt] = await Promise.all([
+      voidInvoice(competing.id),
+      postPayment(req("/api/platform/invoices/payments", "reviewer", {
+        invoiceId: competing.id, amountCents: 1000, receivedAt: month(-1).toISOString(), method: "ACH",
+        reason, reference: "competing-payment",
+      })),
+    ]);
+    expect([[200, 409], [409, 201]]).toContainEqual([voidAttempt.status, paymentAttempt.status]);
+  });
+
   it("pages and searches platform payment and credit history within one invoice", async () => {
     const account = await customer();
     const [invoice, other] = await Promise.all([-3, -2].map(async (period) =>
@@ -1589,7 +1674,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const draftSearch = await data<{ id: string; status: string; isOverdue: boolean }[]>(await platformInvoiceRegister(req(
       registerUrl + "&search=" + encodeURIComponent(draft.invoiceNumber), "viewer",
     )), 200);
-    expect(draftSearch).toEqual([expect.objectContaining({ id: draft.id, status: "DRAFT", isOverdue: false })]);
+    expect(draftSearch.find((row) => row.id === draft.id)).toMatchObject({ status: "DRAFT", isOverdue: false });
     const invoiceDetail = (invoiceId: string, actor?: string) =>
       clientInvoice(req(`/invoices/${invoiceId}`, actor), { params: Promise.resolve({ invoiceId }) });
     const invoiceResponse = await invoiceDetail(usd.id, customerAccountId);

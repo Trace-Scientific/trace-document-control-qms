@@ -12,6 +12,7 @@ import {
 import { TRACE_QMS_OPTIONAL_MODULES, traceQmsDraftTerms, type TraceQmsDraftPricing } from "./trace-qms-pricing";
 import { readCustomerModuleEntitlements } from "./customer-module-entitlements";
 import type { InvoiceLedgerHistoryQuery } from "./invoice-ledger-history";
+import { invoiceVoidBlockers, type InvoiceVoidDisposition } from "./invoice-void-disposition";
 import { commercialCsv } from "./commercial-csv";
 import { CustomerAccountNotFoundError } from "./customer-accounts";
 import { formatReceivablesAmount, receivablesAgingColumns, type ReceivablesAgingRow, type ReceivablesInvoiceFilter } from "./receivables-aging";
@@ -113,7 +114,7 @@ type InvoiceRegisterRow = {
   id: string; invoiceNumber: string; customerName: string; customerCode: string; subscriptionId: string;
   periodStartsAt: Date; periodEndsAt: Date; currency: string; baseAmountCents: number; status: string;
   createdAt: Date; issuedAt: Date | null; dueAt: Date | null; voidedAt: Date | null;
-  paidCents: number; creditCents: number; isOverdue: boolean;
+  paidCents: number; creditCents: number; isOverdue: boolean; voidDisposition: InvoiceVoidDisposition;
 };
 
 type LedgerCommandRow = { id: string; reason: string; createdByIdentityId: string };
@@ -371,6 +372,7 @@ export class SubscriptionCatalogService {
       const invoice = rows[0];
       if (!invoice || invoice.status !== input.expectedStatus) throw new SubscriptionValidationError("Invoice status changed; refresh before retrying");
       const now = new Date();
+      let cancelledExportCount = 0;
       if (input.action === "ISSUE") {
         if (invoice.status !== "DRAFT" || !input.dueAt || !Number.isFinite(input.dueAt.getTime()) || input.dueAt < now) throw new SubscriptionValidationError("Draft invoice and future payment due date required");
         const eligible = await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`
@@ -382,11 +384,32 @@ export class SubscriptionCatalogService {
         await tx.$executeRaw(Prisma.sql`UPDATE "CommercialInvoice" SET "status" = 'ISSUED', "issuedAt" = ${now}, "dueAt" = ${input.dueAt} WHERE "id" = ${invoice.id}::uuid`);
       } else {
         if (input.dueAt) throw new SubscriptionValidationError("Void does not accept a due date");
+        const [review] = await tx.$queryRaw<{ disposition: InvoiceVoidDisposition }[]>(Prisma.sql`
+          SELECT commercial_invoice_void_disposition(${invoice.id}::uuid) AS "disposition"
+        `);
+        if (review.disposition === "PAYMENT_OR_CREDIT_HISTORY" || review.disposition === "ACCOUNTING_REVIEW") {
+          throw new SubscriptionValidationError(invoiceVoidBlockers[review.disposition]);
+        }
+        if (review.disposition === "CANCEL_UNATTEMPTED_EXPORT") {
+          const cancelled = await tx.$queryRaw<{ id: string; connectionId: string }[]>(Prisma.sql`
+            UPDATE "CommercialAccountingSyncJob" SET "status" = 'CANCELLED', "updatedAt" = CURRENT_TIMESTAMP
+            WHERE "operation" = 'INVOICE_EXPORT' AND "sourceKey" = ${invoice.id}
+              AND "status" = 'PENDING' AND "attemptCount" = 0
+            RETURNING "id", "connectionId"
+          `);
+          for (const job of cancelled) {
+            await writePlatformAudit(tx, context, "accounting.invoice.export.cancelled", "CommercialAccountingSyncJob", job.id,
+              input.reason, { invoiceId: invoice.id, connectionId: job.connectionId, previousStatus: "PENDING", status: "CANCELLED" });
+          }
+          cancelledExportCount = cancelled.length;
+        }
         await tx.$executeRaw(Prisma.sql`UPDATE "CommercialInvoice" SET "status" = 'VOIDED', "voidedAt" = ${now} WHERE "id" = ${invoice.id}::uuid`);
       }
       const status = input.action === "ISSUE" ? "ISSUED" : "VOIDED";
-      await writePlatformAudit(tx,context,"invoice." + status.toLowerCase(),"CommercialInvoice",invoice.id,input.reason,{previousStatus:invoice.status,status,dueAt:input.dueAt?.toISOString() ?? null});
-      return {id:invoice.id,status};
+      await writePlatformAudit(tx, context, "invoice." + status.toLowerCase(), "CommercialInvoice", invoice.id, input.reason, {
+        previousStatus: invoice.status, status, dueAt: input.dueAt?.toISOString() ?? null, cancelledExportCount,
+      });
+      return { id: invoice.id, status, cancelledExportCount };
     });
   }
 
@@ -425,7 +448,8 @@ export class SubscriptionCatalogService {
       )
       SELECT "id", "invoiceNumber", "customerName", "customerCode", "subscriptionId", "periodStartsAt", "periodEndsAt",
         "currency", "baseAmountCents", "status", "createdAt", "issuedAt", "dueAt", "voidedAt", "paidCents", "creditCents",
-        COALESCE("status" = 'ISSUED' AND "remainingCents" > 0 AND days > 0, false) AS "isOverdue"
+        COALESCE("status" = 'ISSUED' AND "remainingCents" > 0 AND days > 0, false) AS "isOverdue",
+        commercial_invoice_void_disposition("id") AS "voidDisposition"
       FROM balances
       WHERE true
         ${aging ? Prisma.sql`AND "remainingCents" > 0` : Prisma.empty}

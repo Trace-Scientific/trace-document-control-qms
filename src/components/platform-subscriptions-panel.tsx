@@ -4,6 +4,7 @@ import type { AccountingEvent, AccountingEventCursor } from "@/lib/platform/quic
 import { useCallback, useEffect, useRef, useState } from "react";
 import { downloadCommercialCsv, downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
 import { formatReceivablesAmount, receivablesAgingColumns, type ReceivablesAgingRow, type ReceivablesInvoiceFilter } from "@/lib/platform/receivables-aging";
+import { invoiceVoidBlockers, type InvoiceVoidDisposition } from "@/lib/platform/invoice-void-disposition";
 import { billingSchedule } from "@/lib/platform/billing-schedule";
 import { submitWorkspaceChange } from "@/lib/workspace-submission";
 import styles from "./platform-administration-shell.module.css";
@@ -738,7 +739,7 @@ function BillingSchedulePreview({item, canCreate}: {item: Subscription; canCreat
   </details>;
 }
 
-type InvoiceRegisterRow = {id:string;invoiceNumber:string;customerName:string;customerCode:string;subscriptionId:string;periodStartsAt:string;periodEndsAt:string;currency:string;baseAmountCents:number;status:string;createdAt:string;issuedAt:string|null;dueAt:string|null;voidedAt:string|null;paidCents:number;creditCents:number;isOverdue:boolean};
+type InvoiceRegisterRow = {id:string;invoiceNumber:string;customerName:string;customerCode:string;subscriptionId:string;periodStartsAt:string;periodEndsAt:string;currency:string;baseAmountCents:number;status:string;createdAt:string;issuedAt:string|null;dueAt:string|null;voidedAt:string|null;paidCents:number;creditCents:number;isOverdue:boolean;voidDisposition:InvoiceVoidDisposition};
 
 type AgingSelection = ReceivablesInvoiceFilter & { customerName: string };
 
@@ -839,7 +840,11 @@ function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging, onClea
     {notice && <p role="status">{notice}</p>}
     {loaded && <div>
       <p role="status">{rows.length ? "Showing invoices " + (offset+1) + "–" + (offset+rows.length) : "No matching invoices."}</p>
-      {rows.map(row => <div key={row.id}>
+      {rows.map(row => {
+        const voidBlocker = row.voidDisposition === "PAYMENT_OR_CREDIT_HISTORY" || row.voidDisposition === "ACCOUNTING_REVIEW"
+          ? invoiceVoidBlockers[row.voidDisposition]
+          : null;
+        return <div key={row.id}>
         <strong>Invoice {row.invoiceNumber} · {row.status}</strong>
         <p>{row.customerName} ({row.customerCode}) · {money(row.currency,row.baseAmountCents)}</p>
         <p>Period: {row.periodStartsAt} – {row.periodEndsAt} · Created: {row.createdAt}</p>
@@ -855,7 +860,8 @@ function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging, onClea
         {canManage && (row.status === "DRAFT" || row.status === "ISSUED") && (action?.id === row.id ?
           <form onSubmit={async event => {
             event.preventDefault();
-            if (!canManage || inFlight.current || !reason.trim() || !action || (row.status !== "DRAFT" && row.status !== "ISSUED")) return;
+            if (!canManage || inFlight.current || !reason.trim() || !action ||
+                (row.status !== "DRAFT" && row.status !== "ISSUED") || (action.kind === "VOID" && Boolean(voidBlocker))) return;
             const dueDate = action.kind === "ISSUE" ? new Date(due) : null;
             if (action.kind === "ISSUE" && (!dueDate || !Number.isFinite(dueDate.getTime()) || dueDate.getTime() <= Date.now())) {setNotice("Select a future payment due date.");return;}
             inFlight.current = true;setBusy(true);setNotice("");
@@ -872,14 +878,21 @@ function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging, onClea
               {action.kind === "ISSUE" && <label>Payment due (local time) <input type="datetime-local" required value={due} onChange={event=>setDue(event.target.value)} /></label>}
               <label>Reason <textarea required maxLength={1000} value={reason} onChange={event=>setReason(event.target.value)} /></label>
               <p>{action.kind === "ISSUE" ? "Issuance records a financial obligation; no email or payment is processed." : "Voiding is permanent and preserves the invoice record."}</p>
-              <button type="submit" disabled={!reason.trim() || (action.kind === "ISSUE" && !due)}>Confirm {action.kind === "ISSUE" ? "issuance" : "void"}</button>
+              {action.kind === "VOID" && row.voidDisposition === "CANCEL_UNATTEMPTED_EXPORT" &&
+                <p>Voiding also cancels queued accounting exports that have never been attempted.</p>}
+              <button type="submit" disabled={!reason.trim() || (action.kind === "ISSUE" && !due) || (action.kind === "VOID" && Boolean(voidBlocker))}>Confirm {action.kind === "ISSUE" ? "issuance" : "void"}</button>
               <button type="button" onClick={()=>setAction(null)}>Cancel</button>
             </fieldset>
           </form> : <div>
             {row.status === "DRAFT" && <button type="button" disabled={busy || action !== null} onClick={()=>{setAction({id:row.id,kind:"ISSUE"});setReason("");setDue("");setNotice("");}}>Issue invoice</button>}
-            <button type="button" disabled={busy || action !== null || row.paidCents > 0 || row.creditCents > 0} onClick={()=>{setAction({id:row.id,kind:"VOID"});setReason("");setDue("");setNotice("");}}>Void invoice</button>
-          </div>)} 
-      </div>)}
+            {voidBlocker
+              ? <p>{voidBlocker}</p>
+              : <button type="button" disabled={busy || action !== null || !!error} onClick={() => {
+                setAction({id:row.id,kind:"VOID"});setReason("");setDue("");setNotice("");
+              }}>Void invoice</button>}
+          </div>)}
+      </div>;
+      })}
       <button type="button" disabled={busy || offset === 0} onClick={()=>void load(applied,Math.max(0,offset-50))}>Previous</button>
       <button type="button" disabled={busy || !more} onClick={()=>void load(applied,offset+50)}>Next</button>
     </div>}
