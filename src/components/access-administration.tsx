@@ -173,7 +173,7 @@ export function AccessAdministration() {
       </div></div>}
 
       {section === "access" && <div className="admin-section-stack"><div className="section-heading"><h3>Users &amp; access</h3><p>Create accounts, define least-privilege roles, and assign scoped access.</p></div><div className="template-layout">
-        <form className="template-form" onSubmit={(event) => {
+        <form method="post" className="template-form" onSubmit={(event) => {
           event.preventDefault();
           const element = event.currentTarget;
           const fields = new FormData(element);

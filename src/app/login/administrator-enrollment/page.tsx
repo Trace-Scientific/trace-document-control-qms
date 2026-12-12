@@ -40,7 +40,7 @@ export default function AdministratorEnrollmentPage(){
     finally{submitting.current=false;setBusy(false);}
   }
   return <main style={{maxWidth:"32rem",margin:"3rem auto",padding:"1rem"}}>
-    <form className={styles.loginCard} onSubmit={submit}>
+    <form method="post" className={styles.loginCard} onSubmit={submit}>
       <div className={styles.loginHeading}>
         <h2>{done?"Administrator enrollment completed":"Set up your laboratory administrator account"}</h2>
         <p>{done?"Your password has been established. Your laboratory must be activated before you can sign in.":"Create a password of at least 12 characters for your Trace QMS account."}</p>

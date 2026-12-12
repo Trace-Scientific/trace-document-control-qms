@@ -78,7 +78,7 @@ export function MfaEnrollmentForm({ scope }: { scope: AuthenticationScope }) {
         <>
           <p>Protect your account with a six-digit code from an authenticator app. You will need your password to enroll.</p>
           {!provisioningUri ? (
-            <form onSubmit={start}>
+            <form method="post" onSubmit={start}>
               <label htmlFor="mfa-password">Confirm your current password</label>
               <input id="mfa-password" type="password" autoComplete="current-password" value={password}
                 onChange={(event) => setPassword(event.target.value)} required maxLength={1024}
@@ -93,7 +93,7 @@ export function MfaEnrollmentForm({ scope }: { scope: AuthenticationScope }) {
                 value={new URL(provisioningUri).searchParams.get("secret") ?? ""}
                 style={{ display: "block", width: "100%", margin: "0.5rem 0 1rem", padding: "0.6rem" }} />
               <p><strong>Step 2:</strong> Enter the current six-digit code to finish setup.</p>
-              <form onSubmit={confirm}>
+              <form method="post" onSubmit={confirm}>
                 <label htmlFor="mfa-code">Authenticator code</label>
                 <input id="mfa-code" type="text" inputMode="numeric" autoComplete="one-time-code"
                   pattern="[0-9]{6}" minLength={6} maxLength={6} value={code}

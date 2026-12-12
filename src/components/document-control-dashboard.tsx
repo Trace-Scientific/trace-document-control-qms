@@ -1833,7 +1833,7 @@ export function DocumentControlDashboard({
                 </form>
               )}
               {approvalOpen && detail.selected.status === "IN_REVIEW" && live?.capabilities.canApproveDocuments && detail.assignments.some(item => item.versionId === detail.selected.id && item.stepKey === "APPROVAL" && item.status === "IN_PROGRESS" && item.assignee?.id === live.userId) && (
-                <form key={detail.selected.id} className="approval-box" onSubmit={approve}>
+                <form method="post" key={detail.selected.id} className="approval-box" onSubmit={approve}>
                   <strong>Electronic approval signature</strong>
                   <p>
                     You are signing approval of this exact controlled revision. Approval does not make the revision effective.

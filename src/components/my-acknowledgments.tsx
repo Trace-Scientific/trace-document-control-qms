@@ -274,7 +274,7 @@ export function MyAcknowledgments({ organizationId }: { organizationId: string }
             </div>
           )}
           {selected && (
-            <form className="approval-box" onSubmit={complete}>
+            <form method="post" className="approval-box" onSubmit={complete}>
               <button type="button" disabled={busy} onClick={() => { setSelected(null); setContent(null); setError(""); }}>← Back to queue</button>
               <div>
                 <strong>{selected.documentNumber} · v{selected.revisionLabel}</strong>

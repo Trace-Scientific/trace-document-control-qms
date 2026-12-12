@@ -1,11 +1,16 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useState, useSyncExternalStore, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import styles from "./page.module.css";
 
+const subscribeToHydration = () => () => {};
+const clientSnapshot = () => true;
+const serverSnapshot = () => false;
+
 export function LoginForm({ environmentLabel, platformLogin = false }: { environmentLabel?: string; platformLogin?: boolean }) {
   const router = useRouter();
+  const ready = useSyncExternalStore(subscribeToHydration, clientSnapshot, serverSnapshot);
   const [recovering, setRecovering] = useState(false);
   const [recoveryNotice, setRecoveryNotice] = useState("");
   const [error, setError] = useState("");
@@ -103,7 +108,7 @@ export function LoginForm({ environmentLabel, platformLogin = false }: { environ
   }
 
   if (recovering) return (
-    <form className={styles.loginCard} onSubmit={requestRecovery}>
+    <form method="post" className={styles.loginCard} onSubmit={requestRecovery}>
       <div className={styles.loginHeading}>
         <h2>Password recovery</h2>
         <p>{platformLogin ? "Enter your platform account email to request recovery instructions." : "Enter your organization code and account email to request recovery instructions."}</p>
@@ -114,13 +119,13 @@ export function LoginForm({ environmentLabel, platformLogin = false }: { environ
       </div>
       {error && <p className={styles.error} role="alert">{error}</p>}
       {recoveryNotice && <p role="status">{recoveryNotice}</p>}
-      <button type="submit" disabled={submitting}>{submitting ? "Requesting…" : "Request recovery link"}</button>
+      <button type="submit" disabled={!ready || submitting}>{submitting ? "Requesting…" : "Request recovery link"}</button>
       <button type="button" disabled={submitting} onClick={() => { setError(""); setRecoveryNotice(""); setRecovering(false); }}>Return to login</button>
     </form>
   );
 
   return challengeToken ? (
-    <form className={styles.loginCard} id="login" onSubmit={verifyMfa}>
+    <form method="post" className={styles.loginCard} id="login" onSubmit={verifyMfa}>
       <div className={styles.loginHeading}>
         <p className={styles.eyebrow}>Secure workspace access</p>
         <h2>Verify your identity</h2>
@@ -131,12 +136,12 @@ export function LoginForm({ environmentLabel, platformLogin = false }: { environ
       </div>
       {challengeExpiresAt && <p className={styles.previewNote}>This verification request expires in five minutes. If it expires, start again.</p>}
       {error && <p className={styles.error} role="alert">{error}</p>}
-      <button type="submit" disabled={submitting}>{submitting ? "Verifying…" : "Verify and sign in"}</button>
+      <button type="submit" disabled={!ready || submitting}>{submitting ? "Verifying…" : "Verify and sign in"}</button>
       <button type="button" onClick={restartLogin} disabled={submitting}>Start over</button>
       <small className={styles.previewNote}>Never share your authenticator code with anyone.</small>
     </form>
   ) : (
-    <form className={styles.loginCard} id="login" onSubmit={submit}>
+    <form method="post" className={styles.loginCard} id="login" onSubmit={submit}>
       <div className={styles.loginHeading}>
         <p className={styles.eyebrow}>Secure workspace access</p>
         <h2>{platformLogin ? "Platform administrator login" : "Laboratory login"}</h2>
@@ -148,7 +153,7 @@ export function LoginForm({ environmentLabel, platformLogin = false }: { environ
         <label><span>Password</span><span style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}><input name="password" type={showPassword ? "text" : "password"} autoComplete="current-password" required style={{ flex: 1, minWidth: 0 }} /><button type="button" aria-label={showPassword ? "Hide password" : "Show password"} aria-pressed={showPassword} onClick={() => setShowPassword((current) => !current)} style={{ width: "auto", flexShrink: 0 }}>{showPassword ? "Hide" : "Show"}</button></span></label>
       </div>
       {error && <p className={styles.error} role="alert">{error}</p>}
-      <button type="submit" disabled={submitting}>{submitting ? "Signing in…" : "Log in securely"}</button>
+      <button type="submit" disabled={!ready || submitting}>{submitting ? "Signing in…" : "Log in securely"}</button>
       <button type="button" disabled={submitting} onClick={() => { setError(""); setRecovering(true); }}>Forgot password?</button>
       {environmentLabel && <small className={styles.previewNote}>{environmentLabel} · Synthetic data only</small>}
     </form>
