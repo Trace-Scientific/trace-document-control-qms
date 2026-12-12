@@ -268,10 +268,12 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
     <article className={styles.card}>
       <h3>Active plan versions</h3>
       <p>Pricing and allowances come from immutable activated plan versions. Existing subscriptions remain pinned to their contracted version.</p>
+      <details className="workspace-disclosure"><summary>Compare available plan versions ({plans.length})</summary><div className="workspace-disclosure-content">
       {plans.length===0?<p>No active plan version is available.</p>:plans.map(plan=><div key={plan.planVersionId}>
         <strong>{plan.planName} · v{plan.version}</strong>
         <p>{plan.billingCadence??"Cadence not set"} · {money(plan.currency,plan.baseAmountCents)} · {plan.includedFullUsers??0} included full users</p>
       </div>)}
+      </div></details>
       {canManage && (
         <form id="pending-subscription" onSubmit={(event) => { event.preventDefault(); createSubscription(event.currentTarget); }}>
           <fieldset disabled={busy || refreshRequired || statusChange !== null || eligibleCustomers.length === 0 || plans.length === 0}
@@ -304,6 +306,13 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
                 ))}
               </select>
             </label>
+            {selectedPlan && <section className={styles.card} aria-label="Selected plan summary">
+              <strong>{selectedPlan.planName} · v{selectedPlan.version}</strong>
+              <p>{money(selectedPlan.currency, selectedPlan.baseAmountCents)} · {selectedPlan.billingCadence ?? "Cadence not set"}</p>
+              <p>{selectedPlan.includedFullUsers ?? "Not set"} included full users · Additional user rate: {money(selectedPlan.currency, selectedPlan.additionalUserRateCents)}</p>
+              <p>Storage allowance: {selectedPlan.storageAllowanceGb == null ? "Not set" : selectedPlan.storageAllowanceGb + " GB"}</p>
+              {(customTerms || useApprovedProposal) && <p>Standard plan reference only. The approved proposal or customer-specific terms determine the contracted amounts.</p>}
+            </section>}
             <label>
               <input type="checkbox" checked={useApprovedProposal} disabled={!!renewalId} onChange={(event) => setUseApprovedProposal(event.target.checked)} />
               Use an approved commercial proposal
