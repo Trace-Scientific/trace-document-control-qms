@@ -6,7 +6,10 @@ import { prepareTotpEnrollment } from "@/lib/security/mfa-enrollment";
 import { reauthenticateForMfaEnrollment } from "@/lib/security/mfa-enrollment-reauth";
 import { storePendingTotpEnrollment, type PendingEnrollmentStore } from "@/lib/security/mfa-enrollment-recovery";
 
-const schema = z.object({ password: z.string().min(1).max(1024) }).strict();
+const schema = z.object({
+  password: z.string().min(1).max(1024),
+  scope: z.enum(["LABORATORY", "PLATFORM"]).optional(),
+}).strict();
 
 // This endpoint is deliberately disabled unless explicitly configured.
 // Enrollment is only offered to an authenticated, password-reauthenticated
@@ -21,7 +24,7 @@ export async function POST(request: NextRequest) {
   try {
     const parsed = schema.safeParse(await request.json());
     if (!parsed.success) return NextResponse.json({ error: "Invalid request." }, { status: 400 });
-    const identity = await reauthenticateForMfaEnrollment(request, parsed.data.password);
+    const identity = await reauthenticateForMfaEnrollment(request, parsed.data.password, parsed.data.scope);
     if (!identity) return NextResponse.json({ error: "Enrollment denied." }, { status: 403 });
     const encryptionKeyBase64 = process.env.QMS_MFA_TOTP_ENCRYPTION_KEY;
     if (!encryptionKeyBase64) return NextResponse.json({ error: "Enrollment is unavailable." }, { status: 503 });

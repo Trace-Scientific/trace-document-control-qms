@@ -25,11 +25,12 @@ const scheduleLabels = {
 
 const actionableSchedules = new Set(["overdue", "due-soon", "missing-date"]);
 
-export function EquipmentRegister({ equipment, today, selected, onSelect, onReviewHolds, onRecordEvidence, onReviewRecalls }: {
+export function EquipmentRegister({ equipment, today, selected, onSelect, selectionDisabled = false, onReviewHolds, onRecordEvidence, onReviewRecalls }: {
   equipment: EquipmentWorklistItem[];
   today: string;
   selected: string;
   onSelect: (id: string) => void;
+  selectionDisabled?: boolean;
   onReviewHolds: (id: string, holdId?: string) => void;
   onReviewRecalls: (id: string) => void;
   onRecordEvidence?: (id: string, type: EquipmentEvidenceType) => void;
@@ -79,14 +80,14 @@ export function EquipmentRegister({ equipment, today, selected, onSelect, onRevi
           const readyHoldId = view === "clearance-ready" ? item.firstReadyHoldId ?? undefined : undefined;
           const reviewLabel = readyHoldId ? "Review ready hold" : "Review holds";
           return <tr key={item.id}>
-            <td><button type="button" className="link-button" aria-pressed={selected === item.id}
+            <td><button type="button" className="link-button" aria-pressed={selected === item.id} disabled={selectionDisabled}
               onClick={() => onSelect(item.id)}>{item.equipmentNumber} — {item.name}</button></td>
             <td>{item.status.replaceAll("_", " ")}</td>
             <td><strong>{item.usable ? "Usable" : "Not usable"}</strong></td>
             <td>{schedule(item.nextCalibrationDueAt, calibration)}</td>
             <td>{schedule(item.nextMaintenanceDueAt, maintenance)}</td>
             <td>{item.activeHoldCount}{item.readyHoldCount > 0 && ` · ${item.readyHoldCount} ready`}</td>
-            <td><button type="button" className="link-button"
+            <td><button type="button" className="link-button" disabled={selectionDisabled}
               aria-label={`Review recalls for ${item.equipmentNumber}, ${item.openRecallCount} open`}
               onClick={() => onReviewRecalls(item.id)}>{item.openRecallCount} open</button></td>
             <td>

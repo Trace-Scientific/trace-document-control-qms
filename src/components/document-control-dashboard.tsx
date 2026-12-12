@@ -1,11 +1,12 @@
 "use client";
 
 import { ReviewDecisionForm } from "./review-decision-form";
+import { ReviewAssignmentActions, type ReviewAssignmentCommand, type ReviewAssignmentResult } from "./review-assignment-actions";
 import { DocumentRevisionAttachment } from "./document-revision-attachment";
 import type { DocumentDetailVersion } from "@/lib/documents/query";
 import { reviewOutcomeMessage } from "../lib/documents/review-outcome-message";
 
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { Icon, type IconName } from "./icon";
 import {
@@ -15,8 +16,10 @@ import {
 import { diffLines } from "@/lib/documents/diff";
 import { AccessAdministration } from "./access-administration";
 import { ControlledFiles } from "./controlled-files";
-import { ReviewQueueWorkspace } from "./review-queue-workspace";
+import { DocumentsContentTabs, type DocumentContentSection } from "./documents-content-tabs";
+import { ReviewQueueWorkspace, type PersonalReviewJump, type ReviewQueueSection } from "./review-queue-workspace";
 import { DashboardVisibilityGate } from "./dashboard-visibility-gate";
+import { reviewFollowUpNotificationUrl } from "@/lib/audits/management-review-workspace";
 
 type ApiStatus =
   | "DRAFT"
@@ -72,6 +75,7 @@ type ReviewRow = {
 type NotificationRow = {
   id: string;
   templateKey: string;
+  topicKey?: string | null;
   payload: unknown;
   sentAt: string | null;
   readAt: string | null;
@@ -131,6 +135,7 @@ type LiveData = {
     canApproveDocuments: boolean;
     canMakeDocumentsEffective: boolean;
     canManageReviews: boolean;
+    canCompletePeriodicReviews: boolean;
     canManageNotifications: boolean;
     canManageAccess: boolean;
   };
@@ -232,6 +237,27 @@ function payloadSummary(payload: unknown) {
     ? `Document ${p.documentId.slice(0, 8)} · escalation level ${String(p.level ?? 1)}`
     : "Quality system notification";
 }
+function periodicReviewTaskId(item: NotificationRow) {
+  const { payload } = item;
+  if (item.templateKey !== "DOCUMENT_PERIODIC_REVIEW_ASSIGNED" || !payload || typeof payload !== "object") return null;
+  const taskId = "reviewTaskId" in payload ? payload.reviewTaskId : null;
+  return typeof taskId === "string" && taskId.trim() ? taskId : null;
+}
+const documentWorkflowNotifications = new Set([
+  "DOCUMENT_REVIEW_ASSIGNED",
+  "DOCUMENT_REVIEW_STAGE_READY",
+  "DOCUMENT_REVIEW_DELEGATED",
+  "DOCUMENT_REVIEW_REASSIGNED",
+  "DOCUMENT_REVIEW_ASSIGNMENT_OVERDUE",
+  "DOCUMENT_APPROVAL_ASSIGNED",
+]);
+
+function workflowNotificationVersionId(item: NotificationRow) {
+  const { payload } = item;
+  if (!documentWorkflowNotifications.has(item.templateKey) || !payload || typeof payload !== "object") return null;
+  const versionId = "documentVersionId" in payload ? payload.documentVersionId : null;
+  return typeof versionId === "string" && versionId.trim() ? versionId : null;
+}
 function mapDocument(row: DocumentApiRow): DocumentRow {
   const mappedStatus =
     row.reviewDueAt &&
@@ -256,7 +282,12 @@ export function DocumentControlDashboard({
   developmentPreview = false,
   trainingHome = false,
   operationalWorkspaces,
-}: Readonly<{ developmentPreview?: boolean; trainingHome?: boolean; operationalWorkspaces?: ReactNode }>) {
+  personalActions,
+  canReadManagementReviews = false,
+  canOpenBilling = false,
+  canOpenQa = false,
+}: Readonly<{ developmentPreview?: boolean; trainingHome?: boolean; operationalWorkspaces?: ReactNode; personalActions?: ReactNode;
+  canReadManagementReviews?: boolean; canOpenBilling?: boolean; canOpenQa?: boolean }>) {
   const router = useRouter();
   const [documents, setDocuments] = useState(initialDocuments),
     [documentTypes, setDocumentTypes] = useState<DocumentTypeOption[]>([]),
@@ -279,6 +310,7 @@ export function DocumentControlDashboard({
   const [detail, setDetail] = useState<DocumentDetail | null>(null),
     [detailLoading, setDetailLoading] = useState(false),
     [detailError, setDetailError] = useState(""),
+    [reviewAssignmentNotice, setReviewAssignmentNotice] = useState(""),
     [compareId, setCompareId] = useState(""),
     [approvalOpen, setApprovalOpen] = useState(false),
     [showApprovalPassword, setShowApprovalPassword] = useState(false),
@@ -286,6 +318,55 @@ export function DocumentControlDashboard({
     [templates, setTemplates] = useState<WorkflowTemplate[]>([]),
     [templatesError, setTemplatesError] = useState(""),
     [templateStageCount, setTemplateStageCount] = useState(2);
+  const [documentSection, setDocumentSection] = useState<DocumentContentSection>("library");
+  const [showReadNotifications, setShowReadNotifications] = useState(false);
+  const [readingNotificationIds, setReadingNotificationIds] = useState<string[]>([]);
+  const [openingNotificationId, setOpeningNotificationId] = useState<string | null>(null);
+  const [inboxError, setInboxError] = useState("");
+  const [reviewSection, setReviewSection] = useState<ReviewQueueSection | null>(null);
+  const [personalReviewJump, setPersonalReviewJump] = useState<PersonalReviewJump | null>(null);
+  const [documentSearchJump, setDocumentSearchJump] = useState(0);
+  const [notificationDetailJump, setNotificationDetailJump] = useState(0);
+  const [uploadFocusRequest, setUploadFocusRequest] = useState(0);
+  const [draftError, setDraftError] = useState("");
+  const [draftNeedsRefresh, setDraftNeedsRefresh] = useState(false);
+  const [attachmentDraft, setAttachmentDraft] = useState<Pick<DetailVersion, "id" | "documentNumber" | "title" | "revisionLabel"> | null>(null);
+  const uploadInput = useRef<HTMLInputElement>(null);
+  const documentSearch = useRef<HTMLInputElement>(null);
+  const draftEditor = useRef<HTMLFormElement>(null);
+  const detailHeading = useRef<HTMLHeadingElement>(null);
+  const returningToDraft = useRef(false);
+  const addDocumentMenu = useRef<HTMLDetailsElement>(null);
+  const myWorkMenu = useRef<HTMLDetailsElement>(null);
+  const inboxButton = useRef<HTMLButtonElement>(null);
+  const inboxFilter = useRef<HTMLSelectElement>(null);
+  const inboxDocumentRequest = useRef<AbortController | null>(null);
+  const returnFromNotificationDetail = useRef(false);
+  const pageHeading = useRef<HTMLHeadingElement>(null);
+  const savingDraft = useRef(false);
+  const savingReviewAssignment = useRef(false);
+
+  useEffect(() => {
+    if (uploadFocusRequest) uploadInput.current?.focus();
+  }, [uploadFocusRequest]);
+  useEffect(() => {
+    if (personalReviewJump) pageHeading.current?.focus();
+  }, [personalReviewJump]);
+  useEffect(() => {
+    if (documentSearchJump) documentSearch.current?.focus();
+  }, [documentSearchJump]);
+  useEffect(() => {
+    if (inboxOpen) inboxFilter.current?.focus();
+  }, [inboxOpen]);
+  useEffect(() => {
+    if (notificationDetailJump) detailHeading.current?.focus();
+  }, [notificationDetailJump]);
+  useEffect(() => {
+    if (detail && documentSection === "library" && returningToDraft.current) {
+      returningToDraft.current = false;
+      detailHeading.current?.focus();
+    }
+  }, [detail, documentSection]);
   const visible = useMemo(
     () =>
       live
@@ -306,7 +387,13 @@ export function DocumentControlDashboard({
     }),
     unread = summary.unread,
     overdue = summary.overdue;
+  const deliveryFailures = live?.capabilities.canManageNotifications ? summary.failures : 0;
+  const updateOrganizationReviews = useCallback((organizationId: string, reviews: ReviewRow[]) => {
+    setLive(current => current?.organizationId === organizationId ? { ...current, reviews } : current);
+  }, []);
   const initials = live ? `${live.user.firstName[0] ?? ""}${live.user.lastName[0] ?? ""}` : "";
+  const canOpenPersonalReviews = !trainingHome && live?.capabilities.canCompletePeriodicReviews;
+  const visibleNotifications = live?.notifications.filter(item => showReadNotifications || !item.readAt) ?? [];
 
   async function logout() {
     await fetch("/api/auth/logout", { method: "POST" });
@@ -362,15 +449,18 @@ export function DocumentControlDashboard({
             return body.data as DocumentPage;
           })
           .then((page) => {
+            if (controller.signal.aborted) return;
             setDocuments(page.items.map(mapDocument));
             setDocumentTypes(page.types);
             setNextCursor(page.nextCursor);
           })
           .catch((error) => {
-            if (error instanceof Error && error.name !== "AbortError")
+            if (!controller.signal.aborted && error instanceof Error)
               setDocumentsError("Controlled documents could not be loaded.");
           })
-          .finally(() => setDocumentsLoading(false));
+          .finally(() => {
+            if (!controller.signal.aborted) setDocumentsLoading(false);
+          });
       }, 250);
     return () => {
       clearTimeout(timer);
@@ -388,26 +478,35 @@ export function DocumentControlDashboard({
     if (nextFilter !== undefined) setFilter(nextFilter);
     setCursor(null);
     setCursorHistory([]);
+    setNextCursor(null);
   }
-  async function loadDetail(versionId: string) {
+  async function loadDetail(versionId: string, options?: {
+    signal?: AbortSignal;
+    onError?: (message: string) => void;
+  }) {
+    const reportError = options?.onError ?? setDetailError;
     setDetailLoading(true);
     setDetailError("");
     try {
       const response = await fetch(`/api/documents/${encodeURIComponent(versionId)}`, {
         credentials: "same-origin",
+        signal: options?.signal,
       });
       const body = await response.json().catch(() => null);
+      if (options?.signal?.aborted) return false;
       if (!response.ok || !body?.data) {
-        setDetailError(body?.error || "Unable to load document detail");
-        return;
+        reportError(body?.error || "Unable to load document detail");
+        return false;
       }
       setDetail(body.data);
       setCompareId(
         body.data.versions.find((row: DetailVersion) => row.id !== versionId)
           ?.id || "",
       );
+      return true;
     } catch {
-      setDetailError("Unable to load document detail");
+      if (!options?.signal?.aborted) reportError("Unable to load document detail");
+      return false;
     } finally {
       setDetailLoading(false);
     }
@@ -448,6 +547,34 @@ export function DocumentControlDashboard({
       command === "MAKE_EFFECTIVE" ? "Revision made effective. Use acknowledgment distribution to assign employees who must read it." : "Document submitted with audit evidence.",
     );
   }
+  function openFilesForDraft() {
+    if (!detail || submitting || detail.selected.status !== "DRAFT") return;
+    const fields = draftEditor.current && new FormData(draftEditor.current);
+    if (fields && (fields.get("detailContent") !== (detail.selected.contentText ?? "") ||
+      fields.get("detailSummary") !== detail.selected.changeSummary)) {
+      setDetailError("Save your draft edits before opening controlled files.");
+      return;
+    }
+    setAttachmentDraft(detail.selected);
+    setDocumentSection("files");
+    setDetail(null);
+    setDetailError("");
+    setUploadFocusRequest(value => value + 1);
+  }
+
+  async function returnToAttachmentDraft(versionId: string) {
+    if (returningToDraft.current || detailLoading) return;
+    returningToDraft.current = true;
+    if (!await loadDetail(versionId)) {
+      returningToDraft.current = false;
+      setNotice("Unable to reopen the draft. Try returning again.");
+      return;
+    }
+    setNotice("");
+    setAttachmentDraft(null);
+    setDocumentSection("library");
+  }
+
   async function saveDraft(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!detail) return;
@@ -543,31 +670,44 @@ export function DocumentControlDashboard({
       "Successor revision created from the selected controlled version.",
     );
   }
-  async function transferReview(
-    taskId: string,
-    mode: "REASSIGN" | "DELEGATE",
-    selectedReviewerId?: string,
-  ) {
-    if (!detail) return;
-    const newAssigneeUserId = selectedReviewerId,
-      reason = newAssigneeUserId
-        ? window.prompt("Enter the required reason for this transfer")
-        : null;
-    if (!newAssigneeUserId?.trim() || !reason?.trim()) return;
+  async function changeReviewAssignment(taskId: string, command: ReviewAssignmentCommand): Promise<ReviewAssignmentResult> {
+    if (!detail || submitting || savingReviewAssignment.current) {
+      return { status: "rejected", message: "Wait for the current action to finish." };
+    }
+    const revisionId = detail.selected.id;
+    const correction = command.operation === "CORRECT_LAST_REVIEW";
+    const unconfirmed = { status: "check-history", message: "The change could not be confirmed. Reopen the revision and check its review history before retrying." } as const;
+    savingReviewAssignment.current = true;
     setSubmitting(true);
-    const response = await fetch("/api/documents/workflow", {
+    setReviewAssignmentNotice("");
+    try {
+      const response = await fetch("/api/documents/workflow", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ operation: mode, taskId, newAssigneeUserId, reason }),
-      }),
-      body = await response.json().catch(() => null);
-    setSubmitting(false);
-    if (!response.ok) {
-      setDetailError(body?.error || "The reviewer transfer could not be completed.");
-      return;
+        body: JSON.stringify({ taskId, ...command }),
+      });
+      const body = await response.json().catch(() => null);
+      if (!response.ok && response.status >= 400 && response.status < 500 && response.status !== 408) {
+        return { status: "rejected", message: body?.error || "Unable to change the review assignment." };
+      }
+      if (!response.ok || !body || typeof body !== "object" || Array.isArray(body) ||
+        (correction && body.data?.result !== "AWAITING_APPROVAL")) return unconfirmed;
+      setDocumentReload(value => value + 1);
+      const message = correction
+        ? "Review assignment corrected. The designated final approver can now sign."
+        : command.operation === "DELEGATE" ? "Review stage delegated." : "Reviewer reassigned.";
+      const refreshed = await loadDetail(revisionId);
+      setReviewAssignmentNotice(message);
+      if (!refreshed) {
+        return { status: "check-history", message: "The change was saved. Reopen the revision to see the latest assignments." };
+      }
+      return { status: "saved" };
+    } catch {
+      return unconfirmed;
+    } finally {
+      savingReviewAssignment.current = false;
+      setSubmitting(false);
     }
-    await loadDetail(detail.selected.id);
-    setNotice(mode === "DELEGATE" ? "Review stage delegated and audited." : "Review stage reassigned and audited.");
   }
   async function createWorkflowTemplate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -638,27 +778,6 @@ export function DocumentControlDashboard({
     setDocumentReload((value) => value + 1);
     setNotice(reviewOutcomeMessage(body.data.result));
   }
-  async function correctLastReview(taskId: string) {
-    if (!detail || !live?.capabilities.canManageReviews) return;
-    if (!window.confirm("Cancel this outstanding review assignment and activate the existing final approval stage? Completed reviews will be preserved. This action is audited.")) return;
-    const reason = window.prompt("Required correction reason (recorded in the audit trail)");
-    if (!reason?.trim()) return;
-    setSubmitting(true);
-    const response = await fetch("/api/documents/workflow", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ operation: "CORRECT_LAST_REVIEW", taskId, reason: reason.trim() }),
-    });
-    const body = await response.json().catch(() => null);
-    setSubmitting(false);
-    if (!response.ok) {
-      setDetailError(body?.error || "Unable to correct the review assignment.");
-      return;
-    }
-    await loadDetail(detail.selected.id);
-    setDocumentReload((value) => value + 1);
-    setNotice("Review assignment correction audited. The designated final approver can now sign.");
-  }
   async function monitorWorkflowOverdue() {
     setSubmitting(true);
     const response = await fetch("/api/documents/workflow", {
@@ -674,62 +793,123 @@ export function DocumentControlDashboard({
         : body?.error || "Unable to monitor overdue assignments.",
     );
   }
+  function closeDraft() {
+    if (savingDraft.current) return;
+    setDialog(false);
+    addDocumentMenu.current?.querySelector("summary")?.focus();
+  }
+
   async function createDraft(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!live?.capabilities.canCreateDocuments) return;
-    setSubmitting(true);
-    setNotice("");
+    if (!live?.capabilities.canCreateDocuments || submitting || savingDraft.current || draftNeedsRefresh) return;
     const form = new FormData(event.currentTarget);
-    const response = await fetch("/api/documents/commands", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        operation: "CREATE_DRAFT",
-        documentTypeId: String(form.get("type")),
-        documentNumber: String(form.get("number")),
-        title: String(form.get("title")),
-        versionNumber: 1,
-        revisionLabel: "0.1",
-        contentText: String(form.get("content")),
-        changeSummary: String(form.get("summary")),
-      }),
-    });
-    const body = await response.json().catch(() => null);
-    setSubmitting(false);
-    if (!response.ok) {
-      setNotice(body?.error || "The draft could not be created.");
-      return;
-    }
-    setDialog(false);
-    window.dispatchEvent(new CustomEvent("trace-qms:open-controlled-submission", {
-      detail: { documentNumber: String(form.get("number")), versionId: body?.data?.id },
-    }));
-    resetDocumentQuery("", "ALL");
-    setDocumentReload((value) => value + 1);
-    setNotice(
-      `${String(form.get("number"))} was saved as controlled draft version 0.1. Next: select reviewers and a final approver in the submission dialog.`,
-    );
-  }
-  async function markRead(item: NotificationRow) {
-    if (!live || item.readAt) return;
-    const response = await fetch("/api/notifications", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        operation: "READ",
-        organizationId: live.organizationId,
-        notificationId: item.id,
-      }),
-    });
-    if (response.ok)
-      setLive({
-        ...live,
-        notifications: live.notifications.map((row) =>
-          row.id === item.id
-            ? { ...row, readAt: new Date().toISOString() }
-            : row,
-        ),
+    const documentNumber = String(form.get("number"));
+    setDraftError("");
+    setNotice("");
+    setSubmitting(true);
+    savingDraft.current = true;
+    const unconfirmed = "The draft save could not be confirmed. Close this form and check the Library before retrying.";
+    try {
+      const response = await fetch("/api/documents/commands", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          operation: "CREATE_DRAFT",
+          documentTypeId: String(form.get("type")),
+          documentNumber,
+          title: String(form.get("title")),
+          versionNumber: 1,
+          revisionLabel: "0.1",
+          contentText: String(form.get("content")),
+          changeSummary: String(form.get("summary")),
+        }),
       });
+      const body = await response.json().catch(() => null);
+      if (response.status >= 400 && response.status < 500 && response.status !== 408) {
+        setDraftError(body?.error || "The draft could not be created.");
+        return;
+      }
+      if (!response.ok || typeof body?.data?.id !== "string" || !body.data.id) {
+        throw new Error(unconfirmed);
+      }
+      setDialog(false);
+      setDocumentSection("library");
+      window.dispatchEvent(new CustomEvent("trace-qms:open-controlled-submission", {
+        detail: { documentNumber, versionId: body.data.id },
+      }));
+      resetDocumentQuery("", "ALL");
+      setDocumentReload(value => value + 1);
+      setNotice(`${documentNumber} was saved as draft v0.1. Choose reviewers and a final approver when you’re ready to submit it.`);
+    } catch {
+      setDraftNeedsRefresh(true);
+      setDraftError(unconfirmed);
+      setDocumentSection("library");
+      setDocumentReload(value => value + 1);
+    } finally {
+      savingDraft.current = false;
+      setSubmitting(false);
+    }
+  }
+  function closeInbox() {
+    inboxDocumentRequest.current?.abort();
+    setInboxOpen(false);
+    inboxButton.current?.focus();
+  }
+
+  function openPersonalReviews(taskId: string | null) {
+    if (myWorkMenu.current) myWorkMenu.current.open = false;
+    closeInbox();
+    setReviewSection("mine");
+    setView("Review queue");
+    setPersonalReviewJump({ taskId });
+  }
+
+  async function openNotificationRevision(notificationId: string, versionId: string) {
+    if (!live?.capabilities.canReadDocuments || detailLoading || inboxDocumentRequest.current) return;
+    const controller = new AbortController();
+    inboxDocumentRequest.current = controller;
+    setOpeningNotificationId(notificationId);
+    setInboxError("");
+    try {
+      const opened = await loadDetail(versionId, {
+        signal: controller.signal,
+        onError: () => setInboxError("This document revision could not be opened. Check your access or try again."),
+      });
+      if (opened) {
+        returnFromNotificationDetail.current = true;
+        setInboxOpen(false);
+        setNotificationDetailJump(value => value + 1);
+      }
+    } finally {
+      inboxDocumentRequest.current = null;
+      setOpeningNotificationId(null);
+    }
+  }
+
+  async function markRead(item: NotificationRow, button: HTMLButtonElement) {
+    if (!live || item.readAt || readingNotificationIds.includes(item.id)) return;
+    const organizationId = live.organizationId;
+    setReadingNotificationIds(ids => [...ids, item.id]);
+    setInboxError("");
+    try {
+      const response = await fetch("/api/notifications", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ operation: "READ", organizationId, notificationId: item.id }),
+      });
+      const body = await response.json().catch(() => null);
+      if (!response.ok || body?.data?.read !== true) throw new Error("Read was not confirmed");
+      if (document.activeElement === button) inboxFilter.current?.focus();
+      const readAt = new Date().toISOString();
+      setLive(current => current?.organizationId === organizationId ? {
+        ...current,
+        notifications: current.notifications.map(row => row.id === item.id ? { ...row, readAt } : row),
+      } : current);
+    } catch {
+      setInboxError("Could not mark the notification as read. Try again.");
+    } finally {
+      setReadingNotificationIds(ids => ids.filter(id => id !== item.id));
+    }
   }
   async function requeue(item: FailureRow) {
     if (!live) return;
@@ -743,15 +923,25 @@ export function DocumentControlDashboard({
       }),
     });
     if (response.ok) {
-      setLive({
-        ...live,
-        failures: live.failures.filter((row) => row.id !== item.id),
-      });
+      setLive(current => current?.organizationId === live.organizationId ? {
+        ...current,
+        failures: current.failures.filter(row => row.id !== item.id),
+      } : current);
       setNotice(
         "Dead-letter notification was requeued and the action was audited.",
       );
     }
   }
+  const revisionAssignments = detail?.assignments.filter(item => item.versionId === detail.selected.id) ?? [];
+  const outstandingReviews = revisionAssignments.filter(item =>
+    item.stepKey.startsWith("REVIEW_") && (item.status === "PENDING" || item.status === "IN_PROGRESS"),
+  );
+  const finalApproval = revisionAssignments.find(item =>
+    item.stepKey === "APPROVAL" && (item.status === "PENDING" || item.status === "IN_PROGRESS"),
+  );
+  const hasAcceptedReview = revisionAssignments.some(item =>
+    item.stepKey.startsWith("REVIEW_") && item.status === "COMPLETED" && item.decision === "ACCEPT",
+  );
   const comparison = detail?.versions.find((row) => row.id === compareId);
   const redline =
     detail && comparison
@@ -802,8 +992,13 @@ export function DocumentControlDashboard({
               {item.label === "Review queue" && overdue > 0 && <b>{overdue}</b>}
             </button>
           ))}
+          {canOpenQa && <a className="sidebar-nav-link" href="/qa">
+            <Icon name="chart" />
+            <span>Quality assurance</span>
+          </a>}
         </nav>}
         <div className="sidebar-foot">
+          {canOpenBilling && <a className="sidebar-billing-link" href="/billing">Billing &amp; subscription</a>}
           <a
             className="sidebar-help-link"
             href={`/help?context=${trainingHome ? "training" : encodeURIComponent(view.toLowerCase().replaceAll(" ", "-"))}`}
@@ -838,19 +1033,44 @@ export function DocumentControlDashboard({
           >
             <Icon name="menu" />
           </button>
-          {!trainingHome && <div className="global-search">
-            <Icon name="search" />
-            <input
-              aria-label="Global search"
-              placeholder="Search QMS records"
-            />
-            <kbd>⌘ K</kbd>
-          </div>}
+          {!trainingHome && live?.capabilities.canReadDocuments && (view !== "Documents" || documentSection !== "library") && (
+            <button type="button" className="document-search-shortcut" aria-label="Find documents" onClick={() => {
+              setAttachmentDraft(null);
+              setDocumentSection("library");
+              setView("Documents");
+              setDocumentSearchJump(value => value + 1);
+            }}>
+              <Icon name="search" />
+              <span>Find documents</span>
+            </button>
+          )}
+          {(personalActions || canOpenPersonalReviews) && <details className="my-work-menu" ref={myWorkMenu} onKeyDown={event => {
+            if (event.key !== "Escape" || !event.currentTarget.open ||
+              (event.target instanceof Element && event.target.closest("dialog"))) return;
+            event.preventDefault();
+            event.currentTarget.open = false;
+            event.currentTarget.querySelector("summary")?.focus();
+          }}>
+            <summary>My work</summary>
+            <nav aria-label="Personal assignments" className="my-work-actions">
+              {personalActions}
+              {canOpenPersonalReviews && <button type="button" onClick={() => openPersonalReviews(null)}>My periodic reviews</button>}
+            </nav>
+          </details>}
           <button
+            ref={inboxButton}
+            type="button"
             className="icon-button"
             aria-label={`${unread} unread notifications`}
             aria-expanded={inboxOpen}
-            onClick={() => setInboxOpen(!inboxOpen)}
+            aria-controls={inboxOpen ? "notification-drawer" : undefined}
+            onClick={() => {
+              if (inboxOpen) closeInbox();
+              else {
+                setShowReadNotifications(false);
+                setInboxOpen(true);
+              }
+            }}
           >
             <Icon name="bell" />
             {unread > 0 && <span className="notification-count">{unread}</span>}
@@ -858,43 +1078,74 @@ export function DocumentControlDashboard({
           <div className="top-avatar">{initials}</div>
         </header>
         {inboxOpen && (
-          <aside className="notification-drawer" aria-label="Notifications">
+          <aside id="notification-drawer" className="notification-drawer" aria-labelledby="notification-heading" onKeyDown={event => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              closeInbox();
+            }
+          }}>
             <div className="drawer-head">
               <div>
-                <h2>Notifications</h2>
-                <p>{unread} unread</p>
+                <h2 id="notification-heading">Notifications</h2>
+                <p aria-live="polite">{unread} unread</p>
               </div>
               <button
+                type="button"
                 aria-label="Close notifications"
-                onClick={() => setInboxOpen(false)}
+                onClick={closeInbox}
               >
                 <Icon name="close" />
               </button>
             </div>
-            {live?.notifications.length ? (
-              live.notifications.map((item) => (
-                <button
-                  key={item.id}
-                  className={`notification-item ${item.readAt ? "" : "unread"}`}
-                  onClick={() => markRead(item)}
-                >
-                  <span className="activity-dot amber">
-                    <Icon name="clock" />
-                  </span>
-                  <span>
-                    <strong>{item.templateKey.replaceAll("_", " ")}</strong>
-                    <small>{payloadSummary(item.payload)}</small>
-                    <time>{date(item.sentAt)}</time>
-                  </span>
-                </button>
-              ))
+            <label className="notification-filter">Show
+              <select ref={inboxFilter} value={showReadNotifications ? "all" : "unread"}
+                onChange={event => setShowReadNotifications(event.target.value === "all")}>
+                <option value="unread">Unread</option>
+                <option value="all">All recent</option>
+              </select>
+            </label>
+            {inboxError && <p className="notification-error" role="alert">{inboxError}</p>}
+            {visibleNotifications.length ? (
+              <ul className="notification-list">
+                {visibleNotifications.map(item => {
+                  const followUpUrl = canReadManagementReviews ? reviewFollowUpNotificationUrl(item.topicKey, item.payload) : null;
+                  const title = followUpUrl ? "Management review follow-up" : item.templateKey.toLowerCase().replaceAll("_", " ");
+                  const saving = readingNotificationIds.includes(item.id);
+                  const taskId = canOpenPersonalReviews ? periodicReviewTaskId(item) : null;
+                  const versionId = !trainingHome && live?.capabilities.canReadDocuments ? workflowNotificationVersionId(item) : null;
+                  return <li key={item.id} className={`notification-item ${item.readAt ? "" : "unread"}`}>
+                    <div>
+                      <strong>{title}</strong>
+                      {!followUpUrl && item.templateKey !== "DOCUMENT_PERIODIC_REVIEW_ASSIGNED" && <small>{payloadSummary(item.payload)}</small>}
+                      <small>{showReadNotifications && (item.readAt ? "Read" : "Unread")}
+                        {showReadNotifications && item.sentAt && " · "}
+                        {item.sentAt && <time dateTime={item.sentAt}>{date(item.sentAt)}</time>}
+                      </small>
+                    </div>
+                    {(taskId || versionId || followUpUrl || !item.readAt) && <span className="notification-actions">
+                      {followUpUrl && <button type="button" onClick={() => {
+                        closeInbox();
+                        router.push(followUpUrl);
+                      }}>Open follow-up</button>}
+                      {taskId && <button type="button" onClick={() => openPersonalReviews(taskId)}>Open assigned review</button>}
+                      {versionId && <button type="button" aria-disabled={detailLoading}
+                        onClick={() => void openNotificationRevision(item.id, versionId)}>
+                        {openingNotificationId === item.id ? "Opening revision…" : "Open revision"}
+                      </button>}
+                      {!item.readAt && <button type="button" aria-disabled={saving}
+                        aria-label={`Mark as read: ${title}`}
+                        onClick={event => void markRead(item, event.currentTarget)}>
+                        {saving ? "Marking as read…" : "Mark as read"}
+                      </button>}
+                    </span>}
+                  </li>;
+                })}
+              </ul>
             ) : (
               <div className="drawer-empty">
                 <Icon name="bell" />
-                <strong>No notifications</strong>
-                <span>
-                  {loading ? "Loading your inbox…" : "You are all caught up."}
-                </span>
+                <strong>{loading ? "Loading your inbox…" : !live ? "Inbox unavailable"
+                  : showReadNotifications ? "No recent notifications" : "No unread notifications"}</strong>
               </div>
             )}
           </aside>
@@ -918,7 +1169,7 @@ export function DocumentControlDashboard({
           <div className="page-heading">
             <div>
               <p className="eyebrow">QMS WORKSPACE</p>
-              <h1>{view}</h1>
+              <h1 ref={pageHeading} tabIndex={-1}>{view}</h1>
               <p>
                 {view === "Documents"
                   ? "Manage controlled content, approvals, effective versions, and review schedules."
@@ -927,17 +1178,24 @@ export function DocumentControlDashboard({
                     : "Manage your organization, access, workflow templates, and audit history."}
               </p>
             </div>
-            {view === "Documents" && (
-              <button
-                className="primary-button"
-                disabled={
-                  live !== null && !live.capabilities.canCreateDocuments
-                }
-                onClick={() => setDialog(true)}
-              >
-                <Icon name="plus" />
-                New document
-              </button>
+            {view === "Documents" && live?.capabilities.canCreateDocuments && (
+              <details className="document-add-menu" ref={addDocumentMenu}>
+                <summary>Add document</summary>
+                <div className="document-add-options">
+                  <button type="button" onClick={() => {
+                    if (addDocumentMenu.current) addDocumentMenu.current.open = false;
+                    setDraftError("");
+                    setDraftNeedsRefresh(false);
+                    setDialog(true);
+                  }}>Write a draft</button>
+                  {live.capabilities.canReadDocuments && <button type="button" onClick={() => {
+                    if (addDocumentMenu.current) addDocumentMenu.current.open = false;
+                    setAttachmentDraft(null);
+                    setDocumentSection("files");
+                    setUploadFocusRequest(value => value + 1);
+                  }}>Upload a file</button>}
+                </div>
+              </details>
             )}
           </div>
           {notice && (
@@ -952,64 +1210,33 @@ export function DocumentControlDashboard({
               </button>
             </div>
           )}
-          <section className="metric-grid" aria-label="Workspace summary">
-            <article>
-              <span className="metric-icon blue">
-                <Icon name="file" />
-              </span>
-              <div>
-                <span>{live ? "PAGE RESULTS" : "CONTROLLED DOCUMENTS"}</span>
-                <strong>{live ? documents.length : 128}</strong>
-                <small>
-                  {live ? "Tenant-scoped query" : "Validation dataset"}
-                </small>
-              </div>
-            </article>
-            <article>
-              <span className="metric-icon amber">
-                <Icon name="review" />
-              </span>
-              <div>
-                <span>OPEN REVIEWS</span>
-                <strong>{live?.reviews.length ?? 4}</strong>
-                <small>{overdue} overdue</small>
-              </div>
-            </article>
-            <article>
-              <span className="metric-icon violet">
-                <Icon name="bell" />
-              </span>
-              <div>
-                <span>UNREAD NOTIFICATIONS</span>
-                <strong>{unread}</strong>
-                <small>Recipient-owned inbox</small>
-              </div>
-            </article>
-            <article>
-              <span className="metric-icon green">
-                <Icon name="check" />
-              </span>
-              <div>
-                <span>DELIVERY FAILURES</span>
-                <strong>{live?.failures.length ?? 0}</strong>
-                <small>Administrator visibility</small>
-              </div>
-            </article>
-          </section>
-          {view === "Documents" && live?.capabilities.canManageReviews && (
-            <section className="panel documents-panel" aria-labelledby="document-review-action-summary">
-              <div className="panel-header"><div><h2 id="document-review-action-summary">Document review action summary</h2><p>Current-version periodic review obligations for this organization. Approval signatures and employee acknowledgments are tracked separately.</p></div></div>
-              <div className="metric-grid">
-                <article><div><span>PERIODIC REVIEWS OPEN</span><strong>{live.reviews.length}</strong><small>Current effective versions</small></div></article>
-                <article><div><span>PERIODIC REVIEWS OVERDUE</span><strong>{live.reviews.filter((review) => review.overdue).length}</strong><small>Past review due date</small></div></article>
-              </div>
-              <button type="button" onClick={() => setView("Review queue")}>View periodic review queue</button>
+          {view === "Documents" && live && (live.capabilities.canManageReviews || deliveryFailures > 0) && (
+            <section className="document-workspace-summary" aria-label="Document workspace summary">
+              {live.capabilities.canManageReviews && <>
+                <div>
+                  <h2>Periodic document reviews</h2>
+                  <p>{live.reviews.length} open · {overdue} overdue</p>
+                </div>
+                <button type="button" className="text-button" onClick={() => {
+                  setReviewSection("periodic");
+                  setView("Review queue");
+                }}>View organization reviews</button>
+              </>}
+              {deliveryFailures > 0 && <p>{deliveryFailures} notification delivery {deliveryFailures === 1 ? "failure" : "failures"}</p>}
             </section>
           )}
           {view === "Documents" && (
             <>
-            {live?.capabilities.canReadDocuments && <ControlledFiles canCreate={live.capabilities.canCreateDocuments} />}
-            <section className="panel documents-panel">
+            {live?.capabilities.canReadDocuments && <>
+              <DocumentsContentTabs section={documentSection} onSelect={section => {
+                if (section === "library") setAttachmentDraft(null);
+                setDocumentSection(section);
+              }} />
+              <ControlledFiles canCreate={live.capabilities.canCreateDocuments} hidden={documentSection !== "files"}
+                uploadInputRef={uploadInput} draftRevision={documentReload}
+                targetDraft={attachmentDraft} onReturnToDraft={returnToAttachmentDraft} />
+            </>}
+            <section className="panel documents-panel" hidden={documentSection === "files" && Boolean(live?.capabilities.canReadDocuments)}>
               <div className="panel-header">
                 <div>
                   <h2>Controlled documents</h2>
@@ -1020,11 +1247,14 @@ export function DocumentControlDashboard({
                   </p>
                 </div>
               </div>
-              <div className="toolbar">
+              {(!live || live.capabilities.canReadDocuments) && <div className="toolbar document-library-toolbar">
                 <div className="table-search">
                   <Icon name="search" />
                   <input
+                    ref={documentSearch}
+                    type="search"
                     value={query}
+                    maxLength={100}
                     onChange={(e) =>
                       resetDocumentQuery(e.target.value, undefined)
                     }
@@ -1047,7 +1277,13 @@ export function DocumentControlDashboard({
                   <option value="SUPERSEDED">Superseded</option>
                   <option value="RETIRED">Retired</option>
                 </select>
-              </div>
+                {(query !== "" || filter !== "ALL") && (
+                  <button className="document-filter-clear" type="button" onClick={() => {
+                    resetDocumentQuery("", "ALL");
+                    documentSearch.current?.focus();
+                  }}>Clear search and filters</button>
+                )}
+              </div>}
               {documentsError && (
                 <div className="permission-state">
                   <Icon name="shield" />
@@ -1065,7 +1301,7 @@ export function DocumentControlDashboard({
                 </div>
               ) : (
                 <>
-                  <div className="table-wrap">
+                  <div className="table-wrap" aria-busy={documentsLoading}>
                     <table>
                       <thead>
                         <tr>
@@ -1157,6 +1393,10 @@ export function DocumentControlDashboard({
           )}
           <ReviewQueueWorkspace
             active={view === "Review queue"}
+            selectedSection={reviewSection}
+            onSelectSection={setReviewSection}
+            onOrganizationReviewsLoaded={updateOrganizationReviews}
+            personalReviewJump={personalReviewJump}
             documentLoading={detailLoading}
             onOpenDocument={loadDetail}
           />
@@ -1296,7 +1536,7 @@ export function DocumentControlDashboard({
                   <Icon name="file" />
                 </span>
                 <div>
-                  <h2 id="detail-title">{detail.selected.title}</h2>
+                  <h2 id="detail-title" ref={detailHeading} tabIndex={-1}>{detail.selected.title}</h2>
                   <p>
                     {detail.selected.documentNumber} · {detail.selected.type} ·
                     Version {detail.selected.revisionLabel}
@@ -1306,10 +1546,16 @@ export function DocumentControlDashboard({
               <button
                 aria-label="Close document detail"
                 onClick={() => {
+                  if (savingReviewAssignment.current) return;
                   setDetail(null);
                   setApprovalOpen(false);
                   setRevisionOpen(false);
                   setDetailError("");
+                  setReviewAssignmentNotice("");
+                  if (returnFromNotificationDetail.current) {
+                    returnFromNotificationDetail.current = false;
+                    inboxButton.current?.focus();
+                  }
                 }}
               >
                 <Icon name="close" />
@@ -1333,6 +1579,7 @@ export function DocumentControlDashboard({
               live?.capabilities.canCreateDocuments ? (
                 <form
                   className="detail-edit"
+                  ref={draftEditor}
                   key={`${detail.selected.id}-${detail.selected.lockVersion}`}
                   onSubmit={saveDraft}
                 >
@@ -1375,149 +1622,102 @@ export function DocumentControlDashboard({
                 </section>
               )}
               <DocumentRevisionAttachment key={detail.selected.id} file={detail.selected.file} />
-              <section className="comparison">
-                <div className="comparison-head">
-                  <div>
-                    <h3>Version comparison</h3>
-                    <p>Compare stored content and change evidence.</p>
+              {detail.selected.status === "DRAFT" && !detail.selected.file && live?.capabilities.canReadDocuments &&
+                live.capabilities.canCreateDocuments && <button type="button" className="secondary-button"
+                  disabled={submitting || detailLoading} onClick={openFilesForDraft}>Attach controlled file</button>}
+              {detail.versions.some(row => row.id !== detail.selected.id) && <details key={detail.selected.id} className="workspace-disclosure">
+                <summary>Compare versions</summary>
+                <div className="comparison workspace-disclosure-content">
+                  <div className="comparison-head">
+                    <select
+                      aria-label="Comparison version"
+                      value={compareId}
+                      onChange={(event) => setCompareId(event.target.value)}
+                    >
+                      <option value="">Select a version</option>
+                      {detail.versions
+                        .filter((row) => row.id !== detail.selected.id)
+                        .map((row) => (
+                          <option key={row.id} value={row.id}>
+                            v{row.revisionLabel} · {statusLabel[row.status]}
+                          </option>
+                        ))}
+                    </select>
                   </div>
-                  <select
-                    aria-label="Comparison version"
-                    value={compareId}
-                    onChange={(event) => setCompareId(event.target.value)}
-                  >
-                    <option value="">Select a version</option>
-                    {detail.versions
-                      .filter((row) => row.id !== detail.selected.id)
-                      .map((row) => (
-                        <option key={row.id} value={row.id}>
-                          v{row.revisionLabel} · {statusLabel[row.status]}
-                        </option>
-                      ))}
-                  </select>
-                </div>
-                {comparison ? (
-                  <div className="redline-card">
-                    <div className="redline-legend">
-                      <span className="diff-added">Added</span>
-                      <span className="diff-removed">Removed</span>
-                      <span>Unchanged</span>
+                  {comparison ? (
+                    <div className="redline-card">
+                      <div className="redline-legend">
+                        <span className="diff-added">Added</span>
+                        <span className="diff-removed">Removed</span>
+                        <span>Unchanged</span>
+                      </div>
+                      <pre>
+                        {redline.map((line, index) => (
+                          <span
+                            className={`diff-${line.kind}`}
+                            key={`${index}-${line.text}`}
+                          >
+                            {line.kind === "added"
+                              ? "+ "
+                              : line.kind === "removed"
+                                ? "- "
+                                : "  "}
+                            {line.text}
+                            {"\n"}
+                          </span>
+                        ))}
+                      </pre>
+                      <small>
+                        Comparing v{comparison.revisionLabel} to v
+                        {detail.selected.revisionLabel} ·{" "}
+                        {comparison.changeSummary}
+                      </small>
                     </div>
-                    <pre>
-                      {redline.map((line, index) => (
-                        <span
-                          className={`diff-${line.kind}`}
-                          key={`${index}-${line.text}`}
-                        >
-                          {line.kind === "added"
-                            ? "+ "
-                            : line.kind === "removed"
-                              ? "- "
-                              : "  "}
-                          {line.text}
-                          {"\n"}
-                        </span>
-                      ))}
-                    </pre>
-                    <small>
-                      Comparing v{comparison.revisionLabel} to v
-                      {detail.selected.revisionLabel} ·{" "}
-                      {comparison.changeSummary}
-                    </small>
-                  </div>
-                ) : (
-                  <div className="comparison-empty">
-                    No earlier version is available for comparison.
-                  </div>
-                )}
-              </section>
+                  ) : (
+                    <div className="comparison-empty">
+                      Select a version to compare.
+                    </div>
+                  )}
+                </div>
+              </details>}
               <section className="assignment-history">
                 <h3>Revision review history</h3>
-                {detail.assignments
-                  .filter((item) => item.versionId === detail.selected.id)
-                  .map((item) => (
-                    <article key={item.id}>
+                {reviewAssignmentNotice && <div className="notice" role="status">{reviewAssignmentNotice}</div>}
+                {revisionAssignments.map(item => {
+                  const isTechnicalReview = item.stepKey.startsWith("REVIEW_");
+                  const ownActiveReview = Boolean(isTechnicalReview && item.status === "IN_PROGRESS" && live && item.assignee?.id === live.userId);
+                  const canReassign = Boolean(live?.capabilities.canManageReviews && outstandingReviews.includes(item));
+                  const correctionApprover = canReassign && item.status === "IN_PROGRESS" && outstandingReviews.length === 1 &&
+                    hasAcceptedReview && finalApproval?.status === "PENDING" ? finalApproval.assignee?.name : undefined;
+                  const reviewers = detail.reviewers.filter(reviewer =>
+                    reviewer.id !== item.assignee?.id && reviewer.id !== live?.userId && reviewer.id !== finalApproval?.assignee?.id,
+                  );
+                  return <article className="review-assignment" key={`${item.id}:${item.assignee?.id ?? ""}`}>
+                    <div className="review-assignment-summary">
                       <div>
                         <strong>
-                          {item.assignee?.name || "Unassigned workflow task"}
-                          {" · "}
-                          {item.stepKey === "APPROVAL" ? "Final approval" : item.stepKey.startsWith("REVIEW_") ? "Technical review" : item.stepKey}
+                          {item.assignee?.name || "Unassigned workflow task"} · {item.stepKey === "APPROVAL" ? "Final approval" : isTechnicalReview ? "Technical review" : item.stepKey}
                         </strong>
-                        <span>
-                          {item.status.replaceAll("_", " ")} · Due{" "}
-                          {date(item.dueAt)}
-                        </span>
+                        <span>{item.status.replaceAll("_", " ")} · Due {date(item.dueAt)}</span>
                       </div>
-                      <p>
-                        {item.comments ||
-                          item.decision ||
-                          "No reviewer comment recorded."}
-                      </p>
-                      {item.status === "IN_PROGRESS" &&
-                        item.stepKey.startsWith("REVIEW_") &&
-                        item.assignee?.id === live?.userId && (
-                          <div className="review-decisions">
-                            <select
-                              aria-label="Delegate this stage"
-                              defaultValue=""
-                              disabled={submitting}
-                              onChange={(event) => {
-                                if (event.target.value)
-                                  transferReview(item.id, "DELEGATE", event.target.value);
-                                event.target.value = "";
-                              }}
-                            >
-                              <option value="">Delegate…</option>
-                              {detail.reviewers.filter((reviewer) => reviewer.id !== live?.userId).map((reviewer) => <option key={reviewer.id} value={reviewer.id}>{reviewer.name}</option>)}
-                            </select>
-                            <ReviewDecisionForm key={item.id} busy={submitting} onDecide={(decision, comment) => decideReview(item.id, decision, comment)} />
-                          </div>
-                        )}
-                      {["PENDING", "IN_PROGRESS"].includes(item.status) &&
-                        item.stepKey.startsWith("REVIEW_") &&
-                        live?.capabilities.canManageReviews && (
-                          <>
-                          {item.status === "IN_PROGRESS" &&
-                            detail.assignments.some((other) =>
-                              other.versionId === detail.selected.id &&
-                              other.stepKey.startsWith("REVIEW_") &&
-                              other.status === "COMPLETED" &&
-                              other.decision === "ACCEPT"
-                            ) &&
-                            !detail.assignments.some((other) =>
-                              other.versionId === detail.selected.id &&
-                              other.id !== item.id &&
-                              other.stepKey.startsWith("REVIEW_") &&
-                              ["PENDING", "IN_PROGRESS"].includes(other.status)
-                            ) && (
-                              <button disabled={submitting} onClick={() => correctLastReview(item.id)}>
-                                Correct mistaken final review stage
-                              </button>
-                            )}
-                          <select
-                            aria-label="Reassign reviewer"
-                            defaultValue=""
-                            disabled={submitting}
-                            onChange={(event) => {
-                              if (event.target.value)
-                                transferReview(item.id, "REASSIGN", event.target.value);
-                              event.target.value = "";
-                            }}
-                          >
-                            <option value="">Reassign…</option>
-                            {detail.reviewers.filter((reviewer) => reviewer.id !== item.assignee?.id).map((reviewer) => <option key={reviewer.id} value={reviewer.id}>{reviewer.name}</option>)}
-                          </select>
-                          </>
-                        )}
-                    </article>
-                  ))}
-                {!detail.assignments.some(
-                  (item) => item.versionId === detail.selected.id,
-                ) && (
-                  <div className="comparison-empty">
-                    No review assignment exists for this revision.
-                  </div>
-                )}
+                      <p>{item.comments || item.decision || "No reviewer comment recorded."}</p>
+                    </div>
+                    {ownActiveReview && <div className="review-decisions">
+                      <ReviewDecisionForm busy={submitting} onDecide={(decision, comment) => decideReview(item.id, decision, comment)} />
+                    </div>}
+                    {(ownActiveReview || canReassign) && <ReviewAssignmentActions
+                      canDelegate={Boolean(ownActiveReview && live?.capabilities.canReviewDocuments)}
+                      canReassign={canReassign}
+                      correctionApprover={correctionApprover}
+                      reviewers={reviewers}
+                      busy={submitting}
+                      onSubmit={command => changeReviewAssignment(item.id, command)}
+                    />}
+                  </article>;
+                })}
+                {revisionAssignments.length === 0 && <div className="comparison-empty">
+                  No review assignment exists for this revision.
+                </div>}
               </section>
               {detail.selected.status === "APPROVED" && <div className="notice"><strong>{detail.selected.effectiveAt ? "Scheduled for release" : "Approved — awaiting controlled release"}</strong><p>{detail.selected.effectiveAt ? `Scheduled effective date: ${new Date(detail.selected.effectiveAt).toLocaleString()}` : "Making this revision effective releases it for operational use and supersedes any prior current revision. Employee acknowledgment distribution is a separate action."}</p></div>}
               {detail.selected.status === "EFFECTIVE" && <div className="notice"><strong>Effective controlled revision</strong><p>Effective: {detail.selected.effectiveAt ? new Date(detail.selected.effectiveAt).toLocaleString() : "Date not recorded"}. Use acknowledgment distribution for required employee read-and-understand assignments.</p></div>}
@@ -1633,7 +1833,7 @@ export function DocumentControlDashboard({
                 </form>
               )}
               {approvalOpen && detail.selected.status === "IN_REVIEW" && live?.capabilities.canApproveDocuments && detail.assignments.some(item => item.versionId === detail.selected.id && item.stepKey === "APPROVAL" && item.status === "IN_PROGRESS" && item.assignee?.id === live.userId) && (
-                <form key={detail.selected.id} className="approval-box" onSubmit={approve}>
+                <form method="post" key={detail.selected.id} className="approval-box" onSubmit={approve}>
                   <strong>Electronic approval signature</strong>
                   <p>
                     You are signing approval of this exact controlled revision. Approval does not make the revision effective.
@@ -1701,7 +1901,7 @@ export function DocumentControlDashboard({
         <div
           className="modal-backdrop"
           role="presentation"
-          onMouseDown={(e) => e.target === e.currentTarget && setDialog(false)}
+          onMouseDown={event => { if (event.target === event.currentTarget) closeDraft(); }}
         >
           <div
             className="modal"
@@ -1715,25 +1915,21 @@ export function DocumentControlDashboard({
                   <Icon name="file" />
                 </span>
                 <div>
-                  <h2 id="new-title">Create controlled document</h2>
-                  <p>Step 1 of 2: save a controlled draft. Next, submit it for review and approval.</p>
+                  <h2 id="new-title">Write a controlled draft</h2>
+                  <p>Save the draft first, then choose reviewers and a final approver.</p>
                 </div>
               </div>
               <button
                 aria-label="Close dialog"
-                onClick={() => setDialog(false)}
+                disabled={submitting}
+                onClick={closeDraft}
               >
                 <Icon name="close" />
               </button>
             </div>
             {live?.capabilities.canCreateDocuments ? (
               <form onSubmit={createDraft}>
-                <div className="form-note" role="note">
-                  <Icon name="file" />
-                  <span>
-                    <strong>Draft → Review → Approval.</strong> Enter the document details and content below. After saving, the submission form opens for your new draft. Choose the technical reviewer and final approver, then confirm submission. If you close the form, reopen the draft and select Submit for review.
-                  </span>
-                </div>
+                {draftError && <div className="detail-error" role="alert">{draftError}</div>}
                 <label>
                   Document title
                   <input name="title" required maxLength={500} autoFocus />
@@ -1767,22 +1963,14 @@ export function DocumentControlDashboard({
                   Change summary
                   <textarea name="summary" required maxLength={4000} />
                 </label>
-                <div className="form-note">
-                  <Icon name="shield" />
-                  <span>
-                    The server derives the tenant and author from the session,
-                    hashes the content, and writes the draft with audit
-                    evidence.
-                  </span>
-                </div>
                 <div className="modal-actions">
-                  <button type="button" onClick={() => setDialog(false)}>
+                  <button type="button" disabled={submitting} onClick={closeDraft}>
                     Cancel
                   </button>
                   <button
                     className="primary-button"
                     type="submit"
-                    disabled={submitting || !documentTypes.length}
+                    disabled={submitting || draftNeedsRefresh || !documentTypes.length}
                   >
                     {submitting ? "Creating…" : "Create draft"}
                   </button>

@@ -207,7 +207,11 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   function closeLotRecord() {
     setLotRecordPanel(undefined);
     const trigger = lotRecordButton.current;
-    (trigger?.isConnected ? trigger : lotRegisterTab.current)?.focus();
+    const records = trigger?.closest("details");
+    const target = trigger?.isConnected
+      ? records && !records.open ? records.querySelector("summary") : trigger
+      : lotRegisterTab.current;
+    target?.focus();
   }
 
   function openDisposition(lotId: string, trigger: HTMLButtonElement) {
@@ -782,18 +786,23 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
                     <button type="button" className="secondary-button" disabled={saving}
                       aria-label={`View stock for lot ${lot.lotNumber}${material ? ` · ${material.materialNumber}` : ""}`}
                       onClick={() => openStockBalances(lot.id)}>View stock</button>
-                    {lot.hasAcceptanceCertificate && <button type="button" className="secondary-button"
-                      aria-label={`View acceptance certificate for lot ${lot.lotNumber}${material ? ` · ${material.materialNumber}` : ""}`}
-                      onClick={event => openLotRecord(lot.id, "certificate", event.currentTarget)}>View certificate</button>}
-                    <button type="button" className="secondary-button"
-                      aria-label={`View disposition history for lot ${lot.lotNumber}${material ? ` · ${material.materialNumber}` : ""}`}
-                      onClick={event => openLotRecord(lot.id, "history", event.currentTarget)}>Disposition history</button>
-                    {canManage && <button type="button" className="secondary-button" disabled={saving || loading || loadError}
-                      aria-label={`Manage label for lot ${lot.lotNumber}${material ? ` · ${material.materialNumber}` : ""}`}
-                      onClick={event => openLotRecord(lot.id, "label", event.currentTarget)}>Lot label</button>}
                     {canManage && receiptDispositionOptions(lot.status, lot.expirationDate, today).length > 0 &&
                       <button type="button" disabled={saving || loading || loadError}
                         onClick={event => openDisposition(lot.id, event.currentTarget)}>Review lot</button>}
+                    <details className="workspace-disclosure lot-record-actions">
+                      <summary aria-label={`Lot records for ${lot.lotNumber}${material ? ` · ${material.materialNumber}` : ""}`}>Lot records</summary>
+                      <div className="workspace-disclosure-content">
+                        {lot.hasAcceptanceCertificate && <button type="button" className="secondary-button"
+                          aria-label={`View acceptance certificate for lot ${lot.lotNumber}${material ? ` · ${material.materialNumber}` : ""}`}
+                          onClick={event => openLotRecord(lot.id, "certificate", event.currentTarget)}>View certificate</button>}
+                        <button type="button" className="secondary-button"
+                          aria-label={`View disposition history for lot ${lot.lotNumber}${material ? ` · ${material.materialNumber}` : ""}`}
+                          onClick={event => openLotRecord(lot.id, "history", event.currentTarget)}>Disposition history</button>
+                        {canManage && <button type="button" className="secondary-button" disabled={saving || loading || loadError}
+                          aria-label={`Manage label for lot ${lot.lotNumber}${material ? ` · ${material.materialNumber}` : ""}`}
+                          onClick={event => openLotRecord(lot.id, "label", event.currentTarget)}>Lot label</button>}
+                      </div>
+                    </details>
                   </td>
                 </tr>;
               })}

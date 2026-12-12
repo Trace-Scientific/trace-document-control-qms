@@ -29,7 +29,7 @@ describe("QMS visual consistency", () => {
     expect(help).toContain("var(--surface-accent)");
     expect(help).toContain("var(--panel-radius)");
     expect(platform).toContain("var(--heading-font)");
-    expect(platform).toContain("linear-gradient(180deg,#10233f,#0d1e35)");
+    expect(platform).toMatch(/linear-gradient\(180deg,\s*var\(--navy\),\s*#0d1e35\)/);
     expect(platform).toContain("var(--surface-accent)");
   });
 

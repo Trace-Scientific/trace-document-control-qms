@@ -1,26 +1,47 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import {
+  isLearnerAssignmentOverdue, learnerAssignmentState, matchesLearnerAssignmentFilter, prioritizeLearnerAssignments,
+  type LearnerAssignment, type LearnerAssignmentFilter,
+} from "@/lib/training/learner-assignment";
 import { DemoTrainingLesson } from "./demo-training-lesson";
 import { AssignedTrainingAssessment } from "./assigned-training-assessment";
 
 type AssessmentAttempt = { id: string; assignmentId: string; courseCode: string; courseTitle: string; submittedAt: string; scorePercent: number; passingScorePercent: number; passed: boolean; correctCount: number; questionCount: number };
 type Completion = { id: string; assignmentId: string; courseCode: string; courseTitle: string; completedAt: string; result: string | null };
+type HistoryView = "completions" | "assessments" | "assignments";
 
 type PublishedLessons = { version: number; lessons: { heading: string; content: string }[]; assessment: { passingScorePercent: number; questions: { prompt: string; choices: string[] }[] } };
-type Assignment = { id: string; courseCode: string; courseTitle: string; assignedAt: string; dueAt: string | null; status: string; publishedVersion?: number | null };
+
+const assignmentFilters: Record<LearnerAssignmentFilter, string> = {
+  ALL: "All open assignments",
+  READY: "Ready to start",
+  OVERDUE: "Overdue",
+  AWAITING_VERIFICATION: "Awaiting manager verification",
+};
 
 export function MyTrainingWorkspace({ primaryHeading = false }: { primaryHeading?: boolean } = {}) {
   const Heading = primaryHeading ? "h1" : "h2";
-  const [assignments, setAssignments] = useState<Assignment[]>([]);
+  const [assignments, setAssignments] = useState<LearnerAssignment[]>([]);
   const [selectedId, setSelectedId] = useState("");
+  const [assignmentFilter, setAssignmentFilter] = useState<LearnerAssignmentFilter>("ALL");
+  const [assignmentQuery, setAssignmentQuery] = useState("");
+  const assignmentFilterSelect = useRef<HTMLSelectElement>(null);
+  const [showAssessment, setShowAssessment] = useState(false);
+  const [assignmentsRefresh, setAssignmentsRefresh] = useState(0);
+  const courseHeading = useRef<HTMLHeadingElement>(null);
+  const courseButton = useRef<HTMLButtonElement | null>(null);
+  const restoreCourseFocus = useRef(false);
   const [published, setPublished] = useState<PublishedLessons | null>(null);
   const lessonRequest = useRef<AbortController | null>(null);
   const [lessonLoading, setLessonLoading] = useState(false);
   const [lessonError, setLessonError] = useState("");
   const [completions, setCompletions] = useState<Completion[]>([]);
-  const [completionQuery, setCompletionQuery] = useState("");
+  const [historyQuery, setHistoryQuery] = useState("");
+  const [historyView, setHistoryView] = useState<HistoryView>("completions");
   const [attempts, setAttempts] = useState<AssessmentAttempt[]>([]);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [historyRefresh, setHistoryRefresh] = useState(0);
   const [attemptLoading, setAttemptLoading] = useState(true);
   const [attemptError, setAttemptError] = useState("");
@@ -28,24 +49,23 @@ export function MyTrainingWorkspace({ primaryHeading = false }: { primaryHeading
   const [completionError, setCompletionError] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const completionSearch = completionQuery.trim().toLowerCase();
-  const hasCompletions = !completionLoading && !completionError && completions.length > 0;
-  const visibleCompletions = completions.filter(({ courseTitle, courseCode }) =>
-    courseTitle.toLowerCase().includes(completionSearch) || courseCode.toLowerCase().includes(completionSearch),
-  );
+  const historySearch = historyQuery.trim().toLowerCase();
+  const matchesHistorySearch = ({ courseTitle, courseCode }: { courseTitle: string; courseCode: string }) =>
+    courseTitle.toLowerCase().includes(historySearch) || courseCode.toLowerCase().includes(historySearch);
   useEffect(() => {
     const controller = new AbortController();
     void fetch("/api/training/my-assignments", { credentials: "same-origin", cache: "no-store", signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) throw new Error(response.status === 403 ? "Your account is not linked to one active employee record. Contact your QMS administrator." : response.status === 401 ? "Sign in to view your training assignments." : "Training assignments could not be loaded.");
-        const body: { data?: { assignments?: Assignment[] } } = await response.json();
+        const body: { data?: { assignments?: LearnerAssignment[] } } = await response.json();
         if (!controller.signal.aborted) setAssignments(body.data?.assignments ?? []);
       })
       .catch((reason: unknown) => { if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "Training assignments could not be loaded."); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, []);
+  }, [assignmentsRefresh]);
   useEffect(() => {
+    if (!historyOpen || historyView !== "assessments") return;
     const controller = new AbortController();
     void fetch("/api/training/my-assessment-history", { credentials: "same-origin", cache: "no-store", signal: controller.signal })
       .then(async (response) => {
@@ -55,6 +75,11 @@ export function MyTrainingWorkspace({ primaryHeading = false }: { primaryHeading
       })
       .catch((reason: unknown) => { if (!controller.signal.aborted) setAttemptError(reason instanceof Error ? reason.message : "Assessment history could not be loaded."); })
       .finally(() => { if (!controller.signal.aborted) setAttemptLoading(false); });
+    return () => controller.abort();
+  }, [historyOpen, historyView, historyRefresh]);
+  useEffect(() => {
+    if (!historyOpen || historyView !== "completions") return;
+    const controller = new AbortController();
     void fetch("/api/training/my-completions", { credentials: "same-origin", cache: "no-store", signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) throw new Error(response.status === 403 ? "Your account is not linked to one active employee record." : response.status === 401 ? "Sign in to view your completion history." : "Completion history could not be loaded.");
@@ -64,8 +89,46 @@ export function MyTrainingWorkspace({ primaryHeading = false }: { primaryHeading
       .catch((reason: unknown) => { if (!controller.signal.aborted) setCompletionError(reason instanceof Error ? reason.message : "Completion history could not be loaded."); })
       .finally(() => { if (!controller.signal.aborted) setCompletionLoading(false); });
     return () => controller.abort();
-  }, [historyRefresh]);
+  }, [historyOpen, historyView, historyRefresh]);
   useEffect(() => () => lessonRequest.current?.abort(), []);
+  useEffect(() => {
+    if (selectedId) courseHeading.current?.focus();
+    else if (restoreCourseFocus.current) {
+      restoreCourseFocus.current = false;
+      if (courseButton.current?.isConnected) courseButton.current.focus();
+      else assignmentFilterSelect.current?.focus();
+    }
+  }, [selectedId]);
+
+  function closeCourse() {
+    restoreCourseFocus.current = true;
+    selectPractice("");
+  }
+
+  function refreshAssignments() {
+    setError("");
+    setLoading(true);
+    setAssignmentsRefresh(value => value + 1);
+  }
+
+  function prepareHistory(view: HistoryView) {
+    if (view === "assessments") {
+      setAttemptLoading(true);
+      setAttemptError("");
+    } else if (view === "completions") {
+      setCompletionLoading(true);
+      setCompletionError("");
+    }
+  }
+
+  function refreshHistory() {
+    if (historyView === "assignments") {
+      refreshAssignments();
+      return;
+    }
+    prepareHistory(historyView);
+    setHistoryRefresh(value => value + 1);
+  }
   function selectPractice(id: string) {
     lessonRequest.current?.abort();
     setPublished(null);
@@ -92,81 +155,175 @@ export function MyTrainingWorkspace({ primaryHeading = false }: { primaryHeading
       if (!controller.signal.aborted) setLessonLoading(false);
     }
   }
-  const selected = assignments.find((assignment) => assignment.id === selectedId);
+  const selected = assignments.find(assignment => assignment.id === selectedId);
+  const activeAssignments = prioritizeLearnerAssignments(assignments);
+  const pastAssignments = assignments.filter(assignment => assignment.status !== "ASSIGNED");
+  const visiblePastAssignments = pastAssignments.filter(matchesHistorySearch);
+  const visibleCompletions = completions.filter(matchesHistorySearch);
+  const visibleAttempts = attempts.filter(matchesHistorySearch);
+  const historyLoading = historyView === "completions" ? completionLoading : historyView === "assessments" ? attemptLoading : loading;
   const today = new Date().toLocaleDateString("en-CA");
-  const pendingCount = assignments.filter((assignment) => assignment.status === "ASSIGNED").length;
-  const overdueCount = assignments.filter((assignment) => assignment.status === "ASSIGNED" && assignment.dueAt && assignment.dueAt.slice(0, 10) < today).length;
-  const orderedAssignments = [...assignments].sort((left, right) => {
-    const leftPending = left.status === "ASSIGNED" ? 0 : 1;
-    const rightPending = right.status === "ASSIGNED" ? 0 : 1;
-    if (leftPending !== rightPending) return leftPending - rightPending;
-    return (left.dueAt?.slice(0, 10) || "9999-12-31").localeCompare(right.dueAt?.slice(0, 10) || "9999-12-31");
-  });
-  const nextPractice = orderedAssignments.find((assignment) => assignment.status === "ASSIGNED" && !assignment.publishedVersion && ["DEMO-HIPAA", "DEMO-BBP"].includes(assignment.courseCode));
-  const formatDate = (value: string | null) => value ? value.slice(0, 10) : "Not set";
+  const overdueCount = activeAssignments.filter(assignment => isLearnerAssignmentOverdue(assignment, today)).length;
+  const awaitingCount = activeAssignments.filter(assignment =>
+    matchesLearnerAssignmentFilter(assignment, "AWAITING_VERIFICATION", today),
+  ).length;
+  const query = assignmentQuery.trim().toLowerCase();
+  const visibleAssignments = activeAssignments.filter(assignment =>
+    matchesLearnerAssignmentFilter(assignment, assignmentFilter, today) &&
+    `${assignment.courseTitle} ${assignment.courseCode}`.toLowerCase().includes(query),
+  );
+  const formatDate = (value: string | null) => value?.slice(0, 10) ?? "No due date";
+
   return <section className="module-section-stack" aria-labelledby="my-training-heading">
-    <div className="section-heading"><div><Heading id="my-training-heading">My Training</Heading><p>Your assigned training, based on your signed-in employee account.</p></div></div>
-    {hasCompletions && <div><a href="#training-completion-search">Find a certificate</a></div>}
-    <p>Demonstration lessons and quizzes are for practice only. They do not create completion records or training credentials.</p>
-    {!loading && !error && assignments.length > 0 && <p role="status">{pendingCount} assigned course{pendingCount === 1 ? "" : "s"} remaining; {overdueCount} overdue. Active assignments appear first, with the earliest due dates at the top.</p>}
-    {!loading && !error && nextPractice && <div className="module-action-row"><button type="button" aria-expanded={selectedId === nextPractice.id} onClick={() => selectPractice(selectedId === nextPractice.id ? "" : nextPractice.id)}>{selectedId === nextPractice.id ? "Close next practice" : `Start next practice: ${nextPractice.courseTitle}`}</button></div>}
-    {loading && <p role="status">Loading your assignments…</p>}
-    {error && <p role="alert">{error}</p>}
-    {!loading && !error && !assignments.length && <p>No training assignments are linked to your employee account.</p>}
-    {!loading && !error && assignments.length > 0 && <div className="table-wrap"><table>
-      <thead><tr><th>Course</th><th>Assigned</th><th>Due</th><th>Status</th><th>Learning</th></tr></thead>
-      <tbody>{orderedAssignments.map((assignment) => <tr key={assignment.id}>
-        <td>{assignment.courseTitle} ({assignment.courseCode})</td><td>{formatDate(assignment.assignedAt)}</td><td>{formatDate(assignment.dueAt)}{assignment.status === "ASSIGNED" && assignment.dueAt && assignment.dueAt.slice(0, 10) < today ? " (Overdue)" : ""}</td><td>{assignment.status}</td>
-        <td>{assignment.status === "ASSIGNED" && !assignment.publishedVersion && ["DEMO-HIPAA", "DEMO-BBP"].includes(assignment.courseCode) ? <button type="button" aria-expanded={selectedId === assignment.id} onClick={() => selectPractice(selectedId === assignment.id ? "" : assignment.id)}>{selectedId === assignment.id ? "Close practice" : "Open practice lessons"}</button> : assignment.status === "ASSIGNED" && assignment.publishedVersion ? <button type="button" onClick={() => void viewApprovedLessons(assignment.id)}>View approved lessons</button> : "Not available"}</td>
-      </tr>)}</tbody>
-    </table></div>}
-    {lessonLoading && <p role="status">Loading approved course lessons…</p>}
-    {lessonError && <p role="alert">{lessonError}</p>}
-    {selected && published && <section aria-label="Approved assigned lessons"><h3>Approved course version {published.version}</h3>
-      {published.lessons.map((lesson, index) => <article key={index}><h4>{lesson.heading}</h4><p style={{ whiteSpace: "pre-wrap" }}>{lesson.content}</p></article>)}
-      <p>Assessment: {published.assessment.questions.length} questions. Passing threshold: {published.assessment.passingScorePercent}%. Submit your answers below for a recorded assessment result.</p>
-      <AssignedTrainingAssessment key={selected.id} assignmentId={selected.id} assessment={published.assessment} onRecorded={() => { setAttemptLoading(true); setAttemptError(""); setHistoryRefresh(value => value + 1); }} />
-      <p>Viewing lessons does not mark training complete.</p>
-    </section>}
-    {selected && selected.status === "ASSIGNED" && !selected.publishedVersion && ["DEMO-HIPAA", "DEMO-BBP"].includes(selected.courseCode) && <DemoTrainingLesson key={selected.id} courseCode={selected.courseCode} assignmentId={selected.id} employeePractice />}
-    <section aria-labelledby="assessment-history-heading">
-      <h3 id="assessment-history-heading">Assessment attempt history</h3>
-      <p>Scores and passing results are separate from official training completions.</p>
-      {attemptLoading && <p role="status">Loading assessment history…</p>}
-      {attemptError && <p role="alert">{attemptError}</p>}
-      {!attemptLoading && !attemptError && attempts.length === 0 && <p>No recorded assessment attempts.</p>}
-      {!attemptLoading && !attemptError && attempts.length > 0 && <div className="table-wrap"><table>
-        <thead><tr><th>Course</th><th>Submitted</th><th>Score</th><th>Result</th></tr></thead>
-        <tbody>{attempts.map((attempt) => <tr key={attempt.id}>
-          <td>{attempt.courseTitle} ({attempt.courseCode})</td>
-          <td>{formatDate(attempt.submittedAt)}</td>
-          <td>{attempt.scorePercent}% ({attempt.correctCount}/{attempt.questionCount})</td>
-          <td>{attempt.passed ? "Passed" : "Not passed"}</td>
-        </tr>)}</tbody>
+    <div className="section-heading"><div><Heading id="my-training-heading">My Training</Heading></div></div>
+    <section hidden={Boolean(selected)} aria-labelledby="current-training-heading">
+      <h2 id="current-training-heading">Current assignments</h2>
+      {loading && <p role="status">Loading your assignments…</p>}
+      {error && <p role="alert">{error}</p>}
+      {!loading && !error && <p role="status">{activeAssignments.length
+        ? `${activeAssignments.length} open · ${overdueCount} overdue · ${awaitingCount} awaiting manager verification`
+        : "You have no open training assignments."}</p>}
+      <button type="button" className="secondary-button" disabled={loading} onClick={refreshAssignments}>Refresh assignments</button>
+      {!loading && !error && activeAssignments.length > 0 && <>
+        <div className="my-training-filters">
+          <label>Find a course
+            <input type="search" placeholder="Course name or code" value={assignmentQuery}
+              onChange={event => setAssignmentQuery(event.target.value)} />
+          </label>
+          <label>Assignment status
+            <select ref={assignmentFilterSelect} value={assignmentFilter}
+              onChange={event => setAssignmentFilter(event.target.value as LearnerAssignmentFilter)}>
+              {Object.entries(assignmentFilters).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+          </label>
+        </div>
+        {visibleAssignments.length === 0 ? <p role="status">No open assignments match those filters.</p> : <div className="table-wrap"><table>
+        <thead><tr><th scope="col">Course</th><th scope="col">Due</th><th scope="col">Status</th><th scope="col">Next step</th></tr></thead>
+        <tbody>{visibleAssignments.map(assignment => {
+          const { state, action } = learnerAssignmentState(assignment);
+          const overdue = isLearnerAssignmentOverdue(assignment, today);
+          return <tr key={assignment.id}>
+            <td>{assignment.courseTitle} ({assignment.courseCode})</td>
+            <td>{formatDate(assignment.dueAt)}{overdue && " · Overdue"}</td><td>{state}</td>
+            <td>{action ? <button type="button" onClick={event => {
+              courseButton.current = event.currentTarget;
+              if (assignment.publishedVersion) {
+                setShowAssessment(!assignment.hasPassingAssessment);
+                void viewApprovedLessons(assignment.id);
+              } else {
+                selectPractice(assignment.id);
+              }
+            }}>{action}</button> : "Follow your training plan"}</td>
+          </tr>;
+        })}</tbody>
       </table></div>}
+      </>}
     </section>
-    <section aria-labelledby="completion-history-heading">
-      <h3 id="completion-history-heading">Official training completion history</h3>
-      <button type="button" disabled={completionLoading || attemptLoading} onClick={() => { setCompletionLoading(true); setAttemptLoading(true); setCompletionError(""); setAttemptError(""); setHistoryRefresh(value => value + 1); }}>Refresh training history</button>
-      <p>These are recorded training completions, separate from demonstration quiz practice scores.</p>
-      {completionLoading && <p role="status">Loading completion history…</p>}
-      {completionError && <p role="alert">{completionError}</p>}
-      {!completionLoading && !completionError && completions.length === 0 && <p>No official training completions are recorded for your employee account.</p>}
-      {hasCompletions && <div className="admin-form">
-        <label>Search completions
-          <input id="training-completion-search" type="search" value={completionQuery} onChange={(event) => setCompletionQuery(event.target.value)} placeholder="Course title or code" />
-        </label>
+    {selected && <section className="module-section-stack" aria-labelledby="selected-course-heading">
+      <div className="section-heading learner-course-heading">
+        <h3 id="selected-course-heading" ref={courseHeading} tabIndex={-1}>{selected.courseTitle}</h3>
+        <button type="button" className="secondary-button" onClick={closeCourse}>Back to current assignments</button>
+      </div>
+      {lessonLoading && <p role="status">Loading approved course lessons…</p>}
+      {lessonError && <div>
+        <p role="alert">{lessonError}</p>
+        <button type="button" className="secondary-button" onClick={() => {
+          courseHeading.current?.focus();
+          void viewApprovedLessons(selected.id);
+        }}>Retry loading lessons</button>
       </div>}
-      {hasCompletions && visibleCompletions.length === 0 && <p role="status">No completions match your search.</p>}
-      {hasCompletions && visibleCompletions.length > 0 && <div className="table-wrap"><table>
-        <thead><tr><th>Course</th><th>Completed</th><th>Result</th><th>Certificate</th></tr></thead>
-        <tbody>{visibleCompletions.map((completion) => <tr key={completion.id}>
-          <td>{completion.courseTitle} ({completion.courseCode})</td>
-          <td>{formatDate(completion.completedAt)}</td>
-          <td>{completion.result || "Not specified"}</td>
-          <td><a href={`/api/training/my-completion-certificate?completionId=${encodeURIComponent(completion.id)}`} target="_blank" rel="noopener noreferrer">Print certificate</a></td>
-        </tr>)}</tbody>
-      </table></div>}
-    </section>
+      {published && <>
+        <p>Approved course version {published.version}</p>
+        {published.lessons.map((lesson, index) => <article key={index}><h4>{lesson.heading}</h4><p style={{ whiteSpace: "pre-wrap" }}>{lesson.content}</p></article>)}
+        {showAssessment ? <AssignedTrainingAssessment key={selected.id} assignmentId={selected.id} assessment={published.assessment}
+          onRecorded={result => {
+            if (result.passed) {
+              setAssignments(current => current.map(assignment => assignment.id === selected.id
+                ? { ...assignment, hasPassingAssessment: true } : assignment));
+            }
+            if (historyOpen && historyView === "assessments") refreshHistory();
+          }} /> : <p>Your passing assessment is recorded. Your training manager records official completion.</p>}
+      </>}
+      {!selected.publishedVersion && <>
+        <p>Practice results do not count toward official training completion.</p>
+        <DemoTrainingLesson key={selected.id} courseCode={selected.courseCode} assignmentId={selected.id} employeePractice />
+      </>}
+    </section>}
+    <details hidden={Boolean(selected)} onToggle={event => {
+      const open = event.currentTarget.open;
+      if (open && !historyOpen) prepareHistory(historyView);
+      setHistoryOpen(open);
+    }}>
+      <summary>Training history and certificates</summary>
+      {historyOpen && <div className="module-section-stack">
+        <div className="my-training-filters">
+          <label>History view
+            <select value={historyView} onChange={event => {
+              const view = event.target.value as HistoryView;
+              prepareHistory(view);
+              setHistoryView(view);
+            }}>
+              <option value="completions">Completions and certificates</option>
+              <option value="assessments">Assessment attempts</option>
+              <option value="assignments">Past assignments</option>
+            </select>
+          </label>
+          <label>Find a course in history
+            <input type="search" value={historyQuery} onChange={event => setHistoryQuery(event.target.value)}
+              placeholder="Course title or code" />
+          </label>
+          <button type="button" disabled={historyLoading} onClick={refreshHistory}>
+            Refresh history
+          </button>
+        </div>
+        {historyView === "assignments" && <section aria-label="Past training assignments">
+          <h3>Past assignments</h3>
+          {loading && <p role="status">Loading past assignments…</p>}
+          {error && <p role="alert">{error}</p>}
+          {!loading && !error && pastAssignments.length === 0 && <p>No past assignments are recorded.</p>}
+          {!loading && !error && pastAssignments.length > 0 && visiblePastAssignments.length === 0 &&
+            <p role="status">No past assignments match your search.</p>}
+          {!loading && !error && visiblePastAssignments.length > 0 && <ul>{visiblePastAssignments.map(assignment => <li key={assignment.id}>
+            {assignment.courseTitle} ({assignment.courseCode}) · {learnerAssignmentState(assignment).state}
+          </li>)}</ul>}
+        </section>}
+        {historyView === "completions" && <section aria-labelledby="completion-history-heading">
+          <h3 id="completion-history-heading">Official training completion history</h3>
+          <p>These are recorded training completions, separate from demonstration quiz practice scores.</p>
+          {completionLoading && <p role="status">Loading completion history…</p>}
+          {completionError && <p role="alert">{completionError}</p>}
+          {!completionLoading && !completionError && completions.length === 0 && <p>No official training completions are recorded for your employee account.</p>}
+          {!completionLoading && !completionError && completions.length > 0 && visibleCompletions.length === 0 &&
+            <p role="status">No completions match your search.</p>}
+          {!completionLoading && !completionError && visibleCompletions.length > 0 && <div className="table-wrap"><table>
+            <thead><tr><th>Course</th><th>Completed</th><th>Result</th><th>Certificate</th></tr></thead>
+            <tbody>{visibleCompletions.map((completion) => <tr key={completion.id}>
+              <td>{completion.courseTitle} ({completion.courseCode})</td>
+              <td>{formatDate(completion.completedAt)}</td>
+              <td>{completion.result || "Not specified"}</td>
+              <td><a href={`/api/training/my-completion-certificate?completionId=${encodeURIComponent(completion.id)}`} target="_blank" rel="noopener noreferrer">Print certificate</a></td>
+            </tr>)}</tbody>
+          </table></div>}
+        </section>}
+        {historyView === "assessments" && <section aria-labelledby="assessment-history-heading">
+          <h3 id="assessment-history-heading">Assessment attempt history</h3>
+          <p>Scores and passing results are separate from official training completions.</p>
+          {attemptLoading && <p role="status">Loading assessment history…</p>}
+          {attemptError && <p role="alert">{attemptError}</p>}
+          {!attemptLoading && !attemptError && attempts.length === 0 && <p>No recorded assessment attempts.</p>}
+          {!attemptLoading && !attemptError && attempts.length > 0 && visibleAttempts.length === 0 &&
+            <p role="status">No assessment attempts match your search.</p>}
+          {!attemptLoading && !attemptError && visibleAttempts.length > 0 && <div className="table-wrap"><table>
+            <thead><tr><th>Course</th><th>Submitted</th><th>Score</th><th>Result</th></tr></thead>
+            <tbody>{visibleAttempts.map((attempt) => <tr key={attempt.id}>
+              <td>{attempt.courseTitle} ({attempt.courseCode})</td>
+              <td>{formatDate(attempt.submittedAt)}</td>
+              <td>{attempt.scorePercent}% ({attempt.correctCount}/{attempt.questionCount})</td>
+              <td>{attempt.passed ? "Passed" : "Not passed"}</td>
+            </tr>)}</tbody>
+          </table></div>}
+        </section>}
+      </div>}
+    </details>
   </section>;
 }

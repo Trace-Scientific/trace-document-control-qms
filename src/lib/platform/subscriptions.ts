@@ -1,3 +1,6 @@
+import { createHash, randomUUID } from "node:crypto";
+import { countOccupiedSeats } from "../billing/occupied-seats";
+import { amendmentPeriodPrice } from "../billing/amendment-pricing";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { db } from "../db";
@@ -6,6 +9,9 @@ import {
   type PlatformAuthorizationContext,
 } from "./authorization";
 import { TRACE_QMS_OPTIONAL_MODULES, traceQmsDraftTerms, type TraceQmsDraftPricing } from "./trace-qms-pricing";
+import { commercialCsv } from "./commercial-csv";
+import { CustomerAccountNotFoundError } from "./customer-accounts";
+import { formatReceivablesAmount, receivablesAgingColumns, type ReceivablesAgingRow } from "./receivables-aging";
 
 export type CatalogRecordStatus = "DRAFT" | "ACTIVE" | "RETIRED";
 export type SubscriptionStatus = "PENDING" | "ACTIVE" | "SUSPENDED" | "CANCELLED" | "EXPIRED";
@@ -98,7 +104,302 @@ const SUBSCRIPTION_TRANSITIONS: Readonly<Record<SubscriptionStatus, readonly Sub
   EXPIRED: [],
 };
 
+import { billingSchedule } from "./billing-schedule";
+
 export class SubscriptionCatalogService {
+  async accountsReceivableAging(context: PlatformAuthorizationContext, customerAccountId?: string) {
+    requirePlatformAuthorization(context, { permission: "platform.subscription.read" });
+    return db.$transaction(
+      tx => readReceivablesAging(tx, customerAccountId),
+      { isolationLevel: "RepeatableRead" },
+    );
+  }
+
+  async exportAccountsReceivableAging(
+    context: PlatformAuthorizationContext,
+    { customerAccountId, search }: { customerAccountId?: string; search: string },
+  ) {
+    requirePlatformAuthorization(context, { permission: "platform.subscription.read" });
+    return db.$transaction(async tx => {
+      if (customerAccountId) {
+        const accounts = await tx.$queryRaw<{ id: string }[]>`
+          SELECT "id" FROM "CustomerAccount" WHERE "id" = ${customerAccountId}::uuid
+        `;
+        if (!accounts.length) throw new CustomerAccountNotFoundError();
+      }
+      const { rows, asOf } = await readReceivablesAging(tx, customerAccountId, { search });
+      if (rows.length > receivablesExportLimit) {
+        throw new SubscriptionValidationError("More than 10,000 aging rows match. Narrow the filter and try again.");
+      }
+      const csv = commercialCsv([
+        ["Retrieved UTC", "Customer code", "Customer", "Currency", "Open invoices", ...receivablesAgingColumns.map(([, label]) => label)],
+        ...rows.map(row => [
+          asOf, row.customerCode, row.customerName, row.currency, row.invoiceCount,
+          ...receivablesAgingColumns.map(([field]) => formatReceivablesAmount(row[field])),
+        ]),
+      ]);
+      await writePlatformAudit(tx, context, "invoice.aging.exported", "ReceivablesAgingExport", randomUUID(),
+        "Download accounts receivable aging", {
+          scope: customerAccountId ? "CUSTOMER" : "PORTFOLIO",
+          customerAccountId: customerAccountId ?? null,
+          filtered: Boolean(search),
+          format: "csv",
+          asOf,
+          rowCount: rows.length,
+          sha256: createHash("sha256").update(csv).digest("hex"),
+        });
+      return csv;
+    }, { isolationLevel: "RepeatableRead" });
+  }
+
+  async customerBillingSummary(context:PlatformAuthorizationContext,customerAccountId:string) {
+    requirePlatformAuthorization(context,{permission:"platform.subscription.read"});
+    return db.$queryRaw<Array<{currency:string;invoiceCount:string;invoicedCents:string;paidCents:string;creditCents:string;outstandingCents:string;overdueCents:string;overdueCount:string}>>(Prisma.sql`
+      WITH balances AS (
+        SELECT i."currency",i."baseAmountCents",i."dueAt",
+          COALESCE((SELECT SUM(p."amountCents") FROM "CommercialPayment" p WHERE p."invoiceId"=i."id" AND NOT EXISTS (SELECT 1 FROM "CommercialPaymentReversal" r WHERE r."paymentId"=p."id")),0) AS paid,
+          COALESCE((SELECT SUM(c."amountCents") FROM "CommercialInvoiceCredit" c WHERE c."invoiceId"=i."id" AND NOT EXISTS (SELECT 1 FROM "CommercialCreditReversal" r WHERE r."creditId"=c."id")),0) AS credits
+        FROM "CommercialInvoice" i WHERE i."customerAccountId"=${customerAccountId}::uuid AND i."status"='ISSUED'
+      ), net AS (SELECT *, "baseAmountCents"-paid-credits AS remaining FROM balances)
+      SELECT "currency",COUNT(*)::text AS "invoiceCount",SUM("baseAmountCents")::text AS "invoicedCents",
+        SUM(paid)::text AS "paidCents",SUM(credits)::text AS "creditCents",SUM(remaining)::text AS "outstandingCents",
+        COALESCE(SUM(remaining) FILTER (WHERE ("dueAt" AT TIME ZONE 'UTC')::date<(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date AND remaining>0),0)::text AS "overdueCents",
+        COUNT(*) FILTER (WHERE ("dueAt" AT TIME ZONE 'UTC')::date<(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date AND remaining>0)::text AS "overdueCount"
+      FROM net GROUP BY "currency" ORDER BY "currency"
+    `);
+  }
+
+  async reverseInvoiceCredit(context:PlatformAuthorizationContext,input:{creditId:string;reason:string}) {
+    requirePlatformAuthorization(context,{permission:"platform.subscription.manage"});
+    validateReason(input.reason);
+    return db.$transaction(async tx=>{
+      const credits=await tx.$queryRaw<Array<{id:string;invoiceId:string;amountCents:number}>>(Prisma.sql`
+        SELECT c."id",c."invoiceId",c."amountCents" FROM "CommercialInvoiceCredit" c JOIN "CommercialInvoice" i ON i."id"=c."invoiceId"
+        WHERE c."id"=${input.creditId}::uuid AND i."status"='ISSUED' FOR UPDATE OF i
+      `);
+      if(!credits.length) throw new SubscriptionValidationError("Credit on issued invoice required");
+      const credit=credits[0];
+      const rows=await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`
+        INSERT INTO "CommercialCreditReversal" ("creditId","reason","createdByIdentityId")
+        VALUES (${credit.id}::uuid,${input.reason.trim()},${context.platformIdentityId}::uuid)
+        ON CONFLICT ("creditId") DO NOTHING RETURNING "id"
+      `);
+      if(!rows.length) throw new SubscriptionValidationError("Credit already reversed");
+      await writePlatformAudit(tx,context,"invoice.credit.reversed","CommercialCreditReversal",rows[0].id,input.reason,{creditId:credit.id,invoiceId:credit.invoiceId,amountCents:credit.amountCents});
+      return rows[0];
+    });
+  }
+
+  async recordInvoiceCredit(context:PlatformAuthorizationContext,input:{invoiceId:string;amountCents:number;reference:string;reason:string}) {
+    requirePlatformAuthorization(context,{permission:"platform.subscription.manage"});
+    validateReason(input.reason);
+    if (!input.reference.trim() || input.reference.trim().length>200 || !Number.isSafeInteger(input.amountCents) || input.amountCents<=0 || input.amountCents>2147483647) throw new SubscriptionValidationError("Valid credit amount and reference required");
+    return db.$transaction(async tx=>{
+      const invoices=await tx.$queryRaw<Array<{id:string;currency:string}>>(Prisma.sql`SELECT "id","currency" FROM "CommercialInvoice" WHERE "id"=${input.invoiceId}::uuid AND "status"='ISSUED' FOR UPDATE`);
+      if(!invoices.length) throw new SubscriptionValidationError("Issued invoice required");
+      const invoice=invoices[0];
+      const totals=await tx.$queryRaw<Array<{remaining:string}>>(Prisma.sql`SELECT commercial_invoice_remaining(${invoice.id}::uuid)::text AS remaining`);
+      if(input.amountCents>Number(totals[0].remaining)) throw new SubscriptionValidationError("Credit exceeds remaining invoice balance");
+      const rows=await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`
+        INSERT INTO "CommercialInvoiceCredit" ("invoiceId","amountCents","reference","reason","createdByIdentityId")
+        VALUES (${invoice.id}::uuid,${input.amountCents},${input.reference.trim()},${input.reason.trim()},${context.platformIdentityId}::uuid)
+        ON CONFLICT ("invoiceId","reference") DO NOTHING RETURNING "id"
+      `);
+      if(!rows.length) throw new SubscriptionValidationError("Credit reference already recorded");
+      await writePlatformAudit(tx,context,"invoice.credit.recorded","CommercialInvoiceCredit",rows[0].id,input.reason,{invoiceId:invoice.id,amountCents:input.amountCents,currency:invoice.currency});
+      return rows[0];
+    });
+  }
+  async listInvoiceCredits(context:PlatformAuthorizationContext,invoiceId:string) {
+    requirePlatformAuthorization(context,{permission:"platform.subscription.read"});
+    return db.$queryRaw<Array<{id:string;amountCents:number;reference:string;reason:string;createdAt:Date}>>(Prisma.sql`
+      SELECT c."id",c."amountCents",c."reference",c."reason",c."createdAt",r."createdAt" AS "reversedAt",r."reason" AS "reversalReason" FROM "CommercialInvoiceCredit" c LEFT JOIN "CommercialCreditReversal" r ON r."creditId"=c."id" WHERE c."invoiceId"=${invoiceId}::uuid ORDER BY c."createdAt" DESC,c."id" LIMIT 501
+    `);
+  }
+
+  async reverseInvoicePayment(context:PlatformAuthorizationContext,input:{paymentId:string;reason:string}) {
+    requirePlatformAuthorization(context,{permission:"platform.subscription.manage"});
+    validateReason(input.reason);
+    return db.$transaction(async tx=>{
+      const rows=await tx.$queryRaw<Array<{id:string;invoiceId:string;amountCents:number}>>(Prisma.sql`
+        SELECT p."id",p."invoiceId",p."amountCents" FROM "CommercialPayment" p JOIN "CommercialInvoice" i ON i."id"=p."invoiceId"
+        WHERE p."id"=${input.paymentId}::uuid AND i."status"='ISSUED' FOR UPDATE OF i
+      `);
+      if(!rows.length) throw new SubscriptionValidationError("Payment on issued invoice required");
+      const payment=rows[0];
+      const reversals=await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`
+        INSERT INTO "CommercialPaymentReversal" ("paymentId","reason","createdByIdentityId")
+        VALUES (${payment.id}::uuid,${input.reason.trim()},${context.platformIdentityId}::uuid)
+        ON CONFLICT ("paymentId") DO NOTHING RETURNING "id"
+      `);
+      if(!reversals.length) throw new SubscriptionValidationError("Payment already reversed");
+      await writePlatformAudit(tx,context,"invoice.payment.reversed","CommercialPaymentReversal",reversals[0].id,input.reason,{paymentId:payment.id,invoiceId:payment.invoiceId,amountCents:payment.amountCents});
+      return reversals[0];
+    });
+  }
+
+  async listInvoicePayments(context: PlatformAuthorizationContext, invoiceId:string) {
+    requirePlatformAuthorization(context,{permission:"platform.subscription.read"});
+    return db.$queryRaw<Array<{id:string;amountCents:number;receivedAt:Date;method:string;reference:string}>>(Prisma.sql`
+      SELECT p."id",p."amountCents",p."receivedAt",p."method",p."reference",r."createdAt" AS "reversedAt" FROM "CommercialPayment" p LEFT JOIN "CommercialPaymentReversal" r ON r."paymentId" = p."id"
+      WHERE p."invoiceId" = ${invoiceId}::uuid ORDER BY p."receivedAt" DESC,p."id" LIMIT 501
+    `);
+  }
+
+  async recordInvoicePayment(context: PlatformAuthorizationContext, input:{invoiceId:string;amountCents:number;receivedAt:Date;method:"ACH"|"CHECK"|"WIRE"|"CARD"|"OTHER";reference:string;reason:string}) {
+    requirePlatformAuthorization(context,{permission:"platform.subscription.manage"});
+    validateReason(input.reason);
+    validateText(input.reference,"Payment reference",200);
+    if (!Number.isSafeInteger(input.amountCents) || input.amountCents <= 0 || input.amountCents > 2147483647 || !Number.isFinite(input.receivedAt.getTime()) || input.receivedAt > new Date()) throw new SubscriptionValidationError("Positive payment amount and valid receipt date required");
+    return db.$transaction(async tx => {
+      const invoices = await tx.$queryRaw<Array<{id:string;status:string;baseAmountCents:number;currency:string}>>(Prisma.sql`
+        SELECT "id","status","baseAmountCents","currency" FROM "CommercialInvoice" WHERE "id" = ${input.invoiceId}::uuid FOR UPDATE
+      `);
+      const invoice = invoices[0];
+      if (!invoice || invoice.status !== "ISSUED") throw new SubscriptionValidationError("Issued invoice required");
+      const totals = await tx.$queryRaw<Array<{remaining:string}>>(Prisma.sql`SELECT commercial_invoice_remaining(${invoice.id}::uuid)::text AS remaining`);
+      if (input.amountCents > Number(totals[0].remaining)) throw new SubscriptionValidationError("Payment exceeds remaining invoice balance");
+      const payments = await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`
+        INSERT INTO "CommercialPayment" ("invoiceId","amountCents","receivedAt","method","reference","reason","createdByIdentityId")
+        VALUES (${invoice.id}::uuid,${input.amountCents},${input.receivedAt},${input.method},${input.reference.trim()},${input.reason.trim()},${context.platformIdentityId}::uuid)
+        ON CONFLICT ("invoiceId","reference") DO NOTHING RETURNING "id"
+      `);
+      if (!payments.length) throw new SubscriptionValidationError("Payment reference already recorded for this invoice");
+      await writePlatformAudit(tx,context,"invoice.payment.recorded","CommercialPayment",payments[0].id,input.reason,{invoiceId:invoice.id,amountCents:input.amountCents,currency:invoice.currency,receivedAt:input.receivedAt.toISOString(),method:input.method});
+      return payments[0];
+    });
+  }
+
+  async transitionInvoice(context: PlatformAuthorizationContext, input: {invoiceId:string; action:"ISSUE"|"VOID"; expectedStatus:"DRAFT"|"ISSUED"; dueAt?:Date; reason:string}) {
+    requirePlatformAuthorization(context, {permission:"platform.subscription.manage"});
+    validateReason(input.reason);
+    return db.$transaction(async tx => {
+      const rows = await tx.$queryRaw<Array<{id:string;status:string;subscriptionId:string}>>(Prisma.sql`
+        SELECT "id","status","subscriptionId" FROM "CommercialInvoice" WHERE "id" = ${input.invoiceId}::uuid FOR UPDATE
+      `);
+      const invoice = rows[0];
+      if (!invoice || invoice.status !== input.expectedStatus) throw new SubscriptionValidationError("Invoice status changed; refresh before retrying");
+      const now = new Date();
+      if (input.action === "ISSUE") {
+        if (invoice.status !== "DRAFT" || !input.dueAt || !Number.isFinite(input.dueAt.getTime()) || input.dueAt < now) throw new SubscriptionValidationError("Draft invoice and future payment due date required");
+        const eligible = await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`
+          SELECT s."id" FROM "Subscription" s JOIN "CustomerAccount" ca ON ca."id" = s."customerAccountId"
+          WHERE s."id" = ${invoice.subscriptionId}::uuid AND s."status" = 'ACTIVE' AND ca."status" = 'ACTIVE' AND ca."organizationId" IS NOT NULL
+          FOR UPDATE OF s,ca
+        `);
+        if (!eligible.length) throw new SubscriptionValidationError("Active linked customer subscription required");
+        await tx.$executeRaw(Prisma.sql`UPDATE "CommercialInvoice" SET "status" = 'ISSUED', "issuedAt" = ${now}, "dueAt" = ${input.dueAt} WHERE "id" = ${invoice.id}::uuid`);
+      } else {
+        if (input.dueAt) throw new SubscriptionValidationError("Void does not accept a due date");
+        await tx.$executeRaw(Prisma.sql`UPDATE "CommercialInvoice" SET "status" = 'VOIDED', "voidedAt" = ${now} WHERE "id" = ${invoice.id}::uuid`);
+      }
+      const status = input.action === "ISSUE" ? "ISSUED" : "VOIDED";
+      await writePlatformAudit(tx,context,"invoice." + status.toLowerCase(),"CommercialInvoice",invoice.id,input.reason,{previousStatus:invoice.status,status,dueAt:input.dueAt?.toISOString() ?? null});
+      return {id:invoice.id,status};
+    });
+  }
+
+  async listInvoices(context: PlatformAuthorizationContext, search: string, offset: number, customerAccountId?: string) {
+    requirePlatformAuthorization(context, { permission: "platform.subscription.read" });
+    const pattern = "%" + search.replace(/[\\%_]/g, value => "\\" + value) + "%";
+    return db.$queryRaw<Array<{id:string;invoiceNumber:string;customerName:string;customerCode:string;subscriptionId:string;periodStartsAt:Date;periodEndsAt:Date;currency:string;baseAmountCents:number;status:string;createdAt:Date}>>(Prisma.sql`
+      SELECT i."id", i."invoiceNumber"::text, ca."displayName" AS "customerName", ca."accountCode" AS "customerCode",
+        i."subscriptionId", i."periodStartsAt", i."periodEndsAt", i."currency", i."baseAmountCents", i."status", i."createdAt", i."issuedAt", i."dueAt", i."voidedAt", COALESCE((SELECT SUM(p."amountCents") FROM "CommercialPayment" p WHERE p."invoiceId" = i."id" AND NOT EXISTS (SELECT 1 FROM "CommercialPaymentReversal" r WHERE r."paymentId" = p."id")),0)::integer AS "paidCents", COALESCE((SELECT SUM(c."amountCents") FROM "CommercialInvoiceCredit" c WHERE c."invoiceId"=i."id" AND NOT EXISTS (SELECT 1 FROM "CommercialCreditReversal" r WHERE r."creditId"=c."id")),0)::integer AS "creditCents"
+      FROM "CommercialInvoice" i JOIN "CustomerAccount" ca ON ca."id" = i."customerAccountId"
+      WHERE (ca."displayName" ILIKE ${pattern} OR ca."accountCode" ILIKE ${pattern} OR i."invoiceNumber"::text ILIKE ${pattern})
+        ${customerAccountId ? Prisma.sql`AND i."customerAccountId" = ${customerAccountId}::uuid` : Prisma.empty}
+      ORDER BY i."invoiceNumber" DESC LIMIT 51 OFFSET ${offset}
+    `);
+  }
+
+  async cancelSeatAmendment(context: PlatformAuthorizationContext, input: {
+    subscriptionId: string;
+    amendmentId: string;
+    reason: string;
+  }) {
+    requirePlatformAuthorization(context, { permission: "platform.subscription.manage" });
+    validateReason(input.reason);
+    return db.$transaction(async tx => {
+      const [amendment] = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT a."id"
+        FROM "SubscriptionSeatAmendment" a JOIN "Subscription" s ON s."id" = a."subscriptionId"
+        WHERE s."id" = ${input.subscriptionId}::uuid AND a."id" = ${input.amendmentId}::uuid
+        FOR UPDATE OF s
+      `;
+      if (!amendment) throw new SubscriptionNotFoundError();
+
+      const [decision] = await tx.$queryRaw<Array<{ decision: string; activated: boolean }>>`
+        SELECT d."decision", (x."amendmentId" IS NOT NULL) AS activated
+        FROM "SubscriptionSeatAmendmentDecision" d
+        LEFT JOIN "SubscriptionSeatAmendmentActivation" x ON x."amendmentId" = d."amendmentId"
+        WHERE d."amendmentId" = ${amendment.id}::uuid
+      `;
+      if (decision?.decision !== "APPROVED" || decision.activated) {
+        throw new SubscriptionConflictError("Only approved, unactivated amendments can be cancelled");
+      }
+
+      const [cancellation] = await tx.$queryRaw<Array<{ amendmentId: string; createdAt: Date }>>`
+        INSERT INTO "SubscriptionSeatAmendmentCancellation" ("amendmentId", "actorIdentityId", "reason")
+        VALUES (${amendment.id}::uuid, ${context.platformIdentityId}::uuid, ${input.reason.trim()})
+        ON CONFLICT ("amendmentId") DO NOTHING
+        RETURNING "amendmentId", "createdAt"
+      `;
+      if (!cancellation) throw new SubscriptionConflictError("Amendment already cancelled");
+      await writePlatformAudit(tx, context, "subscription.seat_amendment.cancelled",
+        "SubscriptionSeatAmendment", amendment.id, input.reason, {
+          subscriptionId: input.subscriptionId,
+          cancelledAt: cancellation.createdAt.toISOString(),
+        });
+      return { amendmentId: amendment.id, status: "CANCELLED", cancelledAt: cancellation.createdAt };
+    });
+  }
+
+  async createDraftInvoice(context: PlatformAuthorizationContext, input: { subscriptionId: string; periodStartsAt: Date; reason: string }) {
+    requirePlatformAuthorization(context, { permission: "platform.subscription.manage" });
+    validateReason(input.reason);
+    return db.$transaction(async tx => {
+      const rows = await tx.$queryRaw<Array<{id:string;customerAccountId:string;startsAt:Date;endsAt:Date|null;cadence:string|null;currency:string|null;baseAmountCents:number|null}>>(Prisma.sql`
+        SELECT s."id", s."customerAccountId", s."startsAt", s."endsAt",
+          COALESCE(s."contractBillingCadence",pv."billingCadence")::text AS "cadence",
+          COALESCE(s."contractCurrency",pv."currency") AS "currency",
+          COALESCE(s."contractBaseAmountCents",pv."baseAmountCents") AS "baseAmountCents"
+        FROM "Subscription" s JOIN "PlanVersion" pv ON pv."id" = s."planVersionId"
+        JOIN "CustomerAccount" ca ON ca."id" = s."customerAccountId"
+        WHERE s."id" = ${input.subscriptionId}::uuid AND s."status" = 'ACTIVE'
+          AND ca."status" = 'ACTIVE' AND ca."organizationId" IS NOT NULL
+        FOR UPDATE OF s, ca
+      `);
+      const subscription = rows[0];
+      if (!subscription) throw new SubscriptionValidationError("Active linked customer subscription required");
+      const schedule = billingSchedule({ ...subscription, startsAt: subscription.startsAt.toISOString(), endsAt: subscription.endsAt?.toISOString() ?? null });
+      const period = schedule.periods.find(p => p.startsAt === input.periodStartsAt.toISOString());
+      if (!period || period.baseAmountCents === null) throw new SubscriptionValidationError("Select a complete scheduled billing period");
+      // Activated amendments are immutable price snapshots. Pending approvals
+      // must not silently produce invoices at the superseded price.
+      const amendments = await tx.$queryRaw<Array<{effectiveAt:Date;currentRecurringCents:number;revisedRecurringCents:number;currency:string;cadence:string;activated:boolean}>>(Prisma.sql`
+        SELECT a."effectiveAt",a."currentRecurringCents",a."revisedRecurringCents",a."currency",a."cadence",
+          (x."amendmentId" IS NOT NULL) AS activated
+        FROM "SubscriptionSeatAmendment" a JOIN "SubscriptionSeatAmendmentDecision" d ON d."amendmentId"=a."id" AND d."decision"='APPROVED'
+        LEFT JOIN "SubscriptionSeatAmendmentActivation" x ON x."amendmentId"=a."id"
+        WHERE a."subscriptionId"=${subscription.id}::uuid
+          AND NOT EXISTS (SELECT 1 FROM "SubscriptionSeatAmendmentCancellation" c WHERE c."amendmentId" = a."id")
+        ORDER BY a."effectiveAt",a."id"
+      `);
+      try {
+        period.baseAmountCents = amendmentPeriodPrice({...period,baseAmountCents:period.baseAmountCents},subscription.cadence,amendments);
+      } catch (error) {
+        throw new SubscriptionValidationError(error instanceof Error ? error.message : "Amendment pricing requires review");
+      }
+      const invoices = await tx.$queryRaw<Array<{id:string;invoiceNumber:string;status:string}>>(Prisma.sql`
+        INSERT INTO "CommercialInvoice" ("subscriptionId","customerAccountId","periodStartsAt","periodEndsAt","currency","baseAmountCents","createdByIdentityId","reason")
+        VALUES (${subscription.id}::uuid,${subscription.customerAccountId}::uuid,${new Date(period.startsAt)},${new Date(period.endsAt)},${period.currency},${period.baseAmountCents},${context.platformIdentityId}::uuid,${input.reason.trim()})
+        RETURNING "id","invoiceNumber"::text,"status"
+      `);
+      await writePlatformAudit(tx, context, "invoice.draft.created", "CommercialInvoice", invoices[0].id, input.reason, {subscriptionId: subscription.id, customerAccountId: subscription.customerAccountId, ...period});
+      return invoices[0];
+    });
+  }
+
   async inspectCustomerEntitlements(context: PlatformAuthorizationContext, customerAccountId: string) {
     requirePlatformAuthorization(context, { permission: "platform.subscription.read" });
     const customers = await db.$queryRaw<{ organizationId: string | null }[]>(Prisma.sql`
@@ -401,10 +702,14 @@ export class SubscriptionCatalogService {
         planVersionId: string; planId: string; planCode: string; planName: string; version: number;
         billingCadence: BillingCadence | null; currency: string | null; baseAmountCents: number | null;
         includedFullUsers: number | null; additionalUserRateCents: number | null; storageAllowanceGb: number | null;
+        includedModules: Array<{key:string; name:string; status:string}>;
       }>>(Prisma.sql`
         SELECT pv."id" AS "planVersionId",p."id" AS "planId",p."code" AS "planCode",p."name" AS "planName",
           pv."version",pv."billingCadence"::text AS "billingCadence",pv."currency",pv."baseAmountCents",
-          pv."includedFullUsers",pv."additionalUserRateCents",pv."storageAllowanceGb"
+          pv."includedFullUsers",pv."additionalUserRateCents",pv."storageAllowanceGb",
+          COALESCE((SELECT jsonb_agg(jsonb_build_object('key', f."key", 'name', f."name", 'status', f."status"::text) ORDER BY f."key")
+            FROM "PlanFeature" pf JOIN "Feature" f ON f."id" = pf."featureId"
+            WHERE pf."planVersionId" = pv."id" AND pf."enabled" = true), '[]'::jsonb) AS "includedModules"
         FROM "PlanVersion" pv INNER JOIN "Plan" p ON p."id"=pv."planId"
         WHERE pv."status"='ACTIVE' AND p."status"='ACTIVE'
         ORDER BY p."name",pv."version" DESC
@@ -592,6 +897,15 @@ export class SubscriptionCatalogService {
     validateReason(input.reason);
 
     return db.$transaction(async (tx) => {
+      if (input.toStatus === "ACTIVE") {
+        // Use the same organization-first lock as laboratory user creation.
+        await tx.$queryRaw`
+          SELECT o."id" FROM "Subscription" s
+          JOIN "CustomerAccount" a ON a."id" = s."customerAccountId"
+          JOIN "Organization" o ON o."id" = a."organizationId"
+          WHERE s."id" = ${input.subscriptionId}::uuid FOR UPDATE OF o
+        `;
+      }
       const existingRows = await tx.$queryRaw<SubscriptionRecord[]>(Prisma.sql`
         SELECT "id", "customerAccountId", "planVersionId", "commercialProposalId", "predecessorSubscriptionId", "status"::text AS "status", "startsAt", "endsAt", "lockVersion", "createdAt", "updatedAt"
         FROM "Subscription" WHERE "id" = ${input.subscriptionId}::uuid FOR UPDATE
@@ -610,6 +924,18 @@ export class SubscriptionCatalogService {
         }
         const activePlans = await tx.$queryRaw<{ ok: boolean }[]>(Prisma.sql`SELECT true AS "ok" FROM "PlanVersion" WHERE "id" = ${nextPlanVersionId}::uuid AND "status" = 'ACTIVE'`);
         if (activePlans.length !== 1) throw new SubscriptionValidationError("Replacement plan version must be active");
+      }
+
+      if (input.toStatus === "ACTIVE") {
+        const [terms] = await tx.$queryRaw<Array<{ fullUsers: number | null }>>`
+          SELECT COALESCE(s."contractIncludedFullUsers", pv."includedFullUsers") AS "fullUsers"
+          FROM "Subscription" s JOIN "PlanVersion" pv ON pv."id" = ${nextPlanVersionId}::uuid
+          WHERE s."id" = ${existing.id}::uuid AND s."startsAt" <= CURRENT_TIMESTAMP
+            AND (s."endsAt" IS NULL OR s."endsAt" > CURRENT_TIMESTAMP)
+        `;
+        if (terms?.fullUsers != null && await countOccupiedSeats(tx, existing.customerAccountId, "FULL") > terms.fullUsers) {
+          throw new SubscriptionValidationError("The subscription's full-user allowance is below the laboratory's occupied seats");
+        }
       }
 
       const rows = await tx.$queryRaw<SubscriptionRecord[]>(Prisma.sql`
@@ -810,6 +1136,43 @@ async function insertSubscriptionChange(
       ${reason.trim()}, ${JSON.stringify(metadata)}::jsonb
     )
   `);
+}
+
+const receivablesExportLimit = 10_000;
+
+async function readReceivablesAging(
+  tx: Prisma.TransactionClient,
+  customerAccountId?: string,
+  exportFilter?: { search: string },
+) {
+  const [{ asOf }] = await tx.$queryRaw<{ asOf: Date }[]>`SELECT CURRENT_TIMESTAMP AS "asOf"`;
+  const rows = await tx.$queryRaw<ReceivablesAgingRow[]>(Prisma.sql`
+      WITH balances AS (
+        SELECT i."customerAccountId",i."currency",ca."displayName",ca."accountCode",
+          commercial_invoice_remaining(i."id") AS remaining,
+          (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date-(i."dueAt" AT TIME ZONE 'UTC')::date AS days
+        FROM "CommercialInvoice" i JOIN "CustomerAccount" ca ON ca."id"=i."customerAccountId"
+        WHERE i."status"='ISSUED'
+          ${customerAccountId ? Prisma.sql`AND i."customerAccountId"=${customerAccountId}::uuid` : Prisma.empty}
+          ${exportFilter?.search ? Prisma.sql`
+            AND strpos(lower(concat(ca."displayName", ' ', ca."accountCode", ' ', i."currency")), lower(${exportFilter.search})) > 0
+          ` : Prisma.empty}
+      )
+      SELECT "customerAccountId","displayName" AS "customerName","accountCode" AS "customerCode","currency",
+        COALESCE(SUM(remaining) FILTER (WHERE days<=0),0)::text AS "currentCents",
+        COALESCE(SUM(remaining) FILTER (WHERE days BETWEEN 1 AND 30),0)::text AS "days1to30Cents",
+        COALESCE(SUM(remaining) FILTER (WHERE days BETWEEN 31 AND 60),0)::text AS "days31to60Cents",
+        COALESCE(SUM(remaining) FILTER (WHERE days BETWEEN 61 AND 90),0)::text AS "days61to90Cents",
+        COALESCE(SUM(remaining) FILTER (WHERE days BETWEEN 91 AND 120),0)::text AS "days91to120Cents",
+        COALESCE(SUM(remaining) FILTER (WHERE days>120),0)::text AS "over120Cents",
+        COALESCE(SUM(remaining) FILTER (WHERE days>90),0)::text AS "over90Cents",
+        SUM(remaining)::text AS "totalCents",COUNT(*)::text AS "invoiceCount"
+      FROM balances
+      WHERE remaining>0 GROUP BY "customerAccountId","displayName","accountCode","currency"
+      ORDER BY "displayName","customerAccountId","currency"
+      ${exportFilter ? Prisma.sql`LIMIT ${receivablesExportLimit + 1}` : Prisma.empty}
+    `);
+  return { rows, asOf: asOf.toISOString() };
 }
 
 async function writePlatformAudit(

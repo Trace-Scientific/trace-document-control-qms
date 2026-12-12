@@ -20,6 +20,12 @@ describe("dashboard visibility", () => {
     });
   });
 
+  it("shows the review queue to assigned reviewers without exposing administration", () => {
+    expect(dashboardVisibility({ ...none, canCompletePeriodicReviews: true })).toMatchObject({
+      reviewQueue: true, administration: false,
+    });
+  });
+
   it("shows administration for each legitimate management capability", () => {
     expect(dashboardVisibility({ ...none, canManageAccess: true }).administration).toBe(true);
     expect(dashboardVisibility({ ...none, canManageReviews: true }).administration).toBe(true);

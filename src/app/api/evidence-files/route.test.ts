@@ -82,3 +82,48 @@ describe("Record creation evidence", () => {
     }) });
   });
 });
+
+describe.each([
+  { domain: "validation", read: "lab_test.read", manage: "lab_test.manage" },
+  { domain: "management-review", read: "management_review.read", manage: "management_review.manage" },
+  { domain: "accreditation", read: "requirement_evidence.read", manage: "requirement_evidence.manage" },
+  { domain: "proficiency-testing", read: "lab_test.read", manage: "lab_test.manage" },
+])("$domain evidence", ({ domain, read, manage }) => {
+  const evidenceUrl = "https://qms.example.test/api/evidence-files?domain=" + domain;
+
+  beforeEach(() => vi.resetAllMocks());
+
+  function uploadEvidence(origin: string) {
+    const data = new FormData();
+    data.append("file", new File([contents], "supporting-evidence.txt", { type: "text/plain" }));
+    return POST(new NextRequest(evidenceUrl, { method: "POST", headers: { Origin: origin }, body: data }));
+  }
+
+  it("lists only tenant uploads for the requested domain and requires separate permission for uploads", async () => {
+    mocks.authenticate.mockResolvedValue(context(read));
+    mocks.query.mockResolvedValue([{ id: fileId, status: "PENDING_SCAN", sizeBytes: 20n }]);
+
+    expect((await GET(new NextRequest(evidenceUrl))).status).toBe(200);
+    const [query] = mocks.query.mock.calls[0];
+    expect(query.values).toEqual([organizationId]);
+    expect(query.text).toContain(`upload.metadata->>'evidenceDomain' = '${domain.toUpperCase()}'`);
+    expect((await uploadEvidence("https://qms.example.test")).status).toBe(403);
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it("rejects cross-origin requests and audits new files as domain uploads pending scanning", async () => {
+    mocks.authenticate.mockResolvedValue(context(manage));
+    mocks.create.mockResolvedValue({ id: fileId, status: "PENDING_SCAN", sha256, originalName: "supporting-evidence.txt" });
+
+    expect((await uploadEvidence("https://unrelated.example.test")).status).toBe(403);
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect((await uploadEvidence("https://qms.example.test")).status).toBe(201);
+    expect(mocks.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      organizationId, uploadedByUserId: userId, status: "PENDING_SCAN",
+    }) });
+    expect(mocks.audit).toHaveBeenCalledWith({ data: expect.objectContaining({
+      organizationId, entityId: fileId, newHash: sha256,
+      metadata: expect.objectContaining({ evidenceDomain: domain.toUpperCase() }),
+    }) });
+  });
+});

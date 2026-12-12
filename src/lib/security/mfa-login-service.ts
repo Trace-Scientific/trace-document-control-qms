@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { db } from "../db";
+import { PlatformAuthenticationRequiredError, requireActivePlatformPrincipal } from "../platform/authenticated-request";
 import { hashOpaqueToken } from "./crypto";
 import { completeMfaLoginInTransaction, type MfaLoginTransaction } from "./mfa-login-transaction";
 
@@ -32,6 +33,9 @@ export async function verifyMfaLogin(input: {
         });
         if (!user || user.organizationId !== challenge.organizationId ||
             user.status !== "ACTIVE" || !user.mfaEnabled || !user.organization.active) return null;
+        if (challenge.scope === "PLATFORM") {
+          await requireActivePlatformPrincipal(user.id, transaction);
+        }
         return completeMfaLoginInTransaction({
           transaction: transaction as unknown as MfaLoginTransaction,
           challengeToken, organizationId: challenge.organizationId,
@@ -39,6 +43,7 @@ export async function verifyMfaLogin(input: {
         });
       }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     } catch (error) {
+      if (error instanceof PlatformAuthenticationRequiredError) return null;
       if (error instanceof Prisma.PrismaClientKnownRequestError &&
           error.code === "P2034" && attempt < MAX_SERIALIZATION_RETRIES) continue;
       throw error;

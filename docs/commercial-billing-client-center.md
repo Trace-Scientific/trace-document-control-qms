@@ -1,0 +1,61 @@
+# Client Billing & Subscription Center
+
+Approved development scope; not a release or deployment authorization.
+
+## Client experience
+- Open **Billing & subscription** from the laboratory dashboard sidebar. It appears when the active customer account is linked and the user has an organization-wide billing permission.
+- Billing overview: current, outstanding, overdue and year-to-date net payments, separated by currency.
+- Select a positive **Past due** balance to view overdue invoices in that currency. Use **Balance by age** to open the invoices in a specific age range.
+- Issued and historical invoices, including voided records; exclude drafts from customer visibility.
+- Invoice detail, due dates, paid, partially paid, credited, open and overdue balances.
+- Aging based on due date: current, 1–30, 31–60, 61–90, 91–120 and over 120 days. Define UTC calendar-day semantics consistently across client and platform reports.
+- Payment history, credits, adjustments and reversals; never silently remove historical ledger events.
+- Downloadable invoices, receipts and account statements with server-side authorization on every download. PDF downloads support Western European accents and common currency symbols. Printable HTML supports customer names that use other scripts.
+- **Full statement CSV** exports the entire selected date range in UTC order. Periods above 10,000 transactions require shorter date ranges. Page downloads are available in CSV, print and PDF.
+- Select an invoice number in **Financial history** or **Statements** to open invoice details. From the detail view, review the amount, net payments and credits, balance due, and UTC dates. Use **View payments**, **View credits**, or the invoice download links for supporting records. Returning to the source preserves the current history filters or statement period. **Filters** shows the applied status and date range when collapsed. Dates refer to invoice issue, payment receipt, or credit posting and include both selected UTC calendar days.
+- Subscription package, licensed modules, user capacity, renewal and next scheduled billing date when known.
+- In **Subscription → Module access**, compare plan inclusion and current access in one row per module. Plan inclusion appears when a current contract is confirmed.
+- Billing contact management, separately authorized from financial read access.
+- Billing contacts open first for users with both settings permissions. Expand **Payment settings** to check payment availability. If a contact save conflicts with another edit, the draft stays visible until the user confirms a reload and the latest contacts load successfully.
+- Online payments, automatic payment enrollment and reminders: separate provider configuration and acceptance; no live charges or messages by default.
+
+## Platform receivables exports
+
+In **Subscriptions & entitlements → Accounts receivable aging**, refresh the report and optionally filter by customer or currency before selecting **Export aging CSV**. A customer-focused workspace limits the download to that customer. The server rechecks platform subscription access and generates the CSV using balances at export time. The report uses UTC due dates and separates currencies. If the export exceeds 10,000 customer-currency rows, narrow the filter or open the customer workspace.
+
+Each successful export records the platform actor, scope, timestamp, row count, and SHA-256 digest. The audit event excludes the search text and balances. Previewing, permission denial, and rejected requests create no completed-export event.
+
+## Security and architecture
+Use the existing commercial ledger, not a second balance store. Resolve customer account from the authenticated laboratory organization and verified account association on the server. Never trust a customer account ID supplied by the browser. Deny ambiguous or missing associations. Require explicit billing permissions; ordinary laboratory employees have no default access. Platform and laboratory sessions remain separate. Billing viewer is read-only. Financial read access does not imply contact or payment-method management. No cross-tenant cache or document URLs. Do not expose provider credentials or internal synchronization metadata.
+
+## Approved seat amendments
+
+Platform administrators can cancel an approved amendment before activation. They enter a reason under **Additional-user contract amendments**. The platform retains the original proposal and approval, with the cancellation actor, reason and timestamp recorded in platform history and the audit log. Customers see the cancelled status and date in subscription history.
+
+Cancellation leaves the active capacity and price in place. It releases the invoice draft hold associated with that approval. A subscription can have one outstanding approved amendment at a time. Resolve earlier approvals before approving a replacement. Activation requires a complete billing period, continuity with previously activated terms and reconciliation of any affected non-void invoice.
+
+## Full-user capacity at activation
+
+Initial administrator enrollment stages a full-user account. The laboratory stays inactive until platform activation. If an effective subscription already has a full-user allowance, activating the newly provisioned laboratory checks that allowance against occupied seats. Activating or restoring a subscription that takes effect immediately also checks its recorded or inherited full-user allowance. Active, pending and locked full users count toward both checks.
+
+If the allowance is too low, the platform records no activation. Review the effective allowance in **Subscriptions & entitlements → Contracted capacity**. Replace a pending contract with one that covers the agreed seats. Use the approved seat amendment workflow to add seats to an active contract, or prepare a replacement contract. Retry the activation once the applicable allowance covers current usage. Scheduled contracts and laboratories still preparing a subscription keep their setup workflow.
+
+## Contracted site capacity
+
+Laboratory administrators see active site usage alongside the contracted allowance in **Administration → Organization**. Creating a site uses one available place. Inactive sites preserve their history and do not consume capacity. Concurrent additions count against the same allowance. An authorized platform administrator can update the allowance through the existing audited capacity editor.
+
+An active linked customer needs an unambiguous effective subscription with a recorded site allowance to add sites. A zero allowance is an explicit limit. An unlinked laboratory or a prospect or onboarding customer without an effective subscription can still configure its initial sites. If usage is already at or above a newly recorded allowance, existing sites remain available and further additions are blocked.
+
+## Acceptance
+Synthetic tenants only: verify cross-tenant denial, role denial, direct invoice and download access, draft exclusion, all aging boundaries, partial payments, credits, reversals, voids, currency separation, empty states, pagination and totals consistency. Verify subscription entitlements without exposing other customers. Provider payment and reminder functionality stays disabled until independently accepted and authorized.
+
+Billing downloads use the authorized customer snapshot and record the actor, organization, account, format, and exported record or report scope before returning the document. The audit event excludes balances and transaction details. Statement previews, denied requests, and rendering failures create no completed-export event.
+
+## Sequence
+Finish synchronization recovery foundation; build tenant billing authorization and read models; add dashboard and history; add controlled downloads and contacts; add provider-dependent payment and reminder capabilities; complete comprehensive acceptance. No production deployment without explicit approval.
+
+## Laboratory account access
+
+In **Administration → Users & access → User accounts**, search by name or email and open the account to see its current status and roles. An organization-wide administrator can deactivate an active account or restore an inactive account. Both actions require an audit reason.
+
+Deactivation ends current sessions and expires pending sign-in challenges and password resets. Account records and role assignments remain available for traceability. Restoring access requires a new sign-in and uses the account’s existing roles. Review those assignments before restoring access. For linked customers, restoration requires an active customer account and available capacity for the account’s license class. Inactive accounts release their occupied seats. Deactivation and restoration are serialized with seat allocation to prevent concurrent requests from taking the same seat. Administrators cannot change their own access through this workflow, and platform identities are excluded.

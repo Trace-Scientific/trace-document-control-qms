@@ -16,6 +16,8 @@ export type QualityClosureReadiness = {
   totalActions: number;
   openActions: number;
   completedWithoutPass: number;
+  nextOpenActionId: string | null;
+  nextEffectivenessActionId: string | null;
 };
 
 export interface QualityClosureStore{

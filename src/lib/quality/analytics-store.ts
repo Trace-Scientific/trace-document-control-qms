@@ -8,10 +8,11 @@ type SummaryRow = { total: number; open: number; overdue: number; closed: number
 export class PrismaQualityEventAnalyticsStore implements QualityEventAnalyticsStore {
   async report(organizationId: string, months: number, now: Date): Promise<QualityEventAnalytics> {
     const windowStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - (months - 1), 1));
+    const today = now.toISOString().slice(0, 10);
     const [summary] = await db.$queryRaw<SummaryRow[]>(Prisma.sql`
       SELECT COUNT(*)::int AS "total",
              COUNT(*) FILTER (WHERE "status" <> 'CLOSED')::int AS "open",
-             COUNT(*) FILTER (WHERE "status" <> 'CLOSED' AND "dueAt" IS NOT NULL AND "dueAt" < ${now}::date)::int AS "overdue",
+             COUNT(*) FILTER (WHERE "status" <> 'CLOSED' AND "dueAt" IS NOT NULL AND "dueAt" < ${today}::date)::int AS "overdue",
              COUNT(*) FILTER (WHERE "status" = 'CLOSED')::int AS "closed"
       FROM "QualityEvent"
       WHERE "organizationId"=${organizationId}::uuid AND "createdAt" >= ${windowStart}

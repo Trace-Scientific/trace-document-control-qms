@@ -2,15 +2,29 @@ import { Prisma } from "@prisma/client";
 import type { AuthorizationContext } from "../security/authorization";
 import { requireAuthorization } from "../security/authorization";
 import { db } from "../db";
+import type { LaboratoryCatalog } from "./catalog";
 
 export class LaboratoryTestMethodValidationError extends Error {}
 
 export class LaboratoryTestMethodService {
   async list(context:AuthorizationContext,organizationId:string){
     requireAuthorization(context,{organizationId,permission:"lab_test.read"});
-    const tests=await db.$queryRaw(Prisma.sql`SELECT id,"testCode",name,discipline,"specimenType",status,"createdAt","updatedAt" FROM "LaboratoryTest" WHERE "organizationId"=${organizationId}::uuid ORDER BY "testCode"`);
-    const methods=await db.$queryRaw(Prisma.sql`SELECT id,"laboratoryTestId","methodCode",name,platform,status,"createdAt","updatedAt" FROM "LaboratoryMethod" WHERE "organizationId"=${organizationId}::uuid ORDER BY "methodCode"`);
+    const tests=await db.$queryRaw<(LaboratoryCatalog["tests"][number] & {discipline:string|null;specimenType:string|null;createdAt:Date;updatedAt:Date})[]>(Prisma.sql`SELECT id,"testCode",name,discipline,"specimenType",status,"createdAt","updatedAt" FROM "LaboratoryTest" WHERE "organizationId"=${organizationId}::uuid ORDER BY "testCode"`);
+    const methods=await db.$queryRaw<(LaboratoryCatalog["methods"][number] & {platform:string|null;createdAt:Date;updatedAt:Date})[]>(Prisma.sql`SELECT id,"laboratoryTestId","methodCode",name,platform,status,"createdAt","updatedAt" FROM "LaboratoryMethod" WHERE "organizationId"=${organizationId}::uuid ORDER BY "methodCode"`);
     return{tests,methods};
+  }
+
+  async catalog(context: AuthorizationContext): Promise<LaboratoryCatalog> {
+    const organizationId = context.organizationId;
+    requireAuthorization(context, { organizationId, permission: "lab_test.read" });
+    const [{ tests, methods }, versions] = await Promise.all([
+      this.list(context, organizationId),
+      db.$queryRaw<LaboratoryCatalog["versions"]>`
+        SELECT id, "laboratoryMethodId", "versionLabel" FROM "LaboratoryMethodVersion"
+        WHERE "organizationId" = ${organizationId}::uuid ORDER BY "createdAt" DESC, id
+      `,
+    ]);
+    return { tests, methods, versions };
   }
 
   async createTest(context:AuthorizationContext,input:{organizationId:string;testCode:string;name:string;discipline?:string|null;specimenType?:string|null}){

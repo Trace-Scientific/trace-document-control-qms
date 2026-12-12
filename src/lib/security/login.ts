@@ -86,6 +86,16 @@ export async function login(input: {
     throw new LoginRejectedError();
   }
 
+  // Lock the account before issuing a session or challenge, so deactivation
+  // can either prevent issuance or revoke the new record in the same transaction.
+  async function lockActiveUser(transaction: Prisma.TransactionClient, organizationId: string, userId: string) {
+    const rows = await transaction.$queryRaw<Array<{ id: string }>>`
+      SELECT "id" FROM "User" WHERE "organizationId"=${organizationId}::uuid
+      AND "id"=${userId}::uuid AND "status"='ACTIVE' FOR UPDATE
+    `;
+    if (!rows.length) throw new LoginRejectedError();
+  }
+
   // An MFA account receives only a short-lived challenge, never a session.
   // Enrollment is required before a challenge can be issued.
   if (user.mfaEnabled) {
@@ -98,15 +108,17 @@ export async function login(input: {
       });
       throw new LoginRejectedError();
     }
-    const challenge = await db.$transaction((transaction) => startMfaChallenge({
-      transaction, organizationId: organization.id, userId: user.id, now, scope: context.scope,
-    }));
+    const challenge = await db.$transaction(async (transaction) => {
+      await lockActiveUser(transaction, organization.id, user.id);
+      return startMfaChallenge({ transaction, organizationId: organization.id, userId: user.id, now, scope: context.scope });
+    });
     return { mfaRequired: true as const, token: undefined, absoluteExpiresAt: undefined, ...challenge, user: { id: user.id, firstName: user.firstName, lastName: user.lastName } };
   }
 
   const token = generateOpaqueToken();
   const absoluteExpiresAt = new Date(now.getTime() + ABSOLUTE_MS);
   await db.$transaction(async (transaction) => {
+    await lockActiveUser(transaction, organization.id, user.id);
     const event = await transaction.authenticationEvent.create({
       data: { ...commonEvent, userId: user.id, eventType: "LOGIN", outcome: "SUCCESS", occurredAt: now, validUntil: absoluteExpiresAt },
     });

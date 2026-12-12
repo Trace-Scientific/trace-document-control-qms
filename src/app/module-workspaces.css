@@ -88,6 +88,132 @@
   resize: vertical;
 }
 
+.quality-capa-actions {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.quality-capa-actions > li {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.quality-capa-action-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
+.quality-capa-action-heading p {
+  margin: 4px 0 0;
+  color: var(--muted);
+}
+
+.quality-closure-prerequisites {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.quality-closure-prerequisites > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.client-billing-center .qa-plan-sections,
+.client-billing-center .management-review-sections,
+.client-billing-center .audit-detail-sections,
+.client-billing-center .client-billing-sections {
+  padding-block-end: 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.client-billing-center .qa-plan-sections > button,
+.client-billing-center .management-review-sections > button,
+.client-billing-center .audit-detail-sections > button,
+.client-billing-center .client-billing-sections > button {
+  margin: 0;
+}
+
+.client-billing-center .qa-plan-sections > button[aria-current="page"],
+.client-billing-center .management-review-sections > button[aria-current="page"],
+.client-billing-center .audit-detail-sections > button[aria-current="page"],
+.client-billing-center .client-billing-sections > button[aria-current="page"] {
+  background: var(--navy);
+  border-color: var(--navy);
+}
+
+.client-billing-center .qa-plan-panel > section {
+  padding: 0;
+  border: 0;
+}
+
+.client-billing-center .billing-inline-action {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--blue);
+  text-decoration: underline;
+}
+
+.qa-objective-filters,
+.management-review-filters,
+.audit-record-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+}
+
+.client-billing-center .management-review-overdue {
+  flex-direction: row;
+  align-items: center;
+  min-height: 36px;
+}
+
+.qa-objective-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.qa-objective-list > li {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.qa-objective-list > li > :is(h4, p) {
+  margin: 0 0 4px;
+}
+
+.qa-objective-notes {
+  white-space: pre-wrap;
+}
+
+.management-review-record-text,
+.accreditation-record-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .quality-capa-evidence-entry {
   width: 100%;
   display: grid;
@@ -134,6 +260,54 @@
 
 .admin-form > label:has(textarea) {
   grid-column: span 6;
+}
+
+.admin-form > .assigned-course-material {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.assigned-course-lesson {
+  white-space: pre-wrap;
+}
+
+.periodic-review-table {
+  container-type: inline-size;
+}
+
+.review-queue-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.review-queue-filters label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.review-queue-filters > label:first-child {
+  flex: 1 1 245px;
+}
+
+.review-queue-filters :is(input, select) {
+  min-height: 36px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+}
+
+.periodic-review-form-row .admin-form {
+  max-inline-size: min(38rem, calc(100cqw - 26px));
+}
+
+.periodic-review-form-row .admin-form > p {
+  grid-column: 1 / -1;
+  margin: 0;
 }
 
 .admin-form > button,
@@ -512,6 +686,26 @@
   min-height: 6em;
 }
 
+.quality-event-context {
+  display: grid;
+  gap: 8px;
+  padding: 14px 18px 0;
+}
+
+.quality-event-context > :is(h3, p) {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.quality-event-context > button {
+  justify-self: start;
+  padding-inline: 0;
+}
+
+.quality-event-context > nav {
+  padding: 0 0 12px;
+}
+
 .quality-record-details > dd {
   margin-inline-start: 0;
   margin-bottom: 0.75rem;
@@ -521,4 +715,166 @@
 
 .quality-record-details > dt {
   font-weight: 700;
+}
+
+
+.workspace-disclosure {
+  min-width: 0;
+  margin-block: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius);
+  background: var(--surface-subtle);
+}
+
+.workspace-disclosure > summary {
+  cursor: pointer;
+  padding: 9px 12px;
+  color: var(--heading);
+  font-weight: 700;
+}
+
+.workspace-disclosure > summary:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+.workspace-disclosure[open] > summary {
+  border-bottom: 1px solid var(--line);
+}
+
+.workspace-disclosure-content {
+  min-width: 0;
+  padding: 12px;
+  background: #fff;
+}
+
+.workspace-disclosure-content > :first-child {
+  margin-top: 0;
+}
+
+.workspace-disclosure-content > :last-child {
+  margin-bottom: 0;
+}
+
+.quality-register-filters {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+.lot-record-actions {
+  margin-block: 5px 0;
+}
+
+.lot-record-actions > summary {
+  padding: 5px 8px;
+}
+
+.lot-record-actions > .workspace-disclosure-content {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  padding: 8px;
+}
+
+.assignment-history .review-assignment {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+}
+
+.assignment-history .review-assignment-summary {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.assignment-history .review-assignment-actions {
+  margin-block: 0;
+}
+
+.assignment-history .review-assignment-actions form {
+  padding: 12px;
+}
+
+.assignment-history .review-assignment-actions small {
+  color: var(--muted);
+}
+
+.my-training-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-block: 12px;
+}
+
+.my-training-filters label {
+  display: grid;
+  gap: 4px;
+}
+
+.my-training-filters > button {
+  align-self: end;
+}
+
+.section-heading.learner-course-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+:is(.document-add-menu, .training-actions-menu) {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+:is(.document-add-menu, .training-actions-menu) > summary {
+  cursor: pointer;
+  padding: 9px 12px;
+  border-radius: 7px;
+  color: #fff;
+  background: var(--blue);
+  font-weight: 700;
+}
+
+:is(.document-add-menu, .training-actions-menu) > summary:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+:is(.document-add-options, .training-menu-actions) {
+  position: absolute;
+  z-index: 12;
+  inset-inline-end: 0;
+  inset-block-start: calc(100% + 8px);
+  display: grid;
+  min-width: 156px;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: #fff;
+  box-shadow: 0 8px 18px #1c2c4526;
+}
+
+:is(.document-add-options, .training-menu-actions) > button {
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 5px;
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+  text-align: start;
+}
+
+:is(.document-add-options, .training-menu-actions) > button:hover,
+:is(.document-add-options, .training-menu-actions) > button:focus-visible,
+.training-menu-actions > button[aria-current="page"] {
+  background: #eaf2ff;
+}
+
+.training-actions-menu:not([open]) > .training-menu-actions {
+  display: none;
 }

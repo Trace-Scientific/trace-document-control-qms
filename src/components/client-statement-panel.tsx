@@ -1,0 +1,168 @@
+"use client";
+
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { getStatementPeriodDates, statementPeriodOptions, type StatementPeriod } from "@/lib/billing/client-statement-period";
+import type { getClientBillingStatement } from "@/lib/billing/client-statement";
+
+type StatementResult = Awaited<ReturnType<typeof getClientBillingStatement>>;
+type Transaction = StatementResult["transactions"][number];
+type Statement = Omit<StatementResult, "transactions"> & {
+  transactions: (Omit<Transaction, "effectiveAt" | "recordedAt"> & { effectiveAt: string; recordedAt: string })[];
+};
+type StatementRequest = { start: string; end: string; page: number };
+const transactionLabels: Record<string, string> = {
+  INVOICE_ISSUED: "Invoice issued", INVOICE_VOIDED: "Invoice voided", PAYMENT: "Payment",
+  PAYMENT_REVERSAL: "Payment reversal", CREDIT: "Credit", CREDIT_REVERSAL: "Credit reversal",
+};
+
+function decimal(cents: string) {
+  const negative = cents.startsWith("-");
+  const digits = (negative ? cents.slice(1) : cents).padStart(3, "0");
+  return (negative ? "-" : "") + digits.slice(0, -2) + "." + digits.slice(-2);
+}
+
+export function ClientStatementPanel({ onOpenInvoice }: {
+  onOpenInvoice: (invoiceId: string, invoiceNumber: string, origin: HTMLButtonElement) => void;
+}) {
+  const [period, setPeriod] = useState<StatementPeriod>("this-month");
+  const [customStart, setCustomStart] = useState("");
+  const [customEnd, setCustomEnd] = useState("");
+  const [request, setRequest] = useState<StatementRequest | null>(null);
+  const [statement, setStatement] = useState<Statement | null>(null);
+  const [error, setError] = useState("");
+  const [dateError, setDateError] = useState("");
+  const resultHeading = useRef<HTMLHeadingElement>(null);
+  const focusResult = useRef(false);
+  const pending = Boolean(request && !statement && !error);
+  const now = new Date();
+  const today = now.toISOString().slice(0, 10);
+  const { start, end } = period === "custom"
+    ? { start: customStart, end: customEnd }
+    : getStatementPeriodDates(period, now);
+  const span = Date.parse(end) - Date.parse(start);
+  const validRange = Number.isFinite(span) && span >= 0 && span <= 365 * 86400000 && end <= today;
+
+  useEffect(() => {
+    if (!request) return;
+    const controller = new AbortController();
+    const params = new URLSearchParams({ start: request.start, end: request.end, page: String(request.page) });
+    fetch("/api/billing/statement?" + params, { cache: "no-store", signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) throw Error(response.status === 403 ? "Billing access denied." :
+          response.status === 401 ? "Sign in to view statements." :
+            response.status === 400 ? "Select a valid statement date range." : "Unable to load the statement.");
+        const { data } = await response.json() as { data: Statement };
+        if (!controller.signal.aborted) setStatement(data);
+      })
+      .catch(problem => { if (!controller.signal.aborted) setError(problem.message); });
+    return () => controller.abort();
+  }, [request]);
+
+  useEffect(() => {
+    if (!statement || !focusResult.current) return;
+    focusResult.current = false;
+    resultHeading.current?.focus();
+  }, [statement]);
+
+  function load(next: StatementRequest) {
+    setStatement(null);
+    setError("");
+    setRequest(next);
+  }
+
+  function preview(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (pending) return;
+    if (!validRange) {
+      setDateError("Select a date range of up to 366 days, ending today or earlier.");
+      return;
+    }
+    setDateError("");
+    load({ start, end, page: 1 });
+  }
+
+  const downloadable = statement ?? request ?? (validRange ? { start, end, page: 1 } : null);
+  const download = downloadable ? "/api/billing/download?" + new URLSearchParams({
+    kind: "statement", start: downloadable.start, end: downloadable.end,
+  }) : "";
+
+  return <section>
+    <h2>Account statements</h2>
+    <form onSubmit={preview}>
+      <label>Statement period <select value={period} onChange={event => {
+        setPeriod(event.target.value as StatementPeriod);
+        setDateError("");
+      }}>
+        {statementPeriodOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+      </select></label>
+      {period === "custom" ? <>
+        <label>Start date <input type="date" required max={today} value={customStart} onChange={event => {
+          setCustomStart(event.target.value);
+          setDateError("");
+        }} /></label>
+        <label>End date <input type="date" required max={today} value={customEnd} onChange={event => {
+          setCustomEnd(event.target.value);
+          setDateError("");
+        }} /></label>
+      </> : <span>{start} to {end} (UTC)</span>}
+      <button type="submit" disabled={pending}>View statement</button>
+    </form>
+    {dateError && <p role="alert">{dateError}</p>}
+    {pending && <p role="status">Loading statement…</p>}
+    {error && <p role="alert">{error}</p>}
+    {error && request && <button type="button" onClick={() => load({ ...request })}>Retry statement</button>}
+    {statement && <>
+      <h3 tabIndex={-1} ref={resultHeading}>Statement for {statement.start} to {statement.end} (UTC)</h3>
+      {statement.currencyTotals.length > 0 && <div className="table-wrap">
+        <table>
+          <caption>Balances for the statement period</caption>
+          <thead><tr><th scope="col">Currency</th><th scope="col">Opening balance</th>
+            <th scope="col">Period change</th><th scope="col">Closing balance</th></tr></thead>
+          <tbody>{statement.currencyTotals.map(total => <tr key={total.currency}>
+            <th scope="row">{total.currency}</th><td>{decimal(total.openingCents)}</td>
+            <td>{decimal(total.periodChangeCents)}</td><td>{decimal(total.closingCents)}</td>
+          </tr>)}</tbody>
+        </table>
+      </div>}
+      {statement.transactions.length === 0 ? <p>{statement.page === 1 ? "No transactions in this period." : "No transactions on this page."}</p> :
+        <div className="table-wrap"><table>
+          <caption>Statement transactions</caption>
+          <thead><tr><th scope="col">Effective date (UTC)</th><th scope="col">Invoice</th><th scope="col">Transaction</th>
+            <th scope="col">Currency</th><th scope="col">Amount</th><th scope="col">Running balance</th></tr></thead>
+          <tbody>{statement.transactions.map(transaction => <tr key={transaction.id}>
+            <td><time dateTime={transaction.effectiveAt}>{transaction.effectiveAt.slice(0, 10)}</time></td>
+            <th scope="row">
+              <button type="button" className="billing-inline-action" aria-label={`Open invoice ${transaction.invoiceNumber}`}
+                onClick={event => onOpenInvoice(transaction.invoiceId, transaction.invoiceNumber, event.currentTarget)}>{transaction.invoiceNumber}</button>
+            </th>
+            <td>{transactionLabels[transaction.kind] ?? transaction.kind}</td><td>{transaction.currency}</td>
+            <td>{decimal(transaction.amountCents)}</td><td>{decimal(transaction.runningBalanceCents)}</td>
+          </tr>)}</tbody>
+        </table></div>}
+      {(statement.page > 1 || statement.hasMore) && <nav aria-label="Statement pages">
+        <button type="button" disabled={statement.page === 1}
+          onClick={() => {
+            focusResult.current = true;
+            load({ start: statement.start, end: statement.end, page: statement.page - 1 });
+          }}>Previous</button>
+        <p>Page {statement.page}</p>
+        <button type="button" disabled={!statement.hasMore || statement.page >= 100}
+          onClick={() => {
+            focusResult.current = true;
+            load({ start: statement.start, end: statement.end, page: statement.page + 1 });
+          }}>Next</button>
+      </nav>}
+      {statement.hasMore && statement.page === 100 && <p>Select a shorter date range to view the remaining transactions.</p>}
+    </>}
+    {downloadable && <details className="workspace-disclosure">
+        <summary>Download statement{!statement && ` · ${downloadable.start} to ${downloadable.end} (UTC)`}</summary>
+        <div className="workspace-disclosure-content">
+          <p><a href={download + "&scope=period"}>Full statement CSV</a></p>
+          <p>Page {downloadable.page} · <a href={download + "&page=" + downloadable.page}>CSV</a> ·
+            {" "}<a href={download + "&page=" + downloadable.page + "&format=print"}>Print</a> ·
+            {" "}<a href={download + "&page=" + downloadable.page + "&format=pdf"}>PDF</a>
+          </p>
+        </div>
+    </details>}
+  </section>;
+}

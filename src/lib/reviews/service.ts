@@ -25,7 +25,10 @@ export interface OutstandingReview extends DueReview {
   overdue: boolean;
 }
 
+export type PeriodicReviewer = { id: string; firstName: string; lastName: string };
+
 export interface ReviewStore {
+  listEligibleReviewers(organizationId: string): Promise<PeriodicReviewer[]>;
   listDue(organizationId: string, through: Date): Promise<DueReview[]>;
   escalate(input: {
     organizationId: string;
@@ -44,6 +47,7 @@ export interface ReviewStore {
     organizationId: string;
     taskId: string;
     assignedToUserId: string;
+    expectedAssignedToUserId?: string | null;
     actorUserId: string;
     reason: string;
     occurredAt: Date;
@@ -59,6 +63,7 @@ export interface ReviewStore {
   listOutstanding(
     organizationId: string,
     now: Date,
+    assignedToUserId?: string,
   ): Promise<OutstandingReview[]>;
 }
 
@@ -144,6 +149,7 @@ export class DocumentReviewService {
       organizationId: string;
       taskId: string;
       assignedToUserId: string;
+      expectedAssignedToUserId?: string | null;
       reason: string;
     },
   ) {
@@ -188,6 +194,14 @@ export class DocumentReviewService {
     return { completed: true };
   }
 
+  async listEligibleReviewers(context: AuthorizationContext) {
+    requireAuthorization(context, {
+      organizationId: context.organizationId,
+      permission: "document.review.manage",
+    });
+    return this.store.listEligibleReviewers(context.organizationId);
+  }
+
   async listOutstanding(
     context: AuthorizationContext,
     organizationId: string,
@@ -196,8 +210,20 @@ export class DocumentReviewService {
       organizationId,
       permission: "document.review.manage",
     });
+    return this.readOutstanding(organizationId);
+  }
+
+  async listMine(context: AuthorizationContext) {
+    requireAuthorization(context, {
+      organizationId: context.organizationId,
+      permission: "document.review.complete",
+    });
+    return this.readOutstanding(context.organizationId, context.userId);
+  }
+
+  private async readOutstanding(organizationId: string, assignedToUserId?: string) {
     const now = this.clock();
-    const rows = await this.store.listOutstanding(organizationId, now);
+    const rows = await this.store.listOutstanding(organizationId, now, assignedToUserId);
     return rows.map((row) => ({
       ...row,
       overdue: reviewState(now, row.dueAt) === "OVERDUE",

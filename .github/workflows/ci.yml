@@ -48,6 +48,8 @@ jobs:
         run: npx vitest run 'src/app/api/documents/acknowledgments/[assignmentId]/route-postgres.integration.test.ts'
       - name: Verify platform sign-in and customer onboarding
         run: npx vitest run src/lib/platform/customer-onboarding-postgres.integration.test.ts
+      - name: Verify commercial billing, amendment terminal actions, and licensed capacity
+        run: npx vitest run src/lib/platform/commercial-billing-postgres.integration.test.ts
 
   verify:
     # Keep browser PDF verification on a stable runner image.

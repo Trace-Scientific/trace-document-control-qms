@@ -4,10 +4,13 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { hashOpaqueToken } from "@/lib/security/crypto";
 import HomePage from "./page";
 
-const { getCookie, findSession, findEmployee } = vi.hoisted(() => ({
+const { getCookie, findSession, findEmployee, billingQuery, transaction, resolveEntitlement } = vi.hoisted(() => ({
   getCookie: vi.fn(),
   findSession: vi.fn(),
   findEmployee: vi.fn(),
+  billingQuery: vi.fn(),
+  transaction: vi.fn(),
+  resolveEntitlement: vi.fn(),
 }));
 
 vi.mock("next/headers", () => ({ cookies: async () => ({ get: getCookie }) }));
@@ -15,12 +18,20 @@ vi.mock("next/navigation", () => ({
   redirect: (path: string) => { throw new Error(`Redirect to ${path}`); },
   useRouter: () => ({ replace: vi.fn(), refresh: vi.fn() }),
 }));
-vi.mock("@/lib/db", () => ({ db: { session: { findUnique: findSession }, $queryRaw: findEmployee } }));
+vi.mock("@/lib/db", () => ({ db: { session: { findUnique: findSession }, $queryRaw: findEmployee, $transaction: transaction } }));
+vi.mock("@/lib/platform/subscriptions", () => ({ resolveCustomerEntitlement: resolveEntitlement }));
 vi.mock("@/components/document-control-dashboard", () => ({
-  DocumentControlDashboard: ({ trainingHome, operationalWorkspaces }: {
+  DocumentControlDashboard: ({ trainingHome, operationalWorkspaces, personalActions, canOpenBilling, canOpenQa }: {
     trainingHome?: boolean;
     operationalWorkspaces: ReactNode;
-  }) => trainingHome ? operationalWorkspaces : React.createElement("h1", null, "Documents"),
+    personalActions: ReactNode;
+    canOpenBilling?: boolean;
+    canOpenQa?: boolean;
+  }) => trainingHome ? operationalWorkspaces : React.createElement(React.Fragment, null,
+    React.createElement("h1", null, "Documents"),
+    canOpenQa && React.createElement("a", { href: "/qa" }, "Quality assurance"),
+    canOpenBilling && React.createElement("a", { href: "/billing" }, "Billing & subscription"),
+    personalActions && React.createElement("nav", { "aria-label": "Personal assignments" }, personalActions)),
 }));
 vi.mock("@/components/my-training-workspace", () => ({
   MyTrainingWorkspace: ({ primaryHeading }: { primaryHeading?: boolean }) =>
@@ -33,6 +44,7 @@ const userId = "0e683beb-1fb0-4a80-b7b1-c955e45ba2ef";
 const session = {
   organizationId,
   userId,
+  scope: "LABORATORY",
   tokenHash: hashOpaqueToken(token),
   idleExpiresAt: new Date("2099-01-01"),
   absoluteExpiresAt: new Date("2099-01-01"),
@@ -45,13 +57,15 @@ beforeEach(() => {
   vi.stubGlobal("React", React);
   getCookie.mockReturnValue({ value: token });
   findSession.mockResolvedValue(session);
-  findEmployee.mockResolvedValue([{ id: "active-employee" }]);
+  findEmployee.mockImplementation(async (sql: TemplateStringsArray) =>
+    sql.join("").includes('"TrainingEmployeeUserLink"') ? [{ id: "active-employee" }] : []);
+  transaction.mockImplementation(async run => run({ $queryRaw: billingQuery }));
 });
 
 afterEach(() => vi.unstubAllGlobals());
 
 it("shows My Training first for an active tenant-linked learner without workspace permissions", async () => {
-  expect(renderToStaticMarkup(await HomePage())).toContain("<h1>My Training</h1>");
+  expect(renderToStaticMarkup(await HomePage({ searchParams: Promise.resolve({}) }))).toContain("<h1>My Training</h1>");
   expect(findEmployee).toHaveBeenCalledWith(expect.any(Array), organizationId, userId);
 });
 
@@ -60,19 +74,88 @@ it("keeps the usual workspace for a linked user with another workspace permissio
     ...session,
     user: { ...session.user, roles: [{ role: { permissions: [{ permission: { key: "inventory.read" } }] } }] },
   });
-  expect(renderToStaticMarkup(await HomePage())).toContain("<h1>Documents</h1>");
-  expect(findEmployee).not.toHaveBeenCalled();
+  const markup = renderToStaticMarkup(await HomePage({ searchParams: Promise.resolve({}) }));
+  expect(markup).toContain("<h1>Documents</h1>");
+  expect(markup).toContain('aria-label="Personal assignments"');
+  expect(markup).toContain('href="/my-training"');
+  expect(markup).not.toContain("My acknowledgments");
 });
 
 it("keeps the usual workspace when there is no active employee link", async () => {
   findEmployee.mockResolvedValue([]);
-  expect(renderToStaticMarkup(await HomePage())).toContain("<h1>Documents</h1>");
+  const markup = renderToStaticMarkup(await HomePage({ searchParams: Promise.resolve({}) }));
+  expect(markup).toContain("<h1>Documents</h1>");
+  expect(markup).not.toContain('href="/my-training"');
+});
+
+it("shows acknowledgments directly for authorized users without a training employee link", async () => {
+  findEmployee.mockResolvedValue([]);
+  findSession.mockResolvedValue({
+    ...session,
+    user: { ...session.user, roles: [{ role: { permissions: [{ permission: { key: "document.acknowledge" } }] } }] },
+  });
+  const markup = renderToStaticMarkup(await HomePage({ searchParams: Promise.resolve({}) }));
+  expect(markup).toContain('aria-label="Personal assignments"');
+  expect(markup).toContain("My acknowledgments");
+  expect(markup).not.toContain('href="/my-training"');
 });
 
 it("redirects unauthenticated sessions before checking employee links", async () => {
   getCookie.mockReturnValue(undefined);
-  await expect(HomePage()).rejects.toThrow("Redirect to /login");
+  await expect(HomePage({ searchParams: Promise.resolve({}) })).rejects.toThrow("Redirect to /login");
   expect(findEmployee).not.toHaveBeenCalled();
+});
+
+it("offers the billing link only for a laboratory session with a persisted, eligible billing grant", async () => {
+  const biller = {
+    ...session,
+    user: { ...session.user, roles: [{ role: { permissions: [{ permission: { key: "billing.contacts.manage" } }] } }] },
+  };
+  findSession.mockResolvedValue(biller);
+  billingQuery.mockResolvedValueOnce([{ key: "billing.contacts.manage" }])
+    .mockResolvedValueOnce([{ id: "customer", status: "ACTIVE" }]);
+  expect(renderToStaticMarkup(await HomePage({ searchParams: Promise.resolve({}) }))).toContain('href="/billing"');
+
+  billingQuery.mockResolvedValueOnce([]);
+  expect(renderToStaticMarkup(await HomePage({ searchParams: Promise.resolve({}) }))).not.toContain('href="/billing"');
+
+  findSession.mockResolvedValue({ ...biller, scope: "PLATFORM" });
+  transaction.mockClear();
+  findEmployee.mockClear();
+  await expect(HomePage({ searchParams: Promise.resolve({}) })).rejects.toThrow("Redirect to /platform");
+  expect(transaction).not.toHaveBeenCalled();
+  expect(findEmployee).not.toHaveBeenCalled();
+});
+
+it.each([
+  { scope: "LABORATORY", licensed: true, organizationGrant: true, visible: true },
+  { scope: "LABORATORY", licensed: false, organizationGrant: true, visible: false },
+  { scope: "LABORATORY", licensed: true, organizationGrant: false, visible: false },
+  { scope: "PLATFORM", licensed: true, organizationGrant: true, visible: false },
+])("gates QA navigation for $scope sessions (licensed=$licensed, organization grant=$organizationGrant)", async ({
+  scope, licensed, organizationGrant, visible,
+}) => {
+  findSession.mockResolvedValue({
+    ...session, scope,
+    user: { ...session.user, roles: [{ role: { permissions: [{ permission: { key: "qa.read" } }] } }] },
+  });
+  resolveEntitlement.mockImplementation(async (_organizationId, module) => ({
+    entitled: module === "quality_events" && licensed,
+  }));
+  findEmployee.mockImplementation(async (sql: TemplateStringsArray) => {
+    const query = sql.join("");
+    if (query.includes('"CustomerAccount"')) return [{ id: "customer" }];
+    if (query.includes("p.key='qa.read'") && organizationGrant) return [{ id: userId }];
+    return [];
+  });
+  if (scope === "PLATFORM") {
+    await expect(HomePage({ searchParams: Promise.resolve({}) })).rejects.toThrow("Redirect to /platform");
+    expect(findEmployee).not.toHaveBeenCalled();
+    expect(resolveEntitlement).not.toHaveBeenCalled();
+    return;
+  }
+  const markup = renderToStaticMarkup(await HomePage({ searchParams: Promise.resolve({}) }));
+  expect(markup.includes('href="/qa"')).toBe(visible);
 });
 
 it("renders training with account controls and excludes the document dashboard", async () => {
@@ -88,6 +171,40 @@ it("renders training with account controls and excludes the document dashboard",
   expect(markup).toContain("unread notifications");
   expect(markup).toContain("/help?context=training");
   expect(markup).not.toContain("Controlled documents");
-  expect(markup).not.toContain("Workspace summary");
+  expect(markup).not.toContain("Document workspace summary");
   expect(markup).not.toContain("Primary navigation");
+});
+
+it("places authorized personal work links in a collapsed dashboard header menu", async () => {
+  const { DocumentControlDashboard } = await vi.importActual<typeof import("@/components/document-control-dashboard")>(
+    "@/components/document-control-dashboard",
+  );
+  const markup = renderToStaticMarkup(React.createElement(DocumentControlDashboard, {
+    personalActions: React.createElement("a", { href: "/my-training" }, "My Training"),
+  }));
+  const header = markup.slice(markup.indexOf('<header class="topbar">'), markup.indexOf("</header>"));
+  expect(header).toContain('<details class="my-work-menu"><summary>My work</summary>');
+  expect(header).toContain('aria-label="Personal assignments"');
+  expect(header).toContain('href="/my-training"');
+  expect(markup.indexOf('href="/my-training"')).toBe(markup.lastIndexOf('href="/my-training"'));
+});
+
+it("places the billing link once in the dashboard sidebar", async () => {
+  const { DocumentControlDashboard } = await vi.importActual<typeof import("@/components/document-control-dashboard")>(
+    "@/components/document-control-dashboard",
+  );
+  const markup = renderToStaticMarkup(React.createElement(DocumentControlDashboard, { canOpenBilling: true }));
+  const sidebar = markup.slice(markup.indexOf("<aside"), markup.indexOf("</aside>"));
+  expect(sidebar).toContain('href="/billing"');
+  expect(markup.match(/href="\/billing"/g)).toHaveLength(1);
+});
+
+it("places the authorized QA link once in the main dashboard navigation", async () => {
+  const { DocumentControlDashboard } = await vi.importActual<typeof import("@/components/document-control-dashboard")>(
+    "@/components/document-control-dashboard",
+  );
+  const markup = renderToStaticMarkup(React.createElement(DocumentControlDashboard, { canOpenQa: true }));
+  const navigation = markup.slice(markup.indexOf('<nav aria-label="Primary navigation">'), markup.indexOf("</nav>"));
+  expect(navigation).toContain('href="/qa"');
+  expect(markup.match(/href="\/qa"/g)).toHaveLength(1);
 });

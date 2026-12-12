@@ -12,6 +12,12 @@ describe("MFA enrollment origin protection", () => {
   it("allows the exact application origin", () => {
     expect(isSameOriginAccountMutation(request("https://qms.example.com"))).toBe(true);
   });
+  it("accepts the configured HTTPS origin behind the application listener", () => {
+    const viaIngress = request("https://qms.example.com", "http://localhost:3000/settings/security");
+    expect(isSameOriginAccountMutation(viaIngress, "https://qms.example.com")).toBe(true);
+    expect(isSameOriginAccountMutation(viaIngress, "http://qms.example.com")).toBe(false);
+    expect(isSameOriginAccountMutation(viaIngress, "https://unrelated.example")).toBe(false);
+  });
   it("rejects cross-origin requests", () => {
     expect(isSameOriginAccountMutation(request("https://attacker.example"))).toBe(false);
   });

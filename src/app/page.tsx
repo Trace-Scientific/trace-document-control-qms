@@ -1,4 +1,8 @@
+import { AccreditationWorkspace } from "@/components/accreditation-workspace";
+import { ManagementReviewWorkspace } from "@/components/management-review-workspace";
 import { EquipmentOperationsWorkspace } from "@/components/equipment-operations-workspace";
+import { ValidationProjectWorkspace } from "@/components/validation-project-workspace";
+import { ProficiencyTestingWorkspace } from "@/components/proficiency-testing-workspace";
 import { InventoryLotWorkspace } from "@/components/inventory-lot-workspace";
 import { DocumentControlDashboard } from "@/components/document-control-dashboard";
 import { LifecycleOperations } from "@/components/lifecycle-operations";
@@ -20,16 +24,21 @@ import { CompetencyManagementWorkspace } from "@/components/competency-managemen
 import { QualityEventWorkspace } from "@/components/quality-event-workspace";
 import { ReportingWorkspace } from "@/components/reporting-workspace";
 import { QmsModuleShell } from "@/components/qms-module-shell";
+import { z } from "zod";
 import { cookies } from "next/headers";
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { db } from "@/lib/db";
 import { hashOpaqueToken } from "@/lib/security/crypto";
 import { validateSession } from "@/lib/security/session";
 import { workspaceVisibility } from "@/lib/security/workspace-visibility";
+import { filterLicensedPermissions } from "@/lib/security/module-entitlements";
+import { resolveCustomerEntitlement } from "@/lib/platform/subscriptions";
+import { canOpenClientBilling } from "@/lib/billing/client-authorization";
 
 export const dynamic = "force-dynamic";
 
-export default async function HomePage() {
+export default async function HomePage({ searchParams }: { searchParams: Promise<Partial<Record<"qualityEvent" | "managementReview" | "managementReviewInput" | "managementReviewAction" | "reviewFollowUps" | "audit" | "validationProject" | "ptEvent", string | string[]>>> }) {
   const token = (await cookies()).get("qms_session")?.value;
   if (!token) redirect("/login");
   const session = await db.session.findUnique({
@@ -51,37 +60,77 @@ export default async function HomePage() {
     },
   });
   if (!session || !validateSession(token, session).valid || session.user.status !== "ACTIVE") redirect("/login");
+  // Platform identities must never render the laboratory workspace, even with a valid session.
+  if (session.scope !== "LABORATORY") redirect("/platform");
 
-  const permissionKeys = session.user.roles.flatMap(({ role }) => role.permissions.map(({ permission }) => permission.key));
+  const rawPermissionKeys = session.user.roles.flatMap(({ role }) => role.permissions.map(({ permission }) => permission.key));
+  const linked = session.scope === "LABORATORY" && (await db.$queryRaw<Array<{id:string}>>`
+    SELECT "id" FROM "CustomerAccount" WHERE "organizationId" = ${session.organizationId}::uuid LIMIT 1
+  `).length > 0;
+  const now = new Date();
+  const decisions = new Map<string, boolean>();
+  const entitled = async (feature: string) => {
+    if (!linked) return true;
+    if (!decisions.has(feature)) decisions.set(feature, (await resolveCustomerEntitlement(session.organizationId, feature, now)).entitled);
+    return decisions.get(feature) === true;
+  };
+  const permissionKeys = await filterLicensedPermissions(rawPermissionKeys, key => key, linked, entitled);
+  const trainingEntitled = await entitled("training");
+  const competencyEntitled = await entitled("competency");
+  const qualityEntitled = await entitled("quality_events");
+  const laboratoryEntitled = await entitled("laboratory_operations");
   const developmentPreview = process.env.DEPLOYMENT_TIER === "development-preview";
   const securityNavigation = process.env.QMS_MFA_ENROLLMENT_ENABLED === "true" && (
     <nav aria-label="Account security" style={{ padding: "0.75rem 1.5rem" }}>
       <a href="/settings/security">Set up authenticator security</a>
     </nav>
   );
-  if (permissionKeys.length === 0) {
-    const [employee] = await db.$queryRaw<{ id: string }[]>`
+  const [employee] = session.scope === "LABORATORY" && trainingEntitled ? await db.$queryRaw<{ id: string }[]>`
       SELECT e."id"
       FROM "TrainingEmployeeUserLink" l
       JOIN "Employee" e ON e."organizationId" = l."organizationId" AND e."id" = l."employeeId"
       WHERE l."organizationId" = ${session.organizationId}::uuid
         AND l."userId" = ${session.userId}::uuid AND e."status" = 'ACTIVE'
-    `;
-    if (employee) {
-      return <>
-        {securityNavigation}
-        <DocumentControlDashboard developmentPreview={developmentPreview} trainingHome
-          operationalWorkspaces={<MyTrainingWorkspace primaryHeading />} />
-      </>;
-    }
+    ` : [];
+  if (rawPermissionKeys.length === 0 && employee) {
+    return <>
+      {securityNavigation}
+      <DocumentControlDashboard developmentPreview={developmentPreview} trainingHome
+        operationalWorkspaces={<MyTrainingWorkspace primaryHeading />} />
+    </>;
   }
+  const canOpenBilling = await canOpenClientBilling(session, permissionKeys);
+  const qaGrants = session.scope === "LABORATORY" && permissionKeys.includes("qa.read") ? await db.$queryRaw<Array<{id:string}>>`
+    SELECT u.id FROM "User" u JOIN "Organization" o ON o.id=u."organizationId"
+    JOIN "UserRole" ur ON ur."organizationId"=u."organizationId" AND ur."userId"=u.id
+    JOIN "RolePermission" rp ON rp."roleId"=ur."roleId"
+    JOIN "Permission" p ON p.id=rp."permissionId"
+    WHERE u.id=${session.userId}::uuid AND u."organizationId"=${session.organizationId}::uuid
+    AND u.status='ACTIVE' AND o.active=true AND ur."scopeType"='ORGANIZATION' AND ur."scopeId" IS NULL AND p.key='qa.read' LIMIT 1
+  ` : [];
+  const accreditationReadPermissions = ["audit.read", "accreditation.read", "requirement_evidence.read"];
+  const workspaceGrants = session.scope === "LABORATORY" &&
+    (permissionKeys.includes("lab_test.read") || permissionKeys.includes("management_review.read") ||
+      accreditationReadPermissions.some(permission => permissionKeys.includes(permission)))
+    ? await db.$queryRaw<{ key: string }[]>`
+      SELECT DISTINCT p.key FROM "UserRole" ur
+      JOIN "RolePermission" rp ON rp."roleId" = ur."roleId"
+      JOIN "Permission" p ON p.id = rp."permissionId"
+      WHERE ur."userId" = ${session.userId}::uuid AND ur."organizationId" = ${session.organizationId}::uuid
+        AND ur."scopeType" = 'ORGANIZATION' AND ur."scopeId" IS NULL
+        AND p.key IN ('lab_test.read', 'lab_test.manage', 'management_review.read', 'audit.read', 'accreditation.read', 'requirement_evidence.read')
+    `
+    : [];
+  const canReadLabTests = laboratoryEntitled && workspaceGrants.some(grant => grant.key === "lab_test.read");
+  const canManageLabTests = laboratoryEntitled && workspaceGrants.some(grant => grant.key === "lab_test.manage");
+  const canReadManagementReviews = qualityEntitled && workspaceGrants.some(grant => grant.key === "management_review.read");
+  const canReadAccreditation = qualityEntitled && workspaceGrants.some(grant => accreditationReadPermissions.includes(grant.key));
   const visibility = workspaceVisibility(permissionKeys);
   const today = new Date().toISOString().slice(0, 10);
 
   const documentLaunchers = (
     visibility.controlledSubmission ||
     visibility.lifecycleOperations ||
-    visibility.acknowledgments ||
     visibility.acknowledgmentDistribution ||
     visibility.folderManager ||
     visibility.retentionAdministration
@@ -97,7 +146,6 @@ export default async function HomePage() {
       <div className="document-operation-launchers">
         {visibility.controlledSubmission && <ControlledSubmission />}
         {visibility.lifecycleOperations && <LifecycleOperations />}
-        {visibility.acknowledgments && <MyAcknowledgments />}
         {visibility.acknowledgmentDistribution && <AcknowledgmentDistribution />}
         {visibility.acknowledgmentDistribution && <OrganizationalAcknowledgmentDistribution />}
         {visibility.folderManager && <DocumentFolderManager />}
@@ -130,8 +178,21 @@ export default async function HomePage() {
     />
   ) : null;
 
+  const destination = await searchParams;
+  const linkedId = (value: string | string[] | undefined) => z.uuid().safeParse(value).data?.toLowerCase();
+  const linkedEvent = linkedId(destination.qualityEvent);
+  const linkedReview = canReadManagementReviews ? linkedId(destination.managementReview) : undefined;
+  const linkedReviewInput = linkedReview ? linkedId(destination.managementReviewInput) : undefined;
+  const linkedReviewAction = linkedReview && !linkedReviewInput ? linkedId(destination.managementReviewAction) : undefined;
+  const showAssignedReviewActions = canReadManagementReviews && destination.reviewFollowUps === "mine";
+  const openManagementReviews = linkedReview || showAssignedReviewActions ||
+    (canReadManagementReviews && destination.reviewFollowUps === "all");
+  const linkedAudit = canReadAccreditation && workspaceGrants.some(grant => grant.key === "audit.read") ? linkedId(destination.audit) : undefined;
+  const linkedValidation = canReadLabTests ? linkedId(destination.validationProject) : undefined;
+  const linkedPt = canReadLabTests ? linkedId(destination.ptEvent) : undefined;
   const quality = visibility.qualityEventManagement ? (
-    <QualityEventWorkspace canManage={visibility.qualityEventManage} today={today} userId={session.user.id} />
+    <QualityEventWorkspace key={linkedEvent} initialEventId={linkedEvent}
+      canManage={visibility.qualityEventManage} today={today} userId={session.user.id} />
   ) : null;
 
   const laboratory = visibility.equipmentManagement ? (
@@ -142,18 +203,26 @@ export default async function HomePage() {
     <ReportingWorkspace canManage={visibility.reportingManage} canExport={visibility.reportingExport} />
   ) : null;
 
+  const initialSection = linkedEvent && quality ? "quality-events" : openManagementReviews ? "management-review"
+    : linkedAudit ? "audits-accreditation" : linkedPt ? "proficiency-testing" : linkedValidation ? "validation-projects" : undefined;
+  const initialModule = initialSection === "proficiency-testing" || initialSection === "validation-projects"
+    ? "laboratory" : initialSection ? "quality" : undefined;
+
   const operationalWorkspaces = (
     <QmsModuleShell
+      key={[initialSection, linkedEvent, linkedReview, linkedReviewInput, linkedReviewAction, showAssignedReviewActions,
+        linkedAudit, linkedPt, linkedValidation].join(":")}
+      initialModule={initialModule} initialSection={initialSection}
       modules={[
         {
           id: "documents",
           label: "Document operations",
-          description: "Submission, lifecycle, acknowledgments, copies, folders, and retention.",
+          description: "Submission, lifecycle, distribution, copies, folders, and retention.",
           sections: [
             {
               id: "tools",
               label: "Document tools",
-              description: "Submission, lifecycle, acknowledgments, folders, and retention actions.",
+              description: "Submission, lifecycle, distribution, folders, and retention actions.",
               content: documentLaunchers,
             },
             {
@@ -207,12 +276,6 @@ export default async function HomePage() {
           description: "Training assignments and competency evidence.",
           sections: [
             {
-              id: "my-training",
-              label: "My training",
-              description: "Your assignments, approved lessons, and completion history.",
-              content: <MyTrainingWorkspace />,
-            },
-            {
               id: "training",
               label: "Training",
               description: "Courses, assignments, completions, and lifecycle evidence.",
@@ -222,22 +285,49 @@ export default async function HomePage() {
               id: "competency",
               label: "Competency",
               description: "Programs, assessments, qualification status, and reassessment tracking.",
-              content: visibility.trainingManagement ? <CompetencyManagementWorkspace canManage={visibility.trainingManage} canManageEvaluators={visibility.trainingManage && visibility.personnelManage} today={today} /> : null,
+              content: competencyEntitled && visibility.trainingManagement ? <CompetencyManagementWorkspace canManage={visibility.trainingManage} canManageEvaluators={visibility.trainingManage && visibility.personnelManage} today={today} /> : null,
             },
           ],
         },
         {
           id: "quality",
           label: "Quality",
-          description: "Quality-event management and trending.",
-          content: quality,
+          description: "Quality events, management reviews, audits, and accreditation evidence.",
+          sections: [
+            { id: "quality-events", label: "Quality events", description: "Quality-event management and trending.", content: quality },
+            {
+              id: "management-review",
+              label: "Management review",
+              description: "Review inputs, decisions, and follow-up actions.",
+              content: canReadManagementReviews ? <ManagementReviewWorkspace initialReviewId={linkedReview}
+                initialInputId={linkedReviewInput} initialActionId={linkedReviewAction} showAssignedActions={showAssignedReviewActions} /> : null,
+            },
+            {
+              id: "audits-accreditation",
+              label: "Audits & accreditation evidence",
+              description: "Audit findings, mapped evidence, and requirement coverage.",
+              content: canReadAccreditation ? <AccreditationWorkspace initialAuditId={linkedAudit} /> : null,
+            },
+          ],
         },
         {
           id: "laboratory",
           label: "Laboratory operations",
-          description: "Equipment, materials, and lots.",
+          description: "Equipment, inventory, proficiency testing, and validation.",
           sections: [
             { id: "equipment", label: "Equipment", description: "Instrument status, evidence, and recalls.", content: laboratory },
+            {
+              id: "proficiency-testing",
+              label: "Proficiency testing",
+              description: "Provider programs, events, results, and corrective follow-up.",
+              content: canReadLabTests ? <ProficiencyTestingWorkspace canManage={canManageLabTests} initialEventId={linkedPt} /> : null,
+            },
+            {
+              id: "validation-projects",
+              label: "Validation projects",
+              description: "Acceptance criteria, results, evidence, and method activation.",
+              content: canReadLabTests ? <ValidationProjectWorkspace initialProjectId={linkedValidation} /> : null,
+            },
             {
               id: "inventory",
               label: "Inventory",
@@ -259,11 +349,21 @@ export default async function HomePage() {
   return (
     <>
       {securityNavigation}
-      <nav aria-label="Employee training" style={{ padding: "0.75rem 1.5rem" }}>
-        <a href="/my-training">My Training — view my assigned courses</a>
-      </nav>
       <DocumentControlDashboard
         developmentPreview={developmentPreview}
+        canOpenBilling={canOpenBilling}
+        canOpenQa={qaGrants.length === 1}
+        canReadManagementReviews={canReadManagementReviews}
+        personalActions={(
+          session.scope === "LABORATORY" && (employee || visibility.acknowledgments || canReadManagementReviews)
+        ) ? (
+          <>
+            {employee && <Link className="secondary-button" href="/my-training">My Training</Link>}
+            {visibility.acknowledgments && <MyAcknowledgments organizationId={session.organizationId} />}
+            {canReadManagementReviews && <Link href="/?reviewFollowUps=mine#operational-workspaces"
+              prefetch={false}>My review follow-ups</Link>}
+          </>
+        ) : null}
         operationalWorkspaces={operationalWorkspaces}
       />
     </>

@@ -1,0 +1,46 @@
+import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import { authenticatePlatformRequest } from "@/lib/platform/authenticated-request";
+import { SubscriptionCatalogService } from "@/lib/platform/subscriptions";
+import { respondSubscriptionError } from "@/lib/platform/subscription-api";
+
+const schema = z.object({
+  subscriptionId: z.string().uuid(),
+  periodStartsAt: z.string().datetime().transform(value => new Date(value)),
+  reason: z.string().trim().min(1).max(1000),
+}).strict();
+
+export async function POST(request: NextRequest) {
+  try {
+    const context = await authenticatePlatformRequest(request);
+    const input = schema.parse(await request.json());
+    return NextResponse.json({ data: await new SubscriptionCatalogService().createDraftInvoice(context, input) }, { status: 201 });
+  } catch (error) { return respondSubscriptionError(error); }
+}
+
+export async function GET(request: NextRequest) {
+  try {
+    const context = await authenticatePlatformRequest(request);
+    const query = z.object({ search: z.string().trim().max(120), offset: z.coerce.number().int().min(0).max(1000000), customerAccountId: z.string().uuid().optional() }).parse({
+      search: request.nextUrl.searchParams.get("search") ?? "",
+      offset: request.nextUrl.searchParams.get("offset") ?? "0",
+      customerAccountId: request.nextUrl.searchParams.get("customerAccountId") ?? undefined,
+    });
+    const rows = await new SubscriptionCatalogService().listInvoices(context, query.search, query.offset, query.customerAccountId);
+    return NextResponse.json({ data: rows.slice(0,50), hasMore: rows.length > 50 }, { headers: {"Cache-Control":"no-store"} });
+  } catch (error) { return respondSubscriptionError(error); }
+}
+
+export async function PATCH(request: NextRequest) {
+  try {
+    const context = await authenticatePlatformRequest(request);
+    const input = z.object({
+      invoiceId: z.string().uuid(),
+      action: z.enum(["ISSUE","VOID"]),
+      expectedStatus: z.enum(["DRAFT","ISSUED"]),
+      dueAt: z.string().datetime().transform(value => new Date(value)).optional(),
+      reason: z.string().trim().min(1).max(1000),
+    }).strict().parse(await request.json());
+    return NextResponse.json({data:await new SubscriptionCatalogService().transitionInvoice(context,input)});
+  } catch (error) { return respondSubscriptionError(error); }
+}

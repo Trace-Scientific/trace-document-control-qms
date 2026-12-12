@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
+import type { SiteAllowance } from "@/lib/billing/site-capacity";
+import { roleUsesOnlyOrganizationScope, tenantRolePresets } from "@/lib/security/tenant-role-presets";
 import { RecoveryAdministration } from "./recovery-administration";
 import { AuditHistory } from "./audit-history";
 import { MembershipAdministration } from "./membership-administration";
@@ -10,7 +12,7 @@ import { TrainingEmployeeLinkAdministration } from "./training-employee-link-adm
 
 type AdminSection = "overview" | "organization" | "access" | "memberships" | "documents" | "workflows" | "notifications" | "audit";
 type RoleAssignment = { userId: string; roleId: string; scopeType: "ORGANIZATION" | "SITE" | "DEPARTMENT"; scopeId: string | null; assignedAt: string; assignedBy: string | null };
-type AdminData = { recoveryActions?: Array<"verify" | "revoke" | "reset">; canLinkTrainingEmployees?: boolean; organization: { displayName: string; loginCode: string }; sites: Array<{ id: string; name: string }>; departments: Array<{ id: string; name: string; siteId: string | null }>; users: Array<{ id: string; email: string; firstName: string; lastName: string; status: string }>; roles: Array<{ id: string; name: string; permissions: Array<{ permission: { key: string } }> }>; permissions: Array<{ key: string; description: string | null }>; documentTypes: Array<{ id: string; code: string; name: string; reviewMonths: number | null; active: boolean }>; roleAssignments: RoleAssignment[] };
+type AdminData = { siteAllowance?: SiteAllowance; recoveryActions?: Array<"verify" | "revoke" | "reset">; canLinkTrainingEmployees?: boolean; organization: { displayName: string; loginCode: string }; sites: Array<{ id: string; name: string; active: boolean }>; departments: Array<{ id: string; name: string; siteId: string | null }>; users: Array<{ id: string; email: string; firstName: string; lastName: string; status: string; canChangeAccess?: boolean }>; roles: Array<{ id: string; name: string; permissions: Array<{ permission: { key: string } }> }>; permissions: Array<{ key: string; description: string | null }>; documentTypes: Array<{ id: string; code: string; name: string; reviewMonths: number | null; active: boolean }>; roleAssignments: RoleAssignment[] };
 
 function permissionDescription(permission: { key: string; description: string | null }) {
   if (permission.description) return permission.description;
@@ -36,12 +38,6 @@ function permissionDescription(permission: { key: string; description: string | 
   return known[permission.key] ?? permission.key;
 }
 
-const demoRolePresets: Record<string, string[]> = {
-  "Document Reviewer": ["document.read", "document.review", "document.review.complete"],
-  "Document Approver": ["document.read", "document.approve"],
-  "Laboratory Technician": ["document.read", "document.acknowledge"],
-};
-
 function scopePayload(value: string) {
   if (value === "ORGANIZATION") return { scopeType: "ORGANIZATION", scopeId: null };
   const [scopeType, scopeId] = value.split(":", 2);
@@ -50,7 +46,11 @@ function scopePayload(value: string) {
 
 export function AccessAdministration() {
   const [roleName, setRoleName] = useState(""), [rolePermissions, setRolePermissions] = useState<string[]>([]);
+  const [rolePreset, setRolePreset] = useState("");
+  const [assignmentRoleId, setAssignmentRoleId] = useState("");
+  const [assignmentScope, setAssignmentScope] = useState("");
   const [showTemporaryPassword, setShowTemporaryPassword] = useState(false), [passwordMismatch, setPasswordMismatch] = useState(false);
+  const [userSearch, setUserSearch] = useState("");
   const [pendingOperation, setPendingOperation] = useState<string | null>(null), [actionFeedback, setActionFeedback] = useState<{ kind: "success" | "error"; message: string } | null>(null);
   const [data, setData] = useState<AdminData | null>(null), [error, setError] = useState(""), [notice, setNotice] = useState(""), [section, setSection] = useState<AdminSection>("overview"), [platformAccess, setPlatformAccess] = useState(false);
   async function load() { const response = await fetch("/api/admin"); const body = await response.json().catch(() => null); if (response.ok) setData(body.data); else setError(body?.error ?? "Administration could not be loaded."); }
@@ -72,8 +72,19 @@ export function AccessAdministration() {
         setActionFeedback({ kind: "error", message });
         return;
       }
+      if (operation === "CREATE_ROLE" && typeof body?.data?.entityId === "string") {
+        setAssignmentRoleId(body.data.entityId);
+        setAssignmentScope("");
+        setRolePreset("");
+        setRoleName("");
+        setRolePermissions([]);
+      }
       const label = operation.replaceAll("_", " ").toLowerCase();
-      const message = `Successfully completed: ${label}. The change was audited.`;
+      const message = operation === "CREATE_ROLE"
+        ? "Role created. Choose a user in Assign role to grant access."
+        : operation === "SET_USER_ACCESS_STATUS"
+          ? payload.status === "ACTIVE" ? "Account access restored." : "Account deactivated and sessions ended."
+          : `Successfully completed: ${label}. The change was audited.`;
       setNotice(message);
       setActionFeedback({ kind: "success", message });
       try { await load(); } catch { setActionFeedback({ kind: "error", message: `The ${label} request succeeded, but the administration list could not refresh. Reload to verify.` }); }
@@ -107,8 +118,23 @@ export function AccessAdministration() {
   ];
 
   const roleById = new Map(data.roles.map((role) => [role.id, role]));
+  const availablePermissionKeys = new Set(data.permissions.map(permission => permission.key));
+  const assignmentRole = roleById.get(assignmentRoleId);
+  const organizationScopeOnly = roleUsesOnlyOrganizationScope(
+    assignmentRole?.permissions.map(({ permission }) => permission.key) ?? [],
+  );
+  const scopeTarget = organizationScopeOnly ? "ORGANIZATION" : assignmentScope;
   const userById = new Map(data.users.map((user) => [user.id, user]));
+  const normalizedSearch = userSearch.trim().toLowerCase();
+  const visibleUsers = data.users.filter(user =>
+    `${user.firstName} ${user.lastName} ${user.email}`.toLowerCase().includes(normalizedSearch),
+  );
   const sites = data.sites;
+  const activeSiteCount = sites.filter(site => site.active).length;
+  const siteAllowance = data.siteAllowance;
+  const siteLimitReached = siteAllowance?.status === "LIMITED" && activeSiteCount >= siteAllowance.allowance;
+  const siteCapacityUnavailable = siteAllowance?.status === "UNAVAILABLE";
+  const showSiteAllowance = siteAllowance?.status === "LIMITED" || siteCapacityUnavailable;
   const departments = data.departments;
   function scopeLabel(assignment: RoleAssignment) {
     if (assignment.scopeType === "ORGANIZATION") return "Entire organization";
@@ -130,12 +156,24 @@ export function AccessAdministration() {
       {section === "overview" && <div className="admin-overview-grid">{sections.filter((item) => item.id !== "overview").map((item) => <button type="button" className="admin-overview-card" key={item.id} onClick={() => setSection(item.id)}><strong>{item.label}</strong><span>{item.description}</span></button>)}{platformAccess ? <a className="admin-overview-card" href="/platform"><strong>Platform Administration</strong><span>Open the separate Trace control plane for Help &amp; User Manual and other platform-governed functions.</span></a> : null}</div>}
 
       {section === "organization" && <div className="admin-section-stack"><div className="section-heading"><h3>Organization</h3><p>Maintain the controlled site and department structure.</p></div><div className="template-layout">
-        <form className="template-form" onSubmit={form("CREATE_SITE", (f) => ({ name: String(f.get("name")) }))}><strong>Add site</strong><label>Name<input name="name" required /></label><button type="submit" className="primary-button" disabled={pendingOperation !== null}>Create site</button></form>
+        <form className="template-form" onSubmit={form("CREATE_SITE", (f) => ({ name: String(f.get("name")) }))}>
+          <strong>Add site</strong>
+          {showSiteAllowance && <div id="site-capacity" aria-live="polite">
+            {siteAllowance?.status === "LIMITED" && <p>{activeSiteCount} of {siteAllowance.allowance} contracted sites active.</p>}
+            {(siteLimitReached || siteCapacityUnavailable) && <>
+              <p>{siteCapacityUnavailable ? "Site allowance is unavailable." : "Site allowance reached."} Ask your Trace QMS administrator to review the subscription.</p>
+              <button type="button" className="secondary-button" onClick={() => void load().catch(() => setError("Site allowance could not be refreshed."))}>Refresh site allowance</button>
+            </>}
+          </div>}
+          <label>Name<input name="name" required /></label>
+          <button type="submit" className="primary-button" aria-describedby={showSiteAllowance ? "site-capacity" : undefined}
+            disabled={pendingOperation !== null || siteLimitReached || siteCapacityUnavailable}>Create site</button>
+        </form>
         <form className="template-form" onSubmit={form("CREATE_DEPARTMENT", (f) => ({ name: String(f.get("name")), siteId: String(f.get("siteId")) || null }))}><strong>Add department</strong><label>Name<input name="name" required /></label><label>Site<select name="siteId"><option value="">Organization-wide</option>{data.sites.map((site) => <option value={site.id} key={site.id}>{site.name}</option>)}</select></label><button type="submit" className="primary-button" disabled={pendingOperation !== null}>Create department</button></form>
       </div></div>}
 
       {section === "access" && <div className="admin-section-stack"><div className="section-heading"><h3>Users &amp; access</h3><p>Create accounts, define least-privilege roles, and assign scoped access.</p></div><div className="template-layout">
-        <form className="template-form" onSubmit={(event) => {
+        <form method="post" className="template-form" onSubmit={(event) => {
           event.preventDefault();
           const element = event.currentTarget;
           const fields = new FormData(element);
@@ -165,56 +203,134 @@ export function AccessAdministration() {
         </form>
         <form className="template-form" onSubmit={form("CREATE_ROLE", (f) => ({ name: String(f.get("name")), permissionKeys: f.getAll("permissionKeys").map(String) }))}>
           <strong>Add role</strong>
-          <label>Demo role preset (optional)
-            <select defaultValue="" onChange={(event) => {
-              const name = event.currentTarget.value;
-              if (!name) return;
-              setRoleName(name);
-              setRolePermissions(demoRolePresets[name].filter((key) => data.permissions.some((permission) => permission.key === key)));
+          <label>Role preset (optional)
+            <select value={rolePreset} onChange={event => {
+              const preset = tenantRolePresets.find(item => item.name === event.currentTarget.value);
+              setRolePreset(preset?.name ?? "");
+              if (preset && preset.permissions.every(key => availablePermissionKeys.has(key))) {
+                setRoleName(preset.name);
+                setRolePermissions([...preset.permissions]);
+              }
             }}>
               <option value="">Select a preset or configure manually</option>
-              {Object.keys(demoRolePresets).map((name) => <option key={name} value={name}>{name}</option>)}
+              {tenantRolePresets.map(preset => {
+                const available = preset.permissions.every(key => availablePermissionKeys.has(key));
+                return <option key={preset.name} value={preset.name} disabled={!available}>{preset.name}{!available && " · unavailable"}</option>;
+              })}
             </select>
           </label>
-          <p>Presets only fill this form. Review the selected permissions and click Create role to save. Existing roles are not modified.</p>
           <label>Name<input name="name" value={roleName} onChange={(event) => setRoleName(event.target.value)} required /></label>
-          <fieldset className="role-permissions">
-            <legend>Permissions</legend>
-            <p>Select only the permissions this role needs. Click a row to select it.</p>
-            <div className="role-permission-columns">
-              {Array.from(new Set(data.permissions.map((permission) => permission.key.split(".")[0]))).map((category) => (
-                <div key={category} className="role-permission-group">
-                  <h4>{category.replaceAll("_", " ")}</h4>
-                  <div className="role-permission-options">
-                    {data.permissions.filter((permission) => permission.key.split(".")[0] === category).map((permission) => (
-                      <label key={permission.key} className="role-permission-option">
-                        <input
-                          type="checkbox"
-                          name="permissionKeys"
-                          value={permission.key}
-                          checked={rolePermissions.includes(permission.key)}
-                          onChange={(event) => setRolePermissions((current) => event.target.checked ? [...current, permission.key] : current.filter((key) => key !== permission.key))}
-                        />
-                        <span>
-                          <strong>{permission.key}</strong>
-                          <small>{permissionDescription(permission)}</small>
-                        </span>
-                      </label>
-                    ))}
+          {rolePermissions.length > 0 && rolePermissions.length <= 6 && <p>
+            <strong>Selected permissions</strong> · {rolePermissions.join(", ")}
+          </p>}
+          <details className="workspace-disclosure">
+            <summary>Permissions · {rolePermissions.length} selected</summary>
+            <fieldset className="role-permissions workspace-disclosure-content">
+              <legend>Role permissions</legend>
+              <div className="role-permission-columns">
+                {Array.from(new Set(data.permissions.map((permission) => permission.key.split(".")[0]))).map((category) => (
+                  <div key={category} className="role-permission-group">
+                    <h4>{category.replaceAll("_", " ")}</h4>
+                    <div className="role-permission-options">
+                      {data.permissions.filter((permission) => permission.key.split(".")[0] === category).map((permission) => (
+                        <label key={permission.key} className="role-permission-option">
+                          <input
+                            type="checkbox"
+                            name="permissionKeys"
+                            value={permission.key}
+                            checked={rolePermissions.includes(permission.key)}
+                            onChange={(event) => setRolePermissions((current) => event.target.checked ? [...current, permission.key] : current.filter((key) => key !== permission.key))}
+                          />
+                          <span>
+                            <strong>{permission.key}</strong>
+                            <small>{permissionDescription(permission)}</small>
+                          </span>
+                        </label>
+                      ))}
+                    </div>
                   </div>
-                </div>
-              ))}
-            </div>
-          </fieldset>
-          <button type="submit" className="primary-button" disabled={pendingOperation !== null}>Create role</button>
+                ))}
+              </div>
+            </fieldset>
+          </details>
+          <button type="submit" className="primary-button" disabled={pendingOperation !== null || rolePermissions.length === 0}>Create role</button>
         </form>
-        <form className="template-form" onSubmit={form("ASSIGN_ROLE", (f) => ({ userId: String(f.get("userId")), roleId: String(f.get("roleId")), ...scopePayload(String(f.get("scopeTarget"))) }))}><strong>Assign role</strong><p>Choose the smallest scope required. Reassigning the same role updates its scope.</p><label>User<select name="userId" required>{data.users.map((user) => <option value={user.id} key={user.id}>{user.firstName} {user.lastName} · {user.email}</option>)}</select></label><label>Role<select name="roleId" required>{data.roles.map((role) => <option value={role.id} key={role.id}>{role.name}</option>)}</select></label><label>Scope<select name="scopeTarget" required><option value="ORGANIZATION">Entire organization</option>{data.sites.map((site) => <option value={`SITE:${site.id}`} key={`site-${site.id}`}>Site · {site.name}</option>)}{data.departments.map((department) => <option value={`DEPARTMENT:${department.id}`} key={`department-${department.id}`}>Department · {department.name}</option>)}</select></label><button type="submit" className="primary-button" disabled={pendingOperation !== null}>Assign scoped role</button></form>
+        <form className="template-form" onSubmit={form("ASSIGN_ROLE", f => ({
+          userId: String(f.get("userId")), roleId: assignmentRoleId, ...scopePayload(scopeTarget),
+        }))}>
+          <strong>Assign role</strong>
+          <label>User<select name="userId" defaultValue="" required>
+            <option value="" disabled>Select a user</option>
+            {data.users.map(user => <option value={user.id} key={user.id}>{user.firstName} {user.lastName} · {user.email}</option>)}
+          </select></label>
+          <label>Role<select name="roleId" required value={assignmentRoleId} onChange={event => {
+            setAssignmentRoleId(event.target.value);
+            setAssignmentScope("");
+          }}>
+            <option value="" disabled>Select a role</option>
+            {data.roles.map(role => <option value={role.id} key={role.id}>{role.name}</option>)}
+          </select></label>
+          <label>Scope<select name="scopeTarget" required value={scopeTarget} onChange={event => setAssignmentScope(event.target.value)}>
+            {!organizationScopeOnly && <option value="" disabled>Select a scope</option>}
+            <option value="ORGANIZATION">Entire organization</option>
+            {!organizationScopeOnly && <>
+              {data.sites.map(site => <option value={`SITE:${site.id}`} key={`site-${site.id}`}>Site · {site.name}</option>)}
+              {data.departments.map(department => <option value={`DEPARTMENT:${department.id}`} key={`department-${department.id}`}>Department · {department.name}</option>)}
+            </>}
+          </select></label>
+          <p>{organizationScopeOnly ? "This role requires organization-wide scope." : "Choose the smallest scope required."}</p>
+          <button type="submit" className="primary-button" disabled={pendingOperation !== null || !assignmentRole || !scopeTarget}>Assign scoped role</button>
+        </form>
       </div>
       {section === "access" && <RecoveryAdministration users={data.users} actions={data.recoveryActions ?? []} />}
       {data.canLinkTrainingEmployees && <TrainingEmployeeLinkAdministration users={data.users} />}
-      <div className="detail-section"><h3>Existing role assignments &amp; effective access</h3><p>Review current scoped assignments before making access changes. Effective permissions are the union of assigned roles within their applicable scopes.</p>{data.users.map((user) => { const assignments = data.roleAssignments.filter((assignment) => assignment.userId === user.id); const effectivePermissions = [...new Set(assignments.flatMap((assignment) => roleById.get(assignment.roleId)?.permissions.map((item) => item.permission.key) ?? []))].sort(); return <div className="template-form" key={`access-${user.id}`}><strong>{user.firstName} {user.lastName} · {user.email}</strong><p>Status: {user.status}</p>{assignments.length === 0 ? <p>No role assignments.</p> : <div className="table-scroll"><table><thead><tr><th>Role</th><th>Scope</th><th>Assigned</th><th>Assigned by</th></tr></thead><tbody>{assignments.map((assignment) => { const assigner = assignment.assignedBy ? userById.get(assignment.assignedBy) : null; return <tr key={`${assignment.userId}-${assignment.roleId}`}><td>{roleById.get(assignment.roleId)?.name ?? "Unknown role"}</td><td>{scopeLabel(assignment)}</td><td>{new Date(assignment.assignedAt).toLocaleString()}</td><td>{assigner ? `${assigner.firstName} ${assigner.lastName}` : "System / historical"}</td></tr>; })}</tbody></table></div>}<details><summary>Effective permissions ({effectivePermissions.length})</summary>{effectivePermissions.length === 0 ? <p>No permissions granted.</p> : <ul className="qms-two-column-list effective-permission-list">
-                  {effectivePermissions.map((permission) => <li key={permission}>{permission}</li>)}
-                </ul>}</details></div>; })}</div></div>}
+      <div className="detail-section">
+        <h3>User accounts</h3>
+        <label>Find a user<input type="search" value={userSearch} onChange={(event) => setUserSearch(event.target.value)} placeholder="Name or email" /></label>
+        {visibleUsers.length === 0 && <p>{data.users.length ? "No users match your search." : "No user accounts yet."}</p>}
+        {visibleUsers.map((user) => {
+          const assignments = data.roleAssignments.filter((assignment) => assignment.userId === user.id);
+          const effectivePermissions = [...new Set(assignments.flatMap((assignment) =>
+            roleById.get(assignment.roleId)?.permissions.map((item) => item.permission.key) ?? [],
+          ))].sort();
+          const isActive = user.status === "ACTIVE";
+          const statusLabel = user.status.charAt(0) + user.status.slice(1).toLowerCase();
+          const accessAction = isActive ? "Deactivate account" : "Restore access";
+          return <details className="template-form" key={user.id}>
+            <summary><strong>{user.firstName} {user.lastName}</strong> · {statusLabel} · {user.email}</summary>
+            {user.canChangeAccess && <details key={user.status}>
+              <summary>{accessAction}</summary>
+              <form onSubmit={form("SET_USER_ACCESS_STATUS", (fields) => ({
+                userId: user.id, status: isActive ? "INACTIVE" : "ACTIVE", reason: String(fields.get("reason")),
+              }))}>
+                <p>{isActive ? "Ends current sessions and blocks sign-in." : "Restores the existing role assignments and requires a new sign-in."}</p>
+                <label>Reason<textarea name="reason" required maxLength={500} rows={2} /></label>
+                <button type="submit" className="secondary-button" disabled={pendingOperation !== null}>{accessAction}</button>
+              </form>
+            </details>}
+            {assignments.length === 0 ? <p>No role assignments.</p> : <div className="table-scroll">
+              <table>
+                <thead><tr><th>Role</th><th>Scope</th><th>Assigned</th><th>Assigned by</th></tr></thead>
+                <tbody>{assignments.map((assignment) => {
+                  const assigner = assignment.assignedBy ? userById.get(assignment.assignedBy) : null;
+                  return <tr key={assignment.roleId}>
+                    <td>{roleById.get(assignment.roleId)?.name ?? "Unknown role"}</td>
+                    <td>{scopeLabel(assignment)}</td>
+                    <td>{new Date(assignment.assignedAt).toLocaleString()}</td>
+                    <td>{assigner ? `${assigner.firstName} ${assigner.lastName}` : "System / historical"}</td>
+                  </tr>;
+                })}</tbody>
+              </table>
+            </div>}
+            <details>
+              <summary>Effective permissions ({effectivePermissions.length})</summary>
+              {effectivePermissions.length === 0 ? <p>No permissions granted.</p> : <ul className="qms-two-column-list effective-permission-list">
+                {effectivePermissions.map((permission) => <li key={permission}>{permission}</li>)}
+              </ul>}
+            </details>
+          </details>;
+        })}
+      </div></div>}
 
       {section === "memberships" && <MembershipAdministration embedded />}
 

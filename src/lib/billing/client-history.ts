@@ -1,0 +1,96 @@
+import type { NextRequest } from "next/server";
+import { z } from "zod";
+import { Prisma } from "@prisma/client";
+import { withClientBillingScope } from "./client-authorization";
+import { clientAgingBuckets } from "./client-aging-buckets";
+
+const utcDate = z.iso.date().refine(value => !value.startsWith("0000"));
+
+export const historyInput = z.object({
+ page: z.coerce.number().int().min(1).max(10000).default(1),
+ invoiceId: z.string().uuid().optional(),
+ kind: z.enum(["INVOICES", "PAYMENTS", "CREDITS"]).default("INVOICES"),
+ number: z.string().regex(/^[0-9]{1,19}$/).optional(),
+ status: z.enum(["OPEN", "PARTIAL", "PAID", "CREDITED", "SETTLED", "NO_BALANCE", "VOIDED", "OVERDUE"]).optional(),
+ currency: z.string().regex(/^[A-Z]{3}$/).optional(),
+ agingBucket: z.enum(clientAgingBuckets.map(bucket => bucket.key)).optional(),
+ start: utcDate.optional(),
+ end: utcDate.optional(),
+}).strict()
+ .refine(v => v.kind === "INVOICES" || (!v.status && !v.agingBucket && !v.currency), { message: "Filters require invoice history" })
+ .refine(v => !v.agingBucket || Boolean(v.currency), { message: "Aging filter requires a currency" })
+ .refine(v => !v.start || !v.end || v.start <= v.end, { message: "End date must be on or after start date" });
+
+function historyDateFilter(column: Prisma.Sql, { start, end }: Pick<z.infer<typeof historyInput>, "start" | "end">) {
+ return Prisma.sql`
+   ${start ? Prisma.sql`AND ${column} >= (${start}::date::timestamp AT TIME ZONE 'UTC')` : Prisma.empty}
+   ${end ? Prisma.sql`AND ${column} < ((${end}::date + 1)::timestamp AT TIME ZONE 'UTC')` : Prisma.empty}
+ `;
+}
+export type ClientInvoiceHistoryRow = {
+ id: string;
+ invoiceNumber: string;
+ currency: string;
+ baseAmountCents: number;
+ status: "ISSUED" | "VOIDED";
+ issuedAt: Date;
+ dueAt: Date;
+ voidedAt: Date | null;
+ periodStartsAt: Date;
+ periodEndsAt: Date;
+ paidCents: string;
+ creditCents: string;
+ remainingCents: string;
+ settlementStatus: string;
+ overdue: boolean;
+};
+
+export async function getClientBillingHistory(request: NextRequest, input: z.infer<typeof historyInput>) {
+ const query = historyInput.parse(input);
+ return withClientBillingScope(request, "billing.read", (tx, scope) => readClientBillingHistory(tx, scope.customerAccountId, query));
+}
+
+export async function readClientBillingHistory(
+ tx: Prisma.TransactionClient,
+ customerAccountId: string,
+ v: z.infer<typeof historyInput>,
+) {
+ const filter=Prisma.sql`i."customerAccountId"=${customerAccountId}::uuid AND i."issuedAt" IS NOT NULL AND i."status" IN ('ISSUED','VOIDED') ${v.invoiceId?Prisma.sql`AND i."id"=${v.invoiceId}::uuid`:Prisma.empty} ${v.number?Prisma.sql`AND i."invoiceNumber"::text=${v.number}`:Prisma.empty} ${v.currency ? Prisma.sql`AND i."currency" = ${v.currency}` : Prisma.empty}`;
+ const offset=(v.page-1)*50;
+ if(v.kind==="PAYMENTS"||v.kind==="CREDITS"){
+ const payment=v.kind==="PAYMENTS";
+ const transactionDate = payment ? Prisma.sql`t."receivedAt"` : Prisma.sql`t."createdAt"`;
+ const rows=await tx.$queryRaw<Array<Record<string,unknown>>>(Prisma.sql`
+ SELECT t."id",i."id" AS "invoiceId",i."invoiceNumber"::text AS "invoiceNumber",i."currency",t."amountCents",
+ ${transactionDate} AS "transactionAt",
+ ${payment?Prisma.sql`t."method"`:Prisma.sql`NULL::text`} AS "method",
+ r."createdAt" AS "reversedAt"
+ FROM ${payment?Prisma.sql`"CommercialPayment"`:Prisma.sql`"CommercialInvoiceCredit"`} t
+ JOIN "CommercialInvoice" i ON i."id"=t."invoiceId"
+ LEFT JOIN ${payment?Prisma.sql`"CommercialPaymentReversal" r ON r."paymentId"=t."id"`:Prisma.sql`"CommercialCreditReversal" r ON r."creditId"=t."id"`}
+ WHERE ${filter} ${historyDateFilter(transactionDate, v)}
+ ORDER BY "transactionAt" DESC,t."id" DESC LIMIT 51 OFFSET ${offset}
+ `);
+ return {kind:v.kind,page:v.page,rows:rows.slice(0,50),hasMore:rows.length>50};
+ }
+ const bucket = clientAgingBuckets.find(item => item.key === v.agingBucket);
+ const agingFilter = bucket ? Prisma.sql`WHERE "status" = 'ISSUED' AND remaining > 0
+   ${bucket.min === null ? Prisma.empty : Prisma.sql`AND days >= ${bucket.min}`}
+   ${bucket.max === null ? Prisma.empty : Prisma.sql`AND days <= ${bucket.max}`}` : Prisma.empty;
+ const rows=await tx.$queryRaw<ClientInvoiceHistoryRow[]>(Prisma.sql`
+ WITH invoices AS (
+ SELECT i."id",i."invoiceNumber"::text AS "invoiceNumber",i."currency",i."baseAmountCents",i."status",i."issuedAt",i."dueAt",i."voidedAt",i."periodStartsAt",i."periodEndsAt",
+ (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date - (i."dueAt" AT TIME ZONE 'UTC')::date AS days,
+ COALESCE((SELECT SUM(p."amountCents") FROM "CommercialPayment" p WHERE p."invoiceId"=i."id" AND NOT EXISTS(SELECT 1 FROM "CommercialPaymentReversal" r WHERE r."paymentId"=p."id")),0) AS paid,
+ COALESCE((SELECT SUM(c."amountCents") FROM "CommercialInvoiceCredit" c WHERE c."invoiceId"=i."id" AND NOT EXISTS(SELECT 1 FROM "CommercialCreditReversal" r WHERE r."creditId"=c."id")),0) AS credits
+ FROM "CommercialInvoice" i WHERE ${filter} ${historyDateFilter(Prisma.sql`i."issuedAt"`, v)}
+ 
+ ), balances AS (SELECT *,CASE WHEN "status"='VOIDED' THEN 0 ELSE "baseAmountCents"-paid-credits END AS remaining FROM invoices)
+ , classified AS (SELECT "id","invoiceNumber","currency","baseAmountCents","status","issuedAt","dueAt","voidedAt","periodStartsAt","periodEndsAt",
+ paid::text AS "paidCents",credits::text AS "creditCents",remaining::text AS "remainingCents",
+ CASE WHEN "status"='VOIDED' THEN 'VOIDED' WHEN remaining=0 AND credits>0 AND paid=0 THEN 'CREDITED' WHEN remaining=0 AND credits>0 THEN 'SETTLED' WHEN remaining=0 AND "baseAmountCents"=0 THEN 'NO_BALANCE' WHEN remaining=0 THEN 'PAID' WHEN paid+credits>0 THEN 'PARTIAL' ELSE 'OPEN' END AS "settlementStatus",
+ ("status"='ISSUED' AND remaining>0 AND days>0) AS overdue
+ FROM balances ${agingFilter}) SELECT * FROM classified WHERE ${v.status==="OVERDUE"?Prisma.sql`overdue=true`:v.status?Prisma.sql`"settlementStatus"=${v.status}`:Prisma.sql`true`} ORDER BY "issuedAt" DESC,"id" DESC LIMIT 51 OFFSET ${offset}
+ `);
+ return {kind:v.kind,page:v.page,rows:rows.slice(0,50),hasMore:rows.length>50};
+}
