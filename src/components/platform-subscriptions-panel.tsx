@@ -384,10 +384,25 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
 
     <article className={styles.card}>
       <h3>Customer commercial accounts</h3>
-      <CustomerBillingDashboard customers={customers} />
-      <AccountsReceivableAgingReport />
-      <QuickBooksConnectionPanel canManage={canManage} customers={customers} />
-      <CommercialInvoiceRegister canManage={canManage} />
+      <details className="workspace-disclosure">
+        <summary>Billing dashboard and accounts receivable</summary>
+        <div className="workspace-disclosure-content">
+          <CustomerBillingDashboard customers={customers} />
+          <AccountsReceivableAgingReport />
+        </div>
+      </details>
+      <details className="workspace-disclosure">
+        <summary>Invoice administration</summary>
+        <div className="workspace-disclosure-content">
+          <CommercialInvoiceRegister canManage={canManage} />
+        </div>
+      </details>
+      <details className="workspace-disclosure">
+        <summary>QuickBooks Online accounting integration</summary>
+        <div className="workspace-disclosure-content">
+          <QuickBooksConnectionPanel canManage={canManage} customers={customers} />
+        </div>
+      </details>
       <details>
         <summary>Preview contract billing schedules</summary>
         <p>Planning only. Scheduled dates are not issued invoices or payment due dates. No taxes, usage charges or payments are included.</p>
