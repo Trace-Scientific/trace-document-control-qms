@@ -66,7 +66,8 @@ export async function authenticateSession(
   const scopeByRole = new Map(scopedAssignments.map((row) => [row.roleId, row]));
 
   const grants = record.user.roles.flatMap(({ roleId, role }) => {
-    const scope = scopeByRole.get(roleId) ?? { scopeType: "ORGANIZATION" as const, scopeId: null };
+    const scope = scopeByRole.get(roleId);
+    if (!scope) return [];
     return role.permissions.map(({ permission }) => ({
       permission: permission.key,
       scopeType: scope.scopeType,

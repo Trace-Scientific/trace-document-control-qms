@@ -12,7 +12,7 @@ import { TrainingEmployeeLinkAdministration } from "./training-employee-link-adm
 
 type AdminSection = "overview" | "organization" | "access" | "memberships" | "documents" | "workflows" | "notifications" | "audit";
 type RoleAssignment = { userId: string; roleId: string; scopeType: "ORGANIZATION" | "SITE" | "DEPARTMENT"; scopeId: string | null; assignedAt: string; assignedBy: string | null };
-type AdminData = { siteAllowance?: SiteAllowance; recoveryActions?: Array<"verify" | "revoke" | "reset">; canLinkTrainingEmployees?: boolean; organization: { displayName: string; loginCode: string }; sites: Array<{ id: string; name: string; active: boolean }>; departments: Array<{ id: string; name: string; siteId: string | null }>; users: Array<{ id: string; email: string; firstName: string; lastName: string; status: string; canChangeAccess?: boolean }>; roles: Array<{ id: string; name: string; permissions: Array<{ permission: { key: string } }> }>; permissions: Array<{ key: string; description: string | null }>; documentTypes: Array<{ id: string; code: string; name: string; reviewMonths: number | null; active: boolean }>; roleAssignments: RoleAssignment[] };
+type AdminData = { siteAllowance?: SiteAllowance; recoveryActions?: Array<"verify" | "revoke" | "reset">; canLinkTrainingEmployees?: boolean; organization: { displayName: string; loginCode: string }; sites: Array<{ id: string; name: string; active: boolean }>; departments: Array<{ id: string; name: string; siteId: string | null }>; users: Array<{ id: string; email: string; firstName: string; lastName: string; status: string; canChangeAccess?: boolean; canRevokeRoles?: boolean }>; roles: Array<{ id: string; name: string; permissions: Array<{ permission: { key: string } }> }>; permissions: Array<{ key: string; description: string | null }>; documentTypes: Array<{ id: string; code: string; name: string; reviewMonths: number | null; active: boolean }>; roleAssignments: RoleAssignment[] };
 
 function permissionDescription(permission: { key: string; description: string | null }) {
   if (permission.description) return permission.description;
@@ -84,7 +84,8 @@ export function AccessAdministration() {
         ? "Role created. Choose a user in Assign role to grant access."
         : operation === "SET_USER_ACCESS_STATUS"
           ? payload.status === "ACTIVE" ? "Account access restored." : "Account deactivated and sessions ended."
-          : `Successfully completed: ${label}. The change was audited.`;
+          : operation === "REVOKE_ROLE" ? "Role removed. The change was audited."
+            : `Successfully completed: ${label}. The change was audited.`;
       setNotice(message);
       setActionFeedback({ kind: "success", message });
       try { await load(); } catch { setActionFeedback({ kind: "error", message: `The ${label} request succeeded, but the administration list could not refresh. Reload to verify.` }); }
@@ -310,14 +311,29 @@ export function AccessAdministration() {
             </details>}
             {assignments.length === 0 ? <p>No role assignments.</p> : <div className="table-scroll">
               <table>
-                <thead><tr><th>Role</th><th>Scope</th><th>Assigned</th><th>Assigned by</th></tr></thead>
+                <thead><tr><th>Role</th><th>Scope</th><th>Assigned</th><th>Assigned by</th>
+                  {user.canRevokeRoles && <th>Actions</th>}
+                </tr></thead>
                 <tbody>{assignments.map((assignment) => {
                   const assigner = assignment.assignedBy ? userById.get(assignment.assignedBy) : null;
+                  const roleName = roleById.get(assignment.roleId)?.name ?? "Unknown role";
                   return <tr key={assignment.roleId}>
-                    <td>{roleById.get(assignment.roleId)?.name ?? "Unknown role"}</td>
+                    <td>{roleName}</td>
                     <td>{scopeLabel(assignment)}</td>
                     <td>{new Date(assignment.assignedAt).toLocaleString()}</td>
                     <td>{assigner ? `${assigner.firstName} ${assigner.lastName}` : "System / historical"}</td>
+                    {user.canRevokeRoles && <td>
+                      <details key={assignment.assignedAt}>
+                        <summary aria-label={`Remove role ${roleName}`}>Remove role</summary>
+                        <form onSubmit={form("REVOKE_ROLE", fields => ({
+                          userId: user.id, roleId: assignment.roleId, expectedAssignedAt: assignment.assignedAt,
+                          reason: String(fields.get("reason")),
+                        }))}>
+                          <label>Reason<textarea name="reason" required maxLength={500} rows={2} /></label>
+                          <button type="submit" className="secondary-button" disabled={pendingOperation !== null}>Confirm removal</button>
+                        </form>
+                      </details>
+                    </td>}
                   </tr>;
                 })}</tbody>
               </table>

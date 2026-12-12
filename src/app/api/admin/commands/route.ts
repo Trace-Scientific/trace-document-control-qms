@@ -6,8 +6,9 @@ import { authenticateRequest, AuthenticationRequiredError } from "@/lib/security
 import { requireAuthorization } from "@/lib/security/authorization";
 import { requireSiteCapacity, SiteCapacityError } from "@/lib/billing/site-capacity";
 import { hashPassword } from "@/lib/security/crypto";
-import { changeUserAccessStatus, UserAccessConflict } from "@/lib/security/user-access-status";
+import { changeUserAccessStatus, lockOrganizationForAccessChange, UserAccessConflict } from "@/lib/security/user-access-status";
 import { roleUsesOnlyOrganizationScope } from "@/lib/security/tenant-role-presets";
+import { isSameOriginBrowserMutation } from "@/lib/security/browser-mutation-origin";
 
 const uuid = z.string().uuid();
 const scopeType = z.enum(["ORGANIZATION", "SITE", "DEPARTMENT"]);
@@ -21,6 +22,11 @@ const schema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("SET_USER_ACCESS_STATUS"), userId: uuid, status: z.enum(["ACTIVE", "INACTIVE"]), reason: z.string().trim().min(1).max(500) }),
   z.object({ operation: z.literal("CREATE_ROLE"), name: z.string().trim().min(2).max(100), permissionKeys: z.array(z.string().min(1)).min(1).max(100) }),
   z.object({ operation: z.literal("ASSIGN_ROLE"), userId: uuid, roleId: uuid, scopeType, scopeId: uuid.nullable() }),
+  z.object({
+    operation: z.literal("REVOKE_ROLE"), userId: uuid, roleId: uuid,
+    expectedAssignedAt: z.iso.datetime({ precision: 3 }),
+    reason: z.string().trim().min(1).max(500),
+  }),
   z.object({ operation: z.literal("CREATE_DOCUMENT_TYPE"), code: documentTypeCode, name: z.string().trim().min(2).max(120), reviewMonths }),
   z.object({ operation: z.literal("UPDATE_DOCUMENT_TYPE_REVIEW_INTERVAL"), documentTypeId: uuid, reviewMonths }),
   z.object({ operation: z.literal("SET_DOCUMENT_TYPE_ACTIVE"), documentTypeId: uuid, active: z.boolean() }),
@@ -31,6 +37,7 @@ export async function POST(request: NextRequest) {
     const context = await authenticateRequest(request);
     requireAuthorization(context, { organizationId: context.organizationId, permission: "administration.manage" });
     const input = schema.parse(await request.json());
+    if (input.operation === "REVOKE_ROLE" && !isSameOriginBrowserMutation(request)) throw new Error("Access denied");
     const result = await db.$transaction(async (tx) => {
       let entityType = "Organization", entityId = context.organizationId;
       let metadata: Record<string, unknown> = { operation: input.operation };
@@ -78,6 +85,7 @@ export async function POST(request: NextRequest) {
         if (allowed.length !== new Set(input.permissionKeys).size) throw new Error("Unknown permission");
         const row = await tx.role.create({ data: { organizationId: context.organizationId, name: input.name, permissions: { create: allowed.map((permission) => ({ permissionId: permission.id })) } } }); entityType = "Role"; entityId = row.id; metadata = { ...metadata, name: row.name, permissions: allowed.map((permission) => permission.key).sort() };
       } else if (input.operation === "ASSIGN_ROLE") {
+        await lockOrganizationForAccessChange(tx, context);
         const [user, role] = await Promise.all([
           tx.user.findFirst({
             where: { id: input.userId, organizationId: context.organizationId },
@@ -101,11 +109,26 @@ export async function POST(request: NextRequest) {
         }
         await tx.$executeRaw(Prisma.sql`
           INSERT INTO "UserRole" ("organizationId","userId","roleId","assignedAt","assignedBy","scopeType","scopeId")
-          VALUES (${context.organizationId}::uuid,${user.id}::uuid,${role.id}::uuid,CURRENT_TIMESTAMP,${context.userId}::uuid,${input.scopeType},${input.scopeId}::uuid)
+          VALUES (${context.organizationId}::uuid,${user.id}::uuid,${role.id}::uuid,clock_timestamp(),${context.userId}::uuid,${input.scopeType},${input.scopeId}::uuid)
           ON CONFLICT ("organizationId","userId","roleId") DO UPDATE
-          SET "assignedAt"=CURRENT_TIMESTAMP,"assignedBy"=EXCLUDED."assignedBy","scopeType"=EXCLUDED."scopeType","scopeId"=EXCLUDED."scopeId"
+          SET "assignedAt"=GREATEST(EXCLUDED."assignedAt", "UserRole"."assignedAt" + interval '1 millisecond'),
+            "assignedBy"=EXCLUDED."assignedBy","scopeType"=EXCLUDED."scopeType","scopeId"=EXCLUDED."scopeId"
         `);
         entityType = "UserRole"; entityId = user.id; metadata = { ...metadata, roleId: role.id, scopeType: input.scopeType, scopeId: input.scopeId };
+      } else if (input.operation === "REVOKE_ROLE") {
+        if (context.userId === input.userId) throw new UserAccessConflict("Ask another administrator to remove your role.");
+        await lockOrganizationForAccessChange(tx, context);
+        const [removed] = await tx.$queryRaw<Array<{ scopeType: string; scopeId: string | null; assignedBy: string | null }>>`
+          DELETE FROM "UserRole" ur
+          WHERE ur."organizationId"=${context.organizationId}::uuid AND ur."userId"=${input.userId}::uuid
+            AND ur."roleId"=${input.roleId}::uuid AND ur."assignedAt"=${input.expectedAssignedAt}::timestamptz
+            AND NOT EXISTS (SELECT 1 FROM "PlatformIdentity" pi WHERE pi."sourceUserId"=ur."userId")
+          RETURNING ur."scopeType", ur."scopeId", ur."assignedBy"
+        `;
+        if (!removed) throw new UserAccessConflict("The role assignment is unavailable or has changed. Refresh Users & access and review it.");
+        entityType = "UserRole";
+        entityId = input.userId;
+        metadata = { ...metadata, roleId: input.roleId, assignedAt: input.expectedAssignedAt, ...removed };
       } else if (input.operation === "CREATE_DOCUMENT_TYPE") {
         const duplicate = await tx.documentType.findFirst({ where: { organizationId: context.organizationId, OR: [{ code: input.code }, { name: { equals: input.name, mode: "insensitive" } }] }, select: { id: true } });
         if (duplicate) throw new Error("Document type already exists");
@@ -122,7 +145,8 @@ export async function POST(request: NextRequest) {
         const updated = await tx.documentType.update({ where: { id: row.id }, data: { active: input.active } });
         entityType = "DocumentType"; entityId = updated.id; metadata = { ...metadata, code: updated.code, name: updated.name, active: updated.active };
       }
-      await tx.auditEvent.create({ data: { organizationId: context.organizationId, actorUserId: context.userId, action: input.operation, entityType, entityId, metadata: metadata as Prisma.InputJsonValue } });
+      await tx.auditEvent.create({ data: { organizationId: context.organizationId, actorUserId: context.userId, action: input.operation, entityType, entityId,
+        reason: input.operation === "REVOKE_ROLE" ? input.reason : undefined, metadata: metadata as Prisma.InputJsonValue } });
       return { entityType, entityId };
     });
     return NextResponse.json({ data: result }, { status: 201 });

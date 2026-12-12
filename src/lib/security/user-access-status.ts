@@ -4,15 +4,11 @@ import { SubscriptionConflictError } from "@/lib/platform/subscriptions";
 
 export class UserAccessConflict extends Error {}
 
-export async function changeUserAccessStatus(
+export async function lockOrganizationForAccessChange(
   tx: Prisma.TransactionClient,
   actor: { organizationId: string; userId: string },
-  input: { userId: string; status: "ACTIVE" | "INACTIVE"; reason: string },
 ) {
   const { organizationId } = actor;
-  const subject = { organizationId, userId: input.userId };
-  if (actor.userId === input.userId) throw new UserAccessConflict("Ask another administrator to change your account access.");
-
   // Serialize with other seat and access changes while allowing sign-in records to reference the organization.
   await tx.$queryRaw`SELECT "id" FROM "Organization" WHERE "id"=${organizationId}::uuid FOR NO KEY UPDATE`;
   const grants = await tx.$queryRaw<Array<{ id: string }>>`
@@ -26,6 +22,18 @@ export async function changeUserAccessStatus(
     LIMIT 1
   `;
   if (!grants.length) throw new Error("Access denied");
+}
+
+export async function changeUserAccessStatus(
+  tx: Prisma.TransactionClient,
+  actor: { organizationId: string; userId: string },
+  input: { userId: string; status: "ACTIVE" | "INACTIVE"; reason: string },
+) {
+  const { organizationId } = actor;
+  const subject = { organizationId, userId: input.userId };
+  if (actor.userId === input.userId) throw new UserAccessConflict("Ask another administrator to change your account access.");
+
+  await lockOrganizationForAccessChange(tx, actor);
 
   const [user] = await tx.$queryRaw<Array<{
     status: string;

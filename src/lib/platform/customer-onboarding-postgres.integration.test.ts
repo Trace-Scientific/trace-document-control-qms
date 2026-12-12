@@ -10,8 +10,9 @@ import { GET as listManagementReviews } from "@/app/api/audits/management-review
 import { GET as clientBilling } from "@/app/api/billing/subscription/route";
 import { GET as billingOverview } from "@/app/api/billing/overview/route";
 import { GET as billingPaymentSettings } from "@/app/api/billing/payment/route";
+import { GET as readAdministration } from "@/app/api/admin/route";
 import { POST as administer } from "@/app/api/admin/commands/route";
-import { PUT as saveBillingContacts } from "@/app/api/billing/contacts/route";
+import { GET as readBillingContacts, PUT as saveBillingContacts } from "@/app/api/billing/contacts/route";
 import { POST as submitQaPlan } from "@/app/api/qa/plans/route";
 import { GET as readQaPlan } from "@/app/api/qa/plans/[planId]/route";
 import { POST as createQaIndicator } from "@/app/api/qa/plans/[planId]/indicators/route";
@@ -348,6 +349,39 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
     expect((await billingPaymentSettings(request("/api/billing/payment", delegateSession))).status).toBe(403);
     await assignRole(billingViewer);
     expect((await clientBilling(request("/api/billing/subscription", delegateSession))).status).toBe(200);
+
+    const loadAssignments = async () => {
+      const state = await dataFrom<{
+        roleAssignments: { userId: string; roleId: string; assignedAt: string }[];
+      }>(await readAdministration(request("/api/admin", administratorSession)), 200);
+      return state.roleAssignments;
+    };
+    const initialAssignments = await loadAssignments();
+    const originalBillingAssignment = initialAssignments.find(row => row.userId === delegateId && row.roleId === billingViewer)!;
+    const removal = {
+      operation: "REVOKE_ROLE", userId: delegateId, roleId: billingViewer,
+      expectedAssignedAt: originalBillingAssignment.assignedAt, reason: "Billing review assignment completed",
+    };
+    expect((await administer(request("/api/admin/commands", delegateSession, removal))).status).toBe(403);
+    await assignRole(billingViewer);
+    const refreshedAssignments = await loadAssignments();
+    const currentBillingAssignment = refreshedAssignments.find(row => row.userId === delegateId && row.roleId === billingViewer)!;
+    expect(currentBillingAssignment.assignedAt).not.toBe(removal.expectedAssignedAt);
+    expect((await adminCommand(removal)).status).toBe(409);
+    expect((await clientBilling(request("/api/billing/subscription", delegateSession))).status).toBe(200);
+    const currentRemoval = { ...removal, expectedAssignedAt: currentBillingAssignment.assignedAt };
+    const results = await Promise.all([adminCommand(currentRemoval), adminCommand(currentRemoval)]);
+    expect(results.map(response => response.status).sort()).toEqual([201, 409]);
+    expect((await clientBilling(request("/api/billing/subscription", delegateSession))).status).toBe(403);
+    expect(await dataFrom(await readBillingContacts(request("/api/billing/contacts", delegateSession)), 200))
+      .toMatchObject({ contacts, version: 1 });
+    const audits = await db.auditEvent.findMany({
+      where: { organizationId: linkedOrganization.id, action: "REVOKE_ROLE", entityId: delegateId },
+    });
+    expect(audits).toMatchObject([{
+      reason: removal.reason, entityType: "UserRole",
+      metadata: { roleId: billingViewer, assignedAt: currentRemoval.expectedAssignedAt, scopeType: "ORGANIZATION", scopeId: null },
+    }]);
 
     const qaPath = "/api/qa/plans";
     const qaApprover = await createPreset("QA Plan Approver");

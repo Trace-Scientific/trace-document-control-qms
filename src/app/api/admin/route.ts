@@ -51,11 +51,14 @@ export async function GET(request: NextRequest) {
       `,
     ]);
     const protectedIds = new Set(protectedUsers.map(({ id }) => id));
-    const accounts = users.map(user => ({
-      ...user,
-      canChangeAccess: user.id !== context.userId && !protectedIds.has(user.id) &&
-        (user.status === "ACTIVE" || user.status === "INACTIVE"),
-    }));
+    const accounts = users.map(user => {
+      const canRevokeRoles = user.id !== context.userId && !protectedIds.has(user.id);
+      return {
+        ...user,
+        canRevokeRoles,
+        canChangeAccess: canRevokeRoles && (user.status === "ACTIVE" || user.status === "INACTIVE"),
+      };
+    });
     return NextResponse.json({ data: { organization, sites, departments, users: accounts, roles, permissions, documentTypes, roleAssignments, siteAllowance, canLinkTrainingEmployees, recoveryActions } }, responseOptions);
   } catch (error) {
     if (error instanceof AuthenticationRequiredError) return NextResponse.json({ error: "Authentication required" }, { status: 401, ...responseOptions });
