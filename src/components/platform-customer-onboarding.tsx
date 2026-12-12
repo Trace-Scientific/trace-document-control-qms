@@ -18,9 +18,13 @@ const subscriptionLabels = {
   NONE: "Choose a plan in Subscriptions & entitlements",
 };
 
-export function PlatformCustomerOnboarding({ customerId, onOpenSubscriptions }: {
+export function PlatformCustomerOnboarding({ customerId, onOpenSubscriptions, actionsDisabled, onEditProfile, onProvision, onEnrollment }: {
   customerId: string;
   onOpenSubscriptions?: () => void;
+  actionsDisabled?: boolean;
+  onEditProfile?: () => void;
+  onProvision?: () => void;
+  onEnrollment?: () => void;
 }) {
   const [progress, setProgress] = useState<CustomerOnboardingProgress | null>(null);
   const [loading, setLoading] = useState(false);
@@ -50,11 +54,11 @@ export function PlatformCustomerOnboarding({ customerId, onOpenSubscriptions }: 
     {loading && <p role="status">Loading onboarding status…</p>}
     {error && <p role="alert">Onboarding status could not be loaded.</p>}
     {!loading && !error && progress && <ol>
-      <li><strong>Contract date</strong> · {progress.contractDateRecorded ? "Recorded" : "Enter the date in the commercial profile"}</li>
+      <li><strong>Contract date</strong> · {progress.contractDateRecorded ? "Recorded" : "Enter the date in the commercial profile"} {!progress.contractDateRecorded&&onEditProfile&&<button type="button" disabled={actionsDisabled} onClick={onEditProfile}>Record contract date</button>}</li>
       <li><strong>Laboratory</strong> · {progress.laboratoryActive === null
-        ? "Create or link a laboratory" : progress.laboratoryActive ? "Active" : "Linked, awaiting activation"}</li>
+        ? "Create or link a laboratory" : progress.laboratoryActive ? "Active" : "Linked, awaiting activation"} {progress.laboratoryActive===null&&onProvision&&<button type="button" disabled={actionsDisabled} onClick={onProvision}>Create laboratory</button>}</li>
       <li><strong>Administrator enrollment</strong> · {progress.administratorEnrollment
-        ? enrollmentLabels[progress.administratorEnrollment] : "No invitation recorded"}</li>
+        ? enrollmentLabels[progress.administratorEnrollment] : "No invitation recorded"} {progress.administratorEnrollment!=="COMPLETED"&&onEnrollment&&<button type="button" disabled={actionsDisabled} onClick={onEnrollment}>Manage administrator enrollment</button>}</li>
       {progress.subscription && <li>
         <strong>Subscription</strong> · {subscriptionLabels[progress.subscription]}
         {progress.fullUserCapacity && <p>
@@ -65,7 +69,7 @@ export function PlatformCustomerOnboarding({ customerId, onOpenSubscriptions }: 
           {progress.fullUserCapacity.allowance !== null && progress.fullUserCapacity.occupied > progress.fullUserCapacity.allowance &&
             <strong> · Above allowance</strong>}
         </p>}
-        {onOpenSubscriptions && <button type="button" onClick={onOpenSubscriptions}>Open customer subscriptions</button>}
+        {onOpenSubscriptions && <button type="button" disabled={actionsDisabled} onClick={onOpenSubscriptions}>Open customer subscriptions</button>}
       </li>}
       <li><strong>Customer status</strong> · {progress.customerStatus.replaceAll("_", " ").toLowerCase()}</li>
       <li><strong>Laboratory sign-in</strong> · {progress.laboratorySignInRecorded ? "Recorded" : "Awaiting first sign-in"}</li>
