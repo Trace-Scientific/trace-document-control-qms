@@ -82,6 +82,17 @@ export class HelpContentService {
     `);
   }
 
+  async listPublishedArticleSlugs(slugs: readonly string[]) {
+    if (!slugs.length) return new Set<string>();
+    const rows = await db.$queryRaw<Array<{ slug: string }>>(Prisma.sql`
+      SELECT ha."slug"
+      FROM "HelpArticle" ha
+      INNER JOIN "HelpArticleRevision" har ON har."id" = ha."publishedRevisionId"
+      WHERE ha."status" = 'PUBLISHED' AND ha."slug" IN (${Prisma.join(slugs)})
+    `);
+    return new Set(rows.map(row => row.slug));
+  }
+
   async getPublishedArticle(slug: string) {
     const rows = await db.$queryRaw<PublishedHelpArticleRow[]>(Prisma.sql`
       SELECT ha."id", ha."slug", ha."title", ha."summary", hc."code" AS "categoryCode", hc."name" AS "categoryName",

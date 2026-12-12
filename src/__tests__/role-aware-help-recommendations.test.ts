@@ -30,6 +30,17 @@ describe("role-aware Help recommendations", () => {
     expect(rows[0]?.key).toBe("training");
   });
 
+  it("recommends billing guidance by organization-wide billing responsibility", () => {
+    const reader = helpRecommendations(context(["billing.read", "document.read"]), "billing");
+    expect(reader.map(row => row.key)).toEqual(["billing", "documents"]);
+    expect(helpRecommendations(context(["billing.contacts.manage"]), "billing").map(row => row.key)).toEqual(["billing-contacts"]);
+    const siteOnly = {
+      ...context([]),
+      grants: [{ permission: "billing.read", scopeType: "SITE" as const, scopeId: "00000000-0000-0000-0000-000000000003" }],
+    };
+    expect(helpRecommendations(siteOnly, "billing")).toEqual([]);
+  });
+
   it("does not infer access for inactive users", () => {
     const inactive = { ...context(["document.read"]), userState: "SUSPENDED" as const };
     expect(helpRecommendations(inactive, "documents")).toEqual([]);

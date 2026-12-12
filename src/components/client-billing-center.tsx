@@ -14,6 +14,13 @@ const sections = [
   ["subscription", "Subscription"], ["settings", "Settings"],
 ] as const;
 type BillingSection = typeof sections[number][0];
+const billingHelp: Record<BillingSection, string> = {
+ overview: "Select a past-due amount or an aging range to see the matching invoices.",
+ history: "Select an invoice number to see its balance and documents. The CSV includes every row matching the applied filters.",
+ statements: "Choose a period to see opening, closing, and running balances. Reversals appear as separate transactions.",
+ subscription: "Review your plan, licensed modules, account capacity, and renewal information.",
+ settings: "The settings shown here depend on your billing permissions and account configuration.",
+};
 type Balance={currency:string;outstandingCents:string;overdueCents:string;netPaidCents:string;ytdNetPaidCents:string;netCreditCents:string;currentCents:string;days1to30Cents:string;days31to60Cents:string;days61to90Cents:string;days91to120Cents:string;over120Cents:string};
 type Entry={id:string;invoiceId?:string;invoiceNumber:string;currency:string;baseAmountCents?:number;amountCents?:number;remainingCents?:string;settlementStatus?:string;overdue?:boolean;issuedAt?:string;dueAt?:string;transactionAt?:string;reversedAt?:string|null};
 type History={rows:Entry[];hasMore:boolean};
@@ -180,6 +187,15 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
          showSection(value);
        }}>{value === "settings" ? settingsLabel : label}</button>)}
    </nav>}
+   {availableSections.length > 0 && <details className="workspace-disclosure">
+     <summary>Billing help</summary>
+     <div className="workspace-disclosure-content">
+       <p>{selectedInvoice ? "Use the invoice balance to reconcile the net payments and credits. Open the activity lists for the individual entries." : billingHelp[section]}</p>
+       <a href={section === "settings" ? "/help?context=billing&article=billing-contacts-and-access" : "/help?context=billing"}>
+         Open billing Help Center
+       </a>
+     </div>
+   </details>}
    {canRead && selectedInvoice && <ClientInvoiceDetail key={selectedInvoice.id}
      invoiceId={selectedInvoice.id} invoiceNumber={selectedInvoice.number}
      returnLabel={section === "statements" ? "Back to statement" : "Back to financial history"}

@@ -18,14 +18,15 @@ const mappings=[
   ["quality","quality-events"],
   ["laboratory","equipment-operations"],
   ["reporting","governed-reporting"],
+  ["billing","billing-and-subscriptions"],
 ] as const;
 
 describe("contextual help deep links",()=>{
   it("maps every major supported workspace to a reviewed launch article",()=>{
-    for(const [context,slug] of mappings){
+    for(const [,slug] of mappings){
       expect(center).toContain(`articleSlug: "${slug}"`);
       expect(recs).toContain(`articleSlug:"${slug}"`);
-      expect(baseline).toContain(`slug:"${slug}"`);
+      expect(baseline.replaceAll(/\s+/g, "")).toContain(`slug:"${slug}"`);
     }
   });
 

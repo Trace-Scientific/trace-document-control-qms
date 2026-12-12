@@ -21,7 +21,10 @@ const contextualSearch: Record<string, { label: string; query: string; articleSl
   quality: { label: "Quality", query: "quality event CAPA", articleSlug: "quality-events" },
   laboratory: { label: "Laboratory operations", query: "laboratory equipment validation calibration", articleSlug: "equipment-operations" },
   reporting: { label: "Reporting & analytics", query: "reporting export", articleSlug: "governed-reporting" },
+  billing: { label: "Billing & subscription", query: "billing", articleSlug: "billing-and-subscriptions" },
 };
+
+class PublishedArticleUnavailable extends Error {}
 
 export function HelpCenter() {
   const [tab, setTab] = useState<"articles" | "manuals" | "support" | "history">("articles");
@@ -50,14 +53,18 @@ export function HelpCenter() {
     void Promise.resolve().then(() => {
       const params = new URLSearchParams(window.location.search);
       const rawContext = params.get("context") ?? "help";
-      const context = contextualSearch[rawContext];
+      const context = Object.hasOwn(contextualSearch, rawContext) ? contextualSearch[rawContext] : undefined;
       setPageContext(context ? rawContext : "help");
       const initialQuery = params.get("query")?.trim() || context?.query || "";
       const directArticle = params.get("article")?.trim() || context?.articleSlug || "";
       if (context) setContextLabel(context.label);
       if (initialQuery) setQuery(initialQuery);
       void loadArticles(initialQuery).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Help articles could not be loaded."));
-      if (directArticle) void openArticle(directArticle).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Contextual Help article could not be loaded."));
+      if (directArticle) void openArticle(directArticle).catch((reason: unknown) => {
+        if (!(reason instanceof PublishedArticleUnavailable)) {
+          setError(reason instanceof Error ? reason.message : "Contextual Help article could not be loaded.");
+        }
+      });
       void fetch(`/api/help/recommendations?context=${encodeURIComponent(context ? rawContext : "help")}`, { cache: "no-store" })
         .then(async (response) => {
           if (!response.ok) throw new Error("Role-aware Help recommendations could not be loaded.");
@@ -117,6 +124,7 @@ export function HelpCenter() {
   async function openArticle(slug: string) {
     setError(null);
     const response = await fetch(`/api/help/articles/${encodeURIComponent(slug)}`, { cache: "no-store" });
+    if (response.status === 404) throw new PublishedArticleUnavailable("This Help article is unavailable.");
     if (!response.ok) throw new Error("Help article could not be loaded.");
     const payload = await response.json() as { data: ArticleDetail };
     setArticle(payload.data);
@@ -139,7 +147,9 @@ export function HelpCenter() {
           <p className={styles.muted}>Search published operational guidance or open a controlled user-manual release.</p>
           {contextLabel ? <p className={styles.context}>Showing guidance for: <strong>{contextLabel}</strong></p> : null}
         </div>
-        <Link className={styles.back} href="/">Return to QMS</Link>
+        <Link className={styles.back} href={pageContext === "billing" ? "/billing" : "/"}>
+          {pageContext === "billing" ? "Return to billing" : "Return to QMS"}
+        </Link>
       </header>
 
       <div className={styles.tabs} role="tablist" aria-label="Help Center content">

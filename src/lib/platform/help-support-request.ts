@@ -10,7 +10,7 @@ export type HelpSupportPriority = (typeof HELP_SUPPORT_PRIORITIES)[number];
 export type HelpSupportRequestRecord = { id: string; status: "OPEN" | "ACKNOWLEDGED" | "CLOSED"; submittedAt: Date };
 export type HelpSupportRequestHistoryRecord = HelpSupportRequestRecord & { subject: string; category: HelpSupportCategory; priority: HelpSupportPriority; acknowledgedAt: Date | null; closedAt: Date | null };
 
-const SAFE_PAGE_CONTEXTS = new Set(["documents","review-queue","administration","records","personnel","training","quality","laboratory","reporting","help"]);
+const SAFE_PAGE_CONTEXTS = new Set(["documents","review-queue","administration","records","personnel","training","quality","laboratory","reporting","billing","help"]);
 
 function boundedText(value: string | undefined | null, max: number) {
   const normalized = value?.trim() || "";

@@ -18,6 +18,10 @@ import { GET as download } from "@/app/api/billing/download/route";
 import { GET as platformAging } from "@/app/api/platform/invoices/aging/route";
 import { GET as overview } from "@/app/api/billing/overview/route";
 import { GET as statementPreview } from "@/app/api/billing/statement/route";
+import { GET as recommendedHelp } from "@/app/api/help/recommendations/route";
+import { GET as publishedHelp } from "@/app/api/help/articles/[slug]/route";
+import { HelpContentService } from "./help-content";
+import { ReviewedHelpBaselineService } from "./reviewed-help-baseline-service";
 import { GET as clientHistory } from "@/app/api/billing/history/route";
 import { GET as exportBillingHistory } from "@/app/api/billing/history/export/route";
 import { GET as clientInvoice } from "@/app/api/billing/invoices/[invoiceId]/route";
@@ -177,6 +181,43 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     });
   });
   afterAll(() => db.$disconnect());
+
+  it("shows billing Help recommendations only after the corresponding draft is published", async () => {
+    const { customerAccountId } = await customer();
+    const editor = await platformActor("help-editor", ["platform.help.manage"]);
+    const billingReader = labActors.get(customerAccountId)!;
+    const context = {
+      ...billingReader, userState: "ACTIVE" as const,
+      grants: [
+        { permission: "billing.read", scopeType: "ORGANIZATION" as const, scopeId: null },
+        { permission: "billing.contacts.manage", scopeType: "ORGANIZATION" as const, scopeId: null },
+      ],
+    };
+    await new ReviewedHelpBaselineService().assemble(editor, reason);
+    const slug = "billing-and-subscriptions";
+    const helpRoute = () => publishedHelp(req("/help/articles/" + slug, customerAccountId), { params: Promise.resolve({ slug }) });
+    const recommendations = () => {
+      vi.mocked(authenticateRequest).mockResolvedValueOnce(context);
+      return recommendedHelp(req("/help/recommendations?context=billing", customerAccountId));
+    };
+    expect((await helpRoute()).status).toBe(404);
+    expect(await data(await recommendations(), 200)).toEqual([]);
+
+    const [article] = await db.$queryRaw<{ id: string; revisionId: string; lockVersion: number }[]>`
+      SELECT ha."id",ha."lockVersion",har."id" AS "revisionId"
+      FROM "HelpArticle" ha JOIN "HelpArticleRevision" har ON har."articleId"=ha."id"
+      WHERE ha."slug"=${slug} ORDER BY har."revisionNumber" DESC LIMIT 1
+    `;
+    await new HelpContentService().publishArticleRevision(editor, {
+      articleId: article.id, revisionId: article.revisionId, expectedLockVersion: article.lockVersion, reason,
+    });
+    const response = await recommendations();
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(await data(response, 200)).toMatchObject([{ key: "billing", articleSlug: slug }]);
+    expect(await data(await helpRoute(), 200)).toMatchObject({
+      slug, body: expect.stringContaining("The history CSV includes all rows matching the applied filters"),
+    });
+  });
 
   it("registers synthetic sandbox credentials and records tax setup in the connection history", async () => {
     vi.stubEnv("QBO_SANDBOX_AUTHORIZATION_ENABLED", "true");

@@ -107,7 +107,7 @@ The equipment workspace may display counts such as active equipment, active comp
   {
     sectionCode: "UM-11",
     title: "Reporting and analytics",
-    changeSummary: "Initial launch operating guidance.",
+    changeSummary: "Adds billing history, statement, and reconciliation guidance.",
     body: `Reporting workspace
 Use Reporting & analytics to run governed reports from approved server-backed report definitions.
 
@@ -127,12 +127,19 @@ Export
 Where export is permitted, use the export control associated with a finalized report. Exported data must be handled according to applicable organizational procedures and data-protection requirements.
 
 Interpretation
-Counts and analytics shown by the system are derived from current governed data and configured report sources. Users remain responsible for applying appropriate organizational review and interpretation before acting on exported information.`,
+Counts and analytics shown by the system are derived from current governed data and configured report sources. Users remain responsible for applying appropriate organizational review and interpretation before acting on exported information.
+
+Billing reconciliation
+Authorized users open Billing & subscription to view their account balances and aging by currency. The due date is evaluated in UTC. Select a past-due amount or an aging bucket to find the relevant invoices. Select an invoice to review its balance, net payments and credits, or download the invoice and related evidence.
+
+Financial history CSV exports include all matching records up to 10,000 rows. Narrow the applied filters when needed. Payment and credit records retain their original amounts and show zero net amount after reversal.
+
+Statements show opening and closing balances and chronological posted transactions by UTC effective date. Reversals appear as separate transactions. Current receipt and credit memo links can show reversals recorded after the statement period. Use Full statement CSV for up to 10,000 transactions, or shorten the period.`,
   },
   {
     sectionCode: "UM-12",
     title: "Administration and configuration",
-    changeSummary: "Initial launch operating guidance.",
+    changeSummary: "Adds billing access and contact management guidance.",
     body: `Administration
 Administration is divided into focused workspaces including Overview, Organization, Users & access, Memberships, Document configuration, Workflow templates, Notifications, and Audit trail as available to the user's permissions.
 
@@ -155,7 +162,13 @@ Notifications
 Use notification administration to inspect delivery failures and governed recovery actions. See UM-13.
 
 Audit trail
-Use the audit-trail workspace to review recorded governed actions within the permissions provided. Audit information is evidence of system activity and must not be altered outside supported controls.`,
+Use the audit-trail workspace to review recorded governed actions within the permissions provided. Audit information is evidence of system activity and must not be altered outside supported controls.
+
+Billing access
+A linked active customer account and organization-wide billing permission are required to open Billing & subscription. Give Billing Viewer to authorized financial readers and Billing Contact Manager to users who maintain contacts. Users may hold both roles when their responsibilities require them.
+
+Billing contacts
+Authorized users save contact updates in the billing workspace. If another user saves a change first, review the current contacts before applying the draft again. Payment settings reflects availability for your customer account.`,
   },
   {
     sectionCode: "UM-13",
