@@ -15,6 +15,8 @@ import { GET as readCapacity, PATCH as updateCapacity } from "@/app/api/platform
 import { POST as administer } from "@/app/api/admin/commands/route";
 import { PATCH as bulkClassify } from "@/app/api/platform/customers/[customerAccountId]/licenses/bulk/route";
 import { GET as download } from "@/app/api/billing/download/route";
+import { GET as platformInvoiceRegister } from "@/app/api/platform/invoices/route";
+import { receivablesAgingColumns } from "./receivables-aging";
 import { GET as platformAging } from "@/app/api/platform/invoices/aging/route";
 import { GET as overview } from "@/app/api/billing/overview/route";
 import { GET as statementPreview } from "@/app/api/billing/statement/route";
@@ -1298,6 +1300,68 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     }]);
   });
 
+  it("drills into platform aging buckets using UTC days and live outstanding balances", async () => {
+    const { customerAccountId, planVersionId } = await customer();
+    const other = await customer();
+    const historicalSubscription = randomUUID();
+    await db.$executeRaw`
+      INSERT INTO "Subscription" ("id","customerAccountId","planVersionId","status","startsAt","endsAt")
+      VALUES (${historicalSubscription}::uuid,${customerAccountId}::uuid,${planVersionId}::uuid,'ACTIVE',${month(-36)},${month(-20)})
+    `;
+    const cases = [
+      { age: -2, bucket: "CURRENT" }, { age: 0, bucket: "CURRENT" },
+      { age: 1, bucket: "DAYS_1_30" }, { age: 30, bucket: "DAYS_1_30" },
+      { age: 31, bucket: "DAYS_31_60" }, { age: 60, bucket: "DAYS_31_60" },
+      { age: 61, bucket: "DAYS_61_90" }, { age: 90, bucket: "DAYS_61_90" },
+      { age: 91, bucket: "DAYS_91_120" }, { age: 120, bucket: "DAYS_91_120" },
+      { age: 121, bucket: "OVER_120" }, { age: 500, bucket: "OVER_120" },
+    ].map((entry) => ({ ...entry, id: randomUUID() }));
+    for (const [index, entry] of cases.entries()) {
+      await db.$executeRaw`
+        INSERT INTO "CommercialInvoice" ("id","subscriptionId","customerAccountId","periodStartsAt","periodEndsAt",
+          "currency","baseAmountCents","createdByIdentityId","reason")
+        VALUES (${entry.id}::uuid,${historicalSubscription}::uuid,${customerAccountId}::uuid,${month(-36 + index)},${month(-35 + index)},
+          'USD',10000,${reviewer.platformIdentityId}::uuid,${reason})
+      `;
+      await db.$executeRaw`
+        UPDATE "CommercialInvoice" SET "status"='ISSUED',
+          "issuedAt"=now()-interval '600 days',
+          "dueAt"=(((CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date - ${entry.age}::int)::timestamp AT TIME ZONE 'UTC')
+        WHERE "id"=${entry.id}::uuid
+      `;
+    }
+    const recentlyOverdue = cases[2].id;
+    const credit = await service.recordInvoiceCredit(reviewer, {
+      invoiceId: recentlyOverdue, amountCents: 10000, reference: "aging-settlement", reason,
+    });
+    const scope = `customerAccountId=${customerAccountId}&currency=USD`;
+    type RegisterRow = { id: string; isOverdue: boolean; baseAmountCents: number; paidCents: number; creditCents: number };
+    const register = (query: string, actor = "viewer") =>
+      platformInvoiceRegister(req("/api/platform/invoices?" + query, actor));
+    const bucketRows = (bucket: string) =>
+      register(scope + "&agingBucket=" + bucket).then((response) => data<RegisterRow[]>(response, 200));
+    expect(await bucketRows("DAYS_1_30")).toMatchObject([{ id: cases[3].id, isOverdue: true }]);
+    await service.reverseInvoiceCredit(reviewer, { creditId: credit.id, reason });
+    expect((await register(scope + "&agingBucket=CURRENT")).headers.get("cache-control")).toBe("private, no-store");
+    expect((await register(scope + "&agingBucket=CURRENT", "customer-viewer")).status).toBe(403);
+    expect((await register(scope + "&agingBucket=CURRENT", customerAccountId)).status).toBe(401);
+    expect((await register("currency=USD&agingBucket=CURRENT")).status).toBe(422);
+    expect((await register(scope + "&agingBucket=UNKNOWN")).status).toBe(422);
+    expect(await data(await register(`customerAccountId=${other.customerAccountId}&currency=USD&agingBucket=TOTAL`), 200)).toEqual([]);
+    expect(await data(await register(`customerAccountId=${customerAccountId}&currency=EUR&agingBucket=TOTAL`), 200)).toEqual([]);
+
+    const { rows: [summary] } = await service.accountsReceivableAging(reviewer, customerAccountId);
+    for (const [amount, , bucket] of receivablesAgingColumns) {
+      const invoices = await bucketRows(bucket);
+      const matching = cases.filter((entry) => bucket === "TOTAL" || entry.bucket === bucket);
+      expect(invoices.map(({ id }) => id)).toEqual(matching.toReversed().map(({ id }) => id));
+      const currentBalance = invoices.reduce((sum, row) => sum + row.baseAmountCents - row.paidCents - row.creditCents, 0);
+      expect(String(currentBalance)).toBe(summary[amount]);
+      const ages = new Map<string, number>(matching.map(({ id, age }) => [id, age]));
+      expect(invoices.every((row) => row.isOverdue === (ages.get(row.id)! > 0))).toBe(true);
+    }
+  });
+
   it("reconciles current and overdue balances by currency and authorizes direct downloads", async () => {
     const { customerAccountId, subscriptionId, planVersionId } = await customer();
     const other = await customer();
@@ -1353,6 +1417,13 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       { currency: "EUR", invoiceCount: "1", outstandingCents: "20000", currentCents: "0", days31to60Cents: "20000" },
       { currency: "USD", invoiceCount: "1", outstandingCents: "35000", currentCents: "35000", netPaidCents: "11000", netCreditCents: "4000" },
     ]);
+    const registerUrl = `/api/platform/invoices?customerAccountId=${customerAccountId}`;
+    expect(await data(await platformInvoiceRegister(req(registerUrl + "&currency=USD&agingBucket=CURRENT", "viewer")), 200))
+      .toMatchObject([{ id: usd.id, paidCents: 11000, creditCents: 4000, isOverdue: false }]);
+    const draftSearch = await data<{ id: string; status: string; isOverdue: boolean }[]>(await platformInvoiceRegister(req(
+      registerUrl + "&search=" + encodeURIComponent(draft.invoiceNumber), "viewer",
+    )), 200);
+    expect(draftSearch).toEqual([expect.objectContaining({ id: draft.id, status: "DRAFT", isOverdue: false })]);
     const invoiceDetail = (invoiceId: string, actor?: string) =>
       clientInvoice(req(`/invoices/${invoiceId}`, actor), { params: Promise.resolve({ invoiceId }) });
     const invoiceResponse = await invoiceDetail(usd.id, customerAccountId);

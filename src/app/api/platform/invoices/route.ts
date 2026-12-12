@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { authenticatePlatformRequest } from "@/lib/platform/authenticated-request";
 import { SubscriptionCatalogService } from "@/lib/platform/subscriptions";
+import { receivablesAgingColumns } from "@/lib/platform/receivables-aging";
 import { respondSubscriptionError } from "@/lib/platform/subscription-api";
 
 const schema = z.object({
@@ -21,13 +22,28 @@ export async function POST(request: NextRequest) {
 export async function GET(request: NextRequest) {
   try {
     const context = await authenticatePlatformRequest(request);
-    const query = z.object({ search: z.string().trim().max(120), offset: z.coerce.number().int().min(0).max(1000000), customerAccountId: z.string().uuid().optional() }).parse({
-      search: request.nextUrl.searchParams.get("search") ?? "",
-      offset: request.nextUrl.searchParams.get("offset") ?? "0",
-      customerAccountId: request.nextUrl.searchParams.get("customerAccountId") ?? undefined,
+    const params = request.nextUrl.searchParams;
+    const query = z.object({
+      search: z.string().trim().max(120),
+      offset: z.coerce.number().int().min(0).max(1000000),
+      customerAccountId: z.string().uuid().optional(),
+      bucket: z.enum(receivablesAgingColumns.map(([, , key]) => key)).optional(),
+      currency: z.string().regex(/^[A-Z]{3}$/).optional(),
+    }).refine(({ bucket, currency, customerAccountId }) => (!bucket && !currency) || (bucket && currency && customerAccountId))
+      .parse({
+        search: params.get("search") ?? "",
+        offset: params.get("offset") ?? "0",
+        customerAccountId: params.get("customerAccountId") ?? undefined,
+        bucket: params.get("agingBucket") ?? undefined,
+        currency: params.get("currency") ?? undefined,
+      });
+    const { bucket, currency, ...scope } = query;
+    const rows = await new SubscriptionCatalogService().listInvoices(context, {
+      ...scope, aging: bucket && currency ? { bucket, currency } : undefined,
     });
-    const rows = await new SubscriptionCatalogService().listInvoices(context, query.search, query.offset, query.customerAccountId);
-    return NextResponse.json({ data: rows.slice(0,50), hasMore: rows.length > 50 }, { headers: {"Cache-Control":"no-store"} });
+    return NextResponse.json({ data: rows.slice(0, 50), hasMore: rows.length > 50 }, {
+      headers: { "Cache-Control": "private, no-store" },
+    });
   } catch (error) { return respondSubscriptionError(error); }
 }
 

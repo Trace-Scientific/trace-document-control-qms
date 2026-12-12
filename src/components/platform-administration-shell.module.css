@@ -186,6 +186,15 @@
   background: #1f56ce;
 }
 
+.main button.receivablesBalance {
+  padding: 2px 4px;
+  min-height: auto;
+  border-color: transparent;
+  background: transparent;
+  color: var(--blue);
+  text-decoration: underline;
+}
+
 .main button:disabled {
   cursor: not-allowed;
   opacity: 0.5;

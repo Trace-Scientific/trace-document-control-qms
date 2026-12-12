@@ -26,6 +26,8 @@ Approved development scope; not a release or deployment authorization.
 
 In **Subscriptions & entitlements → Accounts receivable aging**, refresh the report and optionally filter by customer or currency before selecting **Export aging CSV**. A customer-focused workspace limits the download to that customer. The server rechecks platform subscription access and generates the CSV using balances at export time. The report uses UTC due dates and separates currencies. If the export exceeds 10,000 customer-currency rows, narrow the filter or open the customer workspace.
 
+Select a positive customer balance under an age bucket or **Total outstanding** to open the matching invoices in the register. The register keeps the customer, currency, and bucket applied while searching or changing pages. It reads current balances, so refresh the aging report to reconcile invoices after a payment, credit, or reversal. Invoices due today stay current for the full UTC day. Use **Clear aging filter** to return to the report.
+
 Each successful export records the platform actor, scope, timestamp, row count, and SHA-256 digest. The audit event excludes the search text and balances. Previewing, permission denial, and rejected requests create no completed-export event.
 
 ## Security and architecture

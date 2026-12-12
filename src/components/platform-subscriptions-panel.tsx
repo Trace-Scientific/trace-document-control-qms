@@ -1,9 +1,9 @@
 "use client";
 
 import type { AccountingEvent, AccountingEventCursor } from "@/lib/platform/quickbooks-audit-events";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { downloadCommercialCsv, downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
-import { formatReceivablesAmount, receivablesAgingColumns, type ReceivablesAgingRow } from "@/lib/platform/receivables-aging";
+import { formatReceivablesAmount, receivablesAgingColumns, type ReceivablesAgingRow, type ReceivablesInvoiceFilter } from "@/lib/platform/receivables-aging";
 import { billingSchedule } from "@/lib/platform/billing-schedule";
 import { submitWorkspaceChange } from "@/lib/workspace-submission";
 import styles from "./platform-administration-shell.module.css";
@@ -399,8 +399,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
     {focusedCustomerId && <article className={styles.card}>
       <h3>Customer billing</h3>
       <CustomerBillingDashboard key={focusedCustomerId} customers={customers.filter(customer => customer.id === focusedCustomerId)} focusedCustomerId={focusedCustomerId} />
-      <AccountsReceivableAgingReport key={"aging-"+focusedCustomerId} focusedCustomerId={focusedCustomerId} />
-      <CommercialInvoiceRegister key={focusedCustomerId} canManage={canManage} focusedCustomerId={focusedCustomerId} />
+      <PlatformReceivablesWorkspace key={focusedCustomerId} canManage={canManage} focusedCustomerId={focusedCustomerId} />
     </article>}
     {!focusedCustomerId && <>
     <article className={styles.card}>
@@ -415,13 +414,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
         <summary>Billing dashboard and accounts receivable</summary>
         <div className="workspace-disclosure-content">
           <CustomerBillingDashboard customers={customers} />
-          <AccountsReceivableAgingReport />
-        </div>
-      </details>
-      <details className="workspace-disclosure">
-        <summary>Invoice administration</summary>
-        <div className="workspace-disclosure-content">
-          <CommercialInvoiceRegister canManage={canManage} />
+          <PlatformReceivablesWorkspace canManage={canManage} />
         </div>
       </details>
       <details className="workspace-disclosure">
@@ -744,14 +737,41 @@ function BillingSchedulePreview({item, canCreate}: {item: Subscription; canCreat
   </details>;
 }
 
-type InvoiceRegisterRow = {id:string;invoiceNumber:string;customerName:string;customerCode:string;subscriptionId:string;periodStartsAt:string;periodEndsAt:string;currency:string;baseAmountCents:number;status:string;createdAt:string;issuedAt:string|null;dueAt:string|null;voidedAt:string|null;paidCents:number;creditCents:number};
+type InvoiceRegisterRow = {id:string;invoiceNumber:string;customerName:string;customerCode:string;subscriptionId:string;periodStartsAt:string;periodEndsAt:string;currency:string;baseAmountCents:number;status:string;createdAt:string;issuedAt:string|null;dueAt:string|null;voidedAt:string|null;paidCents:number;creditCents:number;isOverdue:boolean};
 
-function CommercialInvoiceRegister({canManage,focusedCustomerId}:{canManage:boolean;focusedCustomerId?:string}) {
+type AgingSelection = ReceivablesInvoiceFilter & { customerName: string };
+
+function PlatformReceivablesWorkspace({ canManage, focusedCustomerId }: { canManage: boolean; focusedCustomerId?: string }) {
+  const [selection, setSelection] = useState<{ value: AgingSelection; visit: number } | null>(null);
+  const origin = useRef<HTMLButtonElement | null>(null);
+  return <>
+    <AccountsReceivableAgingReport focusedCustomerId={focusedCustomerId} onSelect={(value, button) => {
+      origin.current = button;
+      setSelection((prior) => ({ value, visit: (prior?.visit ?? 0) + 1 }));
+    }} />
+    <CommercialInvoiceRegister
+      key={selection?.visit ?? 0}
+      canManage={canManage}
+      focusedCustomerId={focusedCustomerId}
+      aging={selection?.value}
+      onClearAging={() => {
+        setSelection(null);
+        origin.current?.focus();
+      }}
+    />
+  </>;
+}
+
+function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging, onClearAging }: {
+  canManage: boolean;
+  focusedCustomerId?: string;
+  aging?: AgingSelection;
+  onClearAging: () => void;
+}) {
   const [action,setAction] = useState<{id:string;kind:"ISSUE"|"VOID"}|null>(null);
   const [reason,setReason] = useState("");
   const [due,setDue] = useState("");
   const [notice,setNotice] = useState("");
-  const [asOf,setAsOf] = useState(0);
   const [search,setSearch] = useState("");
   const [applied,setApplied] = useState("");
   const [offset,setOffset] = useState(0);
@@ -761,24 +781,42 @@ function CommercialInvoiceRegister({canManage,focusedCustomerId}:{canManage:bool
   const [loaded,setLoaded] = useState(false);
   const [error,setError] = useState("");
   const inFlight = useRef(false);
-  async function load(term:string, nextOffset:number) {
+  const registerSummary = useRef<HTMLElement>(null);
+  const load = useCallback(async (term: string, nextOffset: number) => {
     if (inFlight.current) return;
     inFlight.current = true;
     setBusy(true);setError("");setAction(null);setRows([]);setLoaded(false);setMore(false);
     try {
       const query = new URLSearchParams({search:term,offset:String(nextOffset)});
-      if (focusedCustomerId) query.set("customerAccountId",focusedCustomerId);
+      const customerAccountId = focusedCustomerId ?? aging?.customerAccountId;
+      if (customerAccountId) query.set("customerAccountId", customerAccountId);
+      if (aging) {
+        query.set("currency", aging.currency);
+        query.set("agingBucket", aging.bucket);
+      }
       const response = await fetch("/api/platform/invoices?" + query.toString(), {credentials:"same-origin",cache:"no-store"});
       if (!response.ok) throw new Error("Invoice register unavailable.");
       const body = await response.json();
       if (!Array.isArray(body.data)) throw new Error("Invoice register unavailable.");
-      setAsOf(Date.now());setRows(body.data);setMore(body.hasMore === true);setApplied(term);setOffset(nextOffset);setLoaded(true);
+      setRows(body.data);setMore(body.hasMore === true);setApplied(term);setOffset(nextOffset);setLoaded(true);
     } catch {setError("Invoice register unavailable. Refresh to retry.");}
     finally {inFlight.current = false;setBusy(false);}
-  }
-  return <details>
-    <summary>Invoice register</summary>
-    <p>{focusedCustomerId?"Search invoices for this customer.":"Search invoice numbers, customer names or customer codes."} Draft records are not issued invoices or outstanding balances.</p>
+  }, [aging, focusedCustomerId]);
+
+  useEffect(() => {
+    if (!aging) return;
+    registerSummary.current?.focus();
+    void Promise.resolve().then(() => load("", 0));
+  }, [aging, load]);
+
+  const agingLabel = aging && receivablesAgingColumns.find(([, , bucket]) => bucket === aging.bucket)?.[1];
+  return <details open={aging ? true : undefined}>
+    <summary ref={registerSummary} tabIndex={aging ? -1 : undefined}>Invoice register</summary>
+    {aging ? <div>
+      <p><strong>{aging.customerName}</strong> · {aging.currency} · {agingLabel}</p>
+      <p>Showing outstanding invoices at the time of retrieval.</p>
+      <button type="button" onClick={onClearAging}>Clear aging filter</button>
+    </div> : <p>{focusedCustomerId ? "Search invoices for this customer." : "Search invoice numbers, customer names or customer codes."}</p>}
     <form onSubmit={event => {event.preventDefault();void load(search.trim(),0);}}>
       <label>Search invoices <input value={search} maxLength={120} onChange={event=>setSearch(event.target.value)} /></label>
       <button type="submit" disabled={busy}>{busy ? "Loading…" : "Search / refresh invoices"}</button>
@@ -796,7 +834,7 @@ function CommercialInvoiceRegister({canManage,focusedCustomerId}:{canManage:bool
         <InvoicePaymentPanel row={row} canManage={canManage && !busy && action === null} onRefresh={()=>load(applied,offset)} />
         <InvoiceCreditPanel row={row} canManage={canManage && !busy && action === null} onRefresh={()=>load(applied,offset)} />
         {row.issuedAt && <p>Issued: {row.issuedAt}</p>}
-        {row.dueAt && <p>Payment due: {row.dueAt}{row.status === "ISSUED" && row.paidCents + row.creditCents < row.baseAmountCents && Date.parse(row.dueAt) < asOf ? " · Overdue" : ""}</p>}
+        {row.dueAt && <p>Payment due {row.dueAt.slice(0, 10)} UTC{row.isOverdue ? " · Overdue" : ""}</p>}
         {row.voidedAt && <p>Voided: {row.voidedAt}</p>}
         {canManage && (row.status === "DRAFT" || row.status === "ISSUED") && (action?.id === row.id ?
           <form onSubmit={async event => {
@@ -1043,7 +1081,10 @@ function CustomerBillingDashboard({customers,focusedCustomerId}:{customers:Array
   </section>;
 }
 
-function AccountsReceivableAgingReport({focusedCustomerId}:{focusedCustomerId?:string}){
+function AccountsReceivableAgingReport({ focusedCustomerId, onSelect }: {
+  focusedCustomerId?: string;
+  onSelect: (filter: AgingSelection, button: HTMLButtonElement) => void;
+}) {
   const [report,setReport]=useState<{rows:ReceivablesAgingRow[];asOf:string}|null>(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
@@ -1115,7 +1156,22 @@ function AccountsReceivableAgingReport({focusedCustomerId}:{focusedCustomerId?:s
           <table>
             <caption>Outstanding balances — {currency}</caption>
             <thead><tr><th scope="col">Customer</th><th scope="col">Open invoices</th>{receivablesAgingColumns.map(([key,label])=><th scope="col" key={key}>{label}</th>)}</tr></thead>
-            <tbody>{rows.map(row=><tr key={row.customerAccountId}><th scope="row">{row.customerName} · {row.customerCode}</th><td>{row.invoiceCount}</td>{receivablesAgingColumns.map(([key])=><td key={key}>{formatReceivablesAmount(row[key])}</td>)}</tr>)}</tbody>
+            <tbody>{rows.map((row) => <tr key={row.customerAccountId}>
+              <th scope="row">{row.customerName} · {row.customerCode}</th>
+              <td>{row.invoiceCount}</td>
+              {receivablesAgingColumns.map(([key, label, bucket]) => {
+                const amount = formatReceivablesAmount(row[key]);
+                return <td key={key}>{BigInt(row[key]) > 0n ? (
+                  <button type="button" className={styles.receivablesBalance}
+                    aria-label={`View invoices for ${row.customerName}, ${row.currency}, ${label}, ${amount}`}
+                    onClick={(event) => onSelect({
+                      customerName: row.customerName, customerAccountId: row.customerAccountId,
+                      currency: row.currency, bucket,
+                    }, event.currentTarget)}
+                  >{amount}</button>
+                ) : amount}</td>;
+              })}
+            </tr>)}</tbody>
             <tfoot><tr><th scope="row">Displayed total</th><td>{rows.reduce((sum,row)=>sum+BigInt(row.invoiceCount),BigInt(0)).toString()}</td>{receivablesAgingColumns.map(([key])=><td key={key}>{formatReceivablesAmount(rows.reduce((sum,row)=>sum+BigInt(row[key]),BigInt(0)).toString())}</td>)}</tr></tfoot>
           </table>
         </div>;

@@ -1,3 +1,5 @@
+import { clientAgingBuckets, type ClientAgingBucket } from "../billing/client-aging-buckets";
+
 export type ReceivablesAgingRow = {
   customerAccountId: string;
   customerName: string;
@@ -15,14 +17,16 @@ export type ReceivablesAgingRow = {
 };
 
 export const receivablesAgingColumns = [
-  ["currentCents", "Current"],
-  ["days1to30Cents", "1–30 days"],
-  ["days31to60Cents", "31–60 days"],
-  ["days61to90Cents", "61–90 days"],
-  ["days91to120Cents", "91–120 days"],
-  ["over120Cents", "Over 120 days"],
-  ["totalCents", "Total outstanding"],
-] as const;
+  ...clientAgingBuckets.map(({ amount, label, key }) => [amount, label, key] as const),
+  ["totalCents", "Total outstanding", "TOTAL"] as const,
+];
+
+export type ReceivablesInvoiceBucket = ClientAgingBucket | "TOTAL";
+export type ReceivablesInvoiceFilter = {
+  customerAccountId: string;
+  currency: string;
+  bucket: ReceivablesInvoiceBucket;
+};
 
 export function formatReceivablesAmount(cents: string): string {
   const value = BigInt(cents);

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { clientAgingBuckets } from "../billing/client-aging-buckets";
 import { countOccupiedSeats } from "../billing/occupied-seats";
 import { amendmentPeriodPrice } from "../billing/amendment-pricing";
 import { Prisma } from "@prisma/client";
@@ -12,7 +13,7 @@ import { TRACE_QMS_OPTIONAL_MODULES, traceQmsDraftTerms, type TraceQmsDraftPrici
 import { readCustomerModuleEntitlements } from "./customer-module-entitlements";
 import { commercialCsv } from "./commercial-csv";
 import { CustomerAccountNotFoundError } from "./customer-accounts";
-import { formatReceivablesAmount, receivablesAgingColumns, type ReceivablesAgingRow } from "./receivables-aging";
+import { formatReceivablesAmount, receivablesAgingColumns, type ReceivablesAgingRow, type ReceivablesInvoiceFilter } from "./receivables-aging";
 
 export type CatalogRecordStatus = "DRAFT" | "ACTIVE" | "RETIRED";
 export type SubscriptionStatus = "PENDING" | "ACTIVE" | "SUSPENDED" | "CANCELLED" | "EXPIRED";
@@ -106,6 +107,15 @@ const SUBSCRIPTION_TRANSITIONS: Readonly<Record<SubscriptionStatus, readonly Sub
 };
 
 import { billingSchedule } from "./billing-schedule";
+
+type InvoiceRegisterRow = {
+  id: string; invoiceNumber: string; customerName: string; customerCode: string; subscriptionId: string;
+  periodStartsAt: Date; periodEndsAt: Date; currency: string; baseAmountCents: number; status: string;
+  createdAt: Date; issuedAt: Date | null; dueAt: Date | null; voidedAt: Date | null;
+  paidCents: number; creditCents: number; isOverdue: boolean;
+};
+
+const invoiceAgeInUtcDays = Prisma.sql`(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date - (i."dueAt" AT TIME ZONE 'UTC')::date`;
 
 export class SubscriptionCatalogService {
   async accountsReceivableAging(context: PlatformAuthorizationContext, customerAccountId?: string) {
@@ -300,16 +310,48 @@ export class SubscriptionCatalogService {
     });
   }
 
-  async listInvoices(context: PlatformAuthorizationContext, search: string, offset: number, customerAccountId?: string) {
+  async listInvoices(
+    context: PlatformAuthorizationContext,
+    { search, offset, customerAccountId, aging }: {
+      search: string; offset: number; customerAccountId?: string;
+      aging?: Pick<ReceivablesInvoiceFilter, "currency" | "bucket">;
+    },
+  ) {
     requirePlatformAuthorization(context, { permission: "platform.subscription.read" });
+    if (aging && !customerAccountId) throw new SubscriptionValidationError("Select a customer for the aging filter");
     const pattern = "%" + search.replace(/[\\%_]/g, value => "\\" + value) + "%";
-    return db.$queryRaw<Array<{id:string;invoiceNumber:string;customerName:string;customerCode:string;subscriptionId:string;periodStartsAt:Date;periodEndsAt:Date;currency:string;baseAmountCents:number;status:string;createdAt:Date}>>(Prisma.sql`
-      SELECT i."id", i."invoiceNumber"::text, ca."displayName" AS "customerName", ca."accountCode" AS "customerCode",
-        i."subscriptionId", i."periodStartsAt", i."periodEndsAt", i."currency", i."baseAmountCents", i."status", i."createdAt", i."issuedAt", i."dueAt", i."voidedAt", COALESCE((SELECT SUM(p."amountCents") FROM "CommercialPayment" p WHERE p."invoiceId" = i."id" AND NOT EXISTS (SELECT 1 FROM "CommercialPaymentReversal" r WHERE r."paymentId" = p."id")),0)::integer AS "paidCents", COALESCE((SELECT SUM(c."amountCents") FROM "CommercialInvoiceCredit" c WHERE c."invoiceId"=i."id" AND NOT EXISTS (SELECT 1 FROM "CommercialCreditReversal" r WHERE r."creditId"=c."id")),0)::integer AS "creditCents"
-      FROM "CommercialInvoice" i JOIN "CustomerAccount" ca ON ca."id" = i."customerAccountId"
-      WHERE (ca."displayName" ILIKE ${pattern} OR ca."accountCode" ILIKE ${pattern} OR i."invoiceNumber"::text ILIKE ${pattern})
-        ${customerAccountId ? Prisma.sql`AND i."customerAccountId" = ${customerAccountId}::uuid` : Prisma.empty}
-      ORDER BY i."invoiceNumber" DESC LIMIT 51 OFFSET ${offset}
+    const bucket = aging && clientAgingBuckets.find(({ key }) => key === aging.bucket);
+    return db.$queryRaw<InvoiceRegisterRow[]>(Prisma.sql`
+      WITH invoices AS (
+        SELECT i."id", i."invoiceNumber"::text, i."invoiceNumber" AS invoice_order,
+          ca."displayName" AS "customerName", ca."accountCode" AS "customerCode",
+          i."subscriptionId", i."periodStartsAt", i."periodEndsAt", i."currency",
+          i."baseAmountCents", i."status", i."createdAt", i."issuedAt", i."dueAt", i."voidedAt",
+          ${invoiceAgeInUtcDays} AS days,
+          COALESCE((SELECT SUM(p."amountCents") FROM "CommercialPayment" p
+            WHERE p."invoiceId" = i."id" AND NOT EXISTS (
+              SELECT 1 FROM "CommercialPaymentReversal" r WHERE r."paymentId" = p."id"
+            )),0)::integer AS "paidCents",
+          COALESCE((SELECT SUM(c."amountCents") FROM "CommercialInvoiceCredit" c
+            WHERE c."invoiceId" = i."id" AND NOT EXISTS (
+              SELECT 1 FROM "CommercialCreditReversal" r WHERE r."creditId" = c."id"
+            )),0)::integer AS "creditCents"
+        FROM "CommercialInvoice" i JOIN "CustomerAccount" ca ON ca."id" = i."customerAccountId"
+        WHERE (ca."displayName" ILIKE ${pattern} OR ca."accountCode" ILIKE ${pattern} OR i."invoiceNumber"::text ILIKE ${pattern})
+          ${customerAccountId ? Prisma.sql`AND i."customerAccountId" = ${customerAccountId}::uuid` : Prisma.empty}
+          ${aging ? Prisma.sql`AND i."currency" = ${aging.currency} AND i."status" = 'ISSUED'` : Prisma.empty}
+      ), balances AS (
+        SELECT *, "baseAmountCents" - "paidCents" - "creditCents" AS "remainingCents" FROM invoices
+      )
+      SELECT "id", "invoiceNumber", "customerName", "customerCode", "subscriptionId", "periodStartsAt", "periodEndsAt",
+        "currency", "baseAmountCents", "status", "createdAt", "issuedAt", "dueAt", "voidedAt", "paidCents", "creditCents",
+        COALESCE("status" = 'ISSUED' AND "remainingCents" > 0 AND days > 0, false) AS "isOverdue"
+      FROM balances
+      WHERE true
+        ${aging ? Prisma.sql`AND "remainingCents" > 0` : Prisma.empty}
+        ${bucket && bucket.min !== null ? Prisma.sql`AND days >= ${bucket.min}` : Prisma.empty}
+        ${bucket && bucket.max !== null ? Prisma.sql`AND days <= ${bucket.max}` : Prisma.empty}
+      ORDER BY invoice_order DESC LIMIT 51 OFFSET ${offset}
     `);
   }
 
@@ -1087,7 +1129,7 @@ async function readReceivablesAging(
       WITH balances AS (
         SELECT i."customerAccountId",i."currency",ca."displayName",ca."accountCode",
           commercial_invoice_remaining(i."id") AS remaining,
-          (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date-(i."dueAt" AT TIME ZONE 'UTC')::date AS days
+          ${invoiceAgeInUtcDays} AS days
         FROM "CommercialInvoice" i JOIN "CustomerAccount" ca ON ca."id"=i."customerAccountId"
         WHERE i."status"='ISSUED'
           ${customerAccountId ? Prisma.sql`AND i."customerAccountId"=${customerAccountId}::uuid` : Prisma.empty}
