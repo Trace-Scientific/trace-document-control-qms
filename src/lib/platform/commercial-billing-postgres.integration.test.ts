@@ -41,7 +41,7 @@ import type { PlatformAuthorizationContext } from "./authorization";
 import { CustomerAccountService } from "./customer-accounts";
 import { issueAdministratorEnrollment } from "./administrator-enrollment";
 import { redeemAdministratorEnrollment } from "./redeem-administrator-enrollment";
-import { SubscriptionCatalogService } from "./subscriptions";
+import { requireTenantFeatureEntitlement, resolveCustomerEntitlement, SubscriptionCatalogService } from "./subscriptions";
 
 vi.mock("./authenticated-request", async importOriginal => ({
   ...await importOriginal<typeof import("./authenticated-request")>(),
@@ -120,7 +120,7 @@ async function customer(includedFullUsers = 10, {
       ${month(-3)},${month(6)},${includedSites})
   `;
   labActors.set(customerAccountId, { organizationId: org.id, userId: user.id });
-  return { customerAccountId, subscriptionId, planVersionId, params: { params: Promise.resolve({ subscriptionId }) } };
+  return { customerAccountId, subscriptionId, planVersionId, productId, params: { params: Promise.resolve({ subscriptionId }) } };
 }
 
 async function platformActor(label: string, grants: PlatformAuthorizationContext["grants"]) {
@@ -381,6 +381,82 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       }),
     ]));
     expect(events).toHaveLength(2);
+  });
+
+  it("uses the same effective module decisions in customer billing and tenant access checks", async () => {
+    const mine = await customer();
+    const other = await customer();
+    const org = labActors.get(mine.customerAccountId)!.organizationId;
+    const otherOrg = labActors.get(other.customerAccountId)!.organizationId;
+    const operator = await platformActor("entitlement-operator", ["platform.entitlement.manage"]);
+    const included = { id: randomUUID(), key: "synthetic-included-" + randomUUID() };
+    const extra = { id: randomUUID(), key: "synthetic-extra-" + randomUUID() };
+    await db.$executeRaw`
+      INSERT INTO "Feature" ("id","productId","key","name","status") VALUES
+      (${included.id}::uuid,${mine.productId}::uuid,${included.key},'Included module','ACTIVE'),
+      (${extra.id}::uuid,${mine.productId}::uuid,${extra.key},'Additional module','ACTIVE')
+    `;
+    await db.$executeRaw`
+      INSERT INTO "PlanFeature" ("planVersionId","featureId") VALUES (${mine.planVersionId}::uuid,${included.id}::uuid)
+    `;
+
+    type Module = { key: string; entitled: boolean; source: string };
+    const billing = async (actor: string) => data<{ effectiveModules: Module[]; subscription: { contractedModules: { key: string }[] } }>(
+      await clientSubscription(req("/subscription", actor)), 200,
+    );
+    const expectDecision = async (key: string, source: string, entitled: boolean) => {
+      const result = await resolveCustomerEntitlement(org, key);
+      expect(result).toMatchObject({ customerAccountId: mine.customerAccountId, source, entitled });
+      const entry = (await billing(mine.customerAccountId)).effectiveModules.find((module) => module.key === key);
+      if (source === "NONE") expect(entry).toBeUndefined();
+      else expect(entry).toMatchObject({ key, source, entitled });
+      return result;
+    };
+
+    expect(await expectDecision(included.key, "PLAN", true)).toMatchObject({
+      subscriptionId: mine.subscriptionId, planVersionId: mine.planVersionId,
+    });
+    await expectDecision(extra.key, "NONE", false);
+    await service.createEntitlementOverride(operator, {
+      customerAccountId: mine.customerAccountId, featureId: included.id, decision: "DISABLE", effectiveFrom: month(1), effectiveTo: month(2), reason,
+    });
+    await expectDecision(included.key, "PLAN", true);
+
+    const disabled = await service.createEntitlementOverride(operator, {
+      customerAccountId: mine.customerAccountId, featureId: included.id, decision: "DISABLE",
+      effectiveFrom: month(-1), effectiveTo: month(2), reason,
+    });
+    await service.createEntitlementOverride(operator, {
+      customerAccountId: mine.customerAccountId, featureId: extra.id, decision: "ENABLE", effectiveFrom: month(-1), reason,
+    });
+    expect(await expectDecision(included.key, "OVERRIDE_DISABLE", false)).toMatchObject({ subscriptionId: null, planVersionId: null });
+    expect(await resolveCustomerEntitlement(org, included.key, month(2))).toMatchObject({ source: "PLAN" });
+    expect(await expectDecision(extra.key, "OVERRIDE_ENABLE", true)).toMatchObject({ subscriptionId: null, planVersionId: null });
+    await expect(requireTenantFeatureEntitlement(org, included.key)).rejects.toThrow();
+    await expect(requireTenantFeatureEntitlement(org, extra.key)).resolves.toMatchObject({ entitled: true });
+    expect(await resolveCustomerEntitlement(otherOrg, extra.key)).toMatchObject({ source: "NONE", entitled: false });
+    expect((await billing(other.customerAccountId)).effectiveModules).toEqual([]);
+    expect((await billing(mine.customerAccountId)).subscription.contractedModules).toEqual([
+      expect.objectContaining({ key: included.key }),
+    ]);
+
+    await service.revokeEntitlementOverride(operator, { overrideId: disabled.id, reason });
+    await expectDecision(included.key, "PLAN", true);
+    await db.$executeRaw`UPDATE "Subscription" SET "status"='SUSPENDED' WHERE "id"=${mine.subscriptionId}::uuid`;
+    await expectDecision(included.key, "NONE", false);
+    await expectDecision(extra.key, "OVERRIDE_ENABLE", true);
+
+    // Seed conflicting decisions recorded at the same timestamp by a bulk import.
+    const tiedDisableId = randomUUID();
+    await db.$executeRaw`
+      INSERT INTO "EntitlementOverride" ("id","customerAccountId","featureId","decision","effectiveFrom","reason","createdByIdentityId","createdByMembershipId","createdAt")
+      VALUES
+      (gen_random_uuid(),${mine.customerAccountId}::uuid,${extra.id}::uuid,'ENABLE',${month(-1)},${reason},${operator.platformIdentityId}::uuid,${operator.platformMembershipId}::uuid,CURRENT_TIMESTAMP),
+      (${tiedDisableId}::uuid,${mine.customerAccountId}::uuid,${extra.id}::uuid,'DISABLE',${month(-1)},${reason},${operator.platformIdentityId}::uuid,${operator.platformMembershipId}::uuid,CURRENT_TIMESTAMP)
+    `;
+    await expectDecision(extra.key, "OVERRIDE_DISABLE", false);
+    await service.revokeEntitlementOverride(operator, { overrideId: tiedDisableId, reason });
+    await expectDecision(extra.key, "OVERRIDE_ENABLE", true);
   });
 
   it("registers synthetic sandbox credentials and records tax setup in the connection history", async () => {

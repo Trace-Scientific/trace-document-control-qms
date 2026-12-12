@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server";
 import { withClientBillingScope } from "./client-authorization";
+import { readCustomerModuleEntitlements } from "../platform/customer-module-entitlements";
 import { billingSchedule } from "../platform/billing-schedule";
 
 type SubscriptionView={
@@ -29,31 +30,10 @@ export async function getClientSubscription(request:NextRequest){
  AND (s."endsAt" IS NULL OR s."endsAt">${at})
  ORDER BY s."startsAt" DESC,s."id" LIMIT 2
  `;
- const effectiveModules=await tx.$queryRaw<Array<{key:string;name:string;entitled:boolean;source:string}>>`
- SELECT f."key",f."name",
- CASE WHEN o.decision IS NOT NULL THEN o.decision='ENABLE' ELSE COALESCE(p.enabled,false) END AS entitled,
- CASE WHEN o.decision IS NOT NULL THEN 'OVERRIDE_'||o.decision WHEN p.enabled THEN 'PLAN' ELSE 'NONE' END AS source
- FROM "Feature" f
- LEFT JOIN LATERAL (
- SELECT eo."decision"::text AS decision FROM "EntitlementOverride" eo
- WHERE eo."customerAccountId"=${scope.customerAccountId}::uuid AND eo."featureId"=f."id"
- AND eo."revokedAt" IS NULL AND eo."effectiveFrom"<=${at}
- AND (eo."effectiveTo" IS NULL OR eo."effectiveTo">${at})
- ORDER BY eo."createdAt" DESC LIMIT 1
- ) o ON true
- LEFT JOIN LATERAL (
- SELECT true AS enabled FROM "Subscription" s
- JOIN "PlanVersion" pv ON pv."id"=s."planVersionId"
- JOIN "PlanFeature" pf ON pf."planVersionId"=pv."id"
- WHERE s."customerAccountId"=${scope.customerAccountId}::uuid AND s."status"='ACTIVE'
- AND s."startsAt"<=${at} AND (s."endsAt" IS NULL OR s."endsAt">${at})
- AND pv."status"='ACTIVE' AND (pv."effectiveFrom" IS NULL OR pv."effectiveFrom"<=${at})
- AND (pv."effectiveTo" IS NULL OR pv."effectiveTo">${at})
- AND pf."featureId"=f."id" AND pf."enabled"=true LIMIT 1
- ) p ON true
- WHERE f."status"='ACTIVE' AND (o.decision IS NOT NULL OR p.enabled=true)
- ORDER BY f."key"
- `;
+ const entitlement = await readCustomerModuleEntitlements(tx, { customerAccountId: scope.customerAccountId }, at);
+ const effectiveModules = (entitlement?.modules ?? []).map(({ key, name, entitled, source }) => ({
+   key, name, entitled, source,
+ }));
  const counts=await tx.$queryRaw<Array<{fullUsers:number;limitedUsers:number;nonBillableUsers:number;unclassifiedUsers:number;activeUsers:number;occupiedFullUsers:number;occupiedLimitedUsers:number}>>`
  SELECT COUNT(*) FILTER (WHERE "status"=\'ACTIVE\')::int AS "activeUsers",
  COUNT(*) FILTER (WHERE COALESCE("commercialLicenseClass",\'FULL\')=\'FULL\')::int AS "occupiedFullUsers",

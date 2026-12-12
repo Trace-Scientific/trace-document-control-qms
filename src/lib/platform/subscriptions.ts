@@ -9,6 +9,7 @@ import {
   type PlatformAuthorizationContext,
 } from "./authorization";
 import { TRACE_QMS_OPTIONAL_MODULES, traceQmsDraftTerms, type TraceQmsDraftPricing } from "./trace-qms-pricing";
+import { readCustomerModuleEntitlements } from "./customer-module-entitlements";
 import { commercialCsv } from "./commercial-csv";
 import { CustomerAccountNotFoundError } from "./customer-accounts";
 import { formatReceivablesAmount, receivablesAgingColumns, type ReceivablesAgingRow } from "./receivables-aging";
@@ -1024,70 +1025,18 @@ export async function resolveCustomerEntitlement(
   featureKey: string,
   at = new Date(),
 ): Promise<EntitlementResolution> {
-  const customerRows = await db.$queryRaw<{ id: string }[]>(Prisma.sql`
-    SELECT "id" FROM "CustomerAccount"
-    WHERE "organizationId" = ${organizationId}::uuid AND "status" = 'ACTIVE'
-    LIMIT 1
-  `);
-  if (customerRows.length !== 1) return none(organizationId, featureKey);
-  const customerAccountId = customerRows[0].id;
+  const result = await readCustomerModuleEntitlements(db, { organizationId }, at, featureKey);
+  const entitlement = result?.modules[0];
 
-  const overrides = await db.$queryRaw<{ decision: EntitlementOverrideDecision }[]>(Prisma.sql`
-    SELECT eo."decision"::text AS "decision"
-    FROM "EntitlementOverride" eo
-    INNER JOIN "Feature" f ON f."id" = eo."featureId"
-    WHERE eo."customerAccountId" = ${customerAccountId}::uuid
-      AND f."key" = ${featureKey}
-      AND f."status" = 'ACTIVE'
-      AND eo."revokedAt" IS NULL
-      AND eo."effectiveFrom" <= ${at}
-      AND (eo."effectiveTo" IS NULL OR eo."effectiveTo" > ${at})
-    ORDER BY eo."createdAt" DESC
-    LIMIT 1
-  `);
-  if (overrides.length === 1) {
-    return {
-      organizationId,
-      featureKey,
-      entitled: overrides[0].decision === "ENABLE",
-      source: overrides[0].decision === "ENABLE" ? "OVERRIDE_ENABLE" : "OVERRIDE_DISABLE",
-      customerAccountId,
-      subscriptionId: null,
-      planVersionId: null,
-    };
-  }
-
-  const subscriptions = await db.$queryRaw<{ subscriptionId: string; planVersionId: string }[]>(Prisma.sql`
-    SELECT s."id" AS "subscriptionId", s."planVersionId"
-    FROM "Subscription" s
-    INNER JOIN "PlanVersion" pv ON pv."id" = s."planVersionId"
-    INNER JOIN "PlanFeature" pf ON pf."planVersionId" = pv."id" AND pf."enabled" = true
-    INNER JOIN "Feature" f ON f."id" = pf."featureId"
-    WHERE s."customerAccountId" = ${customerAccountId}::uuid
-      AND s."status" = 'ACTIVE'
-      AND s."startsAt" <= ${at}
-      AND (s."endsAt" IS NULL OR s."endsAt" > ${at})
-      AND pv."status" = 'ACTIVE'
-      AND (pv."effectiveFrom" IS NULL OR pv."effectiveFrom" <= ${at})
-      AND (pv."effectiveTo" IS NULL OR pv."effectiveTo" > ${at})
-      AND f."key" = ${featureKey}
-      AND f."status" = 'ACTIVE'
-    ORDER BY s."createdAt" DESC
-    LIMIT 1
-  `);
-  if (subscriptions.length === 1) {
-    return {
-      organizationId,
-      featureKey,
-      entitled: true,
-      source: "PLAN",
-      customerAccountId,
-      subscriptionId: subscriptions[0].subscriptionId,
-      planVersionId: subscriptions[0].planVersionId,
-    };
-  }
-
-  return { ...none(organizationId, featureKey), customerAccountId };
+  return {
+    organizationId,
+    featureKey,
+    entitled: entitlement?.entitled ?? false,
+    source: entitlement?.source ?? "NONE",
+    customerAccountId: result?.customerAccountId ?? null,
+    subscriptionId: entitlement?.subscriptionId ?? null,
+    planVersionId: entitlement?.planVersionId ?? null,
+  };
 }
 
 export async function requireTenantFeatureEntitlement(
@@ -1098,18 +1047,6 @@ export async function requireTenantFeatureEntitlement(
   const resolution = await resolveCustomerEntitlement(organizationId, featureKey, at);
   if (!resolution.entitled) throw new FeatureNotEntitledError(featureKey);
   return resolution;
-}
-
-function none(organizationId: string, featureKey: string): EntitlementResolution {
-  return {
-    organizationId,
-    featureKey,
-    entitled: false,
-    source: "NONE",
-    customerAccountId: null,
-    subscriptionId: null,
-    planVersionId: null,
-  };
 }
 
 async function requireActiveOrDraftProduct(tx: Prisma.TransactionClient, productId: string): Promise<void> {

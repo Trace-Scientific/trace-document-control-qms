@@ -1,9 +1,10 @@
 "use client";
 import {useEffect,useState} from "react";
+import type { EffectiveCustomerModule } from "@/lib/platform/customer-module-entitlements";
 import {capacityWarning,renewalWarning} from "@/lib/billing/capacity-warning";
 type Subscription={planName:string;status:string;startsAt:string;endsAt:string|null;cadence:string|null;currency:string|null;baseAmountCents:number|null;includedFullUsers:number|null;includedLimitedUsers:number|null;storageAllowanceGb:number|null;nextScheduledBillingDate:string|null;renewalDate:string|null;renewalDateSource:string|null;contractedModules:{key:string;name:string}[]};
 type Amendment={id:string;currentAllowance:number;requestedAllowance:number;currentRecurringCents:number;revisedRecurringCents:number;currency:string;cadence:string;effectiveAt:string;activatedAt:string|null;cancelledAt:string|null};
-type SubscriptionView={amendments:Amendment[];subscription:Subscription|null;usage:{recordedStorageBytes:string;activeUsers:number;occupiedFullUsers:number;occupiedLimitedUsers:number;fullUsers:number;limitedUsers:number;nonBillableUsers:number;unclassifiedUsers:number;activeSites:number;siteCapacity:number|null};effectiveModules:{key:string;name:string;entitled:boolean}[];availability:string;observedAt:string};
+type SubscriptionView={amendments:Amendment[];subscription:Subscription|null;usage:{recordedStorageBytes:string;activeUsers:number;occupiedFullUsers:number;occupiedLimitedUsers:number;fullUsers:number;limitedUsers:number;nonBillableUsers:number;unclassifiedUsers:number;activeSites:number;siteCapacity:number|null};effectiveModules:Pick<EffectiveCustomerModule,"key"|"name"|"entitled"|"source">[];availability:string;observedAt:string};
 type PaymentView={onlinePaymentsAvailable:boolean;autopayAvailable:boolean;autopayEnabled:boolean};
 function useBillingData<T>(path:string){
  const [data,setData]=useState<T|null>(null);const [error,setError]=useState("");
@@ -16,6 +17,12 @@ function date(v:string|null){return v?.slice(0,10)??"Not recorded";}
 const capacityLabels = {
   UNKNOWN: "Allowance unavailable", WITHIN: "Within allowance", NEAR: "Approaching allowance",
   AT_LIMIT: "At allowance", OVER: "Above allowance",
+};
+
+const moduleAccessLabels = {
+  PLAN: "Enabled by plan",
+  OVERRIDE_ENABLE: "Enabled for this account",
+  OVERRIDE_DISABLE: "Disabled for this account",
 };
 
 function price(cents: number, currency: string) {
@@ -117,7 +124,7 @@ export function ClientSubscriptionPanel() {
               return <tr key={module.key}>
                 <th scope="row">{module.name}</th>
                 {subscription && <td>{contractedByKey.has(module.key) ? "Included" : "Outside plan"}</td>}
-                <td>{access ? (access.entitled ? "Enabled" : "Disabled") : "No access recorded"}</td>
+                <td>{access ? moduleAccessLabels[access.source] : "Unavailable"}</td>
               </tr>;
             })}</tbody>
           </table>
