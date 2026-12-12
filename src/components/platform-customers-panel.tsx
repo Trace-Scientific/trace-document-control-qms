@@ -353,7 +353,11 @@ export function PlatformCustomersPanel({
       <p>Manage subscription terms in Subscriptions &amp; entitlements.</p>
       </details>
       <PlatformCustomerOnboarding customerId={customer.id}
-        onOpenSubscriptions={onOpenSubscriptions && (() => onOpenSubscriptions(customer.id))} />
+        onOpenSubscriptions={onOpenSubscriptions && (() => onOpenSubscriptions(customer.id))}
+        actionsDisabled={busy||refreshRequired||statusId!==null||creating||editing!==null||linking!==null||provisioning!==null||enrollmentCustomer!==null}
+        onEditProfile={canManage&&customer.status!=="TERMINATED"?()=>editProfile(customer):undefined}
+        onProvision={canManage&&!customer.organizationId&&["PROSPECT","ONBOARDING"].includes(customer.status)?()=>openProvision(customer):undefined}
+        onEnrollment={canManage&&customer.organizationId?()=>{setNotice(null);void loadEnrollment(customer,{openInvite:true});}:undefined} />
       {canManage && <div className={styles.toolbar}>
         <label>Customer actions<select aria-label={`Actions for ${customer.displayName}`} value="" disabled={busy||refreshRequired||statusId!==null||creating||editing!==null||linking!==null||provisioning!==null||enrollmentCustomer!==null} onChange={event=>{
           switch(event.target.value){
