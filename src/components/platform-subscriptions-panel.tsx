@@ -281,7 +281,13 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
             {renewalId && <div>
               <strong>Prepare successor subscription</strong>
               <p>{renewal?.customerName} · Starts {renewal?.endsAt ? new Date(renewal.endsAt).toISOString() : "Unavailable"}</p>
-              <button type="button" onClick={() => { setRenewalId(""); setApprovedProposalId(""); }}>Cancel renewal</button>
+              {renewal && <section aria-label="Existing contract summary">
+                <p>Existing contract: {renewal.planName} · v{renewal.planVersion}</p>
+                <p>{money(renewal.effectiveCurrency, renewal.effectiveBaseAmountCents)} · {renewal.effectiveBillingCadence ?? "Cadence not set"} · {renewal.effectiveIncludedFullUsers ?? "Not set"} included full users</p>
+                <p>Contracted modules: {renewal.contractedModules?.length ? renewal.contractedModules.map(module => module.name + (module.status === "ACTIVE" ? "" : " (" + module.status.toLowerCase() + ")")).join(", ") : "None recorded"}</p>
+                <p>Review the successor against its approved proposal. Existing contract terms are not automatically carried forward.</p>
+              </section>}
+              <button type="button" onClick={() => { setRenewalId(""); setApprovedProposalId(""); setUseApprovedProposal(false); setSelectedPlanVersionId(""); setCustomTerms(false); setSelectedCustomerId(focusedCustomerId ?? ""); }}>Cancel renewal</button>
             </div>}
             {!focusedCustomerId && <label>
               Customer account
