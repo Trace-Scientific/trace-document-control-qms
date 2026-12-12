@@ -178,7 +178,7 @@ export function PlatformCustomersPanel({
     finally{setBusy(false);}
   }
   async function saveLink(){
-    if(!linking||busy||!canManage||!confirmed||!linkReason.trim()||!choices.some(o=>o.id===organizationId))return;
+    if(!linking||busy||refreshRequired||!canManage||!confirmed||!linkReason.trim()||!choices.some(o=>o.id===organizationId))return;
     setBusy(true);setError(null);setNotice(null);
     try{
       const r=await fetch("/api/platform/customers/"+encodeURIComponent(linking.id),{method:"PATCH",headers:{"content-type":"application/json"},body:JSON.stringify({organizationId,expectedLockVersion:linking.lockVersion,reason:linkReason.trim()})});
@@ -192,7 +192,7 @@ export function PlatformCustomersPanel({
   const [creating,setCreating]=useState(false);
   const [draft,setDraft]=useState({accountCode:"",legalName:"",displayName:"",reason:""});
   async function createCustomer(){
-    if(busy||!canManage)return;
+    if(busy||refreshRequired||!canManage)return;
     if(Object.values(draft).some(v=>!v.trim())){setError("Complete all required customer fields.");return;}
     setBusy(true);setError(null);setNotice(null);
     try{
@@ -213,7 +213,7 @@ export function PlatformCustomersPanel({
     setEditing(customer);
   }
   async function saveProfile(){
-    if(!editing||busy||!canManage)return;
+    if(!editing||busy||refreshRequired||!canManage)return;
     const customer=editing;
     const {leadSource,reason}=form;
     if(!reason.trim()){setError("Enter a reason for the change.");return;}
@@ -323,7 +323,7 @@ export function PlatformCustomersPanel({
       <form onSubmit={e=>{e.preventDefault();void createCustomer();}}>
         <fieldset disabled={busy} style={{display:"grid",gap:12,border:0,padding:0}}>
           <label>Account code<input required maxLength={120} value={draft.accountCode} onChange={e=>setDraft({...draft,accountCode:e.target.value})}/></label>
-          <label>Legal name<input required maxLength={300} value={draft.legalName} onChange={e=>setDraft({...draft,legalName:e.target.value})}/></label>
+          <label>Legal name<input required maxLength={300} value={draft.legalName} onChange={e=>{const legalName=e.target.value;setDraft(previous=>({...previous,legalName,displayName:previous.displayName===previous.legalName?legalName:previous.displayName}));}}/></label>
           <label>Display name<input required maxLength={300} value={draft.displayName} onChange={e=>setDraft({...draft,displayName:e.target.value})}/></label>
           <label>Reason for creation<textarea required maxLength={1000} value={draft.reason} onChange={e=>setDraft({...draft,reason:e.target.value})}/></label>
           <div className={styles.toolbar}><button type="submit">{busy?"Creating…":"Create prospect"}</button>{" "}<button type="button" onClick={()=>{setCreating(false);setError(null);}}>Cancel</button></div>
