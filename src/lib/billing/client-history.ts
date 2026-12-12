@@ -27,10 +27,35 @@ function historyDateFilter(column: Prisma.Sql, { start, end }: Pick<z.infer<type
    ${end ? Prisma.sql`AND ${column} < ((${end}::date + 1)::timestamp AT TIME ZONE 'UTC')` : Prisma.empty}
  `;
 }
-export async function getClientBillingHistory(request:NextRequest,input:z.infer<typeof historyInput>){
- const v=historyInput.parse(input);
- return withClientBillingScope(request,"billing.read",async(tx,scope)=>{
- const filter=Prisma.sql`i."customerAccountId"=${scope.customerAccountId}::uuid AND i."issuedAt" IS NOT NULL AND i."status" IN ('ISSUED','VOIDED') ${v.invoiceId?Prisma.sql`AND i."id"=${v.invoiceId}::uuid`:Prisma.empty} ${v.number?Prisma.sql`AND i."invoiceNumber"::text=${v.number}`:Prisma.empty} ${v.currency ? Prisma.sql`AND i."currency" = ${v.currency}` : Prisma.empty}`;
+export type ClientInvoiceHistoryRow = {
+ id: string;
+ invoiceNumber: string;
+ currency: string;
+ baseAmountCents: number;
+ status: "ISSUED" | "VOIDED";
+ issuedAt: Date;
+ dueAt: Date;
+ voidedAt: Date | null;
+ periodStartsAt: Date;
+ periodEndsAt: Date;
+ paidCents: string;
+ creditCents: string;
+ remainingCents: string;
+ settlementStatus: string;
+ overdue: boolean;
+};
+
+export async function getClientBillingHistory(request: NextRequest, input: z.infer<typeof historyInput>) {
+ const query = historyInput.parse(input);
+ return withClientBillingScope(request, "billing.read", (tx, scope) => readClientBillingHistory(tx, scope.customerAccountId, query));
+}
+
+export async function readClientBillingHistory(
+ tx: Prisma.TransactionClient,
+ customerAccountId: string,
+ v: z.infer<typeof historyInput>,
+) {
+ const filter=Prisma.sql`i."customerAccountId"=${customerAccountId}::uuid AND i."issuedAt" IS NOT NULL AND i."status" IN ('ISSUED','VOIDED') ${v.invoiceId?Prisma.sql`AND i."id"=${v.invoiceId}::uuid`:Prisma.empty} ${v.number?Prisma.sql`AND i."invoiceNumber"::text=${v.number}`:Prisma.empty} ${v.currency ? Prisma.sql`AND i."currency" = ${v.currency}` : Prisma.empty}`;
  const offset=(v.page-1)*50;
  if(v.kind==="PAYMENTS"||v.kind==="CREDITS"){
  const payment=v.kind==="PAYMENTS";
@@ -52,7 +77,7 @@ export async function getClientBillingHistory(request:NextRequest,input:z.infer<
  const agingFilter = bucket ? Prisma.sql`WHERE "status" = 'ISSUED' AND remaining > 0
    ${bucket.min === null ? Prisma.empty : Prisma.sql`AND days >= ${bucket.min}`}
    ${bucket.max === null ? Prisma.empty : Prisma.sql`AND days <= ${bucket.max}`}` : Prisma.empty;
- const rows=await tx.$queryRaw<Array<Record<string,unknown>>>(Prisma.sql`
+ const rows=await tx.$queryRaw<ClientInvoiceHistoryRow[]>(Prisma.sql`
  WITH invoices AS (
  SELECT i."id",i."invoiceNumber"::text AS "invoiceNumber",i."currency",i."baseAmountCents",i."status",i."issuedAt",i."dueAt",i."voidedAt",i."periodStartsAt",i."periodEndsAt",
  (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date - (i."dueAt" AT TIME ZONE 'UTC')::date AS days,
@@ -68,5 +93,4 @@ export async function getClientBillingHistory(request:NextRequest,input:z.infer<
  FROM balances ${agingFilter}) SELECT * FROM classified WHERE ${v.status==="OVERDUE"?Prisma.sql`overdue=true`:v.status?Prisma.sql`"settlementStatus"=${v.status}`:Prisma.sql`true`} ORDER BY "issuedAt" DESC,"id" DESC LIMIT 51 OFFSET ${offset}
  `);
  return {kind:v.kind,page:v.page,rows:rows.slice(0,50),hasMore:rows.length>50};
- });
 }

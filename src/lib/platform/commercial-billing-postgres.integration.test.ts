@@ -19,6 +19,7 @@ import { GET as platformAging } from "@/app/api/platform/invoices/aging/route";
 import { GET as overview } from "@/app/api/billing/overview/route";
 import { GET as statementPreview } from "@/app/api/billing/statement/route";
 import { GET as clientHistory } from "@/app/api/billing/history/route";
+import { GET as clientInvoice } from "@/app/api/billing/invoices/[invoiceId]/route";
 import { GET as clientSubscription } from "@/app/api/billing/subscription/route";
 import { POST as activate } from "@/app/api/platform/subscriptions/[subscriptionId]/seat-amendments/activate/route";
 import { POST as cancel } from "@/app/api/platform/subscriptions/[subscriptionId]/seat-amendments/cancel/route";
@@ -1026,6 +1027,21 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       { currency: "EUR", invoiceCount: "1", outstandingCents: "20000", currentCents: "0", days31to60Cents: "20000" },
       { currency: "USD", invoiceCount: "1", outstandingCents: "35000", currentCents: "35000", netPaidCents: "11000", netCreditCents: "4000" },
     ]);
+    const invoiceDetail = (invoiceId: string, actor?: string) =>
+      clientInvoice(req(`/invoices/${invoiceId}`, actor), { params: Promise.resolve({ invoiceId }) });
+    const invoiceResponse = await invoiceDetail(usd.id, customerAccountId);
+    expect(invoiceResponse.headers.get("cache-control")).toBe("private, no-store");
+    expect(await data(invoiceResponse, 200)).toMatchObject({
+      id: usd.id, invoiceNumber: usd.invoiceNumber, currency: "USD", status: "ISSUED",
+      settlementStatus: "PARTIAL", baseAmountCents: 50000, paidCents: "11000",
+      creditCents: "4000", remainingCents: "35000", dueAt: dueAt.toISOString(),
+    });
+    expect((await invoiceDetail(usd.id)).status).toBe(401);
+    const crossTenantInvoice = await invoiceDetail(usd.id, other.customerAccountId);
+    expect(crossTenantInvoice.status).toBe(404);
+    expect(await crossTenantInvoice.json()).toEqual({ error: "Invoice not found" });
+    expect((await invoiceDetail(draft.id, customerAccountId)).status).toBe(404);
+    expect((await invoiceDetail("invalid", customerAccountId)).status).toBe(400);
     const historyRows = (query: string, actor: string = customerAccountId) =>
       clientHistory(req(`/history?${query}`, actor))
         .then(response => data<{ rows: Record<string, unknown>[] }>(response, 200)).then(value => value.rows);
@@ -1113,6 +1129,20 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
         rowCount: 1, sha256: createHash("sha256").update(portfolioCsv).digest("hex") },
     ]));
 
+    expect(await data(await invoiceDetail(usd.id, customerAccountId), 200)).toMatchObject({
+      settlementStatus: "OPEN", paidCents: "0", creditCents: "0", remainingCents: "50000",
+    });
+    expect(await data(await invoiceDetail(eur, customerAccountId), 200)).toMatchObject({
+      currency: "EUR", overdue: true, remainingCents: "20000",
+    });
+    const voided = await service.createDraftInvoice(reviewer, { subscriptionId, periodStartsAt: month(-1), reason });
+    await service.transitionInvoice(reviewer, { invoiceId: voided.id, action: "ISSUE", expectedStatus: "DRAFT", dueAt, reason });
+    await service.transitionInvoice(reviewer, { invoiceId: voided.id, action: "VOID", expectedStatus: "ISSUED", reason });
+    expect(await data(await invoiceDetail(voided.id, customerAccountId), 200)).toMatchObject({
+      id: voided.id, status: "VOIDED", settlementStatus: "VOIDED", remainingCents: "0",
+      baseAmountCents: 50000, overdue: false, voidedAt: expect.any(String),
+    });
+
     const document = (invoiceId: string, actor?: string) => download(req(`/download?kind=invoice&id=${invoiceId}`, actor));
     expect((await document(usd.id, customerAccountId)).status).toBe(200);
     expect((await document(usd.id, other.customerAccountId)).status).toBe(404);
@@ -1137,6 +1167,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(await canOpenClientBilling(otherSession, ["billing.read"])).toBe(true);
     await db.$executeRaw`DELETE FROM "UserRole" WHERE "userId"=${otherActor.userId}::uuid`;
     expect(await canOpenClientBilling(otherSession, ["billing.read"])).toBe(false);
+    expect((await invoiceDetail(otherInvoice.id, other.customerAccountId)).status).toBe(403);
     expect((await download(req("/download?kind=aging", other.customerAccountId))).status).toBe(403);
     expect(await db.auditEvent.count({
       where: { organizationId: otherActor.organizationId, action: "BILLING_DOCUMENT_EXPORTED" },

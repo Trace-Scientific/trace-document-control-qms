@@ -22,7 +22,7 @@ function decimal(cents: string) {
 }
 
 export function ClientStatementPanel({ onOpenInvoice }: {
-  onOpenInvoice: (invoiceNumber: string, origin: HTMLButtonElement) => void;
+  onOpenInvoice: (invoiceId: string, invoiceNumber: string, origin: HTMLButtonElement) => void;
 }) {
   const [period, setPeriod] = useState<StatementPeriod>("this-month");
   const [customStart, setCustomStart] = useState("");
@@ -133,7 +133,7 @@ export function ClientStatementPanel({ onOpenInvoice }: {
             <td><time dateTime={transaction.effectiveAt}>{transaction.effectiveAt.slice(0, 10)}</time></td>
             <th scope="row">
               <button type="button" className="billing-inline-action" aria-label={`Open invoice ${transaction.invoiceNumber}`}
-                onClick={event => onOpenInvoice(transaction.invoiceNumber, event.currentTarget)}>{transaction.invoiceNumber}</button>
+                onClick={event => onOpenInvoice(transaction.invoiceId, transaction.invoiceNumber, event.currentTarget)}>{transaction.invoiceNumber}</button>
             </th>
             <td>{transactionLabels[transaction.kind] ?? transaction.kind}</td><td>{transaction.currency}</td>
             <td>{decimal(transaction.amountCents)}</td><td>{decimal(transaction.runningBalanceCents)}</td>
