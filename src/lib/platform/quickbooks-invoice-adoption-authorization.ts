@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { db } from "../db";
+import { SubscriptionConflictError } from "./subscriptions";
 import { requirePlatformAuthorization,type PlatformAuthorizationContext } from "./authorization";
 import { recoveryEligibilityInput,inspectInvoiceRecoveryEligibility } from "./quickbooks-invoice-recovery-eligibility";
 import { lockLocalAdoptionSnapshot } from "./quickbooks-invoice-adoption-preflight";
@@ -10,16 +11,16 @@ export async function recordInvoiceAdoptionIntent(context:PlatformAuthorizationC
  const v=adoptionAuthorizationInput.parse(input);
  const scope={connectionId:v.connectionId,jobId:v.jobId,reviewId:v.reviewId};
  const evidence=await inspectInvoiceRecoveryEligibility(context,scope);
- if(!evidence.matchingEvidence)throw new Error("Recovery evidence changed");
+ if(!evidence.matchingEvidence)throw new SubscriptionConflictError("Recovery evidence changed. Inspect the candidate again.");
  return db.$transaction(async tx=>{
  const snapshot=await lockLocalAdoptionSnapshot(tx,scope,evidence.externalInvoiceId,evidence.externalVersion,evidence.verifiedAt);
- if(!snapshot)throw new Error("Local adoption snapshot changed");
+ if(!snapshot)throw new SubscriptionConflictError("Local adoption snapshot changed. Inspect the candidate again.");
  const rows=await tx.$queryRaw<Array<{id:string}>>`
  INSERT INTO "CommercialAccountingInvoiceAdoptionAuthorization" ("reviewId","authorizedByIdentityId","authorizedByMembershipId","authorizationReason","verifiedAt","decision")
  VALUES (${v.reviewId}::uuid,${context.platformIdentityId}::uuid,${context.platformMembershipId}::uuid,${v.reason},${evidence.verifiedAt}::timestamptz,'ADOPTION_INTENT_EXECUTION_DISABLED')
  ON CONFLICT ("reviewId") DO NOTHING RETURNING "id"
  `;
- if(rows.length!==1)throw new Error("Authorization already recorded; inspect history");
+ if(rows.length!==1)throw new SubscriptionConflictError("Intent already recorded. Refresh recovery history.");
  const id=rows[0].id;
  await tx.$executeRaw`
  INSERT INTO "PlatformAuditEvent" ("id","actorIdentityId","actorMembershipId","action","entityType","entityId","reason","metadata")

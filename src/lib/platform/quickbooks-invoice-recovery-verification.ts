@@ -3,6 +3,7 @@ import { z } from "zod";
 import { db } from "../db";
 import { requirePlatformAuthorization,type PlatformAuthorizationContext } from "./authorization";
 import { getQuickBooksSandboxAccessToken } from "./quickbooks-credentials";
+import { inspectSandboxQuickBooksInvoiceDuplicates } from "./quickbooks-invoice-duplicates";
 const externalId = z.string().regex(/^[0-9]{1,200}$/);
 export const invoiceRecoveryVerificationInput = z.object({
   connectionId: z.string().uuid(),
@@ -89,6 +90,9 @@ export async function verifyInvoiceRecoveryCandidate(context:PlatformAuthorizati
  const realm=source.realmId,recordId=v.externalInvoiceId;
  if(!/^[0-9]{1,200}$/.test(realm)||!/^[0-9]{1,200}$/.test(recordId))throw new Error("Invalid identifier");
  const token=await getQuickBooksSandboxAccessToken(context,v.connectionId);
+ const candidates = await inspectSandboxQuickBooksInvoiceDuplicates({
+   realmId: realm, accessToken: token, invoiceNumber: source.invoiceNumber,
+ });
  const url=new URL("https://sandbox-quickbooks.api.intuit.com");
  url.pathname="/v3/company/"+encodeURIComponent(realm)+"/invoice/"+encodeURIComponent(recordId);
  const response=await fetch(url,{headers:{Authorization:"Bearer "+token,Accept:"application/json"},cache:"no-store",redirect:"error",signal:AbortSignal.timeout(15000)});
@@ -97,6 +101,8 @@ export async function verifyInvoiceRecoveryCandidate(context:PlatformAuthorizati
  const blockers:string[]=[];
  const check=(ok:boolean,code:string)=>{if(!ok)blockers.push(code);};
  const exact=(n:number|undefined)=>n!==undefined&&Math.abs(n*100-source.amountCents)<0.000001;
+ check(!candidates.resultsMayBeIncomplete && candidates.externalInvoiceIds.length === 1 &&
+   candidates.externalInvoiceIds[0] === recordId, "UNIQUE_CANDIDATE_NOT_ESTABLISHED");
  check(i.Id===recordId,"EXTERNAL_ID_MISMATCH");
  check(i.DocNumber==="TQ-"+source.invoiceNumber,"DOCUMENT_NUMBER_MISMATCH");
  check(i.CustomerRef.value===source.externalCustomerId,"CUSTOMER_MISMATCH");

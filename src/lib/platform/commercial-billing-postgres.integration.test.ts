@@ -356,29 +356,68 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       const record = (expectedVersion = "1") => recordAccountingDecision(req(path, "reviewer", {
         ...scope, expectedVersion, reason, confirmed: true, action: "RECORD_REVIEW",
       }));
-      providerFetch.mockImplementation(async () => Response.json({
-        Invoice: { ...providerInvoice, LinkedTxn: [{ TxnId: "55", TxnType: "Payment" }] },
-      }));
+      const candidate = { Id: providerInvoice.Id, DocNumber: providerInvoice.DocNumber };
+      const serveProvider = ({
+        candidates = [candidate],
+        totalCount = candidates.length,
+        invoiceResponse = providerInvoice,
+        beforeInvoice,
+      }: {
+        candidates?: typeof candidate[];
+        totalCount?: number;
+        invoiceResponse?: typeof providerInvoice & { LinkedTxn?: unknown[] };
+        beforeInvoice?: () => Promise<unknown>;
+      } = {}) => {
+        providerFetch.mockImplementation(async input => {
+          const url = new URL(String(input));
+          expect(url.origin).toBe("https://sandbox-quickbooks.api.intuit.com");
+          if (url.pathname === `/v3/company/${realm}/query`) {
+            expect(url.searchParams.get("query")).toBe(
+              `SELECT * FROM Invoice WHERE DocNumber = '${candidate.DocNumber}' MAXRESULTS 2`,
+            );
+            return Response.json({ QueryResponse: { Invoice: candidates, totalCount } });
+          }
+          expect(url.pathname).toBe(`/v3/company/${realm}/invoice/${candidate.Id}`);
+          await beforeInvoice?.();
+          return Response.json({ Invoice: invoiceResponse });
+        });
+      };
+
+      // A direct invoice read can succeed even though the search is inconclusive.
+      const otherCandidate = { ...candidate, Id: "45" };
+      for (const result of [
+        { candidates: [] },
+        { candidates: [otherCandidate] },
+        { candidates: [candidate, otherCandidate] },
+        { candidates: [candidate], totalCount: 2 },
+      ]) {
+        serveProvider(result);
+        expect(await data(await verify(), 200)).toMatchObject({
+          fieldsMatch: false, blockers: ["UNIQUE_CANDIDATE_NOT_ESTABLISHED"],
+        });
+        expect((await record()).status).toBe(409);
+      }
+
+      serveProvider({ invoiceResponse: { ...providerInvoice, LinkedTxn: [{ TxnId: "55", TxnType: "Payment" }] } });
       expect(await data(await verify(), 200)).toMatchObject({
         fieldsMatch: false, blockers: ["EXTERNAL_LINKED_TRANSACTION_REVIEW_REQUIRED"],
       });
       expect((await record()).status).toBe(409);
-      providerFetch.mockImplementation(async () => Response.json({
-        Invoice: { ...providerInvoice, Line: [{ ...providerInvoice.Line[0], LinkedTxn: [{ TxnId: "55" }] }] },
-      }));
+      const linkedLine = { ...providerInvoice.Line[0], LinkedTxn: [{ TxnId: "55" }] };
+      serveProvider({ invoiceResponse: { ...providerInvoice, Line: [linkedLine] } });
       expect(await data(await verify(), 200)).toMatchObject({
         fieldsMatch: false, blockers: ["EXTERNAL_LINKED_TRANSACTION_REVIEW_REQUIRED"],
       });
-      providerFetch.mockImplementation(async () => Response.json({ Invoice: providerInvoice }));
+      serveProvider();
       expect((await record("2")).status).toBe(409);
       const { id: reviewId } = await data<{ id: string }>(await record(), 201);
-      const authorizationId = randomUUID();
-      await db.$executeRaw`
-        INSERT INTO "CommercialAccountingInvoiceAdoptionAuthorization" ("id","reviewId","authorizedByIdentityId",
-          "authorizedByMembershipId","authorizationReason","verifiedAt","decision")
-        VALUES (${authorizationId}::uuid,${reviewId}::uuid,${reviewer.platformIdentityId}::uuid,
-          ${reviewer.platformMembershipId}::uuid,${reason},clock_timestamp(),'ADOPTION_INTENT_EXECUTION_DISABLED')
-      `;
+      const recordIntent = () => recordAccountingDecision(req(path, "reviewer", {
+        connectionId, jobId, reviewId, reason, confirmed: true, action: "RECORD_ADOPTION_INTENT",
+      }));
+      serveProvider({ candidates: [candidate], totalCount: 2 });
+      expect((await recordIntent()).status).toBe(409);
+      serveProvider();
+      const { id: authorizationId } = await data<{ id: string }>(await recordIntent(), 201);
 
       const change = {
         action: "WITHDRAW_ADOPTION_INTENT", connectionId, jobId, reviewId, authorizationId,
@@ -397,16 +436,16 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       });
 
       // Payment posts after the first local read, before the mocked provider returns.
-      providerFetch.mockImplementationOnce(async () => {
-        await service.recordInvoicePayment(reviewer, {
+      serveProvider({
+        beforeInvoice: () => service.recordInvoicePayment(reviewer, {
           invoiceId: invoice.id, amountCents: 1000, method: "ACH", receivedAt: new Date(),
           reference: "Synthetic concurrent accounting settlement", reason,
-        });
-        return Response.json({ Invoice: providerInvoice });
+        }),
       });
       const staleReview = await record();
       expect(staleReview.status).toBe(409);
       expect(await staleReview.json()).toMatchObject({ error: expect.stringContaining("Local invoice changed") });
+      serveProvider();
       expect(await data(await verify(), 200)).toMatchObject({
         fieldsMatch: false, blockers: ["LOCAL_SOURCE_CHANGED"],
       });

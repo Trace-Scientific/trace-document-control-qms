@@ -1952,7 +1952,7 @@ function QuickBooksOperationsPanel({connectionId,canManage,canWithdrawIntent}:{
    setNotice("Adoption intent recorded.");
    try { await load(); } catch { setNotice("Adoption intent recorded. Refresh recovery history to view the record."); }
  } else {
-   setNotice("Intent not confirmed. Refresh recovery history before another submission.");
+   setNotice(body.error ?? "Intent not confirmed. Refresh recovery history before another submission.");
  }
  }catch{setNotice("Intent outcome unconfirmed. Refresh audit history before another submission.");}
  finally{setIntentConfirmed(false);setBusy(false);lock.current=false;}
@@ -2048,11 +2048,11 @@ function QuickBooksOperationsPanel({connectionId,canManage,canWithdrawIntent}:{
  {outcome.truncated&&<p>Search results may be incomplete.</p>}
  {outcome.candidates.length===0&&<p>No candidates returned by this search.</p>}
  {outcome.candidates.map((c,i)=><div key={c.id+":"+i}><p>External ID {c.id} · {c.label}</p>{outcome.operation==="INVOICE_EXPORT"&&<button type="button" disabled={busy} onClick={()=>void verifyCandidate(c.id)}>Verify invoice candidate</button>}</div>)}
- {verification&&<div><strong>{verification.fieldsMatch?"Invoice fields match":"Invoice discrepancies require review"}</strong>
+ {verification&&<div><strong>{verification.fieldsMatch?"Single candidate and invoice details verified":"Invoice evidence requires review"}</strong>
  <p>External invoice {verification.externalInvoiceId} · Document {verification.documentNumber} · Version {verification.externalVersion}</p>
  <p>Amount {verification.amount} · Outstanding {verification.balance??"Unverified"} · Verified {verification.verifiedAt}</p>
  {verification.blockers.map(b=><p key={b}>{b}</p>)}
- <p>Matching fields do not prove the original export succeeded. Adoption and retry remain disabled.</p>
+ <p>Adoption and retry remain disabled. Matching evidence is retained for manual reconciliation.</p>
  {verification.fieldsMatch&&<div><label>Review justification <textarea value={reviewReason} maxLength={1000} disabled={busy||reviewSubmitted} onChange={e=>{setReviewReason(e.target.value);setReviewConfirmed(false);}}/></label><label><input type="checkbox" checked={reviewConfirmed} disabled={busy||reviewSubmitted} onChange={e=>setReviewConfirmed(e.target.checked)}/> Confirm recording matching evidence only</label><button type="button" disabled={busy||reviewSubmitted||!reviewConfirmed||!reviewReason.trim()} onClick={()=>void recordReview()}>Record reconciliation review</button></div>}</div>}
  {outcome.limitations.map(l=><p key={l}>{l}</p>)}
  <p>Mapping, retry and completion remain disabled.</p>

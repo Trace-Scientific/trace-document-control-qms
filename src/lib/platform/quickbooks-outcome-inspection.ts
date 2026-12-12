@@ -30,7 +30,7 @@ export async function inspectQuickBooksExportOutcome(context:PlatformAuthorizati
  const token=await getQuickBooksSandboxAccessToken(context,v.connectionId);
  const found=await inspectSandboxQuickBooksInvoiceDuplicates({realmId:job.realmId,accessToken:token,invoiceNumber:source.invoiceNumber});
  candidates=found.externalInvoiceIds.map(id=>({id,label:found.docNumber}));
- truncated=candidates.length>=2;
+ truncated=found.resultsMayBeIncomplete;
  }else{
  const sources=await db.$queryRaw<Array<{displayName:string;externalCustomerId:string|null}>>`
  SELECT c."displayName",m."externalCustomerId" FROM "CustomerAccount" c

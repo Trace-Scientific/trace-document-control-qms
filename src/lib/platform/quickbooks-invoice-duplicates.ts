@@ -18,5 +18,6 @@ export async function inspectSandboxQuickBooksInvoiceDuplicates(input:z.infer<ty
  const parsed=z.object({QueryResponse:z.object({Invoice:z.array(z.object({Id:z.string().regex(/^[0-9]{1,200}$/),DocNumber:z.string()})).optional(),totalCount:z.number().int().nonnegative().optional()})}).parse(await response.json()).QueryResponse;
  const matches=parsed.Invoice??[];
  if(matches.some(i=>i.DocNumber!==docNumber)||((parsed.totalCount??0)>0&&matches.length===0))throw new Error("Duplicate inspection response inconsistent");
- return {docNumber,duplicateDetected:matches.length>0,externalInvoiceIds:matches.map(i=>i.Id)};
+ const resultsMayBeIncomplete = matches.length >= 2 || (parsed.totalCount ?? 0) > matches.length;
+ return {docNumber,duplicateDetected:matches.length>0,externalInvoiceIds:matches.map(i=>i.Id),resultsMayBeIncomplete};
 }
