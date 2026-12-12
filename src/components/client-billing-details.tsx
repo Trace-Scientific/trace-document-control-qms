@@ -7,8 +7,10 @@ type SubscriptionView={amendments:Amendment[];subscription:Subscription|null;usa
 type PaymentView={onlinePaymentsAvailable:boolean;autopayAvailable:boolean;autopayEnabled:boolean};
 function useBillingData<T>(path:string){
  const [data,setData]=useState<T|null>(null);const [error,setError]=useState("");
- useEffect(()=>{const controller=new AbortController();fetch(path,{cache:"no-store",signal:controller.signal}).then(async r=>{if(!r.ok)throw new Error(r.status===403?"Permission required":r.status===401?"Sign in required":"Information unavailable");return (await r.json()).data as T;}).then(v=>{if(!controller.signal.aborted)setData(v);}).catch(e=>{if(!controller.signal.aborted)setError(e.message);});return()=>controller.abort();},[path]);
- return {data,error};
+ const [revision,setRevision]=useState(0);
+ function refresh(){setData(null);setError("");setRevision(value=>value+1);}
+ useEffect(()=>{const controller=new AbortController();fetch(path,{cache:"no-store",signal:controller.signal}).then(async r=>{if(!r.ok)throw new Error(r.status===403?"Permission required":r.status===401?"Sign in required":"Information unavailable");return (await r.json()).data as T;}).then(v=>{if(!controller.signal.aborted)setData(v);}).catch(e=>{if(!controller.signal.aborted)setError(e.message);});return()=>controller.abort();},[path,revision]);
+ return {data,error,refresh};
 }
 function date(v:string|null){return v?.slice(0,10)??"Not recorded";}
 const capacityLabels = {
@@ -21,10 +23,10 @@ function price(cents: number, currency: string) {
 }
 
 export function ClientSubscriptionPanel() {
-  const { data, error } = useBillingData<SubscriptionView>("/api/billing/subscription");
+  const { data, error, refresh } = useBillingData<SubscriptionView>("/api/billing/subscription");
   if (!data) return <section>
     <h2>Subscription and capacity</h2>
-    {error ? <p role="alert">{error}</p> : <p role="status">Loading subscription…</p>}
+    {error ? <><p role="alert">{error}</p><button type="button" onClick={refresh}>Retry subscription</button></> : <p role="status">Loading subscription…</p>}
   </section>;
 
   const { subscription, usage, amendments, effectiveModules } = data;
@@ -41,6 +43,8 @@ export function ClientSubscriptionPanel() {
 
   return <section>
     <h2>Subscription and capacity</h2>
+    <button type="button" onClick={refresh}>Refresh subscription</button>
+    <p>Observed {new Date(data.observedAt).toLocaleString()}</p>
     {subscription ? <>
       <h3>{subscription.planName}</h3>
       <dl>
@@ -141,7 +145,7 @@ export function ClientSubscriptionPanel() {
 }
 
 export function ClientPaymentPanel({ embedded = false }: { embedded?: boolean }) {
-  const { data, error } = useBillingData<PaymentView>("/api/billing/payment");
+  const { data, error, refresh } = useBillingData<PaymentView>("/api/billing/payment");
   const content = error ? <p role="alert">{error}</p> : !data ? <p role="status">Loading payment settings…</p> :
     !data.onlinePaymentsAvailable && !data.autopayAvailable && !data.autopayEnabled
       ? <p>Online payments and automatic payments are currently unavailable.</p>
@@ -150,5 +154,6 @@ export function ClientPaymentPanel({ embedded = false }: { embedded?: boolean })
         <div><dt>Automatic payments</dt><dd>{data.autopayEnabled ? "Enabled" :
           data.autopayAvailable ? "Not enrolled" : "Unavailable"}</dd></div>
       </dl>;
-  return embedded ? content : <section><h2>Payment settings</h2>{content}</section>;
+  const settings = <>{content}<button type="button" disabled={!data&&!error} onClick={refresh}>Refresh payment settings</button></>;
+  return embedded ? settings : <section><h2>Payment settings</h2>{settings}</section>;
 }
