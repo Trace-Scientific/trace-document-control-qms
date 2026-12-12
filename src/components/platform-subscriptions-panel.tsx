@@ -394,6 +394,10 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
       )}
     </article>
 
+    {focusedCustomerId && <article className={styles.card}>
+      <h3>Customer billing</h3>
+      <CustomerBillingDashboard key={focusedCustomerId} customers={customers.filter(customer => customer.id === focusedCustomerId)} focusedCustomerId={focusedCustomerId} />
+    </article>}
     {!focusedCustomerId && <>
     <article className={styles.card}>
       <h3>Contracted recurring revenue</h3>
@@ -982,8 +986,8 @@ function InvoiceCreditPanel({row,canManage,onRefresh}:{row:InvoiceRegisterRow;ca
 
 type CustomerBillingTotal = {currency:string;invoiceCount:string;invoicedCents:string;paidCents:string;creditCents:string;outstandingCents:string;overdueCents:string;overdueCount:string};
 
-function CustomerBillingDashboard({customers}:{customers:Array<{id:string;displayName:string;accountCode:string}>}) {
-  const [selected,setSelected]=useState("");
+function CustomerBillingDashboard({customers,focusedCustomerId}:{customers:Array<{id:string;displayName:string;accountCode:string}>;focusedCustomerId?:string}) {
+  const [selected,setSelected]=useState(focusedCustomerId ?? "");
   const [summary,setSummary]=useState<{customerId:string;rows:CustomerBillingTotal[];asOf:string}|null>(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
@@ -1008,7 +1012,7 @@ function CustomerBillingDashboard({customers}:{customers:Array<{id:string;displa
     <h4>Customer billing dashboard</h4>
     <p>Issued invoices only. Payments and credits are net of reversals. Totals are separated by currency and do not represent recognized revenue.</p>
     <form onSubmit={event=>{event.preventDefault();void refresh();}}>
-      <label>Customer <select value={selected} disabled={busy} onChange={event=>{setSelected(event.target.value);setSummary(null);setError("");}}>
+      <label>Customer <select value={selected} disabled={busy || !!focusedCustomerId} onChange={event=>{setSelected(event.target.value);setSummary(null);setError("");}}>
         <option value="">Select customer</option>
         {customers.map(customer=><option key={customer.id} value={customer.id}>{customer.displayName} · {customer.accountCode}</option>)}
       </select></label>
