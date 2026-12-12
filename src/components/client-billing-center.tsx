@@ -11,7 +11,7 @@ const sections = [
   ["subscription", "Subscription"], ["settings", "Settings"],
 ] as const;
 type BillingSection = typeof sections[number][0];
-type Balance={currency:string;outstandingCents:string;overdueCents:string;netPaidCents:string;currentCents:string;days1to30Cents:string;days31to60Cents:string;days61to90Cents:string;days91to120Cents:string;over120Cents:string};
+type Balance={currency:string;outstandingCents:string;overdueCents:string;netPaidCents:string;ytdNetPaidCents:string;netCreditCents:string;currentCents:string;days1to30Cents:string;days31to60Cents:string;days61to90Cents:string;days91to120Cents:string;over120Cents:string};
 type Entry={id:string;invoiceNumber:string;currency:string;baseAmountCents?:number;amountCents?:number;remainingCents?:string;settlementStatus?:string;overdue?:boolean;issuedAt?:string;dueAt?:string;transactionAt?:string;reversedAt?:string|null};
 type History={rows:Entry[];hasMore:boolean};
 const transactionTypes = [
@@ -156,7 +156,10 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
                   showInvoiceActivity("INVOICES", "", "OVERDUE", { currency: balance.currency });
                 }}>{money(balance.overdueCents, balance.currency)}</button>
               : money(balance.overdueCents, balance.currency)}</dd></div>
+            <div><dt>Current balance</dt><dd>{money(balance.currentCents, balance.currency)}</dd></div>
             <div><dt>Payments received (net)</dt><dd>{money(balance.netPaidCents, balance.currency)}</dd></div>
+            <div><dt>Year-to-date payments (net, UTC)</dt><dd>{money(balance.ytdNetPaidCents, balance.currency)}</dd></div>
+            <div><dt>Credits applied (net)</dt><dd>{money(balance.netCreditCents, balance.currency)}</dd></div>
           </dl>
           <details className="workspace-disclosure">
             <summary>Balance by age</summary>
