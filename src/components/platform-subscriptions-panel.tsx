@@ -776,7 +776,7 @@ function CommercialInvoiceRegister({canManage,focusedCustomerId}:{canManage:bool
   }
   return <details>
     <summary>Invoice register</summary>
-    <p>Search invoice numbers, customer names or customer codes. Draft records are not issued invoices or outstanding balances.</p>
+    <p>{focusedCustomerId?"Search invoices for this customer.":"Search invoice numbers, customer names or customer codes."} Draft records are not issued invoices or outstanding balances.</p>
     <form onSubmit={event => {event.preventDefault();void load(search.trim(),0);}}>
       <label>Search invoices <input value={search} maxLength={120} onChange={event=>setSearch(event.target.value)} /></label>
       <button type="submit" disabled={busy}>{busy ? "Loading…" : "Search / refresh invoices"}</button>
@@ -1015,10 +1015,10 @@ function CustomerBillingDashboard({customers,focusedCustomerId}:{customers:Array
     <h4>Customer billing dashboard</h4>
     <p>Issued invoices only. Payments and credits are net of reversals. Totals are separated by currency and do not represent recognized revenue.</p>
     <form onSubmit={event=>{event.preventDefault();void refresh();}}>
-      <label>Customer <select value={selected} disabled={busy || !!focusedCustomerId} onChange={event=>{setSelected(event.target.value);setSummary(null);setError("");}}>
+      {!focusedCustomerId && <label>Customer <select value={selected} disabled={busy || !!focusedCustomerId} onChange={event=>{setSelected(event.target.value);setSummary(null);setError("");}}>
         <option value="">Select customer</option>
         {customers.map(customer=><option key={customer.id} value={customer.id}>{customer.displayName} · {customer.accountCode}</option>)}
-      </select></label>
+      </select></label>}
       <button type="submit" disabled={busy||!selected}>{busy?"Loading…":"Refresh billing summary"}</button>
     </form>
     {error&&<p role="alert">{error}</p>}
@@ -1074,7 +1074,7 @@ function AccountsReceivableAgingReport({focusedCustomerId}:{focusedCustomerId?:s
     {error&&<p role="alert">{error}</p>}
     {report&&<div>
       <p>Retrieved {new Date(report.asOf).toLocaleString()}. Refresh before exporting updated balances.</p>
-      <label>Filter customer or currency <input value={search} onChange={event=>setSearch(event.target.value)}/></label>
+      <label>{focusedCustomerId?"Filter currency":"Filter customer or currency"} <input value={search} onChange={event=>setSearch(event.target.value)}/></label>
       <button type="button" disabled={busy||visible.length===0} onClick={()=>downloadCommercialCsv("trace-qms-receivables-aging.csv",[
         ["Retrieved UTC","Customer code","Customer","Currency","Open invoices",...agingColumns.map(([,label])=>label)],
         ...visible.map(row=>[report.asOf,row.customerCode,row.customerName,row.currency,row.invoiceCount,...agingColumns.map(([key])=>agingDecimal(row[key]))])
@@ -1146,16 +1146,24 @@ function QuickBooksConnectionPanel({canManage,customers}:{canManage:boolean;cust
     <p><strong>{row.environment} · Company {row.realmId}</strong> — {row.status.replaceAll("_"," ")}</p>
     <p>Access expiry: {row.accessExpiresAt?new Date(row.accessExpiresAt).toLocaleString():"—"}; refresh expiry: {row.refreshExpiresAt?new Date(row.refreshExpiresAt).toLocaleString():"—"}</p>
     {canManage&&row.environment==="SANDBOX"&&row.status!=="DISCONNECTED"&&<button type="button" disabled={busy} onClick={()=>{setSelected(row.id);setReason("");}}>Disconnect company</button>}
-    {row.environment==="SANDBOX"&&<QuickBooksCustomerMappingPanel connectionId={row.id} customers={customers} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
-    {row.environment==="SANDBOX"&&<QuickBooksInvoiceReadinessPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
-    {row.environment==="SANDBOX"&&<QuickBooksTaxCodePanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
-    {row.environment==="SANDBOX"&&<QuickBooksTaxPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
-    {row.environment==="SANDBOX"&&<QuickBooksInvoiceExportRegister key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
-    {row.environment==="SANDBOX"&&<QuickBooksPaymentPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
-    {row.environment==="SANDBOX"&&<QuickBooksCreditPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
-    {row.environment==="SANDBOX"&&<QuickBooksOperationsPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
-    {row.environment==="SANDBOX"&&<QuickBooksItemPanel connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
-    {row.environment==="SANDBOX"&&<QuickBooksCustomerExportPanel connectionId={row.id} customers={customers} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
+    {row.environment==="SANDBOX"&&<details className="workspace-disclosure"><summary>Customer and service mappings</summary><div className="workspace-disclosure-content">
+{row.environment==="SANDBOX"&&<QuickBooksCustomerMappingPanel connectionId={row.id} customers={customers} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
+{row.environment==="SANDBOX"&&<QuickBooksItemPanel connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
+{row.environment==="SANDBOX"&&<QuickBooksCustomerExportPanel connectionId={row.id} customers={customers} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
+    </div></details>}
+    {row.environment==="SANDBOX"&&<details className="workspace-disclosure"><summary>Invoice and tax configuration</summary><div className="workspace-disclosure-content">
+{row.environment==="SANDBOX"&&<QuickBooksInvoiceReadinessPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
+{row.environment==="SANDBOX"&&<QuickBooksTaxCodePanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
+{row.environment==="SANDBOX"&&<QuickBooksTaxPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
+    </div></details>}
+    {row.environment==="SANDBOX"&&<details className="workspace-disclosure"><summary>Invoice, payment and credit synchronization</summary><div className="workspace-disclosure-content">
+{row.environment==="SANDBOX"&&<QuickBooksInvoiceExportRegister key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
+{row.environment==="SANDBOX"&&<QuickBooksPaymentPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
+{row.environment==="SANDBOX"&&<QuickBooksCreditPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
+    </div></details>}
+    {row.environment==="SANDBOX"&&<details className="workspace-disclosure"><summary>Operations and recovery</summary><div className="workspace-disclosure-content">
+{row.environment==="SANDBOX"&&<QuickBooksOperationsPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
+    </div></details>}
     {selected===row.id&&<form onSubmit={event=>{event.preventDefault();void run("disconnect");}}>
      <p>Revoke authorization for this company. Historical mappings remain.</p>
      <label>Disconnection reason <textarea required maxLength={1000} value={reason} disabled={busy} onChange={event=>setReason(event.target.value)}/></label>
