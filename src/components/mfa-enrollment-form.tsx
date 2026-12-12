@@ -27,14 +27,16 @@ export function MfaEnrollmentForm({ scope }: { scope: AuthenticationScope }) {
   async function start(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
+    const submittedPassword = String(new FormData(event.currentTarget).get("password") ?? "");
     setBusy(true);
     setMessage("");
     try {
-      const result = await send("/api/auth/mfa/enroll/start", { password });
+      const result = await send("/api/auth/mfa/enroll/start", { password: submittedPassword });
       if (typeof result?.data?.provisioningUri !== "string" ||
           !result.data.provisioningUri.startsWith("otpauth://totp/")) {
         throw new Error("Enrollment is unavailable.");
       }
+      setPassword(submittedPassword);
       setProvisioningUri(result.data.provisioningUri);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Enrollment is unavailable.");
@@ -80,8 +82,8 @@ export function MfaEnrollmentForm({ scope }: { scope: AuthenticationScope }) {
           {!provisioningUri ? (
             <form method="post" onSubmit={start}>
               <label htmlFor="mfa-password">Confirm your current password</label>
-              <input id="mfa-password" type="password" autoComplete="current-password" value={password}
-                onChange={(event) => setPassword(event.target.value)} required maxLength={1024}
+              <input id="mfa-password" name="password" type="password" autoComplete="current-password"
+                required maxLength={1024}
                 style={{ display: "block", width: "100%", margin: "0.5rem 0 1rem", padding: "0.6rem" }} />
               <button type="submit" disabled={busy}>{busy ? "Preparing…" : "Set up authenticator"}</button>
             </form>
