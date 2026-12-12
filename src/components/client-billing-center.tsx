@@ -44,6 +44,8 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
  }
  const [balances,setBalances]=useState<Balance[]|null>(null);
  const [overviewError,setOverviewError]=useState("");
+ const [overviewRefresh,setOverviewRefresh]=useState(0);
+ const [historyRefresh,setHistoryRefresh]=useState(0);
  const [kind,setKind]=useState<Kind>("INVOICES");
  const [page,setPage]=useState(1);
  const [numberDraft,setNumberDraft]=useState("");
@@ -60,7 +62,7 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
  const numberInput = useRef<HTMLInputElement>(null);
  const focusHistory = useRef(false);
  const returnFocus = useRef<HTMLButtonElement | null>(null);
- useEffect(()=>{if(!canRead)return;const c=new AbortController();read<{balances:Balance[]}>("/api/billing/overview",c.signal).then(v=>{if(!c.signal.aborted)setBalances(v.balances);}).catch(e=>{if(!c.signal.aborted)setOverviewError(e.message);});return()=>c.abort();},[canRead]);
+ useEffect(()=>{if(!canRead)return;const c=new AbortController();read<{balances:Balance[]}>("/api/billing/overview",c.signal).then(v=>{if(!c.signal.aborted)setBalances(v.balances);}).catch(e=>{if(!c.signal.aborted)setOverviewError(e.message);});return()=>c.abort();},[canRead,overviewRefresh]);
  useEffect(()=>{
    if(!historyOpened)return;
    const c=new AbortController();
@@ -77,7 +79,7 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
    read<History>("/api/billing/history?" + params,c.signal)
      .then(v=>{if(!c.signal.aborted)setHistory(v);}).catch(e=>{if(!c.signal.aborted)setHistoryError(e.message);});
    return()=>c.abort();
- },[historyOpened,kind,page,number,status,invoiceScope,dates]);
+ },[historyOpened,kind,page,number,status,invoiceScope,dates,historyRefresh]);
  useEffect(() => {
    if (section === "history" && focusHistory.current) {
      focusHistory.current = false;
@@ -140,6 +142,7 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
    {canRead && <>
      <div id="billing-panel-overview" hidden={section !== "overview"}>
       <h2>Account overview</h2>
+      <button type="button" disabled={balances===null&&!overviewError} onClick={()=>{setBalances(null);setOverviewError("");setOverviewRefresh(value=>value+1);}}>Refresh balances</button>
       {overviewError ? <p role="alert">{overviewError}</p> : balances === null ? <p role="status">Loading balances…</p> :
         balances.length === 0 ? <p>No issued invoices.</p> : balances.map(balance => <section key={balance.currency}>
           <h3>{balance.currency}</h3>
@@ -181,6 +184,7 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
      <div id="billing-panel-history" hidden={section !== "history"}>
        {historyOpened && <>
         <h2 ref={historyHeading} tabIndex={-1}>Financial history</h2>
+        <button type="button" disabled={history===null&&!historyError} onClick={()=>{setHistory(null);setHistoryError("");setHistoryRefresh(value=>value+1);}}>Refresh history</button>
         {statementOrigin && <button type="button" onClick={() => {
           returnFocus.current = statementOrigin;
           setStatementOrigin(null);
