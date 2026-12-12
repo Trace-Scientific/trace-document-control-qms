@@ -347,34 +347,30 @@ export function PlatformCustomersPanel({
       <h3>{customer.displayName}</h3>
       <p>{customer.accountCode} · {customer.status}</p>
       <p>{customer.organizationId?"Tenant organization linked":"Prospect / no tenant linked"}</p>
-      <p>Lead/source: {customer.leadSource||"Not set"}</p>
+      <details><summary>Commercial details</summary><p>Lead/source: {customer.leadSource||"Not set"}</p>
       <p>Contract: {customer.contractAt?new Date(customer.contractAt).toLocaleDateString():"Not set"} · Renewal: {customer.renewalAt?new Date(customer.renewalAt).toLocaleDateString():"Not set"}</p>
       <p>Onboarding charge: {money(customer.onboardingAmountCents)} · Discount: {discount(customer.discountBasisPoints)}</p>
-      <p>Manage subscription terms in Subscriptions &amp; entitlements.</p>
+      </details>
       <PlatformCustomerOnboarding customerId={customer.id}
         onOpenSubscriptions={onOpenSubscriptions && (() => onOpenSubscriptions(customer.id))} />
-      {canManage && <details><summary>Customer actions</summary><div className={styles.toolbar}>
-      {customer.status!=="TERMINATED"?<button type="button" disabled={busy||refreshRequired||statusId!==null||provisioning!==null||linking!==null||creating||editing!==null} onClick={()=>editProfile(customer)}>Edit commercial profile</button>:null}
-      {canManage&&!customer.organizationId&&customer.status!=="TERMINATED"?<button type="button" disabled={busy||refreshRequired||statusId!==null||provisioning!==null||creating||editing!==null||linking!==null} onClick={()=>void openLink(customer)}>Link existing organization</button>:null}
-      {canManage&&!customer.organizationId&&["PROSPECT","ONBOARDING"].includes(customer.status)?<button type="button" disabled={busy||refreshRequired||statusId!==null||creating||editing!==null||linking!==null||provisioning!==null} onClick={()=>openProvision(customer)}>Create laboratory organization</button>:null}
-      {canManage&&customer.organizationId?<button type="button" disabled={busy||refreshRequired||statusId!==null||creating||editing!==null||linking!==null||provisioning!==null} onClick={()=>{
-        setNotice(null);
-        void loadEnrollment(customer, { openInvite: true });
-      }}>Administrator enrollment</button>:null}
-      {action && statusId !== customer.id && (
-        <button type="button"
-          disabled={busy || refreshRequired || statusId !== null || creating || editing !== null ||
-            linking !== null || provisioning !== null || enrollmentCustomer !== null}
-          onClick={() => {
-            setStatusDraft({ id: customer.id, status: customer.status });
-            setStatusReason("");
-            setError(null);
-            setNotice(null);
-          }}>
-          {action.label}
-        </button>
-      )}
-      </div></details>}
+      {canManage && <div className={styles.toolbar}>
+        <label>Customer actions<select aria-label={`Actions for ${customer.displayName}`} value="" disabled={busy||refreshRequired||statusId!==null||creating||editing!==null||linking!==null||provisioning!==null||enrollmentCustomer!==null} onChange={event=>{
+          switch(event.target.value){
+            case "profile": editProfile(customer); break;
+            case "link": void openLink(customer); break;
+            case "provision": openProvision(customer); break;
+            case "enrollment": setNotice(null); void loadEnrollment(customer,{openInvite:true}); break;
+            case "status": setStatusDraft({id:customer.id,status:customer.status});setStatusReason("");setError(null);setNotice(null);break;
+          }
+        }}>
+          <option value="">Choose action</option>
+          {customer.status!=="TERMINATED"&&<option value="profile">Edit commercial profile</option>}
+          {!customer.organizationId&&customer.status!=="TERMINATED"&&<option value="link">Link existing organization</option>}
+          {!customer.organizationId&&["PROSPECT","ONBOARDING"].includes(customer.status)&&<option value="provision">Create laboratory organization</option>}
+          {customer.organizationId&&<option value="enrollment">Administrator enrollment</option>}
+          {action&&statusId!==customer.id&&<option value="status">{action.label}</option>}
+        </select></label>
+      </div>}
       {canManage && action && statusId === customer.id && (
         <form onSubmit={(event) => { event.preventDefault(); void updateCustomerStatus(customer); }}>
           <fieldset disabled={busy} style={{ display: "grid", gap: 12, border: 0, padding: 0 }}>
