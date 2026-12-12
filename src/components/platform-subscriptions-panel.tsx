@@ -61,15 +61,16 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
   const [subscriptions,setSubscriptions]=useState<Subscription[]>([]);
   const [lifecycleFilter, setLifecycleFilter] = useState("ALL");
   const [customerFilter, setCustomerFilter] = useState(focusedCustomerId ?? "");
-  const [inspectCustomerId, setInspectCustomerId] = useState("");
+  const [inspectCustomerId, setInspectCustomerId] = useState(focusedCustomerId ?? "");
+  const [entitlementFilter, setEntitlementFilter] = useState("ALL");
   const [inspection, setInspection] = useState<{customerAccountId:string;evaluatedAt:string;modules:Array<{featureKey:string;name:string;entitled:boolean;source:string;subscriptionId:string|null;planVersionId:string|null}>}|null>(null);
   const [inspecting, setInspecting] = useState(false);
   const [inspectionError, setInspectionError] = useState("");
   async function inspectEntitlements() {
-    if (!inspectCustomerId || inspecting) return;
+    if (!(focusedCustomerId ?? inspectCustomerId) || inspecting) return;
     setInspecting(true); setInspection(null); setInspectionError("");
     try {
-      const response = await fetch("/api/platform/entitlements/inspect?customerAccountId=" + encodeURIComponent(inspectCustomerId), { cache: "no-store" });
+      const response = await fetch("/api/platform/entitlements/inspect?customerAccountId=" + encodeURIComponent(focusedCustomerId ?? inspectCustomerId), { cache: "no-store" });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || "Inspection failed.");
       setInspection(payload.data);
@@ -242,7 +243,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
         decision: data.get("decision"), effectiveFrom: from.toISOString(), effectiveTo: to?.toISOString() ?? null,
         reason: String(data.get("reason") ?? "").trim() },
       confirmation: "Entitlement override created. Tenant RBAC was not changed.",
-      onSaved: () => form.reset(),
+      onSaved: () => { form.reset(); setInspection(null); },
     }, canManageEntitlements);
   }
 
@@ -252,7 +253,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
       path: "/api/platform/entitlements/overrides/" + encodeURIComponent(item.id) + "/revoke",
       method: "POST", input: { reason: String(new FormData(form).get("reason") ?? "").trim() },
       confirmation: "Entitlement override revoked with audit evidence preserved.",
-      onSaved: () => setRevokingOverrideId(""),
+      onSaved: () => { setRevokingOverrideId(""); setInspection(null); },
     }, canManageEntitlements);
   }
 
@@ -537,22 +538,24 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
       </div>)}
     </article>
 
-    {!focusedCustomerId && <>
+    <>
     <article className={styles.card}>
       <h3>Effective module entitlement inspector</h3>
       <p>Read-only evaluation of current commercial entitlement rules. Individual laboratory permissions are not evaluated.</p>
-      <label>Customer<select value={inspectCustomerId} disabled={inspecting} onChange={event => {
+      <label>Customer<select value={focusedCustomerId ?? inspectCustomerId} disabled={inspecting || !!focusedCustomerId} onChange={event => {
         setInspectCustomerId(event.target.value); setInspection(null); setInspectionError("");
       }}>
         <option value="">Select a linked customer</option>
-        {customers.filter(customer => customer.organizationId).map(customer => <option key={customer.id} value={customer.id}>{customer.displayName} · {customer.accountCode}</option>)}
+        {customers.filter(customer => customer.organizationId && (!focusedCustomerId || customer.id === focusedCustomerId)).map(customer => <option key={customer.id} value={customer.id}>{customer.displayName} · {customer.accountCode}</option>)}
       </select></label>
-      <button type="button" disabled={!inspectCustomerId || inspecting || busy} onClick={() => void inspectEntitlements()}>{inspecting ? "Evaluating…" : "Inspect current entitlements"}</button>
+      <button type="button" disabled={!(focusedCustomerId ?? inspectCustomerId) || inspecting || busy} onClick={() => void inspectEntitlements()}>{inspecting ? "Evaluating…" : "Inspect current entitlements"}</button>
       {inspectionError && <p role="alert">{inspectionError}</p>}
-      {inspection && inspection.customerAccountId === inspectCustomerId && <div>
+      {inspection && inspection.customerAccountId === (focusedCustomerId ?? inspectCustomerId) && <div>
         <p>Evaluated {new Date(inspection.evaluatedAt).toLocaleString()}. Re-run after commercial changes.</p>
         {inspection.modules.length === 0 && <p>No active catalog modules.</p>}
-        {inspection.modules.map(module => <div key={module.featureKey}>
+        <p>{inspection.modules.filter(module => module.entitled).length} entitled · {inspection.modules.filter(module => !module.entitled).length} not entitled</p>
+        <label>Show modules<select value={entitlementFilter} onChange={event => setEntitlementFilter(event.target.value)}><option value="ALL">All modules</option><option value="ENTITLED">Entitled</option><option value="NOT_ENTITLED">Not entitled</option></select></label>
+        {inspection.modules.filter(module => entitlementFilter === "ALL" || module.entitled === (entitlementFilter === "ENTITLED")).map(module => <div key={module.featureKey}>
           <strong>{module.name} · {module.entitled ? "Entitled" : "Not entitled"}</strong>
           <p>{module.source === "PLAN" ? "Active subscription plan" : module.source === "OVERRIDE_ENABLE" ? "Enable override" : module.source === "OVERRIDE_DISABLE" ? "Disable override" : "No qualifying commercial entitlement"}</p>
           {module.subscriptionId && <p>Subscription: {module.subscriptionId} · Plan version: {module.planVersionId}</p>}
@@ -566,8 +569,8 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
       {canManageEntitlements && <form onSubmit={event => { event.preventDefault(); void createOverride(event.currentTarget); }}>
         <fieldset disabled={busy || refreshRequired || !!revokingOverrideId} style={{ display: "grid", gap: 12 }}>
           <legend>Create entitlement override</legend>
-          <label>Customer<select name="customerId" required defaultValue=""><option value="">Select customer</option>
-            {customers.filter(c => c.status === "ACTIVE" && c.organizationId).map(c => <option key={c.id} value={c.id}>{c.displayName} · {c.accountCode}</option>)}
+          <label>Customer<select name="customerId" required defaultValue={focusedCustomerId ?? ""} key={focusedCustomerId ?? "all"}><option value="">Select customer</option>
+            {customers.filter(c => c.status === "ACTIVE" && c.organizationId && (!focusedCustomerId || c.id === focusedCustomerId)).map(c => <option key={c.id} value={c.id}>{c.displayName} · {c.accountCode}</option>)}
           </select></label>
           <label>Module<select name="featureId" required defaultValue=""><option value="">Select module</option>
             {activeFeatures.map(f => <option key={f.id} value={f.id}>{f.name} · {f.key}</option>)}
@@ -579,7 +582,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
           <button type="submit">Create entitlement override</button>
         </fieldset>
       </form>}
-      {overrides.length===0?<p>No active entitlement overrides.</p>:overrides.map(item=><div key={item.id}>
+      {overrides.filter(item => !focusedCustomerId || item.customerAccountId === focusedCustomerId).length===0?<p>No active entitlement overrides.</p>:overrides.filter(item => !focusedCustomerId || item.customerAccountId === focusedCustomerId).map(item=><div key={item.id}>
         <strong>{item.customerName} · {item.featureName}</strong>
         <p>{item.decision} · effective {new Date(item.effectiveFrom).toLocaleDateString()}</p>
         {item.effectiveTo && <p>Ends {new Date(item.effectiveTo).toLocaleString()}</p>}
