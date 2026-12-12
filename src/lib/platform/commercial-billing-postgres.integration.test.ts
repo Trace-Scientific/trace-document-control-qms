@@ -1302,6 +1302,33 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     }]);
   });
 
+  it("confirms an exact invoice issuance retry once and rejects a mismatched request", async () => {
+    const { subscriptionId } = await customer();
+    const draft = await service.createDraftInvoice(reviewer, { subscriptionId, periodStartsAt: month(-1), reason });
+    const issue = { invoiceId: draft.id, action: "ISSUE", expectedStatus: "DRAFT", dueAt: month(2).toISOString(), reason };
+    const transition = (change: Omit<typeof issue, "dueAt"> & { dueAt?: string } = issue, actor = "reviewer") =>
+      changeInvoiceStatus(req("/api/platform/invoices", actor, change, "PATCH"));
+    expect((await transition(issue, "viewer")).status).toBe(403);
+    const results = await Promise.all([transition(), transition()]);
+    const saved = await Promise.all(results.map(response => data<Record<string, unknown>>(response, 200)));
+    expect(saved).toEqual(expect.arrayContaining([
+      { id: draft.id, status: "ISSUED", cancelledExportCount: 0, replayed: false },
+      { id: draft.id, status: "ISSUED", cancelledExportCount: 0, replayed: true },
+    ]));
+    expect((await transition(issue, "proposer")).status).toBe(409);
+    expect((await transition({ ...issue, dueAt: month(3).toISOString() })).status).toBe(409);
+    expect((await transition({ ...issue, reason: "Changed payment deadline request" })).status).toBe(409);
+    expect((await transition({ ...issue, expectedStatus: "ISSUED" })).status).toBe(409);
+    const audits = await db.$queryRaw<{ reason: string; metadata: unknown }[]>`
+      SELECT "reason","metadata" FROM "PlatformAuditEvent"
+      WHERE "entityType"='CommercialInvoice' AND "entityId"=${draft.id}::uuid AND "action"='invoice.issued'
+    `;
+    expect(audits).toMatchObject([{ reason, metadata: { previousStatus: "DRAFT", status: "ISSUED", dueAt: issue.dueAt } }]);
+    const voided = await transition({ ...issue, action: "VOID", expectedStatus: "ISSUED", dueAt: undefined });
+    expect(voided.status).toBe(200);
+    expect((await transition()).status).toBe(409);
+  });
+
   it("voids only eligible invoices and atomically cancels unattempted accounting exports", async () => {
     const { subscriptionId, customerAccountId } = await customer();
     const issued = async (period: number) => {
@@ -1354,8 +1381,10 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       UPDATE "CommercialInvoice" SET "status"='VOIDED',"voidedAt"=CURRENT_TIMESTAMP WHERE "id"=${queued.id}::uuid
     `).rejects.toThrow("Invoice void requires");
     expect(await data(await voidInvoice(queued.id), 200))
-      .toMatchObject({ id: queued.id, status: "VOIDED", cancelledExportCount: 1 });
-    expect((await voidInvoice(queued.id)).status).toBe(409);
+      .toMatchObject({ id: queued.id, status: "VOIDED", cancelledExportCount: 1, replayed: false });
+    expect(await data(await voidInvoice(queued.id), 200))
+      .toMatchObject({ id: queued.id, status: "VOIDED", cancelledExportCount: 1, replayed: true });
+    expect((await voidInvoice(queued.id, "proposer")).status).toBe(409);
 
     const jobs = await db.$queryRaw<{ id: string; status: string; attemptCount: number }[]>`
       SELECT "id","status","attemptCount" FROM "CommercialAccountingSyncJob" WHERE "connectionId"=${connectionId}::uuid

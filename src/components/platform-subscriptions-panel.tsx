@@ -774,6 +774,9 @@ function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging, onClea
   const [reason,setReason] = useState("");
   const [due,setDue] = useState("");
   const [notice,setNotice] = useState("");
+  const [unconfirmed,setUnconfirmed] = useState<{
+    invoiceId: string; action: "ISSUE" | "VOID"; expectedStatus: "DRAFT" | "ISSUED"; reason: string; dueAt?: string;
+  } | null>(null);
   const [search,setSearch] = useState("");
   const [applied,setApplied] = useState("");
   const [offset,setOffset] = useState(0);
@@ -787,7 +790,7 @@ function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging, onClea
   const load = useCallback(async (term: string, nextOffset: number, preserveRows = false) => {
     if (inFlight.current) return false;
     inFlight.current = true;
-    setBusy(true);setError("");setAction(null);
+    setBusy(true);setError("");setAction(null);setUnconfirmed(null);
     if (!preserveRows) {
       setRows([]);setLoaded(false);setMore(false);
     }
@@ -862,29 +865,41 @@ function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging, onClea
             event.preventDefault();
             if (!canManage || inFlight.current || !reason.trim() || !action ||
                 (row.status !== "DRAFT" && row.status !== "ISSUED") || (action.kind === "VOID" && Boolean(voidBlocker))) return;
-            const dueDate = action.kind === "ISSUE" ? new Date(due) : null;
-            if (action.kind === "ISSUE" && (!dueDate || !Number.isFinite(dueDate.getTime()) || dueDate.getTime() <= Date.now())) {setNotice("Select a future payment due date.");return;}
+            const dueDate = !unconfirmed && action.kind === "ISSUE" ? new Date(due) : null;
+            if (dueDate && (!Number.isFinite(dueDate.getTime()) || dueDate.getTime() <= Date.now())) {
+              setNotice("Select a future payment due date.");
+              return;
+            }
+            const submission = unconfirmed ?? {
+              invoiceId: row.id, action: action.kind, expectedStatus: row.status, reason: reason.trim(),
+              ...(dueDate ? { dueAt: dueDate.toISOString() } : {}),
+            };
             inFlight.current = true;setBusy(true);setNotice("");
             try {
-              const result = await submitWorkspaceChange("/api/platform/invoices",{invoiceId:row.id,action:action.kind,expectedStatus:row.status,reason:reason.trim(),...(dueDate ? {dueAt:dueDate.toISOString()} : {})},"Invoice transition rejected.","PATCH");
+              const result = await submitWorkspaceChange("/api/platform/invoices", submission, "Invoice transition rejected.", "PATCH");
               if (result.status === "rejected") {setNotice(result.message);return;}
-              setNotice(result.status === "saved" ? "Invoice status saved. No payment collected or email sent." : "Status change unconfirmed. Verify refreshed records before retrying.");
-              setAction(null);setReason("");setDue("");
+              if (result.status === "unconfirmed") {
+                setUnconfirmed(submission);
+                setNotice("Invoice status is unconfirmed. Retry the same submission or refresh the register.");
+                return;
+              }
+              setNotice(`Invoice ${row.invoiceNumber} ${action.kind === "ISSUE" ? "issued" : "voided"}.`);
+              setAction(null);setReason("");setDue("");setUnconfirmed(null);
             } finally {inFlight.current=false;setBusy(false);}
-            await load(applied,offset);
+            await load(applied,offset,true);
           }}>
             <fieldset disabled={busy}>
               <legend>{action.kind === "ISSUE" ? "Issue invoice" : "Void invoice"} {row.invoiceNumber}</legend>
-              {action.kind === "ISSUE" && <label>Payment due (local time) <input type="datetime-local" required value={due} onChange={event=>setDue(event.target.value)} /></label>}
-              <label>Reason <textarea required maxLength={1000} value={reason} onChange={event=>setReason(event.target.value)} /></label>
+              {action.kind === "ISSUE" && <label>Payment due (local time) <input type="datetime-local" required readOnly={Boolean(unconfirmed)} value={due} onChange={event=>setDue(event.target.value)} /></label>}
+              <label>Reason <textarea required maxLength={1000} readOnly={Boolean(unconfirmed)} value={reason} onChange={event=>setReason(event.target.value)} /></label>
               <p>{action.kind === "ISSUE" ? "Issuance records a financial obligation; no email or payment is processed." : "Voiding is permanent and preserves the invoice record."}</p>
               {action.kind === "VOID" && row.voidDisposition === "CANCEL_UNATTEMPTED_EXPORT" &&
                 <p>Voiding also cancels queued accounting exports that have never been attempted.</p>}
-              <button type="submit" disabled={!reason.trim() || (action.kind === "ISSUE" && !due) || (action.kind === "VOID" && Boolean(voidBlocker))}>Confirm {action.kind === "ISSUE" ? "issuance" : "void"}</button>
-              <button type="button" onClick={()=>setAction(null)}>Cancel</button>
+              <button type="submit" disabled={!reason.trim() || (action.kind === "ISSUE" && !due) || (action.kind === "VOID" && Boolean(voidBlocker))}>{unconfirmed ? "Retry same submission" : action.kind === "ISSUE" ? "Confirm issuance" : "Confirm void"}</button>
+              <button type="button" onClick={() => { setAction(null); setUnconfirmed(null); }}>Cancel</button>
             </fieldset>
           </form> : <div>
-            {row.status === "DRAFT" && <button type="button" disabled={busy || action !== null} onClick={()=>{setAction({id:row.id,kind:"ISSUE"});setReason("");setDue("");setNotice("");}}>Issue invoice</button>}
+            {row.status === "DRAFT" && <button type="button" disabled={busy || action !== null || !!error} onClick={()=>{setAction({id:row.id,kind:"ISSUE"});setReason("");setDue("");setNotice("");}}>Issue invoice</button>}
             {voidBlocker
               ? <p>{voidBlocker}</p>
               : <button type="button" disabled={busy || action !== null || !!error} onClick={() => {

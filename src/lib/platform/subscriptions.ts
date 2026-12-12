@@ -365,11 +365,27 @@ export class SubscriptionCatalogService {
   async transitionInvoice(context: PlatformAuthorizationContext, input: {invoiceId:string; action:"ISSUE"|"VOID"; expectedStatus:"DRAFT"|"ISSUED"; dueAt?:Date; reason:string}) {
     requirePlatformAuthorization(context, {permission:"platform.subscription.manage"});
     validateReason(input.reason);
+    if (input.action === "VOID" && input.dueAt) throw new SubscriptionValidationError("Void does not accept a due date");
+    const status = input.action === "ISSUE" ? "ISSUED" : "VOIDED";
+    const action = "invoice." + status.toLowerCase();
+    const dueAt = input.dueAt && Number.isFinite(input.dueAt.getTime()) ? input.dueAt.toISOString() : null;
     return db.$transaction(async tx => {
       const rows = await tx.$queryRaw<Array<{id:string;status:string;subscriptionId:string}>>(Prisma.sql`
         SELECT "id","status","subscriptionId" FROM "CommercialInvoice" WHERE "id" = ${input.invoiceId}::uuid FOR UPDATE
       `);
       const invoice = rows[0];
+      if (invoice && invoice.status === status && invoice.status !== input.expectedStatus) {
+        const [prior] = await tx.$queryRaw<{ cancelledExportCount: number }[]>`
+          SELECT COALESCE(("metadata"->>'cancelledExportCount')::int, 0) AS "cancelledExportCount"
+          FROM "PlatformAuditEvent"
+          WHERE "entityType"='CommercialInvoice' AND "entityId"=${invoice.id}::uuid AND "action"=${action}
+            AND "actorIdentityId"=${context.platformIdentityId}::uuid AND "actorMembershipId"=${context.platformMembershipId}::uuid
+            AND "reason"=${input.reason.trim()} AND "metadata"->>'previousStatus'=${input.expectedStatus}
+            AND ("metadata"->>'dueAt') IS NOT DISTINCT FROM ${dueAt}::text
+          LIMIT 1
+        `;
+        if (prior) return { id: invoice.id, status, cancelledExportCount: prior.cancelledExportCount, replayed: true };
+      }
       if (!invoice || invoice.status !== input.expectedStatus) throw new SubscriptionValidationError("Invoice status changed; refresh before retrying");
       const now = new Date();
       let cancelledExportCount = 0;
@@ -383,7 +399,6 @@ export class SubscriptionCatalogService {
         if (!eligible.length) throw new SubscriptionValidationError("Active linked customer subscription required");
         await tx.$executeRaw(Prisma.sql`UPDATE "CommercialInvoice" SET "status" = 'ISSUED', "issuedAt" = ${now}, "dueAt" = ${input.dueAt} WHERE "id" = ${invoice.id}::uuid`);
       } else {
-        if (input.dueAt) throw new SubscriptionValidationError("Void does not accept a due date");
         const [review] = await tx.$queryRaw<{ disposition: InvoiceVoidDisposition }[]>(Prisma.sql`
           SELECT commercial_invoice_void_disposition(${invoice.id}::uuid) AS "disposition"
         `);
@@ -405,11 +420,10 @@ export class SubscriptionCatalogService {
         }
         await tx.$executeRaw(Prisma.sql`UPDATE "CommercialInvoice" SET "status" = 'VOIDED', "voidedAt" = ${now} WHERE "id" = ${invoice.id}::uuid`);
       }
-      const status = input.action === "ISSUE" ? "ISSUED" : "VOIDED";
-      await writePlatformAudit(tx, context, "invoice." + status.toLowerCase(), "CommercialInvoice", invoice.id, input.reason, {
-        previousStatus: invoice.status, status, dueAt: input.dueAt?.toISOString() ?? null, cancelledExportCount,
+      await writePlatformAudit(tx, context, action, "CommercialInvoice", invoice.id, input.reason, {
+        previousStatus: invoice.status, status, dueAt, cancelledExportCount,
       });
-      return { id: invoice.id, status, cancelledExportCount };
+      return { id: invoice.id, status, cancelledExportCount, replayed: false };
     });
   }
 
