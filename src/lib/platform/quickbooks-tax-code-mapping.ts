@@ -32,7 +32,7 @@ export async function saveQuickBooksTaxCodeMapping(context:PlatformAuthorization
  `;
  if(count!==1)throw new Error("Existing tax code mapping requires governed replacement");
  await tx.$executeRaw`
- INSERT INTO "PlatformAuditEvent" ("id","platformIdentityId","platformMembershipId","action","entityType","entityId","reason","metadata")
+ INSERT INTO "PlatformAuditEvent" ("id","actorIdentityId","actorMembershipId","action","entityType","entityId","reason","metadata")
  VALUES (gen_random_uuid(),${context.platformIdentityId}::uuid,${context.platformMembershipId}::uuid,'accounting.tax.code.mapped','CommercialAccountingConnection',${v.connectionId}::uuid,${v.reason},${JSON.stringify({externalTaxCodeId:selected.id,externalTaxCodeName:selected.name,environment:"SANDBOX"})}::jsonb)
  `;
  return {id:v.connectionId};

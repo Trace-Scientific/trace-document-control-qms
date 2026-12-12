@@ -1,6 +1,10 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { NextRequest, type NextResponse } from "next/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { GET as readAccountingOperations, PATCH as recoverAccountingJob } from "@/app/api/platform/accounting/quickbooks/operations/route";
+import type { AccountingEvent, AccountingEventCursor } from "./quickbooks-audit-events";
+import { registerQuickBooksSandboxConnection } from "./quickbooks-credentials";
+import { saveQuickBooksTaxConfiguration } from "./quickbooks-tax-configuration";
 import { GET as getOnboarding } from "@/app/api/platform/customers/[customerAccountId]/onboarding/route";
 import { POST as changeCustomerStatus } from "@/app/api/platform/customers/[customerAccountId]/status/route";
 import { PATCH as changeSubscriptionStatus } from "@/app/api/platform/subscriptions/[subscriptionId]/route";
@@ -169,6 +173,126 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     });
   });
   afterAll(() => db.$disconnect());
+
+  it("registers synthetic sandbox credentials and records tax setup in the connection history", async () => {
+    vi.stubEnv("QBO_SANDBOX_AUTHORIZATION_ENABLED", "true");
+    vi.stubEnv("QBO_SANDBOX_ENCRYPTION_KEY", randomBytes(32).toString("base64"));
+    vi.stubEnv("QBO_SANDBOX_KEY_VERSION", "test-v1");
+    try {
+      const realm = BigInt("0x" + randomUUID().replaceAll("-", "")).toString();
+      const accessToken = randomUUID();
+      const refreshToken = randomUUID();
+      const now = Date.now();
+      const { id } = await registerQuickBooksSandboxConnection(reviewer, realm, {
+        accessToken, refreshToken, accessExpiresAt: new Date(now + 3_600_000),
+        refreshExpiresAt: new Date(now + 86_400_000),
+      });
+      await saveQuickBooksTaxConfiguration(reviewer, { connectionId: id, treatment: "TAX_REVIEW_REQUIRED", reason });
+      const stored = await db.$queryRaw<{ encryptedAccessToken: string; encryptedRefreshToken: string }[]>`
+        SELECT "encryptedAccessToken","encryptedRefreshToken" FROM "CommercialAccountingCredential"
+        WHERE "connectionId"=${id}::uuid
+      `;
+      expect(stored).toHaveLength(1);
+      expect(stored[0].encryptedAccessToken).not.toContain(accessToken);
+      expect(stored[0].encryptedRefreshToken).not.toContain(refreshToken);
+      const response = await readAccountingOperations(req("/accounting/operations?connectionId=" + id, "viewer"));
+      expect(response.status).toBe(200);
+      const serialized = await response.text();
+      for (const token of [accessToken, refreshToken, stored[0].encryptedAccessToken, stored[0].encryptedRefreshToken]) {
+        expect(serialized).not.toContain(token);
+      }
+      const { data: snapshot } = JSON.parse(serialized);
+      expect(snapshot.connection.status).toBe("CREDENTIALS_AVAILABLE");
+      expect(snapshot.events.map((event: AccountingEvent) => event.action).sort()).toEqual([
+        "accounting.connection.registered", "accounting.tax.configured",
+      ]);
+      expect(snapshot.events.every((event: AccountingEvent) =>
+        event.platformIdentityId === reviewer.platformIdentityId && event.actorMembershipId === reviewer.platformMembershipId,
+      )).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("recovers a sandbox lease once and pages attributable accounting history", async () => {
+    const connection = randomUUID();
+    const other = randomUUID();
+    const production = randomUUID();
+    const job = randomUUID();
+    await db.$executeRaw`
+      INSERT INTO "CommercialAccountingConnection" ("id","provider","environment","realmId")
+      VALUES (${connection}::uuid,'QUICKBOOKS_ONLINE','SANDBOX',${connection}),
+        (${other}::uuid,'QUICKBOOKS_ONLINE','SANDBOX',${other}),
+        (${production}::uuid,'QUICKBOOKS_ONLINE','PRODUCTION',${production})
+    `;
+    await db.$executeRaw`
+      INSERT INTO "CommercialAccountingSyncJob" ("id","connectionId","operation","sourceKey","status","leaseExpiresAt","attemptCount")
+      VALUES (${job}::uuid,${connection}::uuid,'CUSTOMER_EXPORT',${job},'PROCESSING',now()-interval '1 hour',1)
+    `;
+    // A timestamp tie spans the page boundary. Connection events historically use the entity ID.
+    await db.$executeRaw`
+      INSERT INTO "PlatformAuditEvent" ("id","action","entityType","entityId","occurredAt","metadata")
+      SELECT gen_random_uuid(),'accounting.connection.registered','CommercialAccountingConnection',${connection}::uuid,
+        '2026-01-01T00:00:00Z', '{}'::jsonb FROM generate_series(1,55)
+    `;
+    await db.$executeRaw`
+      INSERT INTO "PlatformAuditEvent" ("id","action","entityType","entityId","metadata")
+      VALUES (gen_random_uuid(),'accounting.connection.registered','CommercialAccountingConnection',${other}::uuid,
+        jsonb_build_object('connectionId',${connection}::text)),
+        (gen_random_uuid(),'security.synthetic.event','CommercialAccountingConnection',${connection}::uuid,'{}'::jsonb)
+    `;
+    const path = "/accounting/operations";
+    const recover = (actor: string) => recoverAccountingJob(req(path, actor, {
+      connectionId: connection, jobId: job, reason, action: "RECOVER_EXPIRED", confirmed: true,
+    }, "PATCH"));
+    vi.stubEnv("QBO_SANDBOX_AUTHORIZATION_ENABLED", "true");
+    vi.stubEnv("QBO_SANDBOX_REDIRECT_URI", origin + "/oauth");
+    try {
+      expect((await recover("viewer")).status).toBe(403);
+      const attempts = await Promise.all([recover("reviewer"), recover("reviewer")]);
+      expect(attempts.map(response => response.status).sort()).toEqual([200, 409]);
+      const recovered = attempts.find(response => response.status === 200)!;
+      expect(await data(recovered, 200)).toEqual({ id: job, status: "REVIEW_REQUIRED", retryEnabled: false });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+
+    const read = (id: string, actor?: string, cursor?: AccountingEventCursor) => {
+      const params = new URLSearchParams({ connectionId: id });
+      if (cursor) {
+        params.set("before", cursor.occurredAt);
+        params.set("beforeId", cursor.id);
+      }
+      return readAccountingOperations(req(path + "?" + params, actor));
+    };
+    expect((await read(connection)).status).toBe(401);
+    expect((await read(connection, "customer-viewer")).status).toBe(403);
+    expect((await read(production, "viewer")).status).toBe(404);
+    expect((await readAccountingOperations(req(path + "?connectionId=" + connection + "&beforeId=" + job, "viewer"))).status).toBe(422);
+    const overview = await read(connection.toUpperCase(), "viewer");
+    expect(overview.headers.get("Cache-Control")).toBe("private, no-store");
+    const first = await data<{ events: AccountingEvent[]; nextEventCursor: AccountingEventCursor | null; jobs: unknown[] }>(overview, 200);
+    expect(first.jobs).toMatchObject([{ id: job, status: "REVIEW_REQUIRED", attemptCount: 1 }]);
+    expect(first.events).toHaveLength(50);
+    expect(first.events[0]).toMatchObject({
+      action: "accounting.sync.lease.recovered", entityId: job, reason,
+      platformIdentityId: reviewer.platformIdentityId, actorMembershipId: reviewer.platformMembershipId,
+    });
+    if (!first.nextEventCursor) throw new Error("Missing accounting event cursor");
+    const second = await data<{ events: AccountingEvent[]; nextCursor: AccountingEventCursor | null }>(
+      await read(connection, "viewer", first.nextEventCursor), 200,
+    );
+    expect(second.events).toHaveLength(6);
+    expect(second.nextCursor).toBeNull();
+    const registrations = [...first.events.slice(1), ...second.events];
+    expect(new Set(registrations.map(event => event.id)).size).toBe(55);
+    expect(registrations.every(event => event.entityId === connection && event.action === "accounting.connection.registered")).toBe(true);
+    expect((await read(production, "viewer", first.nextEventCursor)).status).toBe(404);
+    expect((await read(connection, "customer-viewer", first.nextEventCursor)).status).toBe(403);
+    const otherPage = await data<{ events: AccountingEvent[] }>(await read(other, "viewer"), 200);
+    expect(otherPage.events).toMatchObject([{ entityId: other }]);
+    expect(otherPage.events).toHaveLength(1);
+  });
 
   it("requires independent approval, limits outstanding approvals, and records cancellation in scoped history", async () => {
     const { params, customerAccountId, subscriptionId } = await customer();

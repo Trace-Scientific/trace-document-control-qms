@@ -22,7 +22,7 @@ export async function recordInvoiceAdoptionIntent(context:PlatformAuthorizationC
  if(rows.length!==1)throw new Error("Authorization already recorded; inspect history");
  const id=rows[0].id;
  await tx.$executeRaw`
- INSERT INTO "PlatformAuditEvent" ("id","platformIdentityId","platformMembershipId","action","entityType","entityId","reason","metadata")
+ INSERT INTO "PlatformAuditEvent" ("id","actorIdentityId","actorMembershipId","action","entityType","entityId","reason","metadata")
  VALUES (gen_random_uuid(),${context.platformIdentityId}::uuid,${context.platformMembershipId}::uuid,'accounting.invoice.adoption.intent','CommercialAccountingSyncJob',${v.jobId}::uuid,${v.reason},${JSON.stringify({authorizationId:id,reviewId:v.reviewId,connectionId:v.connectionId,externalInvoiceId:evidence.externalInvoiceId,externalVersion:evidence.externalVersion,decision:"ADOPTION_INTENT_EXECUTION_DISABLED"})}::jsonb)
  `;
  return {id,status:"REVIEW_REQUIRED",decision:"ADOPTION_INTENT_EXECUTION_DISABLED",adoptionEnabled:false,retryEnabled:false};

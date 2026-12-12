@@ -44,7 +44,7 @@ export async function executeApprovedQuickBooksPayment(context:PlatformAuthoriza
  `;
  }
  await tx.$executeRaw`
- INSERT INTO "PlatformAuditEvent" ("id","platformIdentityId","platformMembershipId","action","entityType","entityId","reason","metadata")
+ INSERT INTO "PlatformAuditEvent" ("id","actorIdentityId","actorMembershipId","action","entityType","entityId","reason","metadata")
  VALUES (gen_random_uuid(),${context.platformIdentityId}::uuid,${context.platformMembershipId}::uuid,'accounting.payment.reconciliation.completed','CommercialAccountingPaymentApproval',${approved.id}::uuid,'Verified sandbox payment import',${JSON.stringify({connectionId:approved.connectionId,externalPaymentId:approved.externalPaymentId,externalVersion:approved.externalVersion,amountCents:approved.amountCents,allocationCount:approved.allocations.length})}::jsonb)
  `;
  return {id:approved.id,status:"SUCCEEDED" as const,allocationCount:approved.allocations.length};

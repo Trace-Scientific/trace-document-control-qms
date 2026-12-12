@@ -41,7 +41,7 @@ export async function mapQuickBooksServiceItem(context:PlatformAuthorizationCont
  `;
  if(count!==1)throw new Error("Service item already mapped; review existing configuration");
  await tx.$executeRaw`
- INSERT INTO "PlatformAuditEvent" ("id","platformIdentityId","platformMembershipId","action","entityType","entityId","reason","metadata")
+ INSERT INTO "PlatformAuditEvent" ("id","actorIdentityId","actorMembershipId","action","entityType","entityId","reason","metadata")
  VALUES (gen_random_uuid(),${context.platformIdentityId}::uuid,${context.platformMembershipId}::uuid,'accounting.item.mapped','CommercialAccountingConnection',${input.connectionId}::uuid,${reason},${JSON.stringify({purpose:"SUBSCRIPTION_SERVICE",externalItemId:selected.id,incomeAccountId:selected.incomeAccountId})}::jsonb)
  `;
  return {id:input.connectionId};

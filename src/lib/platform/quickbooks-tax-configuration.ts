@@ -27,7 +27,7 @@ export async function saveQuickBooksTaxConfiguration(context:PlatformAuthorizati
  `;
  if(count!==1)throw new Error("Existing tax configuration requires governed replacement");
  await tx.$executeRaw`
- INSERT INTO "PlatformAuditEvent" ("id","platformIdentityId","platformMembershipId","action","entityType","entityId","reason","metadata")
+ INSERT INTO "PlatformAuditEvent" ("id","actorIdentityId","actorMembershipId","action","entityType","entityId","reason","metadata")
  VALUES (gen_random_uuid(),${context.platformIdentityId}::uuid,${context.platformMembershipId}::uuid,'accounting.tax.configured','CommercialAccountingConnection',${value.connectionId}::uuid,${value.reason},${JSON.stringify({treatment:value.treatment,environment:"SANDBOX"})}::jsonb)
  `;
  return {id:value.connectionId};

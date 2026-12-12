@@ -7,13 +7,31 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { authenticatePlatformRequest } from "@/lib/platform/authenticated-request";
 import { respondSubscriptionError } from "@/lib/platform/subscription-api";
-import { inspectQuickBooksOperations } from "@/lib/platform/quickbooks-operations";
-export async function GET(request:NextRequest){
- try{
- const context=await authenticatePlatformRequest(request);
- const connectionId=z.string().uuid().parse(request.nextUrl.searchParams.get("connectionId"));
- return NextResponse.json({data:await inspectQuickBooksOperations(context,connectionId)},{headers:{"Cache-Control":"no-store"}});
- }catch(error){return respondSubscriptionError(error);}
+import { inspectQuickBooksOperations, pageQuickBooksAuditEvents } from "@/lib/platform/quickbooks-operations";
+const auditCursorInput = z.object({
+  occurredAt: z.iso.datetime({ precision: 3 }),
+  id: z.string().uuid(),
+});
+
+export async function GET(request: NextRequest) {
+  const headers = { "Cache-Control": "private, no-store" };
+  try {
+    const context = await authenticatePlatformRequest(request);
+    const params = request.nextUrl.searchParams;
+    const connectionId = z.string().uuid().parse(params.get("connectionId"));
+    const data = params.has("before") || params.has("beforeId")
+      ? await pageQuickBooksAuditEvents(context, connectionId, auditCursorInput.parse({
+        occurredAt: params.get("before"), id: params.get("beforeId"),
+      }))
+      : await inspectQuickBooksOperations(context, connectionId);
+    return data
+      ? NextResponse.json({ data }, { headers })
+      : NextResponse.json({ error: "Sandbox connection unavailable" }, { status: 404, headers });
+  } catch (error) {
+    const response = respondSubscriptionError(error);
+    response.headers.set("Cache-Control", headers["Cache-Control"]);
+    return response;
+  }
 }
 
 import { recoverExpiredQuickBooksJob,recoveryInput } from "@/lib/platform/quickbooks-operations-recovery";

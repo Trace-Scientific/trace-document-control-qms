@@ -16,7 +16,7 @@ export async function recordInvoiceRecoveryReview(context:PlatformAuthorizationC
  `;
  const id=rows[0].id;
  await tx.$executeRaw`
- INSERT INTO "PlatformAuditEvent" ("id","platformIdentityId","platformMembershipId","action","entityType","entityId","reason","metadata")
+ INSERT INTO "PlatformAuditEvent" ("id","actorIdentityId","actorMembershipId","action","entityType","entityId","reason","metadata")
  VALUES (gen_random_uuid(),${context.platformIdentityId}::uuid,${context.platformMembershipId}::uuid,'accounting.invoice.recovery.reviewed','CommercialAccountingSyncJob',${v.jobId}::uuid,${v.reason},${JSON.stringify({reviewId:id,connectionId:v.connectionId,externalInvoiceId:v.externalInvoiceId,externalVersion:evidence.externalVersion,verifiedAt:evidence.verifiedAt,decision:"MATCH_RECORDED_NO_ADOPTION"})}::jsonb)
  `;
  return {id,status:"REVIEW_REQUIRED",decision:"MATCH_RECORDED_NO_ADOPTION",adoptionEnabled:false,retryEnabled:false};

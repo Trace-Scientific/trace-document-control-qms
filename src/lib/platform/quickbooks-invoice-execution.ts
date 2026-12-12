@@ -36,7 +36,7 @@ export async function executeInvoiceExport(context:PlatformAuthorizationContext,
  `;
  if(completed!==1)throw new Error("Invoice execution completion unconfirmed");
  await tx.$executeRaw`
- INSERT INTO "PlatformAuditEvent" ("id","platformIdentityId","platformMembershipId","action","entityType","entityId","reason","metadata")
+ INSERT INTO "PlatformAuditEvent" ("id","actorIdentityId","actorMembershipId","action","entityType","entityId","reason","metadata")
  VALUES (gen_random_uuid(),${context.platformIdentityId}::uuid,${context.platformMembershipId}::uuid,'accounting.invoice.export.completed','CommercialInvoice',${snapshot.invoiceId}::uuid,'Verified sandbox invoice export',${JSON.stringify({jobId:claim.id,requestId:claim.requestId,connectionId:claim.connectionId,externalInvoiceId:created.id,docNumber:created.docNumber})}::jsonb)
  `;
  return {id:claim.id,status:"SUCCEEDED" as const,externalInvoiceId:created.id};

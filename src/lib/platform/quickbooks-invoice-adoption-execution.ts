@@ -31,7 +31,7 @@ async function applyVerifiedAdoption(tx:Prisma.TransactionClient,context:Platfor
  `;
  if(completed!==1)throw new Error("Job completion conflict");
  await tx.$executeRaw`
- INSERT INTO "PlatformAuditEvent" ("id","platformIdentityId","platformMembershipId","action","entityType","entityId","reason","metadata")
+ INSERT INTO "PlatformAuditEvent" ("id","actorIdentityId","actorMembershipId","action","entityType","entityId","reason","metadata")
  VALUES (gen_random_uuid(),${context.platformIdentityId}::uuid,${context.platformMembershipId}::uuid,'accounting.invoice.adoption.completed','CommercialAccountingSyncJob',${v.jobId}::uuid,${v.reason},${JSON.stringify({connectionId:v.connectionId,authorizationId:v.authorizationId,reviewId:v.reviewId,invoiceId:snapshot.invoiceId,externalInvoiceId:evidence.externalInvoiceId,externalVersion:evidence.externalVersion,requestId:snapshot.requestId})}::jsonb)
  `;
  return {id:v.jobId,status:"SUCCEEDED" as const,externalInvoiceId:evidence.externalInvoiceId};

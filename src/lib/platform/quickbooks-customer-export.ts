@@ -26,7 +26,7 @@ export async function queueQuickBooksCustomerExport(context:PlatformAuthorizatio
   const job=rows[0];
   if(!job)throw new Error("Customer unavailable, already mapped or export already requested");
   await tx.$executeRaw`
-   INSERT INTO "PlatformAuditEvent" ("id","platformIdentityId","platformMembershipId","action","entityType","entityId","reason","metadata")
+   INSERT INTO "PlatformAuditEvent" ("id","actorIdentityId","actorMembershipId","action","entityType","entityId","reason","metadata")
    VALUES (gen_random_uuid(),${context.platformIdentityId}::uuid,${context.platformMembershipId}::uuid,'accounting.customer.export.requested','CustomerAccount',${customerAccountId}::uuid,${reason},${JSON.stringify({connectionId,jobId:job.id,requestId:job.requestId})}::jsonb)
   `;
   return {id:job.id,requestId:job.requestId,status:"PENDING"};

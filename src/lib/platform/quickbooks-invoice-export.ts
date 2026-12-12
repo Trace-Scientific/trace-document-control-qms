@@ -31,7 +31,7 @@ export async function queueQuickBooksInvoiceExport(context:PlatformAuthorization
  `;
  if(count!==1)throw new Error("Invoice changed since review");
  await tx.$executeRaw`
- INSERT INTO "PlatformAuditEvent" ("id","platformIdentityId","platformMembershipId","action","entityType","entityId","reason","metadata")
+ INSERT INTO "PlatformAuditEvent" ("id","actorIdentityId","actorMembershipId","action","entityType","entityId","reason","metadata")
  VALUES (gen_random_uuid(),${context.platformIdentityId}::uuid,${context.platformMembershipId}::uuid,'accounting.invoice.export.requested','CommercialInvoice',${v.invoiceId}::uuid,${v.approvalReason},${JSON.stringify({jobId:job.id,requestId:job.requestId,connectionId:v.connectionId})}::jsonb)
  `;
  return {id:job.id,requestId:job.requestId,status:"PENDING"};

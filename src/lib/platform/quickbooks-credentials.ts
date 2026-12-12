@@ -38,7 +38,7 @@ export async function registerQuickBooksSandboxConnection(context:PlatformAuthor
    VALUES (${connectionId}::uuid,${access},${refresh},${keyVersion},${tokens.accessExpiresAt},${tokens.refreshExpiresAt})
   `;
   await tx.$executeRaw`
-   INSERT INTO "PlatformAuditEvent" ("id","platformIdentityId","platformMembershipId","action","entityType","entityId","reason","metadata")
+   INSERT INTO "PlatformAuditEvent" ("id","actorIdentityId","actorMembershipId","action","entityType","entityId","reason","metadata")
    VALUES (gen_random_uuid(),${context.platformIdentityId}::uuid,${context.platformMembershipId}::uuid,${count===1?'accounting.connection.registered':'accounting.connection.reconnected'},'CommercialAccountingConnection',${connectionId}::uuid,'Sandbox OAuth authorization',${JSON.stringify({environment:"SANDBOX",provider:"QUICKBOOKS_ONLINE"})}::jsonb)
   `;
   return {id:connectionId};
@@ -106,7 +106,7 @@ export async function disconnectQuickBooksSandbox(context:PlatformAuthorizationC
   `;
   if(count!==1)throw new Error("QuickBooks credential conflict");
   await tx.$executeRaw`
-   INSERT INTO "PlatformAuditEvent" ("id","platformIdentityId","platformMembershipId","action","entityType","entityId","reason","metadata")
+   INSERT INTO "PlatformAuditEvent" ("id","actorIdentityId","actorMembershipId","action","entityType","entityId","reason","metadata")
    VALUES (gen_random_uuid(),${context.platformIdentityId}::uuid,${context.platformMembershipId}::uuid,'accounting.connection.disconnected','CommercialAccountingConnection',${connectionId}::uuid,${explanation},${JSON.stringify({environment:"SANDBOX",providerRevocationConfirmed:true})}::jsonb)
   `;
   return {id:connectionId};

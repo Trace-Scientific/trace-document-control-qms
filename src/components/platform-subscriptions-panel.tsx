@@ -1,5 +1,6 @@
 "use client";
 
+import type { AccountingEvent, AccountingEventCursor } from "@/lib/platform/quickbooks-audit-events";
 import { useEffect, useRef, useState } from "react";
 import { downloadCommercialCsv, downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
 import { formatReceivablesAmount, receivablesAgingColumns, type ReceivablesAgingRow } from "@/lib/platform/receivables-aging";
@@ -1818,10 +1819,12 @@ function QuickBooksCreditPanel({connectionId,canManage}:{connectionId:string;can
 }
 
 type AccountingOperationJob={id:string;operation:string;sourceKey:string;status:string;attemptCount:number;nextAttemptAt:string;leaseExpiresAt:string|null;updatedAt:string;lastErrorCode:string|null;expired:boolean;retryPolicy:{firstAttemptCandidate:boolean;retryEnabled:boolean;blockers:string[];requiresReconciliation:boolean}};
-type AccountingOperations={events:Array<{id:string;action:string;entityType:string;entityId:string;platformIdentityId:string;reason:string|null}>;eventsTruncated:boolean;reviews:Array<{id:string;jobId:string;externalInvoiceId:string;externalVersion:string;reviewedByIdentityId:string;reviewedByMembershipId:string;reviewReason:string;verifiedAt:string;reviewedAt:string;decision:string}>;reviewsTruncated:boolean;connection:{id:string;status:string;accessExpiresAt:string|null;refreshExpiresAt:string|null};counts:Array<{operation:string;status:string;count:number;expiredCount:number}>;jobs:AccountingOperationJob[];truncated:boolean;observedAt:string};
+type AccountingOperations={events:AccountingEvent[];nextEventCursor:AccountingEventCursor|null;reviews:Array<{id:string;jobId:string;externalInvoiceId:string;externalVersion:string;reviewedByIdentityId:string;reviewedByMembershipId:string;reviewReason:string;verifiedAt:string;reviewedAt:string;decision:string}>;reviewsTruncated:boolean;connection:{id:string;status:string;accessExpiresAt:string|null;refreshExpiresAt:string|null};counts:Array<{operation:string;status:string;count:number;expiredCount:number}>;jobs:AccountingOperationJob[];truncated:boolean;observedAt:string};
 function QuickBooksOperationsPanel({connectionId,canManage}:{connectionId:string;canManage:boolean}){
  const endpoint="/api/platform/accounting/quickbooks/operations";
  const [snapshot,setSnapshot]=useState<AccountingOperations|null>(null);
+ const [auditPage, setAuditPage] = useState<{ events: AccountingEvent[]; nextCursor: AccountingEventCursor | null } | null>(null);
+ const [auditError, setAuditError] = useState("");
  const [selected,setSelected]=useState("");
  const [reason,setReason]=useState("");
  const [confirmed,setConfirmed]=useState(false);
@@ -1840,7 +1843,7 @@ function QuickBooksOperationsPanel({connectionId,canManage}:{connectionId:string
  const [intentSubmitted,setIntentSubmitted]=useState(false);
  function clearSelection(){setIntentReason("");setIntentConfirmed(false);setIntentSubmitted(false);setEligibility(null);resetReview();setSelected("");setReason("");setConfirmed(false);setOutcome(null);setVerification(null);}
  async function load(){
- setSnapshot(null);clearSelection();
+ setSnapshot(null);setAuditPage(null);setAuditError("");clearSelection();
  const response=await fetch(endpoint+"?"+new URLSearchParams({connectionId}),{credentials:"same-origin",cache:"no-store"});
  const body=await response.json();if(!response.ok||!body.data)throw new Error("Unavailable");setSnapshot(body.data);
  }
@@ -1848,6 +1851,26 @@ function QuickBooksOperationsPanel({connectionId,canManage}:{connectionId:string
  if(lock.current)return;lock.current=true;setBusy(true);setNotice("");
  try{await load();}catch{setNotice("Synchronization register unavailable.");}
  finally{lock.current=false;setBusy(false);}
+ }
+ const auditEvents = auditPage?.events ?? snapshot?.events ?? [];
+ const auditCursor = auditPage ? auditPage.nextCursor : snapshot?.nextEventCursor;
+ async function olderAuditEvents() {
+   if (lock.current || !auditCursor) return;
+   lock.current = true;
+   setBusy(true);
+   setAuditError("");
+   try {
+     const query = new URLSearchParams({ connectionId, before: auditCursor.occurredAt, beforeId: auditCursor.id });
+     const response = await fetch(endpoint + "?" + query, { credentials: "same-origin", cache: "no-store" });
+     if (!response.ok) throw new Error("Audit history unavailable");
+     const { data } = await response.json();
+     setAuditPage(data);
+   } catch {
+     setAuditError("Unable to load older accounting events. Try again.");
+   } finally {
+     lock.current = false;
+     setBusy(false);
+   }
  }
  async function recover(){
  if(lock.current||!canManage||!confirmed||!reason.trim()||!snapshot?.jobs.some(j=>j.id===selected&&j.expired&&j.status==="PROCESSING"))return;
@@ -1934,10 +1957,17 @@ function QuickBooksOperationsPanel({connectionId,canManage}:{connectionId:string
  {canManage&&j.expired&&j.status==="PROCESSING"&&<button type="button" disabled={busy} onClick={()=>{clearSelection();setSelected(j.id);}}>Review expired job</button>}
  {canManage&&j.status==="REVIEW_REQUIRED"&&["CUSTOMER_EXPORT","INVOICE_EXPORT"].includes(j.operation)&&<button type="button" disabled={busy} onClick={()=>void inspectOutcome(j.id)}>Inspect external outcome</button>}</div>)}
  <details><summary>Connection accounting audit events</summary>
- <p>Events explicitly associated with this connection. This limited register is not a complete chronological audit export.</p>
- {snapshot.eventsTruncated&&<p>More than 500 matching events exist; only 500 are displayed.</p>}
- {snapshot.events.length===0&&<p>No connection-associated accounting events recorded.</p>}
- {snapshot.events.map(e=><div key={e.id}><strong>{e.action}</strong><p>Event {e.id} · {e.entityType} {e.entityId}</p><p>Actor {e.platformIdentityId}</p><p>Justification: {e.reason??"Not recorded"}</p></div>)}
+ <p>Newest events appear first.</p>
+ {auditEvents.length===0&&<p>No connection-associated accounting events on this page.</p>}
+ {auditEvents.map(e=><div key={e.id}>
+   <strong>{e.action}</strong> · <time dateTime={e.occurredAt}>{new Date(e.occurredAt).toLocaleString()}</time>
+   <p>Event {e.id} · {e.entityType} {e.entityId}</p>
+   <p>Actor {e.platformIdentityId??"Unavailable"}{e.actorMembershipId&&` · Membership ${e.actorMembershipId}`}</p>
+   {e.reason&&<p>Justification {e.reason}</p>}
+ </div>)}
+ {auditError&&<p role="alert">{auditError}</p>}
+ {auditPage&&<button type="button" disabled={busy} onClick={()=>{setAuditPage(null);setAuditError("");}}>Newest events</button>}
+ {auditCursor&&<button type="button" disabled={busy} onClick={()=>void olderAuditEvents()}>Older events</button>}
  </details>
  <details><summary>Invoice reconciliation review history</summary>
  {snapshot.reviewsTruncated&&<p>Showing latest 500 reviews.</p>}

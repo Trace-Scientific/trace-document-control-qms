@@ -1,3 +1,4 @@
+import { readQuickBooksAuditEvents, type AccountingEventCursor } from "./quickbooks-audit-events";
 import { inspectSynchronizationRetryPolicy } from "./quickbooks-retry-policy";
 import { z } from "zod";
 import { db } from "../db";
@@ -16,7 +17,7 @@ export async function inspectQuickBooksOperations(context:PlatformAuthorizationC
  FROM "CommercialAccountingConnection" a LEFT JOIN "CommercialAccountingCredential" c ON c."connectionId"=a."id"
  WHERE a."id"=${connectionId}::uuid AND a."environment"='SANDBOX' AND a."provider"='QUICKBOOKS_ONLINE'
  `;
- const connection=connections[0];if(!connection)throw new Error("Sandbox connection unavailable");
+ const connection=connections[0];if(!connection)return null;
  const counts=await tx.$queryRaw<Array<{operation:string;status:string;count:number;expiredCount:number}>>`
  SELECT "operation","status",count(*)::integer AS "count",count(*) FILTER (WHERE "status"='PROCESSING' AND "leaseExpiresAt"<=CURRENT_TIMESTAMP)::integer AS "expiredCount"
  FROM "CommercialAccountingSyncJob" WHERE "connectionId"=${connectionId}::uuid GROUP BY "operation","status" ORDER BY "operation","status"
@@ -32,12 +33,23 @@ export async function inspectQuickBooksOperations(context:PlatformAuthorizationC
  FROM "CommercialAccountingInvoiceRecoveryReview" WHERE "connectionId"=${connectionId}::uuid
  ORDER BY "reviewedAt" DESC,"id" LIMIT 501
  `;
- const events=await tx.$queryRaw<Array<{id:string;action:string;entityType:string;entityId:string;platformIdentityId:string;reason:string|null}>>`
- SELECT e."id",e."action",e."entityType",e."entityId",e."platformIdentityId",e."reason"
- FROM "PlatformAuditEvent" e WHERE e."action" LIKE 'accounting.%'
- AND e."metadata"->>'connectionId'=${connectionId}
- ORDER BY e."id" LIMIT 501
- `;
- return {events:events.slice(0,500),eventsTruncated:events.length>500,reviews:reviews.slice(0,500),reviewsTruncated:reviews.length>500,connection,counts,jobs:jobs.slice(0,500).map(job=>({...job,retryPolicy:inspectSynchronizationRetryPolicy(job)})),truncated:jobs.length>500,observedAt:new Date().toISOString(),liveProviderHealthVerified:false,retryEnabled:false};
+ const { events, nextCursor } = await readQuickBooksAuditEvents(tx, connectionId);
+ return {events,eventsTruncated:nextCursor!==null,nextEventCursor:nextCursor,reviews:reviews.slice(0,500),reviewsTruncated:reviews.length>500,connection,counts,jobs:jobs.slice(0,500).map(job=>({...job,retryPolicy:inspectSynchronizationRetryPolicy(job)})),truncated:jobs.length>500,observedAt:new Date().toISOString(),liveProviderHealthVerified:false,retryEnabled:false};
  },{isolationLevel:"RepeatableRead"});
+}
+
+
+export async function pageQuickBooksAuditEvents(
+  context: PlatformAuthorizationContext,
+  connectionId: string,
+  cursor: AccountingEventCursor,
+) {
+  requirePlatformAuthorization(context, { permission: "platform.subscription.read" });
+  return db.$transaction(async tx => {
+    const available = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT "id" FROM "CommercialAccountingConnection" WHERE "id"=${connectionId}::uuid
+        AND "provider"='QUICKBOOKS_ONLINE' AND "environment"='SANDBOX'
+    `;
+    return available.length ? readQuickBooksAuditEvents(tx, connectionId, cursor) : null;
+  }, { isolationLevel: "RepeatableRead" });
 }

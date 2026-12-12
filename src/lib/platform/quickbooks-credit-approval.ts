@@ -59,7 +59,7 @@ export async function approveQuickBooksCredit(context:PlatformAuthorizationConte
  `;
  const approved=approvals[0];if(!approved)throw new Error("Credit approval already exists");
  await tx.$executeRaw`
- INSERT INTO "PlatformAuditEvent" ("id","platformIdentityId","platformMembershipId","action","entityType","entityId","reason","metadata")
+ INSERT INTO "PlatformAuditEvent" ("id","actorIdentityId","actorMembershipId","action","entityType","entityId","reason","metadata")
  VALUES (gen_random_uuid(),${context.platformIdentityId}::uuid,${context.platformMembershipId}::uuid,'accounting.credit.reconciliation.approved','CommercialAccountingCreditApproval',${approved.id}::uuid,${v.approvalReason},${JSON.stringify({connectionId:v.connectionId,externalCreditMemoId:v.externalCreditMemoId,externalApplicationId:v.externalApplicationId,amountCents:v.expectedAmountCents})}::jsonb)
  `;
  return {id:approved.id,status:"APPROVED" as const};

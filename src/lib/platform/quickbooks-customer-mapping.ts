@@ -46,7 +46,7 @@ export async function mapQuickBooksCustomer(context:PlatformAuthorizationContext
  `;
  if(count!==1)throw new Error("Customer missing or already mapped; review existing mappings");
  await tx.$executeRaw`
- INSERT INTO "PlatformAuditEvent" ("id","platformIdentityId","platformMembershipId","action","entityType","entityId","reason","metadata")
+ INSERT INTO "PlatformAuditEvent" ("id","actorIdentityId","actorMembershipId","action","entityType","entityId","reason","metadata")
  VALUES (gen_random_uuid(),${context.platformIdentityId}::uuid,${context.platformMembershipId}::uuid,'accounting.customer.mapped','CustomerAccount',${input.customerAccountId}::uuid,${reason},${JSON.stringify({connectionId:input.connectionId,externalCustomerId:customer.id})}::jsonb)
  `;
  return {id:input.customerAccountId};

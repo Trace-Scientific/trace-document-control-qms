@@ -46,7 +46,7 @@ export async function executeCustomerExport(context:PlatformAuthorizationContext
     WHERE "id"=${job.id}::uuid
    `;
    await tx.$executeRaw`
-    INSERT INTO "PlatformAuditEvent" ("id","platformIdentityId","platformMembershipId","action","entityType","entityId","reason","metadata")
+    INSERT INTO "PlatformAuditEvent" ("id","actorIdentityId","actorMembershipId","action","entityType","entityId","reason","metadata")
     VALUES (gen_random_uuid(),${context.platformIdentityId}::uuid,${context.platformMembershipId}::uuid,'accounting.customer.export.completed','CustomerAccount',${job.sourceKey}::uuid,'Confirmed sandbox customer creation',${JSON.stringify({jobId:job.id,requestId:job.requestId,connectionId:job.connectionId,externalCustomerId:customer.id})}::jsonb)
    `;
    return {id:job.id,status:"SUCCEEDED"};

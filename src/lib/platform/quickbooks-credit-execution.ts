@@ -43,7 +43,7 @@ export async function executeApprovedQuickBooksCredit(context:PlatformAuthorizat
  VALUES (${approved.connectionId}::uuid,${credit.id}::uuid,${approved.externalCreditMemoId})
  `;
  await tx.$executeRaw`
- INSERT INTO "PlatformAuditEvent" ("id","platformIdentityId","platformMembershipId","action","entityType","entityId","reason","metadata")
+ INSERT INTO "PlatformAuditEvent" ("id","actorIdentityId","actorMembershipId","action","entityType","entityId","reason","metadata")
  VALUES (gen_random_uuid(),${context.platformIdentityId}::uuid,${context.platformMembershipId}::uuid,'accounting.credit.reconciliation.completed','CommercialAccountingCreditApproval',${approvalId}::uuid,'Approved sandbox credit posted',${JSON.stringify({creditId:credit.id,connectionId:approved.connectionId,externalCreditMemoId:approved.externalCreditMemoId,externalApplicationId:approved.externalApplicationId,amountCents:approved.expectedAmountCents})}::jsonb)
  `;
  return {id:approvalId,status:"SUCCEEDED" as const,creditId:credit.id};
