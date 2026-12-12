@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { clientAgingBuckets } from "../billing/client-aging-buckets";
 import { countOccupiedSeats } from "../billing/occupied-seats";
-import { amendmentPeriodPrice } from "../billing/amendment-pricing";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { db } from "../db";
@@ -108,7 +107,7 @@ const SUBSCRIPTION_TRANSITIONS: Readonly<Record<SubscriptionStatus, readonly Sub
   EXPIRED: [],
 };
 
-import { billingSchedule } from "./billing-schedule";
+import { priceInvoicePeriod, readInvoicePricingAmendments, readInvoiceTerms, scheduledInvoicePeriods } from "./invoice-billing-schedule";
 
 type InvoiceRegisterRow = {
   id: string; invoiceNumber: string; customerName: string; customerCode: string; subscriptionId: string;
@@ -517,26 +516,20 @@ export class SubscriptionCatalogService {
     });
   }
 
-  async createDraftInvoice(context: PlatformAuthorizationContext, input: { subscriptionId: string; periodStartsAt: Date; reason: string }) {
+  async createDraftInvoice(context: PlatformAuthorizationContext, input: {
+    subscriptionId: string; periodStartsAt: Date; reason: string;
+    expectedPrice?: { currency: string; baseAmountCents: number };
+  }) {
     requirePlatformAuthorization(context, { permission: "platform.subscription.manage" });
     validateReason(input.reason);
     if (!Number.isFinite(input.periodStartsAt.getTime())) throw new SubscriptionValidationError("Select a complete scheduled billing period");
     return db.$transaction(async tx => {
-      const rows = await tx.$queryRaw<Array<{id:string;customerAccountId:string;startsAt:Date;endsAt:Date|null;cadence:string|null;currency:string|null;baseAmountCents:number|null}>>(Prisma.sql`
-        SELECT s."id", s."customerAccountId", s."startsAt", s."endsAt",
-          COALESCE(s."contractBillingCadence",pv."billingCadence")::text AS "cadence",
-          COALESCE(s."contractCurrency",pv."currency") AS "currency",
-          COALESCE(s."contractBaseAmountCents",pv."baseAmountCents") AS "baseAmountCents"
-        FROM "Subscription" s JOIN "PlanVersion" pv ON pv."id" = s."planVersionId"
-        JOIN "CustomerAccount" ca ON ca."id" = s."customerAccountId"
-        WHERE s."id" = ${input.subscriptionId}::uuid AND s."status" = 'ACTIVE'
-          AND ca."status" = 'ACTIVE' AND ca."organizationId" IS NOT NULL
-        FOR UPDATE OF s, ca
-      `);
-      const subscription = rows[0];
-      if (!subscription) throw new SubscriptionValidationError("Active linked customer subscription required");
-      const [prior] = await tx.$queryRaw<{ id: string; invoiceNumber: string; status: string; matches: boolean }[]>`
-        SELECT i."id", i."invoiceNumber"::text AS "invoiceNumber", i."status",
+      const subscription = await readInvoiceTerms(tx, input.subscriptionId, true);
+      if (!subscription?.canDraft) throw new SubscriptionValidationError("Active linked customer subscription required");
+      const matchesPrice = (currency: string, baseAmountCents: number) =>
+        !input.expectedPrice || (input.expectedPrice.currency === currency && input.expectedPrice.baseAmountCents === baseAmountCents);
+      const [prior] = await tx.$queryRaw<{ id: string; invoiceNumber: string; status: string; matches: boolean; currency: string; baseAmountCents: number }[]>`
+        SELECT i."id", i."invoiceNumber"::text AS "invoiceNumber", i."status", i."currency", i."baseAmountCents",
           (i."createdByIdentityId"=${context.platformIdentityId}::uuid AND i."reason"=${input.reason.trim()} AND EXISTS (
             SELECT 1 FROM "PlatformAuditEvent" a
             WHERE a."entityType"='CommercialInvoice' AND a."entityId"=i."id" AND a."action"='invoice.draft.created'
@@ -547,28 +540,20 @@ export class SubscriptionCatalogService {
       `;
       if (prior) {
         const { id, invoiceNumber, status, matches } = prior;
-        if (status === "DRAFT" && matches) return { id, invoiceNumber, status, replayed: true };
+        if (status === "DRAFT" && matches && matchesPrice(prior.currency, prior.baseAmountCents)) return { id, invoiceNumber, status, replayed: true };
         throw new SubscriptionValidationError("An invoice already exists for this billing period. Review it in the invoice register.");
       }
-      const schedule = billingSchedule({ ...subscription, startsAt: subscription.startsAt.toISOString(), endsAt: subscription.endsAt?.toISOString() ?? null });
-      const period = schedule.periods.find(p => p.startsAt === input.periodStartsAt.toISOString());
-      if (!period || period.baseAmountCents === null) throw new SubscriptionValidationError("Select a complete scheduled billing period");
-      // Activated amendments are immutable price snapshots. Pending approvals
-      // must not silently produce invoices at the superseded price.
-      const amendments = await tx.$queryRaw<Array<{effectiveAt:Date;currentRecurringCents:number;revisedRecurringCents:number;currency:string;cadence:string;activated:boolean}>>(Prisma.sql`
-        SELECT a."effectiveAt",a."currentRecurringCents",a."revisedRecurringCents",a."currency",a."cadence",
-          (x."amendmentId" IS NOT NULL) AS activated
-        FROM "SubscriptionSeatAmendment" a JOIN "SubscriptionSeatAmendmentDecision" d ON d."amendmentId"=a."id" AND d."decision"='APPROVED'
-        LEFT JOIN "SubscriptionSeatAmendmentActivation" x ON x."amendmentId"=a."id"
-        WHERE a."subscriptionId"=${subscription.id}::uuid
-          AND NOT EXISTS (SELECT 1 FROM "SubscriptionSeatAmendmentCancellation" c WHERE c."amendmentId" = a."id")
-        ORDER BY a."effectiveAt",a."id"
-      `);
-      try {
-        period.baseAmountCents = amendmentPeriodPrice({...period,baseAmountCents:period.baseAmountCents},subscription.cadence,amendments);
-      } catch (error) {
-        throw new SubscriptionValidationError(error instanceof Error ? error.message : "Amendment pricing requires review");
+      const scheduledPeriod = scheduledInvoicePeriods(subscription).periods.find(p => p.startsAt === input.periodStartsAt.toISOString());
+      if (!scheduledPeriod || scheduledPeriod.baseAmountCents === null) {
+        throw new SubscriptionValidationError("Select a complete scheduled billing period");
       }
+      const amendments = await readInvoicePricingAmendments(tx, subscription.id);
+      const pricing = priceInvoicePeriod(scheduledPeriod, subscription.cadence, amendments);
+      if (pricing.baseAmountCents === null) throw new SubscriptionValidationError(pricing.blockReason ?? "Amendment pricing requires review");
+      if (!matchesPrice(scheduledPeriod.currency, pricing.baseAmountCents)) {
+        throw new SubscriptionConflictError("The billing period price changed. Refresh the billing schedule and review the amount.");
+      }
+      const period = { ...scheduledPeriod, baseAmountCents: pricing.baseAmountCents };
       const invoices = await tx.$queryRaw<Array<{id:string;invoiceNumber:string;status:string}>>(Prisma.sql`
         INSERT INTO "CommercialInvoice" ("subscriptionId","customerAccountId","periodStartsAt","periodEndsAt","currency","baseAmountCents","createdByIdentityId","reason")
         VALUES (${subscription.id}::uuid,${subscription.customerAccountId}::uuid,${new Date(period.startsAt)},${new Date(period.endsAt)},${period.currency},${period.baseAmountCents},${context.platformIdentityId}::uuid,${input.reason.trim()})

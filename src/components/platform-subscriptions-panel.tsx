@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { downloadCommercialCsv, downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
 import { formatReceivablesAmount, receivablesAgingColumns, type ReceivablesAgingRow, type ReceivablesInvoiceFilter } from "@/lib/platform/receivables-aging";
 import { invoiceVoidBlockers, type InvoiceVoidDisposition } from "@/lib/platform/invoice-void-disposition";
-import { billingSchedule } from "@/lib/platform/billing-schedule";
+import type { InvoiceBillingSchedule } from "@/lib/platform/invoice-billing-schedule";
 import { submitWorkspaceChange } from "@/lib/workspace-submission";
 import styles from "./platform-administration-shell.module.css";
 import { PlatformCatalogAdministrationPanel } from "./platform-catalog-administration-panel";
@@ -736,69 +736,60 @@ function BillingSchedulePreview({ item, canCreate, onOpenInvoice }: {
   const [reason, setReason] = useState("");
   const [message, setMessage] = useState("");
   const [saving, setSaving] = useState(false);
-  const [unconfirmed, setUnconfirmed] = useState<{ subscriptionId: string; periodStartsAt: string; reason: string } | null>(null);
-  type PeriodInvoice = Pick<InvoiceRegisterRow, "id" | "invoiceNumber" | "status" | "periodStartsAt" | "periodEndsAt">;
+  const [unconfirmed, setUnconfirmed] = useState<{
+    subscriptionId: string; periodStartsAt: string; reason: string;
+    expectedPrice: { currency: string; baseAmountCents: number };
+  } | null>(null);
   const [open, setOpen] = useState(false);
-  const [invoices, setInvoices] = useState<PeriodInvoice[]>([]);
-  const [checkingInvoices, setCheckingInvoices] = useState(true);
-  const [invoiceLookupError, setInvoiceLookupError] = useState("");
+  const [schedule, setSchedule] = useState<InvoiceBillingSchedule | null>(null);
+  const [checkingSchedule, setCheckingSchedule] = useState(true);
+  const [scheduleError, setScheduleError] = useState("");
   const [lookupRevision, setLookupRevision] = useState(0);
   const inFlight = useRef(false);
-  const schedule = billingSchedule({ startsAt: item.startsAt, endsAt: item.endsAt,
-    cadence: item.effectiveBillingCadence, currency: item.effectiveCurrency, baseAmountCents: item.effectiveBaseAmountCents });
-  const periods = schedule.periods.map(period => ({
-    ...period,
-    invoices: invoices.filter(invoice => invoice.periodStartsAt < period.endsAt && invoice.periodEndsAt > period.startsAt),
-  }));
+  const periods = schedule?.periods ?? [];
   const draftablePeriods = periods.filter(period => period.baseAmountCents !== null && period.invoices.length === 0);
-  const canSubmitDraft = Boolean(unconfirmed || (!checkingInvoices && !invoiceLookupError && reason.trim()
-    && draftablePeriods.some(period => period.startsAt === selected)));
+  const selectedPeriod = draftablePeriods.find(period => period.startsAt === selected);
+  const canSubmitDraft = Boolean(unconfirmed || (!checkingSchedule && !scheduleError && reason.trim() && selectedPeriod));
 
-  function refreshInvoices() {
-    setInvoiceLookupError("");
-    setCheckingInvoices(true);
+  function refreshSchedule() {
+    setScheduleError("");
+    setCheckingSchedule(true);
     setLookupRevision(version => version + 1);
   }
 
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
-    async function loadInvoices() {
-      const collected: PeriodInvoice[] = [];
-      for (let offset = 0; offset < 150; offset += 50) {
-        const params = new URLSearchParams({ subscriptionId: item.id, customerAccountId: item.customerAccountId, offset: String(offset) });
-        const response = await fetch("/api/platform/invoices?" + params, { cache: "no-store", signal: controller.signal });
-        if (!response.ok) throw new Error("Invoice status could not be checked.");
-        const page = await response.json();
-        if (!Array.isArray(page.data)) throw new Error("Invoice status could not be checked.");
-        collected.push(...page.data);
-        if (!page.hasMore) return collected;
-      }
-      throw new Error("This contract has more invoice records than the schedule can display. Review the invoice register.");
-    }
-    loadInvoices().then(rows => {
-      if (!controller.signal.aborted) setInvoices(rows);
-    }).catch(error => {
-      if (!controller.signal.aborted) setInvoiceLookupError(error.message);
-    }).finally(() => {
-      if (!controller.signal.aborted) setCheckingInvoices(false);
-    });
+    fetch(`/api/platform/subscriptions/${item.id}/billing-schedule`, { cache: "no-store", signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) throw new Error("Billing schedule could not be loaded.");
+        const { data } = await response.json() as { data: InvoiceBillingSchedule };
+        if (!controller.signal.aborted) setSchedule(data);
+      }).catch(error => {
+        if (!controller.signal.aborted) setScheduleError(error.message);
+      }).finally(() => {
+        if (!controller.signal.aborted) setCheckingSchedule(false);
+      });
     return () => controller.abort();
-  }, [open, item.id, item.customerAccountId, lookupRevision]);
+  }, [open, item.id, lookupRevision]);
 
   return <details onToggle={event => {
-    if (event.currentTarget.open) refreshInvoices();
+    if (event.currentTarget.open) refreshSchedule();
     setOpen(event.currentTarget.open);
   }}>
-    <summary>{item.customerName} · {item.planName} · {item.status} · {schedule.periods.length} periods</summary>
-    {schedule.reason && <p>{schedule.reason}</p>}
-    {open && <button type="button" disabled={checkingInvoices || saving} onClick={refreshInvoices}>Refresh invoice status</button>}
-    {open && checkingInvoices && <p role="status">Checking invoices…</p>}
-    {invoiceLookupError && <p role="alert">{invoiceLookupError}</p>}
-    {canCreate && <form onSubmit={async event => {
+    <summary>{item.customerName} · {item.planName} · {item.status}</summary>
+    {schedule?.reason && <p>{schedule.reason}</p>}
+    {open && <button type="button" disabled={checkingSchedule || saving} onClick={refreshSchedule}>Refresh billing schedule</button>}
+    {open && checkingSchedule && <p role="status">Checking billing schedule…</p>}
+    {scheduleError && <p role="alert">{scheduleError}</p>}
+    {canCreate && (schedule?.canDraft || unconfirmed) && <form onSubmit={async event => {
       event.preventDefault();
       if (!canCreate || inFlight.current || !canSubmitDraft) return;
-      const submission = unconfirmed ?? { subscriptionId: item.id, periodStartsAt: selected, reason: reason.trim() };
+      const submission = unconfirmed ?? (selectedPeriod?.baseAmountCents != null ? {
+        subscriptionId: item.id, periodStartsAt: selected, reason: reason.trim(),
+        expectedPrice: { currency: selectedPeriod.currency, baseAmountCents: selectedPeriod.baseAmountCents },
+      } : null);
+      if (!submission) return;
       inFlight.current = true;
       setSaving(true);
       setMessage("");
@@ -811,7 +802,7 @@ function BillingSchedulePreview({ item, canCreate, onOpenInvoice }: {
           setMessage("Draft creation is unconfirmed. Retry the same submission or review the invoice register.");
         } else {
           setMessage("Draft invoice saved.");
-          refreshInvoices();
+          refreshSchedule();
           setSelected("");
           setReason("");
           setUnconfirmed(null);
@@ -820,7 +811,7 @@ function BillingSchedulePreview({ item, canCreate, onOpenInvoice }: {
     }}>
       <fieldset disabled={saving}>
         <legend>Create draft invoice</legend>
-        <label>Billing period <select required disabled={Boolean(unconfirmed || checkingInvoices || invoiceLookupError)} value={selected} onChange={event => {setSelected(event.target.value);setReason("");setMessage("");}}>
+        <label>Billing period <select required disabled={Boolean(unconfirmed || checkingSchedule || scheduleError)} value={selected} onChange={event => {setSelected(event.target.value);setReason("");setMessage("");}}>
           <option value="">Select billing period</option>
           {draftablePeriods.map(p => <option key={p.startsAt} value={p.startsAt}>{p.startsAt.slice(0,10)} – {p.endsAt.slice(0,10)} · {money(p.currency,p.baseAmountCents)}</option>)}
         </select></label>
@@ -833,17 +824,18 @@ function BillingSchedulePreview({ item, canCreate, onOpenInvoice }: {
           setSelected("");
           setReason("");
           setMessage("Review the billing period to verify the previous submission.");
-          refreshInvoices();
+          refreshSchedule();
         }}>Clear unconfirmed submission</button>}
       </fieldset>
     </form>}
     {message && <p role="status">{message}</p>}
     {periods.map(period => <p key={period.startsAt}>
-      {period.startsAt.slice(0, 10)} to {period.endsAt.slice(0, 10)} (UTC) · {period.baseAmountCents === null ? "Requires review" : money(period.currency, period.baseAmountCents)}
+      {period.startsAt.slice(0, 10)} to {period.endsAt.slice(0, 10)} (UTC)
+      {period.invoices.length === 0 && <>{" · "}{period.blockReason ?? money(period.currency, period.baseAmountCents)}</>}
       {period.invoices.map(invoice => <span key={invoice.id}>{" · "}
-        <button type="button" onClick={event => onOpenInvoice(invoice.id, event.currentTarget, refreshInvoices)}>
+        <button type="button" onClick={event => onOpenInvoice(invoice.id, event.currentTarget, refreshSchedule)}>
           Invoice {invoice.invoiceNumber} · {invoice.status.toLowerCase()}
-        </button>
+        </button>{" · "}{money(invoice.currency, invoice.baseAmountCents)}
       </span>)}
     </p>)}
   </details>;

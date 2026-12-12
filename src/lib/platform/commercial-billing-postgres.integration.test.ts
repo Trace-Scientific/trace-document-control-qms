@@ -11,6 +11,8 @@ import { GET as getOnboarding } from "@/app/api/platform/customers/[customerAcco
 import { POST as changeCustomerStatus } from "@/app/api/platform/customers/[customerAccountId]/status/route";
 import { PATCH as changeSubscriptionStatus } from "@/app/api/platform/subscriptions/[subscriptionId]/route";
 import { GET as readAdministration } from "@/app/api/admin/route";
+import { GET as invoiceSchedule } from "@/app/api/platform/subscriptions/[subscriptionId]/billing-schedule/route";
+import type { InvoiceBillingSchedule } from "./invoice-billing-schedule";
 import { GET as readCapacity, PATCH as updateCapacity } from "@/app/api/platform/subscriptions/[subscriptionId]/capacity/route";
 import { POST as administer } from "@/app/api/admin/commands/route";
 import { PATCH as bulkClassify } from "@/app/api/platform/customers/[customerAccountId]/licenses/bulk/route";
@@ -838,6 +840,13 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const { params, subscriptionId } = await customer();
     const amendmentId = await pastApproval(subscriptionId);
     const invoice = { subscriptionId, periodStartsAt: month(-1), reason };
+    const preview = (actor: string) => invoiceSchedule(req("/api/platform/subscriptions/billing-schedule", actor), params);
+    expect((await preview("customer-viewer")).status).toBe(403);
+    expect((await preview("")).status).toBe(401);
+    const held = await preview("viewer");
+    expect(held.headers.get("cache-control")).toBe("private, no-store");
+    expect((await data<InvoiceBillingSchedule>(held, 200)).periods.find(period => period.startsAt === month(-1).toISOString()))
+      .toMatchObject({ baseAmountCents: null, blockReason: "Resolve approved seat amendment before drafting this billing period" });
     await expect(service.createDraftInvoice(reviewer, invoice)).rejects.toThrow("Resolve approved seat amendment");
     expect((await cancel(req("/cancel", "reviewer", { amendmentId, reason }), params)).status).toBe(200);
     expect((await activate(req("/activate", "reviewer", { amendmentId }), params)).status).toBe(409);
@@ -845,6 +854,8 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       INSERT INTO "SubscriptionSeatAmendmentActivation" ("amendmentId","actorIdentityId","previousLockVersion","nextLockVersion")
       VALUES (${amendmentId}::uuid,${reviewer.platformIdentityId}::uuid,0,1)
     `).rejects.toThrow("not eligible for activation");
+    expect((await data<InvoiceBillingSchedule>(await preview("viewer"), 200)).periods.find(period => period.startsAt === month(-1).toISOString()))
+      .toMatchObject({ baseAmountCents: 50000, blockReason: null });
     const draft = await service.createDraftInvoice(reviewer, invoice);
     const [stored] = await db.$queryRaw<Record<string, unknown>[]>`
       SELECT "baseAmountCents" FROM "CommercialInvoice" WHERE "id"=${draft.id}::uuid
@@ -890,8 +901,25 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       INSERT INTO "SubscriptionSeatAmendmentCancellation" ("amendmentId","actorIdentityId","reason")
       VALUES (${amendmentId}::uuid,${reviewer.platformIdentityId}::uuid,${reason})
     `).rejects.toThrow("not eligible for cancellation");
+    const schedule = await data<InvoiceBillingSchedule>(
+      await invoiceSchedule(req("/api/platform/subscriptions/billing-schedule", "viewer"), params), 200,
+    );
+    expect(schedule.periods).toEqual(expect.arrayContaining([
+      expect.objectContaining({ startsAt: month(-2).toISOString(), baseAmountCents: 50000, blockReason: null }),
+      expect.objectContaining({ startsAt: month(-1).toISOString(), invoices: [
+        expect.objectContaining({ id: affectedDraft.id, status: "VOIDED", baseAmountCents: 50000 }),
+      ] }),
+      expect.objectContaining({ startsAt: month(0).toISOString(), baseAmountCents: 54000, blockReason: null }),
+    ]));
+    const newPeriod = { subscriptionId, periodStartsAt: month(0).toISOString(), reason };
+    const draftAt = (baseAmountCents: number) => postDraftInvoice(req("/api/platform/invoices", "reviewer", {
+      ...newPeriod, expectedPrice: { currency: "USD", baseAmountCents },
+    }));
+    const stalePrice = await draftAt(50000);
+    expect(stalePrice.status).toBe(409);
+    expect(await stalePrice.json()).toMatchObject({ error: expect.stringContaining("price changed") });
+    const after = await data<{ id: string }>(await draftAt(54000), 201);
     const before = await service.createDraftInvoice(reviewer, { subscriptionId, periodStartsAt: month(-2), reason });
-    const after = await service.createDraftInvoice(reviewer, { subscriptionId, periodStartsAt: month(0), reason });
     const invoices = await db.$queryRaw<Record<string, unknown>[]>`
       SELECT "id","status","baseAmountCents" FROM "CommercialInvoice"
       WHERE "subscriptionId"=${subscriptionId}::uuid ORDER BY "periodStartsAt"

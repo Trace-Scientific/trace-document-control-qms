@@ -8,6 +8,10 @@ import { respondSubscriptionError } from "@/lib/platform/subscription-api";
 const schema = z.object({
   subscriptionId: z.string().uuid(),
   periodStartsAt: z.string().datetime().transform(value => new Date(value)),
+  expectedPrice: z.object({
+    currency: z.string().regex(/^[A-Z]{3}$/),
+    baseAmountCents: z.number().int().min(0).max(2147483647),
+  }).strict().optional(),
   reason: z.string().trim().min(1).max(1000),
 }).strict();
 
