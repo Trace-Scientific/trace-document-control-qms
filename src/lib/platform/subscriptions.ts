@@ -675,10 +675,14 @@ export class SubscriptionCatalogService {
         planVersionId: string; planId: string; planCode: string; planName: string; version: number;
         billingCadence: BillingCadence | null; currency: string | null; baseAmountCents: number | null;
         includedFullUsers: number | null; additionalUserRateCents: number | null; storageAllowanceGb: number | null;
+        includedModules: Array<{key:string; name:string; status:string}>;
       }>>(Prisma.sql`
         SELECT pv."id" AS "planVersionId",p."id" AS "planId",p."code" AS "planCode",p."name" AS "planName",
           pv."version",pv."billingCadence"::text AS "billingCadence",pv."currency",pv."baseAmountCents",
-          pv."includedFullUsers",pv."additionalUserRateCents",pv."storageAllowanceGb"
+          pv."includedFullUsers",pv."additionalUserRateCents",pv."storageAllowanceGb",
+          COALESCE((SELECT jsonb_agg(jsonb_build_object('key', f."key", 'name', f."name", 'status', f."status"::text) ORDER BY f."key")
+            FROM "PlanFeature" pf JOIN "Feature" f ON f."id" = pf."featureId"
+            WHERE pf."planVersionId" = pv."id" AND pf."enabled" = true), '[]'::jsonb) AS "includedModules"
         FROM "PlanVersion" pv INNER JOIN "Plan" p ON p."id"=pv."planId"
         WHERE pv."status"='ACTIVE' AND p."status"='ACTIVE'
         ORDER BY p."name",pv."version" DESC
