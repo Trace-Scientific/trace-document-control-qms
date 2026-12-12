@@ -17,7 +17,8 @@ export async function POST(request: NextRequest) {
   try {
     const context = await authenticatePlatformRequest(request);
     const input = schema.parse(await request.json());
-    return NextResponse.json({data:await new SubscriptionCatalogService().recordInvoicePayment(context,input)},{status:201});
+    const data = await new SubscriptionCatalogService().recordInvoicePayment(context, input);
+    return NextResponse.json({ data }, { status: data.replayed ? 200 : 201 });
   } catch (error) {return respondSubscriptionError(error);}
 }
 
@@ -26,7 +27,7 @@ export async function GET(request: NextRequest) {
     const context = await authenticatePlatformRequest(request);
     const invoiceId = z.string().uuid().parse(request.nextUrl.searchParams.get("invoiceId"));
     const rows = await new SubscriptionCatalogService().listInvoicePayments(context,invoiceId);
-    return NextResponse.json({data:rows.slice(0,500),truncated:rows.length>500},{headers:{"Cache-Control":"no-store"}});
+    return NextResponse.json({data:rows.slice(0,500),truncated:rows.length>500},{headers:{"Cache-Control":"private, no-store"}});
   } catch(error) {return respondSubscriptionError(error);}
 }
 

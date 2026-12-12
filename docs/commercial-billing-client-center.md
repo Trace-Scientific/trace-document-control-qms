@@ -30,6 +30,12 @@ Select a positive customer balance under an age bucket or **Total outstanding** 
 
 Each successful export records the platform actor, scope, timestamp, row count, and SHA-256 digest. The audit event excludes the search text and balances. Previewing, permission denial, and rejected requests create no completed-export event.
 
+## Local payment and credit corrections
+
+In the platform invoice register, record an external payment or apply a credit with its reference and reason. The register keeps confirmation visible while refreshing the balance. If the outcome is unconfirmed, check history or retry with the same reference and details. An exact retry by the original operator returns the existing entry and creates no additional balance change or audit event. A reversed or mismatched entry requires review of the existing history before a new submission.
+
+Reversals preserve the original entry and record the correction reason. Retrying the same reversal by the original operator returns the existing reversal. Entries linked to QuickBooks are marked in history and require accounting review. These actions operate on the Trace QMS ledger.
+
 ## Security and architecture
 Use the existing commercial ledger, not a second balance store. Resolve customer account from the authenticated laboratory organization and verified account association on the server. Never trust a customer account ID supplied by the browser. Deny ambiguous or missing associations. Require explicit billing permissions; ordinary laboratory employees have no default access. Platform and laboratory sessions remain separate. Billing viewer is read-only. Financial read access does not imply contact or payment-method management. No cross-tenant cache or document URLs. Do not expose provider credentials or internal synchronization metadata.
 

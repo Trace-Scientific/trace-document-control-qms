@@ -115,6 +115,17 @@ type InvoiceRegisterRow = {
   paidCents: number; creditCents: number; isOverdue: boolean;
 };
 
+type LedgerCommandRow = { id: string; reason: string; createdByIdentityId: string };
+
+function confirmLedgerReplay(
+  previous: LedgerCommandRow, context: PlatformAuthorizationContext, reason: string, conflict: string,
+) {
+  if (previous.createdByIdentityId !== context.platformIdentityId || previous.reason !== reason.trim()) {
+    throw new SubscriptionValidationError(conflict);
+  }
+  return { id: previous.id, replayed: true };
+}
+
 const invoiceAgeInUtcDays = Prisma.sql`(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date - (i."dueAt" AT TIME ZONE 'UTC')::date`;
 
 export class SubscriptionCatalogService {
@@ -190,6 +201,14 @@ export class SubscriptionCatalogService {
       `);
       if(!credits.length) throw new SubscriptionValidationError("Credit on issued invoice required");
       const credit=credits[0];
+      const [prior] = await tx.$queryRaw<LedgerCommandRow[]>(Prisma.sql`
+        SELECT "id","reason","createdByIdentityId" FROM "CommercialCreditReversal" WHERE "creditId" = ${credit.id}::uuid
+      `);
+      if (prior) return confirmLedgerReplay(prior, context, input.reason, "Credit already reversed with a different actor or reason");
+      const [mapped] = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+        SELECT 1 AS "linked" FROM "CommercialAccountingCreditMap" WHERE "creditId" = ${credit.id}::uuid LIMIT 1
+      `);
+      if (mapped) throw new SubscriptionValidationError("This credit is linked to an accounting provider and requires accounting review");
       const rows=await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`
         INSERT INTO "CommercialCreditReversal" ("creditId","reason","createdByIdentityId")
         VALUES (${credit.id}::uuid,${input.reason.trim()},${context.platformIdentityId}::uuid)
@@ -197,7 +216,7 @@ export class SubscriptionCatalogService {
       `);
       if(!rows.length) throw new SubscriptionValidationError("Credit already reversed");
       await writePlatformAudit(tx,context,"invoice.credit.reversed","CommercialCreditReversal",rows[0].id,input.reason,{creditId:credit.id,invoiceId:credit.invoiceId,amountCents:credit.amountCents});
-      return rows[0];
+      return { id: rows[0].id, replayed: false };
     });
   }
 
@@ -209,6 +228,20 @@ export class SubscriptionCatalogService {
       const invoices=await tx.$queryRaw<Array<{id:string;currency:string}>>(Prisma.sql`SELECT "id","currency" FROM "CommercialInvoice" WHERE "id"=${input.invoiceId}::uuid AND "status"='ISSUED' FOR UPDATE`);
       if(!invoices.length) throw new SubscriptionValidationError("Issued invoice required");
       const invoice=invoices[0];
+      const [prior] = await tx.$queryRaw<(LedgerCommandRow & {
+        amountCents: number; reversed: boolean; providerManaged: boolean;
+      })[]>(Prisma.sql`
+        SELECT c."id",c."amountCents",c."reason",c."createdByIdentityId",
+          EXISTS (SELECT 1 FROM "CommercialCreditReversal" r WHERE r."creditId" = c."id") AS "reversed",
+          EXISTS (SELECT 1 FROM "CommercialAccountingCreditMap" m WHERE m."creditId" = c."id") AS "providerManaged"
+        FROM "CommercialInvoiceCredit" c WHERE c."invoiceId" = ${invoice.id}::uuid AND c."reference" = ${input.reference.trim()}
+      `);
+      if (prior) {
+        if (prior.reversed) throw new SubscriptionValidationError("This credit reference was already recorded and reversed");
+        const conflict = "Credit reference is already associated with a different entry";
+        if (prior.providerManaged || prior.amountCents !== input.amountCents) throw new SubscriptionValidationError(conflict);
+        return confirmLedgerReplay(prior, context, input.reason, conflict);
+      }
       const totals=await tx.$queryRaw<Array<{remaining:string}>>(Prisma.sql`SELECT commercial_invoice_remaining(${invoice.id}::uuid)::text AS remaining`);
       if(input.amountCents>Number(totals[0].remaining)) throw new SubscriptionValidationError("Credit exceeds remaining invoice balance");
       const rows=await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`
@@ -218,13 +251,17 @@ export class SubscriptionCatalogService {
       `);
       if(!rows.length) throw new SubscriptionValidationError("Credit reference already recorded");
       await writePlatformAudit(tx,context,"invoice.credit.recorded","CommercialInvoiceCredit",rows[0].id,input.reason,{invoiceId:invoice.id,amountCents:input.amountCents,currency:invoice.currency});
-      return rows[0];
+      return { id: rows[0].id, replayed: false };
     });
   }
-  async listInvoiceCredits(context:PlatformAuthorizationContext,invoiceId:string) {
-    requirePlatformAuthorization(context,{permission:"platform.subscription.read"});
-    return db.$queryRaw<Array<{id:string;amountCents:number;reference:string;reason:string;createdAt:Date}>>(Prisma.sql`
-      SELECT c."id",c."amountCents",c."reference",c."reason",c."createdAt",r."createdAt" AS "reversedAt",r."reason" AS "reversalReason" FROM "CommercialInvoiceCredit" c LEFT JOIN "CommercialCreditReversal" r ON r."creditId"=c."id" WHERE c."invoiceId"=${invoiceId}::uuid ORDER BY c."createdAt" DESC,c."id" LIMIT 501
+  async listInvoiceCredits(context: PlatformAuthorizationContext, invoiceId: string) {
+    requirePlatformAuthorization(context, { permission: "platform.subscription.read" });
+    return db.$queryRaw<Array<{ id: string; amountCents: number; reference: string; reason: string;
+      createdAt: Date; reversedAt: Date | null; reversalReason: string | null; providerManaged: boolean }>>(Prisma.sql`
+      SELECT c."id",c."amountCents",c."reference",c."reason",c."createdAt",r."createdAt" AS "reversedAt",r."reason" AS "reversalReason",
+        EXISTS (SELECT 1 FROM "CommercialAccountingCreditMap" m WHERE m."creditId" = c."id") AS "providerManaged"
+      FROM "CommercialInvoiceCredit" c LEFT JOIN "CommercialCreditReversal" r ON r."creditId" = c."id"
+      WHERE c."invoiceId" = ${invoiceId}::uuid ORDER BY c."createdAt" DESC,c."id" LIMIT 501
     `);
   }
 
@@ -238,6 +275,14 @@ export class SubscriptionCatalogService {
       `);
       if(!rows.length) throw new SubscriptionValidationError("Payment on issued invoice required");
       const payment=rows[0];
+      const [prior] = await tx.$queryRaw<LedgerCommandRow[]>(Prisma.sql`
+        SELECT "id","reason","createdByIdentityId" FROM "CommercialPaymentReversal" WHERE "paymentId" = ${payment.id}::uuid
+      `);
+      if (prior) return confirmLedgerReplay(prior, context, input.reason, "Payment already reversed with a different actor or reason");
+      const [mapped] = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+        SELECT 1 AS "linked" FROM "CommercialAccountingPaymentMap" WHERE "paymentId" = ${payment.id}::uuid LIMIT 1
+      `);
+      if (mapped) throw new SubscriptionValidationError("This payment is linked to an accounting provider and requires accounting review");
       const reversals=await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`
         INSERT INTO "CommercialPaymentReversal" ("paymentId","reason","createdByIdentityId")
         VALUES (${payment.id}::uuid,${input.reason.trim()},${context.platformIdentityId}::uuid)
@@ -245,14 +290,17 @@ export class SubscriptionCatalogService {
       `);
       if(!reversals.length) throw new SubscriptionValidationError("Payment already reversed");
       await writePlatformAudit(tx,context,"invoice.payment.reversed","CommercialPaymentReversal",reversals[0].id,input.reason,{paymentId:payment.id,invoiceId:payment.invoiceId,amountCents:payment.amountCents});
-      return reversals[0];
+      return { id: reversals[0].id, replayed: false };
     });
   }
 
-  async listInvoicePayments(context: PlatformAuthorizationContext, invoiceId:string) {
-    requirePlatformAuthorization(context,{permission:"platform.subscription.read"});
-    return db.$queryRaw<Array<{id:string;amountCents:number;receivedAt:Date;method:string;reference:string}>>(Prisma.sql`
-      SELECT p."id",p."amountCents",p."receivedAt",p."method",p."reference",r."createdAt" AS "reversedAt" FROM "CommercialPayment" p LEFT JOIN "CommercialPaymentReversal" r ON r."paymentId" = p."id"
+  async listInvoicePayments(context: PlatformAuthorizationContext, invoiceId: string) {
+    requirePlatformAuthorization(context, { permission: "platform.subscription.read" });
+    return db.$queryRaw<Array<{ id: string; amountCents: number; receivedAt: Date; method: string; reference: string;
+      reversedAt: Date | null; reversalReason: string | null; providerManaged: boolean }>>(Prisma.sql`
+      SELECT p."id",p."amountCents",p."receivedAt",p."method",p."reference",r."createdAt" AS "reversedAt",r."reason" AS "reversalReason",
+        EXISTS (SELECT 1 FROM "CommercialAccountingPaymentMap" m WHERE m."paymentId" = p."id") AS "providerManaged"
+      FROM "CommercialPayment" p LEFT JOIN "CommercialPaymentReversal" r ON r."paymentId" = p."id"
       WHERE p."invoiceId" = ${invoiceId}::uuid ORDER BY p."receivedAt" DESC,p."id" LIMIT 501
     `);
   }
@@ -268,6 +316,23 @@ export class SubscriptionCatalogService {
       `);
       const invoice = invoices[0];
       if (!invoice || invoice.status !== "ISSUED") throw new SubscriptionValidationError("Issued invoice required");
+      const [prior] = await tx.$queryRaw<(LedgerCommandRow & {
+        amountCents: number; receivedAt: Date; method: string; reversed: boolean; providerManaged: boolean;
+      })[]>(Prisma.sql`
+        SELECT p."id",p."amountCents",p."receivedAt",p."method",p."reason",p."createdByIdentityId",
+          EXISTS (SELECT 1 FROM "CommercialPaymentReversal" r WHERE r."paymentId" = p."id") AS "reversed",
+          EXISTS (SELECT 1 FROM "CommercialAccountingPaymentMap" m WHERE m."paymentId" = p."id") AS "providerManaged"
+        FROM "CommercialPayment" p WHERE p."invoiceId" = ${invoice.id}::uuid AND p."reference" = ${input.reference.trim()}
+      `);
+      if (prior) {
+        if (prior.reversed) throw new SubscriptionValidationError("This payment reference was already recorded and reversed");
+        const conflict = "Payment reference is already associated with a different entry";
+        if (prior.providerManaged || prior.amountCents !== input.amountCents ||
+            prior.receivedAt.getTime() !== input.receivedAt.getTime() || prior.method !== input.method) {
+          throw new SubscriptionValidationError(conflict);
+        }
+        return confirmLedgerReplay(prior, context, input.reason, conflict);
+      }
       const totals = await tx.$queryRaw<Array<{remaining:string}>>(Prisma.sql`SELECT commercial_invoice_remaining(${invoice.id}::uuid)::text AS remaining`);
       if (input.amountCents > Number(totals[0].remaining)) throw new SubscriptionValidationError("Payment exceeds remaining invoice balance");
       const payments = await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`
@@ -277,7 +342,7 @@ export class SubscriptionCatalogService {
       `);
       if (!payments.length) throw new SubscriptionValidationError("Payment reference already recorded for this invoice");
       await writePlatformAudit(tx,context,"invoice.payment.recorded","CommercialPayment",payments[0].id,input.reason,{invoiceId:invoice.id,amountCents:input.amountCents,currency:invoice.currency,receivedAt:input.receivedAt.toISOString(),method:input.method});
-      return payments[0];
+      return { id: payments[0].id, replayed: false };
     });
   }
 

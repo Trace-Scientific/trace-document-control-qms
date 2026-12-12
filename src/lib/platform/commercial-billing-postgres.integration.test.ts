@@ -15,6 +15,8 @@ import { GET as readCapacity, PATCH as updateCapacity } from "@/app/api/platform
 import { POST as administer } from "@/app/api/admin/commands/route";
 import { PATCH as bulkClassify } from "@/app/api/platform/customers/[customerAccountId]/licenses/bulk/route";
 import { GET as download } from "@/app/api/billing/download/route";
+import { GET as invoicePayments, PATCH as reversePayment, POST as postPayment } from "@/app/api/platform/invoices/payments/route";
+import { GET as invoiceCredits, PATCH as reverseCredit, POST as postCredit } from "@/app/api/platform/invoices/credits/route";
 import { GET as platformInvoiceRegister } from "@/app/api/platform/invoices/route";
 import { receivablesAgingColumns } from "./receivables-aging";
 import { GET as platformAging } from "@/app/api/platform/invoices/aging/route";
@@ -1298,6 +1300,105 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       actorUserId: actor.userId, entityId: customerAccountId,
       metadata: { kind: "statement", scope: "page", format: "csv", start: today, end: today, page: 2, transactionCount: 6 },
     }]);
+  });
+
+  it("confirms identical local ledger retries and requires accounting review for mapped corrections", async () => {
+    const { subscriptionId, customerAccountId } = await customer();
+    const otherActor = "other-ledger-operator";
+    await platformActor(otherActor, ["platform.subscription.read", "platform.subscription.manage"]);
+    const draft = await service.createDraftInvoice(reviewer, { subscriptionId, periodStartsAt: month(-2), reason });
+    await service.transitionInvoice(reviewer, {
+      invoiceId: draft.id, action: "ISSUE", expectedStatus: "DRAFT", dueAt: month(1), reason,
+    });
+    const paymentUrl = "/api/platform/invoices/payments";
+    const creditUrl = "/api/platform/invoices/credits";
+    const payment = {
+      invoiceId: draft.id, amountCents: 30000, receivedAt: month(-1).toISOString(), method: "ACH",
+      reference: "local-payment-retry", reason,
+    };
+    const credit = { invoiceId: draft.id, amountCents: 20000, reference: "local-credit-retry", reason };
+    const sendPayment = (input = payment, actor = "reviewer") => postPayment(req(paymentUrl, actor, input));
+    const sendCredit = (input = credit, actor = "reviewer") => postCredit(req(creditUrl, actor, input));
+    type LedgerResult = { id: string; replayed: boolean };
+    const attempts = await Promise.all([sendPayment(), sendPayment()]);
+    expect(attempts.map(({ status }) => status).sort()).toEqual([200, 201]);
+    const [first, second] = await Promise.all(attempts.map((response) => data<LedgerResult>(response, response.status)));
+    expect(first.id).toBe(second.id);
+    expect([first.replayed, second.replayed]).toContain(true);
+    const savedCredit = await data<LedgerResult>(await sendCredit(), 201);
+    expect(await data(await sendPayment(), 200)).toEqual({ id: first.id, replayed: true });
+    expect(await data(await sendCredit(), 200)).toEqual({ id: savedCredit.id, replayed: true });
+    expect((await sendPayment({ ...payment, method: "WIRE" })).status).toBe(409);
+    expect((await sendCredit({ ...credit, amountCents: 10000 })).status).toBe(409);
+    expect((await sendCredit({ ...credit, reason: "Changed reason" })).status).toBe(409);
+    expect((await sendPayment(payment, otherActor)).status).toBe(409);
+    expect((await sendCredit(credit, "viewer")).status).toBe(403);
+    expect((await sendPayment(payment, customerAccountId)).status).toBe(401);
+
+    const paymentReversal = { paymentId: first.id, reason };
+    const creditReversal = { creditId: savedCredit.id, reason };
+    const paymentPatch = (input = paymentReversal) => reversePayment(req(paymentUrl, "reviewer", input, "PATCH"));
+    const creditPatch = (input = creditReversal) => reverseCredit(req(creditUrl, "reviewer", input, "PATCH"));
+    const reversedPayment = await data<LedgerResult>(await paymentPatch(), 200);
+    const reversedCredit = await data<LedgerResult>(await creditPatch(), 200);
+    expect(reversedPayment.replayed).toBe(false);
+    expect(reversedCredit.replayed).toBe(false);
+    expect(await data(await paymentPatch(), 200)).toEqual({ id: reversedPayment.id, replayed: true });
+    expect(await data(await creditPatch(), 200)).toEqual({ id: reversedCredit.id, replayed: true });
+    expect((await paymentPatch({ ...paymentReversal, reason: "Changed reversal" })).status).toBe(409);
+    expect((await sendPayment()).status).toBe(409);
+    expect((await sendCredit()).status).toBe(409);
+
+    const linkedPayment = {
+      ...payment, amountCents: 5000, reference: "synthetic-mapped-payment",
+    };
+    const linkedCredit = { ...credit, amountCents: 6000, reference: "synthetic-mapped-credit" };
+    const mappedPayment = await data<LedgerResult>(await sendPayment(linkedPayment), 201);
+    const mappedCredit = await data<LedgerResult>(await sendCredit(linkedCredit), 201);
+    const connectionId = randomUUID();
+    await db.$executeRaw`
+      INSERT INTO "CommercialAccountingConnection" ("id","provider","environment","realmId")
+      VALUES (${connectionId}::uuid,'QUICKBOOKS_ONLINE','SANDBOX',${connectionId})
+    `;
+    await db.$executeRaw`
+      INSERT INTO "CommercialAccountingInvoiceMap" ("connectionId","invoiceId","externalInvoiceId")
+      VALUES (${connectionId}::uuid,${draft.id}::uuid,'1001')
+    `;
+    await db.$executeRaw`
+      INSERT INTO "CommercialAccountingPaymentMap" ("connectionId","paymentId","externalPaymentId","externalInvoiceId")
+      VALUES (${connectionId}::uuid,${mappedPayment.id}::uuid,'1002','1001')
+    `;
+    await db.$executeRaw`
+      INSERT INTO "CommercialAccountingCreditMap" ("connectionId","creditId","externalCreditMemoId")
+      VALUES (${connectionId}::uuid,${mappedCredit.id}::uuid,'1003')
+    `;
+    expect((await paymentPatch({ paymentId: mappedPayment.id, reason })).status).toBe(409);
+    expect((await creditPatch({ creditId: mappedCredit.id, reason })).status).toBe(409);
+    expect((await sendPayment(linkedPayment)).status).toBe(409);
+    expect((await sendCredit(linkedCredit)).status).toBe(409);
+
+    expect(await data(await invoicePayments(req(paymentUrl + "?invoiceId=" + draft.id, "viewer")), 200)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: first.id, reversedAt: expect.any(String), reversalReason: reason, providerManaged: false }),
+      expect.objectContaining({ id: mappedPayment.id, reversedAt: null, providerManaged: true }),
+    ]));
+    expect(await data(await invoiceCredits(req(creditUrl + "?invoiceId=" + draft.id, "viewer")), 200)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: savedCredit.id, reversedAt: expect.any(String), reversalReason: reason, providerManaged: false }),
+      expect.objectContaining({ id: mappedCredit.id, reversedAt: null, providerManaged: true }),
+    ]));
+    const audit = await db.$queryRaw<{ action: string; count: number }[]>`
+      SELECT "action", COUNT(*)::int AS "count" FROM "PlatformAuditEvent"
+      WHERE "metadata"->>'invoiceId' = ${draft.id} AND "action" IN (
+        'invoice.payment.recorded','invoice.credit.recorded','invoice.payment.reversed','invoice.credit.reversed'
+      )
+      GROUP BY "action" ORDER BY "action"
+    `;
+    expect(audit).toEqual([
+      { action: "invoice.credit.recorded", count: 2 }, { action: "invoice.credit.reversed", count: 1 },
+      { action: "invoice.payment.recorded", count: 2 }, { action: "invoice.payment.reversed", count: 1 },
+    ]);
+    expect(await service.customerBillingSummary(reviewer, customerAccountId)).toMatchObject([
+      { paidCents: "5000", creditCents: "6000", outstandingCents: "39000" },
+    ]);
   });
 
   it("drills into platform aging buckets using UTC days and live outstanding balances", async () => {
