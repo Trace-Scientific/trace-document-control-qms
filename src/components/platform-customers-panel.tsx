@@ -341,7 +341,6 @@ export function PlatformCustomersPanel({
     {customers.length===0?<div className={styles.notice}>No customer accounts are configured.</div>:null}
     {!creating && <div className={styles.customerToolbar}><label>Search customers<input type="search" disabled={busy||statusId!==null||editing!==null||linking!==null||provisioning!==null||enrollmentCustomer!==null} value={customerSearch} onChange={event=>setCustomerSearch(event.target.value)} placeholder="Name or account code"/></label><label>Status<select disabled={busy||statusId!==null||editing!==null||linking!==null||provisioning!==null||enrollmentCustomer!==null} value={customerStatusFilter} onChange={event=>setCustomerStatusFilter(event.target.value)}><option value="">All statuses</option>{Array.from(new Set(customers.map(customer=>customer.status))).sort().map(status=><option key={status} value={status}>{status}</option>)}</select></label><p role="status">{visibleCustomers.length} of {customers.length} customers</p></div>}
     {visibleCustomers.length===0 && customers.length>0 && <div className={styles.notice}>No customers match the selected filters.</div>}
-    {customers.length>0&&visibleCustomers.length===0&&<p role="status">No customers match the selected filters.</p>}
     {visibleCustomers.map(customer => {
       const action = customerStatusAction(customer);
       return <article className={styles.card} key={customer.id}>
@@ -351,6 +350,7 @@ export function PlatformCustomersPanel({
       <details><summary>Commercial details</summary><p>Lead/source: {customer.leadSource||"Not set"}</p>
       <p>Contract: {customer.contractAt?new Date(customer.contractAt).toLocaleDateString():"Not set"} · Renewal: {customer.renewalAt?new Date(customer.renewalAt).toLocaleDateString():"Not set"}</p>
       <p>Onboarding charge: {money(customer.onboardingAmountCents)} · Discount: {discount(customer.discountBasisPoints)}</p>
+      <p>Manage subscription terms in Subscriptions &amp; entitlements.</p>
       </details>
       <PlatformCustomerOnboarding customerId={customer.id}
         onOpenSubscriptions={onOpenSubscriptions && (() => onOpenSubscriptions(customer.id))} />
