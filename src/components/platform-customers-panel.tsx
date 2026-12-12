@@ -392,9 +392,7 @@ export function PlatformCustomersPanel({
           </fieldset>
         </form>
       )}
-    </article>;
-    })}
-    {enrollmentCustomer&&canManage?<article className={styles.card}>
+    {enrollmentCustomer?.id===customer.id&&canManage?<section className={styles.card}>
       <h3>Administrator enrollment — {enrollmentCustomer.displayName}</h3>
       {busy?<p role="status">Loading enrollment history…</p>:enrollments.length===0?<p>No administrator invitations recorded.</p>:<ul>{enrollments.map(item=><li key={item.id}><strong>{item.firstName} {item.lastName} — {item.status}</strong><p>{item.email}</p><p>Issued: {new Date(item.issuedAt).toLocaleString()} · Expires: {new Date(item.expiresAt).toLocaleString()}</p>{["PENDING","EXPIRED"].includes(item.status)&&<button type="button" disabled={busy||revoking!==null} onClick={()=>{setRevoking(item.id);setRevokeReason("");setRevokeConfirmed(false);setError(null);setNotice(null);}}>Revoke invitation</button>}{revoking===item.id&&<form onSubmit={event=>{event.preventDefault();void revokeInvitation();}}><fieldset disabled={busy} style={{display:"grid",gap:12,border:0,padding:0}}><label>Reason for revocation<textarea required maxLength={1000} value={revokeReason} onChange={event=>setRevokeReason(event.target.value)}/></label><label><input type="checkbox" required checked={revokeConfirmed} onChange={event=>setRevokeConfirmed(event.target.checked)}/> Invalidate this invitation permanently.</label><div className={styles.toolbar}><button type="submit" disabled={!revokeConfirmed||!revokeReason.trim()}>{busy?"Revoking…":"Confirm revocation"}</button>{" "}<button type="button" onClick={()=>{setRevoking(null);setRevokeReason("");setRevokeConfirmed(false);}}>Cancel</button></div></fieldset></form>}</li>)}</ul>}
       {!sendingForm && canInvite && !enrollmentCompleted && <div className={styles.toolbar}><button type="button" disabled={busy||refreshRequired||revoking!==null} onClick={()=>{setSendingForm(true);setInvitationConfirmed(false);setInvitationDraft({firstName:"",lastName:"",email:"",reason:""});setError(null);setNotice(null);}}>{outstanding?"Replace outstanding invitation":"Send administrator invitation"}</button></div>}
@@ -420,8 +418,8 @@ export function PlatformCustomersPanel({
         void loadEnrollment(enrollmentCustomer);
       }}>Refresh history</button>{" "}<button type="button" disabled={busy} onClick={()=>{setEnrollmentCustomerId(null);setEnrollments([]);setRevoking(null);setRevokeReason("");setRevokeConfirmed(false);}}>Close</button>
       </div>
-    </article>:null}
-    {provisioning&&canManage?<article className={styles.card}>
+    </section>:null}
+    {provisioning?.id===customer.id&&canManage?<section className={styles.card}>
       <h3>Create laboratory organization — {provisioning.displayName}</h3>
       <p>The organization will use the customer&apos;s legal and display names, remain inactive, and be permanently linked to this account. Administrator setup and activation are separate steps.</p>
       <form onSubmit={e=>{e.preventDefault();void provision();}}>
@@ -433,8 +431,8 @@ export function PlatformCustomersPanel({
           <div className={styles.toolbar}><button type="submit" disabled={!tenantConfirmed||!tenantReason.trim()||!tenantCode}>{busy?"Creating…":"Create inactive organization"}</button>{" "}<button type="button" onClick={()=>{setProvisioning(null);setError(null);}}>Cancel</button></div>
         </fieldset>
       </form>
-    </article>:null}
-    {linking&&canManage?<article className={styles.card}>
+    </section>:null}
+    {linking?.id===customer.id&&canManage?<section className={styles.card}>
       <h3>Link organization — {linking.displayName}</h3>
       <p>This binding cannot be reassigned or cleared through customer administration. Verify the exact organization before saving.</p>
       <form onSubmit={e=>{e.preventDefault();void saveLink();}}>
@@ -446,8 +444,8 @@ export function PlatformCustomersPanel({
           <div className={styles.toolbar}><button type="submit" disabled={!organizationId||!confirmed||!linkReason.trim()}>{busy?"Linking…":"Link organization"}</button>{" "}<button type="button" onClick={()=>{setLinking(null);setError(null);}}>Cancel</button></div>
         </fieldset>
       </form>
-    </article>:null}
-    {editing&&canManage?<article className={styles.card}>
+    </section>:null}
+    {editing?.id===customer.id&&canManage?<section className={styles.card}>
       <h3>Edit commercial profile — {editing.displayName}</h3>
       <form onSubmit={event=>{event.preventDefault();void saveProfile();}}>
         <fieldset disabled={busy} style={{display:"grid",gap:12,border:0,padding:0}}>
@@ -460,7 +458,9 @@ export function PlatformCustomersPanel({
           <div className={styles.toolbar}><button type="submit" disabled={busy}>{busy?"Saving…":"Save commercial profile"}</button>{" "}<button type="button" onClick={()=>{setEditing(null);setError(null);}}>Cancel</button></div>
         </fieldset>
       </form>
-    </article>:null}
+    </section>:null}
+    </article>;
+    })}
     {refreshRequired && (
       <button type="button" disabled={busy} onClick={() => void refreshCustomerAccounts()}>
         Refresh customer accounts
