@@ -197,7 +197,6 @@ export function PlatformCustomersPanel({
   const [creating,setCreating]=useState(false);
   const [customerSearch,setCustomerSearch]=useState("");
   const [customerStatusFilter,setCustomerStatusFilter]=useState("");
-  const visibleCustomers=customers.filter(customer=>(!customerStatusFilter||customer.status===customerStatusFilter)&&[customer.displayName,customer.legalName,customer.accountCode].some(value=>value.toLowerCase().includes(customerSearch.trim().toLowerCase())));
   const [draft,setDraft]=useState({accountCode:"",legalName:"",displayName:"",reason:""});
   async function createCustomer(){
     if(busy||refreshRequired||!canManage)return;
@@ -321,6 +320,7 @@ export function PlatformCustomersPanel({
     }catch{setEnrollmentCustomerId(null);setError("Enrollment history could not be loaded.");}
     finally{setBusy(false);}
   }
+  const visibleCustomers=customers.filter(customer=>customer.id===statusId||customer.id===enrollmentCustomerId||customer.id===provisioning?.id||customer.id===linking?.id||customer.id===editing?.id||(!customerStatusFilter||customer.status===customerStatusFilter)&&[customer.displayName,customer.legalName,customer.accountCode].some(value=>value.toLowerCase().includes(customerSearch.trim().toLowerCase())));
   return <div className={`${styles.grid} ${styles.customerGrid}`}>
     {error && <div className={styles.error} role="alert">{error}</div>}
     {notice && <div className={styles.notice} role="status">{notice}</div>}
@@ -340,6 +340,7 @@ export function PlatformCustomersPanel({
     </article>:null}
     {customers.length===0?<div className={styles.notice}>No customer accounts are configured.</div>:null}
     {!creating && <div className={styles.customerToolbar}><label>Search customers<input type="search" value={customerSearch} onChange={event=>setCustomerSearch(event.target.value)} placeholder="Name or account code"/></label><label>Status<select value={customerStatusFilter} onChange={event=>setCustomerStatusFilter(event.target.value)}><option value="">All statuses</option>{Array.from(new Set(customers.map(customer=>customer.status))).sort().map(status=><option key={status} value={status}>{status}</option>)}</select></label><p role="status">{visibleCustomers.length} of {customers.length} customers</p></div>}
+    {visibleCustomers.length===0 && customers.length>0 && <div className={styles.notice}>No customers match the selected filters.</div>}
     {visibleCustomers.map(customer => {
       const action = customerStatusAction(customer);
       return <article className={styles.card} key={customer.id}>
@@ -352,7 +353,7 @@ export function PlatformCustomersPanel({
       <p>Manage subscription terms in Subscriptions &amp; entitlements.</p>
       <PlatformCustomerOnboarding customerId={customer.id}
         onOpenSubscriptions={onOpenSubscriptions && (() => onOpenSubscriptions(customer.id))} />
-      {canManage && <div className={styles.toolbar}>
+      {canManage && <details><summary>Customer actions</summary><div className={styles.toolbar}>
       {customer.status!=="TERMINATED"?<button type="button" disabled={busy||refreshRequired||statusId!==null||provisioning!==null||linking!==null||creating||editing!==null} onClick={()=>editProfile(customer)}>Edit commercial profile</button>:null}
       {canManage&&!customer.organizationId&&customer.status!=="TERMINATED"?<button type="button" disabled={busy||refreshRequired||statusId!==null||provisioning!==null||creating||editing!==null||linking!==null} onClick={()=>void openLink(customer)}>Link existing organization</button>:null}
       {canManage&&!customer.organizationId&&["PROSPECT","ONBOARDING"].includes(customer.status)?<button type="button" disabled={busy||refreshRequired||statusId!==null||creating||editing!==null||linking!==null||provisioning!==null} onClick={()=>openProvision(customer)}>Create laboratory organization</button>:null}
@@ -373,7 +374,7 @@ export function PlatformCustomersPanel({
           {action.label}
         </button>
       )}
-      </div>}
+      </div></details>}
       {canManage && action && statusId === customer.id && (
         <form onSubmit={(event) => { event.preventDefault(); void updateCustomerStatus(customer); }}>
           <fieldset disabled={busy} style={{ display: "grid", gap: 12, border: 0, padding: 0 }}>
