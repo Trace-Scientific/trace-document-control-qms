@@ -1,7 +1,13 @@
 import {describe,it,expect} from "vitest";
-import {historyInput} from "./client-history";
+import {historyExportInput,historyInput} from "./client-history";
 describe("customer history filters",()=>{
  it("accepts exact invoice number and overdue filter",()=>expect(historyInput.parse({number:"1005",status:"OVERDUE"})).toEqual({number:"1005",status:"OVERDUE",kind:"INVOICES",page:1}));
+ it("shares history filters while rejecting pagination for an export", () => {
+   expect(historyExportInput.parse({ kind: "PAYMENTS", number: "1005", start: "2026-12-01" }))
+     .toEqual({ kind: "PAYMENTS", number: "1005", start: "2026-12-01" });
+   expect(historyExportInput.safeParse({ page: 2 }).success).toBe(false);
+   expect(historyExportInput.safeParse({ kind: "CREDITS", status: "PAID" }).success).toBe(false);
+ });
  it.each([
    { kind: "INVOICES", start: "2024-02-29", end: "2024-02-29" },
    { kind: "PAYMENTS", start: "2026-01-01" },

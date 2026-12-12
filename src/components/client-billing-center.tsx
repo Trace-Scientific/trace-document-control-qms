@@ -7,6 +7,7 @@ import { date, invoiceStatuses, money } from "./client-billing-format";
 import {ClientBillingContacts} from "./client-billing-contacts";
 import type { ClientBillingPermission } from "@/lib/billing/client-authorization";
 import { clientAgingBuckets, type ClientAgingBucket } from "@/lib/billing/client-aging-buckets";
+import { downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
 
 const sections = [
   ["overview", "Overview"], ["history", "Financial history"], ["statements", "Statements"],
@@ -52,6 +53,8 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
  const [dateError, setDateError] = useState("");
  const [invoiceScope, setInvoiceScope] = useState<InvoiceScope | null>(null);
  const [history,setHistory]=useState<History|null>(null);
+ const [exportingHistory, setExportingHistory] = useState(false);
+ const [historyExportError, setHistoryExportError] = useState<{ query: string; message: string } | null>(null);
  const [historyError,setHistoryError]=useState("");
  const [selectedInvoice, setSelectedInvoice] = useState<{ id: string; number: string } | null>(null);
  const invoiceOrigin = useRef<HTMLButtonElement | null>(null);
@@ -62,23 +65,26 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
  const focusHistory = useRef(false);
  const returnFocus = useRef<HTMLButtonElement | null>(null);
  useEffect(()=>{if(!canRead)return;const c=new AbortController();read<{balances:Balance[]}>("/api/billing/overview",c.signal).then(v=>{if(!c.signal.aborted)setBalances(v.balances);}).catch(e=>{if(!c.signal.aborted)setOverviewError(e.message);});return()=>c.abort();},[canRead,overviewRefresh]);
+ const params = new URLSearchParams({ kind, ...(number ? { number } : {}) });
+ if (dates.start) params.set("start", dates.start);
+ if (dates.end) params.set("end", dates.end);
+ if (kind === "INVOICES") {
+   if (status) params.set("status", status);
+   if (invoiceScope) {
+     params.set("currency", invoiceScope.currency);
+     if (invoiceScope.agingBucket) params.set("agingBucket", invoiceScope.agingBucket);
+   }
+ }
+ const historyFilterQuery = params.toString();
  useEffect(()=>{
    if(!historyOpened)return;
    const c=new AbortController();
-   const params = new URLSearchParams({ kind, page: String(page), ...(number ? { number } : {}) });
-   if (dates.start) params.set("start", dates.start);
-   if (dates.end) params.set("end", dates.end);
-   if (kind === "INVOICES") {
-     if (status) params.set("status", status);
-     if (invoiceScope) {
-       params.set("currency", invoiceScope.currency);
-       if (invoiceScope.agingBucket) params.set("agingBucket", invoiceScope.agingBucket);
-     }
-   }
+   const params = new URLSearchParams(historyFilterQuery);
+   params.set("page", String(page));
    read<History>("/api/billing/history?" + params,c.signal)
      .then(v=>{if(!c.signal.aborted)setHistory(v);}).catch(e=>{if(!c.signal.aborted)setHistoryError(e.message);});
    return()=>c.abort();
- },[historyOpened,kind,page,number,status,invoiceScope,dates,historyRefresh]);
+ },[historyOpened,historyFilterQuery,page,historyRefresh]);
  useEffect(() => {
    if (section === "history" && !selectedInvoice && focusHistory.current) {
      focusHistory.current = false;
@@ -95,6 +101,24 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
      invoiceReturnFocus.current = null;
    }
  }, [selectedInvoice]);
+ async function exportHistory() {
+   if (exportingHistory) return;
+   setExportingHistory(true);
+   setHistoryExportError(null);
+   try {
+     const response = await fetch("/api/billing/history/export?" + historyFilterQuery, { cache: "no-store" });
+     if (!response.ok) {
+       const body = await response.json();
+       throw new Error(typeof body.error === "string" ? body.error : "Unable to export billing history.");
+     }
+     if (!response.headers.get("content-type")?.startsWith("text/csv")) throw new Error("Billing history CSV unavailable.");
+     downloadCommercialCsvFile(`trace-qms-billing-${kind.toLowerCase()}.csv`, await response.blob());
+   } catch (error) {
+     setHistoryExportError({ query: historyFilterQuery, message: error instanceof Error ? error.message : "Unable to export billing history." });
+   } finally {
+     setExportingHistory(false);
+   }
+ }
  function openInvoice(id: string, invoiceNumber: string, origin: HTMLButtonElement) {
    invoiceOrigin.current = origin;
    setSelectedInvoice({ id, number: invoiceNumber });
@@ -215,6 +239,10 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
        {historyOpened && <>
         <h2 ref={historyHeading} tabIndex={-1}>Financial history</h2>
         <button type="button" disabled={history===null&&!historyError} onClick={()=>{setHistory(null);setHistoryError("");setHistoryRefresh(value=>value+1);}}>Refresh history</button>
+        <button type="button" disabled={!history || exportingHistory} onClick={() => void exportHistory()}>
+          {exportingHistory ? "Exporting…" : `Export ${transactionLabel} CSV`}
+        </button>
+        {historyExportError?.query === historyFilterQuery && <p role="alert">{historyExportError.message}</p>}
         {statementOrigin && <button type="button" onClick={() => {
           returnFocus.current = statementOrigin;
           setStatementOrigin(null);

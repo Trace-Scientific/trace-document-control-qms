@@ -19,6 +19,7 @@ import { GET as platformAging } from "@/app/api/platform/invoices/aging/route";
 import { GET as overview } from "@/app/api/billing/overview/route";
 import { GET as statementPreview } from "@/app/api/billing/statement/route";
 import { GET as clientHistory } from "@/app/api/billing/history/route";
+import { GET as exportBillingHistory } from "@/app/api/billing/history/export/route";
 import { GET as clientInvoice } from "@/app/api/billing/invoices/[invoiceId]/route";
 import { GET as clientSubscription } from "@/app/api/billing/subscription/route";
 import { POST as activate } from "@/app/api/platform/subscriptions/[subscriptionId]/seat-amendments/activate/route";
@@ -953,6 +954,33 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       SELECT ${invoice.id}::uuid,1,${issuedAt},'ACH','statement-'||series,${reason},${reviewer.platformIdentityId}::uuid
       FROM generate_series(1, 105) AS series
     `;
+    const paymentFilters = `kind=PAYMENTS&number=${invoice.invoiceNumber}&start=${today}&end=${today}`;
+    const history = await data<{ rows: unknown[]; hasMore: boolean }>(
+      await clientHistory(req("/history?" + paymentFilters, customerAccountId)), 200,
+    );
+    expect(history.rows).toHaveLength(50);
+    expect(history.hasMore).toBe(true);
+    const historyPath = "/history/export?" + paymentFilters;
+    const historyExport = await exportBillingHistory(req(historyPath, customerAccountId));
+    expect(historyExport.status).toBe(200);
+    expect(historyExport.headers.get("cache-control")).toBe("private, no-store");
+    expect(historyExport.headers.get("content-disposition")).toContain("trace-qms-billing-payments.csv");
+    const historyCsv = await historyExport.text();
+    expect(historyCsv.trimEnd().split("\r\n")).toHaveLength(106);
+    expect(historyCsv.match(/"ACH"/g)).toHaveLength(105);
+    expect(historyCsv).not.toContain("statement-1");
+    expect((await exportBillingHistory(req(historyPath))).status).toBe(401);
+    expect((await exportBillingHistory(req(historyPath + "&page=2", customerAccountId))).status).toBe(400);
+    const otherExport = await exportBillingHistory(req(historyPath, other.customerAccountId));
+    expect(otherExport.status).toBe(200);
+    expect((await otherExport.text()).trimEnd().split("\r\n")).toHaveLength(1);
+    expect(await db.auditEvent.findMany({
+      where: { organizationId: actor.organizationId, action: "BILLING_HISTORY_EXPORTED_CSV" },
+    })).toMatchObject([{
+      actorUserId: actor.userId, entityId: customerAccountId,
+      metadata: { filters: { kind: "PAYMENTS", number: invoice.invoiceNumber, start: today, end: today }, rowCount: 105 },
+    }]);
+
     const path = `/download?kind=statement&start=${today}&end=${today}`;
     const period = await download(req(path + "&scope=period", customerAccountId));
     expect(period.status).toBe(200);
@@ -1089,6 +1117,16 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     }
     await service.reverseInvoicePayment(reviewer, { paymentId: payment.id, reason });
     await service.reverseInvoiceCredit(reviewer, { creditId: credit.id, reason });
+    const overdueCsv = await exportBillingHistory(req("/history/export?currency=EUR&status=OVERDUE&agingBucket=DAYS_31_60", customerAccountId));
+    expect(overdueCsv.status).toBe(200);
+    const overdueExport = await overdueCsv.text();
+    expect(overdueExport.trimEnd().split("\r\n")).toHaveLength(2);
+    expect(overdueExport).toContain('"20000","0","0","20000","OPEN","Yes"');
+    expect(overdueExport).not.toContain('"USD"');
+    const reversedCredit = await exportBillingHistory(req(`/history/export?kind=CREDITS&number=${usd.invoiceNumber}`, customerAccountId));
+    expect(reversedCredit.status).toBe(200);
+    expect(await reversedCredit.text()).toContain('"4000","0","Reversed"');
+
     const reversedMemo = await creditDocument(customerAccountId, "print");
     expect(reversedMemo.status).toBe(200);
     expect(reversedMemo.headers.get("content-type")).toContain("text/html");
@@ -1207,6 +1245,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     await db.$executeRaw`DELETE FROM "UserRole" WHERE "userId"=${otherActor.userId}::uuid`;
     expect(await canOpenClientBilling(otherSession, ["billing.read"])).toBe(false);
     expect((await invoiceDetail(otherInvoice.id, other.customerAccountId)).status).toBe(403);
+    expect((await exportBillingHistory(req("/history/export", other.customerAccountId))).status).toBe(403);
     expect((await download(req("/download?kind=aging", other.customerAccountId))).status).toBe(403);
     expect(await db.auditEvent.count({
       where: { organizationId: otherActor.organizationId, action: "BILLING_DOCUMENT_EXPORTED" },

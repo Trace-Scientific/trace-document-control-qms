@@ -6,8 +6,7 @@ import { clientAgingBuckets } from "./client-aging-buckets";
 
 const utcDate = z.iso.date().refine(value => !value.startsWith("0000"));
 
-export const historyInput = z.object({
- page: z.coerce.number().int().min(1).max(10000).default(1),
+export const historyExportInput = z.object({
  invoiceId: z.string().uuid().optional(),
  kind: z.enum(["INVOICES", "PAYMENTS", "CREDITS"]).default("INVOICES"),
  number: z.string().regex(/^[0-9]{1,19}$/).optional(),
@@ -20,6 +19,24 @@ export const historyInput = z.object({
  .refine(v => v.kind === "INVOICES" || (!v.status && !v.agingBucket && !v.currency), { message: "Filters require invoice history" })
  .refine(v => !v.agingBucket || Boolean(v.currency), { message: "Aging filter requires a currency" })
  .refine(v => !v.start || !v.end || v.start <= v.end, { message: "End date must be on or after start date" });
+
+export const historyInput = historyExportInput.safeExtend({
+ page: z.coerce.number().int().min(1).max(10000).default(1),
+});
+
+const historyPageSize = 50;
+export const historyExportLimit = 10_000;
+
+type ClientSettlementHistoryRow = {
+ id: string;
+ invoiceId: string;
+ invoiceNumber: string;
+ currency: string;
+ amountCents: number;
+ transactionAt: Date;
+ method: string | null;
+ reversedAt: Date | null;
+};
 
 function historyDateFilter(column: Prisma.Sql, { start, end }: Pick<z.infer<typeof historyInput>, "start" | "end">) {
  return Prisma.sql`
@@ -54,13 +71,15 @@ export async function readClientBillingHistory(
  tx: Prisma.TransactionClient,
  customerAccountId: string,
  v: z.infer<typeof historyInput>,
+ scope: "page" | "export" = "page",
 ) {
  const filter=Prisma.sql`i."customerAccountId"=${customerAccountId}::uuid AND i."issuedAt" IS NOT NULL AND i."status" IN ('ISSUED','VOIDED') ${v.invoiceId?Prisma.sql`AND i."id"=${v.invoiceId}::uuid`:Prisma.empty} ${v.number?Prisma.sql`AND i."invoiceNumber"::text=${v.number}`:Prisma.empty} ${v.currency ? Prisma.sql`AND i."currency" = ${v.currency}` : Prisma.empty}`;
- const offset=(v.page-1)*50;
+ const limit = scope === "export" ? historyExportLimit : historyPageSize;
+ const offset = scope === "export" ? 0 : (v.page - 1) * historyPageSize;
  if(v.kind==="PAYMENTS"||v.kind==="CREDITS"){
  const payment=v.kind==="PAYMENTS";
  const transactionDate = payment ? Prisma.sql`t."receivedAt"` : Prisma.sql`t."createdAt"`;
- const rows=await tx.$queryRaw<Array<Record<string,unknown>>>(Prisma.sql`
+ const rows=await tx.$queryRaw<ClientSettlementHistoryRow[]>(Prisma.sql`
  SELECT t."id",i."id" AS "invoiceId",i."invoiceNumber"::text AS "invoiceNumber",i."currency",t."amountCents",
  ${transactionDate} AS "transactionAt",
  ${payment?Prisma.sql`t."method"`:Prisma.sql`NULL::text`} AS "method",
@@ -69,9 +88,9 @@ export async function readClientBillingHistory(
  JOIN "CommercialInvoice" i ON i."id"=t."invoiceId"
  LEFT JOIN ${payment?Prisma.sql`"CommercialPaymentReversal" r ON r."paymentId"=t."id"`:Prisma.sql`"CommercialCreditReversal" r ON r."creditId"=t."id"`}
  WHERE ${filter} ${historyDateFilter(transactionDate, v)}
- ORDER BY "transactionAt" DESC,t."id" DESC LIMIT 51 OFFSET ${offset}
+ ORDER BY "transactionAt" DESC,t."id" DESC LIMIT ${limit + 1} OFFSET ${offset}
  `);
- return {kind:v.kind,page:v.page,rows:rows.slice(0,50),hasMore:rows.length>50};
+ return {kind:v.kind,page:v.page,rows:rows.slice(0,limit),hasMore:rows.length>limit};
  }
  const bucket = clientAgingBuckets.find(item => item.key === v.agingBucket);
  const agingFilter = bucket ? Prisma.sql`WHERE "status" = 'ISSUED' AND remaining > 0
@@ -90,7 +109,7 @@ export async function readClientBillingHistory(
  paid::text AS "paidCents",credits::text AS "creditCents",remaining::text AS "remainingCents",
  CASE WHEN "status"='VOIDED' THEN 'VOIDED' WHEN remaining=0 AND credits>0 AND paid=0 THEN 'CREDITED' WHEN remaining=0 AND credits>0 THEN 'SETTLED' WHEN remaining=0 AND "baseAmountCents"=0 THEN 'NO_BALANCE' WHEN remaining=0 THEN 'PAID' WHEN paid+credits>0 THEN 'PARTIAL' ELSE 'OPEN' END AS "settlementStatus",
  ("status"='ISSUED' AND remaining>0 AND days>0) AS overdue
- FROM balances ${agingFilter}) SELECT * FROM classified WHERE ${v.status==="OVERDUE"?Prisma.sql`overdue=true`:v.status?Prisma.sql`"settlementStatus"=${v.status}`:Prisma.sql`true`} ORDER BY "issuedAt" DESC,"id" DESC LIMIT 51 OFFSET ${offset}
+ FROM balances ${agingFilter}) SELECT * FROM classified WHERE ${v.status==="OVERDUE"?Prisma.sql`overdue=true`:v.status?Prisma.sql`"settlementStatus"=${v.status}`:Prisma.sql`true`} ORDER BY "issuedAt" DESC,"id" DESC LIMIT ${limit + 1} OFFSET ${offset}
  `);
- return {kind:v.kind,page:v.page,rows:rows.slice(0,50),hasMore:rows.length>50};
+ return {kind:v.kind,page:v.page,rows:rows.slice(0,limit),hasMore:rows.length>limit};
 }
