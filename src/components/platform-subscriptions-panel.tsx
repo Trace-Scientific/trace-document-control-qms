@@ -11,6 +11,7 @@ import { PlatformCatalogAdministrationPanel } from "./platform-catalog-administr
 import { PlatformPricingAnalysisPanel } from "./platform-pricing-analysis-panel";
 import { PlatformLicenseEditor } from "./platform-license-editor";
 import { PlatformCapacityEditor } from "./platform-capacity-editor";
+import { InvoiceLedgerHistorySearch, useInvoiceLedgerHistory } from "./platform-invoice-ledger-history";
 import { TraceQmsQuotePanel } from "./trace-qms-quote-panel";
 
 type Customer={id:string;accountCode:string;displayName:string;legalName:string;status:string;organizationId:string|null};
@@ -886,29 +887,28 @@ function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging, onClea
 }
 
 function InvoicePaymentPanel({row,canManage,onRecorded}:{row:InvoiceRegisterRow;canManage:boolean;onRecorded:(message:string)=>Promise<boolean>}) {
-  const [history,setHistory] = useState<Array<{id:string;amountCents:number;receivedAt:string;method:string;reference:string;reversedAt:string|null;reversalReason:string|null;providerManaged:boolean}>|null>(null);
   const [message,setMessage] = useState("");
   const [reverseId,setReverseId] = useState<string|null>(null);
   const [reverseReason,setReverseReason] = useState("");
   const [busy,setBusy] = useState(false);
-  const [truncated,setTruncated] = useState(false);
   const [blocked,setBlocked] = useState(false);
   const inFlight = useRef(false);
-  async function loadHistory() {
-    if(inFlight.current) return;
-    inFlight.current=true;setBusy(true);setMessage("");setHistory(null);
-    try {
-      const response=await fetch("/api/platform/invoices/payments?invoiceId="+encodeURIComponent(row.id),{credentials:"same-origin",cache:"no-store"});
-      const body=await response.json();
-      if(!response.ok || !Array.isArray(body.data)) throw new Error("Unavailable");
-      setHistory(body.data);setTruncated(body.truncated===true);
-    } catch {setMessage("Payment history unavailable.");}
-    finally {inFlight.current=false;setBusy(false);}
-  }
+  const endpoint = "/api/platform/invoices/payments";
+  const history = useInvoiceLedgerHistory<{id:string;amountCents:number;receivedAt:string;method:string;reference:string;reversedAt:string|null;reversalReason:string|null;providerManaged:boolean}>(endpoint, row.id, inFlight);
+  const working = busy || history.loading;
+
   return <details>
     <summary>Payment history and recording</summary>
-    <button type="button" disabled={busy} onClick={()=>void loadHistory()}>Load payment history</button>
-    {history && <div>{history.length===0 && <p>No recorded payments.</p>}{history.map(payment=><div key={payment.id}>
+    <InvoiceLedgerHistorySearch kind="payment" search={history.search} onSearch={history.setSearch}
+      loading={history.loading} disabled={working} error={history.error} onSubmit={() => {
+        if (inFlight.current) return;
+        setReverseId(null);setReverseReason("");setMessage("");
+        void history.reload();
+      }} />
+    {history.rows && <div>
+      {history.appliedSearch && <p>References containing “{history.appliedSearch}”</p>}
+      <p role="status">{history.rows.length === 0 ? "No matching payments." : `Payments loaded ${history.rows.length}`}</p>
+      {history.rows.map(payment=><div key={payment.id}>
       <p>{payment.receivedAt} · {money(row.currency,payment.amountCents)} · {payment.method} · {payment.reference} · {payment.reversedAt ? "Reversed " + payment.reversedAt : "Recorded"}</p>
       {payment.reversalReason && <p>Reversal reason {payment.reversalReason}</p>}
       {payment.providerManaged && <p>Linked to QuickBooks · accounting review required for corrections.</p>}
@@ -918,25 +918,26 @@ function InvoicePaymentPanel({row,canManage,onRecorded}:{row:InvoiceRegisterRow;
           if(inFlight.current || !canManage || blocked || !reverseReason.trim()) return;
           inFlight.current=true;setBusy(true);setMessage("");
           try {
-            const result=await submitWorkspaceChange("/api/platform/invoices/payments",{paymentId:payment.id,reason:reverseReason.trim()},"Payment reversal rejected.","PATCH");
+            const result=await submitWorkspaceChange(endpoint,{paymentId:payment.id,reason:reverseReason.trim()},"Payment reversal rejected.","PATCH");
             if(result.status==="rejected"){setMessage(result.message);return;}
             if (result.status === "unconfirmed") {
               setMessage("Reversal unconfirmed. Check history or retry with the same reason.");
               return;
             }
-            setBlocked(true);setReverseId(null);setReverseReason("");setHistory(null);
+            setBlocked(true);setReverseId(null);setReverseReason("");history.reset();
             setBlocked(!(await onRecorded("Payment reversal recorded.")));
           } finally {inFlight.current=false;setBusy(false);}
         }}>
-          <fieldset disabled={busy||blocked}>
+          <fieldset disabled={working||blocked}>
             <legend>Reverse {money(row.currency,payment.amountCents)} payment</legend>
             <p>This permanently reverses the full recorded payment. It does not send a refund.</p>
             <label>Correction reason <textarea required maxLength={1000} value={reverseReason} onChange={event=>setReverseReason(event.target.value)}/></label>
             <button type="submit" disabled={!reverseReason.trim()}>Confirm reversal</button>
             <button type="button" onClick={()=>{setReverseId(null);setReverseReason("");}}>Cancel</button>
           </fieldset>
-        </form> : <button type="button" disabled={busy||blocked||reverseId!==null} onClick={()=>{setReverseId(payment.id);setReverseReason("");setMessage("");}}>Reverse payment</button>)}
-      </div>)}{truncated && <p>Showing latest 500 payments.</p>}</div>}
+        </form> : <button type="button" disabled={working||blocked||reverseId!==null} onClick={()=>{setReverseId(payment.id);setReverseReason("");setMessage("");}}>Reverse payment</button>)}
+      </div>)}{history.hasOlder &&
+      <button type="button" disabled={working} onClick={() => void history.loadOlder()}>Load older payments</button>}</div>}
     {canManage && row.status==="ISSUED" && row.paidCents+row.creditCents<row.baseAmountCents && reverseId===null && <form onSubmit={async event=>{
       event.preventDefault();
       if(inFlight.current || blocked || !canManage) return;
@@ -948,17 +949,17 @@ function InvoicePaymentPanel({row,canManage,onRecorded}:{row:InvoiceRegisterRow;
       if(!/^\d+(\.\d{1,2})?$/.test(raw)||!Number.isSafeInteger(amountCents)||amountCents<=0||amountCents>row.baseAmountCents-row.paidCents-row.creditCents||!Number.isFinite(receivedAt.getTime())||receivedAt.getTime()>Date.now()){setMessage("Enter a valid received payment within the remaining balance.");return;}
       inFlight.current=true;setBusy(true);setMessage("");
       try {
-        const result=await submitWorkspaceChange("/api/platform/invoices/payments",{invoiceId:row.id,amountCents,receivedAt:receivedAt.toISOString(),method:data.get("method"),reference:data.get("reference"),reason:data.get("reason")},"Payment could not be recorded.");
+        const result=await submitWorkspaceChange(endpoint,{invoiceId:row.id,amountCents,receivedAt:receivedAt.toISOString(),method:data.get("method"),reference:data.get("reference"),reason:data.get("reason")},"Payment could not be recorded.");
         if(result.status==="rejected"){setMessage(result.message);return;}
         if (result.status === "unconfirmed") {
           setMessage("Payment unconfirmed. Check history or retry with the same details and reference.");
           return;
         }
-        setBlocked(true);form.reset();setHistory(null);
+        setBlocked(true);form.reset();history.reset();
         setBlocked(!(await onRecorded("Payment recorded.")));
       } finally {inFlight.current=false;setBusy(false);}
     }}>
-      <fieldset disabled={busy||blocked}>
+      <fieldset disabled={working||blocked}>
         <legend>Record external payment ({row.currency})</legend>
         <label>Amount <input name="amount" inputMode="decimal" required /></label>
         <label>Received at (local time) <input name="receivedAt" type="datetime-local" required /></label>
@@ -973,30 +974,29 @@ function InvoicePaymentPanel({row,canManage,onRecorded}:{row:InvoiceRegisterRow;
 }
 
 function InvoiceCreditPanel({row,canManage,onRecorded}:{row:InvoiceRegisterRow;canManage:boolean;onRecorded:(message:string)=>Promise<boolean>}) {
-  const [history,setHistory]=useState<Array<{id:string;amountCents:number;reference:string;reason:string;createdAt:string;reversedAt:string|null;reversalReason:string|null;providerManaged:boolean}>|null>(null);
   const [message,setMessage]=useState("");
   const [reverseId,setReverseId]=useState<string|null>(null);
   const [reverseReason,setReverseReason]=useState("");
   const [busy,setBusy]=useState(false);
   const [blocked,setBlocked]=useState(false);
-  const [truncated,setTruncated]=useState(false);
   const inFlight=useRef(false);
   const remaining=row.baseAmountCents-row.paidCents-row.creditCents;
-  async function loadHistory(){
-    if(inFlight.current)return;
-    inFlight.current=true;setBusy(true);setHistory(null);setMessage("");
-    try{
-      const response=await fetch("/api/platform/invoices/credits?invoiceId="+encodeURIComponent(row.id),{credentials:"same-origin",cache:"no-store"});
-      const body=await response.json();
-      if(!response.ok||!Array.isArray(body.data))throw new Error("Unavailable");
-      setHistory(body.data);setTruncated(body.truncated===true);
-    }catch{setMessage("Credit history unavailable.");}
-    finally{inFlight.current=false;setBusy(false);}
-  }
+  const endpoint = "/api/platform/invoices/credits";
+  const history = useInvoiceLedgerHistory<{id:string;amountCents:number;reference:string;reason:string;createdAt:string;reversedAt:string|null;reversalReason:string|null;providerManaged:boolean}>(endpoint, row.id, inFlight);
+  const working = busy || history.loading;
+
   return <details>
     <summary>Invoice credits</summary>
-    <button type="button" disabled={busy} onClick={()=>void loadHistory()}>Load credit history</button>
-    {history && <div>{history.length===0&&<p>No recorded credits.</p>}{history.map(credit=><div key={credit.id}>
+    <InvoiceLedgerHistorySearch kind="credit" search={history.search} onSearch={history.setSearch}
+      loading={history.loading} disabled={working} error={history.error} onSubmit={() => {
+        if (inFlight.current) return;
+        setReverseId(null);setReverseReason("");setMessage("");
+        void history.reload();
+      }} />
+    {history.rows && <div>
+      {history.appliedSearch && <p>References containing “{history.appliedSearch}”</p>}
+      <p role="status">{history.rows.length === 0 ? "No matching credits." : `Credits loaded ${history.rows.length}`}</p>
+      {history.rows.map(credit=><div key={credit.id}>
       <p>{credit.createdAt} · {money(row.currency,credit.amountCents)} · {credit.reference} · {credit.reason}</p>
       {credit.providerManaged && <p>Linked to QuickBooks · accounting review required for corrections.</p>}
       {credit.reversedAt ? <p>Reversed {credit.reversedAt} · {credit.reversalReason}</p> : canManage && row.status==="ISSUED" && !credit.providerManaged && (reverseId===credit.id ?
@@ -1005,25 +1005,26 @@ function InvoiceCreditPanel({row,canManage,onRecorded}:{row:InvoiceRegisterRow;c
           if(inFlight.current||blocked||!canManage||!reverseReason.trim())return;
           inFlight.current=true;setBusy(true);setMessage("");
           try{
-            const result=await submitWorkspaceChange("/api/platform/invoices/credits",{creditId:credit.id,reason:reverseReason.trim()},"Credit reversal rejected.","PATCH");
+            const result=await submitWorkspaceChange(endpoint,{creditId:credit.id,reason:reverseReason.trim()},"Credit reversal rejected.","PATCH");
             if(result.status==="rejected"){setMessage(result.message);return;}
             if (result.status === "unconfirmed") {
               setMessage("Reversal unconfirmed. Check history or retry with the same reason.");
               return;
             }
-            setBlocked(true);setReverseId(null);setReverseReason("");setHistory(null);
+            setBlocked(true);setReverseId(null);setReverseReason("");history.reset();
             setBlocked(!(await onRecorded("Credit reversal recorded.")));
           }finally{inFlight.current=false;setBusy(false);}
         }}>
-          <fieldset disabled={busy||blocked}>
+          <fieldset disabled={working||blocked}>
             <legend>Reverse {money(row.currency,credit.amountCents)} credit</legend>
             <p>This restores the full credited amount to the invoice balance and preserves the original credit.</p>
             <label>Correction reason <textarea required maxLength={1000} value={reverseReason} onChange={event=>setReverseReason(event.target.value)}/></label>
             <button type="submit" disabled={!reverseReason.trim()}>Confirm credit reversal</button>
             <button type="button" onClick={()=>{setReverseId(null);setReverseReason("");}}>Cancel</button>
           </fieldset>
-        </form> : <button type="button" disabled={busy||blocked||reverseId!==null} onClick={()=>{setReverseId(credit.id);setReverseReason("");setMessage("");}}>Reverse credit</button>)}
-      </div>)}{truncated&&<p>Showing latest 500 credits.</p>}</div>}
+        </form> : <button type="button" disabled={working||blocked||reverseId!==null} onClick={()=>{setReverseId(credit.id);setReverseReason("");setMessage("");}}>Reverse credit</button>)}
+      </div>)}{history.hasOlder &&
+      <button type="button" disabled={working} onClick={() => void history.loadOlder()}>Load older credits</button>}</div>}
     {canManage&&row.status==="ISSUED"&&remaining>0&&reverseId===null&&<form onSubmit={async event=>{
       event.preventDefault();
       if(inFlight.current||blocked||!canManage)return;
@@ -1034,17 +1035,17 @@ function InvoiceCreditPanel({row,canManage,onRecorded}:{row:InvoiceRegisterRow;c
       if(!/^\d+(\.\d{1,2})?$/.test(raw)||!Number.isSafeInteger(amountCents)||amountCents<=0||amountCents>remaining){setMessage("Enter a positive credit within the remaining balance.");return;}
       inFlight.current=true;setBusy(true);setMessage("");
       try{
-        const result=await submitWorkspaceChange("/api/platform/invoices/credits",{invoiceId:row.id,amountCents,reference:data.get("reference"),reason:data.get("reason")},"Credit rejected.");
+        const result=await submitWorkspaceChange(endpoint,{invoiceId:row.id,amountCents,reference:data.get("reference"),reason:data.get("reason")},"Credit rejected.");
         if(result.status==="rejected"){setMessage(result.message);return;}
         if (result.status === "unconfirmed") {
           setMessage("Credit unconfirmed. Check history or retry with the same details and reference.");
           return;
         }
-        setBlocked(true);form.reset();setHistory(null);
+        setBlocked(true);form.reset();history.reset();
         setBlocked(!(await onRecorded("Credit recorded.")));
       }finally{inFlight.current=false;setBusy(false);}
     }}>
-      <fieldset disabled={busy||blocked}>
+      <fieldset disabled={working||blocked}>
         <legend>Apply invoice credit ({row.currency})</legend>
         <p>Maximum credit: {money(row.currency,remaining)}. This reduces the amount owed without recording a payment or refund.</p>
         <label>Credit amount <input name="amount" inputMode="decimal" required/></label>

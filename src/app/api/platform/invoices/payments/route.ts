@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { authenticatePlatformRequest } from "@/lib/platform/authenticated-request";
 import { SubscriptionCatalogService } from "@/lib/platform/subscriptions";
+import { invoiceLedgerHistoryPage, parseInvoiceLedgerHistory } from "@/lib/platform/invoice-ledger-history";
 import { respondSubscriptionError } from "@/lib/platform/subscription-api";
 
 const schema = z.object({
@@ -25,9 +26,11 @@ export async function POST(request: NextRequest) {
 export async function GET(request: NextRequest) {
   try {
     const context = await authenticatePlatformRequest(request);
-    const invoiceId = z.string().uuid().parse(request.nextUrl.searchParams.get("invoiceId"));
-    const rows = await new SubscriptionCatalogService().listInvoicePayments(context,invoiceId);
-    return NextResponse.json({data:rows.slice(0,500),truncated:rows.length>500},{headers:{"Cache-Control":"private, no-store"}});
+    const query = parseInvoiceLedgerHistory(request.nextUrl.searchParams);
+    const rows = await new SubscriptionCatalogService().listInvoicePayments(context, query);
+    return NextResponse.json(invoiceLedgerHistoryPage(rows, query.limit), {
+      headers: { "Cache-Control": "private, no-store" },
+    });
   } catch(error) {return respondSubscriptionError(error);}
 }
 

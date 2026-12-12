@@ -34,6 +34,8 @@ Each successful export records the platform actor, scope, timestamp, row count, 
 
 In the platform invoice register, record an external payment or apply a credit with its reference and reason. The register keeps confirmation visible while refreshing the balance. If the outcome is unconfirmed, check history or retry with the same reference and details. An exact retry by the original operator returns the existing entry and creates no additional balance change or audit event. A reversed or mismatched entry requires review of the existing history before a new submission.
 
+Search payment or credit history by any part of the reference, or leave the search blank to see the newest entries. Use **Load older payments** or **Load older credits** to continue through the matches in the same invoice.
+
 Reversals preserve the original entry and record the correction reason. Retrying the same reversal by the original operator returns the existing reversal. Entries linked to QuickBooks are marked in history and require accounting review. These actions operate on the Trace QMS ledger.
 
 ## Security and architecture

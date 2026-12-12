@@ -11,6 +11,7 @@ import {
 } from "./authorization";
 import { TRACE_QMS_OPTIONAL_MODULES, traceQmsDraftTerms, type TraceQmsDraftPricing } from "./trace-qms-pricing";
 import { readCustomerModuleEntitlements } from "./customer-module-entitlements";
+import type { InvoiceLedgerHistoryQuery } from "./invoice-ledger-history";
 import { commercialCsv } from "./commercial-csv";
 import { CustomerAccountNotFoundError } from "./customer-accounts";
 import { formatReceivablesAmount, receivablesAgingColumns, type ReceivablesAgingRow, type ReceivablesInvoiceFilter } from "./receivables-aging";
@@ -254,14 +255,21 @@ export class SubscriptionCatalogService {
       return { id: rows[0].id, replayed: false };
     });
   }
-  async listInvoiceCredits(context: PlatformAuthorizationContext, invoiceId: string) {
+  async listInvoiceCredits(context: PlatformAuthorizationContext, { invoiceId, before, search, limit }: InvoiceLedgerHistoryQuery) {
     requirePlatformAuthorization(context, { permission: "platform.subscription.read" });
     return db.$queryRaw<Array<{ id: string; amountCents: number; reference: string; reason: string;
       createdAt: Date; reversedAt: Date | null; reversalReason: string | null; providerManaged: boolean }>>(Prisma.sql`
       SELECT c."id",c."amountCents",c."reference",c."reason",c."createdAt",r."createdAt" AS "reversedAt",r."reason" AS "reversalReason",
         EXISTS (SELECT 1 FROM "CommercialAccountingCreditMap" m WHERE m."creditId" = c."id") AS "providerManaged"
       FROM "CommercialInvoiceCredit" c LEFT JOIN "CommercialCreditReversal" r ON r."creditId" = c."id"
-      WHERE c."invoiceId" = ${invoiceId}::uuid ORDER BY c."createdAt" DESC,c."id" LIMIT 501
+      WHERE c."invoiceId" = ${invoiceId}::uuid
+        ${search ? Prisma.sql`AND strpos(lower(c."reference"), lower(${search})) > 0` : Prisma.empty}
+        ${before ? Prisma.sql`AND (c."createdAt", c."id") < (
+          SELECT cursor."createdAt", cursor."id" FROM "CommercialInvoiceCredit" cursor
+          WHERE cursor."id" = ${before}::uuid AND cursor."invoiceId" = c."invoiceId"
+        )` : Prisma.empty}
+      ORDER BY c."createdAt" DESC, c."id" DESC
+      LIMIT ${limit + 1}
     `);
   }
 
@@ -294,14 +302,21 @@ export class SubscriptionCatalogService {
     });
   }
 
-  async listInvoicePayments(context: PlatformAuthorizationContext, invoiceId: string) {
+  async listInvoicePayments(context: PlatformAuthorizationContext, { invoiceId, before, search, limit }: InvoiceLedgerHistoryQuery) {
     requirePlatformAuthorization(context, { permission: "platform.subscription.read" });
     return db.$queryRaw<Array<{ id: string; amountCents: number; receivedAt: Date; method: string; reference: string;
       reversedAt: Date | null; reversalReason: string | null; providerManaged: boolean }>>(Prisma.sql`
       SELECT p."id",p."amountCents",p."receivedAt",p."method",p."reference",r."createdAt" AS "reversedAt",r."reason" AS "reversalReason",
         EXISTS (SELECT 1 FROM "CommercialAccountingPaymentMap" m WHERE m."paymentId" = p."id") AS "providerManaged"
       FROM "CommercialPayment" p LEFT JOIN "CommercialPaymentReversal" r ON r."paymentId" = p."id"
-      WHERE p."invoiceId" = ${invoiceId}::uuid ORDER BY p."receivedAt" DESC,p."id" LIMIT 501
+      WHERE p."invoiceId" = ${invoiceId}::uuid
+        ${search ? Prisma.sql`AND strpos(lower(p."reference"), lower(${search})) > 0` : Prisma.empty}
+        ${before ? Prisma.sql`AND (p."receivedAt", p."id") < (
+          SELECT cursor."receivedAt", cursor."id" FROM "CommercialPayment" cursor
+          WHERE cursor."id" = ${before}::uuid AND cursor."invoiceId" = p."invoiceId"
+        )` : Prisma.empty}
+      ORDER BY p."receivedAt" DESC, p."id" DESC
+      LIMIT ${limit + 1}
     `);
   }
 

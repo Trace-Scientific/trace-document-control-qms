@@ -1302,6 +1302,71 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     }]);
   });
 
+  it("pages and searches platform payment and credit history within one invoice", async () => {
+    const account = await customer();
+    const [invoice, other] = await Promise.all([-3, -2].map(async (period) =>
+      service.createDraftInvoice(reviewer, { subscriptionId: account.subscriptionId, periodStartsAt: month(period), reason }),
+    ));
+    for (const item of [invoice, other]) {
+      await service.transitionInvoice(reviewer, {
+        invoiceId: item.id, action: "ISSUE", expectedStatus: "DRAFT", dueAt: month(1), reason,
+      });
+    }
+    const [paymentCursor] = await db.$queryRaw<{ id: string }[]>`
+      INSERT INTO "CommercialPayment" ("invoiceId","amountCents","receivedAt","method","reference","reason","createdByIdentityId")
+      VALUES (${other.id}::uuid,1,${month(-1)},'ACH','other-payment',${reason},${reviewer.platformIdentityId}::uuid)
+      RETURNING "id"
+    `;
+    const [creditCursor] = await db.$queryRaw<{ id: string }[]>`
+      INSERT INTO "CommercialInvoiceCredit" ("invoiceId","amountCents","reference","reason","createdByIdentityId")
+      VALUES (${other.id}::uuid,1,'other-credit',${reason},${reviewer.platformIdentityId}::uuid)
+      RETURNING "id"
+    `;
+    await db.$executeRaw`
+      INSERT INTO "CommercialPayment" ("invoiceId","amountCents","receivedAt","method","reference","reason","createdByIdentityId")
+      SELECT ${invoice.id}::uuid, 1, ${month(-1)}::timestamptz + ((n % 2) * interval '1 microsecond'), 'ACH',
+        CASE WHEN n = 1 THEN 'Marker %_ Payment' ELSE 'Paged payment ' || n END,
+        ${reason}, ${reviewer.platformIdentityId}::uuid
+      FROM generate_series(1, 55) AS n
+    `;
+    await db.$executeRaw`
+      INSERT INTO "CommercialInvoiceCredit" ("invoiceId","amountCents","reference","reason","createdByIdentityId","createdAt")
+      SELECT ${invoice.id}::uuid, 1, CASE WHEN n = 1 THEN 'Marker %_ Credit' ELSE 'Paged credit ' || n END,
+        ${reason}, ${reviewer.platformIdentityId}::uuid,
+        CURRENT_TIMESTAMP + ((n % 2) * interval '1 microsecond')
+      FROM generate_series(1, 55) AS n
+    `;
+
+    for (const [kind, requestHistory, foreignCursor] of [
+      ["payments", invoicePayments, paymentCursor.id],
+      ["credits", invoiceCredits, creditCursor.id],
+    ] as const) {
+      const request = (query: { limit?: string; before?: string; search?: string }, actor = "viewer") => {
+        const params = new URLSearchParams({ invoiceId: invoice.id });
+        for (const [key, value] of Object.entries(query)) params.set(key, value);
+        return requestHistory(req(`/api/platform/invoices/${kind}?${params}`, actor));
+      };
+      const full = await (await request({})).json();
+      const first = await (await request({ limit: "50" })).json();
+      const second = await (await request({ limit: "50", before: first.nextCursor })).json();
+      expect(full.data).toHaveLength(55);
+      expect(full.nextCursor).toBeNull();
+      expect(first.data).toHaveLength(50);
+      expect(first.nextCursor).toBe(first.data.at(-1).id);
+      expect(second.data).toHaveLength(5);
+      expect(second.nextCursor).toBeNull();
+      expect([...first.data, ...second.data]).toEqual(full.data);
+      expect(await data(await request({ search: "marker %_" }), 200)).toMatchObject([
+        { reference: kind === "payments" ? "Marker %_ Payment" : "Marker %_ Credit" },
+      ]);
+      expect(await data(await request({ before: foreignCursor }), 200)).toEqual([]);
+      expect((await request({ before: "invalid" })).status).toBe(422);
+      expect((await request({ limit: "501" })).status).toBe(422);
+      expect((await request({}, "customer-viewer")).status).toBe(403);
+      expect((await request({}, account.customerAccountId)).status).toBe(401);
+    }
+  });
+
   it("confirms identical local ledger retries and requires accounting review for mapped corrections", async () => {
     const { subscriptionId, customerAccountId } = await customer();
     const otherActor = "other-ledger-operator";
