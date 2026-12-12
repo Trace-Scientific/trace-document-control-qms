@@ -357,7 +357,9 @@ export function PlatformCustomersPanel({
         actionsDisabled={busy||refreshRequired||statusId!==null||creating||editing!==null||linking!==null||provisioning!==null||enrollmentCustomer!==null}
         onEditProfile={canManage&&customer.status!=="TERMINATED"?()=>editProfile(customer):undefined}
         onProvision={canManage&&!customer.organizationId&&["PROSPECT","ONBOARDING"].includes(customer.status)?()=>openProvision(customer):undefined}
-        onEnrollment={canManage&&customer.organizationId?()=>{setNotice(null);void loadEnrollment(customer,{openInvite:true});}:undefined} />
+        onEnrollment={canManage&&customer.organizationId?()=>{setNotice(null);void loadEnrollment(customer,{openInvite:true});}:undefined}
+        activationLabel={action?.label}
+        onActivate={canManage&&customer.organizationId&&action?()=>{setStatusDraft({id:customer.id,status:customer.status,enrolled:true});setStatusReason("");setError(null);setNotice(null);}:undefined} />
       {canManage && <div className={styles.toolbar}>
         <label>Customer actions<select aria-label={`Actions for ${customer.displayName}`} value="" disabled={busy||refreshRequired||statusId!==null||creating||editing!==null||linking!==null||provisioning!==null||enrollmentCustomer!==null} onChange={event=>{
           switch(event.target.value){
