@@ -14,10 +14,13 @@ async function applyVerifiedAdoption(tx:Prisma.TransactionClient,context:Platfor
  const snapshot=await lockLocalAdoptionSnapshot(tx,scope,evidence.externalInvoiceId,evidence.externalVersion,evidence.verifiedAt);
  if(!snapshot)throw new Error("Adoption snapshot changed");
  const authorized=await tx.$queryRaw<Array<{id:string}>>`
- SELECT "id" FROM "CommercialAccountingInvoiceAdoptionAuthorization"
- WHERE "id"=${v.authorizationId}::uuid AND "reviewId"=${v.reviewId}::uuid
- AND "decision"='ADOPTION_INTENT_EXECUTION_DISABLED'
- AND "authorizedAt"<=${evidence.verifiedAt}::timestamptz
+ SELECT a."id" FROM "CommercialAccountingInvoiceAdoptionAuthorization" a
+ WHERE a."id"=${v.authorizationId}::uuid AND a."reviewId"=${v.reviewId}::uuid
+ AND a."decision"='ADOPTION_INTENT_EXECUTION_DISABLED'
+ AND a."authorizedAt"<=${evidence.verifiedAt}::timestamptz
+ AND NOT EXISTS (
+   SELECT 1 FROM "CommercialAccountingInvoiceAdoptionWithdrawal" w WHERE w."authorizationId"=a."id"
+ )
  `;
  if(authorized.length!==1)throw new Error("Adoption intent unavailable");
  const mapped=await tx.$executeRaw`

@@ -28,10 +28,22 @@ export async function inspectQuickBooksOperations(context:PlatformAuthorizationC
  FROM "CommercialAccountingSyncJob" WHERE "connectionId"=${connectionId}::uuid
  ORDER BY CASE WHEN "status"='REVIEW_REQUIRED' OR ("status"='PROCESSING' AND "leaseExpiresAt"<=CURRENT_TIMESTAMP) THEN 0 WHEN "status"='FAILED' THEN 1 ELSE 2 END,"updatedAt" DESC,"id" LIMIT 501
  `;
- const reviews=await tx.$queryRaw<Array<{id:string;jobId:string;externalInvoiceId:string;externalVersion:string;reviewedByIdentityId:string;reviewedByMembershipId:string;reviewReason:string;verifiedAt:Date;reviewedAt:Date;decision:string}>>`
- SELECT "id","jobId","externalInvoiceId","externalVersion","reviewedByIdentityId","reviewedByMembershipId","reviewReason","verifiedAt","reviewedAt","decision"
- FROM "CommercialAccountingInvoiceRecoveryReview" WHERE "connectionId"=${connectionId}::uuid
- ORDER BY "reviewedAt" DESC,"id" LIMIT 501
+ const reviews = await tx.$queryRaw<Array<{
+   id: string; jobId: string; externalInvoiceId: string; externalVersion: string;
+   reviewedByIdentityId: string; reviewedByMembershipId: string; reviewReason: string;
+   verifiedAt: Date; reviewedAt: Date; decision: string;
+   authorizationId: string | null; intentRecordedAt: Date | null; intentWithdrawnAt: Date | null;
+   intentWithdrawnByIdentityId: string | null; intentWithdrawalReason: string | null;
+ }>>`
+   SELECT r."id",r."jobId",r."externalInvoiceId",r."externalVersion",r."reviewedByIdentityId",r."reviewedByMembershipId",
+     r."reviewReason",r."verifiedAt",r."reviewedAt",r."decision",
+     a."id" AS "authorizationId",a."authorizedAt" AS "intentRecordedAt",w."withdrawnAt" AS "intentWithdrawnAt",
+     w."actorIdentityId" AS "intentWithdrawnByIdentityId",w."reason" AS "intentWithdrawalReason"
+   FROM "CommercialAccountingInvoiceRecoveryReview" r
+   LEFT JOIN "CommercialAccountingInvoiceAdoptionAuthorization" a ON a."reviewId"=r."id"
+   LEFT JOIN "CommercialAccountingInvoiceAdoptionWithdrawal" w ON w."authorizationId"=a."id"
+   WHERE r."connectionId"=${connectionId}::uuid
+   ORDER BY r."reviewedAt" DESC,r."id" LIMIT 501
  `;
  const { events, nextCursor } = await readQuickBooksAuditEvents(tx, connectionId);
  return {events,eventsTruncated:nextCursor!==null,nextEventCursor:nextCursor,reviews:reviews.slice(0,500),reviewsTruncated:reviews.length>500,connection,counts,jobs:jobs.slice(0,500).map(job=>({...job,retryPolicy:inspectSynchronizationRetryPolicy(job)})),truncated:jobs.length>500,observedAt:new Date().toISOString(),liveProviderHealthVerified:false,retryEnabled:false};

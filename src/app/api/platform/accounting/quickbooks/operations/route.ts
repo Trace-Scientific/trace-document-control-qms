@@ -1,3 +1,4 @@
+import { adoptionWithdrawalInput, withdrawInvoiceAdoptionIntent } from "@/lib/platform/quickbooks-invoice-adoption-withdrawal";
 import { adoptionAuthorizationInput,recordInvoiceAdoptionIntent } from "@/lib/platform/quickbooks-invoice-adoption-authorization";
 import { inspectTransactionalInvoiceAdoption } from "@/lib/platform/quickbooks-invoice-adoption-preflight";
 import { recoveryEligibilityInput } from "@/lib/platform/quickbooks-invoice-recovery-eligibility";
@@ -54,7 +55,12 @@ export async function POST(request:NextRequest){
  let allowed=false;
  try{allowed=process.env.QBO_SANDBOX_AUTHORIZATION_ENABLED==="true"&&request.headers.get("origin")===new URL(process.env.QBO_SANDBOX_REDIRECT_URI??"").origin;}catch{}
  if(!allowed)return NextResponse.json({error:"Sandbox inspection unavailable"},{status:403,headers:{"Cache-Control":"no-store"}});
- const input=z.discriminatedUnion("action",[outcomeInspectionInput.extend({action:z.literal("INSPECT_OUTCOME")}),invoiceRecoveryVerificationInput.extend({action:z.literal("VERIFY_INVOICE")}),invoiceRecoveryReviewInput.extend({action:z.literal("RECORD_REVIEW")}),recoveryEligibilityInput.extend({action:z.literal("INSPECT_ELIGIBILITY")}),adoptionAuthorizationInput.extend({action:z.literal("RECORD_ADOPTION_INTENT")})]).parse(await request.json());
+ const input=z.discriminatedUnion("action",[outcomeInspectionInput.extend({action:z.literal("INSPECT_OUTCOME")}),invoiceRecoveryVerificationInput.extend({action:z.literal("VERIFY_INVOICE")}),invoiceRecoveryReviewInput.extend({action:z.literal("RECORD_REVIEW")}),recoveryEligibilityInput.extend({action:z.literal("INSPECT_ELIGIBILITY")}),adoptionAuthorizationInput.extend({action:z.literal("RECORD_ADOPTION_INTENT")}), adoptionWithdrawalInput.extend({action:z.literal("WITHDRAW_ADOPTION_INTENT")})]).parse(await request.json());
+ if (input.action === "WITHDRAW_ADOPTION_INTENT") {
+   const { connectionId, jobId, reviewId, authorizationId, reason, confirmed } = input;
+   const data = await withdrawInvoiceAdoptionIntent(context, { connectionId, jobId, reviewId, authorizationId, reason, confirmed });
+   return NextResponse.json({ data }, { status: 201, headers: { "Cache-Control": "private, no-store" } });
+ }
  if(input.action==="RECORD_ADOPTION_INTENT"){const {action:_,...details}=input;return NextResponse.json({data:await recordInvoiceAdoptionIntent(context,details)},{status:201,headers:{"Cache-Control":"no-store"}});}
  if(input.action==="INSPECT_ELIGIBILITY"){const {action:_,...details}=input;return NextResponse.json({data:await inspectTransactionalInvoiceAdoption(context,details)},{headers:{"Cache-Control":"no-store"}});}
  if(input.action==="RECORD_REVIEW"){const {action:_,...details}=input;return NextResponse.json({data:await recordInvoiceRecoveryReview(context,details)},{status:201,headers:{"Cache-Control":"no-store"}});}

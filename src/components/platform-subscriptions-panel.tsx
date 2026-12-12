@@ -1190,7 +1190,7 @@ function QuickBooksConnectionPanel({canManage,customers}:{canManage:boolean;cust
 {row.environment==="SANDBOX"&&<QuickBooksCreditPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     </div></details>}
     {row.environment==="SANDBOX"&&<details className="workspace-disclosure"><summary>Operations and recovery</summary><div className="workspace-disclosure-content">
-{row.environment==="SANDBOX"&&<QuickBooksOperationsPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
+{row.environment==="SANDBOX"&&<QuickBooksOperationsPanel key={row.id} connectionId={row.id} canWithdrawIntent={canManage&&enabled&&!busy} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     </div></details>}
     {selected===row.id&&<form onSubmit={event=>{event.preventDefault();void run("disconnect");}}>
      <p>Revoke authorization for this company. Historical mappings remain.</p>
@@ -1819,11 +1819,21 @@ function QuickBooksCreditPanel({connectionId,canManage}:{connectionId:string;can
 }
 
 type AccountingOperationJob={id:string;operation:string;sourceKey:string;status:string;attemptCount:number;nextAttemptAt:string;leaseExpiresAt:string|null;updatedAt:string;lastErrorCode:string|null;expired:boolean;retryPolicy:{firstAttemptCandidate:boolean;retryEnabled:boolean;blockers:string[];requiresReconciliation:boolean}};
-type AccountingOperations={events:AccountingEvent[];nextEventCursor:AccountingEventCursor|null;reviews:Array<{id:string;jobId:string;externalInvoiceId:string;externalVersion:string;reviewedByIdentityId:string;reviewedByMembershipId:string;reviewReason:string;verifiedAt:string;reviewedAt:string;decision:string}>;reviewsTruncated:boolean;connection:{id:string;status:string;accessExpiresAt:string|null;refreshExpiresAt:string|null};counts:Array<{operation:string;status:string;count:number;expiredCount:number}>;jobs:AccountingOperationJob[];truncated:boolean;observedAt:string};
-function QuickBooksOperationsPanel({connectionId,canManage}:{connectionId:string;canManage:boolean}){
+type AccountingReview = {
+  id: string; jobId: string; externalInvoiceId: string; externalVersion: string; reviewedByIdentityId: string;
+  reviewedByMembershipId: string; reviewReason: string; verifiedAt: string; reviewedAt: string; decision: string;
+  authorizationId: string | null; intentRecordedAt: string | null; intentWithdrawnAt: string | null;
+  intentWithdrawnByIdentityId: string | null; intentWithdrawalReason: string | null;
+};
+type AccountingOperations={events:AccountingEvent[];nextEventCursor:AccountingEventCursor|null;reviews:AccountingReview[];reviewsTruncated:boolean;connection:{id:string;status:string;accessExpiresAt:string|null;refreshExpiresAt:string|null};counts:Array<{operation:string;status:string;count:number;expiredCount:number}>;jobs:AccountingOperationJob[];truncated:boolean;observedAt:string};
+function QuickBooksOperationsPanel({connectionId,canManage,canWithdrawIntent}:{
+  connectionId: string; canManage: boolean; canWithdrawIntent: boolean;
+}){
  const endpoint="/api/platform/accounting/quickbooks/operations";
  const [snapshot,setSnapshot]=useState<AccountingOperations|null>(null);
  const [auditPage, setAuditPage] = useState<{ events: AccountingEvent[]; nextCursor: AccountingEventCursor | null } | null>(null);
+ const [withdrawalReviewId, setWithdrawalReviewId] = useState<string | null>(null);
+ const [withdrawalReason, setWithdrawalReason] = useState("");
  const [auditError, setAuditError] = useState("");
  const [selected,setSelected]=useState("");
  const [reason,setReason]=useState("");
@@ -1843,7 +1853,7 @@ function QuickBooksOperationsPanel({connectionId,canManage}:{connectionId:string
  const [intentSubmitted,setIntentSubmitted]=useState(false);
  function clearSelection(){setIntentReason("");setIntentConfirmed(false);setIntentSubmitted(false);setEligibility(null);resetReview();setSelected("");setReason("");setConfirmed(false);setOutcome(null);setVerification(null);}
  async function load(){
- setSnapshot(null);setAuditPage(null);setAuditError("");clearSelection();
+ setSnapshot(null);setAuditPage(null);setAuditError("");setWithdrawalReviewId(null);setWithdrawalReason("");clearSelection();
  const response=await fetch(endpoint+"?"+new URLSearchParams({connectionId}),{credentials:"same-origin",cache:"no-store"});
  const body=await response.json();if(!response.ok||!body.data)throw new Error("Unavailable");setSnapshot(body.data);
  }
@@ -1933,9 +1943,41 @@ function QuickBooksOperationsPanel({connectionId,canManage}:{connectionId:string
  try{
  const response=await fetch(endpoint,{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"RECORD_ADOPTION_INTENT",connectionId,jobId:eligibility.id,reviewId:eligibility.reviewId,reason:intentReason.trim(),confirmed:true})});
  const body=await response.json();
- setNotice(response.ok&&body.data?.decision==="ADOPTION_INTENT_EXECUTION_DISABLED"?"Adoption intent recorded. No mapping changed. Refresh audit history.":"Intent not confirmed. Refresh audit history before another submission.");
+ if (response.ok && body.data?.decision === "ADOPTION_INTENT_EXECUTION_DISABLED") {
+   setNotice("Adoption intent recorded.");
+   try { await load(); } catch { setNotice("Adoption intent recorded. Refresh recovery history to view the record."); }
+ } else {
+   setNotice("Intent not confirmed. Refresh recovery history before another submission.");
+ }
  }catch{setNotice("Intent outcome unconfirmed. Refresh audit history before another submission.");}
  finally{setIntentConfirmed(false);setBusy(false);lock.current=false;}
+ }
+ async function withdrawIntent(review: AccountingReview) {
+   if (lock.current || !canWithdrawIntent || !review.authorizationId || review.intentWithdrawnAt || !withdrawalReason.trim()) return;
+   lock.current = true;
+   setBusy(true);
+   setNotice("");
+   try {
+     const response = await fetch(endpoint, {
+       method: "POST", credentials: "same-origin", cache: "no-store", headers: { "Content-Type": "application/json" },
+       body: JSON.stringify({
+         action: "WITHDRAW_ADOPTION_INTENT", connectionId, jobId: review.jobId, reviewId: review.id,
+         authorizationId: review.authorizationId, reason: withdrawalReason.trim(), confirmed: true,
+       }),
+     });
+     const body = await response.json();
+     if (!response.ok || body.data?.id !== review.authorizationId || !body.data?.withdrawnAt) {
+       setNotice(body.error ?? "Withdrawal could not be confirmed. Refresh recovery history.");
+       return;
+     }
+     setNotice("Adoption intent withdrawn.");
+     try { await load(); } catch { setNotice("Adoption intent withdrawn. Refresh recovery history to view the record."); }
+   } catch {
+     setNotice("Withdrawal could not be confirmed. Refresh recovery history.");
+   } finally {
+     lock.current = false;
+     setBusy(false);
+   }
  }
  const counts=snapshot?.counts??[];
  const chosen=snapshot?.jobs.find(j=>j.id===selected);
@@ -1972,7 +2014,26 @@ function QuickBooksOperationsPanel({connectionId,canManage}:{connectionId:string
  <details><summary>Invoice reconciliation review history</summary>
  {snapshot.reviewsTruncated&&<p>Showing latest 500 reviews.</p>}
  {snapshot.reviews.length===0&&<p>No invoice reconciliation reviews recorded.</p>}
- {snapshot.reviews.map(r=><div key={r.id}><strong>{r.decision} · {r.reviewedAt}</strong><p>Review {r.id} · Job {r.jobId}</p><p>External invoice {r.externalInvoiceId} · Version {r.externalVersion} · Verified {r.verifiedAt}</p><p>Reviewer {r.reviewedByIdentityId} · Membership {r.reviewedByMembershipId}</p><p>Justification: {r.reviewReason}</p>{canManage&&snapshot.jobs.some(j=>j.id===r.jobId&&j.status==="REVIEW_REQUIRED")&&<button type="button" disabled={busy} onClick={()=>void inspectEligibility(r.jobId,r.id)}>Inspect recovery eligibility</button>}</div>)}
+ {snapshot.reviews.map(review => <div key={review.id}>
+   <strong>{review.decision} · {review.reviewedAt}</strong>
+   <p>Review {review.id} · Job {review.jobId}</p>
+   <p>External invoice {review.externalInvoiceId} · Version {review.externalVersion} · Verified {review.verifiedAt}</p>
+   <p>Reviewer {review.reviewedByIdentityId} · Membership {review.reviewedByMembershipId}</p>
+   <p>Justification: {review.reviewReason}</p>
+   {review.intentRecordedAt && <p>Adoption intent recorded {review.intentRecordedAt}</p>}
+   {review.intentWithdrawnAt && <p>Withdrawn {review.intentWithdrawnAt} · Actor {review.intentWithdrawnByIdentityId} · {review.intentWithdrawalReason}</p>}
+   {canManage && !review.authorizationId && snapshot.jobs.some(job => job.id === review.jobId && job.status === "REVIEW_REQUIRED") &&
+     <button type="button" disabled={busy} onClick={() => void inspectEligibility(review.jobId, review.id)}>Inspect recovery eligibility</button>}
+   {canWithdrawIntent && review.authorizationId && !review.intentWithdrawnAt &&
+     (withdrawalReviewId === review.id ? <form method="post" onSubmit={event => { event.preventDefault(); void withdrawIntent(review); }}>
+       <label>Withdrawal reason <textarea required maxLength={1000} value={withdrawalReason}
+         disabled={busy} onChange={event => setWithdrawalReason(event.target.value)} /></label>
+       <button type="button" disabled={busy} onClick={() => { setWithdrawalReviewId(null); setWithdrawalReason(""); }}>Cancel</button>
+       <button type="submit" disabled={busy || !withdrawalReason.trim()}>Confirm withdrawal</button>
+     </form> : <button type="button" disabled={busy} onClick={() => { setWithdrawalReviewId(review.id); setWithdrawalReason(""); }}>
+       Withdraw adoption intent
+     </button>)}
+ </div>)}
  </details>
  {canManage&&eligibility&&<div><strong>{eligibility.matchingEvidence?"Matching evidence confirmed":"Recovery evidence requires review"}</strong><p>Job {eligibility.id} · Review {eligibility.reviewId}</p><p>External invoice {eligibility.externalInvoiceId} · Version {eligibility.externalVersion} · Verified {eligibility.verifiedAt}</p><p>Transactional local preflight: {eligibility.localSnapshotEligible?"Passed at inspection":"Not eligible or not evaluated"}. This is not authorization to adopt an invoice.</p><p>Adoption blockers:</p>{eligibility.blockers.map(b=><p key={b}>{b}</p>)}<p>Retry blockers:</p>{eligibility.retryBlockers.map(b=><p key={b}>{b}</p>)}{eligibility.matchingEvidence&&eligibility.localSnapshotEligible&&<div><p>Record intent only. Execution remains disabled.</p><label>Authorization justification <textarea maxLength={1000} value={intentReason} disabled={busy||intentSubmitted} onChange={e=>{setIntentReason(e.target.value);setIntentConfirmed(false);}}/></label><label><input type="checkbox" checked={intentConfirmed} disabled={busy||intentSubmitted} onChange={e=>setIntentConfirmed(e.target.checked)}/> Confirm recording adoption intent only</label><button type="button" disabled={busy||intentSubmitted||!intentConfirmed||!intentReason.trim()} onClick={()=>void recordIntent()}>Record adoption intent</button></div>}<button type="button" disabled={busy} onClick={clearSelection}>Close eligibility inspection</button></div>}
  {canManage&&outcome&&<div><strong>External outcome inspection: {outcome.operation}</strong>

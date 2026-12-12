@@ -1,10 +1,12 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { NextRequest, type NextResponse } from "next/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { GET as readAccountingOperations, PATCH as recoverAccountingJob } from "@/app/api/platform/accounting/quickbooks/operations/route";
+import { GET as readAccountingOperations, PATCH as recoverAccountingJob, POST as recordAccountingDecision } from "@/app/api/platform/accounting/quickbooks/operations/route";
 import type { AccountingEvent, AccountingEventCursor } from "./quickbooks-audit-events";
 import { registerQuickBooksSandboxConnection } from "./quickbooks-credentials";
 import { saveQuickBooksTaxConfiguration } from "./quickbooks-tax-configuration";
+import { queueQuickBooksInvoiceExport } from "./quickbooks-invoice-export";
+import { executeInvoiceAdoption } from "./quickbooks-invoice-adoption-execution";
 import { GET as getOnboarding } from "@/app/api/platform/customers/[customerAccountId]/onboarding/route";
 import { POST as changeCustomerStatus } from "@/app/api/platform/customers/[customerAccountId]/status/route";
 import { PATCH as changeSubscriptionStatus } from "@/app/api/platform/subscriptions/[subscriptionId]/route";
@@ -292,6 +294,101 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const otherPage = await data<{ events: AccountingEvent[] }>(await read(other, "viewer"), 200);
     expect(otherPage.events).toMatchObject([{ entityId: other }]);
     expect(otherPage.events).toHaveLength(1);
+  });
+
+  it("withdraws a QuickBooks invoice adoption intent once and retains the original evidence", async () => {
+    vi.stubEnv("QBO_SANDBOX_AUTHORIZATION_ENABLED", "true");
+    vi.stubEnv("QBO_SANDBOX_REDIRECT_URI", origin + "/oauth");
+    vi.stubEnv("QBO_SANDBOX_ENCRYPTION_KEY", randomBytes(32).toString("base64"));
+    vi.stubEnv("QBO_SANDBOX_KEY_VERSION", "test-v1");
+    try {
+      const { customerAccountId, subscriptionId } = await customer();
+      const invoice = await service.createDraftInvoice(reviewer, { subscriptionId, periodStartsAt: month(-2), reason });
+      await service.transitionInvoice(reviewer, {
+        invoiceId: invoice.id, expectedStatus: "DRAFT", action: "ISSUE",
+        dueAt: new Date(Date.now() + 86400000), reason,
+      });
+      const realm = BigInt("0x" + randomUUID().replaceAll("-", "")).toString();
+      const now = Date.now();
+      const { id: connectionId } = await registerQuickBooksSandboxConnection(reviewer, realm, {
+        accessToken: randomUUID(), refreshToken: randomUUID(),
+        accessExpiresAt: new Date(now + 3_600_000), refreshExpiresAt: new Date(now + 86_400_000),
+      });
+      await saveQuickBooksTaxConfiguration(reviewer, { connectionId, treatment: "NON_TAXABLE_CONFIRMED", reason });
+      await db.$executeRaw`
+        INSERT INTO "CommercialAccountingCustomerMap" ("connectionId","customerAccountId","externalCustomerId")
+        VALUES (${connectionId}::uuid,${customerAccountId}::uuid,'11')
+      `;
+      await db.$executeRaw`
+        INSERT INTO "CommercialAccountingItemMap" ("connectionId","purpose","externalItemId","externalItemName","createdByIdentityId")
+        VALUES (${connectionId}::uuid,'SUBSCRIPTION_SERVICE','22','Synthetic item',${reviewer.platformIdentityId}::uuid)
+      `;
+      await db.$executeRaw`
+        INSERT INTO "CommercialAccountingTaxCodeMap" ("connectionId","externalTaxCodeId","externalTaxCodeName","reason","createdByIdentityId")
+        VALUES (${connectionId}::uuid,'33','Synthetic tax code',${reason},${reviewer.platformIdentityId}::uuid)
+      `;
+      const { id: jobId } = await queueQuickBooksInvoiceExport(reviewer, {
+        connectionId, invoiceId: invoice.id, expectedInvoiceNumber: invoice.invoiceNumber,
+        expectedAmountCents: 50000, expectedCustomerId: "11", expectedItemId: "22", expectedTaxCodeId: "33",
+        taxVerificationReason: reason, approvalReason: reason,
+      });
+      await db.$executeRaw`
+        UPDATE "CommercialAccountingSyncJob" SET "status"='REVIEW_REQUIRED',"attemptCount"=1
+        WHERE "id"=${jobId}::uuid
+      `;
+      const reviewId = randomUUID();
+      const authorizationId = randomUUID();
+      await db.$executeRaw`
+        INSERT INTO "CommercialAccountingInvoiceRecoveryReview" ("id","jobId","connectionId","externalInvoiceId","externalVersion",
+          "reviewedByIdentityId","reviewedByMembershipId","reviewReason","verifiedAt","decision")
+        VALUES (${reviewId}::uuid,${jobId}::uuid,${connectionId}::uuid,'44','1',
+          ${reviewer.platformIdentityId}::uuid,${reviewer.platformMembershipId}::uuid,${reason},clock_timestamp(),'MATCH_RECORDED_NO_ADOPTION')
+      `;
+      await db.$executeRaw`
+        INSERT INTO "CommercialAccountingInvoiceAdoptionAuthorization" ("id","reviewId","authorizedByIdentityId",
+          "authorizedByMembershipId","authorizationReason","verifiedAt","decision")
+        VALUES (${authorizationId}::uuid,${reviewId}::uuid,${reviewer.platformIdentityId}::uuid,
+          ${reviewer.platformMembershipId}::uuid,${reason},clock_timestamp(),'ADOPTION_INTENT_EXECUTION_DISABLED')
+      `;
+
+      const path = "/accounting/operations";
+      const change = {
+        action: "WITHDRAW_ADOPTION_INTENT", connectionId, jobId, reviewId, authorizationId,
+        confirmed: true, reason: "Synthetic provider records are under review",
+      };
+      const withdraw = (actor: string, payload = change, requestOrigin = origin) =>
+        recordAccountingDecision(req(path, actor, payload, "POST", requestOrigin));
+      expect((await withdraw("reviewer", change, "https://unrelated.example")).status).toBe(403);
+      expect((await withdraw("viewer")).status).toBe(403);
+      expect((await withdraw("reviewer", { ...change, connectionId: randomUUID() })).status).toBe(409);
+      expect((await withdraw("reviewer", { ...change, reason: "" })).status).toBe(422);
+      const results = await Promise.all([withdraw("reviewer"), withdraw("reviewer")]);
+      expect(results.map(result => result.status).sort()).toEqual([201, 409]);
+      expect(await data(results.find(result => result.status === 201)!, 201)).toMatchObject({
+        id: authorizationId, withdrawnAt: expect.any(String), adoptionEnabled: false, retryEnabled: false,
+      });
+
+      const snapshot = await data<{ reviews: unknown[]; events: AccountingEvent[]; jobs: unknown[] }>(
+        await readAccountingOperations(req(path + "?connectionId=" + connectionId, "viewer")), 200,
+      );
+      expect(snapshot.reviews).toMatchObject([{
+        id: reviewId, authorizationId, intentRecordedAt: expect.any(String), intentWithdrawnAt: expect.any(String),
+        intentWithdrawnByIdentityId: reviewer.platformIdentityId, intentWithdrawalReason: change.reason,
+      }]);
+      expect(snapshot.events.filter(event => event.action === "accounting.invoice.adoption.intent.withdrawn")).toMatchObject([{
+        entityId: jobId, actorMembershipId: reviewer.platformMembershipId, reason: change.reason,
+      }]);
+      expect(snapshot.jobs).toMatchObject([{ id: jobId, status: "REVIEW_REQUIRED", attemptCount: 1 }]);
+      await expect(executeInvoiceAdoption(reviewer, {
+        connectionId, jobId, reviewId, authorizationId, confirmed: true, reason,
+      })).rejects.toThrow("Invoice adoption execution disabled");
+      expect(await db.$queryRaw`SELECT "invoiceId" FROM "CommercialAccountingInvoiceMap" WHERE "invoiceId"=${invoice.id}::uuid`).toEqual([]);
+      await expect(db.$executeRaw`
+        DELETE FROM "CommercialAccountingInvoiceAdoptionWithdrawal" WHERE "authorizationId"=${authorizationId}::uuid
+      `).rejects.toThrow("Adoption intent withdrawals are immutable");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("requires independent approval, limits outstanding approvals, and records cancellation in scoped history", async () => {

@@ -16,3 +16,5 @@ Client billing development may proceed independently using the local ledger. Do 
 
 
 In **Subscriptions & entitlements → QuickBooks Online accounting integration**, open synchronization monitoring for the sandbox connection and refresh the dashboard. Expand **Connection accounting audit events** and select **Older events** to review history. Connection lifecycle events use the connection record. Job and reconciliation events use the recorded connection reference. Viewing these records uses Trace QMS data and requires platform subscription read access.
+
+In **Invoice reconciliation review history**, select **Withdraw adoption intent** and enter a reason when a recorded intent should be withdrawn. Trace QMS keeps the original intent and appends the withdrawal with its actor and timestamp. Withdrawal is available for sandbox histories even when provider credentials are disconnected, provided sandbox recovery is enabled. A later intent requires a new evidence review.
