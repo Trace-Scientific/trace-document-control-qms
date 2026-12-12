@@ -1,3 +1,6 @@
+export const INITIAL_DRAFT_VERSION = "0.1";
+export const MANUAL_DRAFT_VERSION_PATTERN = String.raw`(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5}))?`;
+
 export const CONTROLLED_USER_MANUAL = {
   code: "UM-QMS-001",
   name: "Trace QMS Controlled User Manual",

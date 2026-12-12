@@ -21,6 +21,9 @@ import { GET as statementPreview } from "@/app/api/billing/statement/route";
 import { GET as recommendedHelp } from "@/app/api/help/recommendations/route";
 import { GET as publishedHelp } from "@/app/api/help/articles/[slug]/route";
 import { HelpContentService } from "./help-content";
+import { POST as assembleManual } from "@/app/api/platform/help/manuals/assemble-reviewed-draft/route";
+import { POST as publishManual } from "@/app/api/platform/help/manual-releases/[releaseId]/publish/route";
+import { CONTROLLED_USER_MANUAL } from "./controlled-user-manual";
 import { ReviewedHelpBaselineService } from "./reviewed-help-baseline-service";
 import { GET as clientHistory } from "@/app/api/billing/history/route";
 import { GET as exportBillingHistory } from "@/app/api/billing/history/export/route";
@@ -217,6 +220,84 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(await data(await helpRoute(), 200)).toMatchObject({
       slug, body: expect.stringContaining("The history CSV includes all rows matching the applied filters"),
     });
+  });
+
+  it("assembles later manual versions and publishes only the reviewed release at its effective date", async () => {
+    const help = new HelpContentService();
+    const editor = await platformActor("manual-editor", ["platform.help.manage"]);
+    const assemble = (actor: string, version?: string) => assembleManual(req(
+      "/api/platform/help/manuals/assemble-reviewed-draft", actor, { reason, version },
+    ));
+    const publish = (actor: string, releaseId: string, expectedLockVersion: number, effectiveAt?: string) => publishManual(
+      req(`/api/platform/help/manual-releases/${releaseId}/publish`, actor, { reason, expectedLockVersion, effectiveAt }),
+      { params: Promise.resolve({ releaseId }) },
+    );
+    const releaseLock = async (id: string) => {
+      const [row] = await db.$queryRaw<{ lockVersion: number }[]>`
+        SELECT "lockVersion" FROM "UserManualRelease" WHERE "id" = ${id}::uuid
+      `;
+      return row.lockVersion;
+    };
+    const manualCode = CONTROLLED_USER_MANUAL.code;
+
+    expect((await assemble("viewer", "1.0")).status).toBe(403);
+    expect((await assemble("manual-editor", "01.0")).status).toBe(409);
+    const initial = await data<{ releaseId: string; sectionRevisionIds: string[]; version: string }>(
+      await assemble("manual-editor"), 201,
+    );
+    expect(initial.version).toBe("0.1");
+    const [section] = await db.$queryRaw<{ id: string }[]>`
+      SELECT "sectionId" AS "id" FROM "UserManualSectionRevision" WHERE "id" = ${initial.sectionRevisionIds[0]}::uuid
+    `;
+    const earlierBody = "Synthetic wording from the first reviewed release.";
+    const revision = await help.addManualSectionRevision(editor, {
+      sectionId: section.id, body: earlierBody, changeSummary: "Synthetic initial release wording", reason,
+    });
+    const initialLock = await releaseLock(initial.releaseId);
+    const composition = await help.setManualReleaseSections(editor, {
+      releaseId: initial.releaseId,
+      sectionRevisionIds: [revision.id, ...initial.sectionRevisionIds.slice(1)],
+      expectedLockVersion: initialLock,
+      reason,
+    });
+    const nextDate = month(1).toISOString();
+    const firstDate = month(-1).toISOString();
+    expect((await publish("viewer", initial.releaseId, composition.lockVersion, firstDate)).status).toBe(403);
+    expect((await publish("manual-editor", initial.releaseId, initialLock, firstDate)).status).toBe(409);
+    expect((await publish("manual-editor", initial.releaseId, composition.lockVersion)).status).toBe(409);
+    expect(await data(await publish("manual-editor", initial.releaseId, composition.lockVersion, firstDate), 200))
+      .toMatchObject({ status: "PUBLISHED", effectiveAt: firstDate });
+    const original = await help.getPublishedManualRelease(manualCode, initial.version);
+    expect(original.sections).toMatchObject(expect.arrayContaining([expect.objectContaining({ body: earlierBody })]));
+    expect((await assemble("manual-editor")).status).toBe(409);
+
+    const subsequent = await data<{ releaseId: string }>(await assemble("manual-editor", "1.0"), 201);
+    expect(subsequent).toMatchObject({
+      version: "1.0", status: "DRAFT", effectiveAt: null, sectionRevisionIds: initial.sectionRevisionIds, changed: true,
+    });
+    const subsequentLock = await releaseLock(subsequent.releaseId);
+    expect(await data(await assemble("manual-editor", "1.0"), 201)).toMatchObject({ changed: false });
+    expect(await releaseLock(subsequent.releaseId)).toBe(subsequentLock);
+    expect(await data(await publish("manual-editor", subsequent.releaseId, subsequentLock, nextDate), 200))
+      .toMatchObject({ status: "PUBLISHED", effectiveAt: nextDate });
+    await expect(help.getPublishedManualRelease(manualCode, "1.0")).rejects.toThrow("Published manual release not found");
+    expect(await help.getPublishedManualRelease(manualCode, initial.version)).toEqual(original);
+
+    const events = await db.$queryRaw<{ action: string; metadata: object; actorIdentityId: string; reason: string }[]>`
+      SELECT "action","metadata","actorIdentityId","reason" FROM "PlatformAuditEvent"
+      WHERE "entityId" = ${subsequent.releaseId}::uuid
+    `;
+    expect(events).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        action: "manual.reviewed_draft.assembled", actorIdentityId: editor.platformIdentityId, reason,
+        metadata: expect.objectContaining({ version: "1.0", sectionRevisionIds: initial.sectionRevisionIds }),
+      }),
+      expect.objectContaining({
+        action: "manual.release.published", actorIdentityId: editor.platformIdentityId, reason,
+        metadata: { effectiveAt: nextDate },
+      }),
+    ]));
+    expect(events).toHaveLength(2);
   });
 
   it("registers synthetic sandbox credentials and records tax setup in the connection history", async () => {

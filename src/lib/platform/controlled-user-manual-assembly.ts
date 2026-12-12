@@ -1,11 +1,11 @@
 import { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { requirePlatformAuthorization, type PlatformAuthorizationContext } from "@/lib/platform/authorization";
-import { CONTROLLED_USER_MANUAL } from "@/lib/platform/controlled-user-manual";
+import { CONTROLLED_USER_MANUAL, INITIAL_DRAFT_VERSION, MANUAL_DRAFT_VERSION_PATTERN } from "@/lib/platform/controlled-user-manual";
 import { CONTROLLED_USER_MANUAL_DRAFTS } from "@/lib/platform/controlled-user-manual-drafts";
 import { HelpContentConflictError, HelpContentValidationError } from "@/lib/platform/help-content";
 
-const INITIAL_DRAFT_VERSION = "0.1";
+const versionPattern = new RegExp(`^${MANUAL_DRAFT_VERSION_PATTERN}$`);
 
 async function writeAudit(
   tx: Prisma.TransactionClient,
@@ -27,9 +27,14 @@ async function writeAudit(
 }
 
 export class ControlledUserManualAssemblyService {
-  async assembleReviewedDraft(context: PlatformAuthorizationContext, reason: string) {
+  async assembleReviewedDraft(context: PlatformAuthorizationContext, reason: string, requestedVersion = INITIAL_DRAFT_VERSION) {
     requirePlatformAuthorization(context, { permission: "platform.help.manage" });
     if (!reason.trim()) throw new HelpContentValidationError("A reason is required");
+
+    const version = requestedVersion.trim();
+    if (!versionPattern.test(version)) {
+      throw new HelpContentValidationError("Enter a version such as 1.0 or 1.1.1");
+    }
 
     return db.$transaction(async (tx) => {
       await tx.$executeRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtext('UM-QMS-001-reviewed-draft-assembly'))`);
@@ -59,6 +64,18 @@ export class ControlledUserManualAssemblyService {
         manualId = created[0].id;
         manualCreated = true;
       }
+
+      const releaseRows = await tx.$queryRaw<Array<{ id: string; status: string; effectiveAt: Date | null }>>(Prisma.sql`
+        SELECT "id","status"::text AS "status","effectiveAt"
+        FROM "UserManualRelease"
+        WHERE "manualId"=${manualId}::uuid AND "version"=${version}
+        FOR UPDATE
+      `);
+
+      if (releaseRows[0] && releaseRows[0].status !== "DRAFT") {
+        throw new HelpContentConflictError(`${CONTROLLED_USER_MANUAL.code} v${version} is already published or archived. Choose a new version.`);
+      }
+      const effectiveAt = releaseRows[0]?.effectiveAt ?? null;
 
       const revisionIds: string[] = [];
       let sectionsCreated = 0;
@@ -122,28 +139,18 @@ export class ControlledUserManualAssemblyService {
         }
       }
 
-      const releaseRows = await tx.$queryRaw<Array<{ id: string; status: string; lockVersion: number }>>(Prisma.sql`
-        SELECT "id","status"::text AS "status","lockVersion"
-        FROM "UserManualRelease"
-        WHERE "manualId"=${manualId}::uuid AND "version"=${INITIAL_DRAFT_VERSION}
-        FOR UPDATE
-      `);
-
       let releaseId: string;
       let releaseCreated = false;
       if (releaseRows[0]) {
-        if (releaseRows[0].status !== "DRAFT") {
-          throw new HelpContentConflictError("UM-QMS-001 version 0.1 is no longer DRAFT; create a new controlled release instead");
-        }
         releaseId = releaseRows[0].id;
       } else {
         const createdRelease = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
           INSERT INTO "UserManualRelease" (
             "id","manualId","version","status","effectiveAt","releaseApplicability","releaseNotes","updatedAt"
           ) VALUES (
-            gen_random_uuid(), ${manualId}::uuid, ${INITIAL_DRAFT_VERSION}, 'DRAFT', NULL,
+            gen_random_uuid(), ${manualId}::uuid, ${version}, 'DRAFT', NULL,
             ${JSON.stringify({ stage: "launch-candidate", source: "reviewed-source-drafts" })}::jsonb,
-            'Initial controlled draft assembled from the reviewed UM-QMS-001 launch content. Not published or effective.',
+            'Controlled draft assembled from the reviewed UM-QMS-001 source content.',
             CURRENT_TIMESTAMP
           )
           RETURNING "id"
@@ -205,7 +212,7 @@ export class ControlledUserManualAssemblyService {
       if (changed) {
         await writeAudit(tx, context, "manual.reviewed_draft.assembled", "UserManualRelease", releaseId, reason, {
           manualCode: CONTROLLED_USER_MANUAL.code,
-          version: INITIAL_DRAFT_VERSION,
+          version,
           sectionCount: revisionIds.length,
           sectionRevisionIds: revisionIds,
           manualCreated,
@@ -214,16 +221,16 @@ export class ControlledUserManualAssemblyService {
           releaseCreated,
           sectionsChanged: !sectionsAlreadyExact,
           publicationState: "DRAFT",
-          effectiveAt: null,
+          effectiveAt: effectiveAt?.toISOString() ?? null,
         });
       }
 
       return {
         manualId,
         releaseId,
-        version: INITIAL_DRAFT_VERSION,
+        version,
         status: "DRAFT" as const,
-        effectiveAt: null,
+        effectiveAt,
         sectionCount: revisionIds.length,
         sectionRevisionIds: revisionIds,
         manualCreated,
