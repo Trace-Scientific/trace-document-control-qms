@@ -739,6 +739,7 @@ function BillingSchedulePreview({ item, canCreate, onOpenInvoice }: {
   const [unconfirmed, setUnconfirmed] = useState<{
     subscriptionId: string; periodStartsAt: string; reason: string;
     expectedPrice: { currency: string; baseAmountCents: number };
+    replacesInvoiceId?: string;
   } | null>(null);
   const [open, setOpen] = useState(false);
   const [schedule, setSchedule] = useState<InvoiceBillingSchedule | null>(null);
@@ -747,7 +748,7 @@ function BillingSchedulePreview({ item, canCreate, onOpenInvoice }: {
   const [lookupRevision, setLookupRevision] = useState(0);
   const inFlight = useRef(false);
   const periods = schedule?.periods ?? [];
-  const draftablePeriods = periods.filter(period => period.baseAmountCents !== null && period.invoices.length === 0);
+  const draftablePeriods = periods.filter(period => period.baseAmountCents !== null && (!period.invoices.length || period.replacementFor));
   const selectedPeriod = draftablePeriods.find(period => period.startsAt === selected);
   const canSubmitDraft = Boolean(unconfirmed || (!checkingSchedule && !scheduleError && reason.trim() && selectedPeriod));
 
@@ -788,6 +789,7 @@ function BillingSchedulePreview({ item, canCreate, onOpenInvoice }: {
       const submission = unconfirmed ?? (selectedPeriod?.baseAmountCents != null ? {
         subscriptionId: item.id, periodStartsAt: selected, reason: reason.trim(),
         expectedPrice: { currency: selectedPeriod.currency, baseAmountCents: selectedPeriod.baseAmountCents },
+        ...(selectedPeriod.replacementFor ? { replacesInvoiceId: selectedPeriod.replacementFor.id } : {}),
       } : null);
       if (!submission) return;
       inFlight.current = true;
@@ -801,7 +803,7 @@ function BillingSchedulePreview({ item, canCreate, onOpenInvoice }: {
           setUnconfirmed(submission);
           setMessage("Draft creation is unconfirmed. Retry the same submission or review the invoice register.");
         } else {
-          setMessage("Draft invoice saved.");
+          setMessage(submission.replacesInvoiceId ? "Replacement draft saved." : "Draft invoice saved.");
           refreshSchedule();
           setSelected("");
           setReason("");
@@ -813,11 +815,15 @@ function BillingSchedulePreview({ item, canCreate, onOpenInvoice }: {
         <legend>Create draft invoice</legend>
         <label>Billing period <select required disabled={Boolean(unconfirmed || checkingSchedule || scheduleError)} value={selected} onChange={event => {setSelected(event.target.value);setReason("");setMessage("");}}>
           <option value="">Select billing period</option>
-          {draftablePeriods.map(p => <option key={p.startsAt} value={p.startsAt}>{p.startsAt.slice(0,10)} – {p.endsAt.slice(0,10)} · {money(p.currency,p.baseAmountCents)}</option>)}
+          {draftablePeriods.map(period => <option key={period.startsAt} value={period.startsAt}>
+            {period.startsAt.slice(0, 10)} – {period.endsAt.slice(0, 10)} · {money(period.currency, period.baseAmountCents)}
+            {period.replacementFor && ` · Replace voided draft ${period.replacementFor.invoiceNumber}`}
+          </option>)}
         </select></label>
         <label>Reason for creating draft invoice <textarea required maxLength={1000} readOnly={Boolean(unconfirmed)} value={reason} onChange={event => setReason(event.target.value)} /></label>
         <button type="submit" disabled={saving || !canSubmitDraft}>
-          {saving ? "Saving draft…" : unconfirmed ? "Retry same submission" : "Create draft invoice"}
+          {saving ? "Saving draft…" : unconfirmed ? "Retry same submission"
+            : selectedPeriod?.replacementFor ? "Create replacement draft" : "Create draft invoice"}
         </button>
         {unconfirmed && <button type="button" onClick={() => {
           setUnconfirmed(null);
@@ -831,7 +837,7 @@ function BillingSchedulePreview({ item, canCreate, onOpenInvoice }: {
     {message && <p role="status">{message}</p>}
     {periods.map(period => <p key={period.startsAt}>
       {period.startsAt.slice(0, 10)} to {period.endsAt.slice(0, 10)} (UTC)
-      {period.invoices.length === 0 && <>{" · "}{period.blockReason ?? money(period.currency, period.baseAmountCents)}</>}
+      {(!period.invoices.length || period.replacementFor) && <>{" · "}{period.blockReason ?? money(period.currency, period.baseAmountCents)}</>}
       {period.invoices.map(invoice => <span key={invoice.id}>{" · "}
         <button type="button" onClick={event => onOpenInvoice(invoice.id, event.currentTarget, refreshSchedule)}>
           Invoice {invoice.invoiceNumber} · {invoice.status.toLowerCase()}
@@ -841,7 +847,7 @@ function BillingSchedulePreview({ item, canCreate, onOpenInvoice }: {
   </details>;
 }
 
-type InvoiceRegisterRow = {id:string;invoiceNumber:string;customerName:string;customerCode:string;subscriptionId:string;periodStartsAt:string;periodEndsAt:string;currency:string;baseAmountCents:number;status:string;createdAt:string;issuedAt:string|null;dueAt:string|null;voidedAt:string|null;paidCents:number;creditCents:number;isOverdue:boolean;voidDisposition:InvoiceVoidDisposition};
+type InvoiceRegisterRow = {id:string;invoiceNumber:string;customerName:string;customerCode:string;subscriptionId:string;periodStartsAt:string;periodEndsAt:string;currency:string;baseAmountCents:number;status:string;createdAt:string;issuedAt:string|null;dueAt:string|null;voidedAt:string|null;replacesInvoiceNumber:string|null;paidCents:number;creditCents:number;isOverdue:boolean;voidDisposition:InvoiceVoidDisposition};
 
 type AgingSelection = ReceivablesInvoiceFilter & { customerName: string };
 
@@ -976,6 +982,7 @@ function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging, invoic
         {row.issuedAt && <p>Issued: {row.issuedAt}</p>}
         {row.dueAt && <p>Payment due {row.dueAt.slice(0, 10)} UTC{row.isOverdue ? " · Overdue" : ""}</p>}
         {row.voidedAt && <p>Voided: {row.voidedAt}</p>}
+        {row.replacesInvoiceNumber && <p>Replaces voided draft {row.replacesInvoiceNumber}.</p>}
         {canManage && (row.status === "DRAFT" || row.status === "ISSUED") && (action?.id === row.id ?
           <form onSubmit={async event => {
             event.preventDefault();

@@ -1330,6 +1330,68 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     }]);
   });
 
+  it("replaces only the latest voided unissued draft and preserves its invoice lineage", async () => {
+    const { subscriptionId, params } = await customer();
+    const other = await customer();
+    const start = month(-1);
+    const input = { subscriptionId, periodStartsAt: start.toISOString(), reason };
+    const create = (predecessor?: string) => postDraftInvoice(req("/api/platform/invoices", "reviewer", {
+      ...input, ...(predecessor ? { replacesInvoiceId: predecessor } : {}),
+    }));
+    const original = await data<{ id: string; invoiceNumber: string }>(await create(), 201);
+    expect((await create(original.id)).status).toBe(409);
+    const voidDraft = (id: string) => service.transitionInvoice(reviewer, { invoiceId: id, action: "VOID", expectedStatus: "DRAFT", reason });
+    await voidDraft(original.id);
+    expect((await create()).status).toBe(409);
+    await expect(db.$executeRaw`
+      INSERT INTO "CommercialInvoice" ("subscriptionId","customerAccountId","periodStartsAt","periodEndsAt",
+        "currency","baseAmountCents","createdByIdentityId","reason")
+      SELECT "subscriptionId","customerAccountId","periodStartsAt","periodEndsAt","currency","baseAmountCents","createdByIdentityId","reason"
+      FROM "CommercialInvoice" WHERE "id"=${original.id}::uuid
+    `).rejects.toThrow("Invoice billing periods cannot overlap");
+    expect((await postDraftInvoice(req("/api/platform/invoices", "reviewer", {
+      ...input, subscriptionId: other.subscriptionId, replacesInvoiceId: original.id,
+    }))).status).toBe(409);
+    const preview = async () => {
+      const schedule = await data<InvoiceBillingSchedule>(
+        await invoiceSchedule(req("/api/platform/subscriptions/billing-schedule", "viewer"), params), 200,
+      );
+      return schedule.periods.find(period => period.startsAt === input.periodStartsAt);
+    };
+    expect(await preview()).toMatchObject({
+      replacementFor: { id: original.id, invoiceNumber: original.invoiceNumber },
+      invoices: [{ id: original.id, status: "VOIDED" }],
+    });
+    const submitted = await Promise.all([create(original.id), create(original.id)]);
+    expect(submitted.map(response => response.status).sort()).toEqual([200, 201]);
+    const replacement = await data<{ id: string; invoiceNumber: string; replayed: boolean }>(
+      submitted.find(response => response.status === 201)!, 201,
+    );
+    expect(replacement.invoiceNumber).not.toBe(original.invoiceNumber);
+    expect(await data(submitted.find(response => response.status === 200)!, 200))
+      .toEqual({ ...replacement, replayed: true });
+    expect(await preview()).toMatchObject({
+      replacementFor: null, invoices: [{ id: original.id, status: "VOIDED" }, { id: replacement.id, status: "DRAFT" }],
+    });
+    const register = await data(await platformInvoiceRegister(req(`/api/platform/invoices?invoiceId=${replacement.id}`, "viewer")), 200);
+    expect(register).toMatchObject([{ id: replacement.id, replacesInvoiceNumber: original.invoiceNumber }]);
+    expect(await db.$queryRaw<{ metadata: unknown }[]>`
+      SELECT "metadata" FROM "PlatformAuditEvent"
+      WHERE "entityId"=${replacement.id}::uuid AND "action"='invoice.draft.created'
+    `).toMatchObject([{ metadata: { replacesInvoiceId: original.id, subscriptionId } }]);
+
+    await voidDraft(replacement.id);
+    expect((await create(original.id)).status).toBe(409);
+    expect(await preview()).toMatchObject({ replacementFor: { id: replacement.id, invoiceNumber: replacement.invoiceNumber } });
+    const issued = await data<{ id: string }>(await create(replacement.id), 201);
+    await service.transitionInvoice(reviewer, {
+      invoiceId: issued.id, action: "ISSUE", expectedStatus: "DRAFT", dueAt: month(2), reason,
+    });
+    await service.transitionInvoice(reviewer, { invoiceId: issued.id, action: "VOID", expectedStatus: "ISSUED", reason });
+    expect(await preview()).toMatchObject({ replacementFor: null });
+    expect((await create(issued.id)).status).toBe(409);
+  });
+
   it("confirms an exact draft invoice retry without creating another draft or audit event", async () => {
     const { subscriptionId } = await customer();
     const input = { subscriptionId, periodStartsAt: month(-1).toISOString(), reason };

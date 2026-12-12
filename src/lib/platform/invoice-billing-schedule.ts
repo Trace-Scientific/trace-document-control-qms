@@ -22,6 +22,8 @@ type ScheduleInvoice = {
   periodEndsAt: Date;
   currency: string;
   baseAmountCents: number;
+  issuedAt: Date | null;
+  replacesInvoiceId: string | null;
 };
 
 export type InvoiceBillingSchedule = {
@@ -29,7 +31,8 @@ export type InvoiceBillingSchedule = {
   reason: string | null;
   periods: Array<BillingPeriod & {
     blockReason: string | null;
-    invoices: Omit<ScheduleInvoice, "periodStartsAt" | "periodEndsAt">[];
+    invoices: Pick<ScheduleInvoice, "id" | "invoiceNumber" | "status" | "currency" | "baseAmountCents">[];
+    replacementFor: Pick<ScheduleInvoice, "id" | "invoiceNumber"> | null;
   }>;
 };
 
@@ -87,22 +90,31 @@ export async function readInvoiceBillingSchedule(tx: Prisma.TransactionClient, t
   const [amendments, invoices] = await Promise.all([
     readInvoicePricingAmendments(tx, terms.id),
     tx.$queryRaw<ScheduleInvoice[]>`
-      SELECT "id", "invoiceNumber"::text, "status", "periodStartsAt", "periodEndsAt", "currency", "baseAmountCents"
-      FROM "CommercialInvoice"
-      WHERE "subscriptionId" = ${terms.id}::uuid
-        AND "periodStartsAt" < ${last.endsAt}::timestamptz AND "periodEndsAt" > ${first.startsAt}::timestamptz
-      ORDER BY "periodStartsAt", "invoiceNumber"
+      SELECT i."id", i."invoiceNumber"::text, i."status", i."periodStartsAt", i."periodEndsAt", i."currency",
+        i."baseAmountCents", i."issuedAt", i."replacesInvoiceId"
+      FROM "CommercialInvoice" i
+      WHERE i."subscriptionId" = ${terms.id}::uuid
+        AND i."periodStartsAt" < ${last.endsAt}::timestamptz AND i."periodEndsAt" > ${first.startsAt}::timestamptz
+      ORDER BY i."periodStartsAt", i."invoiceNumber"
     `,
   ]);
   return {
     canDraft: terms.canDraft,
     reason: schedule.reason,
-    periods: schedule.periods.map(period => ({
-      ...period,
-      ...priceInvoicePeriod(period, terms.cadence, amendments),
-      invoices: invoices
-        .filter(invoice => invoice.periodStartsAt.toISOString() < period.endsAt && invoice.periodEndsAt.toISOString() > period.startsAt)
-        .map(({ id, invoiceNumber, status, currency, baseAmountCents }) => ({ id, invoiceNumber, status, currency, baseAmountCents })),
-    })),
+    periods: schedule.periods.map(period => {
+      const covered = invoices.filter(invoice => invoice.periodStartsAt.toISOString() < period.endsAt
+        && invoice.periodEndsAt.toISOString() > period.startsAt);
+      const replaceable = covered.every(invoice => invoice.status === "VOIDED" && invoice.issuedAt === null
+        && invoice.periodStartsAt.toISOString() === period.startsAt && invoice.periodEndsAt.toISOString() === period.endsAt);
+      const predecessor = replaceable
+        ? covered.find(invoice => !covered.some(successor => successor.replacesInvoiceId === invoice.id))
+        : undefined;
+      return {
+        ...period,
+        ...priceInvoicePeriod(period, terms.cadence, amendments),
+        invoices: covered.map(({ id, invoiceNumber, status, currency, baseAmountCents }) => ({ id, invoiceNumber, status, currency, baseAmountCents })),
+        replacementFor: predecessor ? { id: predecessor.id, invoiceNumber: predecessor.invoiceNumber } : null,
+      };
+    }),
   };
 }

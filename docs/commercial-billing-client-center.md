@@ -32,7 +32,7 @@ Each successful export records the platform actor, scope, timestamp, row count, 
 
 ## Billing schedule and invoice register
 
-Open **Preview contract billing schedules** in the customer billing workspace or across all commercial accounts. Open periods use the same pricing as draft creation, including activated seat amendments. A period on hold shows why it cannot be drafted. If the price changes before submission, refresh the schedule and review the new amount. Periods already covered by an invoice show its stored number, status and amount and are removed from the draft picker. A newly saved draft appears against its period after the schedule refreshes. Select the invoice number to open that exact record in the register, then use **Back to billing schedule** to return and refresh its status.
+Open **Preview contract billing schedules** in the customer billing workspace or across all commercial accounts. Open periods use the same pricing as draft creation, including activated seat amendments. A period on hold shows why it cannot be drafted. If the price changes before submission, refresh the schedule and review the new amount. Periods already covered by an invoice show its stored number, status and amount. The draft picker offers a replacement only when the latest invoice for that exact period was voided before issuance. The replacement receives its own invoice number and links back to the voided draft. A newly saved draft appears against its period after the schedule refreshes. Select the invoice number to open that exact record in the register, then use **Back to billing schedule** to return and refresh its status.
 
 ## Local payment and credit corrections
 

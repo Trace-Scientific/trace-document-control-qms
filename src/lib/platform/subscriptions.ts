@@ -113,6 +113,7 @@ type InvoiceRegisterRow = {
   id: string; invoiceNumber: string; customerName: string; customerCode: string; subscriptionId: string;
   periodStartsAt: Date; periodEndsAt: Date; currency: string; baseAmountCents: number; status: string;
   createdAt: Date; issuedAt: Date | null; dueAt: Date | null; voidedAt: Date | null;
+  replacesInvoiceNumber: string | null;
   paidCents: number; creditCents: number; isOverdue: boolean; voidDisposition: InvoiceVoidDisposition;
 };
 
@@ -443,6 +444,7 @@ export class SubscriptionCatalogService {
           ca."displayName" AS "customerName", ca."accountCode" AS "customerCode",
           i."subscriptionId", i."periodStartsAt", i."periodEndsAt", i."currency",
           i."baseAmountCents", i."status", i."createdAt", i."issuedAt", i."dueAt", i."voidedAt",
+          predecessor."invoiceNumber"::text AS "replacesInvoiceNumber",
           ${invoiceAgeInUtcDays} AS days,
           COALESCE((SELECT SUM(p."amountCents") FROM "CommercialPayment" p
             WHERE p."invoiceId" = i."id" AND NOT EXISTS (
@@ -453,6 +455,7 @@ export class SubscriptionCatalogService {
               SELECT 1 FROM "CommercialCreditReversal" r WHERE r."creditId" = c."id"
             )),0)::integer AS "creditCents"
         FROM "CommercialInvoice" i JOIN "CustomerAccount" ca ON ca."id" = i."customerAccountId"
+        LEFT JOIN "CommercialInvoice" predecessor ON predecessor."id" = i."replacesInvoiceId"
         WHERE (ca."displayName" ILIKE ${pattern} OR ca."accountCode" ILIKE ${pattern} OR i."invoiceNumber"::text ILIKE ${pattern})
           ${customerAccountId ? Prisma.sql`AND i."customerAccountId" = ${customerAccountId}::uuid` : Prisma.empty}
           ${subscriptionId ? Prisma.sql`AND i."subscriptionId" = ${subscriptionId}::uuid` : Prisma.empty}
@@ -462,7 +465,7 @@ export class SubscriptionCatalogService {
         SELECT *, "baseAmountCents" - "paidCents" - "creditCents" AS "remainingCents" FROM invoices
       )
       SELECT "id", "invoiceNumber", "customerName", "customerCode", "subscriptionId", "periodStartsAt", "periodEndsAt",
-        "currency", "baseAmountCents", "status", "createdAt", "issuedAt", "dueAt", "voidedAt", "paidCents", "creditCents",
+        "currency", "baseAmountCents", "status", "createdAt", "issuedAt", "dueAt", "voidedAt", "replacesInvoiceNumber", "paidCents", "creditCents",
         COALESCE("status" = 'ISSUED' AND "remainingCents" > 0 AND days > 0, false) AS "isOverdue",
         commercial_invoice_void_disposition("id") AS "voidDisposition"
       FROM balances
@@ -519,6 +522,7 @@ export class SubscriptionCatalogService {
   async createDraftInvoice(context: PlatformAuthorizationContext, input: {
     subscriptionId: string; periodStartsAt: Date; reason: string;
     expectedPrice?: { currency: string; baseAmountCents: number };
+    replacesInvoiceId?: string;
   }) {
     requirePlatformAuthorization(context, { permission: "platform.subscription.manage" });
     validateReason(input.reason);
@@ -528,8 +532,13 @@ export class SubscriptionCatalogService {
       if (!subscription?.canDraft) throw new SubscriptionValidationError("Active linked customer subscription required");
       const matchesPrice = (currency: string, baseAmountCents: number) =>
         !input.expectedPrice || (input.expectedPrice.currency === currency && input.expectedPrice.baseAmountCents === baseAmountCents);
-      const [prior] = await tx.$queryRaw<{ id: string; invoiceNumber: string; status: string; matches: boolean; currency: string; baseAmountCents: number }[]>`
+      const replacesInvoiceId = input.replacesInvoiceId ?? null;
+      const [prior] = await tx.$queryRaw<{
+        id: string; invoiceNumber: string; status: string; matches: boolean; currency: string; baseAmountCents: number;
+        issuedAt: Date | null; periodEndsAt: Date; replacesInvoiceId: string | null;
+      }[]>`
         SELECT i."id", i."invoiceNumber"::text AS "invoiceNumber", i."status", i."currency", i."baseAmountCents",
+          i."issuedAt", i."periodEndsAt", i."replacesInvoiceId",
           (i."createdByIdentityId"=${context.platformIdentityId}::uuid AND i."reason"=${input.reason.trim()} AND EXISTS (
             SELECT 1 FROM "PlatformAuditEvent" a
             WHERE a."entityType"='CommercialInvoice' AND a."entityId"=i."id" AND a."action"='invoice.draft.created'
@@ -537,15 +546,25 @@ export class SubscriptionCatalogService {
           )) AS "matches"
         FROM "CommercialInvoice" i
         WHERE i."subscriptionId"=${subscription.id}::uuid AND i."periodStartsAt"=${input.periodStartsAt}
+          AND NOT EXISTS (SELECT 1 FROM "CommercialInvoice" successor WHERE successor."replacesInvoiceId" = i."id")
       `;
-      if (prior) {
-        const { id, invoiceNumber, status, matches } = prior;
-        if (status === "DRAFT" && matches && matchesPrice(prior.currency, prior.baseAmountCents)) return { id, invoiceNumber, status, replayed: true };
+      if (prior?.status === "DRAFT" && prior.matches && prior.replacesInvoiceId === replacesInvoiceId
+        && matchesPrice(prior.currency, prior.baseAmountCents)) {
+        return { id: prior.id, invoiceNumber: prior.invoiceNumber, status: prior.status, replayed: true };
+      }
+      if (replacesInvoiceId) {
+        if (!prior || prior.id !== replacesInvoiceId || prior.status !== "VOIDED" || prior.issuedAt) {
+          throw new SubscriptionConflictError("The selected draft is no longer eligible for replacement. Refresh the billing schedule.");
+        }
+      } else if (prior) {
         throw new SubscriptionValidationError("An invoice already exists for this billing period. Review it in the invoice register.");
       }
       const scheduledPeriod = scheduledInvoicePeriods(subscription).periods.find(p => p.startsAt === input.periodStartsAt.toISOString());
       if (!scheduledPeriod || scheduledPeriod.baseAmountCents === null) {
         throw new SubscriptionValidationError("Select a complete scheduled billing period");
+      }
+      if (prior && prior.periodEndsAt.toISOString() !== scheduledPeriod.endsAt) {
+        throw new SubscriptionConflictError("The voided draft covers a different billing period. Review it in the invoice register.");
       }
       const amendments = await readInvoicePricingAmendments(tx, subscription.id);
       const pricing = priceInvoicePeriod(scheduledPeriod, subscription.cadence, amendments);
@@ -555,11 +574,14 @@ export class SubscriptionCatalogService {
       }
       const period = { ...scheduledPeriod, baseAmountCents: pricing.baseAmountCents };
       const invoices = await tx.$queryRaw<Array<{id:string;invoiceNumber:string;status:string}>>(Prisma.sql`
-        INSERT INTO "CommercialInvoice" ("subscriptionId","customerAccountId","periodStartsAt","periodEndsAt","currency","baseAmountCents","createdByIdentityId","reason")
-        VALUES (${subscription.id}::uuid,${subscription.customerAccountId}::uuid,${new Date(period.startsAt)},${new Date(period.endsAt)},${period.currency},${period.baseAmountCents},${context.platformIdentityId}::uuid,${input.reason.trim()})
+        INSERT INTO "CommercialInvoice" ("subscriptionId","customerAccountId","periodStartsAt","periodEndsAt","currency","baseAmountCents","createdByIdentityId","reason","replacesInvoiceId")
+        VALUES (${subscription.id}::uuid,${subscription.customerAccountId}::uuid,${new Date(period.startsAt)},${new Date(period.endsAt)},${period.currency},${period.baseAmountCents},${context.platformIdentityId}::uuid,${input.reason.trim()},${replacesInvoiceId}::uuid)
         RETURNING "id","invoiceNumber"::text,"status"
       `);
-      await writePlatformAudit(tx, context, "invoice.draft.created", "CommercialInvoice", invoices[0].id, input.reason, {subscriptionId: subscription.id, customerAccountId: subscription.customerAccountId, ...period});
+      await writePlatformAudit(tx, context, "invoice.draft.created", "CommercialInvoice", invoices[0].id, input.reason, {
+        subscriptionId: subscription.id, customerAccountId: subscription.customerAccountId, ...period,
+        ...(replacesInvoiceId ? { replacesInvoiceId } : {}),
+      });
       return { ...invoices[0], replayed: false };
     });
   }
