@@ -599,7 +599,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
       </div>)}
     </article>
 
-    </>}
+    </>
     {error?<div className={styles.error} role="alert">{error}</div>:null}
     {notice?<div className={styles.notice} role="status">{notice}</div>:null}
     {refreshRequired && <button type="button" disabled={busy} onClick={() => void refreshSubscriptions()}>
