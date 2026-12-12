@@ -21,7 +21,10 @@ const schema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("CREATE_USER"), email: z.string().trim().toLowerCase().email().max(254), firstName: z.string().trim().min(1).max(80), lastName: z.string().trim().min(1).max(80), temporaryPassword: z.string().min(12).max(1024) }),
   z.object({ operation: z.literal("SET_USER_ACCESS_STATUS"), userId: uuid, status: z.enum(["ACTIVE", "INACTIVE"]), reason: z.string().trim().min(1).max(500) }),
   z.object({ operation: z.literal("CREATE_ROLE"), name: z.string().trim().min(2).max(100), permissionKeys: z.array(z.string().min(1)).min(1).max(100) }),
-  z.object({ operation: z.literal("ASSIGN_ROLE"), userId: uuid, roleId: uuid, scopeType, scopeId: uuid.nullable() }),
+  z.object({
+    operation: z.literal("ASSIGN_ROLE"), userId: uuid, roleId: uuid, scopeType, scopeId: uuid.nullable(),
+    expectedAssignedAt: z.iso.datetime({ precision: 3 }).nullable().optional(),
+  }),
   z.object({
     operation: z.literal("REVOKE_ROLE"), userId: uuid, roleId: uuid,
     expectedAssignedAt: z.iso.datetime({ precision: 3 }),
@@ -106,6 +109,15 @@ export async function POST(request: NextRequest) {
           if (!input.scopeId || !await tx.site.findFirst({ where: { id: input.scopeId, organizationId: context.organizationId, active: true } })) throw new Error("Invalid role scope");
         } else if (!input.scopeId || !await tx.department.findFirst({ where: { id: input.scopeId, organizationId: context.organizationId, active: true } })) {
           throw new Error("Invalid role scope");
+        }
+        if (input.expectedAssignedAt !== undefined) {
+          const current = await tx.userRole.findUnique({
+            where: { organizationId_userId_roleId: { organizationId: context.organizationId, userId: user.id, roleId: role.id } },
+            select: { assignedAt: true },
+          });
+          if (input.expectedAssignedAt !== (current?.assignedAt.toISOString() ?? null)) {
+            throw new UserAccessConflict("The role assignment changed. Refresh Users & access and review its current scope.");
+          }
         }
         await tx.$executeRaw(Prisma.sql`
           INSERT INTO "UserRole" ("organizationId","userId","roleId","assignedAt","assignedBy","scopeType","scopeId")

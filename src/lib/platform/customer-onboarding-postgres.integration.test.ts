@@ -383,6 +383,23 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
       metadata: { roleId: billingViewer, assignedAt: currentRemoval.expectedAssignedAt, scopeType: "ORGANIZATION", scopeId: null },
     }]);
 
+    const documentReviewer = await createPreset("Document Reviewer");
+    const reviewerAssignment = {
+      operation: "ASSIGN_ROLE", userId: delegateId, roleId: documentReviewer,
+      scopeType: "SITE", scopeId: site.id, expectedAssignedAt: null,
+    };
+    expect((await adminCommand(reviewerAssignment)).status).toBe(201);
+    expect((await adminCommand(reviewerAssignment)).status).toBe(409);
+    const reviewerRow = (await loadAssignments()).find(row => row.userId === delegateId && row.roleId === documentReviewer)!;
+    const updatedScope = {
+      ...reviewerAssignment, scopeType: "DEPARTMENT", scopeId: department.id, expectedAssignedAt: reviewerRow.assignedAt,
+    };
+    expect((await adminCommand(updatedScope)).status).toBe(201);
+    const staleScopeUpdate = await adminCommand({ ...updatedScope, scopeType: "ORGANIZATION", scopeId: null });
+    expect(staleScopeUpdate.status).toBe(409);
+    const currentReviewer = (await loadAssignments()).find(row => row.userId === delegateId && row.roleId === documentReviewer);
+    expect(currentReviewer).toMatchObject({ scopeType: "DEPARTMENT", scopeId: department.id });
+
     const qaPath = "/api/qa/plans";
     const qaApprover = await createPreset("QA Plan Approver");
     expect((await readQaCapabilities(request("/api/qa/capabilities", delegateSession))).status).toBe(403);
