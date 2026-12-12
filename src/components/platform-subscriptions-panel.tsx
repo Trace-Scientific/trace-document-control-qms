@@ -397,6 +397,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
     {focusedCustomerId && <article className={styles.card}>
       <h3>Customer billing</h3>
       <CustomerBillingDashboard key={focusedCustomerId} customers={customers.filter(customer => customer.id === focusedCustomerId)} focusedCustomerId={focusedCustomerId} />
+      <AccountsReceivableAgingReport key={"aging-"+focusedCustomerId} focusedCustomerId={focusedCustomerId} />
       <CommercialInvoiceRegister key={focusedCustomerId} canManage={canManage} focusedCustomerId={focusedCustomerId} />
     </article>}
     {!focusedCustomerId && <>
@@ -1046,7 +1047,7 @@ function agingDecimal(cents:string){
   const value=BigInt(cents);
   return (value/BigInt(100)).toString()+"."+(value%BigInt(100)).toString().padStart(2,"0");
 }
-function AccountsReceivableAgingReport(){
+function AccountsReceivableAgingReport({focusedCustomerId}:{focusedCustomerId?:string}){
   const [report,setReport]=useState<{rows:AgingRow[];asOf:string}|null>(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
@@ -1056,7 +1057,7 @@ function AccountsReceivableAgingReport(){
     if(inFlight.current)return;
     inFlight.current=true;setBusy(true);setReport(null);setError("");
     try{
-      const response=await fetch("/api/platform/invoices/aging",{credentials:"same-origin",cache:"no-store"});
+      const response=await fetch("/api/platform/invoices/aging"+(focusedCustomerId?"?customerAccountId="+encodeURIComponent(focusedCustomerId):""),{credentials:"same-origin",cache:"no-store"});
       const body=await response.json();
       if(!response.ok||!Array.isArray(body.data)||typeof body.asOf!=="string")throw new Error("Unavailable");
       setReport({rows:body.data,asOf:body.asOf});
@@ -1068,7 +1069,7 @@ function AccountsReceivableAgingReport(){
   const currencies=Array.from(new Set(visible.map(row=>row.currency))).sort();
   return <section>
     <h4>Accounts receivable aging</h4>
-    <p>Issued invoices with positive unpaid balances, net of payment and credit reversals. Aging uses elapsed 24-hour periods, rounded up after the due timestamp. Currency totals are separate.</p>
+    <p>Issued invoices with positive unpaid balances, net of payment and credit reversals. Aging uses UTC calendar dates; invoices due today are current. Currency totals are separate.</p>
     <button type="button" disabled={busy} onClick={()=>void refresh()}>{busy?"Loading…":"Refresh aging report"}</button>
     {error&&<p role="alert">{error}</p>}
     {report&&<div>
