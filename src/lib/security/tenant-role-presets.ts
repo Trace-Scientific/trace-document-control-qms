@@ -4,6 +4,7 @@ export const tenantRolePresets = [
   { name: "Laboratory Technician", permissions: ["document.read", "document.acknowledge"] },
   { name: "QA Plan Approver", permissions: ["qa.read", "qa.approve"] },
   { name: "Billing Viewer", permissions: ["billing.read"] },
+  { name: "Billing Contacts Only", permissions: ["billing.contacts.manage"] },
   { name: "Billing Contact Manager", permissions: ["billing.read", "billing.contacts.manage"] },
 ] as const;
 

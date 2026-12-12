@@ -8,6 +8,8 @@ import { GET as listValidationProjects } from "@/app/api/laboratory/validation/r
 import { GET as readQaCapabilities } from "@/app/api/qa/capabilities/route";
 import { GET as listManagementReviews } from "@/app/api/audits/management-reviews/route";
 import { GET as clientBilling } from "@/app/api/billing/subscription/route";
+import { GET as billingOverview } from "@/app/api/billing/overview/route";
+import { GET as billingPaymentSettings } from "@/app/api/billing/payment/route";
 import { POST as administer } from "@/app/api/admin/commands/route";
 import { PUT as saveBillingContacts } from "@/app/api/billing/contacts/route";
 import { POST as submitQaPlan } from "@/app/api/qa/plans/route";
@@ -321,16 +323,31 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
       }), 201);
     };
     const billingViewer = await createPreset("Billing Viewer");
+    const billingContactsOnly = await createPreset("Billing Contacts Only");
+    const site = await db.site.create({ data: { organizationId: linkedOrganization.id, name: "Synthetic billing site" } });
+    const department = await db.department.create({
+      data: { organizationId: linkedOrganization.id, siteId: site.id, name: "Synthetic billing department" },
+    });
+    for (const [scopeType, scopeId] of [["SITE", site.id], ["DEPARTMENT", department.id]]) {
+      const invalidAssignment = await adminCommand({
+        operation: "ASSIGN_ROLE", userId: delegateId, roleId: billingContactsOnly, scopeType, scopeId,
+      });
+      expect(invalidAssignment.status).toBe(409);
+      expect(await invalidAssignment.json()).toEqual({ error: "This role requires organization-wide scope." });
+    }
     expect((await clientBilling(request("/api/billing/subscription", delegateSession))).status).toBe(403);
-    await assignRole(billingViewer);
-    expect((await clientBilling(request("/api/billing/subscription", delegateSession))).status).toBe(200);
     const contacts = [{ name: "Synthetic Billing Delegate", email: delegateEmail, phone: null, purpose: "PRIMARY" }];
     const saveContacts = () => saveBillingContacts(request("/api/billing/contacts", delegateSession, {
       contacts, expectedVersion: 0,
     }, "PUT"));
     expect((await saveContacts()).status).toBe(403);
-    await assignRole(await createPreset("Billing Contact Manager"));
+    await assignRole(billingContactsOnly);
     expect(await dataFrom(await saveContacts(), 200)).toMatchObject({ contacts, version: 1 });
+    expect((await billingOverview(request("/api/billing/overview", delegateSession))).status).toBe(403);
+    expect((await clientBilling(request("/api/billing/subscription", delegateSession))).status).toBe(403);
+    expect((await billingPaymentSettings(request("/api/billing/payment", delegateSession))).status).toBe(403);
+    await assignRole(billingViewer);
+    expect((await clientBilling(request("/api/billing/subscription", delegateSession))).status).toBe(200);
 
     const qaPath = "/api/qa/plans";
     const qaApprover = await createPreset("QA Plan Approver");

@@ -7,6 +7,7 @@ import { requireAuthorization } from "@/lib/security/authorization";
 import { requireSiteCapacity, SiteCapacityError } from "@/lib/billing/site-capacity";
 import { hashPassword } from "@/lib/security/crypto";
 import { changeUserAccessStatus, UserAccessConflict } from "@/lib/security/user-access-status";
+import { roleUsesOnlyOrganizationScope } from "@/lib/security/tenant-role-presets";
 
 const uuid = z.string().uuid();
 const scopeType = z.enum(["ORGANIZATION", "SITE", "DEPARTMENT"]);
@@ -77,8 +78,20 @@ export async function POST(request: NextRequest) {
         if (allowed.length !== new Set(input.permissionKeys).size) throw new Error("Unknown permission");
         const row = await tx.role.create({ data: { organizationId: context.organizationId, name: input.name, permissions: { create: allowed.map((permission) => ({ permissionId: permission.id })) } } }); entityType = "Role"; entityId = row.id; metadata = { ...metadata, name: row.name, permissions: allowed.map((permission) => permission.key).sort() };
       } else if (input.operation === "ASSIGN_ROLE") {
-        const [user, role] = await Promise.all([tx.user.findFirst({ where: { id: input.userId, organizationId: context.organizationId } }), tx.role.findFirst({ where: { id: input.roleId, organizationId: context.organizationId } })]);
+        const [user, role] = await Promise.all([
+          tx.user.findFirst({
+            where: { id: input.userId, organizationId: context.organizationId },
+            select: { id: true },
+          }),
+          tx.role.findFirst({
+            where: { id: input.roleId, organizationId: context.organizationId },
+            select: { id: true, permissions: { select: { permission: { select: { key: true } } } } },
+          }),
+        ]);
         if (!user || !role) throw new Error("Access denied");
+        if (input.scopeType !== "ORGANIZATION" && roleUsesOnlyOrganizationScope(role.permissions.map(({ permission }) => permission.key))) {
+          throw new Error("Organization-wide role scope required");
+        }
         if (input.scopeType === "ORGANIZATION") {
           if (input.scopeId !== null) throw new Error("Invalid role scope");
         } else if (input.scopeType === "SITE") {
@@ -122,6 +135,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Invalid administration request", details }, { status: 400 });
     }
     if (error instanceof Error && error.message === "Document type already exists") return NextResponse.json({ error: "A document type with that code or name already exists." }, { status: 409 });
+    if (error instanceof Error && error.message === "Organization-wide role scope required") return NextResponse.json({ error: "This role requires organization-wide scope." }, { status: 409 });
     if (error instanceof Error && error.message === "Invalid role scope") return NextResponse.json({ error: "The selected role scope is invalid or inactive." }, { status: 409 });
     if (error instanceof Error && ["Licensed user capacity unavailable","Licensed full-user capacity reached"].includes(error.message)) return NextResponse.json({ error: error.message }, { status: 409 });
     return NextResponse.json({ error: "Administration change could not be completed" }, { status: 409 });

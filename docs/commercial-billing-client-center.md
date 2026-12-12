@@ -18,7 +18,7 @@ Approved development scope; not a release or deployment authorization.
 - Expand **Billing help** for pointers about the current tab. The **Open billing Help Center** link opens published billing guidance when it is available and keeps support requests associated with the billing workspace.
 - Subscription package, licensed modules, user capacity, renewal and next scheduled billing date when known.
 - In **Subscription → Module access**, compare plan inclusion and current access in one row per module. Plan inclusion appears when a current contract is confirmed. Current access uses the same active-plan and account override rules as the application. The table identifies modules enabled through the plan, enabled for the account, disabled for the account, or unavailable. Individual users still need the relevant laboratory role.
-- Billing contact management, separately authorized from financial read access.
+- In **Administration → Users & access**, create and assign **Billing Contacts Only** for staff who maintain contacts. **Billing Viewer** grants financial read access. **Billing Contact Manager** grants both. Assign these roles with **Entire organization** scope.
 - Billing contacts open first for users with both settings permissions. Expand **Payment settings** to check payment availability. If a contact save conflicts with another edit, the draft stays visible until the user confirms a reload and the latest contacts load successfully.
 - Online payments, automatic payment enrollment and reminders: separate provider configuration and acceptance; no live charges or messages by default.
 
