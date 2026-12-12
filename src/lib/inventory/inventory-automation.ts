@@ -25,13 +25,76 @@ export class InventoryAutomationService {
  async evaluate(context:AuthorizationContext,organizationId:string){requireAuthorization(context,{organizationId,permission:"inventory.manage"});return this.evaluateOrganization(organizationId);}
  async evaluateSystem(organizationId:string){return this.evaluateOrganization(organizationId);}
  async evaluateAllSystem(){const organizations=await db.organization.findMany({select:{id:true}});const results=[];for(const organization of organizations)results.push({organizationId:organization.id,...await this.evaluateOrganization(organization.id)});return results;}
- private async evaluateOrganization(organizationId:string){return db.$transaction(async tx=>{
-  let expired=0,alerts=0;
-  const expiredLots=await tx.$queryRaw<Array<{id:string;lotNumber:string}>>(Prisma.sql`SELECT id,"lotNumber" FROM "MaterialLot" WHERE "organizationId"=${organizationId}::uuid AND status='ACCEPTED' AND "expirationDate"<CURRENT_DATE FOR UPDATE`);
-  for(const lot of expiredLots){await tx.$executeRaw(Prisma.sql`UPDATE "MaterialLot" SET status='EXPIRED',"updatedAt"=CURRENT_TIMESTAMP WHERE "organizationId"=${organizationId}::uuid AND id=${lot.id}::uuid`);await tx.$executeRaw(Prisma.sql`INSERT INTO "MaterialLotStatusChange" ("organizationId","materialLotId","fromStatus","toStatus",reason,"actorUserId","sourceSystem") VALUES (${organizationId}::uuid,${lot.id}::uuid,'ACCEPTED'::"MaterialLotStatus",'EXPIRED'::"MaterialLotStatus",'Automatic expiration hard stop',NULL,'inventory-automation')`);await tx.$executeRaw(Prisma.sql`INSERT INTO "InventoryAutomationEvent" ("organizationId","eventType","materialLotId",level,"eventKey") VALUES (${organizationId}::uuid,'LOT_EXPIRED',${lot.id}::uuid,0,${`lot-expired:${lot.id}`}) ON CONFLICT DO NOTHING`);expired++;}
-  const recipients=await tx.$queryRaw<Array<{userId:string}>>(Prisma.sql`SELECT DISTINCT ur."userId" FROM "UserRole" ur JOIN "RolePermission" rp ON rp."roleId"=ur."roleId" JOIN "Permission" p ON p.id=rp."permissionId" AND p.key='inventory.manage' JOIN "User" u ON u.id=ur."userId" AND u."organizationId"=ur."organizationId" AND u.state='ACTIVE' WHERE ur."organizationId"=${organizationId}::uuid`);
-  const events=await tx.$queryRaw<Array<{id:string;thresholdId:string;openedAt:Date;materialId:string}>>(Prisma.sql`SELECT e.id,e."thresholdId",e."openedAt",t."materialId" FROM "InventoryLowStockEvent" e JOIN "InventoryLowStockThreshold" t ON t.id=e."thresholdId" AND t."organizationId"=e."organizationId" WHERE e."organizationId"=${organizationId}::uuid AND e."resolvedAt" IS NULL`);
-  for(const event of events){const ageDays=Math.floor((Date.now()-event.openedAt.getTime())/86400000);for(const level of [1,7,30])if(ageDays>=level){const inserted=await tx.$executeRaw(Prisma.sql`INSERT INTO "InventoryAutomationEvent" ("organizationId","eventType","lowStockEventId",level,"eventKey") VALUES (${organizationId}::uuid,'LOW_STOCK_ESCALATION',${event.id}::uuid,${level},${`low-stock:${event.id}:level:${level}`}) ON CONFLICT DO NOTHING`);if(inserted&&recipients.length){await tx.notificationOutbox.createMany({data:recipients.map(({userId})=>({organizationId,recipientUserId:userId,eventKey:`inventory-low-stock:${event.id}:level:${level}`,templateKey:"INVENTORY_LOW_STOCK_ESCALATION",payload:{lowStockEventId:event.id,materialId:event.materialId,level,ageDays}})),skipDuplicates:true});alerts+=recipients.length;}}}
-  return{expiredLots:expired,notificationsQueued:alerts};
- });}
+ private async evaluateOrganization(organizationId: string) {
+  return db.$transaction(async tx => {
+   let notificationsQueued = 0;
+   const expiredLots = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+     SELECT id FROM "MaterialLot"
+     WHERE "organizationId" = ${organizationId}::uuid AND status = 'ACCEPTED'
+       AND "expirationDate" < (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date
+     FOR UPDATE
+   `);
+   for (const lot of expiredLots) {
+    await tx.$executeRaw`
+      UPDATE "MaterialLot" SET status = 'EXPIRED', "updatedAt" = CURRENT_TIMESTAMP
+      WHERE "organizationId" = ${organizationId}::uuid AND id = ${lot.id}::uuid
+    `;
+    await tx.$executeRaw`
+      INSERT INTO "MaterialLotStatusChange" ("organizationId","materialLotId","fromStatus","toStatus",reason,"actorUserId","sourceSystem")
+      VALUES (${organizationId}::uuid,${lot.id}::uuid,'ACCEPTED','EXPIRED','Automatic expiration hard stop',NULL,'inventory-automation')
+    `;
+    await tx.$executeRaw`
+      INSERT INTO "InventoryAutomationEvent" ("organizationId","eventType","materialLotId",level,"eventKey")
+      VALUES (${organizationId}::uuid,'LOT_EXPIRED',${lot.id}::uuid,0,${`lot-expired:${lot.id}`}) ON CONFLICT DO NOTHING
+    `;
+   }
+
+   const events = await tx.$queryRaw<{
+    id: string; openedAt: Date; materialId: string; siteId: string | null; departmentId: string | null;
+   }[]>`
+     SELECT e.id,e."openedAt",t."materialId",
+       COALESCE(t."siteId",d."siteId") AS "siteId",t."departmentId"
+     FROM "InventoryLowStockEvent" e
+     JOIN "InventoryLowStockThreshold" t ON t.id = e."thresholdId" AND t."organizationId" = e."organizationId"
+     LEFT JOIN "Department" d ON d.id = t."departmentId" AND d."organizationId" = t."organizationId"
+     WHERE e."organizationId" = ${organizationId}::uuid AND e."resolvedAt" IS NULL
+   `;
+   for (const event of events) {
+    const ageDays = Math.floor((Date.now() - event.openedAt.getTime()) / 86400000);
+    const levels = [1, 7, 30].filter(level => ageDays >= level);
+    if (!levels.length) continue;
+    const recipients = await tx.$queryRaw<{ userId: string }[]>`
+      SELECT DISTINCT ur."userId"
+      FROM "UserRole" ur
+      JOIN "RolePermission" rp ON rp."roleId" = ur."roleId"
+      JOIN "Permission" p ON p.id = rp."permissionId" AND p.key = 'inventory.manage'
+      JOIN "User" u ON u.id = ur."userId" AND u."organizationId" = ur."organizationId" AND u."status" = 'ACTIVE'
+      WHERE ur."organizationId" = ${organizationId}::uuid AND (
+        (ur."scopeType" = 'ORGANIZATION' AND ur."scopeId" IS NULL)
+        OR (ur."scopeType" = 'SITE' AND ur."scopeId" = ${event.siteId}::uuid)
+        OR (ur."scopeType" = 'DEPARTMENT' AND ur."scopeId" = ${event.departmentId}::uuid)
+      )
+    `;
+    for (const level of levels) {
+     const eventKey = `low-stock:${event.id}:level:${level}`;
+     const inserted = await tx.$executeRaw`
+       INSERT INTO "InventoryAutomationEvent" ("organizationId","eventType","lowStockEventId",level,"eventKey")
+       VALUES (${organizationId}::uuid,'LOW_STOCK_ESCALATION',${event.id}::uuid,${level},${eventKey}) ON CONFLICT DO NOTHING
+     `;
+     if (inserted && recipients.length) {
+      const queued = await tx.notificationOutbox.createMany({
+       data: recipients.map(({ userId }) => ({
+        organizationId, recipientUserId: userId, eventKey: `inventory-${eventKey}`,
+        templateKey: "INVENTORY_LOW_STOCK_ESCALATION",
+        payload: { lowStockEventId: event.id, materialId: event.materialId, level, ageDays },
+       })),
+       skipDuplicates: true,
+      });
+      notificationsQueued += queued.count;
+     }
+    }
+   }
+   return { expiredLots: expiredLots.length, notificationsQueued };
+  });
+ }
 }
