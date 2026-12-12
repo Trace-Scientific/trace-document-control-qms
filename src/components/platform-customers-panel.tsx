@@ -330,17 +330,18 @@ export function PlatformCustomersPanel({
       <p>This creates a commercial account only. Tenant provisioning and subscription activation are separate actions.</p>
       <form onSubmit={e=>{e.preventDefault();void createCustomer();}}>
         <fieldset disabled={busy} style={{display:"grid",gap:12,border:0,padding:0}}>
-          <label>Account code<input required maxLength={120} value={draft.accountCode} onChange={e=>setDraft({...draft,accountCode:e.target.value})}/></label>
           <label>Legal name<input required maxLength={300} value={draft.legalName} onChange={e=>{const legalName=e.target.value;setDraft(previous=>({...previous,legalName,displayName:previous.displayName===previous.legalName?legalName:previous.displayName,accountCode:previous.accountCode===suggestAccountCode(previous.legalName)?suggestAccountCode(legalName):previous.accountCode}));}}/></label>
           <label>Display name<input required maxLength={300} value={draft.displayName} onChange={e=>setDraft({...draft,displayName:e.target.value})}/></label>
+          <label>Account code<input required maxLength={120} value={draft.accountCode} onChange={e=>setDraft({...draft,accountCode:e.target.value})}/></label>
           <label>Reason for creation<textarea required maxLength={1000} value={draft.reason} onChange={e=>setDraft({...draft,reason:e.target.value})}/></label>
           <div className={styles.toolbar}><button type="submit">{busy?"Creating…":"Create prospect"}</button>{" "}<button type="button" onClick={()=>{setCreating(false);setError(null);}}>Cancel</button></div>
         </fieldset>
       </form>
     </article>:null}
     {customers.length===0?<div className={styles.notice}>No customer accounts are configured.</div>:null}
-    {!creating && <div className={styles.customerToolbar}><label>Search customers<input type="search" value={customerSearch} onChange={event=>setCustomerSearch(event.target.value)} placeholder="Name or account code"/></label><label>Status<select value={customerStatusFilter} onChange={event=>setCustomerStatusFilter(event.target.value)}><option value="">All statuses</option>{Array.from(new Set(customers.map(customer=>customer.status))).sort().map(status=><option key={status} value={status}>{status}</option>)}</select></label><p role="status">{visibleCustomers.length} of {customers.length} customers</p></div>}
+    {!creating && <div className={styles.customerToolbar}><label>Search customers<input type="search" disabled={busy||statusId!==null||editing!==null||linking!==null||provisioning!==null||enrollmentCustomer!==null} value={customerSearch} onChange={event=>setCustomerSearch(event.target.value)} placeholder="Name or account code"/></label><label>Status<select disabled={busy||statusId!==null||editing!==null||linking!==null||provisioning!==null||enrollmentCustomer!==null} value={customerStatusFilter} onChange={event=>setCustomerStatusFilter(event.target.value)}><option value="">All statuses</option>{Array.from(new Set(customers.map(customer=>customer.status))).sort().map(status=><option key={status} value={status}>{status}</option>)}</select></label><p role="status">{visibleCustomers.length} of {customers.length} customers</p></div>}
     {visibleCustomers.length===0 && customers.length>0 && <div className={styles.notice}>No customers match the selected filters.</div>}
+    {customers.length>0&&visibleCustomers.length===0&&<p role="status">No customers match the selected filters.</p>}
     {visibleCustomers.map(customer => {
       const action = customerStatusAction(customer);
       return <article className={styles.card} key={customer.id}>
