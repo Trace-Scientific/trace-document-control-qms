@@ -38,7 +38,7 @@ Search payment or credit history by any part of the reference, or leave the sear
 
 Reversals preserve the original entry and record the correction reason. Retrying the same reversal by the original operator returns the existing reversal. Entries linked to QuickBooks are marked in history and require accounting review. These actions operate on the Trace QMS ledger.
 
-If an issuance or void is unconfirmed, use **Retry same submission** in the invoice register to keep the original values. An exact retry by the original platform operator confirms the prior result when the invoice is still in the resulting status. The ledger and audit record the transition once. Refresh the register if another operator changed the invoice.
+If draft creation, issuance, or a void is unconfirmed, use **Retry same submission** to keep the original values. An exact retry by the original platform operator confirms the prior result when the invoice is still in the resulting status. For draft creation, a retry returns the same draft number while the subscription is active and the draft still exists. The ledger and audit record the transition once. Refresh the register if another operator changed the invoice.
 
 Voiding an eligible invoice preserves the invoice and cancels any queued accounting exports that have never been attempted. The invoice void and each cancellation are recorded together. Invoices with payment or credit history, an accounting link, or any prior export attempt require a separate correction review.
 

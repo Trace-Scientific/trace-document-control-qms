@@ -518,6 +518,7 @@ export class SubscriptionCatalogService {
   async createDraftInvoice(context: PlatformAuthorizationContext, input: { subscriptionId: string; periodStartsAt: Date; reason: string }) {
     requirePlatformAuthorization(context, { permission: "platform.subscription.manage" });
     validateReason(input.reason);
+    if (!Number.isFinite(input.periodStartsAt.getTime())) throw new SubscriptionValidationError("Select a complete scheduled billing period");
     return db.$transaction(async tx => {
       const rows = await tx.$queryRaw<Array<{id:string;customerAccountId:string;startsAt:Date;endsAt:Date|null;cadence:string|null;currency:string|null;baseAmountCents:number|null}>>(Prisma.sql`
         SELECT s."id", s."customerAccountId", s."startsAt", s."endsAt",
@@ -532,6 +533,21 @@ export class SubscriptionCatalogService {
       `);
       const subscription = rows[0];
       if (!subscription) throw new SubscriptionValidationError("Active linked customer subscription required");
+      const [prior] = await tx.$queryRaw<{ id: string; invoiceNumber: string; status: string; matches: boolean }[]>`
+        SELECT i."id", i."invoiceNumber"::text AS "invoiceNumber", i."status",
+          (i."createdByIdentityId"=${context.platformIdentityId}::uuid AND i."reason"=${input.reason.trim()} AND EXISTS (
+            SELECT 1 FROM "PlatformAuditEvent" a
+            WHERE a."entityType"='CommercialInvoice' AND a."entityId"=i."id" AND a."action"='invoice.draft.created'
+              AND a."actorIdentityId"=${context.platformIdentityId}::uuid AND a."actorMembershipId"=${context.platformMembershipId}::uuid
+          )) AS "matches"
+        FROM "CommercialInvoice" i
+        WHERE i."subscriptionId"=${subscription.id}::uuid AND i."periodStartsAt"=${input.periodStartsAt}
+      `;
+      if (prior) {
+        const { id, invoiceNumber, status, matches } = prior;
+        if (status === "DRAFT" && matches) return { id, invoiceNumber, status, replayed: true };
+        throw new SubscriptionValidationError("An invoice already exists for this billing period. Review it in the invoice register.");
+      }
       const schedule = billingSchedule({ ...subscription, startsAt: subscription.startsAt.toISOString(), endsAt: subscription.endsAt?.toISOString() ?? null });
       const period = schedule.periods.find(p => p.startsAt === input.periodStartsAt.toISOString());
       if (!period || period.baseAmountCents === null) throw new SubscriptionValidationError("Select a complete scheduled billing period");
@@ -557,7 +573,7 @@ export class SubscriptionCatalogService {
         RETURNING "id","invoiceNumber"::text,"status"
       `);
       await writePlatformAudit(tx, context, "invoice.draft.created", "CommercialInvoice", invoices[0].id, input.reason, {subscriptionId: subscription.id, customerAccountId: subscription.customerAccountId, ...period});
-      return invoices[0];
+      return { ...invoices[0], replayed: false };
     });
   }
 

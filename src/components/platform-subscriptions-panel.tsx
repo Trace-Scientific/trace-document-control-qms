@@ -698,6 +698,7 @@ function BillingSchedulePreview({item, canCreate}: {item: Subscription; canCreat
   const [reason, setReason] = useState("");
   const [message, setMessage] = useState("");
   const [saving, setSaving] = useState(false);
+  const [unconfirmed, setUnconfirmed] = useState<{ subscriptionId: string; periodStartsAt: string; reason: string } | null>(null);
   const [blocked, setBlocked] = useState<string[]>([]);
   const inFlight = useRef(false);
   const schedule = billingSchedule({ startsAt: item.startsAt, endsAt: item.endsAt,
@@ -707,29 +708,44 @@ function BillingSchedulePreview({item, canCreate}: {item: Subscription; canCreat
     {schedule.reason && <p>{schedule.reason}</p>}
     {canCreate && <form onSubmit={async event => {
       event.preventDefault();
-      if (!canCreate || inFlight.current || blocked.includes(selected) || !reason.trim() || !schedule.periods.some(p => p.startsAt === selected && p.baseAmountCents !== null)) return;
+      if (!canCreate || inFlight.current) return;
+      if (!unconfirmed && (blocked.includes(selected) || !reason.trim() || !schedule.periods.some(p => p.startsAt === selected && p.baseAmountCents !== null))) return;
+      const submission = unconfirmed ?? { subscriptionId: item.id, periodStartsAt: selected, reason: reason.trim() };
       inFlight.current = true;
       setSaving(true);
       setMessage("");
       try {
-        const result = await submitWorkspaceChange("/api/platform/invoices", {subscriptionId:item.id,periodStartsAt:selected,reason:reason.trim()}, "Draft invoice could not be created.");
-        if (result.status === "rejected") setMessage(result.message);
-        else {
-          setBlocked(previous => [...previous, selected]);
-          setMessage(result.status === "saved" ? "Draft invoice created. No invoice was issued." : "Creation could not be confirmed. Verify invoice records before retrying.");
+        const result = await submitWorkspaceChange("/api/platform/invoices", submission, "Draft invoice could not be created.");
+        if (result.status === "rejected") {
+          setMessage(result.message);
+        } else if (result.status === "unconfirmed") {
+          setUnconfirmed(submission);
+          setMessage("Draft creation is unconfirmed. Retry the same submission or review the invoice register.");
+        } else {
+          setBlocked(previous => [...previous, submission.periodStartsAt]);
+          setMessage("Draft invoice saved.");
           setSelected("");
           setReason("");
+          setUnconfirmed(null);
         }
       } finally { inFlight.current = false; setSaving(false); }
     }}>
       <fieldset disabled={saving}>
         <legend>Create draft invoice</legend>
-        <label>Billing period <select required value={selected} onChange={event => {setSelected(event.target.value);setReason("");setMessage("");}}>
+        <label>Billing period <select required disabled={Boolean(unconfirmed)} value={selected} onChange={event => {setSelected(event.target.value);setReason("");setMessage("");}}>
           <option value="">Select billing period</option>
           {schedule.periods.filter(p => p.baseAmountCents !== null && !blocked.includes(p.startsAt)).map(p => <option key={p.startsAt} value={p.startsAt}>{p.startsAt.slice(0,10)} – {p.endsAt.slice(0,10)} · {money(p.currency,p.baseAmountCents)}</option>)}
         </select></label>
-        <label>Reason for creating draft invoice <textarea required maxLength={1000} value={reason} onChange={event => setReason(event.target.value)} /></label>
-        <button type="submit" disabled={!selected || !reason.trim() || saving}>{saving ? "Creating draft…" : "Create draft invoice"}</button>
+        <label>Reason for creating draft invoice <textarea required maxLength={1000} readOnly={Boolean(unconfirmed)} value={reason} onChange={event => setReason(event.target.value)} /></label>
+        <button type="submit" disabled={!selected || !reason.trim() || saving}>
+          {saving ? "Saving draft…" : unconfirmed ? "Retry same submission" : "Create draft invoice"}
+        </button>
+        {unconfirmed && <button type="button" onClick={() => {
+          setUnconfirmed(null);
+          setSelected("");
+          setReason("");
+          setMessage("Review the invoice register to verify the previous submission.");
+        }}>Clear unconfirmed submission</button>}
       </fieldset>
     </form>}
     {message && <p role="status">{message}</p>}

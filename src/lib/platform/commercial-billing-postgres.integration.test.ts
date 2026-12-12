@@ -17,7 +17,7 @@ import { PATCH as bulkClassify } from "@/app/api/platform/customers/[customerAcc
 import { GET as download } from "@/app/api/billing/download/route";
 import { GET as invoicePayments, PATCH as reversePayment, POST as postPayment } from "@/app/api/platform/invoices/payments/route";
 import { GET as invoiceCredits, PATCH as reverseCredit, POST as postCredit } from "@/app/api/platform/invoices/credits/route";
-import { GET as platformInvoiceRegister, PATCH as changeInvoiceStatus } from "@/app/api/platform/invoices/route";
+import { GET as platformInvoiceRegister, PATCH as changeInvoiceStatus, POST as postDraftInvoice } from "@/app/api/platform/invoices/route";
 import { receivablesAgingColumns } from "./receivables-aging";
 import { GET as platformAging } from "@/app/api/platform/invoices/aging/route";
 import { GET as overview } from "@/app/api/billing/overview/route";
@@ -1300,6 +1300,37 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       actorUserId: actor.userId, entityId: customerAccountId,
       metadata: { kind: "statement", scope: "page", format: "csv", start: today, end: today, page: 2, transactionCount: 6 },
     }]);
+  });
+
+  it("confirms an exact draft invoice retry without creating another draft or audit event", async () => {
+    const { subscriptionId } = await customer();
+    const input = { subscriptionId, periodStartsAt: month(-1).toISOString(), reason };
+    const create = (draft = input, actor = "reviewer") => postDraftInvoice(req("/api/platform/invoices", actor, draft));
+    expect((await create(input, "viewer")).status).toBe(403);
+    const results = await Promise.all([create(), create()]);
+    expect(results.map(response => response.status).sort()).toEqual([200, 201]);
+    type Draft = { id: string; invoiceNumber: string; status: string; replayed: boolean };
+    const [first, retry] = await Promise.all([
+      data<Draft>(results.find(response => response.status === 201)!, 201),
+      data<Draft>(results.find(response => response.status === 200)!, 200),
+    ]);
+    expect(first).toMatchObject({ status: "DRAFT", replayed: false, invoiceNumber: expect.any(String) });
+    expect(retry).toEqual({ ...first, replayed: true });
+    expect((await create({ ...input, reason: "Changed invoice reason" })).status).toBe(409);
+    expect((await create(input, "proposer")).status).toBe(409);
+    const audit = await db.$queryRaw<{ reason: string }[]>`
+      SELECT "reason" FROM "PlatformAuditEvent"
+      WHERE "entityType"='CommercialInvoice' AND "entityId"=${first.id}::uuid AND "action"='invoice.draft.created'
+    `;
+    expect(audit).toEqual([{ reason }]);
+    await service.transitionInvoice(reviewer, {
+      invoiceId: first.id, action: "ISSUE", expectedStatus: "DRAFT", dueAt: month(2), reason,
+    });
+    expect((await create()).status).toBe(409);
+    expect(await db.$queryRaw<{ id: string; status: string }[]>`
+      SELECT "id","status" FROM "CommercialInvoice"
+      WHERE "subscriptionId"=${subscriptionId}::uuid AND "periodStartsAt"=${month(-1)}
+    `).toEqual([{ id: first.id, status: "ISSUED" }]);
   });
 
   it("confirms an exact invoice issuance retry once and rejects a mismatched request", async () => {
