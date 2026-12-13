@@ -35,6 +35,7 @@ export async function GET(request: NextRequest) {
       customerAccountId: z.string().uuid().optional(),
       subscriptionId: z.string().uuid().optional(),
       invoiceId: z.string().uuid().optional(),
+      status: z.enum(["DRAFT", "ISSUED", "VOIDED"]).optional(),
       bucket: z.enum(receivablesAgingColumns.map(([, , key]) => key)).optional(),
       currency: z.string().regex(/^[A-Z]{3}$/).optional(),
     }).refine(({ bucket, currency, customerAccountId }) => (!bucket && !currency) || (bucket && currency && customerAccountId))
@@ -44,6 +45,7 @@ export async function GET(request: NextRequest) {
         customerAccountId: params.get("customerAccountId") ?? undefined,
         subscriptionId: params.get("subscriptionId") ?? undefined,
         invoiceId: params.get("invoiceId") ?? undefined,
+        status: params.get("status") ?? undefined,
         bucket: params.get("agingBucket") ?? undefined,
         currency: params.get("currency") ?? undefined,
       });

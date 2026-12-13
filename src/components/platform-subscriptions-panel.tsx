@@ -898,8 +898,8 @@ function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging, invoic
   const [unconfirmed,setUnconfirmed] = useState<{
     invoiceId: string; action: "ISSUE" | "VOID"; expectedStatus: "DRAFT" | "ISSUED"; reason: string; dueAt?: string;
   } | null>(null);
-  const [search,setSearch] = useState("");
-  const [applied,setApplied] = useState("");
+  const [filters, setFilters] = useState({ search: "", status: "" });
+  const [applied, setApplied] = useState(filters);
   const [offset,setOffset] = useState(0);
   const [rows,setRows] = useState<InvoiceRegisterRow[]>([]);
   const [more,setMore] = useState(false);
@@ -908,7 +908,7 @@ function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging, invoic
   const [error,setError] = useState("");
   const inFlight = useRef(false);
   const registerSummary = useRef<HTMLElement>(null);
-  const load = useCallback(async (term: string, nextOffset: number, preserveRows = false) => {
+  const load = useCallback(async (queryFilters: { search: string; status: string }, nextOffset: number, preserveRows = false) => {
     if (inFlight.current) return false;
     inFlight.current = true;
     setBusy(true);setError("");setAction(null);setUnconfirmed(null);
@@ -916,19 +916,34 @@ function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging, invoic
       setRows([]);setLoaded(false);setMore(false);
     }
     try {
-      const query = new URLSearchParams({search:term,offset:String(nextOffset)});
+      const query = new URLSearchParams({ search: queryFilters.search });
       const customerAccountId = focusedCustomerId ?? aging?.customerAccountId;
       if (customerAccountId) query.set("customerAccountId", customerAccountId);
       if (invoiceId) query.set("invoiceId", invoiceId);
+      if (queryFilters.status && !invoiceId && !aging) query.set("status", queryFilters.status);
       if (aging) {
         query.set("currency", aging.currency);
         query.set("agingBucket", aging.bucket);
       }
-      const response = await fetch("/api/platform/invoices?" + query.toString(), {credentials:"same-origin",cache:"no-store"});
-      if (!response.ok) throw new Error("Invoice register unavailable.");
-      const body = await response.json();
-      if (!Array.isArray(body.data)) throw new Error("Invoice register unavailable.");
-      setRows(body.data);setMore(body.hasMore === true);setApplied(term);setOffset(nextOffset);setLoaded(true);
+      async function fetchPage(pageOffset: number): Promise<{ data: InvoiceRegisterRow[]; hasMore?: boolean }> {
+        query.set("offset", String(pageOffset));
+        const response = await fetch("/api/platform/invoices?" + query, { credentials: "same-origin", cache: "no-store" });
+        if (!response.ok) throw new Error("Invoice register unavailable.");
+        const body = await response.json();
+        if (!Array.isArray(body.data)) throw new Error("Invoice register unavailable.");
+        return body;
+      }
+      let resultOffset = nextOffset;
+      let page = await fetchPage(resultOffset);
+      if (preserveRows && page.data.length === 0 && resultOffset > 0) {
+        resultOffset = Math.max(0, resultOffset - 50);
+        page = await fetchPage(resultOffset);
+      }
+      setRows(page.data);
+      setMore(page.hasMore === true);
+      setApplied(queryFilters);
+      setOffset(resultOffset);
+      setLoaded(true);
       return true;
     } catch {
       setError(preserveRows ? "Invoice balances could not be refreshed. Refresh the register before recording another change."
@@ -941,7 +956,7 @@ function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging, invoic
   useEffect(() => {
     if (!aging && !invoiceId) return;
     registerSummary.current?.focus();
-    void Promise.resolve().then(() => load("", 0));
+    void Promise.resolve().then(() => load({ search: "", status: "" }, 0));
   }, [aging, invoiceId, load]);
 
   function onRecorded(invoiceNumber: string, message: string) {
@@ -957,14 +972,27 @@ function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging, invoic
       <p>Showing outstanding invoices at the time of retrieval.</p>
       <button type="button" onClick={onClearAging}>Clear aging filter</button>
     </div> : <p>{focusedCustomerId ? "Search invoices for this customer." : "Search invoice numbers, customer names or customer codes."}</p>}
-    <form onSubmit={event => {event.preventDefault();void load(search.trim(),0);}}>
-      {!invoiceId && <label>Search invoices <input value={search} maxLength={120} onChange={event=>setSearch(event.target.value)} /></label>}
+    <form onSubmit={event => {
+      event.preventDefault();
+      void load({ ...filters, search: filters.search.trim() }, 0);
+    }}>
+      {!invoiceId && <label>Search invoices <input value={filters.search} maxLength={120}
+        onChange={event => setFilters({ ...filters, search: event.target.value })} /></label>}
+      {!invoiceId && !aging && <label>Invoice status <select value={filters.status}
+        onChange={event => setFilters({ ...filters, status: event.target.value })}>
+        <option value="">All statuses</option>
+        <option value="DRAFT">Draft</option>
+        <option value="ISSUED">Issued</option>
+        <option value="VOIDED">Voided</option>
+      </select></label>}
       <button type="submit" disabled={busy}>{busy ? "Loading…" : invoiceId ? "Refresh invoice" : "Search / refresh invoices"}</button>
     </form>
     {error && <p role="alert">{error}</p>}
     {notice && <p role="status">{notice}</p>}
     {loaded && <div>
-      {(!invoiceId || rows.length === 0) && <p role="status">{rows.length ? "Showing invoices " + (offset+1) + "–" + (offset+rows.length) : "No matching invoices."}</p>}
+      {(!invoiceId || rows.length === 0) && <p role="status">{rows.length
+        ? `Showing ${applied.status ? applied.status.toLowerCase() + " " : ""}invoices ${offset + 1}–${offset + rows.length}`
+        : `No matching ${applied.status ? applied.status.toLowerCase() + " " : ""}invoices.`}</p>}
       {rows.map(row => {
         const voidBlocker = row.voidDisposition === "PAYMENT_OR_CREDIT_HISTORY" || row.voidDisposition === "ACCOUNTING_REVIEW"
           ? invoiceVoidBlockers[row.voidDisposition]

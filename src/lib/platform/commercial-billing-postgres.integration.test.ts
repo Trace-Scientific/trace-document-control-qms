@@ -1839,6 +1839,12 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(await data(await scopedRegister(`customerAccountId=${other.customerAccountId}&subscriptionId=${subscriptionId}`), 200)).toEqual([]);
     expect((await scopedRegister(`invoiceId=${draft.id}`, "customer-viewer")).status).toBe(403);
     expect((await scopedRegister("invoiceId=invalid")).status).toBe(422);
+    expect((await scopedRegister("status=UNKNOWN")).status).toBe(422);
+    expect(await data(await platformInvoiceRegister(req(registerUrl + "&status=DRAFT", "viewer")), 200))
+      .toMatchObject([{ id: draft.id, status: "DRAFT" }]);
+    expect(await data(await platformInvoiceRegister(req(registerUrl + "&status=ISSUED&currency=USD&agingBucket=CURRENT", "viewer")), 200))
+      .toMatchObject([{ id: usd.id, status: "ISSUED" }]);
+    expect(await data(await platformInvoiceRegister(req(registerUrl + "&status=VOIDED", "viewer")), 200)).toEqual([]);
     const draftSearch = await data<{ id: string; status: string; isOverdue: boolean }[]>(await platformInvoiceRegister(req(
       registerUrl + "&search=" + encodeURIComponent(draft.invoiceNumber), "viewer",
     )), 200);
@@ -2017,6 +2023,8 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
 
     expect(await historyRows("currency=USD&status=OUTSTANDING")).toMatchObject([{ id: usd.id }]);
     expect(await historyRows("currency=USD&status=VOIDED")).toMatchObject([{ id: voided.id }]);
+    expect(await data(await platformInvoiceRegister(req(registerUrl + "&status=VOIDED", "viewer")), 200))
+      .toMatchObject([{ id: voided.id, status: "VOIDED" }]);
 
     const document = (invoiceId: string, actor?: string) => download(req(`/download?kind=invoice&id=${invoiceId}`, actor));
     expect((await document(usd.id, customerAccountId)).status).toBe(200);

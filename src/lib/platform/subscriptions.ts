@@ -429,8 +429,9 @@ export class SubscriptionCatalogService {
 
   async listInvoices(
     context: PlatformAuthorizationContext,
-    { search, offset, customerAccountId, subscriptionId, invoiceId, aging }: {
+    { search, offset, customerAccountId, subscriptionId, invoiceId, status, aging }: {
       search: string; offset: number; customerAccountId?: string; subscriptionId?: string; invoiceId?: string;
+      status?: "DRAFT" | "ISSUED" | "VOIDED";
       aging?: Pick<ReceivablesInvoiceFilter, "currency" | "bucket">;
     },
   ) {
@@ -460,6 +461,7 @@ export class SubscriptionCatalogService {
           ${customerAccountId ? Prisma.sql`AND i."customerAccountId" = ${customerAccountId}::uuid` : Prisma.empty}
           ${subscriptionId ? Prisma.sql`AND i."subscriptionId" = ${subscriptionId}::uuid` : Prisma.empty}
           ${invoiceId ? Prisma.sql`AND i."id" = ${invoiceId}::uuid` : Prisma.empty}
+          ${status ? Prisma.sql`AND i."status" = ${status}` : Prisma.empty}
           ${aging ? Prisma.sql`AND i."currency" = ${aging.currency} AND i."status" = 'ISSUED'` : Prisma.empty}
       ), balances AS (
         SELECT *, "baseAmountCents" - "paidCents" - "creditCents" AS "remainingCents" FROM invoices
