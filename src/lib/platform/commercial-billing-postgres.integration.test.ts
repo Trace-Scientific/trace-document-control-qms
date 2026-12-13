@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { NextRequest, type NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { GET as readAccountingOperations, PATCH as recoverAccountingJob, POST as recordAccountingDecision } from "@/app/api/platform/accounting/quickbooks/operations/route";
 import type { AccountingEvent, AccountingEventCursor } from "./quickbooks-audit-events";
@@ -25,6 +25,7 @@ import { GET as platformInvoiceRegister, PATCH as changeInvoiceStatus, POST as p
 import { receivablesAgingColumns } from "./receivables-aging";
 import { GET as platformAging } from "@/app/api/platform/invoices/aging/route";
 import { GET as overview } from "@/app/api/billing/overview/route";
+import { GET as platformStatement } from "@/app/api/platform/customers/[customerAccountId]/billing-statement/route";
 import { GET as statementPreview } from "@/app/api/billing/statement/route";
 import { GET as listHelpRequests, POST as submitHelpRequest } from "@/app/api/help/support-requests/route";
 import { GET as readHelpIntake } from "@/app/api/platform/support/intake/route";
@@ -82,7 +83,7 @@ function req(path: string, actor?: string, body?: object, method = "POST", reque
   return new NextRequest(origin + path, { headers, ...(body && { method, body: JSON.stringify(body) }) });
 }
 
-async function data<T>(response: NextResponse, status: number): Promise<T> {
+async function data<T>(response: Response, status: number): Promise<T> {
   const body = await response.json();
   expect(response.status, JSON.stringify(body)).toBe(status);
   return body.data;
@@ -1395,6 +1396,71 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       actorUserId: actor.userId, entityId: customerAccountId,
       metadata: { kind: "statement", scope: "page", format: "csv", start: today, end: today, page: 2, transactionCount: 6 },
     }]);
+  });
+
+  it("lets platform billing readers preview and export the selected customer's statement with an export audit", async () => {
+    const { customerAccountId, subscriptionId } = await customer();
+    const other = await customer();
+    const invoice = await service.createDraftInvoice(reviewer, { subscriptionId, periodStartsAt: month(-2), reason });
+    const now = new Date();
+    const today = now.toISOString().slice(0, 10);
+    await service.transitionInvoice(reviewer, {
+      invoiceId: invoice.id, action: "ISSUE", expectedStatus: "DRAFT", dueAt: new Date(now.getTime() + 864000000), reason,
+    });
+    await service.createDraftInvoice(reviewer, { subscriptionId, periodStartsAt: month(-1), reason });
+
+    const range = `start=${today}&end=${today}`;
+    const statement = (actor = "viewer", query = range, id = customerAccountId) => platformStatement(
+      req(`/api/platform/customers/${id}/billing-statement?${query}`, actor),
+      { params: Promise.resolve({ customerAccountId: id }) },
+    );
+    const preview = await statement();
+    expect(preview.status).toBe(200);
+    expect(preview.headers.get("cache-control")).toBe("private, no-store");
+    const { data: platform, currencies } = await preview.json();
+    const client = await data(await statementPreview(req("/statement?" + range, customerAccountId)), 200);
+    expect(platform).toEqual({ ...(client as object), generatedAt: expect.any(String) });
+    expect(platform.transactions).toHaveLength(1);
+    expect(currencies).toEqual(["USD"]);
+    expect(await data(await statement("viewer", range, other.customerAccountId), 200)).toMatchObject({ transactions: [], currencyTotals: [] });
+    expect(await data(await statement("viewer", range + "&currency=EUR"), 200)).toMatchObject({ transactions: [], currencyTotals: [] });
+    expect((await statement("viewer", range, randomUUID())).status).toBe(404);
+    expect((await statement("viewer", range + "&currency=usd")).status).toBe(422);
+    expect((await statement("viewer", range + "&scope=period&format=print")).status).toBe(422);
+    expect((await statement("viewer", range + "&scope=period&format=csv&page=1")).status).toBe(422);
+    expect((await statement("customer-viewer", range + "&format=csv")).status).toBe(403);
+    expect((await statement(customerAccountId, range + "&format=csv")).status).toBe(401);
+
+    const exportAudit = () => db.$queryRaw`
+      SELECT "actorIdentityId", "metadata" FROM "PlatformAuditEvent"
+      WHERE "entityId" = ${customerAccountId}::uuid AND "action" = 'billing.statement.exported'
+    `;
+    expect(await exportAudit()).toEqual([]);
+    const full = await statement("viewer", range + "&scope=period&format=csv&currency=USD");
+    expect(full.status).toBe(200);
+    expect(full.headers.get("content-disposition")).toContain("trace-qms-statement-USD-");
+    const csv = await full.text();
+    expect(csv).toContain(`"Customer","Synthetic lab","Account code","${customerAccountId}"`);
+    expect(csv).toContain('"USD","0","50000","50000"');
+    const print = await statement("viewer", range + "&format=print&page=1");
+    expect(print.status).toBe(200);
+    expect(await print.text()).toContain(customerAccountId);
+    const pdf = await statement("viewer", range + "&format=pdf&page=1");
+    expect(pdf.status).toBe(200);
+    expect(pdf.headers.get("content-type")).toContain("application/pdf");
+    const audits = await exportAudit() as { actorIdentityId: string; metadata: Record<string, unknown> }[];
+    expect(audits).toHaveLength(3);
+    expect(audits).toEqual(expect.arrayContaining([
+      {
+        actorIdentityId: platformActors.get("viewer")!.platformIdentityId,
+        metadata: {
+          start: today, end: today, scope: "period", transactionCount: 1,
+          currency: "USD", format: "csv", sha256: createHash("sha256").update(csv).digest("hex"),
+        },
+      },
+      expect.objectContaining({ metadata: expect.objectContaining({ scope: "page", page: 1, format: "print", transactionCount: 1 }) }),
+      expect.objectContaining({ metadata: expect.objectContaining({ scope: "page", page: 1, format: "pdf", transactionCount: 1 }) }),
+    ]));
   });
 
   it("replaces only the latest voided unissued draft and preserves its invoice lineage", async () => {

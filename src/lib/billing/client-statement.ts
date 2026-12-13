@@ -125,3 +125,35 @@ export async function readClientBillingStatement(
     generatedAt:new Date().toISOString()
   };
 }
+
+export function formatBillingStatement(
+  data: Awaited<ReturnType<typeof readClientBillingStatement>>,
+  scope: "page" | "period",
+  customer?: { displayName: string; accountCode: string },
+) {
+  const { start, end, currency, page } = data;
+  const cents = (value: string) => scope === "period" ? BigInt(value) : value;
+  const prefix = currency ? `trace-qms-statement-${currency}` : "trace-qms-statement";
+  const filename = scope === "period" ? `${prefix}-${start}-to-${end}.csv` : `${prefix}-page-${page}.csv`;
+  const rows = [
+    ["Trace QMS", "Customer statement (cents)"],
+    ...(customer ? [["Customer", customer.displayName, "Account code", customer.accountCode]] : []),
+    ["Start", start, "End", end, ...(scope === "period"
+      ? ["Transactions", data.transactions.length]
+      : ["Page", page, "More pages", data.hasMore ? "Yes" : "No"])],
+    ["Generated", data.generatedAt, "Basis", data.accountingBasis],
+    ...(currency ? [["Currency filter", currency]] : []),
+    ["Currency", "Period opening", "Period closing", "Period change"],
+    ...data.currencyTotals.map(row => [row.currency, cents(row.openingCents), cents(row.closingCents), cents(row.periodChangeCents)]),
+    ["Effective date", "Recorded date", "Invoice", "Currency", "Transaction", "Amount", "Running balance"],
+    ...data.transactions.map(row => [
+      row.effectiveAt, row.recordedAt, row.invoiceNumber, row.currency, row.kind, cents(row.amountCents), cents(row.runningBalanceCents),
+    ]),
+  ];
+  const metadata = {
+    start, end, scope, transactionCount: data.transactions.length,
+    ...(scope === "period" ? {} : { page }),
+    ...(currency ? { currency } : {}),
+  };
+  return { filename, rows, metadata };
+}

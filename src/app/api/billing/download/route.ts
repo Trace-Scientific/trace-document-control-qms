@@ -3,7 +3,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { z, ZodError } from "zod";
 import { documentInput, formatFinancialDocument, readClientFinancialDocument } from "@/lib/billing/client-financial-document";
 import { readClientBillingOverview } from "@/lib/billing/client-overview";
-import { readClientBillingStatement, statementInput, StatementExportLimitExceeded } from "@/lib/billing/client-statement";
+import { formatBillingStatement, readClientBillingStatement, statementInput, StatementExportLimitExceeded } from "@/lib/billing/client-statement";
 import { financialDownload } from "@/lib/billing/financial-download";
 import { ClientBillingAccessDenied, withClientBillingScope } from "@/lib/billing/client-authorization";
 import { AuthenticationRequiredError } from "@/lib/security/authenticated-request";
@@ -73,27 +73,8 @@ export async function GET(request: NextRequest) {
       }
       const statement = statementInput.parse({ start, end, page: input.page, currency: input.currency });
       const data = await readClientBillingStatement(tx, actor.customerAccountId, statement, scope);
-      const cents = (value: string) => scope === "period" ? BigInt(value) : value;
-      const prefix = statement.currency ? `trace-qms-statement-${statement.currency}` : "trace-qms-statement";
-      const filename = scope === "period" ? `${prefix}-${start}-to-${end}.csv` : `${prefix}-page-${statement.page}.csv`;
-      return exportDocument(filename, [
-        ["Trace QMS", "Customer statement (cents)"],
-        ["Start", start, "End", end, ...(scope === "period"
-          ? ["Transactions", data.transactions.length]
-          : ["Page", statement.page, "More pages", data.hasMore ? "Yes" : "No"])],
-        ["Generated", data.generatedAt, "Basis", data.accountingBasis],
-        ...(statement.currency ? [["Currency filter", statement.currency]] : []),
-        ["Currency", "Period opening", "Period closing", "Period change"],
-        ...data.currencyTotals.map(row => [row.currency, cents(row.openingCents), cents(row.closingCents), cents(row.periodChangeCents)]),
-        ["Effective date", "Recorded date", "Invoice", "Currency", "Transaction", "Amount", "Running balance"],
-        ...data.transactions.map(row => [
-          row.effectiveAt, row.recordedAt, row.invoiceNumber, row.currency, row.kind, cents(row.amountCents), cents(row.runningBalanceCents),
-        ]),
-      ], {
-        start, end, scope: scope ?? "page", transactionCount: data.transactions.length,
-        ...(scope === "period" ? {} : { page: statement.page }),
-        ...(statement.currency ? { currency: statement.currency } : {}),
-      });
+      const { filename, rows, metadata } = formatBillingStatement(data, scope ?? "page");
+      return exportDocument(filename, rows, metadata);
     });
   } catch (error) {
     if (error instanceof AuthenticationRequiredError) return NextResponse.json({ error: "Authentication required" }, { status: 401, headers });

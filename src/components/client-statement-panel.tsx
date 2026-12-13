@@ -24,10 +24,16 @@ function decimal(cents: string) {
   return (negative ? "-" : "") + digits.slice(0, -2) + "." + digits.slice(-2);
 }
 
-export function ClientStatementPanel({ currencies, onOpenInvoice }: {
-  currencies: readonly string[];
-  onOpenInvoice: (invoiceId: string, invoiceNumber: string, origin: HTMLButtonElement) => void;
-}) {
+type InvoiceOpener = (invoiceId: string, invoiceNumber: string, origin: HTMLButtonElement) => void;
+type StatementPanelProps =
+  | { currencies: readonly string[]; onOpenInvoice: InvoiceOpener; customerAccountId?: never }
+  | { customerAccountId: string; currencies?: never; onOpenInvoice?: never };
+
+export function ClientStatementPanel({ currencies, onOpenInvoice, customerAccountId }: StatementPanelProps) {
+  const platformEndpoint = customerAccountId
+    ? "/api/platform/customers/" + encodeURIComponent(customerAccountId) + "/billing-statement" : "";
+  const [platformCurrencies, setPlatformCurrencies] = useState<string[]>([]);
+  const availableCurrencies = currencies ?? platformCurrencies;
   const [period, setPeriod] = useState<StatementPeriod>("this-month");
   const [currency, setCurrency] = useState("");
   const [customStart, setCustomStart] = useState("");
@@ -52,17 +58,21 @@ export function ClientStatementPanel({ currencies, onOpenInvoice }: {
     const controller = new AbortController();
     const params = new URLSearchParams({ start: request.start, end: request.end, page: String(request.page) });
     if (request.currency) params.set("currency", request.currency);
-    fetch("/api/billing/statement?" + params, { cache: "no-store", signal: controller.signal })
+    fetch((platformEndpoint || "/api/billing/statement") + "?" + params, { cache: "no-store", signal: controller.signal })
       .then(async response => {
         if (!response.ok) throw Error(response.status === 403 ? "Billing access denied." :
           response.status === 401 ? "Sign in to view statements." :
-            response.status === 400 ? "Select a valid statement period and currency." : "Unable to load the statement.");
-        const { data } = await response.json() as { data: Statement };
-        if (!controller.signal.aborted) setStatement(data);
+            response.status === 400 || response.status === 422 ? "Select a valid statement period and currency." :
+              response.status === 404 ? "Customer account not found." : "Unable to load the statement.");
+        const { data, currencies } = await response.json() as { data: Statement; currencies?: string[] };
+        if (!controller.signal.aborted) {
+          setStatement(data);
+          if (currencies) setPlatformCurrencies(currencies);
+        }
       })
       .catch(problem => { if (!controller.signal.aborted) setError(problem.message); });
     return () => controller.abort();
-  }, [request]);
+  }, [request, platformEndpoint]);
 
   useEffect(() => {
     if (!statement || !focusResult.current) return;
@@ -88,13 +98,15 @@ export function ClientStatementPanel({ currencies, onOpenInvoice }: {
   }
 
   const downloadable = statement ?? request ?? (validRange ? { start, end, currency: currency || null, page: 1 } : null);
-  const download = downloadable ? "/api/billing/download?" + new URLSearchParams({
-    kind: "statement", start: downloadable.start, end: downloadable.end,
+  const download = downloadable ? (platformEndpoint || "/api/billing/download") + "?" + new URLSearchParams({
+    ...(!platformEndpoint ? { kind: "statement" } : {}),
+    start: downloadable.start, end: downloadable.end,
     ...(downloadable.currency ? { currency: downloadable.currency } : {}),
   }) : "";
+  const csvFormat = platformEndpoint ? "&format=csv" : "";
 
   return <section>
-    <h2>Account statements</h2>
+    {!platformEndpoint && <h2>Account statements</h2>}
     <form onSubmit={preview}>
       <label>Statement period <select value={period} onChange={event => {
         setPeriod(event.target.value as StatementPeriod);
@@ -112,10 +124,10 @@ export function ClientStatementPanel({ currencies, onOpenInvoice }: {
           setDateError("");
         }} /></label>
       </> : <span>{start} to {end} (UTC)</span>}
-      {(currencies.length > 0 || currency) && <label>Currency <select value={currency} onChange={event => setCurrency(event.target.value)}>
+      {(availableCurrencies.length > 0 || currency) && <label>Currency <select value={currency} onChange={event => setCurrency(event.target.value)}>
         <option value="">All currencies</option>
-        {currency && !currencies.includes(currency) && <option value={currency}>{currency}</option>}
-        {currencies.map(code => <option key={code} value={code}>{code}</option>)}
+        {currency && !availableCurrencies.includes(currency) && <option value={currency}>{currency}</option>}
+        {availableCurrencies.map(code => <option key={code} value={code}>{code}</option>)}
       </select></label>}
       <button type="submit" disabled={pending}>View statement</button>
     </form>
@@ -145,16 +157,23 @@ export function ClientStatementPanel({ currencies, onOpenInvoice }: {
           <tbody>{statement.transactions.map(transaction => {
             const kind = documentKinds[transaction.kind];
             const documentLabel = kind === "receipt" ? "Payment receipt" : "Credit memo";
+            const platformDocument = "/api/platform/invoices/" + encodeURIComponent(transaction.invoiceId) + "/document";
+            const activityUrl = kind && transaction.documentId
+              ? (platformEndpoint ? platformDocument : "/api/billing/download") + "?" + new URLSearchParams({
+                kind, format: "print", [platformEndpoint ? "documentId" : "id"]: transaction.documentId,
+              }) : null;
             return <tr key={transaction.id}>
               <td><time dateTime={transaction.effectiveAt}>{transaction.effectiveAt.slice(0, 10)}</time></td>
               <th scope="row">
-                <button type="button" className="billing-inline-action" aria-label={`Open invoice ${transaction.invoiceNumber}`}
-                  onClick={event => onOpenInvoice(transaction.invoiceId, transaction.invoiceNumber, event.currentTarget)}>{transaction.invoiceNumber}</button>
+                {onOpenInvoice
+                  ? <button type="button" className="billing-inline-action" aria-label={`Open invoice ${transaction.invoiceNumber}`}
+                    onClick={event => onOpenInvoice(transaction.invoiceId, transaction.invoiceNumber, event.currentTarget)}>{transaction.invoiceNumber}</button>
+                  : <a href={platformDocument + "?format=print"} aria-label={`Print invoice ${transaction.invoiceNumber}`}>{transaction.invoiceNumber}</a>}
               </th>
               <td>{transactionLabels[transaction.kind] ?? transaction.kind}</td><td>{transaction.currency}</td>
               <td>{decimal(transaction.amountCents)}</td><td>{decimal(transaction.runningBalanceCents)}</td>
-              <td>{transaction.documentId && kind ? <a aria-label={`${documentLabel} for invoice ${transaction.invoiceNumber}`}
-                href={"/api/billing/download?" + new URLSearchParams({ kind, format: "print", id: transaction.documentId })}>
+              <td>{activityUrl ? <a aria-label={`${documentLabel} for invoice ${transaction.invoiceNumber}`}
+                href={activityUrl}>
                 {documentLabel}
               </a> : "—"}</td>
             </tr>;
@@ -178,8 +197,8 @@ export function ClientStatementPanel({ currencies, onOpenInvoice }: {
     {downloadable && <details className="workspace-disclosure">
         <summary>Download statement{!statement && ` · ${downloadable.start} to ${downloadable.end} (UTC)`}{downloadable.currency && ` · ${downloadable.currency}`}</summary>
         <div className="workspace-disclosure-content">
-          <p><a href={download + "&scope=period"}>Full statement CSV</a></p>
-          <p>Page {downloadable.page} · <a href={download + "&page=" + downloadable.page}>CSV</a> ·
+          <p><a href={download + "&scope=period" + csvFormat}>Full statement CSV</a></p>
+          <p>Page {downloadable.page} · <a href={download + "&page=" + downloadable.page + csvFormat}>CSV</a> ·
             {" "}<a href={download + "&page=" + downloadable.page + "&format=print"}>Print</a> ·
             {" "}<a href={download + "&page=" + downloadable.page + "&format=pdf"}>PDF</a>
           </p>

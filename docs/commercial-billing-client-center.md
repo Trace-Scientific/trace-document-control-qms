@@ -29,6 +29,12 @@ Approved development scope; not a release or deployment authorization.
 
 In the selected customer’s **Customer billing** workspace, expand **Billing contacts** to see saved recipients and their purposes. The view requires **Subscription read** on an active platform membership and loads only the selected customer’s current contacts. Contact changes remain in the laboratory billing workspace under **Billing contacts**.
 
+## Platform account statements
+
+In the selected account’s **Customer billing** workspace, expand **Account statements**, choose a period, and select **View statement**. The platform uses the same UTC ledger rules as the client statement. After the first preview, narrow the results to any currency recorded on an issued invoice for that account. Invoice and activity links open the corresponding customer documents.
+
+Users with **Subscription read** can download the full period as CSV or the current page as CSV, printable HTML, or PDF. The downloaded statement identifies the customer and account code. Each completed download records the platform actor, account, period, currency filter, transaction count, format, and file digest. The preview creates no export event.
+
 ## Platform receivables exports
 
 In **Subscriptions & entitlements → Accounts receivable aging**, refresh the report and optionally filter by customer or currency before selecting **Export aging CSV**. A customer-focused workspace limits the download to that customer. The server rechecks platform subscription access and generates the CSV using balances at export time. The report uses UTC due dates and separates currencies. If the export exceeds 10,000 customer-currency rows, narrow the filter or open the customer workspace.

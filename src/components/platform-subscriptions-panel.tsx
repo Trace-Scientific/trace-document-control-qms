@@ -11,6 +11,7 @@ import styles from "./platform-administration-shell.module.css";
 import { PlatformCatalogAdministrationPanel } from "./platform-catalog-administration-panel";
 import { PlatformPricingAnalysisPanel } from "./platform-pricing-analysis-panel";
 import { PlatformLicenseEditor } from "./platform-license-editor";
+import { ClientStatementPanel } from "./client-statement-panel";
 import { PlatformBillingContacts } from "./platform-billing-contacts";
 import { PlatformCapacityEditor } from "./platform-capacity-editor";
 import { InvoiceLedgerHistorySearch, useInvoiceLedgerHistory } from "./platform-invoice-ledger-history";
@@ -83,6 +84,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
       setInspectionError(error instanceof Error ? error.message : "Inspection failed.");
     } finally { setInspecting(false); }
   }
+  const [statementOpened, setStatementOpened] = useState(false);
   const [scheduleInvoice, setScheduleInvoice] = useState<{ id: string; visit: number } | null>(null);
   const billingReceivablesDisclosure = useRef<HTMLDetailsElement>(null);
   const scheduleInvoiceOrigin = useRef<{ trigger: HTMLButtonElement; refresh: () => void }>(null);
@@ -418,6 +420,14 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
     {focusedCustomerId && <article className={styles.card}>
       <h3>Customer billing</h3>
       <PlatformBillingContacts key={focusedCustomerId} customerAccountId={focusedCustomerId} />
+      <details className="workspace-disclosure" onToggle={event => {
+        if (event.currentTarget.open) setStatementOpened(true);
+      }}>
+        <summary>Account statements</summary>
+        {statementOpened && <div className="workspace-disclosure-content">
+          <ClientStatementPanel key={focusedCustomerId} customerAccountId={focusedCustomerId} />
+        </div>}
+      </details>
       <CustomerBillingDashboard key={`billing-dashboard:${focusedCustomerId}`} customers={customers.filter(customer => customer.id === focusedCustomerId)} focusedCustomerId={focusedCustomerId} />
       <PlatformReceivablesWorkspace key={`receivables:${focusedCustomerId}`} canManage={canManage} focusedCustomerId={focusedCustomerId}
         scheduleInvoice={scheduleInvoice} onCloseScheduleInvoice={closeScheduleInvoice} />
