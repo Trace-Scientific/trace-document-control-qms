@@ -1956,6 +1956,38 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     ]));
     const otherStatement = await data<{ transactions: unknown[] }>(await statementPreview(req(statementPath, other.customerAccountId)), 200);
     expect(otherStatement.transactions).toEqual([]);
+    const euroStatement = await data(await statementPreview(req(statementPath + "&currency=EUR", customerAccountId)), 200);
+    expect(euroStatement).toMatchObject({
+      currency: "EUR", transactions: [], hasMore: false,
+      currencyTotals: [{ currency: "EUR", openingCents: "20000", closingCents: "20000", periodChangeCents: "0" }],
+    });
+    const dollarStatement = await data<{ currencyTotals: { currency: string }[]; transactions: { currency: string }[] }>(
+      await statementPreview(req(statementPath + "&currency=USD", customerAccountId)), 200,
+    );
+    expect(dollarStatement.currencyTotals.map(row => row.currency)).toEqual(["USD"]);
+    expect(dollarStatement.transactions.map(row => row.currency)).toEqual(Array(statement.transactions.length).fill("USD"));
+    const privateEuro = await data(await statementPreview(req(statementPath + "&currency=EUR", other.customerAccountId)), 200);
+    expect(privateEuro).toMatchObject({ currencyTotals: [], transactions: [] });
+    expect((await statementPreview(req(statementPath + "&currency=eur", customerAccountId))).status).toBe(400);
+
+    const statementDownload = `/download?kind=statement&start=${receivedDay}&end=${followingDay}&currency=EUR`;
+    const euroCsv = await download(req(statementDownload + "&scope=period", customerAccountId));
+    expect(euroCsv.status).toBe(200);
+    expect(euroCsv.headers.get("content-disposition")).toContain("trace-qms-statement-EUR-");
+    const statementCsv = await euroCsv.text();
+    expect(statementCsv).toContain('"Currency filter","EUR"');
+    expect(statementCsv).toContain('"EUR","20000","20000","0"');
+    expect(statementCsv).not.toContain('"USD"');
+    const euroPrint = await download(req(statementDownload + "&format=print&page=1", customerAccountId));
+    expect(euroPrint.status).toBe(200);
+    expect(await euroPrint.text()).toContain("<td>Currency filter</td><td>EUR</td>");
+    const euroPdf = await download(req(statementDownload + "&format=pdf&page=1", customerAccountId));
+    expect(euroPdf.status).toBe(200);
+    expect(euroPdf.headers.get("content-type")).toBe("application/pdf");
+    const { organizationId: statementOrg } = labActors.get(customerAccountId)!;
+    expect(await db.auditEvent.findMany({
+      where: { organizationId: statementOrg, action: "BILLING_STATEMENT_EXPORTED_CSV" },
+    })).toMatchObject([{ metadata: { currency: "EUR", scope: "period", transactionCount: 0 } }]);
 
     expect(await invoiceActivity("PAYMENTS")).toMatchObject([{
       id: payment.id, amountCents: 11000, netAmountCents: 0, method: "ACH", reversedAt: expect.any(String),
@@ -2074,7 +2106,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const exports = await db.auditEvent.findMany({
       where: { organizationId: actor.organizationId, action: "BILLING_DOCUMENT_EXPORTED" },
     });
-    expect(exports).toHaveLength(7);
+    expect(exports).toHaveLength(9);
     expect(exports.every(event => event.actorUserId === actor.userId && event.entityId === customerAccountId)).toBe(true);
     expect(exports.map(event => event.metadata)).toEqual(expect.arrayContaining([
       { kind: "invoice", format: "csv", documentId: usd.id },
@@ -2084,6 +2116,8 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       { kind: "credit", format: "csv", documentId: credit.id },
       { kind: "credit", format: "print", documentId: credit.id },
       { kind: "credit", format: "pdf", documentId: credit.id },
+      { kind: "statement", format: "print", currency: "EUR", start: receivedDay, end: followingDay, scope: "page", page: 1, transactionCount: 0 },
+      { kind: "statement", format: "pdf", currency: "EUR", start: receivedDay, end: followingDay, scope: "page", page: 1, transactionCount: 0 },
     ]));
   });
 });

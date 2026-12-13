@@ -13,6 +13,7 @@ export class StatementExportLimitExceeded extends Error {}
 export const statementInput = z.object({
   start: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   end: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  currency: z.string().regex(/^[A-Z]{3}$/).optional(),
   page: z.coerce.number().int().min(1).max(maxPages).default(1),
 }).strict().superRefine((value, ctx) => {
   const start = Date.parse(value.start + "T00:00:00.000Z");
@@ -39,8 +40,9 @@ type StatementRow = {
 // Historical statements are effective-date based and include events recorded by
 // the time the statement is generated (not a prior knowledge-cutoff replay).
 // Reversals never retroactively erase earlier effective-date transactions.
-function ledgerEvents(customerId:string) {
-  const account=Prisma.sql`i."customerAccountId"=${customerId}::uuid`;
+function ledgerEvents(customerId: string, currency?: string) {
+  const account = Prisma.sql`i."customerAccountId"=${customerId}::uuid
+    ${currency ? Prisma.sql`AND i."currency"=${currency}` : Prisma.empty}`;
   return Prisma.sql`
     SELECT i."id"::text AS "invoiceId",i."invoiceNumber"::text AS "invoiceNumber",
       ('ISSUE:'||i."id"::text) AS id,i."currency",'INVOICE_ISSUED'::text AS kind,
@@ -92,7 +94,7 @@ export async function readClientBillingStatement(
   const endExclusive=new Date(Date.parse(v.end+"T00:00:00.000Z")+86400000);
   const limit = scope === "period" ? maxExportTransactions : pageSize;
   const offset = scope === "period" ? 0 : (v.page - 1) * pageSize;
-  const events=ledgerEvents(customerAccountId);
+  const events=ledgerEvents(customerAccountId, v.currency);
   const totals=await tx.$queryRaw<TotalsRow[]>(Prisma.sql`
     WITH events AS (${events})
     SELECT "currency",
@@ -116,7 +118,7 @@ export async function readClientBillingStatement(
   `);
   if (scope === "period" && rows.length > limit) throw new StatementExportLimitExceeded();
   return {
-    start:v.start,end:v.end,page:v.page,hasMore:rows.length>limit,
+    start:v.start,end:v.end,currency:v.currency ?? null,page:v.page,hasMore:rows.length>limit,
     currencyTotals:totals,transactions:rows.slice(0,limit),
     accountingBasis:"EFFECTIVE_DATE_UTC",
     recordedDatePolicy:"CURRENTLY_RECORDED_EVENTS",

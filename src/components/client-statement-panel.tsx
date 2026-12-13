@@ -9,7 +9,7 @@ type Transaction = StatementResult["transactions"][number];
 type Statement = Omit<StatementResult, "transactions"> & {
   transactions: (Omit<Transaction, "effectiveAt" | "recordedAt"> & { effectiveAt: string; recordedAt: string })[];
 };
-type StatementRequest = { start: string; end: string; page: number };
+type StatementRequest = { start: string; end: string; currency: string | null; page: number };
 const transactionLabels: Record<string, string> = {
   INVOICE_ISSUED: "Invoice issued", INVOICE_VOIDED: "Invoice voided", PAYMENT: "Payment",
   PAYMENT_REVERSAL: "Payment reversal", CREDIT: "Credit", CREDIT_REVERSAL: "Credit reversal",
@@ -24,10 +24,12 @@ function decimal(cents: string) {
   return (negative ? "-" : "") + digits.slice(0, -2) + "." + digits.slice(-2);
 }
 
-export function ClientStatementPanel({ onOpenInvoice }: {
+export function ClientStatementPanel({ currencies, onOpenInvoice }: {
+  currencies: readonly string[];
   onOpenInvoice: (invoiceId: string, invoiceNumber: string, origin: HTMLButtonElement) => void;
 }) {
   const [period, setPeriod] = useState<StatementPeriod>("this-month");
+  const [currency, setCurrency] = useState("");
   const [customStart, setCustomStart] = useState("");
   const [customEnd, setCustomEnd] = useState("");
   const [request, setRequest] = useState<StatementRequest | null>(null);
@@ -49,11 +51,12 @@ export function ClientStatementPanel({ onOpenInvoice }: {
     if (!request) return;
     const controller = new AbortController();
     const params = new URLSearchParams({ start: request.start, end: request.end, page: String(request.page) });
+    if (request.currency) params.set("currency", request.currency);
     fetch("/api/billing/statement?" + params, { cache: "no-store", signal: controller.signal })
       .then(async response => {
         if (!response.ok) throw Error(response.status === 403 ? "Billing access denied." :
           response.status === 401 ? "Sign in to view statements." :
-            response.status === 400 ? "Select a valid statement date range." : "Unable to load the statement.");
+            response.status === 400 ? "Select a valid statement period and currency." : "Unable to load the statement.");
         const { data } = await response.json() as { data: Statement };
         if (!controller.signal.aborted) setStatement(data);
       })
@@ -81,12 +84,13 @@ export function ClientStatementPanel({ onOpenInvoice }: {
       return;
     }
     setDateError("");
-    load({ start, end, page: 1 });
+    load({ start, end, currency: currency || null, page: 1 });
   }
 
-  const downloadable = statement ?? request ?? (validRange ? { start, end, page: 1 } : null);
+  const downloadable = statement ?? request ?? (validRange ? { start, end, currency: currency || null, page: 1 } : null);
   const download = downloadable ? "/api/billing/download?" + new URLSearchParams({
     kind: "statement", start: downloadable.start, end: downloadable.end,
+    ...(downloadable.currency ? { currency: downloadable.currency } : {}),
   }) : "";
 
   return <section>
@@ -108,6 +112,11 @@ export function ClientStatementPanel({ onOpenInvoice }: {
           setDateError("");
         }} /></label>
       </> : <span>{start} to {end} (UTC)</span>}
+      {(currencies.length > 0 || currency) && <label>Currency <select value={currency} onChange={event => setCurrency(event.target.value)}>
+        <option value="">All currencies</option>
+        {currency && !currencies.includes(currency) && <option value={currency}>{currency}</option>}
+        {currencies.map(code => <option key={code} value={code}>{code}</option>)}
+      </select></label>}
       <button type="submit" disabled={pending}>View statement</button>
     </form>
     {dateError && <p role="alert">{dateError}</p>}
@@ -115,7 +124,7 @@ export function ClientStatementPanel({ onOpenInvoice }: {
     {error && <p role="alert">{error}</p>}
     {error && request && <button type="button" onClick={() => load({ ...request })}>Retry statement</button>}
     {statement && <>
-      <h3 tabIndex={-1} ref={resultHeading}>Statement for {statement.start} to {statement.end} (UTC)</h3>
+      <h3 tabIndex={-1} ref={resultHeading}>Statement for {statement.start} to {statement.end} (UTC){statement.currency && ` · ${statement.currency}`}</h3>
       {statement.currencyTotals.length > 0 && <div className="table-wrap">
         <table>
           <caption>Balances for the statement period</caption>
@@ -155,19 +164,19 @@ export function ClientStatementPanel({ onOpenInvoice }: {
         <button type="button" disabled={statement.page === 1}
           onClick={() => {
             focusResult.current = true;
-            load({ start: statement.start, end: statement.end, page: statement.page - 1 });
+            load({ start: statement.start, end: statement.end, currency: statement.currency, page: statement.page - 1 });
           }}>Previous</button>
         <p>Page {statement.page}</p>
         <button type="button" disabled={!statement.hasMore || statement.page >= 100}
           onClick={() => {
             focusResult.current = true;
-            load({ start: statement.start, end: statement.end, page: statement.page + 1 });
+            load({ start: statement.start, end: statement.end, currency: statement.currency, page: statement.page + 1 });
           }}>Next</button>
       </nav>}
       {statement.hasMore && statement.page === 100 && <p>Select a shorter date range to view the remaining transactions.</p>}
     </>}
     {downloadable && <details className="workspace-disclosure">
-        <summary>Download statement{!statement && ` · ${downloadable.start} to ${downloadable.end} (UTC)`}</summary>
+        <summary>Download statement{!statement && ` · ${downloadable.start} to ${downloadable.end} (UTC)`}{downloadable.currency && ` · ${downloadable.currency}`}</summary>
         <div className="workspace-disclosure-content">
           <p><a href={download + "&scope=period"}>Full statement CSV</a></p>
           <p>Page {downloadable.page} · <a href={download + "&page=" + downloadable.page}>CSV</a> ·

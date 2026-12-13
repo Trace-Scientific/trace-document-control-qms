@@ -19,7 +19,7 @@ const inputSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("aging") }).strict(),
   z.object({
     kind: z.literal("statement"), start: z.string(), end: z.string(),
-    page: z.string().optional(), scope: z.literal("period").optional(),
+    page: z.string().optional(), currency: z.string().optional(), scope: z.literal("period").optional(),
   }).strict(),
 ]);
 
@@ -94,16 +94,18 @@ export async function GET(request: NextRequest) {
       if (scope === "period" && (format !== "csv" || input.page !== undefined)) {
         return NextResponse.json({ error: "Full statement downloads use CSV without a page number" }, { status: 400, headers });
       }
-      const statement = statementInput.parse({ start, end, page: input.page });
+      const statement = statementInput.parse({ start, end, page: input.page, currency: input.currency });
       const data = await readClientBillingStatement(tx, actor.customerAccountId, statement, scope);
       const cents = (value: string) => scope === "period" ? BigInt(value) : value;
-      const filename = scope === "period" ? `trace-qms-statement-${start}-to-${end}.csv` : `trace-qms-statement-page-${statement.page}.csv`;
+      const prefix = statement.currency ? `trace-qms-statement-${statement.currency}` : "trace-qms-statement";
+      const filename = scope === "period" ? `${prefix}-${start}-to-${end}.csv` : `${prefix}-page-${statement.page}.csv`;
       return exportDocument(filename, [
         ["Trace QMS", "Customer statement (cents)"],
         ["Start", start, "End", end, ...(scope === "period"
           ? ["Transactions", data.transactions.length]
           : ["Page", statement.page, "More pages", data.hasMore ? "Yes" : "No"])],
         ["Generated", data.generatedAt, "Basis", data.accountingBasis],
+        ...(statement.currency ? [["Currency filter", statement.currency]] : []),
         ["Currency", "Period opening", "Period closing", "Period change"],
         ...data.currencyTotals.map(row => [row.currency, cents(row.openingCents), cents(row.closingCents), cents(row.periodChangeCents)]),
         ["Effective date", "Recorded date", "Invoice", "Currency", "Transaction", "Amount", "Running balance"],
@@ -113,6 +115,7 @@ export async function GET(request: NextRequest) {
       ], {
         start, end, scope: scope ?? "page", transactionCount: data.transactions.length,
         ...(scope === "period" ? {} : { page: statement.page }),
+        ...(statement.currency ? { currency: statement.currency } : {}),
       });
     });
   } catch (error) {

@@ -12,7 +12,7 @@ export async function GET(request:NextRequest) {
   } catch(error) {
     if(error instanceof AuthenticationRequiredError)return NextResponse.json({error:"Authentication required"},{status:401,headers});
     if(error instanceof ClientBillingAccessDenied)return NextResponse.json({error:"Billing access denied"},{status:403,headers});
-    if(error instanceof ZodError)return NextResponse.json({error:"Invalid statement date range"},{status:400,headers});
+    if(error instanceof ZodError)return NextResponse.json({error:"Invalid statement date range or currency"},{status:400,headers});
     return NextResponse.json({error:"Billing statement unavailable"},{status:500,headers});
   }
 }

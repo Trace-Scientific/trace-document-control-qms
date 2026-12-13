@@ -467,7 +467,7 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
        </>}
      </div>
      <div id="billing-panel-statements" hidden={section !== "statements" || selectedInvoice !== null}>
-       {opened.includes("statements") && <ClientStatementPanel onOpenInvoice={openInvoice} />}
+       {opened.includes("statements") && <ClientStatementPanel currencies={historyCurrencies} onOpenInvoice={openInvoice} />}
      </div>
      <div id="billing-panel-subscription" hidden={section !== "subscription"}>
        {opened.includes("subscription") && <ClientSubscriptionPanel />}
