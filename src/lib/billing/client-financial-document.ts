@@ -1,4 +1,4 @@
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { z } from "zod";
 
 export const documentInput=z.object({
@@ -6,18 +6,36 @@ export const documentInput=z.object({
  id:z.string().uuid()
 }).strict();
 
-export const invoiceDocumentFilename = "trace-qms-invoice.csv";
+const documentTemplates = {
+  invoice: {
+    title: "Invoice", filename: "trace-qms-invoice.csv",
+    fields: ["customerName", "invoiceNumber", "currency", "invoiceCents", "status", "issuedAt", "dueAt",
+      "voidedAt", "periodStartsAt", "periodEndsAt", "outstandingCents"].map(key => [key, key]),
+  },
+  receipt: {
+    title: "Payment receipt", filename: "trace-qms-receipt.csv",
+    fields: ["customerName", "invoiceNumber", "currency", "paymentCents", "receivedAt", "method", "reversedAt"].map(key => [key, key]),
+  },
+  credit: {
+    title: "Credit memo", filename: "trace-qms-credit-memo.csv",
+    fields: [
+      ["Customer", "customerName"], ["Invoice", "invoiceNumber"], ["Credit memo ID", "creditId"],
+      ["Currency", "currency"], ["Original credit (cents)", "creditCents"], ["Status", "status"],
+      ["Net applied credit (cents)", "netAppliedCents"], ["Applied at (UTC)", "appliedAt"], ["Reversed at (UTC)", "reversedAt"],
+    ],
+  },
+};
 
-export function invoiceDocumentRows(data: Record<string, unknown>) {
- const fields = [
-  "customerName", "invoiceNumber", "currency", "invoiceCents", "status", "issuedAt", "dueAt",
-  "voidedAt", "periodStartsAt", "periodEndsAt", "outstandingCents",
- ];
- return [["Trace QMS", "Invoice"], ["Field", "Value"], ...fields.map(key => [key, data[key]])];
+export function formatFinancialDocument(kind: z.infer<typeof documentInput>["kind"], data: Record<string, unknown>) {
+ const { title, filename, fields } = documentTemplates[kind];
+ return { filename, rows: [["Trace QMS", title], ["Field", "Value"], ...fields.map(([label, key]) => [label, data[key]])] };
 }
 
-export async function readClientFinancialDocument(tx: Prisma.TransactionClient, customerAccountId: string, input: z.infer<typeof documentInput>) {
+export async function readClientFinancialDocument(
+ tx: Prisma.TransactionClient, customerAccountId: string, input: z.infer<typeof documentInput>, invoiceId?: string,
+) {
  const v = documentInput.parse(input);
+ const invoiceScope = invoiceId ? Prisma.sql`AND i."id"=${invoiceId}::uuid` : Prisma.empty;
  if(v.kind==="invoice"){
  const rows=await tx.$queryRaw<Array<Record<string,unknown>>>`
  SELECT i."invoiceNumber"::text AS "invoiceNumber",ca."displayName" AS "customerName",
@@ -26,7 +44,7 @@ export async function readClientFinancialDocument(tx: Prisma.TransactionClient, 
  CASE WHEN i."status"='VOIDED' THEN '0' ELSE commercial_invoice_remaining(i."id")::text END AS "outstandingCents"
  FROM "CommercialInvoice" i JOIN "CustomerAccount" ca ON ca."id"=i."customerAccountId"
  WHERE i."customerAccountId"=${customerAccountId}::uuid AND i."id"=${v.id}::uuid
- AND i."issuedAt" IS NOT NULL AND i."status" IN ('ISSUED','VOIDED')
+ AND i."issuedAt" IS NOT NULL AND i."status" IN ('ISSUED','VOIDED') ${invoiceScope}
  `;
  return rows[0]??null;
  }
@@ -42,7 +60,7 @@ export async function readClientFinancialDocument(tx: Prisma.TransactionClient, 
      JOIN "CustomerAccount" ca ON ca."id"=i."customerAccountId"
      LEFT JOIN "CommercialCreditReversal" r ON r."creditId"=c."id"
      WHERE i."customerAccountId"=${customerAccountId}::uuid AND c."id"=${v.id}::uuid
-       AND i."issuedAt" IS NOT NULL AND i."status" IN ('ISSUED','VOIDED')
+       AND i."issuedAt" IS NOT NULL AND i."status" IN ('ISSUED','VOIDED') ${invoiceScope}
    `;
    return credit ?? null;
  }
@@ -54,7 +72,7 @@ export async function readClientFinancialDocument(tx: Prisma.TransactionClient, 
  JOIN "CustomerAccount" ca ON ca."id"=i."customerAccountId"
  LEFT JOIN "CommercialPaymentReversal" r ON r."paymentId"=p."id"
  WHERE i."customerAccountId"=${customerAccountId}::uuid AND p."id"=${v.id}::uuid
- AND i."issuedAt" IS NOT NULL AND i."status" IN ('ISSUED','VOIDED')
+ AND i."issuedAt" IS NOT NULL AND i."status" IN ('ISSUED','VOIDED') ${invoiceScope}
  `;
  return rows[0]??null;
 }

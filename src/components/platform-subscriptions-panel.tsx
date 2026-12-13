@@ -1043,12 +1043,8 @@ function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging, invoic
         {row.dueAt && <p>Payment due {row.dueAt.slice(0, 10)} UTC{row.isOverdue ? " · Overdue" : ""}</p>}
         {row.voidedAt && <p>Voided: {row.voidedAt}</p>}
         {row.replacesInvoiceNumber && <p>Replaces voided draft {row.replacesInvoiceNumber}.</p>}
-        {row.issuedAt && <details>
-          <summary aria-label={`Downloads for invoice ${row.invoiceNumber}`}>Invoice downloads</summary>
-          <p><a href={`/api/platform/invoices/${row.id}/document`}>CSV</a>
-            {" · "}<a href={`/api/platform/invoices/${row.id}/document?format=print`}>Print</a>
-            {" · "}<a href={`/api/platform/invoices/${row.id}/document?format=pdf`}>PDF</a></p>
-        </details>}
+        {row.issuedAt && <PlatformInvoiceDownloads invoiceId={row.id} label="Invoice downloads"
+          accessibleLabel={`Downloads for invoice ${row.invoiceNumber}`} />}
         {canManage && (row.status === "DRAFT" || row.status === "ISSUED") && (action?.id === row.id ?
           <form onSubmit={async event => {
             event.preventDefault();
@@ -1105,6 +1101,23 @@ function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging, invoic
   </details>;
 }
 
+function PlatformInvoiceDownloads({ invoiceId, activity, label, accessibleLabel }: {
+  invoiceId: string;
+  activity?: { kind: "receipt" | "credit"; documentId: string };
+  label: string;
+  accessibleLabel: string;
+}) {
+  function href(format: "csv" | "print" | "pdf") {
+    const params = new URLSearchParams(activity);
+    if (format !== "csv") params.set("format", format);
+    return `/api/platform/invoices/${invoiceId}/document${params.size ? "?" + params : ""}`;
+  }
+  return <details>
+    <summary aria-label={accessibleLabel}>{label}</summary>
+    <p><a href={href("csv")}>CSV</a> · <a href={href("print")}>Print</a> · <a href={href("pdf")}>PDF</a></p>
+  </details>;
+}
+
 function InvoicePaymentPanel({row,canManage,onRecorded}:{row:InvoiceRegisterRow;canManage:boolean;onRecorded:(message:string)=>Promise<boolean>}) {
   const [message,setMessage] = useState("");
   const [reverseId,setReverseId] = useState<string|null>(null);
@@ -1129,6 +1142,8 @@ function InvoicePaymentPanel({row,canManage,onRecorded}:{row:InvoiceRegisterRow;
       <p role="status">{history.rows.length === 0 ? "No matching payments." : `Payments loaded ${history.rows.length}`}</p>
       {history.rows.map(payment=><div key={payment.id}>
       <p>{payment.receivedAt} · {money(row.currency,payment.amountCents)} · {payment.method} · {payment.reference} · {payment.reversedAt ? "Reversed " + payment.reversedAt : "Recorded"}</p>
+      <PlatformInvoiceDownloads invoiceId={row.id} activity={{ kind: "receipt", documentId: payment.id }}
+        label="Receipt downloads" accessibleLabel={`Receipt downloads for payment ${payment.reference}`} />
       {payment.reversalReason && <p>Reversal reason {payment.reversalReason}</p>}
       {payment.providerManaged && <p>Linked to QuickBooks · accounting review required for corrections.</p>}
       {canManage && row.status==="ISSUED" && !payment.reversedAt && !payment.providerManaged && (reverseId===payment.id ?
@@ -1217,6 +1232,8 @@ function InvoiceCreditPanel({row,canManage,onRecorded}:{row:InvoiceRegisterRow;c
       <p role="status">{history.rows.length === 0 ? "No matching credits." : `Credits loaded ${history.rows.length}`}</p>
       {history.rows.map(credit=><div key={credit.id}>
       <p>{credit.createdAt} · {money(row.currency,credit.amountCents)} · {credit.reference} · {credit.reason}</p>
+      <PlatformInvoiceDownloads invoiceId={row.id} activity={{ kind: "credit", documentId: credit.id }}
+        label="Credit memo downloads" accessibleLabel={`Credit memo downloads for credit ${credit.reference}`} />
       {credit.providerManaged && <p>Linked to QuickBooks · accounting review required for corrections.</p>}
       {credit.reversedAt ? <p>Reversed {credit.reversedAt} · {credit.reversalReason}</p> : canManage && row.status==="ISSUED" && !credit.providerManaged && (reverseId===credit.id ?
         <form onSubmit={async event=>{

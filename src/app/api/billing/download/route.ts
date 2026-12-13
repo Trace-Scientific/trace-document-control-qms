@@ -1,7 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { NextResponse, type NextRequest } from "next/server";
 import { z, ZodError } from "zod";
-import { documentInput, invoiceDocumentFilename, invoiceDocumentRows, readClientFinancialDocument } from "@/lib/billing/client-financial-document";
+import { documentInput, formatFinancialDocument, readClientFinancialDocument } from "@/lib/billing/client-financial-document";
 import { readClientBillingOverview } from "@/lib/billing/client-overview";
 import { readClientBillingStatement, statementInput, StatementExportLimitExceeded } from "@/lib/billing/client-statement";
 import { financialDownload } from "@/lib/billing/financial-download";
@@ -22,21 +22,6 @@ const inputSchema = z.discriminatedUnion("kind", [
     page: z.string().optional(), currency: z.string().optional(), scope: z.literal("period").optional(),
   }).strict(),
 ]);
-
-const documentTemplates = {
-  receipt: {
-    title: "Payment receipt", filename: "trace-qms-receipt.csv",
-    fields: ["customerName", "invoiceNumber", "currency", "paymentCents", "receivedAt", "method", "reversedAt"].map(key => [key, key]),
-  },
-  credit: {
-    title: "Credit memo", filename: "trace-qms-credit-memo.csv",
-    fields: [
-      ["Customer", "customerName"], ["Invoice", "invoiceNumber"], ["Credit memo ID", "creditId"],
-      ["Currency", "currency"], ["Original credit (cents)", "creditCents"], ["Status", "status"],
-      ["Net applied credit (cents)", "netAppliedCents"], ["Applied at (UTC)", "appliedAt"], ["Reversed at (UTC)", "reversedAt"],
-    ],
-  },
-};
 
 export async function GET(request: NextRequest) {
   const headers = { "Cache-Control": "private, no-store" };
@@ -66,14 +51,8 @@ export async function GET(request: NextRequest) {
       if (input.kind === "invoice" || input.kind === "receipt" || input.kind === "credit") {
         const data = await readClientFinancialDocument(tx, actor.customerAccountId, input);
         if (!data) return NextResponse.json({ error: "Document not found" }, { status: 404, headers });
-        if (input.kind === "invoice") {
-          return exportDocument(invoiceDocumentFilename, invoiceDocumentRows(data), { documentId: input.id });
-        }
-        const { title, filename, fields } = documentTemplates[input.kind];
-        return exportDocument(filename, [
-          ["Trace QMS", title], ["Field", "Value"],
-          ...fields.map(([label, key]) => [label, data[key]]),
-        ], { documentId: input.id });
+        const { filename, rows } = formatFinancialDocument(input.kind, data);
+        return exportDocument(filename, rows, { documentId: input.id });
       }
 
       if (input.kind === "aging") {

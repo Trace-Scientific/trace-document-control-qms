@@ -2149,12 +2149,29 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const platformPdf = await platformDocument(usd.id, "viewer", "pdf");
     expect(platformPdf.headers.get("content-type")).toBe("application/pdf");
     const pdfDigest = createHash("sha256").update(new Uint8Array(await platformPdf.arrayBuffer())).digest("hex");
+    const activityDocument = (invoiceId: string, kind: string, documentId: string, format = "csv") => platformInvoiceDocument(
+      req(`/api/platform/invoices/${invoiceId}/document?` + new URLSearchParams({ kind, documentId, format }), "viewer"),
+      { params: Promise.resolve({ invoiceId }) },
+    );
+    expect((await activityDocument(eur, "receipt", payment.id)).status).toBe(404);
+    expect((await activityDocument(otherInvoice.id, "credit", credit.id)).status).toBe(404);
+    expect((await activityDocument(usd.id, "receipt", credit.id)).status).toBe(404);
+    expect((await activityDocument(usd.id, "invoice", credit.id)).status).toBe(422);
+    const platformReceipt = await activityDocument(usd.id, "receipt", payment.id, "pdf");
+    expect(platformReceipt.status).toBe(200);
+    const receiptDigest = createHash("sha256").update(new Uint8Array(await platformReceipt.arrayBuffer())).digest("hex");
+    const platformMemo = await activityDocument(usd.id, "credit", credit.id);
+    expect(platformMemo.status).toBe(200);
+    const memoCsv = await platformMemo.text();
+    expect(memoCsv).toContain('"Status","Reversed"');
+    expect(memoCsv).toContain('"Net applied credit (cents)","0"');
     expect((await document(usd.id, other.customerAccountId)).status).toBe(404);
     expect((await document(usd.id)).status).toBe(401);
     expect((await document(draft.id, customerAccountId)).status).toBe(404);
     const receipt = await download(req(`/download?kind=receipt&id=${payment.id}&format=pdf`, customerAccountId));
     expect(receipt.status).toBe(200);
     expect(receipt.headers.get("content-type")).toBe("application/pdf");
+    expect(createHash("sha256").update(new Uint8Array(await receipt.arrayBuffer())).digest("hex")).toBe(receiptDigest);
     const agingPrint = await download(req("/download?kind=aging&format=print", customerAccountId));
     expect(agingPrint.status).toBe(200);
     expect(agingPrint.headers.get("content-type")).toContain("text/html");
@@ -2170,7 +2187,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       SELECT "actorIdentityId","entityId","metadata" FROM "PlatformAuditEvent"
       WHERE "action"='invoice.document.exported' AND "entityId" IN (${usd.id}::uuid,${voided.id}::uuid)
     `;
-    expect(platformDocumentAudit).toHaveLength(3);
+    expect(platformDocumentAudit).toHaveLength(5);
     expect(platformDocumentAudit.every(event => event.actorIdentityId === viewer.platformIdentityId)).toBe(true);
     expect(platformDocumentAudit).toEqual(expect.arrayContaining([
       expect.objectContaining({ entityId: usd.id, metadata: {
@@ -2178,6 +2195,13 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       } }),
       expect.objectContaining({ entityId: usd.id, metadata: { customerAccountId, format: "pdf", sha256: pdfDigest } }),
       expect.objectContaining({ entityId: voided.id, metadata: { customerAccountId, format: "print", sha256: expect.any(String) } }),
+      expect.objectContaining({ entityId: usd.id, metadata: {
+        customerAccountId, format: "pdf", kind: "receipt", documentId: payment.id, sha256: receiptDigest,
+      } }),
+      expect.objectContaining({ entityId: usd.id, metadata: {
+        customerAccountId, format: "csv", kind: "credit", documentId: credit.id,
+        sha256: createHash("sha256").update(memoCsv).digest("hex"),
+      } }),
     ]));
 
     const otherActor = labActors.get(other.customerAccountId)!;
