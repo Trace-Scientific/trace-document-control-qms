@@ -6,6 +6,16 @@ export const documentInput=z.object({
  id:z.string().uuid()
 }).strict();
 
+export const invoiceDocumentFilename = "trace-qms-invoice.csv";
+
+export function invoiceDocumentRows(data: Record<string, unknown>) {
+ const fields = [
+  "customerName", "invoiceNumber", "currency", "invoiceCents", "status", "issuedAt", "dueAt",
+  "voidedAt", "periodStartsAt", "periodEndsAt", "outstandingCents",
+ ];
+ return [["Trace QMS", "Invoice"], ["Field", "Value"], ...fields.map(key => [key, data[key]])];
+}
+
 export async function readClientFinancialDocument(tx: Prisma.TransactionClient, customerAccountId: string, input: z.infer<typeof documentInput>) {
  const v = documentInput.parse(input);
  if(v.kind==="invoice"){

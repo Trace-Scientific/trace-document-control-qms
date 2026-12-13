@@ -1,7 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { NextResponse, type NextRequest } from "next/server";
 import { z, ZodError } from "zod";
-import { documentInput, readClientFinancialDocument } from "@/lib/billing/client-financial-document";
+import { documentInput, invoiceDocumentFilename, invoiceDocumentRows, readClientFinancialDocument } from "@/lib/billing/client-financial-document";
 import { readClientBillingOverview } from "@/lib/billing/client-overview";
 import { readClientBillingStatement, statementInput, StatementExportLimitExceeded } from "@/lib/billing/client-statement";
 import { financialDownload } from "@/lib/billing/financial-download";
@@ -24,11 +24,6 @@ const inputSchema = z.discriminatedUnion("kind", [
 ]);
 
 const documentTemplates = {
-  invoice: {
-    title: "Invoice", filename: "trace-qms-invoice.csv",
-    fields: ["customerName", "invoiceNumber", "currency", "invoiceCents", "status", "issuedAt", "dueAt",
-      "voidedAt", "periodStartsAt", "periodEndsAt", "outstandingCents"].map(key => [key, key]),
-  },
   receipt: {
     title: "Payment receipt", filename: "trace-qms-receipt.csv",
     fields: ["customerName", "invoiceNumber", "currency", "paymentCents", "receivedAt", "method", "reversedAt"].map(key => [key, key]),
@@ -71,6 +66,9 @@ export async function GET(request: NextRequest) {
       if (input.kind === "invoice" || input.kind === "receipt" || input.kind === "credit") {
         const data = await readClientFinancialDocument(tx, actor.customerAccountId, input);
         if (!data) return NextResponse.json({ error: "Document not found" }, { status: 404, headers });
+        if (input.kind === "invoice") {
+          return exportDocument(invoiceDocumentFilename, invoiceDocumentRows(data), { documentId: input.id });
+        }
         const { title, filename, fields } = documentTemplates[input.kind];
         return exportDocument(filename, [
           ["Trace QMS", title], ["Field", "Value"],

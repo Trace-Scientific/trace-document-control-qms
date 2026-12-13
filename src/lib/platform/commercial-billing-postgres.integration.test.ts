@@ -17,6 +17,7 @@ import { GET as readCapacity, PATCH as updateCapacity } from "@/app/api/platform
 import { POST as administer } from "@/app/api/admin/commands/route";
 import { PATCH as bulkClassify } from "@/app/api/platform/customers/[customerAccountId]/licenses/bulk/route";
 import { GET as download } from "@/app/api/billing/download/route";
+import { GET as platformInvoiceDocument } from "@/app/api/platform/invoices/[invoiceId]/document/route";
 import { GET as invoicePayments, PATCH as reversePayment, POST as postPayment } from "@/app/api/platform/invoices/payments/route";
 import { GET as invoiceCredits, PATCH as reverseCredit, POST as postCredit } from "@/app/api/platform/invoices/credits/route";
 import { GET as platformInvoiceRegister, PATCH as changeInvoiceStatus, POST as postDraftInvoice } from "@/app/api/platform/invoices/route";
@@ -2127,7 +2128,27 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       .toMatchObject([{ id: voided.id, status: "VOIDED" }]);
 
     const document = (invoiceId: string, actor?: string) => download(req(`/download?kind=invoice&id=${invoiceId}`, actor));
-    expect((await document(usd.id, customerAccountId)).status).toBe(200);
+    const clientCsv = await document(usd.id, customerAccountId);
+    expect(clientCsv.status).toBe(200);
+    const platformDocument = (id: string, actor = "viewer", format = "csv") => platformInvoiceDocument(
+      req(`/api/platform/invoices/${id}/document?format=${format}`, actor),
+      { params: Promise.resolve({ invoiceId: id }) },
+    );
+    expect((await platformDocument(usd.id, "customer-viewer")).status).toBe(403);
+    expect((await platformDocument(usd.id, customerAccountId)).status).toBe(401);
+    expect((await platformDocument(draft.id)).status).toBe(404);
+    expect((await platformDocument(usd.id, "viewer", "unknown")).status).toBe(422);
+    const platformCsv = await platformDocument(usd.id);
+    expect(platformCsv.status).toBe(200);
+    expect(platformCsv.headers.get("cache-control")).toBe("private, no-store");
+    const csvPayload = await platformCsv.text();
+    expect(csvPayload).toBe(await clientCsv.text());
+    const voidedCopy = await platformDocument(voided.id, "viewer", "print");
+    expect(voidedCopy.status).toBe(200);
+    expect(await voidedCopy.text()).toContain("<td>status</td><td>VOIDED</td>");
+    const platformPdf = await platformDocument(usd.id, "viewer", "pdf");
+    expect(platformPdf.headers.get("content-type")).toBe("application/pdf");
+    const pdfDigest = createHash("sha256").update(new Uint8Array(await platformPdf.arrayBuffer())).digest("hex");
     expect((await document(usd.id, other.customerAccountId)).status).toBe(404);
     expect((await document(usd.id)).status).toBe(401);
     expect((await document(draft.id, customerAccountId)).status).toBe(404);
@@ -2144,6 +2165,20 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(await accentedInvoice.text()).toContain(String.raw`Laborat\363rio de teste`);
     await db.$executeRaw`UPDATE "CustomerAccount" SET "displayName"='東京' WHERE "id"=${customerAccountId}::uuid`;
     expect((await invoicePdf()).status).toBe(422);
+    expect((await platformDocument(usd.id, "viewer", "pdf")).status).toBe(422);
+    const platformDocumentAudit = await db.$queryRaw<{ actorIdentityId: string; entityId: string; metadata: object }[]>`
+      SELECT "actorIdentityId","entityId","metadata" FROM "PlatformAuditEvent"
+      WHERE "action"='invoice.document.exported' AND "entityId" IN (${usd.id}::uuid,${voided.id}::uuid)
+    `;
+    expect(platformDocumentAudit).toHaveLength(3);
+    expect(platformDocumentAudit.every(event => event.actorIdentityId === viewer.platformIdentityId)).toBe(true);
+    expect(platformDocumentAudit).toEqual(expect.arrayContaining([
+      expect.objectContaining({ entityId: usd.id, metadata: {
+        customerAccountId, format: "csv", sha256: createHash("sha256").update(csvPayload).digest("hex"),
+      } }),
+      expect.objectContaining({ entityId: usd.id, metadata: { customerAccountId, format: "pdf", sha256: pdfDigest } }),
+      expect.objectContaining({ entityId: voided.id, metadata: { customerAccountId, format: "print", sha256: expect.any(String) } }),
+    ]));
 
     const otherActor = labActors.get(other.customerAccountId)!;
     const otherSession = { ...otherActor, scope: "LABORATORY" } as const;

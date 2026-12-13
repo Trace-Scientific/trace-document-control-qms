@@ -1344,7 +1344,7 @@ async function readReceivablesAging(
   return { rows, asOf: asOf.toISOString() };
 }
 
-async function writePlatformAudit(
+export async function writePlatformAudit(
   tx: Prisma.TransactionClient,
   context: PlatformAuthorizationContext,
   action: string,

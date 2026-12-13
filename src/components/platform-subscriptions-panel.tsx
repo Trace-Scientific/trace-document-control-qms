@@ -1043,6 +1043,12 @@ function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging, invoic
         {row.dueAt && <p>Payment due {row.dueAt.slice(0, 10)} UTC{row.isOverdue ? " · Overdue" : ""}</p>}
         {row.voidedAt && <p>Voided: {row.voidedAt}</p>}
         {row.replacesInvoiceNumber && <p>Replaces voided draft {row.replacesInvoiceNumber}.</p>}
+        {row.issuedAt && <details>
+          <summary aria-label={`Downloads for invoice ${row.invoiceNumber}`}>Invoice downloads</summary>
+          <p><a href={`/api/platform/invoices/${row.id}/document`}>CSV</a>
+            {" · "}<a href={`/api/platform/invoices/${row.id}/document?format=print`}>Print</a>
+            {" · "}<a href={`/api/platform/invoices/${row.id}/document?format=pdf`}>PDF</a></p>
+        </details>}
         {canManage && (row.status === "DRAFT" || row.status === "ISSUED") && (action?.id === row.id ?
           <form onSubmit={async event => {
             event.preventDefault();

@@ -38,6 +38,8 @@ Open **Preview contract billing schedules** in the customer billing workspace or
 
 In **Invoice register**, combine the invoice search with **Draft**, **Issued**, or **Voided** status. The active filters stay in place after paging, issuance, voiding, or recording a payment or credit. If a change empties the current page, the register checks the previous page. **Export invoices CSV** includes all matches for the applied filters, up to 10,000 invoices. The audit records the filter scope, row count and file digest. The CSV shows balance due on issued invoices.
 
+In **Invoice register → Invoice downloads**, platform operators with subscription read access can download the customer-facing invoice as CSV, printable HTML, or PDF. Downloads record the operator, invoice, customer, format and file digest. Voided invoices retain their visible void status if they were issued.
+
 ## Local payment and credit corrections
 
 In the platform invoice register, record an external payment or apply a credit with its reference and reason. The register keeps confirmation visible while refreshing the balance. If the outcome is unconfirmed, check history or retry with the same reference and details. An exact retry by the original operator returns the existing entry and creates no additional balance change or audit event. A reversed or mismatched entry requires review of the existing history before a new submission.
