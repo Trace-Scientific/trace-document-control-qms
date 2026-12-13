@@ -5,6 +5,14 @@ export const billingContactInput=z.object({
  phone:z.string().trim().max(60).nullable(),
  purpose:z.enum(["PRIMARY","ACCOUNTS_PAYABLE","INVOICE_COPY"])
 }).strict();
+export type BillingContact = z.infer<typeof billingContactInput>;
+
+export const billingContactPurposeLabels: Record<BillingContact["purpose"], string> = {
+  PRIMARY: "Primary",
+  ACCOUNTS_PAYABLE: "Accounts payable",
+  INVOICE_COPY: "Invoice copy",
+};
+
 export const billingContactsInput=z.object({
  contacts:z.array(billingContactInput).max(20),
  expectedVersion:z.number().int().nonnegative()

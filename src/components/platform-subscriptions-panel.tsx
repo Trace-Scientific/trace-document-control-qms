@@ -11,6 +11,7 @@ import styles from "./platform-administration-shell.module.css";
 import { PlatformCatalogAdministrationPanel } from "./platform-catalog-administration-panel";
 import { PlatformPricingAnalysisPanel } from "./platform-pricing-analysis-panel";
 import { PlatformLicenseEditor } from "./platform-license-editor";
+import { PlatformBillingContacts } from "./platform-billing-contacts";
 import { PlatformCapacityEditor } from "./platform-capacity-editor";
 import { InvoiceLedgerHistorySearch, useInvoiceLedgerHistory } from "./platform-invoice-ledger-history";
 import { TraceQmsQuotePanel } from "./trace-qms-quote-panel";
@@ -416,6 +417,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
 
     {focusedCustomerId && <article className={styles.card}>
       <h3>Customer billing</h3>
+      <PlatformBillingContacts key={focusedCustomerId} customerAccountId={focusedCustomerId} />
       <CustomerBillingDashboard key={`billing-dashboard:${focusedCustomerId}`} customers={customers.filter(customer => customer.id === focusedCustomerId)} focusedCustomerId={focusedCustomerId} />
       <PlatformReceivablesWorkspace key={`receivables:${focusedCustomerId}`} canManage={canManage} focusedCustomerId={focusedCustomerId}
         scheduleInvoice={scheduleInvoice} onCloseScheduleInvoice={closeScheduleInvoice} />

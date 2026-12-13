@@ -1,12 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { billingContactsInput } from "@/lib/billing/client-contact-input";
+import { billingContactPurposeLabels, billingContactsInput, type BillingContact } from "@/lib/billing/client-contact-input";
 
-type Contact = { name: string; email: string; phone: string | null; purpose: "PRIMARY" | "ACCOUNTS_PAYABLE" | "INVOICE_COPY" };
-type Data = { contacts: Contact[]; version: number };
-type DraftContact = { key: string; contact: Contact };
-const purposeLabels = { PRIMARY: "Primary", ACCOUNTS_PAYABLE: "Accounts payable", INVOICE_COPY: "Invoice copy" };
+type Data = { contacts: BillingContact[]; version: number };
+type DraftContact = { key: string; contact: BillingContact };
 const endpoint = "/api/billing/contacts";
 
 function savedDraft(data: Data): DraftContact[] {
@@ -56,7 +54,7 @@ export function ClientBillingContacts() {
   const contacts = draft.map(row => row.contact);
   const dirty = Boolean(data && JSON.stringify(data.contacts) !== JSON.stringify(contacts));
 
-  function change(key: string, patch: Partial<Contact>) {
+  function change(key: string, patch: Partial<BillingContact>) {
     setDraft(current => current.map(row => row.key === key ? { ...row, contact: { ...row.contact, ...patch } } : row));
     setNotice("");
   }
@@ -120,14 +118,14 @@ export function ClientBillingContacts() {
       {draft.length === 0 && <p>No billing contacts.</p>}
       {draft.map(({ key, contact }) => <details key={key} id={`billing-contact-${key}`}
         name="billing-contact-editor" className="workspace-disclosure">
-        <summary>{contact.name.trim() || "New contact"} · {purposeLabels[contact.purpose]}{contact.email && <> · {contact.email}</>}</summary>
+        <summary>{contact.name.trim() || "New contact"} · {billingContactPurposeLabels[contact.purpose]}{contact.email && <> · {contact.email}</>}</summary>
         <div className="workspace-disclosure-content">
           <fieldset disabled={busy} aria-label="Contact details">
             <label>Name <input name="name" value={contact.name} maxLength={200} onChange={event => change(key, { name: event.target.value })} /></label>
             <label>Email <input name="email" type="email" value={contact.email} maxLength={254} onChange={event => change(key, { email: event.target.value })} /></label>
             <label>Phone <input name="phone" value={contact.phone ?? ""} maxLength={60} onChange={event => change(key, { phone: event.target.value || null })} /></label>
-            <label>Purpose <select value={contact.purpose} onChange={event => change(key, { purpose: event.target.value as Contact["purpose"] })}>
-              {Object.entries(purposeLabels).map(([purpose, label]) => <option key={purpose} value={purpose}>{label}</option>)}
+            <label>Purpose <select value={contact.purpose} onChange={event => change(key, { purpose: event.target.value as BillingContact["purpose"] })}>
+              {Object.entries(billingContactPurposeLabels).map(([purpose, label]) => <option key={purpose} value={purpose}>{label}</option>)}
             </select></label>
             <button type="button" onClick={() => {
               setDraft(current => current.filter(row => row.key !== key));

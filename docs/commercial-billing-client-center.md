@@ -24,6 +24,10 @@ Approved development scope; not a release or deployment authorization.
 - Billing contacts open first for users with both settings permissions. Expand **Payment settings** to check payment availability. If a contact save conflicts with another edit, the draft stays visible until the user confirms a reload and the latest contacts load successfully.
 - Online payments, automatic payment enrollment and reminders: separate provider configuration and acceptance; no live charges or messages by default.
 
+## Platform billing contacts
+
+In the selected customer’s **Customer billing** workspace, expand **Billing contacts** to see saved recipients and their purposes. The view requires **Subscription read** on an active platform membership and loads only the selected customer’s current contacts. Contact changes remain in the laboratory billing workspace under **Billing contacts**.
+
 ## Platform receivables exports
 
 In **Subscriptions & entitlements → Accounts receivable aging**, refresh the report and optionally filter by customer or currency before selecting **Export aging CSV**. A customer-focused workspace limits the download to that customer. The server rechecks platform subscription access and generates the CSV using balances at export time. The report uses UTC due dates and separates currencies. If the export exceeds 10,000 customer-currency rows, narrow the filter or open the customer workspace.

@@ -7,6 +7,7 @@ import { registerQuickBooksSandboxConnection } from "./quickbooks-credentials";
 import { saveQuickBooksTaxConfiguration } from "./quickbooks-tax-configuration";
 import { queueQuickBooksInvoiceExport } from "./quickbooks-invoice-export";
 import { executeInvoiceAdoption } from "./quickbooks-invoice-adoption-execution";
+import { GET as readCustomerBillingContacts } from "@/app/api/platform/customers/[customerAccountId]/billing-contacts/route";
 import { GET as getOnboarding } from "@/app/api/platform/customers/[customerAccountId]/onboarding/route";
 import { POST as changeCustomerStatus } from "@/app/api/platform/customers/[customerAccountId]/status/route";
 import { PATCH as changeSubscriptionStatus } from "@/app/api/platform/subscriptions/[subscriptionId]/route";
@@ -191,6 +192,38 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     });
   });
   afterAll(() => db.$disconnect());
+
+  it("shows only the selected customer's current billing contacts to platform billing readers", async () => {
+    const first = await customer();
+    const second = await customer();
+    const empty = await customer();
+    const contacts = [
+      [{ name: "Synthetic primary", email: "primary@example.invalid", phone: null, purpose: "PRIMARY" }],
+      [{ name: "Synthetic payables", email: "payables@example.invalid", phone: "555-0100", purpose: "ACCOUNTS_PAYABLE" }],
+    ];
+    const updatedAt = new Date("2026-12-01T12:00:00.000Z");
+    await db.$executeRaw`
+      INSERT INTO "ClientBillingContacts" ("customerAccountId","contacts","version","updatedAt")
+      VALUES
+        (${first.customerAccountId}::uuid,${JSON.stringify(contacts[0])}::jsonb,1,${updatedAt}),
+        (${second.customerAccountId}::uuid,${JSON.stringify(contacts[1])}::jsonb,1,${updatedAt})
+    `;
+    function read(customerAccountId: string, actor?: string) {
+      return readCustomerBillingContacts(req(`/api/platform/customers/${customerAccountId}/billing-contacts`, actor), {
+        params: Promise.resolve({ customerAccountId }),
+      });
+    }
+    const firstResponse = await read(first.customerAccountId, "viewer");
+    expect(firstResponse.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(await data(firstResponse, 200)).toEqual({ contacts: contacts[0], updatedAt: updatedAt.toISOString() });
+    expect(await data(await read(second.customerAccountId, "viewer"), 200)).toEqual({ contacts: contacts[1], updatedAt: updatedAt.toISOString() });
+    expect(await data(await read(empty.customerAccountId, "viewer"), 200)).toEqual({ contacts: [], updatedAt: null });
+    expect((await read(randomUUID(), "viewer")).status).toBe(404);
+    expect((await read("invalid", "viewer")).status).toBe(422);
+    expect((await read(first.customerAccountId, "customer-viewer")).status).toBe(403);
+    expect((await read(first.customerAccountId, first.customerAccountId)).status).toBe(401);
+    expect((await read(first.customerAccountId)).status).toBe(401);
+  });
 
   it("publishes exact reviewed Help updates while preserving article history and protected revisions", async () => {
     const { customerAccountId } = await customer();
