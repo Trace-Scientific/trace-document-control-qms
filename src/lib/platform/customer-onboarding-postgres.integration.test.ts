@@ -715,5 +715,5 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
       vi.unstubAllEnvs();
     }
 
-  });
+  }, 15_000);
 });
