@@ -20,6 +20,7 @@ import { GET as listQaMeasurements, POST as recordQaMeasurement } from "@/app/ap
 import { GET as readQaSchedule } from "@/app/api/qa/indicators/[indicatorId]/schedule/route";
 import { POST as reviewQaObjective } from "@/app/api/qa/plans/[planId]/objectives/[objectiveId]/review/route";
 import { POST as escalateQaMeasurement } from "@/app/api/qa/measurements/[measurementId]/quality-event/route";
+import type { BillingContact } from "@/lib/billing/client-contact-input";
 import { tenantRolePresets } from "@/lib/security/tenant-role-presets";
 import { POST as login } from "@/app/api/auth/login/route";
 import { POST as startMfaEnrollment } from "@/app/api/auth/mfa/enroll/start/route";
@@ -337,13 +338,32 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
       expect(await invalidAssignment.json()).toEqual({ error: "This role requires organization-wide scope." });
     }
     expect((await clientBilling(request("/api/billing/subscription", delegateSession))).status).toBe(403);
-    const contacts = [{ name: "Synthetic Billing Delegate", email: delegateEmail, phone: null, purpose: "PRIMARY" }];
-    const saveContacts = () => saveBillingContacts(request("/api/billing/contacts", delegateSession, {
-      contacts, expectedVersion: 0,
-    }, "PUT"));
+    const contacts: BillingContact[] = [{ name: "Synthetic Billing Delegate", email: delegateEmail, phone: null, purpose: "PRIMARY" }];
+    const saveContacts = (actor = delegateSession, list = contacts, expectedVersion = 0) =>
+      saveBillingContacts(request("/api/billing/contacts", actor, { contacts: list, expectedVersion }, "PUT"));
     expect((await saveContacts()).status).toBe(403);
     await assignRole(billingContactsOnly);
-    expect(await dataFrom(await saveContacts(), 200)).toMatchObject({ contacts, version: 1 });
+    const duplicateSaves = await Promise.all([saveContacts(), saveContacts()]);
+    for (const response of duplicateSaves) {
+      expect(await dataFrom(response, 200)).toEqual({ contacts, version: 1 });
+    }
+    expect(await dataFrom(await saveContacts(), 200)).toEqual({ contacts, version: 1 });
+    const changedContacts = contacts.map(contact => ({ ...contact, phone: "555-0100" }));
+    expect((await saveContacts(delegateSession, changedContacts)).status).toBe(409);
+    const administrator = await db.user.findFirstOrThrow({
+      where: { organizationId: linkedOrganization.id, email: administratorEmail },
+    });
+    await dataFrom(await adminCommand({
+      operation: "ASSIGN_ROLE", userId: administrator.id, roleId: billingContactsOnly, scopeType: "ORGANIZATION", scopeId: null,
+    }), 201);
+    expect((await saveContacts(administratorSession)).status).toBe(409);
+    const contactHistory = () => db.$queryRaw`
+      SELECT "actorUserId", "version", "previousContacts", "nextContacts" FROM "ClientBillingContactChange"
+      WHERE "customerAccountId" = ${customer.id}::uuid ORDER BY "version"
+    `;
+    expect(await contactHistory()).toEqual([
+      { actorUserId: delegateId, version: 1, previousContacts: [], nextContacts: contacts },
+    ]);
     expect((await billingOverview(request("/api/billing/overview", delegateSession))).status).toBe(403);
     expect((await clientBilling(request("/api/billing/subscription", delegateSession))).status).toBe(403);
     expect((await billingPaymentSettings(request("/api/billing/payment", delegateSession))).status).toBe(403);
@@ -375,6 +395,15 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
     expect((await clientBilling(request("/api/billing/subscription", delegateSession))).status).toBe(403);
     expect(await dataFrom(await readBillingContacts(request("/api/billing/contacts", delegateSession)), 200))
       .toMatchObject({ contacts, version: 1 });
+    expect(await dataFrom(await saveContacts(administratorSession, changedContacts, 1), 200))
+      .toEqual({ contacts: changedContacts, version: 2 });
+    expect(await dataFrom(await saveContacts(delegateSession, contacts, 2), 200)).toEqual({ contacts, version: 3 });
+    expect((await saveContacts()).status).toBe(409);
+    expect(await contactHistory()).toEqual([
+      { actorUserId: delegateId, version: 1, previousContacts: [], nextContacts: contacts },
+      { actorUserId: administrator.id, version: 2, previousContacts: contacts, nextContacts: changedContacts },
+      { actorUserId: delegateId, version: 3, previousContacts: changedContacts, nextContacts: contacts },
+    ]);
     const audits = await db.auditEvent.findMany({
       where: { organizationId: linkedOrganization.id, action: "REVOKE_ROLE", entityId: delegateId },
     });
