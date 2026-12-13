@@ -28,6 +28,7 @@ const transactionTypes = [
   ["INVOICES", "Invoices"], ["PAYMENTS", "Payments"], ["CREDITS", "Credits"],
 ] as const;
 type Kind = typeof transactionTypes[number][0];
+const activityStatuses = [["RECORDED", "Recorded"], ["REVERSED", "Reversed"]] as const;
 type HistoryScope = { currency: string; agingBucket?: ClientAgingBucket };
 const emptyDates = { start: "", end: "" };
 type ActivityOrigin =
@@ -92,8 +93,8 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
  if (dates.start) params.set("start", dates.start);
  if (dates.end) params.set("end", dates.end);
  if (historyScope) params.set("currency", historyScope.currency);
+ if (status) params.set("status", status);
  if (kind === "INVOICES") {
-   if (status) params.set("status", status);
    if (historyScope?.agingBucket) params.set("agingBucket", historyScope.agingBucket);
  }
  const historyFilterQuery = params.toString();
@@ -176,7 +177,7 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
    setHistory(null);
    setHistoryError("");
    if (nextKind !== kind) {
-     setStatus("");
+     if (kind === "INVOICES" || nextKind === "INVOICES") setStatus("");
      if (historyScope?.agingBucket) setHistoryScope({ currency: historyScope.currency });
    }
    setKind(nextKind);
@@ -216,13 +217,15 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
  const isInvoiceHistory = kind === "INVOICES";
  const isPaymentHistory = kind === "PAYMENTS";
  const transactionDateLabel = isInvoiceHistory ? "Issued (UTC)" : isPaymentHistory ? "Received (UTC)" : "Applied (UTC)";
- const activeStatus = status === "OUTSTANDING" ? "Outstanding" : invoiceStatuses.find(([value]) => value === status)?.[1];
+ const statusOptions = isInvoiceHistory ? invoiceStatuses : activityStatuses;
+ const activeStatus = status === "OUTSTANDING" ? "Outstanding" : statusOptions.find(([value]) => value === status)?.[1];
  const transactionLabel = transactionTypes.find(([value]) => value === kind)![1].toLowerCase();
  const emptyHistory = number ? `No ${transactionLabel} found for invoice ${number}.`
    : historyScope?.agingBucket ? "No outstanding invoices match this aging range."
      : status === "OUTSTANDING" ? "No outstanding invoices match."
        : status === "OVERDUE" ? "No overdue invoices match."
-         : `No ${transactionLabel} on this page.`;
+         : activeStatus && !isInvoiceHistory ? `No ${activeStatus.toLowerCase()} ${transactionLabel} match.`
+           : `No ${transactionLabel} on this page.`;
  const agingLabel = clientAgingBuckets.find(bucket => bucket.key === historyScope?.agingBucket)?.label;
  const dateLabel = dates.start && dates.end ? `${dates.start} to ${dates.end} (UTC)`
    : dates.start ? `From ${dates.start} (UTC)` : dates.end ? `Through ${dates.end} (UTC)` : "";
@@ -374,16 +377,16 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
                 <option value={historyScope.currency}>{historyScope.currency}</option>}
               {historyCurrencies.map(currency => <option value={currency} key={currency}>{currency}</option>)}
             </select></label>}
-            {isInvoiceHistory && <label>Invoice status <select value={status} onChange={event => {
+            <label>{isInvoiceHistory ? "Invoice status" : "Transaction status"} <select value={status} onChange={event => {
               setHistory(null);
               setHistoryError("");
               setStatus(event.target.value);
               setPage(1);
             }}>
               <option value="">All statuses</option>
-              <option value="OUTSTANDING">Outstanding</option>
-              {invoiceStatuses.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-            </select></label>}
+              {isInvoiceHistory && <option value="OUTSTANDING">Outstanding</option>}
+              {statusOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select></label>
             <form onSubmit={event => {
               event.preventDefault();
               if (draftDates.start && draftDates.end && draftDates.start > draftDates.end) {

@@ -17,6 +17,13 @@ describe("customer history filters",()=>{
    { start: "2026-02-29" }, { end: "0000-01-01" }, { start: "2026-02-01T00:00:00Z" },
    { start: "2026-02-01", end: "2026-01-31" },
  ])("rejects invalid dates %o", input => expect(historyInput.safeParse(input).success).toBe(false));
+ it.each(["PAYMENTS", "CREDITS"])("accepts recorded and reversed status for %s", kind => {
+   expect(historyInput.parse({ kind, status: "RECORDED" })).toMatchObject({ kind, status: "RECORDED" });
+   expect(historyExportInput.parse({ kind, status: "REVERSED", currency: "USD" }))
+     .toEqual({ kind, status: "REVERSED", currency: "USD" });
+ });
+ it("rejects a reversal filter on invoice history", () =>
+   expect(historyInput.safeParse({ kind: "INVOICES", status: "REVERSED" }).success).toBe(false));
  it("accepts a currency and a supported invoice aging range", () =>
    expect(historyInput.parse({ currency: "EUR", agingBucket: "DAYS_31_60" }))
      .toEqual({ currency: "EUR", agingBucket: "DAYS_31_60", kind: "INVOICES", page: 1 }));

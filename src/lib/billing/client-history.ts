@@ -10,13 +10,16 @@ export const historyExportInput = z.object({
  invoiceId: z.string().uuid().optional(),
  kind: z.enum(["INVOICES", "PAYMENTS", "CREDITS"]).default("INVOICES"),
  number: z.string().regex(/^[0-9]{1,19}$/).optional(),
- status: z.enum(["OPEN", "PARTIAL", "PAID", "CREDITED", "SETTLED", "NO_BALANCE", "VOIDED", "OVERDUE", "OUTSTANDING"]).optional(),
+ status: z.enum(["OPEN", "PARTIAL", "PAID", "CREDITED", "SETTLED", "NO_BALANCE", "VOIDED", "OVERDUE", "OUTSTANDING", "RECORDED", "REVERSED"]).optional(),
  currency: z.string().regex(/^[A-Z]{3}$/).optional(),
  agingBucket: z.enum(clientAgingBuckets.map(bucket => bucket.key)).optional(),
  start: utcDate.optional(),
  end: utcDate.optional(),
 }).strict()
- .refine(v => v.kind === "INVOICES" || (!v.status && !v.agingBucket), { message: "Filters require invoice history" })
+ .refine(v => {
+   const activityStatus = v.status === "RECORDED" || v.status === "REVERSED";
+   return v.kind === "INVOICES" ? !activityStatus : !v.agingBucket && (!v.status || activityStatus);
+ }, { message: "The status or aging filter is unavailable for this transaction type" })
  .refine(v => !v.agingBucket || Boolean(v.currency), { message: "Aging filter requires a currency" })
  .refine(v => !v.start || !v.end || v.start <= v.end, { message: "End date must be on or after start date" });
 
@@ -80,6 +83,8 @@ export async function readClientBillingHistory(
  if(v.kind==="PAYMENTS"||v.kind==="CREDITS"){
  const payment=v.kind==="PAYMENTS";
  const transactionDate = payment ? Prisma.sql`t."receivedAt"` : Prisma.sql`t."createdAt"`;
+ const reversalFilter = v.status === "REVERSED" ? Prisma.sql`AND r."createdAt" IS NOT NULL`
+   : v.status === "RECORDED" ? Prisma.sql`AND r."createdAt" IS NULL` : Prisma.empty;
  const rows=await tx.$queryRaw<ClientSettlementHistoryRow[]>(Prisma.sql`
  SELECT t."id",i."id" AS "invoiceId",i."invoiceNumber"::text AS "invoiceNumber",i."currency",t."amountCents",
  CASE WHEN r."createdAt" IS NULL THEN t."amountCents" ELSE 0 END AS "netAmountCents",
@@ -89,7 +94,7 @@ export async function readClientBillingHistory(
  FROM ${payment?Prisma.sql`"CommercialPayment"`:Prisma.sql`"CommercialInvoiceCredit"`} t
  JOIN "CommercialInvoice" i ON i."id"=t."invoiceId"
  LEFT JOIN ${payment?Prisma.sql`"CommercialPaymentReversal" r ON r."paymentId"=t."id"`:Prisma.sql`"CommercialCreditReversal" r ON r."creditId"=t."id"`}
- WHERE ${filter} ${historyDateFilter(transactionDate, v)}
+ WHERE ${filter} ${historyDateFilter(transactionDate, v)} ${reversalFilter}
  ORDER BY "transactionAt" DESC,t."id" DESC LIMIT ${limit + 1} OFFSET ${offset}
  `);
  return {kind:v.kind,page:v.page,rows:rows.slice(0,limit),hasMore:rows.length>limit};

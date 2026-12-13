@@ -1925,6 +1925,10 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(filteredCredits.status).toBe(200);
     expect((await filteredCredits.text()).trimEnd().split("\r\n")).toHaveLength(1);
 
+    expect(await historyRows("kind=PAYMENTS&currency=USD&status=RECORDED")).toMatchObject([{ id: payment.id }]);
+    expect(await historyRows("kind=CREDITS&currency=USD&status=RECORDED")).toMatchObject([{ id: credit.id }]);
+    expect(await historyRows("kind=PAYMENTS&status=REVERSED")).toEqual([]);
+    expect(await historyRows("kind=CREDITS&status=REVERSED")).toEqual([]);
     const invoiceRows = (currency: string, agingBucket: string, actor?: string) =>
       historyRows(`currency=${currency}&agingBucket=${agingBucket}`, actor);
     expect(await invoiceRows("EUR", "DAYS_31_60")).toMatchObject([{ id: eur, remainingCents: "20000", overdue: true }]);
@@ -1970,13 +1974,19 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     }
     await service.reverseInvoicePayment(reviewer, { paymentId: payment.id, reason });
     await service.reverseInvoiceCredit(reviewer, { creditId: credit.id, reason });
+    expect(await historyRows(`kind=PAYMENTS&status=REVERSED&start=${receivedDay}&end=${receivedDay}`))
+      .toMatchObject([{ id: payment.id, netAmountCents: 0 }]);
+    expect(await historyRows("kind=CREDITS&status=REVERSED")).toMatchObject([{ id: credit.id, netAmountCents: 0 }]);
+    expect(await historyRows("kind=PAYMENTS&status=RECORDED")).toEqual([]);
+    expect(await historyRows("kind=CREDITS&status=RECORDED")).toEqual([]);
+    expect(await historyRows("kind=PAYMENTS&status=REVERSED", other.customerAccountId)).toEqual([]);
     const overdueCsv = await exportBillingHistory(req("/history/export?currency=EUR&status=OVERDUE&agingBucket=DAYS_31_60", customerAccountId));
     expect(overdueCsv.status).toBe(200);
     const overdueExport = await overdueCsv.text();
     expect(overdueExport.trimEnd().split("\r\n")).toHaveLength(2);
     expect(overdueExport).toContain('"20000","0","0","20000","OPEN","Yes"');
     expect(overdueExport).not.toContain('"USD"');
-    const reversedCredit = await exportBillingHistory(req(`/history/export?kind=CREDITS&number=${usd.invoiceNumber}`, customerAccountId));
+    const reversedCredit = await exportBillingHistory(req(`/history/export?kind=CREDITS&status=REVERSED&number=${usd.invoiceNumber}`, customerAccountId));
     expect(reversedCredit.status).toBe(200);
     expect(await reversedCredit.text()).toContain('"4000","0","Reversed"');
 
