@@ -1821,7 +1821,11 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(crossTenantMemo.status).toBe(404);
     expect(await crossTenantMemo.json()).toEqual({ error: "Document not found" });
     expect((await creditDocument(customerAccountId, "csv", payment.id)).status).toBe(404);
-    const balances = () => overview(req("/overview", customerAccountId)).then(r => data<{ balances: Record<string, unknown>[] }>(r, 200));
+    const balances = () => overview(req("/overview", customerAccountId))
+      .then(r => data<{ balances: Record<string, unknown>[]; historyCurrencies: string[] }>(r, 200));
+    expect((await balances()).historyCurrencies).toEqual(["EUR", "USD"]);
+    const otherOverview = await data<{ historyCurrencies: string[] }>(await overview(req("/overview", other.customerAccountId)), 200);
+    expect(otherOverview.historyCurrencies).toEqual([]);
     expect((await balances()).balances).toMatchObject([
       { currency: "EUR", invoiceCount: "1", outstandingCents: "20000", currentCents: "0", days31to60Cents: "20000" },
       { currency: "USD", invoiceCount: "1", outstandingCents: "35000", currentCents: "35000", netPaidCents: "11000", netCreditCents: "4000" },
@@ -1867,6 +1871,15 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const historyRows = (query: string, actor: string = customerAccountId) =>
       clientHistory(req(`/history?${query}`, actor))
         .then(response => data<{ rows: Record<string, unknown>[] }>(response, 200)).then(value => value.rows);
+    expect(await historyRows("kind=PAYMENTS&currency=USD")).toMatchObject([{ id: payment.id, currency: "USD" }]);
+    expect(await historyRows("kind=PAYMENTS&currency=EUR")).toEqual([]);
+    expect(await historyRows("kind=CREDITS&currency=USD")).toMatchObject([{ id: credit.id, currency: "USD" }]);
+    expect(await historyRows("kind=CREDITS&currency=EUR")).toEqual([]);
+    expect(await historyRows("kind=CREDITS&currency=USD", other.customerAccountId)).toEqual([]);
+    const filteredCredits = await exportBillingHistory(req("/history/export?kind=CREDITS&currency=EUR", customerAccountId));
+    expect(filteredCredits.status).toBe(200);
+    expect((await filteredCredits.text()).trimEnd().split("\r\n")).toHaveLength(1);
+
     const invoiceRows = (currency: string, agingBucket: string, actor?: string) =>
       historyRows(`currency=${currency}&agingBucket=${agingBucket}`, actor);
     expect(await invoiceRows("EUR", "DAYS_31_60")).toMatchObject([{ id: eur, remainingCents: "20000", overdue: true }]);

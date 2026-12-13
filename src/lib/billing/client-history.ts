@@ -16,7 +16,7 @@ export const historyExportInput = z.object({
  start: utcDate.optional(),
  end: utcDate.optional(),
 }).strict()
- .refine(v => v.kind === "INVOICES" || (!v.status && !v.agingBucket && !v.currency), { message: "Filters require invoice history" })
+ .refine(v => v.kind === "INVOICES" || (!v.status && !v.agingBucket), { message: "Filters require invoice history" })
  .refine(v => !v.agingBucket || Boolean(v.currency), { message: "Aging filter requires a currency" })
  .refine(v => !v.start || !v.end || v.start <= v.end, { message: "End date must be on or after start date" });
 

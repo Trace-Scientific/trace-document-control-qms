@@ -34,5 +34,11 @@ export async function readClientBillingOverview(tx: Prisma.TransactionClient, cu
  COALESCE(SUM(remaining) FILTER (WHERE days>120),0)::text AS "over120Cents"
  FROM net GROUP BY "currency" ORDER BY "currency"
  `;
- return {balances:rows,agingBasis:"UTC_CALENDAR_DAY",paymentBasis:"UNREVERSED_PAYMENTS_BY_RECEIPT_DATE",observedAt:new Date().toISOString()};
+ const currencies = await tx.$queryRaw<{ currency: string }[]>`
+   SELECT DISTINCT "currency" FROM "CommercialInvoice"
+   WHERE "customerAccountId" = ${customerAccountId}::uuid
+     AND "status" IN ('ISSUED', 'VOIDED') AND "issuedAt" IS NOT NULL
+   ORDER BY "currency"
+ `;
+ return {balances:rows,historyCurrencies:currencies.map(({currency})=>currency),agingBasis:"UTC_CALENDAR_DAY",paymentBasis:"UNREVERSED_PAYMENTS_BY_RECEIPT_DATE",observedAt:new Date().toISOString()};
 }
