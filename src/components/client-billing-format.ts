@@ -1,3 +1,5 @@
+export const billingSupportUrl = "/help?context=billing&tab=support";
+
 export const invoiceStatuses = [
   ["OPEN", "Open"], ["PARTIAL", "Partially settled"], ["PAID", "Paid"], ["OVERDUE", "Overdue"],
   ["CREDITED", "Credited"], ["SETTLED", "Settled"], ["NO_BALANCE", "No balance"], ["VOIDED", "Voided"],

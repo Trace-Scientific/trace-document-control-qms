@@ -26,6 +26,8 @@ import { receivablesAgingColumns } from "./receivables-aging";
 import { GET as platformAging } from "@/app/api/platform/invoices/aging/route";
 import { GET as overview } from "@/app/api/billing/overview/route";
 import { GET as statementPreview } from "@/app/api/billing/statement/route";
+import { GET as listHelpRequests, POST as submitHelpRequest } from "@/app/api/help/support-requests/route";
+import { GET as readHelpIntake } from "@/app/api/platform/support/intake/route";
 import { GET as recommendedHelp } from "@/app/api/help/recommendations/route";
 import { GET as publishedHelp } from "@/app/api/help/articles/[slug]/route";
 import { HelpContentService } from "./help-content";
@@ -192,6 +194,37 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     });
   });
   afterAll(() => db.$disconnect());
+
+  it("records billing questions in customer support history and the authorized platform intake queue", async () => {
+    const first = await customer();
+    const other = await customer();
+    const actor = labActors.get(first.customerAccountId)!;
+    await platformActor("support", ["platform.support.request"]);
+    const path = "/api/help/support-requests";
+    const input = {
+      subject: "Payment instructions", description: "Please send the available payment instructions.",
+      category: "BILLING", priority: "NORMAL", pageContext: "billing", browserFamily: "Chrome",
+    };
+
+    expect((await submitHelpRequest(req(path, undefined, input))).status).toBe(401);
+    const submitted = await data<{ id: string }>(await submitHelpRequest(req(path, first.customerAccountId, input)), 201);
+    expect(await data(await listHelpRequests(req(path, first.customerAccountId)), 200)).toEqual([
+      expect.objectContaining({ id: submitted.id, subject: input.subject, category: "BILLING", status: "OPEN" }),
+    ]);
+    expect(await data(await listHelpRequests(req(path, other.customerAccountId)), 200)).toEqual([]);
+    expect(await db.auditEvent.findFirst({
+      where: { organizationId: actor.organizationId, actorUserId: actor.userId, entityId: submitted.id },
+    })).toMatchObject({
+      action: "HELP_SUPPORT_REQUEST_SUBMITTED",
+      metadata: { category: "BILLING", pageContext: "billing" },
+    });
+
+    const intakePath = "/api/platform/support/intake?status=OPEN";
+    expect((await readHelpIntake(req(intakePath, "viewer"))).status).toBe(403);
+    expect(await data(await readHelpIntake(req(intakePath, "support")), 200)).toEqual([
+      expect.objectContaining({ id: submitted.id, category: "BILLING", pageContext: "billing", organizationId: actor.organizationId }),
+    ]);
+  });
 
   it("shows only the selected customer's current billing contacts to platform billing readers", async () => {
     const first = await customer();

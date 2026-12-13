@@ -2,7 +2,7 @@ import { Prisma } from "@prisma/client";
 import type { AuthorizationContext } from "@/lib/security/authorization";
 import { db } from "@/lib/db";
 
-export const HELP_SUPPORT_CATEGORIES = ["GENERAL","ACCESS","DOCUMENTS","TRAINING","QUALITY","LABORATORY","REPORTING","TECHNICAL"] as const;
+export const HELP_SUPPORT_CATEGORIES = ["GENERAL","ACCESS","DOCUMENTS","TRAINING","QUALITY","LABORATORY","REPORTING","TECHNICAL","BILLING"] as const;
 export type HelpSupportCategory = (typeof HELP_SUPPORT_CATEGORIES)[number];
 export const HELP_SUPPORT_PRIORITIES = ["LOW","NORMAL","HIGH"] as const;
 export type HelpSupportPriority = (typeof HELP_SUPPORT_PRIORITIES)[number];

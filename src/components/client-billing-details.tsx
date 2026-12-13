@@ -1,5 +1,6 @@
 "use client";
 import {useEffect,useState} from "react";
+import { billingSupportUrl } from "./client-billing-format";
 import type { EffectiveCustomerModule } from "@/lib/platform/customer-module-entitlements";
 import {capacityWarning,renewalWarning} from "@/lib/billing/capacity-warning";
 type Subscription={planName:string;status:string;startsAt:string;endsAt:string|null;cadence:string|null;currency:string|null;baseAmountCents:number|null;includedFullUsers:number|null;includedLimitedUsers:number|null;storageAllowanceGb:number|null;nextScheduledBillingDate:string|null;renewalDate:string|null;renewalDateSource:string|null;contractedModules:{key:string;name:string}[]};
@@ -155,7 +156,10 @@ export function ClientPaymentPanel({ embedded = false }: { embedded?: boolean })
   const { data, error, refresh } = useBillingData<PaymentView>("/api/billing/payment");
   const content = error ? <p role="alert">{error}</p> : !data ? <p role="status">Loading payment settings…</p> :
     !data.onlinePaymentsAvailable && !data.autopayAvailable && !data.autopayEnabled
-      ? <p>Online payments and automatic payments are currently unavailable.</p>
+      ? <>
+        <p>Online payments and automatic payments are currently unavailable.</p>
+        <p><a href={billingSupportUrl}>Ask for payment instructions</a></p>
+      </>
       : <dl>
         <div><dt>Online payments</dt><dd>{data.onlinePaymentsAvailable ? "Available" : "Unavailable"}</dd></div>
         <div><dt>Automatic payments</dt><dd>{data.autopayEnabled ? "Enabled" :

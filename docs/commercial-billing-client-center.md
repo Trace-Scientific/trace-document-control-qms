@@ -23,6 +23,7 @@ Approved development scope; not a release or deployment authorization.
 - In **Administration → Users & access**, create and assign **Billing Contacts Only** for staff who maintain contacts. **Billing Viewer** grants financial read access. **Billing Contact Manager** grants both. Assign these roles with **Entire organization** scope.
 - Billing contacts open first for users with both settings permissions. Expand **Payment settings** to check payment availability. If a save cannot be confirmed, use **Retry same submission**. When the last saved version matches the original submitter and contact list, the retry confirms it without creating a second revision. If a contact save conflicts with another edit, the draft stays visible until the user confirms a reload and the latest contacts load successfully.
 - Online payments, automatic payment enrollment and reminders: separate provider configuration and acceptance; no live charges or messages by default.
+- Select **Ask for payment instructions** from an invoice with a balance due or from **Payment settings** while online payments are unavailable. The Help Center opens a request in the **Billing** category. Customers can enter the invoice number if relevant, submit the request, and track it under **My support requests**. Platform support staff can select **Billing requests only** in the support queue.
 
 ## Platform billing contacts
 

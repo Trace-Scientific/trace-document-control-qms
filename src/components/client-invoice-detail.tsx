@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { ClientInvoiceHistoryRow } from "@/lib/billing/client-history";
-import { date, invoiceStatuses, money } from "./client-billing-format";
+import { billingSupportUrl, date, invoiceStatuses, money } from "./client-billing-format";
 
 type InvoiceDetail = {
   [Key in keyof ClientInvoiceHistoryRow]: ClientInvoiceHistoryRow[Key] extends Date ? string
@@ -63,6 +63,8 @@ export function ClientInvoiceDetail({ invoiceId, invoiceNumber, returnLabel, onR
         <button type="button" onClick={() => onViewActivity("PAYMENTS")}>View payments</button>
         <button type="button" onClick={() => onViewActivity("CREDITS")}>View credits</button>
       </nav>
+      {invoice.status === "ISSUED" && Number(invoice.remainingCents) > 0 &&
+        <p><a href={billingSupportUrl}>Ask for payment instructions</a></p>}
       <p><a href={download}>Invoice CSV</a> · <a href={download + "&format=print"}>Print invoice</a> · <a href={download + "&format=pdf"}>Invoice PDF</a></p>
     </> : <p role="status">Loading invoice…</p>}
   </section>;

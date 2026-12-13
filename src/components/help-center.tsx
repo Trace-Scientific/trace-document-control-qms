@@ -36,6 +36,7 @@ export function HelpCenter() {
   const [error, setError] = useState<string | null>(null);
   const [contextLabel, setContextLabel] = useState<string | null>(null);
   const [pageContext, setPageContext] = useState("help");
+  const [supportError, setSupportError] = useState<string | null>(null);
   const [supportNotice, setSupportNotice] = useState<string | null>(null);
   const [supportSubmitting, setSupportSubmitting] = useState(false);
   const [supportHistory, setSupportHistory] = useState<SupportHistoryItem[] | null>(null);
@@ -58,6 +59,7 @@ export function HelpCenter() {
       const initialQuery = params.get("query")?.trim() || context?.query || "";
       const directArticle = params.get("article")?.trim() || context?.articleSlug || "";
       if (context) setContextLabel(context.label);
+      if (rawContext === "billing" && params.get("tab") === "support") setTab("support");
       if (initialQuery) setQuery(initialQuery);
       void loadArticles(initialQuery).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Help articles could not be loaded."));
       if (directArticle) void openArticle(directArticle).catch((reason: unknown) => {
@@ -94,31 +96,41 @@ export function HelpCenter() {
     event.preventDefault();
     setSupportSubmitting(true);
     setSupportNotice(null);
-    setError(null);
-    const form = new FormData(event.currentTarget);
+    setSupportError(null);
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
     const userAgent = navigator.userAgent;
     const browserFamily = /Edg\//.test(userAgent) ? "Edge" : /Firefox\//.test(userAgent) ? "Firefox" : /Chrome\//.test(userAgent) ? "Chrome" : /Safari\//.test(userAgent) ? "Safari" : "Other";
-    const response = await fetch("/api/help/support-requests", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        subject: String(form.get("subject") ?? ""),
-        description: String(form.get("description") ?? ""),
-        category: String(form.get("category") ?? "GENERAL"),
-        priority: String(form.get("priority") ?? "NORMAL"),
-        pageContext,
-        browserFamily,
-      }),
-    });
-    const body = await response.json().catch(() => null);
-    setSupportSubmitting(false);
-    if (!response.ok) {
-      setError(body?.error || "Support request could not be submitted.");
-      return;
+    try {
+      const response = await fetch("/api/help/support-requests", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          subject: String(form.get("subject") ?? ""),
+          description: String(form.get("description") ?? ""),
+          category: String(form.get("category") ?? "GENERAL"),
+          priority: String(form.get("priority") ?? "NORMAL"),
+          pageContext,
+          browserFamily,
+        }),
+      });
+      const body = await response.json().catch(() => null);
+      if (response.status >= 400 && response.status < 500 && response.status !== 408) {
+        setSupportError(body?.error || "Support request could not be submitted.");
+        return;
+      }
+      const id = body?.data?.id;
+      if (!response.ok || typeof id !== "string" || !id) throw new Error("Support submission unconfirmed");
+
+      formElement.reset();
+      setSupportNotice(`Support request ${id.slice(0, 8)} submitted successfully.`);
+      setSupportHistory(null);
+    } catch {
+      setSupportError("Submission could not be confirmed. Check My support requests before submitting again.");
+      setSupportHistory(null);
+    } finally {
+      setSupportSubmitting(false);
     }
-    event.currentTarget.reset();
-    setSupportNotice(`Support request ${String(body?.data?.id ?? "").slice(0, 8)} submitted successfully.`);
-    setSupportHistory(null);
   }
 
   async function openArticle(slug: string) {
@@ -159,7 +171,7 @@ export function HelpCenter() {
         <button className={`${styles.tab} ${tab === "history" ? styles.active : ""}`} type="button" onClick={() => { setTab("history"); setArticle(null); setManual(null); if (supportHistory === null) void loadSupportHistory().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Support request history could not be loaded.")); }}>My support requests</button>
       </div>
 
-      {error ? <div className={styles.notice} role="alert">{error}</div> : null}
+      {error && tab !== "support" ? <div className={styles.notice} role="alert">{error}</div> : null}
 
       {tab === "articles" && !article ? (
         <>
@@ -236,9 +248,11 @@ export function HelpCenter() {
           <p className={styles.eyebrow}>SUPPORT REQUEST</p>
           <h2>Contact Trace QMS support</h2>
           <p className={styles.muted}>Describe the problem without including passwords, credentials, patient information, controlled document content, or other regulated record data.</p>
+          {pageContext === "billing" && <p className={styles.muted}>For an invoice question, include its invoice number. Keep card and bank details out of the request.</p>}
+          {supportError ? <div className={styles.notice} role="alert">{supportError}</div> : null}
           {supportNotice ? <div className={styles.notice} role="status">{supportNotice}</div> : null}
           <form className={styles.supportForm} onSubmit={submitSupportRequest}>
-            <label>Category<select name="category" defaultValue="GENERAL"><option value="GENERAL">General</option><option value="ACCESS">Access</option><option value="DOCUMENTS">Documents</option><option value="TRAINING">Training</option><option value="QUALITY">Quality</option><option value="LABORATORY">Laboratory</option><option value="REPORTING">Reporting</option><option value="TECHNICAL">Technical</option></select></label>
+            <label>Category<select name="category" defaultValue={pageContext === "billing" ? "BILLING" : "GENERAL"}><option value="GENERAL">General</option><option value="BILLING">Billing</option><option value="ACCESS">Access</option><option value="DOCUMENTS">Documents</option><option value="TRAINING">Training</option><option value="QUALITY">Quality</option><option value="LABORATORY">Laboratory</option><option value="REPORTING">Reporting</option><option value="TECHNICAL">Technical</option></select></label>
             <label>Priority<select name="priority" defaultValue="NORMAL"><option value="LOW">Low</option><option value="NORMAL">Normal</option><option value="HIGH">High</option></select></label>
             <label>Subject<input name="subject" required minLength={3} maxLength={200} /></label>
             <label>Description<textarea name="description" required minLength={10} maxLength={4000} rows={8} /></label>

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import styles from "./platform-administration-shell.module.css";
 
 type Intake = {
@@ -21,17 +21,19 @@ export function PlatformSupportIntakePanel() {
   const [owners, setOwners] = useState<Owner[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<"OPEN" | "ACKNOWLEDGED" | "CLOSED" | "ALL">("OPEN");
+  const [billingOnly, setBillingOnly] = useState(false);
+  const visibleItems = billingOnly ? items?.filter(item => item.category === "BILLING") : items;
   const [scanNotice, setScanNotice] = useState<string | null>(null);
   const [scanBusy, setScanBusy] = useState(false);
 
-  async function load(nextStatus = status) {
+  const load = useCallback(async (nextStatus: typeof status) => {
     setError(null);
     const suffix = nextStatus === "ALL" ? "" : `?status=${nextStatus}`;
     const response = await fetch(`/api/platform/support/intake${suffix}`, { cache: "no-store" });
     if (!response.ok) throw new Error("Support intake queue could not be loaded.");
     const body = await response.json() as { data: Intake[] };
     setItems(body.data);
-  }
+  }, []);
 
   async function loadOwners() {
     const response = await fetch("/api/platform/support/intake?view=owners", { cache: "no-store" });
@@ -41,15 +43,15 @@ export function PlatformSupportIntakePanel() {
   }
 
   useEffect(() => {
-    void Promise.resolve().then(() => Promise.all([load(), loadOwners()])).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Support intake queue could not be loaded."));
-  }, []);
+    void Promise.resolve().then(() => Promise.all([load("OPEN"), loadOwners()])).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Support intake queue could not be loaded."));
+  }, [load]);
 
   async function post(item: Intake, body: Record<string, unknown>) {
     const response = await fetch(`/api/platform/support/intake?id=${encodeURIComponent(item.id)}`, {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
     });
     if (!response.ok) { const payload = await response.json().catch(() => null); setError(payload?.error || "Support queue action failed."); return; }
-    await load();
+    await load(status);
   }
 
   async function act(item: Intake, action: "ACKNOWLEDGE" | "CLOSE") {
@@ -86,7 +88,7 @@ export function PlatformSupportIntakePanel() {
     const payload = await response.json().catch(() => null) as { data?: { supportCaseId?: string; caseNumber?: string }; error?: string } | null;
     if (!response.ok) { setError(payload?.error || "Controlled support case could not be created."); return; }
     setScanNotice(`Controlled support case ${payload?.data?.caseNumber ?? ""} created. Tenant access still requires a separate access request and approval.`);
-    await load();
+    await load(status);
   }
 
   async function scanOverdueSlas() {
@@ -96,7 +98,7 @@ export function PlatformSupportIntakePanel() {
       const payload = await response.json().catch(() => null) as { data?: { evaluated?: number; notificationsCreated?: number }; error?: string } | null;
       if (!response.ok) throw new Error(payload?.error || "Support SLA escalation scan failed.");
       setScanNotice(`SLA scan complete: ${payload?.data?.evaluated ?? 0} overdue requests evaluated, ${payload?.data?.notificationsCreated ?? 0} new alerts created.`);
-      await load();
+      await load(status);
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Support SLA escalation scan failed."); }
     finally { setScanBusy(false); }
   }
@@ -117,12 +119,13 @@ export function PlatformSupportIntakePanel() {
     {scanNotice ? <div className={styles.notice} role="status">{scanNotice}</div> : null}
     <div className={styles.toolbar} aria-label="Support intake status filter">
       {(["OPEN","ACKNOWLEDGED","CLOSED","ALL"] as const).map((value) => <button type="button" key={value} onClick={() => changeStatus(value)} disabled={status === value}>{value === "ALL" ? "All" : value.toLowerCase()}</button>)}
+      <label><input type="checkbox" checked={billingOnly} onChange={event => setBillingOnly(event.target.checked)} /> Billing requests only</label>
     </div>
     {error ? <div className={styles.error} role="alert">{error}</div> : null}
     {!items ? <div className={styles.notice}>Loading customer support requests…</div> : null}
-    {items?.length === 0 ? <div className={styles.notice}>No support requests match this filter.</div> : null}
+    {visibleItems?.length === 0 ? <div className={styles.notice}>No support requests match this filter.</div> : null}
     <div className={styles.grid}>
-      {items?.map((item) => <article className={styles.card} key={item.id}>
+      {visibleItems?.map((item) => <article className={styles.card} key={item.id}>
         <p className={styles.eyebrow}>{item.priority} · {item.category} · {item.status}</p>
         <h3>{item.subject}</h3>
         <p>{item.description}</p>
