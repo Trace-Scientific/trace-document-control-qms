@@ -31,7 +31,8 @@ export async function GET(request: NextRequest) {
     const params = request.nextUrl.searchParams;
     const query = z.object({
       search: z.string().trim().max(120),
-      offset: z.coerce.number().int().min(0).max(1000000),
+      offset: z.coerce.number().int().min(0).max(1000000).optional(),
+      format: z.literal("csv").optional(),
       customerAccountId: z.string().uuid().optional(),
       subscriptionId: z.string().uuid().optional(),
       invoiceId: z.string().uuid().optional(),
@@ -39,9 +40,11 @@ export async function GET(request: NextRequest) {
       bucket: z.enum(receivablesAgingColumns.map(([, , key]) => key)).optional(),
       currency: z.string().regex(/^[A-Z]{3}$/).optional(),
     }).refine(({ bucket, currency, customerAccountId }) => (!bucket && !currency) || (bucket && currency && customerAccountId))
+      .refine(({ format, offset }) => format === undefined || offset === undefined)
       .parse({
         search: params.get("search") ?? "",
-        offset: params.get("offset") ?? "0",
+        offset: params.get("offset") ?? undefined,
+        format: params.get("format") ?? undefined,
         customerAccountId: params.get("customerAccountId") ?? undefined,
         subscriptionId: params.get("subscriptionId") ?? undefined,
         invoiceId: params.get("invoiceId") ?? undefined,
@@ -49,14 +52,26 @@ export async function GET(request: NextRequest) {
         bucket: params.get("agingBucket") ?? undefined,
         currency: params.get("currency") ?? undefined,
       });
-    const { bucket, currency, ...scope } = query;
-    const rows = await new SubscriptionCatalogService().listInvoices(context, {
-      ...scope, aging: bucket && currency ? { bucket, currency } : undefined,
-    });
+    const { bucket, currency, format, offset, ...scope } = query;
+    const filters = { ...scope, aging: bucket && currency ? { bucket, currency } : undefined };
+    const service = new SubscriptionCatalogService();
+    if (format === "csv") {
+      return new NextResponse(await service.exportInvoiceRegister(context, filters), { headers: {
+        "Cache-Control": "private, no-store",
+        "Content-Type": "text/csv; charset=utf-8",
+        "Content-Disposition": 'attachment; filename="trace-qms-invoice-register.csv"',
+        "X-Content-Type-Options": "nosniff",
+      } });
+    }
+    const rows = await service.listInvoices(context, { ...filters, offset: offset ?? 0 });
     return NextResponse.json({ data: rows.slice(0, 50), hasMore: rows.length > 50 }, {
       headers: { "Cache-Control": "private, no-store" },
     });
-  } catch (error) { return respondSubscriptionError(error); }
+  } catch (error) {
+    const response = respondSubscriptionError(error);
+    response.headers.set("Cache-Control", "private, no-store");
+    return response;
+  }
 }
 
 export async function PATCH(request: NextRequest) {

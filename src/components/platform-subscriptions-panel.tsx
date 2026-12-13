@@ -905,26 +905,33 @@ function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging, invoic
   const [more,setMore] = useState(false);
   const [busy,setBusy] = useState(false);
   const [loaded,setLoaded] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState("");
   const [error,setError] = useState("");
   const inFlight = useRef(false);
   const registerSummary = useRef<HTMLElement>(null);
+  const registerQuery = useCallback((queryFilters: { search: string; status: string }) => {
+    const query = new URLSearchParams({ search: queryFilters.search });
+    const customerAccountId = focusedCustomerId ?? aging?.customerAccountId;
+    if (customerAccountId) query.set("customerAccountId", customerAccountId);
+    if (invoiceId) query.set("invoiceId", invoiceId);
+    if (queryFilters.status && !invoiceId && !aging) query.set("status", queryFilters.status);
+    if (aging) {
+      query.set("currency", aging.currency);
+      query.set("agingBucket", aging.bucket);
+    }
+    return query;
+  }, [aging, focusedCustomerId, invoiceId]);
+
   const load = useCallback(async (queryFilters: { search: string; status: string }, nextOffset: number, preserveRows = false) => {
     if (inFlight.current) return false;
     inFlight.current = true;
-    setBusy(true);setError("");setAction(null);setUnconfirmed(null);
+    setBusy(true);setError("");setExportError("");setAction(null);setUnconfirmed(null);
     if (!preserveRows) {
       setRows([]);setLoaded(false);setMore(false);
     }
     try {
-      const query = new URLSearchParams({ search: queryFilters.search });
-      const customerAccountId = focusedCustomerId ?? aging?.customerAccountId;
-      if (customerAccountId) query.set("customerAccountId", customerAccountId);
-      if (invoiceId) query.set("invoiceId", invoiceId);
-      if (queryFilters.status && !invoiceId && !aging) query.set("status", queryFilters.status);
-      if (aging) {
-        query.set("currency", aging.currency);
-        query.set("agingBucket", aging.bucket);
-      }
+      const query = registerQuery(queryFilters);
       async function fetchPage(pageOffset: number): Promise<{ data: InvoiceRegisterRow[]; hasMore?: boolean }> {
         query.set("offset", String(pageOffset));
         const response = await fetch("/api/platform/invoices?" + query, { credentials: "same-origin", cache: "no-store" });
@@ -951,7 +958,7 @@ function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging, invoic
       return false;
     }
     finally {inFlight.current = false;setBusy(false);}
-  }, [aging, focusedCustomerId, invoiceId]);
+  }, [registerQuery]);
 
   useEffect(() => {
     if (!aging && !invoiceId) return;
@@ -962,6 +969,27 @@ function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging, invoic
   function onRecorded(invoiceNumber: string, message: string) {
     setNotice(`Invoice ${invoiceNumber} · ${message}`);
     return load(applied, offset, true);
+  }
+
+  async function exportRegister() {
+    if (!loaded || busy || exporting || error) return;
+    setExporting(true);
+    setExportError("");
+    try {
+      const query = registerQuery(applied);
+      query.set("format", "csv");
+      const response = await fetch("/api/platform/invoices?" + query, { credentials: "same-origin", cache: "no-store" });
+      if (!response.ok) {
+        const body = await response.json().catch(() => null);
+        throw new Error(body?.error ?? "Invoice register export unavailable.");
+      }
+      if (!response.headers.get("content-type")?.startsWith("text/csv")) throw new Error("Invoice register export unavailable.");
+      downloadCommercialCsvFile("trace-qms-invoice-register.csv", await response.blob());
+    } catch (problem) {
+      setExportError(problem instanceof Error ? problem.message : "Invoice register export unavailable.");
+    } finally {
+      setExporting(false);
+    }
   }
 
   const agingLabel = aging && receivablesAgingColumns.find(([, , bucket]) => bucket === aging.bucket)?.[1];
@@ -987,7 +1015,11 @@ function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging, invoic
       </select></label>}
       <button type="submit" disabled={busy}>{busy ? "Loading…" : invoiceId ? "Refresh invoice" : "Search / refresh invoices"}</button>
     </form>
+    {loaded && <button type="button" disabled={busy || exporting || Boolean(error)} onClick={() => void exportRegister()}>
+      {exporting ? "Exporting…" : "Export invoices CSV"}
+    </button>}
     {error && <p role="alert">{error}</p>}
+    {exportError && <p role="alert">{exportError}</p>}
     {notice && <p role="status">{notice}</p>}
     {loaded && <div>
       {(!invoiceId || rows.length === 0) && <p role="status">{rows.length

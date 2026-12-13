@@ -1701,6 +1701,51 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     ]);
   });
 
+  it("exports all matching invoice register pages and audits the exact CSV", async () => {
+    const { customerAccountId, planVersionId } = await customer();
+    const subscriptionId = randomUUID();
+    await db.$executeRaw`
+      INSERT INTO "Subscription" ("id","customerAccountId","planVersionId","status","startsAt","endsAt")
+      VALUES (${subscriptionId}::uuid,${customerAccountId}::uuid,${planVersionId}::uuid,'ACTIVE',${month(-60)},${month(-9)})
+    `;
+    await db.$executeRaw`
+      UPDATE "CustomerAccount" SET "displayName"='=Synthetic export lab' WHERE "id"=${customerAccountId}::uuid
+    `;
+    await db.$executeRaw`
+      INSERT INTO "CommercialInvoice" ("subscriptionId","customerAccountId","periodStartsAt","periodEndsAt",
+        "currency","baseAmountCents","createdByIdentityId","reason")
+      SELECT ${subscriptionId}::uuid,${customerAccountId}::uuid,
+        ${month(-60)}::timestamptz + n * interval '1 month',
+        ${month(-60)}::timestamptz + (n + 1) * interval '1 month',
+        'USD',50000,${reviewer.platformIdentityId}::uuid,${reason}
+      FROM generate_series(0, 50) AS n
+    `;
+    const scope = `customerAccountId=${customerAccountId}&subscriptionId=${subscriptionId}&status=DRAFT&search=Synthetic%20export`;
+    const list = (params = "", actor = "viewer") => platformInvoiceRegister(req(`/api/platform/invoices?${scope}${params}`, actor));
+    const page = await (await list()).json() as { data: unknown[]; hasMore: boolean };
+    expect(page.data).toHaveLength(50);
+    expect(page.hasMore).toBe(true);
+    expect((await list("&format=csv", "customer-viewer")).status).toBe(403);
+    expect((await list("&format=csv", customerAccountId)).status).toBe(401);
+    expect((await list("&format=csv&offset=0")).status).toBe(422);
+    const exported = await list("&format=csv");
+    expect(exported.status).toBe(200);
+    expect(exported.headers.get("cache-control")).toBe("private, no-store");
+    expect(exported.headers.get("content-disposition")).toContain("trace-qms-invoice-register.csv");
+    const csv = await exported.text();
+    expect(csv.trimEnd().split("\r\n")).toHaveLength(52);
+    expect(csv).toContain(`"'=Synthetic export lab","DRAFT","USD","50000","0","0","",""`);
+    const viewer = platformActors.get("viewer")!;
+    const audit = await db.$queryRaw<{ actorIdentityId: string; metadata: unknown }[]>`
+      SELECT "actorIdentityId","metadata" FROM "PlatformAuditEvent"
+      WHERE "action"='invoice.register.exported' AND "metadata"->>'subscriptionId'=${subscriptionId}
+    `;
+    expect(audit).toEqual([{ actorIdentityId: viewer.platformIdentityId, metadata: {
+      customerAccountId, subscriptionId, invoiceId: null, status: "DRAFT", aging: null, searched: true,
+      rowCount: 51, sha256: createHash("sha256").update(csv).digest("hex"),
+    } }]);
+  });
+
   it("drills into platform aging buckets using UTC days and live outstanding balances", async () => {
     const { customerAccountId, planVersionId } = await customer();
     const other = await customer();

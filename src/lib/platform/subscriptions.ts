@@ -114,7 +114,16 @@ type InvoiceRegisterRow = {
   periodStartsAt: Date; periodEndsAt: Date; currency: string; baseAmountCents: number; status: string;
   createdAt: Date; issuedAt: Date | null; dueAt: Date | null; voidedAt: Date | null;
   replacesInvoiceNumber: string | null;
-  paidCents: number; creditCents: number; isOverdue: boolean; voidDisposition: InvoiceVoidDisposition;
+  paidCents: number; creditCents: number; isOverdue: boolean; voidDisposition: InvoiceVoidDisposition | null;
+};
+
+type InvoiceRegisterFilters = {
+  search: string;
+  customerAccountId?: string;
+  subscriptionId?: string;
+  invoiceId?: string;
+  status?: "DRAFT" | "ISSUED" | "VOIDED";
+  aging?: Pick<ReceivablesInvoiceFilter, "currency" | "bucket">;
 };
 
 type LedgerCommandRow = { id: string; reason: string; createdByIdentityId: string };
@@ -427,19 +436,55 @@ export class SubscriptionCatalogService {
     });
   }
 
-  async listInvoices(
-    context: PlatformAuthorizationContext,
-    { search, offset, customerAccountId, subscriptionId, invoiceId, status, aging }: {
-      search: string; offset: number; customerAccountId?: string; subscriptionId?: string; invoiceId?: string;
-      status?: "DRAFT" | "ISSUED" | "VOIDED";
-      aging?: Pick<ReceivablesInvoiceFilter, "currency" | "bucket">;
-    },
-  ) {
+  async listInvoices(context: PlatformAuthorizationContext, { offset, ...filters }: InvoiceRegisterFilters & { offset: number }) {
     requirePlatformAuthorization(context, { permission: "platform.subscription.read" });
+    return this.readInvoiceRegister(db, filters, offset, 50);
+  }
+
+  async exportInvoiceRegister(context: PlatformAuthorizationContext, filters: InvoiceRegisterFilters) {
+    requirePlatformAuthorization(context, { permission: "platform.subscription.read" });
+    const limit = 10_000;
+    return db.$transaction(async tx => {
+      const rows = await this.readInvoiceRegister(tx, filters, 0, limit, false);
+      if (rows.length > limit) throw new SubscriptionValidationError("More than 10,000 invoices match. Narrow the filters and try again.");
+      const csv = commercialCsv([
+        ["Invoice", "Customer code", "Customer", "Status", "Currency", "Invoice amount (cents)",
+          "Net payments (cents)", "Net credits (cents)", "Balance due (cents)", "Overdue",
+          "Period start (UTC)", "Period end (UTC)", "Issued (UTC)", "Due (UTC)", "Voided (UTC)", "Replaces draft"],
+        ...rows.map(row => [
+          row.invoiceNumber, row.customerCode, row.customerName, row.status, row.currency, row.baseAmountCents,
+          row.paidCents, row.creditCents, row.status === "ISSUED" ? row.baseAmountCents - row.paidCents - row.creditCents : null,
+          row.status === "ISSUED" ? (row.isOverdue ? "Yes" : "No") : null,
+          row.periodStartsAt.toISOString(), row.periodEndsAt.toISOString(), row.issuedAt?.toISOString(),
+          row.dueAt?.toISOString(), row.voidedAt?.toISOString(), row.replacesInvoiceNumber,
+        ]),
+      ]);
+      await writePlatformAudit(tx, context, "invoice.register.exported", "InvoiceRegisterExport", randomUUID(),
+        "Download invoice register", {
+          customerAccountId: filters.customerAccountId ?? null,
+          subscriptionId: filters.subscriptionId ?? null,
+          invoiceId: filters.invoiceId ?? null,
+          status: filters.status ?? null,
+          aging: filters.aging ?? null,
+          searched: Boolean(filters.search),
+          rowCount: rows.length,
+          sha256: createHash("sha256").update(csv).digest("hex"),
+        });
+      return csv;
+    }, { isolationLevel: "RepeatableRead" });
+  }
+
+  private async readInvoiceRegister(
+    client: Pick<Prisma.TransactionClient, "$queryRaw">,
+    { search, customerAccountId, subscriptionId, invoiceId, status, aging }: InvoiceRegisterFilters,
+    offset: number,
+    limit: number,
+    includeVoidDisposition = true,
+  ) {
     if (aging && !customerAccountId) throw new SubscriptionValidationError("Select a customer for the aging filter");
     const pattern = "%" + search.replace(/[\\%_]/g, value => "\\" + value) + "%";
     const bucket = aging && clientAgingBuckets.find(({ key }) => key === aging.bucket);
-    return db.$queryRaw<InvoiceRegisterRow[]>(Prisma.sql`
+    return client.$queryRaw<InvoiceRegisterRow[]>(Prisma.sql`
       WITH invoices AS (
         SELECT i."id", i."invoiceNumber"::text, i."invoiceNumber" AS invoice_order,
           ca."displayName" AS "customerName", ca."accountCode" AS "customerCode",
@@ -469,13 +514,13 @@ export class SubscriptionCatalogService {
       SELECT "id", "invoiceNumber", "customerName", "customerCode", "subscriptionId", "periodStartsAt", "periodEndsAt",
         "currency", "baseAmountCents", "status", "createdAt", "issuedAt", "dueAt", "voidedAt", "replacesInvoiceNumber", "paidCents", "creditCents",
         COALESCE("status" = 'ISSUED' AND "remainingCents" > 0 AND days > 0, false) AS "isOverdue",
-        commercial_invoice_void_disposition("id") AS "voidDisposition"
+        ${includeVoidDisposition ? Prisma.sql`commercial_invoice_void_disposition("id")` : Prisma.sql`NULL::text`} AS "voidDisposition"
       FROM balances
       WHERE true
         ${aging ? Prisma.sql`AND "remainingCents" > 0` : Prisma.empty}
         ${bucket && bucket.min !== null ? Prisma.sql`AND days >= ${bucket.min}` : Prisma.empty}
         ${bucket && bucket.max !== null ? Prisma.sql`AND days <= ${bucket.max}` : Prisma.empty}
-      ORDER BY invoice_order DESC LIMIT 51 OFFSET ${offset}
+      ORDER BY invoice_order DESC LIMIT ${limit + 1} OFFSET ${offset}
     `);
   }
 
