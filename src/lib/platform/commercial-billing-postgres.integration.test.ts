@@ -388,6 +388,12 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       SELECT "billingInvoiceId" FROM "HelpSupportRequest" WHERE "organizationId" = ${tenant.organizationId}::uuid
     `;
     expect(references).toEqual([{ billingInvoiceId: fixture.id }]);
+    const ownRequest = (actor: string, id = submitted.id) => listHelpRequests(req("/api/help/support-requests?id=" + id, actor));
+    expect(await data(await ownRequest(first.customerAccountId), 200)).toMatchObject([
+      { id: submitted.id, billingInvoice: { id: fixture.id, number: fixture.invoiceNumber } },
+    ]);
+    expect((await ownRequest(colleague.id)).status).toBe(404);
+    expect((await ownRequest(other.customerAccountId)).status).toBe(404);
     expect(await db.auditEvent.findFirst({ where: {
       organizationId: tenant.organizationId, actorUserId: tenant.userId, entityId: submitted.id,
     } })).toMatchObject({ metadata: { category: "BILLING", billingInvoiceId: fixture.id } });
@@ -419,6 +425,15 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     ))).status).toBe(404);
     const afterStale = await data<Intake[]>(await readHelpIntake(req(intake, "invoice-support-billing")), 200);
     expect(afterStale.find(item => item.id === staleRequest)?.billingInvoiceNumber).toBeNull();
+    const staleHistory = await data<Record<string, unknown>[]>(await ownRequest(other.customerAccountId, staleRequest), 200);
+    expect(staleHistory[0]).not.toHaveProperty("billingInvoice");
+    await db.$executeRaw`
+      UPDATE "UserRole" SET "scopeType" = 'SITE', "scopeId" = ${randomUUID()}::uuid
+      WHERE "organizationId" = ${tenant.organizationId}::uuid AND "userId" = ${tenant.userId}::uuid
+    `;
+    const revokedHistory = await data<Record<string, unknown>[]>(await ownRequest(first.customerAccountId), 200);
+    expect(revokedHistory[0]).toMatchObject({ id: submitted.id });
+    expect(revokedHistory[0]).not.toHaveProperty("billingInvoice");
   });
 
   it("deduplicates concurrent support submissions for the same requester and preserves the original audit", async () => {

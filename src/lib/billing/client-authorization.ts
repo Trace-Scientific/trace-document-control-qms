@@ -13,6 +13,12 @@ export class ClientBillingAccessDenied extends Error {
 }
 export async function withClientBillingScope<T>(request:NextRequest,permission:ClientBillingPermission,read:(tx:Prisma.TransactionClient,scope:BillingScope)=>Promise<T>):Promise<T>{
  const actor = await authenticateRequest(request, "LABORATORY");
+ return withAuthenticatedClientBillingScope(actor, permission, read);
+}
+
+export function withAuthenticatedClientBillingScope<T>(
+ actor: BillingActor, permission: ClientBillingPermission, read: (tx: Prisma.TransactionClient, scope: BillingScope) => Promise<T>,
+): Promise<T> {
  return withBillingGrants(actor, [permission], (tx, scope) => read(tx, scope));
 }
 

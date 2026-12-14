@@ -10,12 +10,13 @@ type InvoiceDetail = {
       : ClientInvoiceHistoryRow[Key];
 };
 
-export function ClientInvoiceDetail({ invoiceId, invoiceNumber, returnLabel, onReturn, onViewActivity }: {
+export function ClientInvoiceDetail({ invoiceId, invoiceNumber, returnLabel, onReturn, onViewActivity, showSupportActions = true }: {
   invoiceId: string;
   invoiceNumber: string;
   returnLabel: string;
   onReturn: () => void;
-  onViewActivity: (kind: "PAYMENTS" | "CREDITS") => void;
+  onViewActivity?: (kind: "PAYMENTS" | "CREDITS") => void;
+  showSupportActions?: boolean;
 }) {
   const [invoice, setInvoice] = useState<InvoiceDetail | null>(null);
   const [error, setError] = useState("");
@@ -59,16 +60,16 @@ export function ClientInvoiceDetail({ invoiceId, invoiceNumber, returnLabel, onR
         <div><dt>Billing period (UTC)</dt><dd>{date(invoice.periodStartsAt)} to {date(invoice.periodEndsAt)}</dd></div>
         {invoice.voidedAt && <div><dt>Voided (UTC)</dt><dd>{date(invoice.voidedAt)}</dd></div>}
       </dl>
-      <nav aria-label="Invoice activity">
+      {onViewActivity && <nav aria-label="Invoice activity">
         <button type="button" onClick={() => onViewActivity("PAYMENTS")}>View payments</button>
         <button type="button" onClick={() => onViewActivity("CREDITS")}>View credits</button>
-      </nav>
-      <p>
+      </nav>}
+      {showSupportActions && <p>
         <a href={billingSupportLink("invoice-question", invoice.id)}>Ask about this invoice</a>
         {invoice.status === "ISSUED" && Number(invoice.remainingCents) > 0 && <>
           {" · "}<a href={billingSupportLink("payment-instructions", invoice.id)}>Ask for payment instructions</a>
         </>}
-      </p>
+      </p>}
       <p><a href={download}>Invoice CSV</a> · <a href={download + "&format=print"}>Print invoice</a> · <a href={download + "&format=pdf"}>Invoice PDF</a></p>
     </> : <p role="status">Loading invoice…</p>}
   </section>;

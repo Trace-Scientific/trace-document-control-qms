@@ -4,12 +4,14 @@ import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import styles from "./help-center.module.css";
 import { billingSupportSubject } from "./client-billing-format";
+import { ClientInvoiceDetail } from "./client-invoice-detail";
+import type { HelpSupportBillingInvoice } from "@/lib/platform/help-support-request";
 
 type ArticleSummary = { slug: string; title: string; summary: string; categoryName: string; revisionNumber: number; publishedAt: string };
 type ArticleDetail = ArticleSummary & { body: string; changeSummary: string };
 type ManualSummary = { manualCode: string; manualName: string; version: string; effectiveAt: string; releaseNotes: string; publishedAt: string; releaseApplicability: unknown };
 type ManualDetail = ManualSummary & { sections: { sectionCode: string; title: string; revisionNumber: number; body: string; changeSummary: string; displayOrder: number }[] };
-type SupportHistoryItem = { id: string; subject: string; category: string; priority: string; status: "OPEN" | "ACKNOWLEDGED" | "CLOSED"; submittedAt: string; acknowledgedAt: string | null; closedAt: string | null; customerResolution: string | null };
+type SupportHistoryItem = { id: string; subject: string; category: string; priority: string; status: "OPEN" | "ACKNOWLEDGED" | "CLOSED"; submittedAt: string; acknowledgedAt: string | null; closedAt: string | null; customerResolution: string | null; billingInvoice?: HelpSupportBillingInvoice };
 type HelpRecommendation = { key:string; label:string; description:string; query:string; context:string; articleSlug:string };
 
 const contextualSearch: Record<string, { label: string; query: string; articleSlug: string }> = {
@@ -48,6 +50,8 @@ export function HelpCenter() {
   const supportInFlight = useRef(false);
   const [historyQuery, setHistoryQuery] = useState<{ requestId: string | null } | null>(null);
   const historyHeading = useRef<HTMLHeadingElement>(null);
+  const [historyInvoice, setHistoryInvoice] = useState<HelpSupportBillingInvoice | null>(null);
+  const invoiceOrigin = useRef<HTMLButtonElement | null>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [supportHistory, setSupportHistory] = useState<SupportHistoryItem[] | null>(null);
   const [recommendations, setRecommendations] = useState<HelpRecommendation[]>([]);
@@ -106,6 +110,8 @@ export function HelpCenter() {
     setArticle(null);
     setManual(null);
     setSupportHistory(null);
+    setHistoryInvoice(null);
+    invoiceOrigin.current = null;
     setHistoryError(null);
     setHistoryQuery({ requestId });
     setTab("history");
@@ -130,8 +136,11 @@ export function HelpCenter() {
   }
 
   useEffect(() => {
-    if (tab === "history") historyHeading.current?.focus();
-  }, [tab]);
+    if (tab === "history" && !historyInvoice) {
+      (invoiceOrigin.current ?? historyHeading.current)?.focus();
+      invoiceOrigin.current = null;
+    }
+  }, [tab, historyInvoice]);
 
   useEffect(() => {
     if (tab !== "history" || !historyQuery) return;
@@ -373,8 +382,12 @@ export function HelpCenter() {
           </form>
       </section>
 
+      {tab === "history" && historyInvoice && <section className={styles.detail}>
+        <ClientInvoiceDetail key={historyInvoice.id} invoiceId={historyInvoice.id} invoiceNumber={historyInvoice.number}
+          returnLabel="Back to support requests" onReturn={() => setHistoryInvoice(null)} showSupportActions={false} />
+      </section>}
       {tab === "history" ? (
-        <section className={styles.detail}>
+        <section className={styles.detail} hidden={historyInvoice !== null}>
           <p className={styles.eyebrow}>SUPPORT HISTORY</p>
           <h2 ref={historyHeading} tabIndex={-1}>My support requests</h2>
           <p className={styles.muted}>Only requests submitted by your account are shown. Internal Trace notes, platform audit details, and controlled support-access information are never displayed here.</p>
@@ -393,6 +406,11 @@ export function HelpCenter() {
                   <h4>Response from Trace QMS</h4>
                   <p style={{ whiteSpace: "pre-wrap" }}>{item.customerResolution}</p>
                 </div>}
+                {item.billingInvoice && <button className={styles.tab} type="button"
+                  onClick={event => {
+                    invoiceOrigin.current = event.currentTarget;
+                    setHistoryInvoice(item.billingInvoice ?? null);
+                  }}>Open invoice {item.billingInvoice.number}</button>}
                 <p className={styles.meta}>Request reference: {item.id.slice(0, 8)}</p>
               </article>
             ))}

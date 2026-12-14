@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { supportRequestIdInput } from "@/lib/help/support-request-notification";
 import { isSameOriginBrowserMutation } from "@/lib/security/browser-mutation-origin";
-import { ClientBillingAccessDenied, withClientBillingScope } from "@/lib/billing/client-authorization";
+import { ClientBillingAccessDenied, withAuthenticatedClientBillingScope, withClientBillingScope } from "@/lib/billing/client-authorization";
 import { authenticateRequest, AuthenticationRequiredError } from "@/lib/security/authenticated-request";
 import { createHelpSupportRequest, HELP_SUPPORT_CATEGORIES, HELP_SUPPORT_PRIORITIES, HelpSupportInvoiceUnavailable, HelpSupportRequestValidationError, HelpSupportSubmissionConflict, listOwnHelpSupportRequests } from "@/lib/platform/help-support-request";
 
@@ -26,7 +26,12 @@ export async function GET(request: NextRequest) {
     const context = await authenticateRequest(request);
     const raw = request.nextUrl.searchParams.get("id");
     const requestId = raw === null ? undefined : supportRequestIdInput.parse(raw);
-    const data = await listOwnHelpSupportRequests(context, requestId);
+    const data = await withAuthenticatedClientBillingScope(context, "billing.read", (tx, scope) =>
+      listOwnHelpSupportRequests(scope, requestId, { tx, customerAccountId: scope.customerAccountId }),
+    ).catch(error => {
+      if (error instanceof ClientBillingAccessDenied) return listOwnHelpSupportRequests(context, requestId);
+      throw error;
+    });
     if (requestId && data.length === 0) {
       return NextResponse.json({ error: "Support request not found" }, { status: 404, headers });
     }
