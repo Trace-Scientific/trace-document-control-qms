@@ -312,6 +312,33 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(await data(await listHelpRequests(req(path, colleague.id)), 200)).toEqual([]);
     expect(await data(await listHelpRequests(req(path, otherCustomer.customerAccountId)), 200)).toEqual([]);
 
+    const exactPath = `${path}?id=${submitted.id}`;
+    const readExact = (actor?: string, url = exactPath) => listHelpRequests(req(url, actor));
+    const focused = await readExact(customerFixture.customerAccountId);
+    expect(focused.headers.get("Cache-Control")).toBe("no-store");
+    expect(await data(focused, 200)).toEqual([
+      expect.objectContaining({ id: submitted.id, customerResolution: message }),
+    ]);
+    for (const actor of [colleague.id, otherCustomer.customerAccountId]) {
+      expect((await readExact(actor)).status).toBe(404);
+    }
+    expect((await readExact(customerFixture.customerAccountId, `${path}?id=${randomUUID()}`)).status).toBe(404);
+    expect((await readExact(customerFixture.customerAccountId, `${path}?id=invalid`)).status).toBe(400);
+    expect((await readExact()).status).toBe(401);
+
+    await db.$executeRaw`
+      INSERT INTO "HelpSupportRequest" ("id", "organizationId", "submittedByUserId", "subject", "description", "category", "priority", "submittedAt")
+      SELECT gen_random_uuid(), ${requester.organizationId}::uuid, ${requester.userId}::uuid,
+        'Synthetic newer support request', 'Synthetic request history fixture.', 'GENERAL', 'NORMAL', CURRENT_TIMESTAMP + INTERVAL '1 second'
+      FROM generate_series(1, 100)
+    `;
+    const recent = await data<{ id: string }[]>(await listHelpRequests(req(path, customerFixture.customerAccountId)), 200);
+    expect(recent).toHaveLength(100);
+    expect(recent.some(item => item.id === submitted.id)).toBe(false);
+    expect(await data(await readExact(customerFixture.customerAccountId), 200)).toEqual([
+      expect.objectContaining({ id: submitted.id, customerResolution: message }),
+    ]);
+
     const events = await db.$queryRaw<{ metadata: Record<string, unknown> }[]>`
       SELECT "metadata" FROM "PlatformAuditEvent" WHERE "entityId" = ${submitted.id}::uuid
     `;

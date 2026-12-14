@@ -19,6 +19,7 @@ import { ControlledFiles } from "./controlled-files";
 import { DocumentsContentTabs, type DocumentContentSection } from "./documents-content-tabs";
 import { ReviewQueueWorkspace, type PersonalReviewJump, type ReviewQueueSection } from "./review-queue-workspace";
 import { DashboardVisibilityGate } from "./dashboard-visibility-gate";
+import { supportRequestNotificationUrl } from "@/lib/help/support-request-notification";
 import { reviewFollowUpNotificationUrl } from "@/lib/audits/management-review-workspace";
 
 type ApiStatus =
@@ -1109,6 +1110,7 @@ export function DocumentControlDashboard({
               <ul className="notification-list">
                 {visibleNotifications.map(item => {
                   const followUpUrl = canReadManagementReviews ? reviewFollowUpNotificationUrl(item.topicKey, item.payload) : null;
+                  const supportUrl = supportRequestNotificationUrl(item.templateKey, item.payload);
                   const title = followUpUrl ? "Management review follow-up" : item.templateKey.toLowerCase().replaceAll("_", " ");
                   const saving = readingNotificationIds.includes(item.id);
                   const taskId = canOpenPersonalReviews ? periodicReviewTaskId(item) : null;
@@ -1122,11 +1124,15 @@ export function DocumentControlDashboard({
                         {item.sentAt && <time dateTime={item.sentAt}>{date(item.sentAt)}</time>}
                       </small>
                     </div>
-                    {(taskId || versionId || followUpUrl || !item.readAt) && <span className="notification-actions">
+                    {(taskId || versionId || followUpUrl || supportUrl || !item.readAt) && <span className="notification-actions">
                       {followUpUrl && <button type="button" onClick={() => {
                         closeInbox();
                         router.push(followUpUrl);
                       }}>Open follow-up</button>}
+                      {supportUrl && <button type="button" onClick={() => {
+                        closeInbox();
+                        router.push(supportUrl);
+                      }}>Open support request</button>}
                       {taskId && <button type="button" onClick={() => openPersonalReviews(taskId)}>Open assigned review</button>}
                       {versionId && <button type="button" aria-disabled={detailLoading}
                         onClick={() => void openNotificationRevision(item.id, versionId)}>

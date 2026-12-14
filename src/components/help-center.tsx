@@ -39,6 +39,8 @@ export function HelpCenter() {
   const [supportError, setSupportError] = useState<string | null>(null);
   const [supportNotice, setSupportNotice] = useState<string | null>(null);
   const [supportSubmitting, setSupportSubmitting] = useState(false);
+  const [historyQuery, setHistoryQuery] = useState<{ requestId: string | null } | null>(null);
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const [supportHistory, setSupportHistory] = useState<SupportHistoryItem[] | null>(null);
   const [recommendations, setRecommendations] = useState<HelpRecommendation[]>([]);
 
@@ -59,7 +61,10 @@ export function HelpCenter() {
       const initialQuery = params.get("query")?.trim() || context?.query || "";
       const directArticle = params.get("article")?.trim() || context?.articleSlug || "";
       if (context) setContextLabel(context.label);
-      if (rawContext === "billing" && params.get("tab") === "support") setTab("support");
+      const requestId = params.get("request");
+      const requestedTab = params.get("tab");
+      if (requestId !== null || requestedTab === "history") openHistory(requestId);
+      else if (rawContext === "billing" && requestedTab === "support") setTab("support");
       if (initialQuery) setQuery(initialQuery);
       void loadArticles(initialQuery).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Help articles could not be loaded."));
       if (directArticle) void openArticle(directArticle).catch((reason: unknown) => {
@@ -84,13 +89,42 @@ export function HelpCenter() {
     });
   }, []);
 
-  async function loadSupportHistory() {
-    setError(null);
-    const response = await fetch("/api/help/support-requests", { cache: "no-store" });
-    if (!response.ok) throw new Error("Support request history could not be loaded.");
-    const payload = await response.json() as { data: SupportHistoryItem[] };
-    setSupportHistory(payload.data);
+  function openHistory(requestId: string | null = null) {
+    setArticle(null);
+    setManual(null);
+    setSupportHistory(null);
+    setHistoryError(null);
+    setHistoryQuery({ requestId });
+    setTab("history");
   }
+
+  function showAllSupportRequests() {
+    const url = new URL(window.location.href);
+    if (url.searchParams.has("request")) {
+      url.searchParams.delete("request");
+      url.searchParams.set("tab", "history");
+      window.history.replaceState(window.history.state, "", url);
+    }
+    openHistory();
+  }
+
+  useEffect(() => {
+    if (tab !== "history" || !historyQuery) return;
+    const controller = new AbortController();
+    const { requestId } = historyQuery;
+    const path = "/api/help/support-requests" + (requestId === null ? "" : "?" + new URLSearchParams({ id: requestId }));
+    void fetch(path, { cache: "no-store", signal: controller.signal })
+      .then(async response => {
+        if (response.status === 400 || response.status === 404) throw new Error("This support request is unavailable.");
+        if (!response.ok) throw new Error("Support request history could not be loaded.");
+        return response.json() as Promise<{ data: SupportHistoryItem[] }>;
+      })
+      .then(payload => { if (!controller.signal.aborted) setSupportHistory(payload.data); })
+      .catch((cause: unknown) => {
+        if (!controller.signal.aborted) setHistoryError(cause instanceof Error ? cause.message : "Support request history could not be loaded.");
+      });
+    return () => controller.abort();
+  }, [tab, historyQuery]);
 
   async function submitSupportRequest(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -168,10 +202,10 @@ export function HelpCenter() {
         <button className={`${styles.tab} ${tab === "articles" ? styles.active : ""}`} type="button" onClick={() => { setTab("articles"); setManual(null); }}>Help articles</button>
         <button className={`${styles.tab} ${tab === "manuals" ? styles.active : ""}`} type="button" onClick={() => { setTab("manuals"); setArticle(null); }}>Controlled user manual</button>
         <button className={`${styles.tab} ${tab === "support" ? styles.active : ""}`} type="button" onClick={() => { setTab("support"); setArticle(null); setManual(null); }}>Contact support</button>
-        <button className={`${styles.tab} ${tab === "history" ? styles.active : ""}`} type="button" onClick={() => { setTab("history"); setArticle(null); setManual(null); void loadSupportHistory().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Support request history could not be loaded.")); }}>My support requests</button>
+        <button className={`${styles.tab} ${tab === "history" ? styles.active : ""}`} type="button" onClick={showAllSupportRequests}>My support requests</button>
       </div>
 
-      {error && tab !== "support" ? <div className={styles.notice} role="alert">{error}</div> : null}
+      {error && tab !== "support" && tab !== "history" ? <div className={styles.notice} role="alert">{error}</div> : null}
 
       {tab === "articles" && !article ? (
         <>
@@ -267,7 +301,9 @@ export function HelpCenter() {
           <p className={styles.eyebrow}>SUPPORT HISTORY</p>
           <h2>My support requests</h2>
           <p className={styles.muted}>Only requests submitted by your account are shown. Internal Trace notes, platform audit details, and controlled support-access information are never displayed here.</p>
-          {supportHistory === null ? <div className={styles.notice}>Loading your support requests…</div> : null}
+          {historyQuery && historyQuery.requestId !== null && <button type="button" className={styles.tab} onClick={showAllSupportRequests}>View all support requests</button>}
+          {historyError && <div className={styles.notice} role="alert">{historyError}</div>}
+          {supportHistory === null && !historyError ? <div className={styles.notice}>Loading your support requests…</div> : null}
           {supportHistory?.length === 0 ? <div className={styles.notice}>You have not submitted any support requests.</div> : null}
           <div className={styles.historyList}>
             {supportHistory?.map((item) => (

@@ -27,13 +27,14 @@ export function sanitizeHelpDiagnosticContext(input: { applicationVersion?: stri
   };
 }
 
-export async function listOwnHelpSupportRequests(context: AuthorizationContext): Promise<HelpSupportRequestHistoryRecord[]> {
+export async function listOwnHelpSupportRequests(context: AuthorizationContext, requestId?: string): Promise<HelpSupportRequestHistoryRecord[]> {
   return db.$queryRaw<HelpSupportRequestHistoryRecord[]>(Prisma.sql`
     SELECT "id","subject","category","priority","status"::text AS "status","submittedAt","acknowledgedAt","closedAt",
       (SELECT resolution."message" FROM "BillingSupportResolution" resolution
        WHERE resolution."requestId" = request."id") AS "customerResolution"
     FROM "HelpSupportRequest" request
     WHERE "organizationId"=${context.organizationId}::uuid AND "submittedByUserId"=${context.userId}::uuid
+    ${requestId ? Prisma.sql`AND request."id" = ${requestId}::uuid` : Prisma.empty}
     ORDER BY "submittedAt" DESC, "id"
     LIMIT 100
   `);
