@@ -5,7 +5,7 @@ export function getClientBillingOverview(request: NextRequest) {
  return withClientBillingScope(request, "billing.read", (tx, scope) => readClientBillingOverview(tx, scope.customerAccountId));
 }
 
-export async function readClientBillingOverview(tx: Prisma.TransactionClient, customerAccountId: string) {
+export async function readClientBillingOverview(tx: Prisma.TransactionClient, customerAccountId: string, currency?: string) {
  const rows=await tx.$queryRaw<Array<{currency:string;invoiceCount:string;outstandingCents:string;currentCents:string;overdueCents:string;netPaidCents:string;netCreditCents:string;ytdNetPaidCents:string;days1to30Cents:string;days31to60Cents:string;days61to90Cents:string;days91to120Cents:string;over120Cents:string}>>`
  WITH balances AS (
  SELECT i."currency",i."baseAmountCents",
@@ -22,6 +22,7 @@ export async function readClientBillingOverview(tx: Prisma.TransactionClient, cu
  AND NOT EXISTS(SELECT 1 FROM "CommercialCreditReversal" r WHERE r."creditId"=c."id")
  ) c ON true
  WHERE i."customerAccountId"=${customerAccountId}::uuid AND i."status"='ISSUED'
+   AND (${currency ?? null}::text IS NULL OR i."currency"=${currency ?? null})
  ), net AS (SELECT *, "baseAmountCents"-paid-credits AS remaining FROM balances)
  SELECT "currency",COUNT(*)::text AS "invoiceCount",SUM(remaining)::text AS "outstandingCents",
  COALESCE(SUM(remaining) FILTER (WHERE days<=0),0)::text AS "currentCents",
@@ -34,11 +35,14 @@ export async function readClientBillingOverview(tx: Prisma.TransactionClient, cu
  COALESCE(SUM(remaining) FILTER (WHERE days>120),0)::text AS "over120Cents"
  FROM net GROUP BY "currency" ORDER BY "currency"
  `;
- const currencies = await tx.$queryRaw<{ currency: string }[]>`
-   SELECT DISTINCT "currency" FROM "CommercialInvoice"
-   WHERE "customerAccountId" = ${customerAccountId}::uuid
-     AND "status" IN ('ISSUED', 'VOIDED') AND "issuedAt" IS NOT NULL
-   ORDER BY "currency"
+ const [snapshot] = await tx.$queryRaw<{ observedAt: Date; historyCurrencies: string[] }[]>`
+   SELECT CURRENT_TIMESTAMP AS "observedAt", ARRAY(
+     SELECT DISTINCT "currency" FROM "CommercialInvoice"
+     WHERE "customerAccountId" = ${customerAccountId}::uuid
+       AND "status" IN ('ISSUED', 'VOIDED') AND "issuedAt" IS NOT NULL
+     ORDER BY "currency"
+   ) AS "historyCurrencies"
  `;
- return {balances:rows,historyCurrencies:currencies.map(({currency})=>currency),agingBasis:"UTC_CALENDAR_DAY",paymentBasis:"UNREVERSED_PAYMENTS_BY_RECEIPT_DATE",observedAt:new Date().toISOString()};
+ return {balances:rows,historyCurrencies:snapshot.historyCurrencies,agingBasis:"UTC_CALENDAR_DAY",
+   paymentBasis:"UNREVERSED_PAYMENTS_BY_RECEIPT_DATE",observedAt:snapshot.observedAt.toISOString()};
 }

@@ -16,7 +16,7 @@ const inputSchema = z.discriminatedUnion("kind", [
   documentInput.extend({ kind: z.literal("invoice") }),
   documentInput.extend({ kind: z.literal("receipt") }),
   documentInput.extend({ kind: z.literal("credit") }),
-  z.object({ kind: z.literal("aging") }).strict(),
+  z.object({ kind: z.literal("aging"), currency: z.string().regex(/^[A-Z]{3}$/).optional() }).strict(),
   z.object({
     kind: z.literal("statement"), start: z.string(), end: z.string(),
     page: z.string().optional(), currency: z.string().optional(), scope: z.literal("period").optional(),
@@ -56,15 +56,18 @@ export async function GET(request: NextRequest) {
       }
 
       if (input.kind === "aging") {
-        const data = await readClientBillingOverview(tx, actor.customerAccountId);
-        return exportDocument("trace-qms-aging.csv", [
+        const { currency } = input;
+        const data = await readClientBillingOverview(tx, actor.customerAccountId, currency);
+        const filename = currency ? `trace-qms-aging-${currency}.csv` : "trace-qms-aging.csv";
+        return exportDocument(filename, [
           ["Trace QMS", "Accounts receivable aging (cents)"], ["Observed at", data.observedAt],
+          ...(currency ? [["Currency filter", currency]] : []),
           ["Currency", "Current", "1-30", "31-60", "61-90", "91-120", "Over 120", "Total"],
           ...data.balances.map(row => [
             row.currency, row.currentCents, row.days1to30Cents, row.days31to60Cents, row.days61to90Cents,
             row.days91to120Cents, row.over120Cents, row.outstandingCents,
           ]),
-        ], { observedAt: data.observedAt });
+        ], { observedAt: data.observedAt, ...(currency ? { currency } : {}) });
       }
 
       const { start, end, scope } = input;

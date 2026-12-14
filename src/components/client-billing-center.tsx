@@ -51,6 +51,8 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
    setOpened(current => current.includes(next) ? current : [...current, next]);
  }
  const [balances,setBalances]=useState<Balance[]|null>(null);
+ const [balancesObservedAt, setBalancesObservedAt] = useState("");
+ const [agingReportCurrency, setAgingReportCurrency] = useState("");
  const [historyCurrencies, setHistoryCurrencies] = useState<string[]>([]);
  const [overviewError,setOverviewError]=useState("");
  const [overviewRefresh,setOverviewRefresh]=useState(0);
@@ -79,10 +81,12 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
  useEffect(() => {
    if (!canRead) return;
    const controller = new AbortController();
-   read<{ balances: Balance[]; historyCurrencies: string[] }>("/api/billing/overview", controller.signal)
+   read<{ balances: Balance[]; historyCurrencies: string[]; observedAt: string }>("/api/billing/overview", controller.signal)
      .then(result => {
        if (controller.signal.aborted) return;
        setBalances(result.balances);
+       setBalancesObservedAt(result.observedAt);
+       setAgingReportCurrency(previous => result.balances.some(balance => balance.currency === previous) ? previous : "");
        setHistoryCurrencies(result.historyCurrencies);
      }).catch(error => {
        if (!controller.signal.aborted) setOverviewError(error.message);
@@ -233,6 +237,9 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
  const documentKind = isInvoiceHistory ? "invoice" : kind === "PAYMENTS" ? "receipt" : "credit";
  const documentLabel = isInvoiceHistory ? "Invoice file" : kind === "PAYMENTS" ? "Receipt" : "Credit memo";
  const availableSections = sections.filter(([value]) => value === "settings" ? canOpenSettings : canRead);
+ const agingDownload = "/api/billing/download?" + new URLSearchParams({
+   kind: "aging", ...(agingReportCurrency ? { currency: agingReportCurrency } : {}),
+ });
  const settingsLabel = canEditContacts && canManagePayment ? "Settings"
    : canEditContacts ? "Billing contacts" : "Payment settings";
  return <section className="client-billing-center">
@@ -270,6 +277,9 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
      <div id="billing-panel-overview" hidden={section !== "overview"}>
       <h2>Account overview</h2>
       <button type="button" disabled={balances===null&&!overviewError} onClick={()=>{setBalances(null);setOverviewError("");setOverviewRefresh(value=>value+1);}}>Refresh balances</button>
+      {balances && balancesObservedAt && <p>Balances retrieved <time dateTime={balancesObservedAt}>
+        {new Date(balancesObservedAt).toLocaleString(undefined, { timeZone: "UTC" })} UTC
+      </time>.</p>}
       {overviewError ? <p role="alert">{overviewError}</p> : balances === null ? <p role="status">Loading balances…</p> :
         balances.length === 0 ? <p>No issued invoices.</p> : balances.map(balance => <section key={balance.currency}>
           <h3>{balance.currency}</h3>
@@ -315,7 +325,15 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
         </section>)}
       {balances!==null&&<details className="workspace-disclosure">
         <summary>Download an aging report</summary>
-        <div className="workspace-disclosure-content"><a href="/api/billing/download?kind=aging">CSV</a> · <a href="/api/billing/download?kind=aging&format=print">Printable report</a> · <a href="/api/billing/download?kind=aging&format=pdf">PDF</a></div>
+        <div className="workspace-disclosure-content">
+          {balances.length > 0 && <label>Aging report currency <select value={agingReportCurrency}
+            onChange={event => setAgingReportCurrency(event.target.value)}>
+            <option value="">All currencies</option>
+            {balances.map(balance => <option key={balance.currency} value={balance.currency}>{balance.currency}</option>)}
+          </select></label>}
+          <p>Downloads use current balances at the time of export.</p>
+          <p><a href={agingDownload}>CSV</a> · <a href={agingDownload + "&format=print"}>Printable report</a> · <a href={agingDownload + "&format=pdf"}>PDF</a></p>
+        </div>
       </details>}
      </div>
      <div id="billing-panel-history" hidden={section !== "history" || selectedInvoice !== null}>

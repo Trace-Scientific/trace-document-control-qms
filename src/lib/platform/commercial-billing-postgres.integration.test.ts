@@ -2577,6 +2577,26 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const agingPrint = await download(req("/download?kind=aging&format=print", customerAccountId));
     expect(agingPrint.status).toBe(200);
     expect(agingPrint.headers.get("content-type")).toContain("text/html");
+    expect(await agingPrint.text()).toContain("<td>USD</td>");
+    const agingScope = "/download?kind=aging&currency=EUR";
+    const euroAging = await download(req(agingScope, customerAccountId));
+    expect(euroAging.status).toBe(200);
+    expect(euroAging.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(euroAging.headers.get("content-disposition")).toContain("trace-qms-aging-EUR.csv");
+    const euroAgingCsv = await euroAging.text();
+    expect(euroAgingCsv).toContain('"Currency filter","EUR"');
+    expect(euroAgingCsv).toContain('"EUR","0","0","20000","0","0","0","20000"');
+    expect(euroAgingCsv).not.toContain('"USD"');
+    const euroAgingPrint = await download(req(agingScope + "&format=print", customerAccountId));
+    expect(euroAgingPrint.status).toBe(200);
+    expect(await euroAgingPrint.text()).toContain("<td>Currency filter</td><td>EUR</td>");
+    const euroAgingPdf = await download(req(agingScope + "&format=pdf", customerAccountId));
+    expect(euroAgingPdf.status).toBe(200);
+    expect(euroAgingPdf.headers.get("content-disposition")).toContain("trace-qms-aging-EUR.pdf");
+    expect(await euroAgingPdf.text()).toContain("Currency filter | EUR");
+    expect((await download(req(agingScope, undefined))).status).toBe(401);
+    expect((await download(req("/download?kind=aging&currency=eur", customerAccountId))).status).toBe(400);
+
     await db.$executeRaw`UPDATE "CustomerAccount" SET "displayName"='Laboratório de teste' WHERE "id"=${customerAccountId}::uuid`;
     const invoicePdf = () => download(req(`/download?kind=invoice&id=${usd.id}&format=pdf`, customerAccountId));
     const accentedInvoice = await invoicePdf();
@@ -2613,7 +2633,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(await canOpenClientBilling(otherSession, ["billing.read"])).toBe(false);
     expect((await invoiceDetail(otherInvoice.id, other.customerAccountId)).status).toBe(403);
     expect((await exportBillingHistory(req("/history/export", other.customerAccountId))).status).toBe(403);
-    expect((await download(req("/download?kind=aging", other.customerAccountId))).status).toBe(403);
+    expect((await download(req("/download?kind=aging&currency=EUR", other.customerAccountId))).status).toBe(403);
     expect(await db.auditEvent.count({
       where: { organizationId: otherActor.organizationId, action: "BILLING_DOCUMENT_EXPORTED" },
     })).toBe(0);
@@ -2622,13 +2642,16 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const exports = await db.auditEvent.findMany({
       where: { organizationId: actor.organizationId, action: "BILLING_DOCUMENT_EXPORTED" },
     });
-    expect(exports).toHaveLength(9);
+    expect(exports).toHaveLength(12);
     expect(exports.every(event => event.actorUserId === actor.userId && event.entityId === customerAccountId)).toBe(true);
     expect(exports.map(event => event.metadata)).toEqual(expect.arrayContaining([
       { kind: "invoice", format: "csv", documentId: usd.id },
       { kind: "invoice", format: "pdf", documentId: usd.id },
       { kind: "receipt", format: "pdf", documentId: payment.id },
       { kind: "aging", format: "print", observedAt: expect.any(String) },
+      { kind: "aging", format: "csv", currency: "EUR", observedAt: expect.stringMatching(/Z$/) },
+      { kind: "aging", format: "print", currency: "EUR", observedAt: expect.stringMatching(/Z$/) },
+      { kind: "aging", format: "pdf", currency: "EUR", observedAt: expect.stringMatching(/Z$/) },
       { kind: "credit", format: "csv", documentId: credit.id },
       { kind: "credit", format: "print", documentId: credit.id },
       { kind: "credit", format: "pdf", documentId: credit.id },
