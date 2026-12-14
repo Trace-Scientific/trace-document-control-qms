@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { authenticatePlatformRequest } from "@/lib/platform/authenticated-request";
+import { authenticatePlatformRequest, PlatformAuthenticationRequiredError } from "@/lib/platform/authenticated-request";
 import { PlatformAuthorizationError } from "@/lib/platform/authorization";
 import { HelpSupportQueueConflictError, HelpSupportQueueService, HelpSupportQueueValidationError } from "@/lib/platform/help-support-queue";
 
@@ -20,19 +20,29 @@ const actionSchema = z.discriminatedUnion("action", [
 ]);
 
 export async function GET(request: NextRequest) {
+  const headers = { "Cache-Control": "private, no-store" };
   try {
     const context = await authenticatePlatformRequest(request);
     const url = new URL(request.url);
-    if (url.searchParams.get("view") === "owners") {
-      return NextResponse.json({ data: await service.listAssignableOwners(context) }, { headers: { "Cache-Control": "no-store" } });
+    const view = url.searchParams.get("view");
+    if (view === "billing-customer") {
+      const requestId = z.string().uuid().parse(url.searchParams.get("id"));
+      const data = await service.resolveBillingCustomer(context, requestId);
+      return data ? NextResponse.json({ data }, { headers }) : NextResponse.json({
+        error: "No linked customer billing account was found for this request.",
+      }, { status: 404, headers });
+    }
+    if (view === "owners") {
+      return NextResponse.json({ data: await service.listAssignableOwners(context) }, { headers });
     }
     const raw = url.searchParams.get("status");
     const status = raw ? statusSchema.parse(raw) : undefined;
-    return NextResponse.json({ data: await service.list(context, status) }, { headers: { "Cache-Control": "no-store" } });
+    return NextResponse.json({ data: await service.list(context, status) }, { headers });
   } catch (error) {
-    if (error instanceof PlatformAuthorizationError) return NextResponse.json({ error: "Platform access denied" }, { status: 403 });
-    if (error instanceof z.ZodError) return NextResponse.json({ error: "Invalid support queue filter" }, { status: 400 });
-    return NextResponse.json({ error: "Support intake queue could not be loaded" }, { status: 500 });
+    if (error instanceof PlatformAuthenticationRequiredError) return NextResponse.json({ error: "Platform authentication required" }, { status: 401, headers });
+    if (error instanceof PlatformAuthorizationError) return NextResponse.json({ error: "Platform access denied" }, { status: 403, headers });
+    if (error instanceof z.ZodError) return NextResponse.json({ error: "Invalid support queue filter" }, { status: 400, headers });
+    return NextResponse.json({ error: "Support intake queue could not be loaded" }, { status: 500, headers });
   }
 }
 

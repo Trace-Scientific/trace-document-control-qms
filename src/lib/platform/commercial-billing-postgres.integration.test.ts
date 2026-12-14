@@ -228,6 +228,52 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     ]);
   });
 
+  it("resolves billing requests to the linked commercial account only for authorized support operators", async () => {
+    const first = await customer();
+    const other = await customer();
+    const requestPath = "/api/help/support-requests";
+    const input = {
+      subject: "Payment instructions", description: "Please send the available payment instructions.",
+      category: "BILLING", priority: "NORMAL", pageContext: "billing",
+    };
+    const submit = async (actor: string, category = "BILLING") =>
+      data<{ id: string }>(await submitHelpRequest(req(requestPath, actor, { ...input, category })), 201);
+    const selectedRequest = await submit(first.customerAccountId);
+    const otherRequest = await submit(other.customerAccountId);
+    const generalRequest = await submit(first.customerAccountId, "GENERAL");
+    await platformActor("billing-support", ["platform.support.request", "platform.subscription.read", "platform.organization.read"]);
+    await platformActor("support-without-organization", ["platform.support.request", "platform.subscription.read"]);
+    await platformActor("support-without-subscription", ["platform.support.request", "platform.organization.read"]);
+    const resolve = (id: string, actor = "billing-support") =>
+      readHelpIntake(req(`/api/platform/support/intake?view=billing-customer&id=${id}`, actor));
+
+    const found = await resolve(selectedRequest.id);
+    expect(found.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(await data(found, 200)).toEqual({
+      id: first.customerAccountId, organizationId: labActors.get(first.customerAccountId)!.organizationId,
+      accountCode: first.customerAccountId, legalName: "Synthetic lab", displayName: "Synthetic lab", status: "ACTIVE",
+    });
+    expect(await data(await resolve(otherRequest.id), 200)).toMatchObject({ id: other.customerAccountId });
+    expect((await resolve(generalRequest.id)).status).toBe(404);
+    expect((await resolve(randomUUID())).status).toBe(404);
+    expect((await resolve("invalid")).status).toBe(400);
+    expect((await resolve(selectedRequest.id, "reviewer")).status).toBe(403);
+    expect((await resolve(selectedRequest.id, "support-without-organization")).status).toBe(403);
+    expect((await resolve(selectedRequest.id, "support-without-subscription")).status).toBe(403);
+    expect((await resolve(selectedRequest.id, first.customerAccountId)).status).toBe(401);
+
+    const unlinkedOrganization = await db.organization.create({ data: {
+      loginCode: `uat-${randomUUID()}`, legalName: "Synthetic unlinked lab", displayName: "Synthetic unlinked lab",
+    } });
+    const user = await db.user.create({ data: {
+      organizationId: unlinkedOrganization.id, email: `${unlinkedOrganization.id}@example.invalid`,
+      firstName: "Synthetic", lastName: "Requester", status: "ACTIVE",
+    } });
+    labActors.set(unlinkedOrganization.id, { organizationId: unlinkedOrganization.id, userId: user.id });
+    const unlinked = await submit(unlinkedOrganization.id);
+    expect((await resolve(unlinked.id)).status).toBe(404);
+  });
+
   it("shows only the selected customer's current billing contacts to platform billing readers", async () => {
     const first = await customer();
     const second = await customer();

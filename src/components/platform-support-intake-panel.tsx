@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { HelpSupportBillingCustomer } from "@/lib/platform/help-support-queue";
 import styles from "./platform-administration-shell.module.css";
 
 type Intake = {
@@ -16,7 +17,9 @@ type Intake = {
 };
 type Owner = { platformIdentityId: string; displayName: string };
 
-export function PlatformSupportIntakePanel() {
+export function PlatformSupportIntakePanel({ onOpenBilling }: {
+  onOpenBilling?: (customer: HelpSupportBillingCustomer, requestId: string) => void;
+} = {}) {
   const [items, setItems] = useState<Intake[] | null>(null);
   const [owners, setOwners] = useState<Owner[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -25,6 +28,33 @@ export function PlatformSupportIntakePanel() {
   const visibleItems = billingOnly ? items?.filter(item => item.category === "BILLING") : items;
   const [scanNotice, setScanNotice] = useState<string | null>(null);
   const [scanBusy, setScanBusy] = useState(false);
+  const [openingBilling, setOpeningBilling] = useState<string | null>(null);
+  const [billingError, setBillingError] = useState<{ requestId: string; message: string } | null>(null);
+  const billingLookup = useRef<AbortController | null>(null);
+
+  useEffect(() => () => billingLookup.current?.abort(), []);
+
+  async function openBilling(item: Intake) {
+    if (!onOpenBilling || billingLookup.current) return;
+    const controller = new AbortController();
+    billingLookup.current = controller;
+    setOpeningBilling(item.id);
+    setBillingError(null);
+    try {
+      const params = new URLSearchParams({ view: "billing-customer", id: item.id });
+      const response = await fetch("/api/platform/support/intake?" + params, { cache: "no-store", signal: controller.signal });
+      const payload = await response.json() as { data?: HelpSupportBillingCustomer; error?: string };
+      if (!response.ok || !payload.data) throw new Error(payload.error || "Customer billing could not be opened.");
+      if (!controller.signal.aborted) onOpenBilling(payload.data, item.id);
+    } catch (problem) {
+      if (!controller.signal.aborted) setBillingError({
+        requestId: item.id, message: problem instanceof Error ? problem.message : "Customer billing could not be opened.",
+      });
+    } finally {
+      billingLookup.current = null;
+      if (!controller.signal.aborted) setOpeningBilling(null);
+    }
+  }
 
   const load = useCallback(async (nextStatus: typeof status) => {
     setError(null);
@@ -137,7 +167,12 @@ export function PlatformSupportIntakePanel() {
         <p><strong>Context:</strong> {item.pageContext ?? "Not provided"} · <strong>Browser:</strong> {item.browserFamily ?? "Not provided"}</p>
         <p><strong>App version:</strong> {item.applicationVersion ?? "Not provided"} · <strong>Correlation:</strong> {item.correlationId ?? "Not provided"}</p>
         <p><strong>Controlled support case:</strong> {item.linkedSupportCaseNumber ?? "Not created"}</p>
+        {billingError?.requestId === item.id && <p role="alert">{billingError.message}</p>}
         <div className={styles.toolbar}>
+          {onOpenBilling && item.category === "BILLING" &&
+            <button type="button" id={`support-billing-${item.id}`} disabled={openingBilling !== null} onClick={() => void openBilling(item)}>
+              {openingBilling === item.id ? "Opening customer billing…" : "Open customer billing"}
+            </button>}
           {item.status !== "CLOSED" ? <button type="button" onClick={() => void assign(item)}>{item.assignedToIdentityId ? "Reassign / SLA" : "Assign / SLA"}</button> : null}
           {item.status !== "CLOSED" && !item.linkedSupportCaseId ? <button type="button" onClick={() => void createControlledCase(item)}>Create controlled support case</button> : null}
           {item.linkedSupportCaseId ? <a className={styles.cardLink} href="/support-access">Open controlled support access</a> : null}

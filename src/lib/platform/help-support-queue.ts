@@ -32,7 +32,31 @@ export type HelpSupportQueueRecord = {
   linkedSupportCaseNumber: string | null;
 };
 
+export type HelpSupportBillingCustomer = {
+  id: string;
+  accountCode: string;
+  displayName: string;
+  legalName: string;
+  status: string;
+  organizationId: string;
+};
+
 export class HelpSupportQueueService {
+  async resolveBillingCustomer(context: PlatformAuthorizationContext, requestId: string) {
+    requirePlatformAuthorization(context, { permission: "platform.support.request" });
+    requirePlatformAuthorization(context, { permission: "platform.subscription.read" });
+    requirePlatformAuthorization(context, { permission: "platform.organization.read" });
+    const customers = await db.$queryRaw<HelpSupportBillingCustomer[]>`
+      SELECT account."id", account."accountCode", account."displayName", account."legalName",
+             account."status"::text AS "status", account."organizationId"
+      FROM "HelpSupportRequest" request
+      JOIN "CustomerAccount" account ON account."organizationId" = request."organizationId"
+      WHERE request."id" = ${requestId}::uuid AND request."category" = 'BILLING'
+      LIMIT 2
+    `;
+    return customers.length === 1 ? customers[0] : null;
+  }
+
   async list(context: PlatformAuthorizationContext, status?: HelpSupportQueueStatus): Promise<HelpSupportQueueRecord[]> {
     requirePlatformAuthorization(context, { permission: "platform.support.request" });
     return db.$queryRaw<HelpSupportQueueRecord[]>(Prisma.sql`
