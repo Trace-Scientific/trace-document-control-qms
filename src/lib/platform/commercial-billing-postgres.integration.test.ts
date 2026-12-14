@@ -2283,9 +2283,16 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     `;
     const scope = `customerAccountId=${customerAccountId}&subscriptionId=${subscriptionId}&status=DRAFT&search=Synthetic%20export`;
     const list = (params = "", actor = "viewer") => platformInvoiceRegister(req(`/api/platform/invoices?${scope}${params}`, actor));
-    const page = await (await list()).json() as { data: unknown[]; hasMore: boolean };
+    const page = await (await list("&includeTotals=1")).json();
     expect(page.data).toHaveLength(50);
     expect(page.hasMore).toBe(true);
+    expect(page.totals).toEqual([{
+      currency: "USD", draftCount: "51", issuedCount: "0", voidedCount: "0", issuedCents: "0",
+      paidCents: "0", creditCents: "0", outstandingCents: "0",
+    }]);
+    const secondPage = await (await list("&offset=50&includeTotals=1")).json();
+    expect(secondPage.data).toHaveLength(1);
+    expect(secondPage.totals).toEqual(page.totals);
     expect((await list("&format=csv", "customer-viewer")).status).toBe(403);
     expect((await list("&format=csv", customerAccountId)).status).toBe(401);
     expect((await list("&format=csv&offset=0")).status).toBe(422);
@@ -2333,6 +2340,16 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       `;
     }
     await service.transitionInvoice(reviewer, { invoiceId: ids[2], action: "VOID", expectedStatus: "ISSUED", reason });
+    await service.recordInvoicePayment(reviewer, {
+      invoiceId: ids[1], amountCents: 1600, method: "ACH", receivedAt: new Date(), reference: "period-payment", reason,
+    });
+    const reversedPayment = await service.recordInvoicePayment(reviewer, {
+      invoiceId: ids[1], amountCents: 200, method: "ACH", receivedAt: new Date(), reference: "period-reversal", reason,
+    });
+    await service.reverseInvoicePayment(reviewer, { paymentId: reversedPayment.id, reason });
+    await service.recordInvoiceCredit(reviewer, {
+      invoiceId: ids[1], amountCents: 300, reference: "period-credit", reason,
+    });
 
     const path = `/api/platform/invoices?customerAccountId=${customerAccountId}`;
     const read = (query: string, actor = "viewer", url = path) => platformInvoiceRegister(req(url + "&" + query, actor));
@@ -2340,7 +2357,13 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const issuedEnd = "2026-11-30";
     const scope = `issuedStart=${issuedStart}&issuedEnd=${issuedEnd}`;
     type Row = { id: string; invoiceNumber: string; status: string };
-    const rows = await data<Row[]>(await read(scope), 200);
+    const registerPage = await read(scope + "&includeTotals=1");
+    expect(registerPage.status).toBe(200);
+    const { data: rows, totals } = await registerPage.json() as { data: Row[]; totals: unknown[] };
+    expect(totals).toEqual([{
+      currency: "USD", draftCount: "0", issuedCount: "1", voidedCount: "1", issuedCents: "8000",
+      paidCents: "1600", creditCents: "300", outstandingCents: "6100",
+    }]);
     expect(rows.map(({ id, status }) => ({ id, status }))).toEqual([
       { id: ids[2], status: "VOIDED" }, { id: ids[1], status: "ISSUED" },
     ]);
@@ -2533,8 +2556,16 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       WHERE "id"=${otherCurrencyId}::uuid
     `;
     const upcomingQuery = `status=OUTSTANDING&sort=DUE_ASC&dueStart=${dueStart.toISOString().slice(0, 10)}&dueEnd=${dueEnd.toISOString().slice(0, 10)}`;
-    expect(await data(await register(`customerAccountId=${customerAccountId}&${upcomingQuery}`), 200))
-      .toHaveLength(4);
+    const allCurrencyRegister = await register(`customerAccountId=${customerAccountId}&${upcomingQuery}&includeTotals=1`);
+    expect(allCurrencyRegister.status).toBe(200);
+    const currencyPayload = await allCurrencyRegister.json();
+    expect(currencyPayload.data).toHaveLength(4);
+    expect(currencyPayload.totals).toEqual([
+      { currency: "EUR", draftCount: "0", issuedCount: "1", voidedCount: "0",
+        issuedCents: "23000", paidCents: "0", creditCents: "0", outstandingCents: "23000" },
+      { currency: "USD", draftCount: "0", issuedCount: "3", voidedCount: "0",
+        issuedCents: "30000", paidCents: "0", creditCents: "0", outstandingCents: "30000" },
+    ]);
     const currencyQuery = scope + "&" + upcomingQuery;
     const currencyRows = await data<(RegisterRow & { invoiceNumber: string })[]>(await register(currencyQuery), 200);
     expect(currencyRows.map(row => row.id)).toEqual(upcoming.rows.map(row => row.id));

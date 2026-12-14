@@ -118,6 +118,17 @@ type InvoiceRegisterRow = {
   paidCents: number; creditCents: number; isOverdue: boolean; voidDisposition: InvoiceVoidDisposition | null;
 };
 
+export type InvoiceRegisterTotals = {
+  currency: string;
+  draftCount: string;
+  issuedCount: string;
+  voidedCount: string;
+  issuedCents: string;
+  paidCents: string;
+  creditCents: string;
+  outstandingCents: string;
+};
+
 type InvoiceRegisterFilters = {
   search: string;
   customerAccountId?: string;
@@ -444,9 +455,29 @@ export class SubscriptionCatalogService {
     });
   }
 
-  async listInvoices(context: PlatformAuthorizationContext, { offset, ...filters }: InvoiceRegisterFilters & { offset: number }) {
+  async listInvoices(
+    context: PlatformAuthorizationContext,
+    { offset, ...filters }: InvoiceRegisterFilters & { offset: number },
+    includeTotals: boolean,
+  ): Promise<{ rows: InvoiceRegisterRow[]; totals?: InvoiceRegisterTotals[] }> {
     requirePlatformAuthorization(context, { permission: "platform.subscription.read" });
-    return this.readInvoiceRegister(db, filters, offset, 50);
+    if (!includeTotals) return { rows: await this.readInvoiceRegister(db, filters, offset, 50) };
+    return db.$transaction(async tx => {
+      const rows = await this.readInvoiceRegister(tx, filters, offset, 50);
+      const totals = await tx.$queryRaw<InvoiceRegisterTotals[]>(Prisma.sql`
+        ${this.invoiceRegisterMatches(filters)}
+        SELECT "currency",
+          (COUNT(*) FILTER (WHERE "status" = 'DRAFT'))::text AS "draftCount",
+          (COUNT(*) FILTER (WHERE "status" = 'ISSUED'))::text AS "issuedCount",
+          (COUNT(*) FILTER (WHERE "status" = 'VOIDED'))::text AS "voidedCount",
+          COALESCE(SUM("baseAmountCents") FILTER (WHERE "status" = 'ISSUED'), 0)::text AS "issuedCents",
+          COALESCE(SUM("paidCents") FILTER (WHERE "status" = 'ISSUED'), 0)::text AS "paidCents",
+          COALESCE(SUM("creditCents") FILTER (WHERE "status" = 'ISSUED'), 0)::text AS "creditCents",
+          COALESCE(SUM("remainingCents") FILTER (WHERE "status" = 'ISSUED'), 0)::text AS "outstandingCents"
+        FROM matches GROUP BY "currency" ORDER BY "currency"
+      `);
+      return { rows, totals };
+    }, { isolationLevel: "RepeatableRead" });
   }
 
   async exportInvoiceRegister(context: PlatformAuthorizationContext, filters: InvoiceRegisterFilters) {
@@ -488,12 +519,8 @@ export class SubscriptionCatalogService {
     }, { isolationLevel: "RepeatableRead" });
   }
 
-  private async readInvoiceRegister(
-    client: Pick<Prisma.TransactionClient, "$queryRaw">,
-    { search, customerAccountId, subscriptionId, invoiceId, status, aging, currency, issuedStart, issuedEnd, dueStart, dueEnd, sort }: InvoiceRegisterFilters,
-    offset: number,
-    limit: number,
-    includeVoidDisposition = true,
+  private invoiceRegisterMatches(
+    { search, customerAccountId, subscriptionId, invoiceId, status, aging, currency, issuedStart, issuedEnd, dueStart, dueEnd }: InvoiceRegisterFilters,
   ) {
     if (aging && !customerAccountId) throw new SubscriptionValidationError("Select a customer for the aging filter");
     const selectedCurrency = aging?.currency ?? currency;
@@ -502,7 +529,7 @@ export class SubscriptionCatalogService {
     const outstanding = status === "OUTSTANDING";
     const lifecycleStatus = outstanding ? "ISSUED" : status;
     const bucket = aging && clientAgingBuckets.find(({ key }) => key === aging.bucket);
-    return client.$queryRaw<InvoiceRegisterRow[]>(Prisma.sql`
+    return Prisma.sql`
       WITH invoices AS (
         SELECT i."id", i."invoiceNumber"::text, i."invoiceNumber" AS invoice_order,
           ca."displayName" AS "customerName", ca."accountCode" AS "customerCode",
@@ -531,18 +558,32 @@ export class SubscriptionCatalogService {
           ${aging ? Prisma.sql`AND i."status" = 'ISSUED'` : Prisma.empty}
       ), balances AS (
         SELECT *, "baseAmountCents" - "paidCents" - "creditCents" AS "remainingCents" FROM invoices
+      ), matches AS (
+        SELECT * FROM balances
+        WHERE true
+          ${aging || outstanding ? Prisma.sql`AND "remainingCents" > 0` : Prisma.empty}
+          ${aging?.bucket === "OVERDUE" ? Prisma.sql`AND days > 0` : Prisma.empty}
+          ${bucket && bucket.min !== null ? Prisma.sql`AND days >= ${bucket.min}` : Prisma.empty}
+          ${bucket && bucket.max !== null ? Prisma.sql`AND days <= ${bucket.max}` : Prisma.empty}
       )
+    `;
+  }
+
+  private async readInvoiceRegister(
+    client: Pick<Prisma.TransactionClient, "$queryRaw">,
+    filters: InvoiceRegisterFilters,
+    offset: number,
+    limit: number,
+    includeVoidDisposition = true,
+  ) {
+    return client.$queryRaw<InvoiceRegisterRow[]>(Prisma.sql`
+      ${this.invoiceRegisterMatches(filters)}
       SELECT "id", "invoiceNumber", "customerName", "customerCode", "subscriptionId", "periodStartsAt", "periodEndsAt",
         "currency", "baseAmountCents", "status", "createdAt", "issuedAt", "dueAt", "voidedAt", "replacesInvoiceNumber", "paidCents", "creditCents",
         COALESCE("status" = 'ISSUED' AND "remainingCents" > 0 AND days > 0, false) AS "isOverdue",
         ${includeVoidDisposition ? Prisma.sql`commercial_invoice_void_disposition("id")` : Prisma.sql`NULL::text`} AS "voidDisposition"
-      FROM balances
-      WHERE true
-        ${aging || outstanding ? Prisma.sql`AND "remainingCents" > 0` : Prisma.empty}
-        ${aging?.bucket === "OVERDUE" ? Prisma.sql`AND days > 0` : Prisma.empty}
-        ${bucket && bucket.min !== null ? Prisma.sql`AND days >= ${bucket.min}` : Prisma.empty}
-        ${bucket && bucket.max !== null ? Prisma.sql`AND days <= ${bucket.max}` : Prisma.empty}
-      ORDER BY ${sort === "DUE_ASC" ? Prisma.sql`"dueAt" ASC NULLS LAST,` : Prisma.empty} invoice_order DESC LIMIT ${limit + 1} OFFSET ${offset}
+      FROM matches
+      ORDER BY ${filters.sort === "DUE_ASC" ? Prisma.sql`"dueAt" ASC NULLS LAST,` : Prisma.empty} invoice_order DESC LIMIT ${limit + 1} OFFSET ${offset}
     `);
   }
 

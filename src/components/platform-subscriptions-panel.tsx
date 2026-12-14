@@ -4,6 +4,7 @@ import type { AccountingEvent, AccountingEventCursor } from "@/lib/platform/quic
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { downloadCommercialCsv, downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
 import { formatReceivablesAmount, receivablesAgingColumns, type ReceivablesAgingRow, type ReceivablesInvoiceFilter } from "@/lib/platform/receivables-aging";
+import type { InvoiceRegisterTotals } from "@/lib/platform/subscriptions";
 import { invoiceVoidBlockers, type InvoiceVoidDisposition } from "@/lib/platform/invoice-void-disposition";
 import type { InvoiceBillingSchedule } from "@/lib/platform/invoice-billing-schedule";
 import { submitWorkspaceChange } from "@/lib/workspace-submission";
@@ -982,6 +983,7 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
   const [applied, setApplied] = useState(filters);
   const [offset,setOffset] = useState(0);
   const [rows,setRows] = useState<InvoiceRegisterRow[]>([]);
+  const [totals, setTotals] = useState<InvoiceRegisterTotals[]>([]);
   const [more,setMore] = useState(false);
   const [busy,setBusy] = useState(false);
   const [loaded,setLoaded] = useState(false);
@@ -1017,11 +1019,12 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
     inFlight.current = true;
     setBusy(true);setError("");setExportError("");setAction(null);setUnconfirmed(null);
     if (!preserveRows) {
-      setRows([]);setLoaded(false);setMore(false);
+      setRows([]);setTotals([]);setLoaded(false);setMore(false);
     }
     try {
       const query = registerQuery(queryFilters);
-      async function fetchPage(pageOffset: number): Promise<{ data: InvoiceRegisterRow[]; hasMore?: boolean }> {
+      if (!invoiceId) query.set("includeTotals", "1");
+      async function fetchPage(pageOffset: number): Promise<{ data: InvoiceRegisterRow[]; hasMore?: boolean; totals?: InvoiceRegisterTotals[] }> {
         query.set("offset", String(pageOffset));
         const response = await fetch("/api/platform/invoices?" + query, { credentials: "same-origin", cache: "no-store" });
         if (!response.ok) throw new Error("Invoice register unavailable.");
@@ -1036,6 +1039,7 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
         page = await fetchPage(resultOffset);
       }
       setRows(page.data);
+      setTotals(page.totals ?? []);
       setMore(page.hasMore === true);
       setApplied(queryFilters);
       setOffset(resultOffset);
@@ -1047,7 +1051,7 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
       return false;
     }
     finally {inFlight.current = false;setBusy(false);}
-  }, [registerQuery]);
+  }, [invoiceId, registerQuery]);
 
   useEffect(() => {
     if (!aging && !invoiceId && !upcoming) return;
@@ -1157,6 +1161,24 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
     {exportError && <p role="alert">{exportError}</p>}
     {notice && <p role="status">{notice}</p>}
     {loaded && <div>
+      {!busy && !error && totals.length > 0 && <div className="table-wrap">
+        <table>
+          <caption>Totals for all matching invoices</caption>
+          <thead><tr><th scope="col">Currency</th><th scope="col">Drafts</th><th scope="col">Issued</th>
+            <th scope="col">Voided</th><th scope="col">Issued amount</th><th scope="col">Net payments</th>
+            <th scope="col">Net credits</th><th scope="col">Outstanding balance</th></tr></thead>
+          <tbody>{totals.map(total => <tr key={total.currency}>
+            <th scope="row">{total.currency}</th>
+            <td>{BigInt(total.draftCount).toLocaleString()}</td>
+            <td>{BigInt(total.issuedCount).toLocaleString()}</td>
+            <td>{BigInt(total.voidedCount).toLocaleString()}</td>
+            <td>{formatReceivablesAmount(total.issuedCents)}</td>
+            <td>{formatReceivablesAmount(total.paidCents)}</td>
+            <td>{formatReceivablesAmount(total.creditCents)}</td>
+            <td>{formatReceivablesAmount(total.outstandingCents)}</td>
+          </tr>)}</tbody>
+        </table>
+      </div>}
       {(!invoiceId || rows.length === 0) && <p role="status">{rows.length
         ? `Showing ${applied.status ? applied.status.toLowerCase() + " " : ""}invoices ${offset + 1}–${offset + rows.length}`
         : `No matching ${applied.status ? applied.status.toLowerCase() + " " : ""}invoices.`}</p>}
