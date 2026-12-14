@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { ZodError } from "zod";
 import { ClientBillingAccessDenied, withClientBillingScope } from "@/lib/billing/client-authorization";
 import { historyExportInput, historyExportLimit, readClientBillingHistory } from "@/lib/billing/client-history";
+import { billingSettlementCsvRows } from "@/lib/billing/settlement-history-csv";
 import { financialDownload } from "@/lib/billing/financial-download";
 import { AuthenticationRequiredError } from "@/lib/security/authenticated-request";
 
@@ -26,16 +27,7 @@ export async function GET(request: NextRequest) {
           row.invoiceNumber, row.currency, row.issuedAt, row.dueAt, row.baseAmountCents,
           row.paidCents, row.creditCents, row.remainingCents, row.settlementStatus, row.overdue ? "Yes" : "No", row.voidedAt,
         ]),
-      ] : [
-        ["Invoice", "Transaction ID", "Currency", history.kind === "PAYMENTS" ? "Received at (UTC)" : "Applied at (UTC)",
-          "Original amount (cents)", "Net amount (cents)", "Status", "Reversed at (UTC)",
-          ...(history.kind === "PAYMENTS" ? ["Method"] : [])],
-        ...history.rows.map(row => [
-          row.invoiceNumber, row.id, row.currency, row.transactionAt, row.amountCents,
-          row.netAmountCents, row.reversedAt ? "Reversed" : "Recorded", row.reversedAt,
-          ...(history.kind === "PAYMENTS" ? [row.method] : []),
-        ]),
-      ];
+      ] : billingSettlementCsvRows(history.kind, history.rows);
 
       const response = financialDownload(`trace-qms-billing-${history.kind.toLowerCase()}.csv`, rows);
       await tx.auditEvent.create({ data: {

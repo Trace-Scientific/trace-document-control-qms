@@ -34,7 +34,7 @@ export const historyInput = historyExportInput.safeExtend({
 const historyPageSize = 50;
 export const historyExportLimit = 10_000;
 
-type ClientSettlementHistoryRow = {
+export type ClientSettlementHistoryRow = {
  id: string;
  invoiceId: string;
  invoiceNumber: string;

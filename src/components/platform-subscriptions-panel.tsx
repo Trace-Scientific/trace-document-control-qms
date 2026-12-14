@@ -13,6 +13,7 @@ import { PlatformPricingAnalysisPanel } from "./platform-pricing-analysis-panel"
 import { PlatformLicenseEditor } from "./platform-license-editor";
 import { upcomingInvoiceDates } from "./client-billing-format";
 import { ClientStatementPanel } from "./client-statement-panel";
+import { PlatformBillingActivity } from "./platform-billing-activity";
 import { PlatformBillingContacts } from "./platform-billing-contacts";
 import { PlatformCapacityEditor } from "./platform-capacity-editor";
 import { InvoiceLedgerHistorySearch, useInvoiceLedgerHistory } from "./platform-invoice-ledger-history";
@@ -87,6 +88,8 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
     } finally { setInspecting(false); }
   }
   const [statementOpened, setStatementOpened] = useState(false);
+  const [activityOpened, setActivityOpened] = useState(false);
+  const activityDisclosure = useRef<HTMLDetailsElement>(null);
   const statementDisclosure = useRef<HTMLDetailsElement>(null);
   const statementSummary = useRef<HTMLElement>(null);
   const [openedInvoice, setOpenedInvoice] = useState<OpenedBillingInvoice | null>(null);
@@ -106,6 +109,9 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
       invoiceOrigin.current?.refresh?.();
       if (openedInvoice?.source === "statement" && statementDisclosure.current) {
         statementDisclosure.current.open = true;
+      }
+      if (openedInvoice?.source === "activity" && activityDisclosure.current) {
+        activityDisclosure.current.open = true;
       }
       const trigger = invoiceOrigin.current?.trigger;
       if (trigger?.isConnected) trigger.focus();
@@ -442,6 +448,15 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
           {onOpenStatementAudit && <button type="button" onClick={() => onOpenStatementAudit(focusedCustomerId)}>
             View statement download history
           </button>}
+        </div>}
+      </details>
+      <details className="workspace-disclosure" ref={activityDisclosure} onToggle={event => {
+        if (event.currentTarget.open) setActivityOpened(true);
+      }}>
+        <summary>Payments and credits</summary>
+        {activityOpened && <div className="workspace-disclosure-content">
+          <PlatformBillingActivity key={focusedCustomerId} customerAccountId={focusedCustomerId}
+            onOpenInvoice={(id, trigger) => openBillingInvoice(id, "activity", trigger)} />
         </div>}
       </details>
       <PlatformReceivablesWorkspace key={`receivables:${focusedCustomerId}`} canManage={canManage} customers={customers} focusedCustomerId={focusedCustomerId}
@@ -886,7 +901,7 @@ type UpcomingSelection = {
   end: string;
 };
 
-type OpenedBillingInvoice = { id: string; visit: number; source: "schedule" | "statement" };
+type OpenedBillingInvoice = { id: string; visit: number; source: "schedule" | "statement" | "activity" };
 
 function PlatformReceivablesWorkspace({ canManage, customers, focusedCustomerId, openedInvoice, onCloseBillingInvoice }: {
   canManage: boolean;
@@ -922,7 +937,9 @@ function PlatformReceivablesWorkspace({ canManage, customers, focusedCustomerId,
       aging={current && "aging" in current ? current.aging : undefined}
       upcoming={current && "upcoming" in current ? current.upcoming : undefined}
       invoiceId={openedInvoice?.id}
-      backLabel={openedInvoice?.source === "statement" ? "Back to statement" : "Back to billing schedule"}
+      backLabel={openedInvoice ? {
+        schedule: "Back to billing schedule", statement: "Back to statement", activity: "Back to payments and credits",
+      }[openedInvoice.source] : undefined}
       onBackToInvoiceSource={() => {
         setSelection(null);
         onCloseBillingInvoice(true);

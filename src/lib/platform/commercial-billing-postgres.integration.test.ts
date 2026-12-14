@@ -26,6 +26,7 @@ import { receivablesAgingColumns } from "./receivables-aging";
 import { GET as platformAging } from "@/app/api/platform/invoices/aging/route";
 import { GET as overview } from "@/app/api/billing/overview/route";
 import { GET as readPlatformAudit } from "@/app/api/platform/audit/route";
+import { GET as platformActivity } from "@/app/api/platform/customers/[customerAccountId]/billing-activity/route";
 import { GET as platformStatement } from "@/app/api/platform/customers/[customerAccountId]/billing-statement/route";
 import { GET as statementPreview } from "@/app/api/billing/statement/route";
 import { GET as listHelpRequests, POST as submitHelpRequest } from "@/app/api/help/support-requests/route";
@@ -1720,6 +1721,69 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       expect.objectContaining({ metadata: expect.objectContaining({ scope: "page", page: 1, format: "print", transactionCount: 1 }) }),
       expect.objectContaining({ metadata: expect.objectContaining({ scope: "page", page: 1, format: "pdf", transactionCount: 1 }) }),
     ]));
+  });
+
+  it("reconciles and audits filtered platform settlement activity for one customer", async () => {
+    const account = await customer();
+    const other = await customer();
+    const invoice = await service.createDraftInvoice(reviewer, { subscriptionId: account.subscriptionId, periodStartsAt: month(-2), reason });
+    const anotherInvoice = await service.createDraftInvoice(reviewer, { subscriptionId: account.subscriptionId, periodStartsAt: month(-1), reason });
+    const now = new Date();
+    const receivedAt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - 1, 23, 59));
+    const receivedDay = receivedAt.toISOString().slice(0, 10);
+    const today = now.toISOString().slice(0, 10);
+    for (const id of [invoice.id, anotherInvoice.id]) {
+      await service.transitionInvoice(reviewer, {
+        invoiceId: id, action: "ISSUE", expectedStatus: "DRAFT", dueAt: new Date(now.getTime() + 864000000), reason,
+      });
+    }
+    const payment = await service.recordInvoicePayment(reviewer, {
+      invoiceId: invoice.id, amountCents: 1400, method: "ACH", receivedAt, reference: "reconcile-payment", reason,
+    });
+    const otherPayment = await service.recordInvoicePayment(reviewer, {
+      invoiceId: anotherInvoice.id, amountCents: 2200, method: "ACH", receivedAt, reference: "reconcile-payment-two", reason,
+    });
+    const credit = await service.recordInvoiceCredit(reviewer, {
+      invoiceId: invoice.id, amountCents: 400, reference: "reconcile-credit", reason,
+    });
+    await service.reverseInvoicePayment(reviewer, { paymentId: payment.id, reason });
+
+    const read = (query: string, actor = "viewer", customerAccountId = account.customerAccountId) =>
+      platformActivity(req(`/api/platform/customers/${customerAccountId}/billing-activity?${query}`, actor),
+        { params: Promise.resolve({ customerAccountId }) });
+    const all = await read("kind=PAYMENTS");
+    expect(all.headers.get("cache-control")).toBe("private, no-store");
+    expect(await all.json()).toMatchObject({ currencies: ["USD"], data: { rows: expect.arrayContaining([
+      expect.objectContaining({ id: payment.id, invoiceId: invoice.id, netAmountCents: 0, reversedAt: expect.any(String) }),
+      expect.objectContaining({ id: otherPayment.id, invoiceId: anotherInvoice.id, netAmountCents: 2200, reversedAt: null }),
+    ]) } });
+    expect(await data(await read("kind=CREDITS&status=RECORDED"), 200)).toMatchObject({
+      rows: [{ id: credit.id, invoiceId: invoice.id, netAmountCents: 400, reversedAt: null }],
+    });
+    const query = `kind=PAYMENTS&status=REVERSED&currency=USD&number=${invoice.invoiceNumber}&start=${receivedDay}&end=${receivedDay}`;
+    expect(await data(await read(query), 200)).toMatchObject({ rows: [{ id: payment.id, amountCents: 1400, netAmountCents: 0 }] });
+    expect(await data(await read(query.replaceAll(receivedDay, today)), 200)).toMatchObject({ rows: [] });
+    expect(await data(await read(query, "viewer", other.customerAccountId), 200)).toMatchObject({ rows: [] });
+    expect((await read(query, "customer-viewer")).status).toBe(403);
+    expect((await read(query, account.customerAccountId)).status).toBe(401);
+    expect((await read(query, "viewer", randomUUID())).status).toBe(404);
+    expect((await read(query + "&page=1&format=csv")).status).toBe(422);
+
+    const audit = () => db.$queryRaw`
+      SELECT "actorIdentityId", "metadata" FROM "PlatformAuditEvent"
+      WHERE "entityId" = ${account.customerAccountId}::uuid AND "action" = 'billing.activity.exported'
+    `;
+    expect(await audit()).toEqual([]);
+    const exported = await read(query + "&format=csv");
+    expect(exported.status).toBe(200);
+    const csv = await exported.text();
+    expect(csv.trimEnd().split("\r\n")).toHaveLength(2);
+    expect(csv).toContain('"1400","0","Reversed"');
+    expect(csv).not.toContain(otherPayment.id);
+    expect(await audit()).toEqual([{ actorIdentityId: platformActors.get("viewer")!.platformIdentityId, metadata: {
+      filters: { kind: "PAYMENTS", status: "REVERSED", currency: "USD", number: invoice.invoiceNumber, start: receivedDay, end: receivedDay },
+      rowCount: 1, format: "csv", sha256: createHash("sha256").update(csv).digest("hex"),
+    } }]);
   });
 
   it("scopes statement download audit history and retains events from the same millisecond across pages", async () => {

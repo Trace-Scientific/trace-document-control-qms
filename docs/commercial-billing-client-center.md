@@ -59,6 +59,12 @@ In **Invoice register**, combine the invoice search with **Draft**, **Issued**, 
 
 In **Invoice register → Invoice downloads**, platform operators with subscription read access can download the customer-facing invoice as CSV, printable HTML, or PDF. Downloads record the operator, invoice, customer, format and file digest. Voided invoices retain their visible void status if they were issued. Open **Receipt downloads** or **Credit memo downloads** on a transaction to retrieve the customer-facing copy in the same formats. The audit also records the payment or credit ID.
 
+## Platform payment and credit history
+
+In **Customer billing → Payments and credits**, review recorded and reversed activity across the selected account’s invoices. Filter by currency, status, invoice number, or inclusive UTC dates. Dates use the original receipt or credit posting date. Reversed entries retain the original amount, show zero net activity, and display the reversal date. The invoice link opens the exact register entry. **Back to payments and credits** returns to the filtered results.
+
+Users with **Subscription read** can export the filtered activity up to 10,000 rows or open the individual receipt or credit memo. Each completed CSV download records the account, filters, actor, row count, and file digest.
+
 ## Local payment and credit corrections
 
 In the platform invoice register, record an external payment or apply a credit with its reference and reason. The register keeps confirmation visible while refreshing the balance. If the outcome is unconfirmed, check history or retry with the same reference and details. An exact retry by the original operator returns the existing entry and creates no additional balance change or audit event. A reversed or mismatched entry requires review of the existing history before a new submission.
