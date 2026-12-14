@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { BillingSettlementHistoryRow, BillingSettlementTotals } from "@/lib/billing/client-history";
 import { formatReceivablesAmount } from "@/lib/platform/receivables-aging";
 import { downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
@@ -19,47 +19,79 @@ type ActivityResult = {
 
 export function PlatformBillingActivity({ customerAccountId, onOpenInvoice }: {
   customerAccountId: string;
-  onOpenInvoice: (id: string, trigger: HTMLButtonElement) => void;
+  onOpenInvoice: (id: string, trigger: HTMLButtonElement, refresh: () => void) => void;
 }) {
   const endpoint = "/api/platform/customers/" + encodeURIComponent(customerAccountId) + "/billing-activity?";
-  const [request, setRequest] = useState({ query: "kind=PAYMENTS", page: 1 });
+  const [request, setRequest] = useState({ query: "kind=PAYMENTS", page: 1, recoverPage: false });
   const [result, setResult] = useState<{ data: ActivityResult; totals: BillingSettlementTotals[] } | null>(null);
   const [currencies, setCurrencies] = useState<string[]>([]);
   const [error, setError] = useState("");
   const [filterError, setFilterError] = useState("");
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState("");
+  const [refreshing, setRefreshing] = useState(false);
+  const status = useRef<HTMLParagraphElement>(null);
+  const returnFocus = useRef<HTMLButtonElement | null>(null);
   const activity = result?.data;
   const pending = !result && !error;
 
   useEffect(() => {
     const controller = new AbortController();
     const query = new URLSearchParams(request.query);
-    query.set("page", String(request.page));
-    void fetch(endpoint + query, { cache: "no-store", signal: controller.signal })
-      .then(async response => {
-        if (!response.ok) throw new Error("Payment and credit history could not be loaded.");
-        const body = await response.json() as { data: ActivityResult; totals: BillingSettlementTotals[]; currencies: string[] };
-        if (!controller.signal.aborted) {
-          setResult(body);
-          setCurrencies(body.currencies);
+    async function fetchPage(page: number) {
+      query.set("page", String(page));
+      const response = await fetch(endpoint + query, { cache: "no-store", signal: controller.signal });
+      if (!response.ok) throw new Error("Payment and credit history could not be loaded.");
+      return await response.json() as { data: ActivityResult; totals: BillingSettlementTotals[]; currencies: string[] };
+    }
+    async function fetchActivity() {
+      try {
+        let body = await fetchPage(request.page);
+        if (request.recoverPage && request.page > 1 && body.data.rows.length === 0 && !controller.signal.aborted) {
+          body = await fetchPage(request.page - 1);
         }
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setError("Payment and credit history could not be loaded.");
-      });
+        if (controller.signal.aborted) return;
+        setResult(body);
+        setCurrencies(body.currencies);
+      } catch {
+        if (controller.signal.aborted) return;
+        setResult(null);
+        setError("Payment and credit history could not be loaded.");
+      } finally {
+        if (!controller.signal.aborted) setRefreshing(false);
+      }
+    }
+    void fetchActivity();
     return () => controller.abort();
   }, [endpoint, request]);
+
+  useEffect(() => {
+    if (refreshing || !returnFocus.current) return;
+    if (!returnFocus.current.isConnected && document.activeElement === document.body) status.current?.focus();
+    returnFocus.current = null;
+  }, [refreshing]);
 
   function load(query: string, page: number) {
     setError("");
     setExportError("");
     setResult(null);
-    setRequest({ query, page });
+    setRequest({ query, page, recoverPage: false });
+  }
+
+  function refreshAfterInvoice(trigger: HTMLButtonElement) {
+    returnFocus.current = trigger;
+    setError("");
+    setExportError("");
+    setRefreshing(true);
+    setRequest(current => ({
+      ...current,
+      page: current === request ? activity?.page ?? current.page : current.page,
+      recoverPage: true,
+    }));
   }
 
   async function exportCsv() {
-    if (!activity || exporting) return;
+    if (!activity || exporting || refreshing) return;
     setExporting(true);
     setExportError("");
     try {
@@ -109,10 +141,14 @@ export function PlatformBillingActivity({ customerAccountId, onOpenInvoice }: {
       <label>From (UTC) <input name="start" type="date" max="9999-12-31" /></label>
       <label>Through (UTC) <input name="end" type="date" max="9999-12-31" /></label>
       {filterError && <p role="alert">{filterError}</p>}
-      <button type="submit" disabled={pending || exporting}>Apply activity filters</button>
+      <button type="submit" disabled={pending || exporting || refreshing}>Apply activity filters</button>
     </form>
-    {pending && <p role="status">Loading payment and credit history…</p>}
-    {error && <><p role="alert">{error}</p><button type="button" onClick={() => load(request.query, request.page)}>Retry activity</button></>}
+    <p role={error ? "alert" : "status"} ref={status} tabIndex={-1}>
+      {refreshing ? "Refreshing payment and credit history…" : pending ? "Loading payment and credit history…"
+        : error || (activity?.rows.length ? `${activity.kind === "PAYMENTS" ? "Payments" : "Credits"} · Page ${activity.page}`
+          : activity && `No ${activity.kind.toLowerCase()} match the applied filters.`)}
+    </p>
+    {error && <button type="button" onClick={() => load(request.query, request.page)}>Retry activity</button>}
     {result && activity && <>
       {result.totals.length > 0 && <div className="table-wrap">
         <table>
@@ -129,8 +165,6 @@ export function PlatformBillingActivity({ customerAccountId, onOpenInvoice }: {
           </tr>)}</tbody>
         </table>
       </div>}
-      <p role="status">{activity.rows.length ? `${activity.kind === "PAYMENTS" ? "Payments" : "Credits"} · Page ${activity.page}`
-        : `No ${activity.kind.toLowerCase()} match the applied filters.`}</p>
       {activity.rows.length > 0 && <div className="table-wrap">
         <table>
           <thead><tr><th scope="col">Invoice</th><th scope="col">{activity.kind === "PAYMENTS" ? "Received" : "Applied"} (UTC)</th>
@@ -143,7 +177,12 @@ export function PlatformBillingActivity({ customerAccountId, onOpenInvoice }: {
             });
             return <tr key={row.id}>
               <th scope="row"><button type="button" className="billing-inline-action"
-                onClick={event => onOpenInvoice(row.invoiceId, event.currentTarget)}>Invoice {row.invoiceNumber}</button></th>
+                aria-disabled={refreshing}
+                onClick={event => {
+                  if (refreshing) return;
+                  const trigger = event.currentTarget;
+                  onOpenInvoice(row.invoiceId, trigger, () => refreshAfterInvoice(trigger));
+                }}>Invoice {row.invoiceNumber}</button></th>
               <td>{date(row.transactionAt)}{row.method && ` · ${row.method}`}</td>
               <td>{row.reference || "—"}</td>
               <td>{money(row.amountCents, row.currency)}</td><td>{money(row.netAmountCents, row.currency)}</td>
@@ -153,11 +192,11 @@ export function PlatformBillingActivity({ customerAccountId, onOpenInvoice }: {
           })}</tbody>
         </table>
       </div>}
-      <button type="button" disabled={exporting} onClick={() => void exportCsv()}>{exporting ? "Exporting…" : `Export ${activity.kind.toLowerCase()} CSV`}</button>
+      <button type="button" disabled={exporting || refreshing} onClick={() => void exportCsv()}>{exporting ? "Exporting…" : `Export ${activity.kind.toLowerCase()} CSV`}</button>
       {exportError && <p role="alert">{exportError}</p>}
       {(activity.page > 1 || activity.hasMore) && <nav aria-label="Payment and credit history pages">
-        <button type="button" disabled={exporting || activity.page === 1} onClick={() => load(request.query, activity.page - 1)}>Previous</button>
-        <button type="button" disabled={exporting || !activity.hasMore || activity.page === 10000} onClick={() => load(request.query, activity.page + 1)}>Next</button>
+        <button type="button" disabled={exporting || refreshing || activity.page === 1} onClick={() => load(request.query, activity.page - 1)}>Previous</button>
+        <button type="button" disabled={exporting || refreshing || !activity.hasMore || activity.page === 10000} onClick={() => load(request.query, activity.page + 1)}>Next</button>
       </nav>}
     </>}
   </>;

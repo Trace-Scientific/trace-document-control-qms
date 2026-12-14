@@ -456,7 +456,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
         <summary>Payments and credits</summary>
         {activityOpened && <div className="workspace-disclosure-content">
           <PlatformBillingActivity key={focusedCustomerId} customerAccountId={focusedCustomerId}
-            onOpenInvoice={(id, trigger) => openBillingInvoice(id, "activity", trigger)} />
+            onOpenInvoice={(id, trigger, refresh) => openBillingInvoice(id, "activity", trigger, refresh)} />
         </div>}
       </details>
       <PlatformReceivablesWorkspace key={`receivables:${focusedCustomerId}`} canManage={canManage} customers={customers} focusedCustomerId={focusedCustomerId}
