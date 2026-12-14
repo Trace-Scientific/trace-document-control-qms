@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { utcDateFilter } from "../billing/utc-date-filter";
-import { clientAgingBuckets } from "../billing/client-aging-buckets";
+import { clientAgingBuckets, invoiceDueWindowDays } from "../billing/client-aging-buckets";
 import { countOccupiedSeats } from "../billing/occupied-seats";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
@@ -191,17 +191,18 @@ export class SubscriptionCatalogService {
 
   async customerBillingSummary(context:PlatformAuthorizationContext,customerAccountId:string) {
     requirePlatformAuthorization(context,{permission:"platform.subscription.read"});
-    return db.$queryRaw<Array<{currency:string;invoiceCount:string;invoicedCents:string;paidCents:string;creditCents:string;outstandingCents:string;overdueCents:string;overdueCount:string}>>(Prisma.sql`
+    return db.$queryRaw<Array<{currency:string;invoiceCount:string;invoicedCents:string;paidCents:string;creditCents:string;outstandingCents:string;overdueCents:string;overdueCount:string;dueSoonCents:string}>>(Prisma.sql`
       WITH balances AS (
-        SELECT i."currency",i."baseAmountCents",i."dueAt",
+        SELECT i."currency",i."baseAmountCents",${invoiceAgeInUtcDays} AS days,
           COALESCE((SELECT SUM(p."amountCents") FROM "CommercialPayment" p WHERE p."invoiceId"=i."id" AND NOT EXISTS (SELECT 1 FROM "CommercialPaymentReversal" r WHERE r."paymentId"=p."id")),0) AS paid,
           COALESCE((SELECT SUM(c."amountCents") FROM "CommercialInvoiceCredit" c WHERE c."invoiceId"=i."id" AND NOT EXISTS (SELECT 1 FROM "CommercialCreditReversal" r WHERE r."creditId"=c."id")),0) AS credits
         FROM "CommercialInvoice" i WHERE i."customerAccountId"=${customerAccountId}::uuid AND i."status"='ISSUED'
       ), net AS (SELECT *, "baseAmountCents"-paid-credits AS remaining FROM balances)
       SELECT "currency",COUNT(*)::text AS "invoiceCount",SUM("baseAmountCents")::text AS "invoicedCents",
         SUM(paid)::text AS "paidCents",SUM(credits)::text AS "creditCents",SUM(remaining)::text AS "outstandingCents",
-        COALESCE(SUM(remaining) FILTER (WHERE ("dueAt" AT TIME ZONE 'UTC')::date<(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date AND remaining>0),0)::text AS "overdueCents",
-        COUNT(*) FILTER (WHERE ("dueAt" AT TIME ZONE 'UTC')::date<(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date AND remaining>0)::text AS "overdueCount"
+        COALESCE(SUM(remaining) FILTER (WHERE days > 0 AND remaining > 0),0)::text AS "overdueCents",
+        COALESCE(SUM(remaining) FILTER (WHERE days BETWEEN ${1 - invoiceDueWindowDays} AND 0 AND remaining > 0),0)::text AS "dueSoonCents",
+        COUNT(*) FILTER (WHERE days > 0 AND remaining > 0)::text AS "overdueCount"
       FROM net GROUP BY "currency" ORDER BY "currency"
     `);
   }

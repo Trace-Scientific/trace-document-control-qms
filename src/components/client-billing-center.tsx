@@ -21,7 +21,7 @@ const billingHelp: Record<BillingSection, string> = {
  subscription: "Review your plan, licensed modules, account capacity, and renewal information.",
  settings: "The settings shown here depend on your billing permissions and account configuration.",
 };
-type Balance={currency:string;outstandingCents:string;overdueCents:string;netPaidCents:string;ytdNetPaidCents:string;netCreditCents:string;currentCents:string;days1to30Cents:string;days31to60Cents:string;days61to90Cents:string;days91to120Cents:string;over120Cents:string};
+type Balance={currency:string;outstandingCents:string;overdueCents:string;dueSoonCents:string;netPaidCents:string;ytdNetPaidCents:string;netCreditCents:string;currentCents:string;days1to30Cents:string;days31to60Cents:string;days61to90Cents:string;days91to120Cents:string;over120Cents:string};
 type Entry={id:string;invoiceId?:string;invoiceNumber:string;currency:string;baseAmountCents?:number;amountCents?:number;netAmountCents?:number;method?:string|null;remainingCents?:string;settlementStatus?:string;overdue?:boolean;issuedAt?:string;dueAt?:string;transactionAt?:string;reversedAt?:string|null};
 type History={rows:Entry[];hasMore:boolean};
 const transactionTypes = [
@@ -235,6 +235,12 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
      showSection("history");
    }
  }
+ function showUpcomingInvoices(currency?: string) {
+   const now = balancesObservedAt ? new Date(balancesObservedAt) : new Date();
+   setActivityOrigin(null);
+   showInvoiceActivity("INVOICES", "", "OUTSTANDING", currency ? { currency } : null,
+     { basis: "due", ...upcomingInvoiceDates(now) }, "DUE_ASC");
+ }
  const isInvoiceHistory = kind === "INVOICES";
  const isPaymentHistory = kind === "PAYMENTS";
  const transactionDateLabel = isInvoiceHistory ? "Issued (UTC)" : isPaymentHistory ? "Received (UTC)" : "Applied (UTC)";
@@ -296,11 +302,8 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
      <div id="billing-panel-overview" hidden={section !== "overview"}>
       <h2>Account overview</h2>
       <button type="button" disabled={balances===null&&!overviewError} onClick={()=>{setBalances(null);setOverviewError("");setOverviewRefresh(value=>value+1);}}>Refresh balances</button>
-      {balances?.some(balance => Number(balance.outstandingCents) > 0) &&
-        <button type="button" onClick={() => {
-          setActivityOrigin(null);
-          showInvoiceActivity("INVOICES", "", "OUTSTANDING", null, { basis: "due", ...upcomingInvoiceDates() }, "DUE_ASC");
-        }}>Invoices due in the next 30 days</button>}
+      {balances && balances.filter(balance => Number(balance.dueSoonCents) > 0).length > 1 &&
+        <button type="button" onClick={() => showUpcomingInvoices()}>Invoices due in the next 30 days</button>}
       {balances && balancesObservedAt && <p>Balances retrieved <time dateTime={balancesObservedAt}>
         {new Date(balancesObservedAt).toLocaleString(undefined, { timeZone: "UTC" })} UTC
       </time>.</p>}
@@ -325,6 +328,11 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
                 }}>{money(balance.overdueCents, balance.currency)}</button>
               : money(balance.overdueCents, balance.currency)}</dd></div>
             <div><dt>Current balance</dt><dd>{money(balance.currentCents, balance.currency)}</dd></div>
+            <div><dt>Due in the next 30 days (UTC)</dt><dd>{Number(balance.dueSoonCents) > 0
+              ? <button type="button" className="billing-inline-action"
+                aria-label={`View ${balance.currency} invoices due in the next 30 days`}
+                onClick={() => showUpcomingInvoices(balance.currency)}>{money(balance.dueSoonCents, balance.currency)}</button>
+              : money(balance.dueSoonCents, balance.currency)}</dd></div>
             <div><dt>Payments received (net)</dt><dd>{money(balance.netPaidCents, balance.currency)}</dd></div>
             <div><dt>Year-to-date payments (net, UTC)</dt><dd>{money(balance.ytdNetPaidCents, balance.currency)}</dd></div>
             <div><dt>Credits applied (net)</dt><dd>{money(balance.netCreditCents, balance.currency)}</dd></div>

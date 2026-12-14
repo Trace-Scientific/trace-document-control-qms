@@ -1,3 +1,5 @@
+export const invoiceDueWindowDays = 30;
+
 export const clientAgingBuckets = [
   { key: "CURRENT", label: "Current", amount: "currentCents", min: null, max: 0 },
   { key: "DAYS_1_30", label: "1–30 days", amount: "days1to30Cents", min: 1, max: 30 },

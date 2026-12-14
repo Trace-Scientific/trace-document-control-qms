@@ -1349,7 +1349,7 @@ function InvoiceCreditPanel({row,canManage,onRecorded}:{row:InvoiceRegisterRow;c
   </details>;
 }
 
-type CustomerBillingTotal = {currency:string;invoiceCount:string;invoicedCents:string;paidCents:string;creditCents:string;outstandingCents:string;overdueCents:string;overdueCount:string};
+type CustomerBillingTotal = {currency:string;invoiceCount:string;invoicedCents:string;paidCents:string;creditCents:string;outstandingCents:string;overdueCents:string;overdueCount:string;dueSoonCents:string};
 
 function CustomerBillingDashboard({customers,focusedCustomerId}:{customers:Array<{id:string;displayName:string;accountCode:string}>;focusedCustomerId?:string}) {
   const [selected,setSelected]=useState(focusedCustomerId ?? "");
@@ -1395,6 +1395,7 @@ function CustomerBillingDashboard({customers,focusedCustomerId}:{customers:Array
           <dt>Net payments received</dt><dd>{formatTotal(total.currency,total.paidCents)}</dd>
           <dt>Net credits applied</dt><dd>{formatTotal(total.currency,total.creditCents)}</dd>
           <dt>Outstanding balance</dt><dd>{formatTotal(total.currency,total.outstandingCents)}</dd>
+          <dt>Due in the next 30 days (UTC)</dt><dd>{formatTotal(total.currency,total.dueSoonCents)}</dd>
           <dt>Overdue balance</dt><dd>{formatTotal(total.currency,total.overdueCents)}</dd>
           <dt>Overdue invoices</dt><dd>{total.overdueCount}</dd>
         </dl>

@@ -2164,6 +2164,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       { age: 61, bucket: "DAYS_61_90" }, { age: 90, bucket: "DAYS_61_90" },
       { age: 91, bucket: "DAYS_91_120" }, { age: 120, bucket: "DAYS_91_120" },
       { age: 121, bucket: "OVER_120" }, { age: 500, bucket: "OVER_120" },
+      { age: -29, bucket: "CURRENT" }, { age: -30, bucket: "CURRENT" },
     ].map((entry) => ({ ...entry, id: randomUUID() }));
     for (const [index, entry] of cases.entries()) {
       await db.$executeRaw`
@@ -2238,6 +2239,24 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(clientSortedCsv.status).toBe(200);
     expect(exportedNumbers(await clientSortedCsv.text())).toEqual(sorted.map(row => `"${row.invoiceNumber}"`));
     expect((await register("sort=UNKNOWN")).status).toBe(422);
+
+    const overviewResult = await data<{
+      observedAt: string; balances: { currency: string; dueSoonCents: string }[];
+    }>(await overview(req("/overview", customerAccountId)), 200);
+    expect(overviewResult.balances).toMatchObject([{ currency: "USD", dueSoonCents: "30000" }]);
+    expect(await service.customerBillingSummary(reviewer, customerAccountId)).toMatchObject([
+      { currency: "USD", dueSoonCents: "30000" },
+    ]);
+    const dueStart = new Date(overviewResult.observedAt);
+    const dueEnd = new Date(dueStart);
+    dueEnd.setUTCDate(dueEnd.getUTCDate() + 29);
+    const upcoming = await data<{ rows: { id: string; remainingCents: string }[] }>(await clientHistory(req(
+      `/history?currency=USD&status=OUTSTANDING&sort=DUE_ASC&dueStart=${dueStart.toISOString().slice(0, 10)}&dueEnd=${dueEnd.toISOString().slice(0, 10)}`,
+      customerAccountId,
+    )), 200);
+    expect(upcoming.rows.map(row => row.id)).toEqual([cases[1].id, cases[0].id, cases[12].id]);
+    expect(upcoming.rows.reduce((total, row) => total + BigInt(row.remainingCents), 0n).toString())
+      .toBe(overviewResult.balances[0].dueSoonCents);
 
     const customerOutstanding = () => clientHistory(req("/history?status=OUTSTANDING", customerAccountId))
       .then(response => data<{ rows: { id: string }[] }>(response, 200));
@@ -2324,8 +2343,8 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const otherOverview = await data<{ historyCurrencies: string[] }>(await overview(req("/overview", other.customerAccountId)), 200);
     expect(otherOverview.historyCurrencies).toEqual([]);
     expect((await balances()).balances).toMatchObject([
-      { currency: "EUR", invoiceCount: "1", outstandingCents: "20000", currentCents: "0", days31to60Cents: "20000" },
-      { currency: "USD", invoiceCount: "1", outstandingCents: "35000", currentCents: "35000", netPaidCents: "11000", netCreditCents: "4000" },
+      { currency: "EUR", invoiceCount: "1", outstandingCents: "20000", currentCents: "0", dueSoonCents: "0", days31to60Cents: "20000" },
+      { currency: "USD", invoiceCount: "1", outstandingCents: "35000", currentCents: "35000", dueSoonCents: "35000", netPaidCents: "11000", netCreditCents: "4000" },
     ]);
     const registerUrl = `/api/platform/invoices?customerAccountId=${customerAccountId}`;
     expect(await data(await platformInvoiceRegister(req(registerUrl + "&currency=USD&agingBucket=CURRENT", "viewer")), 200))

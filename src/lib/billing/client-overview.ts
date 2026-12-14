@@ -1,12 +1,13 @@
 import type { NextRequest } from "next/server";
 import type { Prisma } from "@prisma/client";
+import { invoiceDueWindowDays } from "./client-aging-buckets";
 import { withClientBillingScope } from "./client-authorization";
 export function getClientBillingOverview(request: NextRequest) {
  return withClientBillingScope(request, "billing.read", (tx, scope) => readClientBillingOverview(tx, scope.customerAccountId));
 }
 
 export async function readClientBillingOverview(tx: Prisma.TransactionClient, customerAccountId: string, currency?: string) {
- const rows=await tx.$queryRaw<Array<{currency:string;invoiceCount:string;outstandingCents:string;currentCents:string;overdueCents:string;netPaidCents:string;netCreditCents:string;ytdNetPaidCents:string;days1to30Cents:string;days31to60Cents:string;days61to90Cents:string;days91to120Cents:string;over120Cents:string}>>`
+ const rows=await tx.$queryRaw<Array<{currency:string;invoiceCount:string;outstandingCents:string;currentCents:string;dueSoonCents:string;overdueCents:string;netPaidCents:string;netCreditCents:string;ytdNetPaidCents:string;days1to30Cents:string;days31to60Cents:string;days61to90Cents:string;days91to120Cents:string;over120Cents:string}>>`
  WITH balances AS (
  SELECT i."currency",i."baseAmountCents",
  (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date-(i."dueAt" AT TIME ZONE 'UTC')::date AS days,
@@ -26,6 +27,7 @@ export async function readClientBillingOverview(tx: Prisma.TransactionClient, cu
  ), net AS (SELECT *, "baseAmountCents"-paid-credits AS remaining FROM balances)
  SELECT "currency",COUNT(*)::text AS "invoiceCount",SUM(remaining)::text AS "outstandingCents",
  COALESCE(SUM(remaining) FILTER (WHERE days<=0),0)::text AS "currentCents",
+ COALESCE(SUM(remaining) FILTER (WHERE days BETWEEN ${1 - invoiceDueWindowDays} AND 0 AND remaining > 0),0)::text AS "dueSoonCents",
  COALESCE(SUM(remaining) FILTER (WHERE days>0),0)::text AS "overdueCents",
  SUM(paid)::text AS "netPaidCents",SUM(credits)::text AS "netCreditCents",SUM(ytd)::text AS "ytdNetPaidCents",
  COALESCE(SUM(remaining) FILTER (WHERE days BETWEEN 1 AND 30),0)::text AS "days1to30Cents",
