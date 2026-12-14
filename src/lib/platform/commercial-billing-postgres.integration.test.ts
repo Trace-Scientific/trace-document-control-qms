@@ -421,6 +421,49 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(afterStale.find(item => item.id === staleRequest)?.billingInvoiceNumber).toBeNull();
   });
 
+  it("deduplicates concurrent support submissions for the same requester and preserves the original audit", async () => {
+    const first = await customer();
+    const other = await customer();
+    const requester = labActors.get(first.customerAccountId)!;
+    const peer = await db.user.create({ data: {
+      organizationId: requester.organizationId, email: `${randomUUID()}@example.invalid`,
+      firstName: "Synthetic", lastName: "Peer", status: "ACTIVE",
+    } });
+    labActors.set(peer.id, { organizationId: requester.organizationId, userId: peer.id });
+    const details = {
+      subject: "Payment instructions", description: "Please send available payment instructions.",
+      category: "BILLING", priority: "NORMAL", pageContext: "billing", submissionKey: randomUUID(),
+    };
+    const path = "/api/help/support-requests";
+    const submit = (actor: string = first.customerAccountId, body = details, requestOrigin = origin) =>
+      submitHelpRequest(req(path, actor, body, "POST", requestOrigin));
+    expect((await submit(first.customerAccountId, details, "https://foreign.example.test")).status).toBe(403);
+    const outcomes = await Promise.all([submit(), submit()]);
+    expect(outcomes.map(response => response.status).sort()).toEqual([200, 201]);
+    const records = await Promise.all(outcomes.map(response => data<{ id: string; status: string }>(response, response.status)));
+    expect(records[0]).toEqual(records[1]);
+    expect((await submit(first.customerAccountId, { ...details, description: "This is a different support question." })).status).toBe(409);
+    expect((await submit(first.customerAccountId, { ...details, pageContext: "help" })).status).toBe(409);
+    expect(await data(await submit(), 200)).toEqual(records[0]);
+    expect(await data(await submit(peer.id), 201)).not.toEqual(records[0]);
+    expect(await data(await submit(other.customerAccountId), 201)).not.toEqual(records[0]);
+    expect(await data(await listHelpRequests(req(path, first.customerAccountId)), 200)).toMatchObject([{ id: records[0].id }]);
+    expect(await db.auditEvent.count({ where: {
+      organizationId: requester.organizationId, actorUserId: requester.userId,
+      entityId: records[0].id, action: "HELP_SUPPORT_REQUEST_SUBMITTED",
+    } })).toBe(1);
+
+    const invoice = await service.createDraftInvoice(reviewer, { subscriptionId: first.subscriptionId, periodStartsAt: month(-1), reason });
+    await service.transitionInvoice(reviewer, {
+      invoiceId: invoice.id, action: "ISSUE", expectedStatus: "DRAFT", dueAt: new Date(Date.now() + 864000000), reason,
+    });
+    const linked = { ...details, submissionKey: randomUUID(), billingInvoiceId: invoice.id };
+    const original = await data(await submit(first.customerAccountId, linked), 201);
+    expect(await data(await submit(first.customerAccountId, linked), 200)).toEqual(original);
+    const withoutInvoice = { ...details, submissionKey: linked.submissionKey };
+    expect((await submit(first.customerAccountId, withoutInvoice)).status).toBe(409);
+  });
+
   it("shows only the selected customer's current billing contacts to platform billing readers", async () => {
     const first = await customer();
     const second = await customer();

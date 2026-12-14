@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import styles from "./help-center.module.css";
 
 type ArticleSummary = { slug: string; title: string; summary: string; categoryName: string; revisionNumber: number; publishedAt: string };
@@ -42,6 +42,8 @@ export function HelpCenter() {
   const [supportInvoice, setSupportInvoice] = useState<{ id: string; number: string } | null>(null);
   const [supportInvoiceError, setSupportInvoiceError] = useState(false);
   const [supportSubmitting, setSupportSubmitting] = useState(false);
+  const [pendingSubmission, setPendingSubmission] = useState<string | null>(null);
+  const supportInFlight = useRef(false);
   const [historyQuery, setHistoryQuery] = useState<{ requestId: string | null } | null>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [supportHistory, setSupportHistory] = useState<SupportHistoryItem[] | null>(null);
@@ -157,19 +159,20 @@ export function HelpCenter() {
 
   async function submitSupportRequest(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (supportSubmitting || (supportInvoiceId !== null && !supportInvoice)) return;
+    if (supportInFlight.current || (supportInvoiceId !== null && !supportInvoice)) return;
+    const formElement = event.currentTarget;
+    supportInFlight.current = true;
     setSupportSubmitting(true);
     setSupportNotice(null);
     setSupportError(null);
-    const formElement = event.currentTarget;
-    const form = new FormData(formElement);
-    const userAgent = navigator.userAgent;
-    const browserFamily = /Edg\//.test(userAgent) ? "Edge" : /Firefox\//.test(userAgent) ? "Firefox" : /Chrome\//.test(userAgent) ? "Chrome" : /Safari\//.test(userAgent) ? "Safari" : "Other";
+    let submission = pendingSubmission;
     try {
-      const response = await fetch("/api/help/support-requests", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
+      if (!submission) {
+        const form = new FormData(formElement);
+        const userAgent = navigator.userAgent;
+        const browserFamily = /Edg\//.test(userAgent) ? "Edge" : /Firefox\//.test(userAgent) ? "Firefox" : /Chrome\//.test(userAgent) ? "Chrome" : /Safari\//.test(userAgent) ? "Safari" : "Other";
+        submission = JSON.stringify({
+          submissionKey: crypto.randomUUID(),
           subject: String(form.get("subject") ?? ""),
           description: String(form.get("description") ?? ""),
           category: supportInvoice ? "BILLING" : String(form.get("category") ?? "GENERAL"),
@@ -177,11 +180,19 @@ export function HelpCenter() {
           priority: String(form.get("priority") ?? "NORMAL"),
           pageContext,
           browserFamily,
-        }),
+        });
+      }
+      const response = await fetch("/api/help/support-requests", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: submission,
       });
       const body = await response.json().catch(() => null);
       if (response.status >= 400 && response.status < 500 && response.status !== 408) {
-        setSupportError(body?.error || "Support request could not be submitted.");
+        const message = body?.error || "Support request could not be submitted.";
+        setSupportError(pendingSubmission && response.status !== 409
+          ? message + " Check My support requests before starting a new submission." : message);
+        setPendingSubmission(null);
         return;
       }
       const id = body?.data?.id;
@@ -189,12 +200,14 @@ export function HelpCenter() {
 
       formElement.reset();
       if (supportInvoice) removeSupportInvoice();
+      setPendingSubmission(null);
       setSupportNotice(`Support request ${id.slice(0, 8)} submitted successfully.`);
-      setSupportHistory(null);
     } catch {
-      setSupportError("Submission could not be confirmed. Check My support requests before submitting again.");
-      setSupportHistory(null);
+      setPendingSubmission(submission);
+      setSupportError(submission ? "Submission could not be confirmed. Retry the same request or check My support requests."
+        : "Support request delivery is unavailable. Refresh the page and try again.");
     } finally {
+      supportInFlight.current = false;
       setSupportSubmitting(false);
     }
   }
@@ -309,8 +322,7 @@ export function HelpCenter() {
         </div>
       ) : null}
 
-      {tab === "support" ? (
-        <section className={styles.detail}>
+      <section className={styles.detail} hidden={tab !== "support"}>
           <p className={styles.eyebrow}>SUPPORT REQUEST</p>
           <h2>Contact Trace QMS support</h2>
           <p className={styles.muted}>Describe the problem without including passwords, credentials, patient information, controlled document content, or other regulated record data.</p>
@@ -318,23 +330,24 @@ export function HelpCenter() {
           {supportInvoiceId !== null && <div className={styles.notice}>
             {supportInvoice ? <p>Invoice {supportInvoice.number} will be included.</p>
               : supportInvoiceError ? <p role="alert">This invoice reference is unavailable.</p> : <p role="status">Checking invoice reference…</p>}
-            <button className={styles.tab} type="button" disabled={supportSubmitting} onClick={() => {
+            <button className={styles.tab} type="button" disabled={supportSubmitting || pendingSubmission !== null} onClick={() => {
               removeSupportInvoice();
               setSupportError(null);
             }}>Remove invoice reference</button>
           </div>}
           {supportError ? <div className={styles.notice} role="alert">{supportError}</div> : null}
           {supportNotice ? <div className={styles.notice} role="status">{supportNotice}</div> : null}
-          <form className={styles.supportForm} onSubmit={submitSupportRequest}>
-            <label>Category<select name="category" disabled={supportInvoiceId !== null} defaultValue={pageContext === "billing" ? "BILLING" : "GENERAL"}><option value="GENERAL">General</option><option value="BILLING">Billing</option><option value="ACCESS">Access</option><option value="DOCUMENTS">Documents</option><option value="TRAINING">Training</option><option value="QUALITY">Quality</option><option value="LABORATORY">Laboratory</option><option value="REPORTING">Reporting</option><option value="TECHNICAL">Technical</option></select></label>
-            <label>Priority<select name="priority" defaultValue="NORMAL"><option value="LOW">Low</option><option value="NORMAL">Normal</option><option value="HIGH">High</option></select></label>
-            <label>Subject<input name="subject" required minLength={3} maxLength={200} /></label>
-            <label>Description<textarea name="description" required minLength={10} maxLength={4000} rows={8} /></label>
+          <form key={pageContext} className={styles.supportForm} onSubmit={submitSupportRequest}>
+            <fieldset disabled={supportSubmitting || pendingSubmission !== null}>
+              <label>Category<select name="category" disabled={supportInvoiceId !== null} defaultValue={pageContext === "billing" ? "BILLING" : "GENERAL"}><option value="GENERAL">General</option><option value="BILLING">Billing</option><option value="ACCESS">Access</option><option value="DOCUMENTS">Documents</option><option value="TRAINING">Training</option><option value="QUALITY">Quality</option><option value="LABORATORY">Laboratory</option><option value="REPORTING">Reporting</option><option value="TECHNICAL">Technical</option></select></label>
+              <label>Priority<select name="priority" defaultValue="NORMAL"><option value="LOW">Low</option><option value="NORMAL">Normal</option><option value="HIGH">High</option></select></label>
+              <label>Subject<input name="subject" required minLength={3} maxLength={200} /></label>
+              <label>Description<textarea name="description" required minLength={10} maxLength={4000} rows={8} /></label>
+            </fieldset>
             <p className={styles.meta}>Safe diagnostic context included automatically: current QMS workspace and browser family only.</p>
-            <button type="submit" disabled={supportSubmitting || (supportInvoiceId !== null && !supportInvoice)}>{supportSubmitting ? "Submitting…" : "Submit support request"}</button>
+            <button type="submit" disabled={supportSubmitting || (supportInvoiceId !== null && !supportInvoice)}>{supportSubmitting ? "Submitting…" : pendingSubmission ? "Retry same request" : "Submit support request"}</button>
           </form>
-        </section>
-      ) : null}
+      </section>
 
       {tab === "history" ? (
         <section className={styles.detail}>

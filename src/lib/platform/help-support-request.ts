@@ -47,13 +47,14 @@ export async function createHelpSupportRequest(
     description: string;
     category: HelpSupportCategory;
     priority: HelpSupportPriority;
+    submissionKey?: string;
     applicationVersion?: string | null;
     pageContext?: string | null;
     browserFamily?: string | null;
     correlationId?: string | null;
   },
   invoice?: { id: string; customerAccountId: string; tx: Prisma.TransactionClient },
-): Promise<HelpSupportRequestRecord> {
+): Promise<HelpSupportRequestRecord & { replayed: boolean }> {
   const subject = input.subject.trim();
   const description = input.description.trim();
   if (subject.length < 3 || subject.length > 200) throw new HelpSupportRequestValidationError("Subject must be 3-200 characters");
@@ -74,16 +75,34 @@ export async function createHelpSupportRequest(
     const rows = await tx.$queryRaw<HelpSupportRequestRecord[]>(Prisma.sql`
       INSERT INTO "HelpSupportRequest" (
         "id","organizationId","submittedByUserId","subject","description","category","priority",
-        "applicationVersion","pageContext","browserFamily","correlationId","billingInvoiceId"
+        "applicationVersion","pageContext","browserFamily","correlationId","billingInvoiceId","submissionKey"
       ) VALUES (
         gen_random_uuid(),${context.organizationId}::uuid,${context.userId}::uuid,
         ${subject},${description},${input.category},${input.priority},
-        ${diagnostic.applicationVersion},${diagnostic.pageContext},${diagnostic.browserFamily},${diagnostic.correlationId},${invoice?.id ?? null}::uuid
+        ${diagnostic.applicationVersion},${diagnostic.pageContext},${diagnostic.browserFamily},${diagnostic.correlationId},
+        ${invoice?.id ?? null}::uuid,${input.submissionKey ?? null}::uuid
       )
+      ON CONFLICT ("organizationId", "submittedByUserId", "submissionKey") DO NOTHING
       RETURNING "id","status"::text AS "status","submittedAt"
     `);
     const row = rows[0];
-    if (!row) throw new Error("Support request could not be created");
+    if (!row) {
+      const [existing] = await tx.$queryRaw<HelpSupportRequestRecord[]>`
+        SELECT "id","status"::text AS "status","submittedAt"
+        FROM "HelpSupportRequest"
+        WHERE "organizationId" = ${context.organizationId}::uuid AND "submittedByUserId" = ${context.userId}::uuid
+          AND "submissionKey" = ${input.submissionKey ?? null}::uuid
+          AND "subject" = ${subject} AND "description" = ${description}
+          AND "category" = ${input.category} AND "priority" = ${input.priority}
+          AND "applicationVersion" IS NOT DISTINCT FROM ${diagnostic.applicationVersion}::text
+          AND "pageContext" IS NOT DISTINCT FROM ${diagnostic.pageContext}::text
+          AND "browserFamily" IS NOT DISTINCT FROM ${diagnostic.browserFamily}::text
+          AND "correlationId" IS NOT DISTINCT FROM ${diagnostic.correlationId}::text
+          AND "billingInvoiceId" IS NOT DISTINCT FROM ${invoice?.id ?? null}::uuid
+      `;
+      if (!existing) throw new HelpSupportSubmissionConflict();
+      return { ...existing, replayed: true };
+    }
 
     await tx.auditEvent.create({
       data: {
@@ -102,7 +121,7 @@ export async function createHelpSupportRequest(
         },
       },
     });
-    return row;
+    return { ...row, replayed: false };
   }
   return invoice ? save(invoice.tx) : db.$transaction(save);
 }
@@ -115,3 +134,5 @@ export class HelpSupportRequestValidationError extends Error {
 }
 
 export class HelpSupportInvoiceUnavailable extends Error {}
+
+export class HelpSupportSubmissionConflict extends Error {}
