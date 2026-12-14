@@ -987,7 +987,7 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
   const [more,setMore] = useState(false);
   const [busy,setBusy] = useState(false);
   const [loaded,setLoaded] = useState(false);
-  const [exporting, setExporting] = useState(false);
+  const [exporting, setExporting] = useState<"csv" | "totals-csv" | null>(null);
   const [dateError, setDateError] = useState("");
   const [exportError, setExportError] = useState("");
   const [error,setError] = useState("");
@@ -1064,24 +1064,25 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
     return load(applied, offset, true);
   }
 
-  async function exportRegister() {
+  async function exportRegister(format: "csv" | "totals-csv") {
     if (!loaded || busy || exporting || error) return;
-    setExporting(true);
+    setExporting(format);
     setExportError("");
     try {
       const query = registerQuery(applied);
-      query.set("format", "csv");
+      query.set("format", format);
       const response = await fetch("/api/platform/invoices?" + query, { credentials: "same-origin", cache: "no-store" });
       if (!response.ok) {
         const body = await response.json().catch(() => null);
         throw new Error(body?.error ?? "Invoice register export unavailable.");
       }
       if (!response.headers.get("content-type")?.startsWith("text/csv")) throw new Error("Invoice register export unavailable.");
-      downloadCommercialCsvFile("trace-qms-invoice-register.csv", await response.blob());
+      const filename = format === "totals-csv" ? "trace-qms-invoice-register-totals.csv" : "trace-qms-invoice-register.csv";
+      downloadCommercialCsvFile(filename, await response.blob());
     } catch (problem) {
       setExportError(problem instanceof Error ? problem.message : "Invoice register export unavailable.");
     } finally {
-      setExporting(false);
+      setExporting(null);
     }
   }
 
@@ -1154,8 +1155,8 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
       </>}
       <button type="submit" disabled={busy}>{busy ? "Loading…" : invoiceId ? "Refresh invoice" : "Search / refresh invoices"}</button>
     </form>
-    {loaded && <button type="button" disabled={busy || exporting || Boolean(error)} onClick={() => void exportRegister()}>
-      {exporting ? "Exporting…" : "Export invoices CSV"}
+    {loaded && <button type="button" disabled={busy || Boolean(exporting) || Boolean(error)} onClick={() => void exportRegister("csv")}>
+      {exporting === "csv" ? "Exporting…" : "Export invoices CSV"}
     </button>}
     {error && <p role="alert">{error}</p>}
     {exportError && <p role="alert">{exportError}</p>}
@@ -1178,6 +1179,9 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
             <td>{formatReceivablesAmount(total.outstandingCents)}</td>
           </tr>)}</tbody>
         </table>
+        <button type="button" disabled={Boolean(exporting)} onClick={() => void exportRegister("totals-csv")}>
+          {exporting === "totals-csv" ? "Exporting totals…" : "Export invoice totals CSV"}
+        </button>
       </div>}
       {(!invoiceId || rows.length === 0) && <p role="status">{rows.length
         ? `Showing ${applied.status ? applied.status.toLowerCase() + " " : ""}invoices ${offset + 1}–${offset + rows.length}`

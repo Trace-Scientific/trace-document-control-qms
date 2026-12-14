@@ -2566,6 +2566,27 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       { currency: "USD", draftCount: "0", issuedCount: "3", voidedCount: "0",
         issuedCents: "30000", paidCents: "0", creditCents: "0", outstandingCents: "30000" },
     ]);
+    const totalsRequest = `customerAccountId=${customerAccountId}&${upcomingQuery}&format=totals-csv`;
+    expect((await register(totalsRequest, "customer-viewer")).status).toBe(403);
+    expect((await register(totalsRequest + "&offset=50")).status).toBe(422);
+    expect((await register(totalsRequest + "&includeTotals=1")).status).toBe(422);
+    const totalsExport = await register(totalsRequest);
+    expect(totalsExport.status).toBe(200);
+    expect(totalsExport.headers.get("cache-control")).toBe("private, no-store");
+    expect(totalsExport.headers.get("content-disposition")).toContain("trace-qms-invoice-register-totals.csv");
+    const totalsCsv = await totalsExport.text();
+    expect(totalsCsv.trimEnd().split("\r\n").slice(1)).toEqual([
+      '"EUR","0","1","0","23000","0","0","23000"',
+      '"USD","0","3","0","30000","0","0","30000"',
+    ]);
+    expect(await db.$queryRaw`
+      SELECT "actorIdentityId","metadata" FROM "PlatformAuditEvent"
+      WHERE "action"='invoice.register.totals.exported' AND "metadata"->>'customerAccountId'=${customerAccountId}
+    `).toMatchObject([{
+      actorIdentityId: platformActors.get("viewer")!.platformIdentityId,
+      metadata: { customerAccountId, status: "OUTSTANDING", rowCount: 2, sort: "DUE_ASC",
+        sha256: createHash("sha256").update(totalsCsv).digest("hex") },
+    }]);
     const currencyQuery = scope + "&" + upcomingQuery;
     const currencyRows = await data<(RegisterRow & { invoiceNumber: string })[]>(await register(currencyQuery), 200);
     expect(currencyRows.map(row => row.id)).toEqual(upcoming.rows.map(row => row.id));

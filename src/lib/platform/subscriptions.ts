@@ -464,42 +464,41 @@ export class SubscriptionCatalogService {
     if (!includeTotals) return { rows: await this.readInvoiceRegister(db, filters, offset, 50) };
     return db.$transaction(async tx => {
       const rows = await this.readInvoiceRegister(tx, filters, offset, 50);
-      const totals = await tx.$queryRaw<InvoiceRegisterTotals[]>(Prisma.sql`
-        ${this.invoiceRegisterMatches(filters)}
-        SELECT "currency",
-          (COUNT(*) FILTER (WHERE "status" = 'DRAFT'))::text AS "draftCount",
-          (COUNT(*) FILTER (WHERE "status" = 'ISSUED'))::text AS "issuedCount",
-          (COUNT(*) FILTER (WHERE "status" = 'VOIDED'))::text AS "voidedCount",
-          COALESCE(SUM("baseAmountCents") FILTER (WHERE "status" = 'ISSUED'), 0)::text AS "issuedCents",
-          COALESCE(SUM("paidCents") FILTER (WHERE "status" = 'ISSUED'), 0)::text AS "paidCents",
-          COALESCE(SUM("creditCents") FILTER (WHERE "status" = 'ISSUED'), 0)::text AS "creditCents",
-          COALESCE(SUM("remainingCents") FILTER (WHERE "status" = 'ISSUED'), 0)::text AS "outstandingCents"
-        FROM matches GROUP BY "currency" ORDER BY "currency"
-      `);
+      const totals = await this.readInvoiceRegisterTotals(tx, filters);
       return { rows, totals };
     }, { isolationLevel: "RepeatableRead" });
   }
 
-  async exportInvoiceRegister(context: PlatformAuthorizationContext, filters: InvoiceRegisterFilters) {
+  private readInvoiceRegisterTotals(client: Pick<Prisma.TransactionClient, "$queryRaw">, filters: InvoiceRegisterFilters) {
+    return client.$queryRaw<InvoiceRegisterTotals[]>(Prisma.sql`
+      ${this.invoiceRegisterMatches(filters)}
+      SELECT "currency",
+        (COUNT(*) FILTER (WHERE "status" = 'DRAFT'))::text AS "draftCount",
+        (COUNT(*) FILTER (WHERE "status" = 'ISSUED'))::text AS "issuedCount",
+        (COUNT(*) FILTER (WHERE "status" = 'VOIDED'))::text AS "voidedCount",
+        COALESCE(SUM("baseAmountCents") FILTER (WHERE "status" = 'ISSUED'), 0)::text AS "issuedCents",
+        COALESCE(SUM("paidCents") FILTER (WHERE "status" = 'ISSUED'), 0)::text AS "paidCents",
+        COALESCE(SUM("creditCents") FILTER (WHERE "status" = 'ISSUED'), 0)::text AS "creditCents",
+        COALESCE(SUM("remainingCents") FILTER (WHERE "status" = 'ISSUED'), 0)::text AS "outstandingCents"
+      FROM matches GROUP BY "currency" ORDER BY "currency"
+    `);
+  }
+
+  async exportInvoiceRegister(
+    context: PlatformAuthorizationContext,
+    filters: InvoiceRegisterFilters,
+    format: "csv" | "totals-csv" = "csv",
+  ) {
     requirePlatformAuthorization(context, { permission: "platform.subscription.read" });
-    const limit = 10_000;
+    const totalsOnly = format === "totals-csv";
     return db.$transaction(async tx => {
-      const rows = await this.readInvoiceRegister(tx, filters, 0, limit, false);
-      if (rows.length > limit) throw new SubscriptionValidationError("More than 10,000 invoices match. Narrow the filters and try again.");
-      const csv = commercialCsv([
-        ["Invoice", "Customer code", "Customer", "Status", "Currency", "Invoice amount (cents)",
-          "Net payments (cents)", "Net credits (cents)", "Balance due (cents)", "Overdue",
-          "Period start (UTC)", "Period end (UTC)", "Issued (UTC)", "Due (UTC)", "Voided (UTC)", "Replaces draft"],
-        ...rows.map(row => [
-          row.invoiceNumber, row.customerCode, row.customerName, row.status, row.currency, row.baseAmountCents,
-          row.paidCents, row.creditCents, row.status === "ISSUED" ? row.baseAmountCents - row.paidCents - row.creditCents : null,
-          row.status === "ISSUED" ? (row.isOverdue ? "Yes" : "No") : null,
-          row.periodStartsAt.toISOString(), row.periodEndsAt.toISOString(), row.issuedAt?.toISOString(),
-          row.dueAt?.toISOString(), row.voidedAt?.toISOString(), row.replacesInvoiceNumber,
-        ]),
-      ]);
-      await writePlatformAudit(tx, context, "invoice.register.exported", "InvoiceRegisterExport", randomUUID(),
-        "Download invoice register", {
+      const csvRows = totalsOnly
+        ? await this.invoiceRegisterTotalsCsvRows(tx, filters)
+        : await this.invoiceRegisterDetailCsvRows(tx, filters);
+      const csv = commercialCsv(csvRows);
+      await writePlatformAudit(tx, context,
+        totalsOnly ? "invoice.register.totals.exported" : "invoice.register.exported", "InvoiceRegisterExport", randomUUID(),
+        totalsOnly ? "Download invoice register totals" : "Download invoice register", {
           customerAccountId: filters.customerAccountId ?? null,
           subscriptionId: filters.subscriptionId ?? null,
           invoiceId: filters.invoiceId ?? null,
@@ -512,11 +511,41 @@ export class SubscriptionCatalogService {
           ...(filters.dueEnd ? { dueEnd: filters.dueEnd } : {}),
           ...(filters.sort ? { sort: filters.sort } : {}),
           searched: Boolean(filters.search),
-          rowCount: rows.length,
+          rowCount: csvRows.length - 1,
           sha256: createHash("sha256").update(csv).digest("hex"),
         });
       return csv;
     }, { isolationLevel: "RepeatableRead" });
+  }
+
+  private async invoiceRegisterTotalsCsvRows(tx: Prisma.TransactionClient, filters: InvoiceRegisterFilters) {
+    const totals = await this.readInvoiceRegisterTotals(tx, filters);
+    return [
+      ["Currency", "Draft invoices", "Issued invoices", "Voided invoices", "Issued amount (cents)",
+        "Net payments (cents)", "Net credits (cents)", "Outstanding balance (cents)"],
+      ...totals.map(row => [
+        row.currency, row.draftCount, row.issuedCount, row.voidedCount, row.issuedCents,
+        row.paidCents, row.creditCents, row.outstandingCents,
+      ]),
+    ];
+  }
+
+  private async invoiceRegisterDetailCsvRows(tx: Prisma.TransactionClient, filters: InvoiceRegisterFilters) {
+    const limit = 10_000;
+    const rows = await this.readInvoiceRegister(tx, filters, 0, limit, false);
+    if (rows.length > limit) throw new SubscriptionValidationError("More than 10,000 invoices match. Narrow the filters and try again.");
+    return [
+      ["Invoice", "Customer code", "Customer", "Status", "Currency", "Invoice amount (cents)",
+        "Net payments (cents)", "Net credits (cents)", "Balance due (cents)", "Overdue",
+        "Period start (UTC)", "Period end (UTC)", "Issued (UTC)", "Due (UTC)", "Voided (UTC)", "Replaces draft"],
+      ...rows.map(row => [
+        row.invoiceNumber, row.customerCode, row.customerName, row.status, row.currency, row.baseAmountCents,
+        row.paidCents, row.creditCents, row.status === "ISSUED" ? row.baseAmountCents - row.paidCents - row.creditCents : null,
+        row.status === "ISSUED" ? (row.isOverdue ? "Yes" : "No") : null,
+        row.periodStartsAt.toISOString(), row.periodEndsAt.toISOString(), row.issuedAt?.toISOString(),
+        row.dueAt?.toISOString(), row.voidedAt?.toISOString(), row.replacesInvoiceNumber,
+      ]),
+    ];
   }
 
   private invoiceRegisterMatches(

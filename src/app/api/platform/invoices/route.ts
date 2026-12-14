@@ -33,7 +33,7 @@ export async function GET(request: NextRequest) {
     const query = z.object({
       search: z.string().trim().max(120),
       offset: z.coerce.number().int().min(0).max(1000000).optional(),
-      format: z.literal("csv").optional(),
+      format: z.enum(["csv", "totals-csv"]).optional(),
       includeTotals: z.literal("1").optional(),
       customerAccountId: z.string().uuid().optional(),
       subscriptionId: z.string().uuid().optional(),
@@ -70,11 +70,12 @@ export async function GET(request: NextRequest) {
     const { bucket, currency, format, offset, includeTotals, ...scope } = query;
     const filters = { ...scope, currency: bucket ? undefined : currency, aging: bucket && currency ? { bucket, currency } : undefined };
     const service = new SubscriptionCatalogService();
-    if (format === "csv") {
-      return new NextResponse(await service.exportInvoiceRegister(context, filters), { headers: {
+    if (format) {
+      const filename = format === "totals-csv" ? "trace-qms-invoice-register-totals.csv" : "trace-qms-invoice-register.csv";
+      return new NextResponse(await service.exportInvoiceRegister(context, filters, format), { headers: {
         "Cache-Control": "private, no-store",
         "Content-Type": "text/csv; charset=utf-8",
-        "Content-Disposition": 'attachment; filename="trace-qms-invoice-register.csv"',
+        "Content-Disposition": `attachment; filename="${filename}"`,
         "X-Content-Type-Options": "nosniff",
       } });
     }
