@@ -9,7 +9,7 @@ import { PlatformNotificationsPanel, PlatformReportingPanel } from "./platform-n
 import { PlatformSystemHealthPanel } from "./platform-system-health-panel";
 import { PlatformIntegrationsPanel } from "./platform-integrations-panel";
 import { PlatformSupportIntakePanel } from "./platform-support-intake-panel";
-import { PlatformSubscriptionsPanel } from "./platform-subscriptions-panel";
+import { CommercialInvoiceRegister, PlatformSubscriptionsPanel } from "./platform-subscriptions-panel";
 import { PlatformSalesPanel } from "./platform-sales-panel";
 import { PlatformCommissionsPanel } from "./platform-commissions-panel";
 import { PlatformCustomersPanel, type CommercialCustomerAccount } from "./platform-customers-panel";
@@ -20,7 +20,7 @@ import styles from "./platform-administration-shell.module.css";
 type PlatformContextPayload = { platformIdentityId: string; platformMembershipId: string; permissions: PlatformPermissionKey[] };
 type CustomerAccount = CommercialCustomerAccount;
 type BillingCustomer = Pick<CustomerAccount, "id" | "accountCode" | "displayName" | "legalName" | "status" | "organizationId">;
-type SupportBilling = { customer: HelpSupportBillingCustomer; requestId: string };
+type SupportBilling = { customer: HelpSupportBillingCustomer; requestId: string; showInvoice: boolean };
 type SectionId = "overview" | "customers" | "subscriptions" | "support" | "sales" | "commissions" | "help" | "notifications" | "reporting" | "audit" | "health" | "integrations" | "security";
 type SectionDefinition = { id: SectionId; label: string; description: string; anyPermission?: PlatformPermissionKey[]; phase: "available" | "foundation" | "planned" };
 
@@ -98,7 +98,7 @@ export function PlatformAdministrationShell({ mfaEnrollmentEnabled }: { mfaEnrol
   }, [activeSection, context, customerError, customers, reloadCustomers, supportBilling]);
 
   useEffect(() => {
-    if (activeSection === "subscriptions" && subscriptionCustomerId) {
+    if (activeSection === "subscriptions" && subscriptionCustomerId && !supportBilling?.showInvoice) {
       document.getElementById("focused-subscription-customer")?.focus();
     }
     if (activeSection === "audit" && statementAuditCustomerId) {
@@ -135,7 +135,7 @@ export function PlatformAdministrationShell({ mfaEnrollmentEnabled }: { mfaEnrol
     && context.permissions.includes("platform.support.request")
     && context.permissions.includes("platform.organization.read")
     ? (customer: HelpSupportBillingCustomer, requestId: string) => {
-      setSupportBilling({ customer, requestId });
+      setSupportBilling({ customer, requestId, showInvoice: Boolean(customer.billingInvoiceId) });
       openCustomerSubscriptions(customer.id);
     }
     : undefined;
@@ -185,7 +185,9 @@ export function PlatformAdministrationShell({ mfaEnrollmentEnabled }: { mfaEnrol
             setActiveSection("support");
           }}>Back to billing requests</button>
             : <button type="button" onClick={() => selectSection("customers")}>Back to customers</button>}{" "}
-          <button type="button" onClick={() => selectSection("subscriptions")}>All subscriptions</button>
+          {supportBilling?.showInvoice
+            ? <button type="button" onClick={() => setSupportBilling({ ...supportBilling, showInvoice: false })}>Open customer billing</button>
+            : <button type="button" onClick={() => selectSection("subscriptions")}>All subscriptions</button>}
         </div>}
         {active.id === "audit" && statementAuditCustomer && openCustomerSubscriptions &&
           <button type="button" onClick={() => openCustomerSubscriptions(statementAuditCustomer.id)}>Back to customer billing</button>}
@@ -193,9 +195,16 @@ export function PlatformAdministrationShell({ mfaEnrollmentEnabled }: { mfaEnrol
           <PlatformSupportIntakePanel onOpenBilling={openBillingFromSupport}
             canResolveBilling={context.permissions.includes("platform.support.request") && context.permissions.includes("platform.subscription.read")} />
         </div>}
-        <SectionContent section={active} permissions={context.permissions} customers={customers} customerError={customerError}
+        {active.id === "subscriptions" && supportBilling?.showInvoice && supportBilling.customer.billingInvoiceId
+          ? <article className={styles.card}>
+            <CommercialInvoiceRegister
+              key={supportBilling.customer.billingInvoiceId}
+              canManage={context.permissions.includes("platform.subscription.manage")}
+              focusedCustomerId={supportBilling.customer.id} invoiceId={supportBilling.customer.billingInvoiceId} />
+          </article>
+          : <SectionContent section={active} permissions={context.permissions} customers={customers} customerError={customerError}
           reloadCustomers={reloadCustomers} subscriptionCustomer={subscriptionCustomer} openCustomerSubscriptions={openCustomerSubscriptions}
-          statementAuditCustomer={statementAuditCustomer} openStatementAudit={openStatementAudit} /></> : null}</main>
+          statementAuditCustomer={statementAuditCustomer} openStatementAudit={openStatementAudit} />}</> : null}</main>
     </div>
   </div>;
 }

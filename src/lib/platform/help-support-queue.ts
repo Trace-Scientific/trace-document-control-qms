@@ -41,6 +41,7 @@ export type HelpSupportBillingCustomer = {
   legalName: string;
   status: string;
   organizationId: string;
+  billingInvoiceId: string | null;
 };
 
 export class HelpSupportQueueService {
@@ -50,14 +51,13 @@ export class HelpSupportQueueService {
     requirePlatformAuthorization(context, { permission: "platform.organization.read" });
     const customers = await db.$queryRaw<HelpSupportBillingCustomer[]>`
       SELECT account."id", account."accountCode", account."displayName", account."legalName",
-             account."status"::text AS "status", account."organizationId"
+             account."status"::text AS "status", account."organizationId", invoice."id" AS "billingInvoiceId"
       FROM "HelpSupportRequest" request
       JOIN "CustomerAccount" account ON account."organizationId" = request."organizationId"
+      LEFT JOIN "CommercialInvoice" invoice ON invoice."id" = request."billingInvoiceId"
+        AND invoice."customerAccountId" = account."id" AND invoice."issuedAt" IS NOT NULL
       WHERE request."id" = ${requestId}::uuid AND request."category" = 'BILLING'
-        AND (request."billingInvoiceId" IS NULL OR EXISTS (
-          SELECT 1 FROM "CommercialInvoice" invoice
-          WHERE invoice."id" = request."billingInvoiceId" AND invoice."customerAccountId" = account."id"
-        ))
+        AND (request."billingInvoiceId" IS NULL OR invoice."id" IS NOT NULL)
       LIMIT 2
     `;
     return customers.length === 1 ? customers[0] : null;
@@ -95,6 +95,10 @@ export class HelpSupportQueueService {
       LEFT JOIN "PlatformIdentity" api ON api."id" = h."assignedToIdentityId"
       LEFT JOIN "User" au ON au."id" = api."sourceUserId"
       LEFT JOIN "CommercialInvoice" invoice ON ${showInvoice} AND invoice."id" = h."billingInvoiceId"
+        AND invoice."issuedAt" IS NOT NULL AND EXISTS (
+          SELECT 1 FROM "CustomerAccount" account
+          WHERE account."id" = invoice."customerAccountId" AND account."organizationId" = h."organizationId"
+        )
       LEFT JOIN "BillingSupportResolution" resolution ON resolution."requestId" = h."id"
       LEFT JOIN "SupportCase" sc ON sc."sourceHelpSupportRequestId" = h."id"
       WHERE (${status ?? null}::text IS NULL OR h."status"::text = ${status ?? null})

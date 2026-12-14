@@ -189,7 +189,7 @@ export function PlatformSupportIntakePanel({ onOpenBilling, canResolveBilling = 
         <div className={styles.toolbar}>
           {onOpenBilling && item.category === "BILLING" &&
             <button type="button" id={`support-billing-${item.id}`} disabled={openingBilling !== null} onClick={() => void openBilling(item)}>
-              {openingBilling === item.id ? "Opening customer billing…" : "Open customer billing"}
+              {openingBilling === item.id ? "Opening…" : item.billingInvoiceNumber ? "Open linked invoice" : "Open customer billing"}
             </button>}
           {item.status !== "CLOSED" ? <button type="button" onClick={() => void assign(item)}>{item.assignedToIdentityId ? "Reassign / SLA" : "Assign / SLA"}</button> : null}
           {item.status !== "CLOSED" && !item.linkedSupportCaseId ? <button type="button" onClick={() => void createControlledCase(item)}>Create controlled support case</button> : null}

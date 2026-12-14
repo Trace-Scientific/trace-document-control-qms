@@ -251,7 +251,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(found.headers.get("Cache-Control")).toBe("private, no-store");
     expect(await data(found, 200)).toEqual({
       id: first.customerAccountId, organizationId: labActors.get(first.customerAccountId)!.organizationId,
-      accountCode: first.customerAccountId, legalName: "Synthetic lab", displayName: "Synthetic lab", status: "ACTIVE",
+      accountCode: first.customerAccountId, legalName: "Synthetic lab", displayName: "Synthetic lab", status: "ACTIVE", billingInvoiceId: null,
     });
     expect(await data(await resolve(otherRequest.id), 200)).toMatchObject({ id: other.customerAccountId });
     expect((await resolve(generalRequest.id)).status).toBe(404);
@@ -399,7 +399,26 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const billing = await data<Intake[]>(await readHelpIntake(req(intake, "invoice-support-billing")), 200);
     expect(billing.find(item => item.id === submitted.id)?.billingInvoiceNumber).toBe(fixture.invoiceNumber);
     const resolved = await readHelpIntake(req(`/api/platform/support/intake?view=billing-customer&id=${submitted.id}`, "invoice-support-billing"));
-    expect(await data(resolved, 200)).toMatchObject({ id: first.customerAccountId });
+    expect(await data(resolved, 200)).toMatchObject({ id: first.customerAccountId, billingInvoiceId: fixture.id });
+
+    const readRegister = (customerId: string) => platformInvoiceRegister(req(
+      `/api/platform/invoices?customerAccountId=${customerId}&invoiceId=${fixture.id}`, "invoice-support-billing",
+    ));
+    expect(await data(await readRegister(first.customerAccountId), 200)).toMatchObject([{ id: fixture.id }]);
+    expect(await data(await readRegister(other.customerAccountId), 200)).toEqual([]);
+
+    const staleRequest = randomUUID();
+    const otherTenant = labActors.get(other.customerAccountId)!;
+    await db.$executeRaw`
+      INSERT INTO "HelpSupportRequest" ("id","organizationId","submittedByUserId","subject","description","category","priority","billingInvoiceId")
+      VALUES (${staleRequest}::uuid,${otherTenant.organizationId}::uuid,${otherTenant.userId}::uuid,
+              'Synthetic stale account binding','Synthetic mismatch for invoice linkage validation.','BILLING','NORMAL',${fixture.id}::uuid)
+    `;
+    expect((await readHelpIntake(req(
+      `/api/platform/support/intake?view=billing-customer&id=${staleRequest}`, "invoice-support-billing",
+    ))).status).toBe(404);
+    const afterStale = await data<Intake[]>(await readHelpIntake(req(intake, "invoice-support-billing")), 200);
+    expect(afterStale.find(item => item.id === staleRequest)?.billingInvoiceNumber).toBeNull();
   });
 
   it("shows only the selected customer's current billing contacts to platform billing readers", async () => {

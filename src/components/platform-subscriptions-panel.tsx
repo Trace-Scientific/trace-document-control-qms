@@ -899,13 +899,13 @@ function PlatformReceivablesWorkspace({ canManage, focusedCustomerId, scheduleIn
   </>;
 }
 
-function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging, invoiceId, onBackToSchedule, onClearAging }: {
+export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging, invoiceId, onBackToSchedule, onClearAging }: {
   canManage: boolean;
   focusedCustomerId?: string;
   aging?: AgingSelection;
   invoiceId?: string;
   onBackToSchedule?: () => void;
-  onClearAging: () => void;
+  onClearAging?: () => void;
 }) {
   const [action,setAction] = useState<{id:string;kind:"ISSUE"|"VOID"}|null>(null);
   const [reason,setReason] = useState("");
@@ -1011,7 +1011,7 @@ function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging, invoic
   const agingLabel = aging && receivablesAgingColumns.find(([, , bucket]) => bucket === aging.bucket)?.[1];
   return <details open={aging || invoiceId ? true : undefined}>
     <summary ref={registerSummary} tabIndex={aging || invoiceId ? -1 : undefined}>Invoice register</summary>
-    {invoiceId ? <button type="button" onClick={onBackToSchedule}>Back to billing schedule</button> : aging ? <div>
+    {invoiceId ? onBackToSchedule && <button type="button" onClick={onBackToSchedule}>Back to billing schedule</button> : aging ? <div>
       <p><strong>{aging.customerName}</strong> · {aging.currency} · {agingLabel}</p>
       <p>Showing outstanding invoices at the time of retrieval.</p>
       <button type="button" onClick={onClearAging}>Clear aging filter</button>
