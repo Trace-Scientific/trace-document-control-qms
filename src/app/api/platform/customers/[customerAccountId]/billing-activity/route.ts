@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
-import { historyExportLimit, readBillingSettlementHistory } from "@/lib/billing/client-history";
+import { historyExportLimit, readBillingSettlementHistory, summarizeBillingSettlementHistory } from "@/lib/billing/client-history";
 import { financialDownload } from "@/lib/billing/financial-download";
 import { billingSettlementCsvRows } from "@/lib/billing/settlement-history-csv";
 import { utcDate } from "@/lib/billing/utc-date-filter";
@@ -47,7 +47,8 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
           WHERE "customerAccountId" = ${accountId}::uuid AND "issuedAt" IS NOT NULL AND "status" IN ('ISSUED', 'VOIDED')
           ORDER BY "currency"
         `;
-        return NextResponse.json({ data, currencies: currencies.map(row => row.currency) }, { headers });
+        const totals = await summarizeBillingSettlementHistory(tx, accountId, filters, reference);
+        return NextResponse.json({ data, totals, currencies: currencies.map(row => row.currency) }, { headers });
       }
       if (data.hasMore) return NextResponse.json({
         error: `More than ${historyExportLimit.toLocaleString("en-US")} records match. Narrow the filters and try again.`,

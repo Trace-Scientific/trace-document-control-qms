@@ -1773,9 +1773,15 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(await clientCsv.text()).not.toMatch(/Reference|ACH_%_1789/);
 
     const query = `kind=PAYMENTS&status=REVERSED&currency=USD&number=${invoice.invoiceNumber}&start=${receivedDay}&end=${receivedDay}&${reference}`;
-    expect(await data(await read(query), 200)).toMatchObject({ rows: [{ id: payment.id, amountCents: 1400, netAmountCents: 0 }] });
-    expect(await data(await read(query.replaceAll(receivedDay, today)), 200)).toMatchObject({ rows: [] });
-    expect(await data(await read(query, "viewer", other.customerAccountId), 200)).toMatchObject({ rows: [] });
+    const filtered = await read(query);
+    expect(filtered.status).toBe(200);
+    expect(await filtered.json()).toMatchObject({
+      data: { rows: [{ id: payment.id, amountCents: 1400, netAmountCents: 0 }] },
+      totals: [{ currency: "USD", transactionCount: "1", originalCents: "1400", reversedCents: "1400", netCents: "0" }],
+    });
+    for (const empty of [await read(query.replaceAll(receivedDay, today)), await read(query, "viewer", other.customerAccountId)]) {
+      expect(await empty.json()).toMatchObject({ data: { rows: [] }, totals: [] });
+    }
     expect((await read(query, "customer-viewer")).status).toBe(403);
     expect((await read(query, account.customerAccountId)).status).toBe(401);
     expect((await read(query, "viewer", randomUUID())).status).toBe(404);
@@ -1798,6 +1804,41 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       filters: { kind: "PAYMENTS", status: "REVERSED", currency: "USD", number: invoice.invoiceNumber, start: receivedDay, end: receivedDay },
       referenceSearched: true, rowCount: 1, format: "csv", sha256: createHash("sha256").update(csv).digest("hex"),
     } }]);
+
+    const eurInvoice = randomUUID();
+    await db.$executeRaw`
+      INSERT INTO "CommercialInvoice" ("id","subscriptionId","customerAccountId","periodStartsAt","periodEndsAt",
+        "currency","baseAmountCents","createdByIdentityId","reason")
+      VALUES (${eurInvoice}::uuid,${account.subscriptionId}::uuid,${account.customerAccountId}::uuid,
+        ${month(-3)},${month(-2)},'EUR',23000,${reviewer.platformIdentityId}::uuid,${reason})
+    `;
+    await db.$executeRaw`
+      UPDATE "CommercialInvoice" SET "status" = 'ISSUED', "issuedAt" = now() - interval '60 days', "dueAt" = now()
+      WHERE "id" = ${eurInvoice}::uuid
+    `;
+    await service.recordInvoicePayment(reviewer, {
+      invoiceId: eurInvoice, amountCents: 900, method: "ACH", receivedAt, reference: "reconcile-eur", reason,
+    });
+    await db.$executeRaw`
+      INSERT INTO "CommercialPayment" ("invoiceId","amountCents","receivedAt","method","reference","reason","createdByIdentityId")
+      SELECT ${anotherInvoice.id}::uuid,1,${receivedAt},'ACH','reconcile-page-' || series,${reason},${reviewer.platformIdentityId}::uuid
+      FROM generate_series(1,51) AS series
+    `;
+    const totals = [
+      { currency: "EUR", transactionCount: "1", originalCents: "900", reversedCents: "0", netCents: "900" },
+      { currency: "USD", transactionCount: "53", originalCents: "3651", reversedCents: "1400", netCents: "2251" },
+    ];
+    for (const [page, count] of [[1, 50], [2, 4], [3, 0]]) {
+      const response = await read(`kind=PAYMENTS&page=${page}`);
+      expect(response.status).toBe(200);
+      const payload = await response.json();
+      expect(payload.data.rows).toHaveLength(count);
+      expect(payload.totals).toEqual(totals);
+    }
+    const creditSummary = await read("kind=CREDITS&currency=USD");
+    expect(await creditSummary.json()).toMatchObject({
+      totals: [{ currency: "USD", transactionCount: "1", originalCents: "400", reversedCents: "0", netCents: "400" }],
+    });
   });
 
   it("scopes statement download audit history and retains events from the same millisecond across pages", async () => {

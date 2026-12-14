@@ -83,6 +83,46 @@ function billingInvoiceHistoryFilter(customerAccountId: string, v: Pick<Settleme
  `;
 }
 
+function billingSettlementHistorySource(customerAccountId: string, v: Omit<SettlementHistoryQuery, "page">, reference?: string) {
+ const payment = v.kind === "PAYMENTS";
+ const transactionDate = payment ? Prisma.sql`t."receivedAt"` : Prisma.sql`t."createdAt"`;
+ const reversalFilter = v.status === "REVERSED" ? Prisma.sql`AND r."createdAt" IS NOT NULL`
+   : v.status === "RECORDED" ? Prisma.sql`AND r."createdAt" IS NULL` : Prisma.empty;
+ const filter = billingInvoiceHistoryFilter(customerAccountId, v);
+ return { payment, transactionDate, from: Prisma.sql` FROM ${payment?Prisma.sql`"CommercialPayment"`:Prisma.sql`"CommercialInvoiceCredit"`} t
+ JOIN "CommercialInvoice" i ON i."id"=t."invoiceId"
+ LEFT JOIN ${payment?Prisma.sql`"CommercialPaymentReversal" r ON r."paymentId"=t."id"`:Prisma.sql`"CommercialCreditReversal" r ON r."creditId"=t."id"`}
+ WHERE ${filter} ${utcDateFilter(transactionDate, v)} ${reversalFilter}
+ ${reference ? Prisma.sql`AND strpos(lower(t."reference"), lower(${reference})) > 0` : Prisma.empty}
+ ` };
+}
+
+export type BillingSettlementTotals = {
+ currency: string;
+ transactionCount: string;
+ originalCents: string;
+ reversedCents: string;
+ netCents: string;
+};
+
+export function summarizeBillingSettlementHistory(
+ tx: Prisma.TransactionClient,
+ customerAccountId: string,
+ filters: Omit<SettlementHistoryQuery, "page">,
+ reference?: string,
+) {
+ const { from } = billingSettlementHistorySource(customerAccountId, filters, reference);
+ return tx.$queryRaw<BillingSettlementTotals[]>(Prisma.sql`
+   SELECT i."currency", COUNT(*)::text AS "transactionCount",
+     SUM(t."amountCents")::text AS "originalCents",
+     COALESCE(SUM(t."amountCents") FILTER (WHERE r."createdAt" IS NOT NULL), 0)::text AS "reversedCents",
+     COALESCE(SUM(t."amountCents") FILTER (WHERE r."createdAt" IS NULL), 0)::text AS "netCents"
+   ${from}
+   GROUP BY i."currency"
+   ORDER BY i."currency"
+ `);
+}
+
 export async function readBillingSettlementHistory(
  tx: Prisma.TransactionClient,
  customerAccountId: string,
@@ -90,13 +130,9 @@ export async function readBillingSettlementHistory(
  scope: "page" | "export",
  platform?: { reference?: string },
 ) {
- const filter = billingInvoiceHistoryFilter(customerAccountId, v);
+ const { payment, transactionDate, from } = billingSettlementHistorySource(customerAccountId, v, platform?.reference);
  const limit = scope === "export" ? historyExportLimit : historyPageSize;
  const offset = scope === "export" ? 0 : (v.page - 1) * historyPageSize;
- const payment = v.kind === "PAYMENTS";
- const transactionDate = payment ? Prisma.sql`t."receivedAt"` : Prisma.sql`t."createdAt"`;
- const reversalFilter = v.status === "REVERSED" ? Prisma.sql`AND r."createdAt" IS NOT NULL`
-   : v.status === "RECORDED" ? Prisma.sql`AND r."createdAt" IS NULL` : Prisma.empty;
  const rows = await tx.$queryRaw<BillingSettlementHistoryRow[]>(Prisma.sql`
  SELECT t."id",i."id" AS "invoiceId",i."invoiceNumber"::text AS "invoiceNumber",i."currency",t."amountCents",
  CASE WHEN r."createdAt" IS NULL THEN t."amountCents" ELSE 0 END AS "netAmountCents",
@@ -104,11 +140,7 @@ export async function readBillingSettlementHistory(
  ${payment?Prisma.sql`t."method"`:Prisma.sql`NULL::text`} AS "method",
  r."createdAt" AS "reversedAt"
  ${platform ? Prisma.sql`,t."reference"` : Prisma.empty}
- FROM ${payment?Prisma.sql`"CommercialPayment"`:Prisma.sql`"CommercialInvoiceCredit"`} t
- JOIN "CommercialInvoice" i ON i."id"=t."invoiceId"
- LEFT JOIN ${payment?Prisma.sql`"CommercialPaymentReversal" r ON r."paymentId"=t."id"`:Prisma.sql`"CommercialCreditReversal" r ON r."creditId"=t."id"`}
- WHERE ${filter} ${utcDateFilter(transactionDate, v)} ${reversalFilter}
- ${platform?.reference ? Prisma.sql`AND strpos(lower(t."reference"), lower(${platform.reference})) > 0` : Prisma.empty}
+ ${from}
  ORDER BY "transactionAt" DESC,t."id" DESC LIMIT ${limit + 1} OFFSET ${offset}
  `);
  return {kind:v.kind,page:v.page,rows:rows.slice(0,limit),hasMore:rows.length>limit};
