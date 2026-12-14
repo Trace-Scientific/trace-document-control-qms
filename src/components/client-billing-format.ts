@@ -1,6 +1,22 @@
 import { invoiceDueWindowDays } from "@/lib/billing/client-aging-buckets";
 
-export const billingSupportUrl = "/help?context=billing&tab=support";
+const billingSupportSubjects = {
+  "invoice-question": "Question about an invoice",
+  "payment-instructions": "Request for payment instructions",
+} as const;
+type BillingSupportTopic = keyof typeof billingSupportSubjects;
+
+export function billingSupportLink(topic: BillingSupportTopic, invoiceId?: string) {
+  return "/help?" + new URLSearchParams({
+    context: "billing", tab: "support", topic, ...(invoiceId ? { invoice: invoiceId } : {}),
+  });
+}
+
+export function billingSupportSubject(topic: string | null, invoiceId: string | null) {
+  if (topic === "invoice-question" && invoiceId) return billingSupportSubjects[topic];
+  if (topic === "payment-instructions") return billingSupportSubjects[topic];
+  return "";
+}
 
 export const invoiceStatuses = [
   ["OPEN", "Open"], ["PARTIAL", "Partially settled"], ["PAID", "Paid"], ["OVERDUE", "Overdue"],
