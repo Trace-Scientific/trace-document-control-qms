@@ -87,21 +87,31 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
     } finally { setInspecting(false); }
   }
   const [statementOpened, setStatementOpened] = useState(false);
-  const [scheduleInvoice, setScheduleInvoice] = useState<{ id: string; visit: number } | null>(null);
+  const statementDisclosure = useRef<HTMLDetailsElement>(null);
+  const statementSummary = useRef<HTMLElement>(null);
+  const [openedInvoice, setOpenedInvoice] = useState<OpenedBillingInvoice | null>(null);
   const billingReceivablesDisclosure = useRef<HTMLDetailsElement>(null);
-  const scheduleInvoiceOrigin = useRef<{ trigger: HTMLButtonElement; refresh: () => void }>(null);
-  function openScheduleInvoice(id: string, trigger: HTMLButtonElement, refresh: () => void) {
-    scheduleInvoiceOrigin.current = { trigger, refresh };
+  const invoiceOrigin = useRef<{ trigger: HTMLButtonElement; refresh?: () => void }>(null);
+  function openBillingInvoice(id: string, source: OpenedBillingInvoice["source"], trigger: HTMLButtonElement, refresh?: () => void) {
+    invoiceOrigin.current = { trigger, refresh };
     if (billingReceivablesDisclosure.current) billingReceivablesDisclosure.current.open = true;
-    setScheduleInvoice(previous => ({ id, visit: (previous?.visit ?? 0) + 1 }));
+    setOpenedInvoice(previous => ({ id, source, visit: (previous?.visit ?? 0) + 1 }));
   }
-  function closeScheduleInvoice(restoreFocus: boolean) {
-    setScheduleInvoice(null);
+  function openScheduleInvoice(id: string, trigger: HTMLButtonElement, refresh: () => void) {
+    openBillingInvoice(id, "schedule", trigger, refresh);
+  }
+  function closeBillingInvoice(restoreFocus: boolean) {
+    setOpenedInvoice(null);
     if (restoreFocus) {
-      scheduleInvoiceOrigin.current?.refresh();
-      scheduleInvoiceOrigin.current?.trigger.focus();
+      invoiceOrigin.current?.refresh?.();
+      if (openedInvoice?.source === "statement" && statementDisclosure.current) {
+        statementDisclosure.current.open = true;
+      }
+      const trigger = invoiceOrigin.current?.trigger;
+      if (trigger?.isConnected) trigger.focus();
+      else if (openedInvoice?.source === "statement") statementSummary.current?.focus();
     }
-    scheduleInvoiceOrigin.current = null;
+    invoiceOrigin.current = null;
   }
   const [asOf, setAsOf] = useState<number | null>(null);
   const [overrides,setOverrides]=useState<Override[]>([]);
@@ -422,19 +432,20 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
     {focusedCustomerId && <article className={styles.card}>
       <h3>Customer billing</h3>
       <PlatformBillingContacts key={focusedCustomerId} customerAccountId={focusedCustomerId} />
-      <details className="workspace-disclosure" onToggle={event => {
+      <details className="workspace-disclosure" ref={statementDisclosure} onToggle={event => {
         if (event.currentTarget.open) setStatementOpened(true);
       }}>
-        <summary>Account statements</summary>
+        <summary ref={statementSummary}>Account statements</summary>
         {statementOpened && <div className="workspace-disclosure-content">
-          <ClientStatementPanel key={focusedCustomerId} customerAccountId={focusedCustomerId} />
+          <ClientStatementPanel key={focusedCustomerId} customerAccountId={focusedCustomerId}
+            onOpenInvoice={(id, _number, trigger) => openBillingInvoice(id, "statement", trigger)} />
           {onOpenStatementAudit && <button type="button" onClick={() => onOpenStatementAudit(focusedCustomerId)}>
             View statement download history
           </button>}
         </div>}
       </details>
       <PlatformReceivablesWorkspace key={`receivables:${focusedCustomerId}`} canManage={canManage} customers={customers} focusedCustomerId={focusedCustomerId}
-        scheduleInvoice={scheduleInvoice} onCloseScheduleInvoice={closeScheduleInvoice} />
+        openedInvoice={openedInvoice} onCloseBillingInvoice={closeBillingInvoice} />
       <BillingSchedules subscriptions={subscriptions.filter(item => item.customerAccountId === focusedCustomerId)}
         customers={customers} canManage={canManage && !busy && !refreshRequired} onOpenInvoice={openScheduleInvoice} />
     </article>}
@@ -450,8 +461,8 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
       <details className="workspace-disclosure" ref={billingReceivablesDisclosure}>
         <summary>Billing dashboard and accounts receivable</summary>
         <div className="workspace-disclosure-content">
-          <PlatformReceivablesWorkspace canManage={canManage} customers={customers} scheduleInvoice={scheduleInvoice}
-            onCloseScheduleInvoice={closeScheduleInvoice} />
+          <PlatformReceivablesWorkspace canManage={canManage} customers={customers} openedInvoice={openedInvoice}
+            onCloseBillingInvoice={closeBillingInvoice} />
         </div>
       </details>
       <details className="workspace-disclosure">
@@ -875,12 +886,14 @@ type UpcomingSelection = {
   end: string;
 };
 
-function PlatformReceivablesWorkspace({ canManage, customers, focusedCustomerId, scheduleInvoice, onCloseScheduleInvoice }: {
+type OpenedBillingInvoice = { id: string; visit: number; source: "schedule" | "statement" };
+
+function PlatformReceivablesWorkspace({ canManage, customers, focusedCustomerId, openedInvoice, onCloseBillingInvoice }: {
   canManage: boolean;
   focusedCustomerId?: string;
   customers: Array<{ id: string; displayName: string; accountCode: string }>;
-  scheduleInvoice: { id: string; visit: number } | null;
-  onCloseScheduleInvoice: (restoreFocus: boolean) => void;
+  openedInvoice: OpenedBillingInvoice | null;
+  onCloseBillingInvoice: (restoreFocus: boolean) => void;
 }) {
   const [selection, setSelection] = useState<{
     visit: number;
@@ -888,7 +901,7 @@ function PlatformReceivablesWorkspace({ canManage, customers, focusedCustomerId,
   } | null>(null);
   const origin = useRef<HTMLButtonElement | null>(null);
   function openRegister(filter: NonNullable<typeof selection>["filter"], button: HTMLButtonElement) {
-    if (scheduleInvoice) onCloseScheduleInvoice(false);
+    if (openedInvoice) onCloseBillingInvoice(false);
     origin.current = button;
     setSelection(prior => ({ filter, visit: (prior?.visit ?? 0) + 1 }));
   }
@@ -896,22 +909,23 @@ function PlatformReceivablesWorkspace({ canManage, customers, focusedCustomerId,
     setSelection(null);
     origin.current?.focus();
   }
-  const current = scheduleInvoice ? undefined : selection?.filter;
+  const current = openedInvoice ? undefined : selection?.filter;
   return <>
     <CustomerBillingDashboard customers={customers} focusedCustomerId={focusedCustomerId}
       onSelect={openRegister} />
     <AccountsReceivableAgingReport focusedCustomerId={focusedCustomerId}
       onSelect={(aging, button) => openRegister({ aging }, button)} />
     <CommercialInvoiceRegister
-      key={scheduleInvoice ? `invoice:${scheduleInvoice.visit}` : selection?.visit ?? 0}
+      key={openedInvoice ? `invoice:${openedInvoice.visit}` : selection?.visit ?? 0}
       canManage={canManage}
       focusedCustomerId={focusedCustomerId}
       aging={current && "aging" in current ? current.aging : undefined}
       upcoming={current && "upcoming" in current ? current.upcoming : undefined}
-      invoiceId={scheduleInvoice?.id}
-      onBackToSchedule={() => {
+      invoiceId={openedInvoice?.id}
+      backLabel={openedInvoice?.source === "statement" ? "Back to statement" : "Back to billing schedule"}
+      onBackToInvoiceSource={() => {
         setSelection(null);
-        onCloseScheduleInvoice(true);
+        onCloseBillingInvoice(true);
       }}
       onClearAging={clearSelection}
       onBackToSummary={clearSelection}
@@ -922,14 +936,15 @@ function PlatformReceivablesWorkspace({ canManage, customers, focusedCustomerId,
 const emptyRegisterFilters = { search: "", status: "", dueStart: "", dueEnd: "", sort: "" };
 type RegisterFilters = typeof emptyRegisterFilters;
 
-export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging, upcoming, invoiceId, onBackToSchedule, onClearAging, onBackToSummary }: {
+export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging, upcoming, invoiceId, backLabel, onBackToInvoiceSource, onClearAging, onBackToSummary }: {
   canManage: boolean;
   focusedCustomerId?: string;
   aging?: AgingSelection;
   upcoming?: UpcomingSelection;
   onBackToSummary?: () => void;
   invoiceId?: string;
-  onBackToSchedule?: () => void;
+  backLabel?: string;
+  onBackToInvoiceSource?: () => void;
   onClearAging?: () => void;
 }) {
   const [action,setAction] = useState<{id:string;kind:"ISSUE"|"VOID"}|null>(null);
@@ -1047,7 +1062,7 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
     : aging && receivablesAgingColumns.find(([, , bucket]) => bucket === aging.bucket)?.[1];
   return <details open={aging || invoiceId || upcoming ? true : undefined}>
     <summary ref={registerSummary} tabIndex={aging || invoiceId || upcoming ? -1 : undefined}>Invoice register</summary>
-    {invoiceId ? onBackToSchedule && <button type="button" onClick={onBackToSchedule}>Back to billing schedule</button> : aging ? <div>
+    {invoiceId ? onBackToInvoiceSource && <button type="button" onClick={onBackToInvoiceSource}>{backLabel}</button> : aging ? <div>
       <p><strong>{aging.customerName}</strong> · {aging.currency} · {agingLabel}</p>
       <p>Showing outstanding invoices at the time of retrieval.</p>
       <button type="button" onClick={onClearAging}>{aging.fromBillingSummary ? "Back to billing summary" : "Clear aging filter"}</button>

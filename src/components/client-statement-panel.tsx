@@ -27,7 +27,7 @@ function decimal(cents: string) {
 type InvoiceOpener = (invoiceId: string, invoiceNumber: string, origin: HTMLButtonElement) => void;
 type StatementPanelProps =
   | { currencies: readonly string[]; onOpenInvoice: InvoiceOpener; customerAccountId?: never }
-  | { customerAccountId: string; currencies?: never; onOpenInvoice?: never };
+  | { customerAccountId: string; currencies?: never; onOpenInvoice?: InvoiceOpener };
 
 export function ClientStatementPanel({ currencies, onOpenInvoice, customerAccountId }: StatementPanelProps) {
   const platformEndpoint = customerAccountId
@@ -175,7 +175,9 @@ export function ClientStatementPanel({ currencies, onOpenInvoice, customerAccoun
               <td>{activityUrl ? <a aria-label={`${documentLabel} for invoice ${transaction.invoiceNumber}`}
                 href={activityUrl}>
                 {documentLabel}
-              </a> : "—"}</td>
+              </a> : platformEndpoint && onOpenInvoice
+                ? <a href={platformDocument + "?format=print"} aria-label={`Print invoice ${transaction.invoiceNumber}`}>Invoice copy</a>
+                : "—"}</td>
             </tr>;
           })}</tbody>
         </table></div>}

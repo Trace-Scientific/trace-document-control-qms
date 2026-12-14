@@ -1658,6 +1658,13 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const client = await data(await statementPreview(req("/statement?" + range, customerAccountId)), 200);
     expect(platform).toEqual({ ...(client as object), generatedAt: expect.any(String) });
     expect(platform.transactions).toHaveLength(1);
+    expect(platform.transactions[0]).toMatchObject({ invoiceId: invoice.id, kind: "INVOICE_ISSUED" });
+    const invoiceRegister = (id: string, actor = "viewer") => platformInvoiceRegister(req(
+      `/api/platform/invoices?customerAccountId=${id}&invoiceId=${platform.transactions[0].invoiceId}`, actor,
+    ));
+    expect(await data(await invoiceRegister(customerAccountId), 200)).toMatchObject([{ id: invoice.id, status: "ISSUED" }]);
+    expect(await data(await invoiceRegister(other.customerAccountId), 200)).toEqual([]);
+    expect((await invoiceRegister(customerAccountId, "customer-viewer")).status).toBe(403);
     expect(currencies).toEqual(["USD"]);
     expect(await data(await statement("viewer", range, other.customerAccountId), 200)).toMatchObject({ transactions: [], currencyTotals: [] });
     expect(await data(await statement("viewer", range + "&currency=EUR"), 200)).toMatchObject({ transactions: [], currencyTotals: [] });

@@ -37,7 +37,7 @@ In the selected customer’s **Customer billing** workspace, expand **Billing co
 
 ## Platform account statements
 
-In the selected account’s **Customer billing** workspace, expand **Account statements**, choose a period, and select **View statement**. The platform uses the same UTC ledger rules as the client statement. After the first preview, narrow the results to any currency recorded on an issued invoice for that account. Invoice and activity links open the corresponding customer documents.
+In the selected account’s **Customer billing** workspace, expand **Account statements**, choose a period, and select **View statement**. The platform uses the same UTC ledger rules as the client statement. After the first preview, narrow the results to any currency recorded on an issued invoice for that account. Select an invoice number to open the exact invoice in that customer’s register. **Back to statement** returns to the selected transaction and keeps the statement period, currency, and page. **Current document** links open the printable invoice, payment receipt, or credit memo.
 
 Users with **Subscription read** can download the full period as CSV or the current page as CSV, printable HTML, or PDF. The downloaded statement identifies the customer and account code. Each completed download records the platform actor, account, period, currency filter, transaction count, format, and file digest. The preview creates no export event.
 
