@@ -2349,6 +2349,24 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(await historyRows("currency=USD&status=OUTSTANDING")).toMatchObject([{ id: usd.id }]);
     expect(await historyRows("currency=EUR&status=OUTSTANDING")).toMatchObject([{ id: eur }]);
 
+    const dueDay = dueAt.toISOString().slice(0, 10);
+    const dueQuery = `status=OUTSTANDING&dueStart=${dueDay}&dueEnd=${dueDay}`;
+    expect(await historyRows(dueQuery)).toMatchObject([{ id: usd.id, currency: "USD", remainingCents: "35000" }]);
+    expect(await historyRows(dueQuery + "&currency=EUR")).toEqual([]);
+    expect(await historyRows(dueQuery, other.customerAccountId)).toEqual([]);
+    const dueCsv = await exportBillingHistory(req("/history/export?" + dueQuery, customerAccountId));
+    expect(dueCsv.status).toBe(200);
+    const dueRows = (await dueCsv.text()).trimEnd().split("\r\n");
+    expect(dueRows).toHaveLength(2);
+    expect(dueRows[1]).toContain(`"${usd.invoiceNumber}","USD"`);
+    const dueAudit = await db.auditEvent.findMany({
+      where: { action: "BILLING_HISTORY_EXPORTED_CSV", entityId: customerAccountId },
+    });
+    expect(dueAudit).toEqual(expect.arrayContaining([expect.objectContaining({
+      metadata: { filters: { kind: "INVOICES", status: "OUTSTANDING", dueStart: dueDay, dueEnd: dueDay }, rowCount: 1 },
+    })]));
+    expect((await clientHistory(req("/history?kind=PAYMENTS&dueStart=" + dueDay, customerAccountId))).status).toBe(400);
+
     const outstandingCsv = await exportBillingHistory(req("/history/export?currency=USD&status=OUTSTANDING", customerAccountId));
     expect(outstandingCsv.status).toBe(200);
     expect(outstandingCsv.headers.get("cache-control")).toBe("private, no-store");

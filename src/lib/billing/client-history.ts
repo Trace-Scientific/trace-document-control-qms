@@ -15,13 +15,16 @@ export const historyExportInput = z.object({
  agingBucket: z.enum(clientAgingBuckets.map(bucket => bucket.key)).optional(),
  start: utcDate.optional(),
  end: utcDate.optional(),
+ dueStart: utcDate.optional(),
+ dueEnd: utcDate.optional(),
 }).strict()
  .refine(v => {
    const activityStatus = v.status === "RECORDED" || v.status === "REVERSED";
-   return v.kind === "INVOICES" ? !activityStatus : !v.agingBucket && (!v.status || activityStatus);
- }, { message: "The status or aging filter is unavailable for this transaction type" })
+   return v.kind === "INVOICES" ? !activityStatus : !v.agingBucket && !v.dueStart && !v.dueEnd && (!v.status || activityStatus);
+ }, { message: "A status, due date, or aging filter is unavailable for this transaction type" })
  .refine(v => !v.agingBucket || Boolean(v.currency), { message: "Aging filter requires a currency" })
- .refine(v => !v.start || !v.end || v.start <= v.end, { message: "End date must be on or after start date" });
+ .refine(v => !v.start || !v.end || v.start <= v.end, { message: "End date must be on or after start date" })
+ .refine(v => !v.dueStart || !v.dueEnd || v.dueStart <= v.dueEnd, { message: "Due end date must be on or after due start date" });
 
 export const historyInput = historyExportInput.safeExtend({
  page: z.coerce.number().int().min(1).max(10000).default(1),
@@ -115,6 +118,7 @@ export async function readClientBillingHistory(
  COALESCE((SELECT SUM(p."amountCents") FROM "CommercialPayment" p WHERE p."invoiceId"=i."id" AND NOT EXISTS(SELECT 1 FROM "CommercialPaymentReversal" r WHERE r."paymentId"=p."id")),0) AS paid,
  COALESCE((SELECT SUM(c."amountCents") FROM "CommercialInvoiceCredit" c WHERE c."invoiceId"=i."id" AND NOT EXISTS(SELECT 1 FROM "CommercialCreditReversal" r WHERE r."creditId"=c."id")),0) AS credits
  FROM "CommercialInvoice" i WHERE ${filter} ${historyDateFilter(Prisma.sql`i."issuedAt"`, v)}
+ ${historyDateFilter(Prisma.sql`i."dueAt"`, { start: v.dueStart, end: v.dueEnd })}
  
  ), balances AS (SELECT *,CASE WHEN "status"='VOIDED' THEN 0 ELSE "baseAmountCents"-paid-credits END AS remaining FROM invoices)
  , classified AS (SELECT "id","invoiceNumber","currency","baseAmountCents","status","issuedAt","dueAt","voidedAt","periodStartsAt","periodEndsAt",

@@ -22,6 +22,20 @@ describe("customer history filters",()=>{
    expect(historyExportInput.parse({ kind, status: "REVERSED", currency: "USD" }))
      .toEqual({ kind, status: "REVERSED", currency: "USD" });
  });
+ it("uses the same due-date range for history and CSV", () => {
+   const filters = { kind: "INVOICES", status: "OUTSTANDING", dueStart: "2026-12-31", dueEnd: "2027-01-01" };
+   expect(historyInput.parse(filters)).toEqual({ ...filters, page: 1 });
+   expect(historyExportInput.parse(filters)).toEqual(filters);
+ });
+ it.each([
+   { kind: "PAYMENTS", dueStart: "2026-12-01" },
+   { kind: "CREDITS", dueEnd: "2026-12-01" },
+   { dueStart: "2026-12-31", dueEnd: "2026-12-30" },
+   { dueEnd: "2026-02-29" },
+ ])("rejects invalid due-date filters %o", filters => {
+   expect(historyInput.safeParse(filters).success).toBe(false);
+   expect(historyExportInput.safeParse(filters).success).toBe(false);
+ });
  it("rejects a reversal filter on invoice history", () =>
    expect(historyInput.safeParse({ kind: "INVOICES", status: "REVERSED" }).success).toBe(false));
  it("accepts a currency and a supported invoice aging range", () =>

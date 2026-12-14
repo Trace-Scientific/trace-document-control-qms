@@ -30,7 +30,14 @@ const transactionTypes = [
 type Kind = typeof transactionTypes[number][0];
 const activityStatuses = [["RECORDED", "Recorded"], ["REVERSED", "Reversed"]] as const;
 type HistoryScope = { currency: string; agingBucket?: ClientAgingBucket };
-const emptyDates = { start: "", end: "" };
+type HistoryDates = { basis: "transaction" | "due"; start: string; end: string };
+const emptyDates: HistoryDates = { basis: "transaction", start: "", end: "" };
+function upcomingInvoiceDates(): HistoryDates {
+  const now = new Date();
+  const end = new Date(now);
+  end.setUTCDate(now.getUTCDate() + 29);
+  return { basis: "due", start: now.toISOString().slice(0, 10), end: end.toISOString().slice(0, 10) };
+}
 type ActivityOrigin =
  | { section: "statements"; trigger: HTMLButtonElement }
  | { section: "history"; kind: Kind; page: number; number: string; status: string; dates: typeof emptyDates; scope: HistoryScope | null };
@@ -94,8 +101,8 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
    return () => controller.abort();
  }, [canRead, overviewRefresh]);
  const params = new URLSearchParams({ kind, ...(number ? { number } : {}) });
- if (dates.start) params.set("start", dates.start);
- if (dates.end) params.set("end", dates.end);
+ if (dates.start) params.set(dates.basis === "due" ? "dueStart" : "start", dates.start);
+ if (dates.end) params.set(dates.basis === "due" ? "dueEnd" : "end", dates.end);
  if (historyScope) params.set("currency", historyScope.currency);
  if (status) params.set("status", status);
  if (kind === "INVOICES") {
@@ -183,14 +190,24 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
    if (nextKind !== kind) {
      if (kind === "INVOICES" || nextKind === "INVOICES") setStatus("");
      if (historyScope?.agingBucket) setHistoryScope({ currency: historyScope.currency });
+     if (nextKind !== "INVOICES") {
+       if (dates.basis === "due") {
+         setDates(emptyDates);
+         setDraftDates(emptyDates);
+       } else if (draftDates.basis === "due") setDraftDates(dates);
+       setDateError("");
+     }
    }
    setKind(nextKind);
    setPage(nextPage);
  }
- function showInvoiceActivity(nextKind: Kind, nextNumber: string, nextStatus = "", nextScope: HistoryScope | null = null) {
+ function showInvoiceActivity(
+   nextKind: Kind, nextNumber: string, nextStatus = "", nextScope: HistoryScope | null = null, nextDates = emptyDates,
+ ) {
    const scopeChanged = nextScope?.currency !== historyScope?.currency || nextScope?.agingBucket !== historyScope?.agingBucket;
    const historyChanged = kind !== nextKind || status !== nextStatus || page !== 1
-     || number !== nextNumber || scopeChanged || Boolean(dates.start || dates.end);
+     || number !== nextNumber || scopeChanged
+     || dates.basis !== nextDates.basis || dates.start !== nextDates.start || dates.end !== nextDates.end;
    if (selectedInvoice && !activityOrigin) {
      if (section === "statements" && invoiceOrigin.current) {
        setActivityOrigin({ section: "statements", trigger: invoiceOrigin.current });
@@ -202,8 +219,8 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
      setHistory(null);
      setHistoryError("");
    }
-   if (dates.start || dates.end) setDates(emptyDates);
-   setDraftDates(emptyDates);
+   setDates(nextDates);
+   setDraftDates(nextDates);
    setDateError("");
    setKind(nextKind);
    setStatus(nextStatus);
@@ -231,8 +248,10 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
          : activeStatus && !isInvoiceHistory ? `No ${activeStatus.toLowerCase()} ${transactionLabel} match.`
            : `No ${transactionLabel} on this page.`;
  const agingLabel = clientAgingBuckets.find(bucket => bucket.key === historyScope?.agingBucket)?.label;
- const dateLabel = dates.start && dates.end ? `${dates.start} to ${dates.end} (UTC)`
-   : dates.start ? `From ${dates.start} (UTC)` : dates.end ? `Through ${dates.end} (UTC)` : "";
+ const dueDatesApplied = dates.basis === "due";
+ const dateLabel = dates.start && dates.end ? `${dueDatesApplied ? "Due " : ""}${dates.start} to ${dates.end} (UTC)`
+   : dates.start ? `${dueDatesApplied ? "Due from" : "From"} ${dates.start} (UTC)`
+     : dates.end ? `${dueDatesApplied ? "Due through" : "Through"} ${dates.end} (UTC)` : "";
  const hasFilters = Boolean(number || status || historyScope || dateLabel);
  const documentKind = isInvoiceHistory ? "invoice" : kind === "PAYMENTS" ? "receipt" : "credit";
  const documentLabel = isInvoiceHistory ? "Invoice file" : kind === "PAYMENTS" ? "Receipt" : "Credit memo";
@@ -277,6 +296,11 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
      <div id="billing-panel-overview" hidden={section !== "overview"}>
       <h2>Account overview</h2>
       <button type="button" disabled={balances===null&&!overviewError} onClick={()=>{setBalances(null);setOverviewError("");setOverviewRefresh(value=>value+1);}}>Refresh balances</button>
+      {balances?.some(balance => Number(balance.outstandingCents) > 0) &&
+        <button type="button" onClick={() => {
+          setActivityOrigin(null);
+          showInvoiceActivity("INVOICES", "", "OUTSTANDING", null, upcomingInvoiceDates());
+        }}>Invoices due in the next 30 days</button>}
       {balances && balancesObservedAt && <p>Balances retrieved <time dateTime={balancesObservedAt}>
         {new Date(balancesObservedAt).toLocaleString(undefined, { timeZone: "UTC" })} UTC
       </time>.</p>}
@@ -411,12 +435,20 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
                 setDateError("Enter an end date on or after the start date.");
                 return;
               }
-              if (draftDates.start === dates.start && draftDates.end === dates.end) return;
+              const appliedDates = draftDates.start || draftDates.end ? draftDates : emptyDates;
+              if (appliedDates.basis === dates.basis && appliedDates.start === dates.start && appliedDates.end === dates.end) return;
               setHistory(null);
               setHistoryError("");
-              setDates(draftDates);
+              setDates(appliedDates);
               setPage(1);
             }}>
+              {isInvoiceHistory && <label>Filter dates by <select value={draftDates.basis} onChange={event => {
+                setDraftDates({ ...draftDates, basis: event.target.value === "due" ? "due" : "transaction" });
+                setDateError("");
+              }}>
+                <option value="transaction">Issue date</option>
+                <option value="due">Payment due date</option>
+              </select></label>}
               <label>From date (UTC) <input type="date" max="9999-12-31" value={draftDates.start} onChange={event => {
                 setDraftDates({ ...draftDates, start: event.target.value });
                 setDateError("");
