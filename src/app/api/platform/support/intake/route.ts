@@ -20,7 +20,7 @@ const actionSchema = z.discriminatedUnion("action", [
 ]);
 
 export async function GET(request: NextRequest) {
-  const headers = { "Cache-Control": "private, no-store" };
+  const headers = { "Cache-Control": "no-store" };
   try {
     const context = await authenticatePlatformRequest(request);
     const url = new URL(request.url);
@@ -28,9 +28,10 @@ export async function GET(request: NextRequest) {
     if (view === "billing-customer") {
       const requestId = z.string().uuid().parse(url.searchParams.get("id"));
       const data = await service.resolveBillingCustomer(context, requestId);
-      return data ? NextResponse.json({ data }, { headers }) : NextResponse.json({
+      const billingHeaders = { "Cache-Control": "private, no-store" };
+      return data ? NextResponse.json({ data }, { headers: billingHeaders }) : NextResponse.json({
         error: "No linked customer billing account was found for this request.",
-      }, { status: 404, headers });
+      }, { status: 404, headers: billingHeaders });
     }
     if (view === "owners") {
       return NextResponse.json({ data: await service.listAssignableOwners(context) }, { headers });
