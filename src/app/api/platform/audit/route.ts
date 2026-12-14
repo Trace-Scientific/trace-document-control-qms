@@ -1,13 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { authenticatePlatformRequest } from "@/lib/platform/authenticated-request";
+import { authenticatePlatformRequest, PlatformAuthenticationRequiredError } from "@/lib/platform/authenticated-request";
+import { PlatformAuthorizationError } from "@/lib/platform/authorization";
 import { PlatformAuditReadService } from "@/lib/platform/audit-read";
 
 const service=new PlatformAuditReadService();
 
 const querySchema=z.object({
   action:z.string().max(200).optional(),
+  exactAction:z.string().trim().min(1).max(200).optional(),
   entityType:z.string().max(200).optional(),
+  entityId:z.string().uuid().optional(),
   actorIdentityId:z.string().uuid().optional(),
   from:z.string().datetime().transform(v=>new Date(v)).optional(),
   to:z.string().datetime().transform(v=>new Date(v)).optional(),
@@ -26,8 +29,10 @@ export async function GET(request:NextRequest){
     const data=await service.list(context,query);
     return NextResponse.json(data,{headers:{"Cache-Control":"no-store"}});
   }catch(error){
-    const message=error instanceof Error?error.message:"Platform audit could not be loaded.";
-    const status=message.includes("Platform access denied")?403:400;
-    return NextResponse.json({error:message},{status,headers:{"Cache-Control":"no-store"}});
+    const headers={"Cache-Control":"no-store"};
+    if(error instanceof PlatformAuthenticationRequiredError)return NextResponse.json({error:"Platform authentication required"},{status:401,headers});
+    if(error instanceof PlatformAuthorizationError)return NextResponse.json({error:"Platform access denied"},{status:403,headers});
+    if(error instanceof z.ZodError)return NextResponse.json({error:"Invalid platform audit filters"},{status:400,headers});
+    return NextResponse.json({error:"Platform audit could not be loaded."},{status:500,headers});
   }
 }

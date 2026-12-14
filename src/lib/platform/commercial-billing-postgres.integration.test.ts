@@ -25,6 +25,7 @@ import { GET as platformInvoiceRegister, PATCH as changeInvoiceStatus, POST as p
 import { receivablesAgingColumns } from "./receivables-aging";
 import { GET as platformAging } from "@/app/api/platform/invoices/aging/route";
 import { GET as overview } from "@/app/api/billing/overview/route";
+import { GET as readPlatformAudit } from "@/app/api/platform/audit/route";
 import { GET as platformStatement } from "@/app/api/platform/customers/[customerAccountId]/billing-statement/route";
 import { GET as statementPreview } from "@/app/api/billing/statement/route";
 import { GET as listHelpRequests, POST as submitHelpRequest } from "@/app/api/help/support-requests/route";
@@ -1461,6 +1462,39 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       expect.objectContaining({ metadata: expect.objectContaining({ scope: "page", page: 1, format: "print", transactionCount: 1 }) }),
       expect.objectContaining({ metadata: expect.objectContaining({ scope: "page", page: 1, format: "pdf", transactionCount: 1 }) }),
     ]));
+  });
+
+  it("scopes statement download audit history and retains events from the same millisecond across pages", async () => {
+    const selected = await customer();
+    const other = await customer();
+    const actor = await platformActor("statement-auditor", ["platform.audit.read"]);
+    const ids = [randomUUID(), randomUUID(), randomUUID(), randomUUID()].sort().reverse();
+    const action = "billing.statement.exported";
+    const date = "2026-12-01T12:00:00.000Z";
+    await db.$executeRaw`
+      INSERT INTO "PlatformAuditEvent" ("id", "actorIdentityId", "actorMembershipId", "action", "entityType", "entityId", "occurredAt")
+      VALUES
+        (${ids[0]}::uuid,${actor.platformIdentityId}::uuid,${actor.platformMembershipId}::uuid,${action},'CustomerAccount',${selected.customerAccountId}::uuid,${date}::timestamptz),
+        (${ids[1]}::uuid,${actor.platformIdentityId}::uuid,${actor.platformMembershipId}::uuid,${action},'CustomerAccount',${selected.customerAccountId}::uuid,${date}::timestamptz),
+        (${ids[2]}::uuid,${actor.platformIdentityId}::uuid,${actor.platformMembershipId}::uuid,${action},'CustomerAccount',${other.customerAccountId}::uuid,${date}::timestamptz),
+        (${ids[3]}::uuid,${actor.platformIdentityId}::uuid,${actor.platformMembershipId}::uuid,${action + ".different"},'CustomerAccount',${selected.customerAccountId}::uuid,${date}::timestamptz)
+    `;
+    const path = `/api/platform/audit?entityType=CustomerAccount&entityId=${selected.customerAccountId}&exactAction=${action}&limit=1`;
+    expect((await readPlatformAudit(req(path, "viewer"))).status).toBe(403);
+    expect((await readPlatformAudit(req(path, selected.customerAccountId))).status).toBe(401);
+    expect((await readPlatformAudit(req("/api/platform/audit?entityId=invalid", "statement-auditor"))).status).toBe(400);
+    const first = await readPlatformAudit(req(path, "statement-auditor"));
+    expect(first.status).toBe(200);
+    expect(first.headers.get("Cache-Control")).toBe("no-store");
+    const firstPage = await first.json();
+    expect(firstPage.data).toMatchObject([{ id: ids[0], action, entityId: selected.customerAccountId }]);
+    expect(firstPage.nextCursor).toEqual({ occurredAt: date, id: ids[0] });
+    const cursor = new URLSearchParams({ cursorOccurredAt: firstPage.nextCursor.occurredAt, cursorId: firstPage.nextCursor.id });
+    const second = await readPlatformAudit(req(path + "&" + cursor, "statement-auditor"));
+    expect(second.status).toBe(200);
+    const secondPage = await second.json();
+    expect(secondPage.data).toMatchObject([{ id: ids[1], action, entityId: selected.customerAccountId }]);
+    expect(secondPage.nextCursor).toBeNull();
   });
 
   it("replaces only the latest voided unissued draft and preserves its invoice lineage", async () => {

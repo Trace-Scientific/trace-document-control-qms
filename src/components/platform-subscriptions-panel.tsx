@@ -57,11 +57,12 @@ function contractedTerms(form: FormData) {
   };
 }
 
-export function PlatformSubscriptionsPanel({ customers, canManage, canManageEntitlements, focusedCustomerId }: {
+export function PlatformSubscriptionsPanel({ customers, canManage, canManageEntitlements, focusedCustomerId, onOpenStatementAudit }: {
   customers: Customer[];
   canManage: boolean;
   canManageEntitlements: boolean;
   focusedCustomerId?: string;
+  onOpenStatementAudit?: (customerId: string) => void;
 }) {
   const [plans,setPlans]=useState<Plan[]>([]);
   const [subscriptions,setSubscriptions]=useState<Subscription[]>([]);
@@ -426,6 +427,9 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
         <summary>Account statements</summary>
         {statementOpened && <div className="workspace-disclosure-content">
           <ClientStatementPanel key={focusedCustomerId} customerAccountId={focusedCustomerId} />
+          {onOpenStatementAudit && <button type="button" onClick={() => onOpenStatementAudit(focusedCustomerId)}>
+            View statement download history
+          </button>}
         </div>}
       </details>
       <CustomerBillingDashboard key={`billing-dashboard:${focusedCustomerId}`} customers={customers.filter(customer => customer.id === focusedCustomerId)} focusedCustomerId={focusedCustomerId} />

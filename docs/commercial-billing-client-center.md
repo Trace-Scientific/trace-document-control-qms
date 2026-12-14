@@ -35,6 +35,8 @@ In the selected account’s **Customer billing** workspace, expand **Account sta
 
 Users with **Subscription read** can download the full period as CSV or the current page as CSV, printable HTML, or PDF. The downloaded statement identifies the customer and account code. Each completed download records the platform actor, account, period, currency filter, transaction count, format, and file digest. The preview creates no export event.
 
+If you also have **Platform audit read**, select **View statement download history** to see only completed statement downloads for the selected customer. Expand a result to review the operator, date, filters, format, and file digest. Use **Back to customer billing** to return to the account.
+
 ## Platform receivables exports
 
 In **Subscriptions & entitlements → Accounts receivable aging**, refresh the report and optionally filter by customer or currency before selecting **Export aging CSV**. A customer-focused workspace limits the download to that customer. The server rechecks platform subscription access and generates the CSV using balances at export time. The report uses UTC due dates and separates currencies. If the export exceeds 10,000 customer-currency rows, narrow the filter or open the customer workspace.

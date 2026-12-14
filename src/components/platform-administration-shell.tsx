@@ -59,6 +59,7 @@ export function PlatformAdministrationShell({ mfaEnrollmentEnabled }: { mfaEnrol
   const [contextError, setContextError] = useState<string | null>(null);
   const [activeSection, setActiveSection] = useState<SectionId>("overview");
   const [subscriptionCustomerId, setSubscriptionCustomerId] = useState<string | null>(null);
+  const [statementAuditCustomerId, setStatementAuditCustomerId] = useState<string | null>(null);
   const [customers, setCustomers] = useState<CustomerAccount[] | null>(null);
   const [customerError, setCustomerError] = useState<string | null>(null);
 
@@ -95,20 +96,33 @@ export function PlatformAdministrationShell({ mfaEnrollmentEnabled }: { mfaEnrol
     if (activeSection === "subscriptions" && subscriptionCustomerId) {
       document.getElementById("focused-subscription-customer")?.focus();
     }
-  }, [activeSection, subscriptionCustomerId]);
+    if (activeSection === "audit" && statementAuditCustomerId) {
+      document.getElementById("statement-download-audit-heading")?.focus();
+    }
+  }, [activeSection, subscriptionCustomerId, statementAuditCustomerId]);
 
   if (contextError) return <main className={styles.main}><div className={styles.error} role="alert"><strong>Platform Administration unavailable.</strong><p>{contextError}</p><a className={styles.cardLink} href="/platform/login">Return to platform login</a></div></main>;
   if (!context) return <main className={styles.main}><div className={styles.notice}>Loading platform authorization…</div></main>;
   const active = visibleSections.find((section) => section.id === activeSection) ?? visibleSections[0];
   const subscriptionCustomer = customers?.find(customer => customer.id === subscriptionCustomerId);
+  const statementAuditCustomer = customers?.find(customer => customer.id === statementAuditCustomerId);
   const selectSection = (section: SectionId) => {
     setSubscriptionCustomerId(null);
+    setStatementAuditCustomerId(null);
     setActiveSection(section);
   };
   const openCustomerSubscriptions = context.permissions.includes("platform.subscription.read")
     ? (customerId: string) => {
+      setStatementAuditCustomerId(null);
       setSubscriptionCustomerId(customerId);
       setActiveSection("subscriptions");
+    }
+    : undefined;
+
+  const openStatementAudit = context.permissions.includes("platform.audit.read")
+    ? (customerId: string) => {
+      setStatementAuditCustomerId(customerId);
+      setActiveSection("audit");
     }
     : undefined;
 
@@ -147,13 +161,16 @@ export function PlatformAdministrationShell({ mfaEnrollmentEnabled }: { mfaEnrol
           <button type="button" onClick={() => selectSection("customers")}>Back to customers</button>{" "}
           <button type="button" onClick={() => selectSection("subscriptions")}>All subscriptions</button>
         </div>}
+        {active.id === "audit" && statementAuditCustomer && openCustomerSubscriptions &&
+          <button type="button" onClick={() => openCustomerSubscriptions(statementAuditCustomer.id)}>Back to customer billing</button>}
         <SectionContent section={active} permissions={context.permissions} customers={customers} customerError={customerError}
-          reloadCustomers={reloadCustomers} subscriptionCustomer={subscriptionCustomer} openCustomerSubscriptions={openCustomerSubscriptions} /></> : null}</main>
+          reloadCustomers={reloadCustomers} subscriptionCustomer={subscriptionCustomer} openCustomerSubscriptions={openCustomerSubscriptions}
+          statementAuditCustomer={statementAuditCustomer} openStatementAudit={openStatementAudit} /></> : null}</main>
     </div>
   </div>;
 }
 
-function SectionContent({ section, permissions, customers, customerError, reloadCustomers, subscriptionCustomer, openCustomerSubscriptions }: {
+function SectionContent({ section, permissions, customers, customerError, reloadCustomers, subscriptionCustomer, openCustomerSubscriptions, statementAuditCustomer, openStatementAudit }: {
   section: SectionDefinition;
   permissions: PlatformPermissionKey[];
   customers: CustomerAccount[] | null;
@@ -161,13 +178,16 @@ function SectionContent({ section, permissions, customers, customerError, reload
   reloadCustomers: () => Promise<void>;
   subscriptionCustomer?: CustomerAccount;
   openCustomerSubscriptions?: (customerId: string) => void;
+  statementAuditCustomer?: CustomerAccount;
+  openStatementAudit?: (customerId: string) => void;
 }) {
   if (section.id === "overview") { const enabled = sections.filter((item) => canSee(item, permissions) && item.id !== "overview"); return <div className={styles.grid}>{enabled.map((item) => <article className={styles.card} key={item.id}><h3>{item.label}</h3><p>{item.description}</p><PhaseBadge phase={item.phase} /></article>)}</div>; }
   if (section.id === "customers") { if (customerError) return <div className={styles.error}>{customerError}</div>; if (!customers) return <div className={styles.notice}>Loading customer accounts…</div>; return <PlatformCustomersPanel customers={customers} canManage={permissions.includes("platform.organization.manage")} onReload={reloadCustomers} onOpenSubscriptions={openCustomerSubscriptions} />; }
   if (section.id === "support") return <PlatformSupportIntakePanel />;
   if (section.id === "subscriptions") return <PlatformSubscriptionsPanel key={subscriptionCustomer?.id ?? "all"}
     customers={subscriptionCustomer ? [subscriptionCustomer] : customers ?? []} focusedCustomerId={subscriptionCustomer?.id}
-    canManage={permissions.includes("platform.subscription.manage")} canManageEntitlements={permissions.includes("platform.entitlement.manage")} />;
+    canManage={permissions.includes("platform.subscription.manage")} canManageEntitlements={permissions.includes("platform.entitlement.manage")}
+    onOpenStatementAudit={openStatementAudit} />;
   if (section.id === "sales") return <PlatformSalesPanel customers={customers ?? []} canManage={permissions.includes("platform.sales.manage")} />;
   if (section.id === "commissions") return <PlatformCommissionsPanel canManage={permissions.includes("platform.commission.manage")} />;
   if (section.id === "help") return <><div className={styles.grid}><article className={styles.card}><h3>Help Center</h3><p>Published operational articles are searchable by authenticated QMS users. Draft and archived content remain unavailable from the user-facing read API.</p><a className={styles.cardLink} href="/help">Open Help Center</a></article><PlatformReviewedHelpBaselinePanel /></div><PlatformControlledUserManualPanel /></>;
@@ -175,7 +195,9 @@ function SectionContent({ section, permissions, customers, customerError, reload
   if (section.id === "reporting") return <PlatformReportingPanel />;
   if (section.id === "health") return <PlatformSystemHealthPanel />;
   if (section.id === "integrations") return <PlatformIntegrationsPanel />;
-  if (section.id === "audit") return <PlatformAuditPanel />;
+  if (section.id === "audit") return statementAuditCustomer
+    ? <PlatformAuditPanel key={statementAuditCustomer.id} statementCustomer={statementAuditCustomer} />
+    : <PlatformAuditPanel />;
   if (section.id === "security") return <PlatformSecurityPanel />;
   return null;
 }
