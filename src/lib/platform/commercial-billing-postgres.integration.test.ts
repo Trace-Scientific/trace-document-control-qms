@@ -2307,6 +2307,62 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     } }]);
   });
 
+  it("filters the platform invoice register and audited CSV by inclusive UTC issue dates", async () => {
+    const { customerAccountId, planVersionId } = await customer();
+    const other = await customer();
+    const subscriptionId = randomUUID();
+    await db.$executeRaw`
+      INSERT INTO "Subscription" ("id","customerAccountId","planVersionId","status","startsAt","endsAt")
+      VALUES (${subscriptionId}::uuid,${customerAccountId}::uuid,${planVersionId}::uuid,'ACTIVE',${month(-7)},${month(-2)})
+    `;
+    const issues = [
+      "2026-10-31T23:59:59.999Z", "2026-11-01T00:00:00.000Z", "2026-11-30T23:59:59.999Z", "2026-12-01T00:00:00.000Z", null,
+    ];
+    const ids = issues.map(() => randomUUID());
+    for (const [index, id] of ids.entries()) {
+      await db.$executeRaw`
+        INSERT INTO "CommercialInvoice" ("id","subscriptionId","customerAccountId","periodStartsAt","periodEndsAt",
+          "currency","baseAmountCents","createdByIdentityId","reason")
+        VALUES (${id}::uuid,${subscriptionId}::uuid,${customerAccountId}::uuid,${month(-7 + index)},${month(-6 + index)},
+          'USD',8000,${reviewer.platformIdentityId}::uuid,${reason})
+      `;
+      if (issues[index]) await db.$executeRaw`
+        UPDATE "CommercialInvoice" SET "status"='ISSUED', "issuedAt"=${issues[index]}::timestamptz,
+          "dueAt"=${index === 1 ? "2026-12-14T00:00:00.000Z" : "2026-12-15T00:00:00.000Z"}::timestamptz
+        WHERE "id"=${id}::uuid
+      `;
+    }
+    await service.transitionInvoice(reviewer, { invoiceId: ids[2], action: "VOID", expectedStatus: "ISSUED", reason });
+
+    const path = `/api/platform/invoices?customerAccountId=${customerAccountId}`;
+    const read = (query: string, actor = "viewer", url = path) => platformInvoiceRegister(req(url + "&" + query, actor));
+    const issuedStart = "2026-11-01";
+    const issuedEnd = "2026-11-30";
+    const scope = `issuedStart=${issuedStart}&issuedEnd=${issuedEnd}`;
+    type Row = { id: string; invoiceNumber: string; status: string };
+    const rows = await data<Row[]>(await read(scope), 200);
+    expect(rows.map(({ id, status }) => ({ id, status }))).toEqual([
+      { id: ids[2], status: "VOIDED" }, { id: ids[1], status: "ISSUED" },
+    ]);
+    expect(await data(await read(scope + "&dueStart=2026-12-14&dueEnd=2026-12-14"), 200))
+      .toMatchObject([{ id: ids[1] }]);
+    expect(await data(await read(scope + "&status=DRAFT"), 200)).toEqual([]);
+    expect(await data(await read(scope, "viewer", path.replace(customerAccountId, other.customerAccountId)), 200)).toEqual([]);
+    expect((await read("issuedStart=2026-11-30&issuedEnd=2026-11-01")).status).toBe(422);
+    expect((await read("issuedStart=2026-02-29")).status).toBe(422);
+    expect((await read(scope + "&format=csv", "customer-viewer")).status).toBe(403);
+
+    const exported = await read(scope + "&format=csv");
+    expect(exported.status).toBe(200);
+    const csv = await exported.text();
+    expect(csv.trimEnd().split("\r\n").slice(1).map(line => line.split(",")[0]))
+      .toEqual(rows.map(row => `"${row.invoiceNumber}"`));
+    expect(await db.$queryRaw`
+      SELECT "metadata" FROM "PlatformAuditEvent" WHERE "action"='invoice.register.exported'
+        AND "metadata"->>'sha256'=${createHash("sha256").update(csv).digest("hex")}
+    `).toMatchObject([{ metadata: { customerAccountId, issuedStart, issuedEnd, rowCount: 2 } }]);
+  });
+
   it("drills into platform aging buckets using UTC days and live outstanding balances", async () => {
     const { customerAccountId, planVersionId } = await customer();
     const other = await customer();

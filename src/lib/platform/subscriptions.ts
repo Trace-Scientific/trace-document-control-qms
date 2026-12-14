@@ -125,6 +125,8 @@ type InvoiceRegisterFilters = {
   invoiceId?: string;
   status?: "DRAFT" | "ISSUED" | "VOIDED" | "OUTSTANDING";
   currency?: string;
+  issuedStart?: string;
+  issuedEnd?: string;
   dueStart?: string;
   dueEnd?: string;
   sort?: "DUE_ASC";
@@ -473,6 +475,8 @@ export class SubscriptionCatalogService {
           status: filters.status ?? null,
           aging: filters.aging ?? null,
           ...(filters.currency ? { currency: filters.currency } : {}),
+          ...(filters.issuedStart ? { issuedStart: filters.issuedStart } : {}),
+          ...(filters.issuedEnd ? { issuedEnd: filters.issuedEnd } : {}),
           ...(filters.dueStart ? { dueStart: filters.dueStart } : {}),
           ...(filters.dueEnd ? { dueEnd: filters.dueEnd } : {}),
           ...(filters.sort ? { sort: filters.sort } : {}),
@@ -486,7 +490,7 @@ export class SubscriptionCatalogService {
 
   private async readInvoiceRegister(
     client: Pick<Prisma.TransactionClient, "$queryRaw">,
-    { search, customerAccountId, subscriptionId, invoiceId, status, aging, currency, dueStart, dueEnd, sort }: InvoiceRegisterFilters,
+    { search, customerAccountId, subscriptionId, invoiceId, status, aging, currency, issuedStart, issuedEnd, dueStart, dueEnd, sort }: InvoiceRegisterFilters,
     offset: number,
     limit: number,
     includeVoidDisposition = true,
@@ -521,6 +525,7 @@ export class SubscriptionCatalogService {
           ${subscriptionId ? Prisma.sql`AND i."subscriptionId" = ${subscriptionId}::uuid` : Prisma.empty}
           ${invoiceId ? Prisma.sql`AND i."id" = ${invoiceId}::uuid` : Prisma.empty}
           ${lifecycleStatus ? Prisma.sql`AND i."status" = ${lifecycleStatus}` : Prisma.empty}
+          ${utcDateFilter(Prisma.sql`i."issuedAt"`, { start: issuedStart, end: issuedEnd })}
           ${utcDateFilter(Prisma.sql`i."dueAt"`, { start: dueStart, end: dueEnd })}
           ${selectedCurrency ? Prisma.sql`AND i."currency" = ${selectedCurrency}` : Prisma.empty}
           ${aging ? Prisma.sql`AND i."status" = 'ISSUED'` : Prisma.empty}

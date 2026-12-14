@@ -954,7 +954,7 @@ function PlatformReceivablesWorkspace({ canManage, customers, focusedCustomerId,
   </>;
 }
 
-const emptyRegisterFilters = { search: "", status: "", dueStart: "", dueEnd: "", sort: "" };
+const emptyRegisterFilters = { search: "", status: "", issuedStart: "", issuedEnd: "", dueStart: "", dueEnd: "", sort: "" };
 type RegisterFilters = typeof emptyRegisterFilters;
 
 export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging, upcoming, invoiceId, backLabel, onBackToInvoiceSource, onClearAging, onBackToSummary }: {
@@ -998,6 +998,8 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
     if (invoiceId) query.set("invoiceId", invoiceId);
     if (queryFilters.status && !invoiceId && !aging) query.set("status", queryFilters.status);
     if (!invoiceId && !aging) {
+      if (queryFilters.issuedStart) query.set("issuedStart", queryFilters.issuedStart);
+      if (queryFilters.issuedEnd) query.set("issuedEnd", queryFilters.issuedEnd);
       if (queryFilters.dueStart) query.set("dueStart", queryFilters.dueStart);
       if (queryFilters.dueEnd) query.set("dueEnd", queryFilters.dueEnd);
       if (queryFilters.sort) query.set("sort", queryFilters.sort);
@@ -1093,6 +1095,10 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
     </div> : <p>{focusedCustomerId ? "Search invoices for this customer." : "Search invoice numbers, customer names or customer codes."}</p>}
     <form onSubmit={event => {
       event.preventDefault();
+      if (filters.issuedStart && filters.issuedEnd && filters.issuedStart > filters.issuedEnd) {
+        setDateError("Enter an issue end date on or after the issue start date.");
+        return;
+      }
       if (filters.dueStart && filters.dueEnd && filters.dueStart > filters.dueEnd) {
         setDateError("Enter a due end date on or after the due start date.");
         return;
@@ -1113,11 +1119,20 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
       {!invoiceId && !aging && <>
         {!upcoming && <button type="button" disabled={busy} onClick={() => {
           const { start, end } = upcomingInvoiceDates();
-          const next = { ...filters, search: filters.search.trim(), status: "OUTSTANDING", dueStart: start, dueEnd: end, sort: "DUE_ASC" };
+          const next = { ...filters, search: filters.search.trim(), status: "OUTSTANDING", issuedStart: "", issuedEnd: "", dueStart: start, dueEnd: end, sort: "DUE_ASC" };
           setFilters(next);
           setDateError("");
           void load(next, 0);
         }}>Invoices due in the next 30 days</button>}
+        <details className="workspace-disclosure">
+          <summary>Invoice issue dates{loaded && applied.issuedStart && ` · From ${applied.issuedStart}`}{loaded && applied.issuedEnd && ` · Through ${applied.issuedEnd}`}</summary>
+          <div className="workspace-disclosure-content">
+            <label>Issued from (UTC) <input type="date" max="9999-12-31" value={filters.issuedStart}
+              onChange={event => { setFilters({ ...filters, issuedStart: event.target.value }); setDateError(""); }} /></label>
+            <label>Issued through (UTC) <input type="date" max="9999-12-31" value={filters.issuedEnd}
+              onChange={event => { setFilters({ ...filters, issuedEnd: event.target.value }); setDateError(""); }} /></label>
+          </div>
+        </details>
         <details className="workspace-disclosure">
           <summary>Payment due dates{loaded && applied.sort && " · Soonest due"}{loaded && applied.dueStart && ` · From ${applied.dueStart}`}{loaded && applied.dueEnd && ` · Through ${applied.dueEnd}`}</summary>
           <div className="workspace-disclosure-content">
@@ -1129,9 +1144,9 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
               <option value="">Newest invoice number</option>
               <option value="DUE_ASC">Soonest due</option>
             </select></label>
-            {dateError && <p role="alert">{dateError}</p>}
           </div>
         </details>
+        {dateError && <p role="alert">{dateError}</p>}
       </>}
       <button type="submit" disabled={busy}>{busy ? "Loading…" : invoiceId ? "Refresh invoice" : "Search / refresh invoices"}</button>
     </form>

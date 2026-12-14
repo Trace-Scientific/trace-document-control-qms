@@ -38,6 +38,8 @@ export async function GET(request: NextRequest) {
       subscriptionId: z.string().uuid().optional(),
       invoiceId: z.string().uuid().optional(),
       status: z.enum(["DRAFT", "ISSUED", "VOIDED", "OUTSTANDING"]).optional(),
+      issuedStart: utcDate.optional(),
+      issuedEnd: utcDate.optional(),
       dueStart: utcDate.optional(),
       dueEnd: utcDate.optional(),
       sort: z.literal("DUE_ASC").optional(),
@@ -45,6 +47,7 @@ export async function GET(request: NextRequest) {
       currency: z.string().regex(/^[A-Z]{3}$/).optional(),
     }).refine(({ bucket, currency, customerAccountId }) => (!bucket || currency !== undefined) && (!currency || customerAccountId !== undefined))
       .refine(({ format, offset }) => format === undefined || offset === undefined)
+      .refine(({ issuedStart, issuedEnd }) => !issuedStart || !issuedEnd || issuedStart <= issuedEnd)
       .refine(({ dueStart, dueEnd }) => !dueStart || !dueEnd || dueStart <= dueEnd)
       .parse({
         search: params.get("search") ?? "",
@@ -54,6 +57,8 @@ export async function GET(request: NextRequest) {
         subscriptionId: params.get("subscriptionId") ?? undefined,
         invoiceId: params.get("invoiceId") ?? undefined,
         status: params.get("status") ?? undefined,
+        issuedStart: params.get("issuedStart") ?? undefined,
+        issuedEnd: params.get("issuedEnd") ?? undefined,
         dueStart: params.get("dueStart") ?? undefined,
         dueEnd: params.get("dueEnd") ?? undefined,
         sort: params.get("sort") ?? undefined,
