@@ -4,7 +4,7 @@ import { Prisma } from "@prisma/client";
 import { withClientBillingScope } from "./client-authorization";
 import { clientAgingBuckets } from "./client-aging-buckets";
 
-const utcDate = z.iso.date().refine(value => !value.startsWith("0000"));
+import { utcDate, utcDateFilter } from "./utc-date-filter";
 
 export const historyExportInput = z.object({
  invoiceId: z.string().uuid().optional(),
@@ -45,12 +45,6 @@ type ClientSettlementHistoryRow = {
  reversedAt: Date | null;
 };
 
-function historyDateFilter(column: Prisma.Sql, { start, end }: Pick<z.infer<typeof historyInput>, "start" | "end">) {
- return Prisma.sql`
-   ${start ? Prisma.sql`AND ${column} >= (${start}::date::timestamp AT TIME ZONE 'UTC')` : Prisma.empty}
-   ${end ? Prisma.sql`AND ${column} < ((${end}::date + 1)::timestamp AT TIME ZONE 'UTC')` : Prisma.empty}
- `;
-}
 export type ClientInvoiceHistoryRow = {
  id: string;
  invoiceNumber: string;
@@ -97,7 +91,7 @@ export async function readClientBillingHistory(
  FROM ${payment?Prisma.sql`"CommercialPayment"`:Prisma.sql`"CommercialInvoiceCredit"`} t
  JOIN "CommercialInvoice" i ON i."id"=t."invoiceId"
  LEFT JOIN ${payment?Prisma.sql`"CommercialPaymentReversal" r ON r."paymentId"=t."id"`:Prisma.sql`"CommercialCreditReversal" r ON r."creditId"=t."id"`}
- WHERE ${filter} ${historyDateFilter(transactionDate, v)} ${reversalFilter}
+ WHERE ${filter} ${utcDateFilter(transactionDate, v)} ${reversalFilter}
  ORDER BY "transactionAt" DESC,t."id" DESC LIMIT ${limit + 1} OFFSET ${offset}
  `);
  return {kind:v.kind,page:v.page,rows:rows.slice(0,limit),hasMore:rows.length>limit};
@@ -117,8 +111,8 @@ export async function readClientBillingHistory(
  (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date - (i."dueAt" AT TIME ZONE 'UTC')::date AS days,
  COALESCE((SELECT SUM(p."amountCents") FROM "CommercialPayment" p WHERE p."invoiceId"=i."id" AND NOT EXISTS(SELECT 1 FROM "CommercialPaymentReversal" r WHERE r."paymentId"=p."id")),0) AS paid,
  COALESCE((SELECT SUM(c."amountCents") FROM "CommercialInvoiceCredit" c WHERE c."invoiceId"=i."id" AND NOT EXISTS(SELECT 1 FROM "CommercialCreditReversal" r WHERE r."creditId"=c."id")),0) AS credits
- FROM "CommercialInvoice" i WHERE ${filter} ${historyDateFilter(Prisma.sql`i."issuedAt"`, v)}
- ${historyDateFilter(Prisma.sql`i."dueAt"`, { start: v.dueStart, end: v.dueEnd })}
+ FROM "CommercialInvoice" i WHERE ${filter} ${utcDateFilter(Prisma.sql`i."issuedAt"`, v)}
+ ${utcDateFilter(Prisma.sql`i."dueAt"`, { start: v.dueStart, end: v.dueEnd })}
  
  ), balances AS (SELECT *,CASE WHEN "status"='VOIDED' THEN 0 ELSE "baseAmountCents"-paid-credits END AS remaining FROM invoices)
  , classified AS (SELECT "id","invoiceNumber","currency","baseAmountCents","status","issuedAt","dueAt","voidedAt","periodStartsAt","periodEndsAt",

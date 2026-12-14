@@ -2190,6 +2190,32 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const bucketRows = (bucket: string) =>
       register(scope + "&agingBucket=" + bucket).then((response) => data<RegisterRow[]>(response, 200));
     expect(await bucketRows("DAYS_1_30")).toMatchObject([{ id: cases[3].id, isOverdue: true }]);
+    const [utcDays] = await db.$queryRaw<{ start: string; end: string }[]>`
+      SELECT ((CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date - 30)::text AS "start",
+             ((CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date - 1)::text AS "end"
+    `;
+    const dueWindow = `customerAccountId=${customerAccountId}&dueStart=${utcDays.start}&dueEnd=${utcDays.end}`;
+    const dueRows = await data<RegisterRow[]>(await register(dueWindow + "&status=ISSUED"), 200);
+    expect(dueRows.map(row => row.id).sort()).toEqual([cases[2].id, cases[3].id].sort());
+    const outstandingWindow = dueWindow + "&status=OUTSTANDING";
+    expect(await data(await register(outstandingWindow), 200)).toMatchObject([{ id: cases[3].id, isOverdue: true }]);
+    expect(await data(await register(outstandingWindow.replace(customerAccountId, other.customerAccountId)), 200)).toEqual([]);
+    expect((await register(outstandingWindow + "&format=csv", "customer-viewer")).status).toBe(403);
+    expect((await register(`dueStart=${utcDays.end}&dueEnd=${utcDays.start}`)).status).toBe(422);
+    expect((await register("dueStart=2026-02-29")).status).toBe(422);
+    const dueExport = await register(outstandingWindow + "&format=csv");
+    expect(dueExport.status).toBe(200);
+    const dueCsv = await dueExport.text();
+    expect(dueCsv.trimEnd().split("\r\n")).toHaveLength(2);
+    const dueAudit = await db.$queryRaw<{ metadata: object }[]>`
+      SELECT "metadata" FROM "PlatformAuditEvent" WHERE "action" = 'invoice.register.exported'
+        AND "metadata"->>'customerAccountId' = ${customerAccountId} AND "metadata"->>'status' = 'OUTSTANDING'
+    `;
+    expect(dueAudit).toEqual([{ metadata: expect.objectContaining({
+      customerAccountId, status: "OUTSTANDING", dueStart: utcDays.start, dueEnd: utcDays.end, rowCount: 1,
+      sha256: createHash("sha256").update(dueCsv).digest("hex"),
+    }) }]);
+
     const customerOutstanding = () => clientHistory(req("/history?status=OUTSTANDING", customerAccountId))
       .then(response => data<{ rows: { id: string }[] }>(response, 200));
     const beforeReversal = await customerOutstanding();

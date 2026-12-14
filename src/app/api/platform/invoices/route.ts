@@ -1,3 +1,4 @@
+import { utcDate } from "@/lib/billing/utc-date-filter";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { authenticatePlatformRequest } from "@/lib/platform/authenticated-request";
@@ -36,11 +37,14 @@ export async function GET(request: NextRequest) {
       customerAccountId: z.string().uuid().optional(),
       subscriptionId: z.string().uuid().optional(),
       invoiceId: z.string().uuid().optional(),
-      status: z.enum(["DRAFT", "ISSUED", "VOIDED"]).optional(),
+      status: z.enum(["DRAFT", "ISSUED", "VOIDED", "OUTSTANDING"]).optional(),
+      dueStart: utcDate.optional(),
+      dueEnd: utcDate.optional(),
       bucket: z.enum(receivablesAgingColumns.map(([, , key]) => key)).optional(),
       currency: z.string().regex(/^[A-Z]{3}$/).optional(),
     }).refine(({ bucket, currency, customerAccountId }) => (!bucket && !currency) || (bucket && currency && customerAccountId))
       .refine(({ format, offset }) => format === undefined || offset === undefined)
+      .refine(({ dueStart, dueEnd }) => !dueStart || !dueEnd || dueStart <= dueEnd)
       .parse({
         search: params.get("search") ?? "",
         offset: params.get("offset") ?? undefined,
@@ -49,6 +53,8 @@ export async function GET(request: NextRequest) {
         subscriptionId: params.get("subscriptionId") ?? undefined,
         invoiceId: params.get("invoiceId") ?? undefined,
         status: params.get("status") ?? undefined,
+        dueStart: params.get("dueStart") ?? undefined,
+        dueEnd: params.get("dueEnd") ?? undefined,
         bucket: params.get("agingBucket") ?? undefined,
         currency: params.get("currency") ?? undefined,
       });

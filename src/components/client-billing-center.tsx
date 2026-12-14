@@ -3,7 +3,7 @@ import {useEffect,useRef,useState} from "react";
 import {ClientSubscriptionPanel,ClientPaymentPanel} from "./client-billing-details";
 import { ClientStatementPanel } from "./client-statement-panel";
 import { ClientInvoiceDetail } from "./client-invoice-detail";
-import { date, invoiceStatuses, money } from "./client-billing-format";
+import { date, invoiceStatuses, money, upcomingInvoiceDates } from "./client-billing-format";
 import {ClientBillingContacts} from "./client-billing-contacts";
 import type { ClientBillingPermission } from "@/lib/billing/client-authorization";
 import { clientAgingBuckets, type ClientAgingBucket } from "@/lib/billing/client-aging-buckets";
@@ -32,12 +32,6 @@ const activityStatuses = [["RECORDED", "Recorded"], ["REVERSED", "Reversed"]] as
 type HistoryScope = { currency: string; agingBucket?: ClientAgingBucket };
 type HistoryDates = { basis: "transaction" | "due"; start: string; end: string };
 const emptyDates: HistoryDates = { basis: "transaction", start: "", end: "" };
-function upcomingInvoiceDates(): HistoryDates {
-  const now = new Date();
-  const end = new Date(now);
-  end.setUTCDate(now.getUTCDate() + 29);
-  return { basis: "due", start: now.toISOString().slice(0, 10), end: end.toISOString().slice(0, 10) };
-}
 type ActivityOrigin =
  | { section: "statements"; trigger: HTMLButtonElement }
  | { section: "history"; kind: Kind; page: number; number: string; status: string; dates: typeof emptyDates; scope: HistoryScope | null };
@@ -299,7 +293,7 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
       {balances?.some(balance => Number(balance.outstandingCents) > 0) &&
         <button type="button" onClick={() => {
           setActivityOrigin(null);
-          showInvoiceActivity("INVOICES", "", "OUTSTANDING", null, upcomingInvoiceDates());
+          showInvoiceActivity("INVOICES", "", "OUTSTANDING", null, { basis: "due", ...upcomingInvoiceDates() });
         }}>Invoices due in the next 30 days</button>}
       {balances && balancesObservedAt && <p>Balances retrieved <time dateTime={balancesObservedAt}>
         {new Date(balancesObservedAt).toLocaleString(undefined, { timeZone: "UTC" })} UTC

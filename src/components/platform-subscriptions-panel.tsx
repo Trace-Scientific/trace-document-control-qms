@@ -11,6 +11,7 @@ import styles from "./platform-administration-shell.module.css";
 import { PlatformCatalogAdministrationPanel } from "./platform-catalog-administration-panel";
 import { PlatformPricingAnalysisPanel } from "./platform-pricing-analysis-panel";
 import { PlatformLicenseEditor } from "./platform-license-editor";
+import { upcomingInvoiceDates } from "./client-billing-format";
 import { ClientStatementPanel } from "./client-statement-panel";
 import { PlatformBillingContacts } from "./platform-billing-contacts";
 import { PlatformCapacityEditor } from "./platform-capacity-editor";
@@ -899,6 +900,9 @@ function PlatformReceivablesWorkspace({ canManage, focusedCustomerId, scheduleIn
   </>;
 }
 
+const emptyRegisterFilters = { search: "", status: "", dueStart: "", dueEnd: "" };
+type RegisterFilters = typeof emptyRegisterFilters;
+
 export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging, invoiceId, onBackToSchedule, onClearAging }: {
   canManage: boolean;
   focusedCustomerId?: string;
@@ -914,7 +918,7 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
   const [unconfirmed,setUnconfirmed] = useState<{
     invoiceId: string; action: "ISSUE" | "VOID"; expectedStatus: "DRAFT" | "ISSUED"; reason: string; dueAt?: string;
   } | null>(null);
-  const [filters, setFilters] = useState({ search: "", status: "" });
+  const [filters, setFilters] = useState(emptyRegisterFilters);
   const [applied, setApplied] = useState(filters);
   const [offset,setOffset] = useState(0);
   const [rows,setRows] = useState<InvoiceRegisterRow[]>([]);
@@ -922,16 +926,21 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
   const [busy,setBusy] = useState(false);
   const [loaded,setLoaded] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [dateError, setDateError] = useState("");
   const [exportError, setExportError] = useState("");
   const [error,setError] = useState("");
   const inFlight = useRef(false);
   const registerSummary = useRef<HTMLElement>(null);
-  const registerQuery = useCallback((queryFilters: { search: string; status: string }) => {
+  const registerQuery = useCallback((queryFilters: RegisterFilters) => {
     const query = new URLSearchParams({ search: queryFilters.search });
     const customerAccountId = focusedCustomerId ?? aging?.customerAccountId;
     if (customerAccountId) query.set("customerAccountId", customerAccountId);
     if (invoiceId) query.set("invoiceId", invoiceId);
     if (queryFilters.status && !invoiceId && !aging) query.set("status", queryFilters.status);
+    if (!invoiceId && !aging) {
+      if (queryFilters.dueStart) query.set("dueStart", queryFilters.dueStart);
+      if (queryFilters.dueEnd) query.set("dueEnd", queryFilters.dueEnd);
+    }
     if (aging) {
       query.set("currency", aging.currency);
       query.set("agingBucket", aging.bucket);
@@ -939,7 +948,7 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
     return query;
   }, [aging, focusedCustomerId, invoiceId]);
 
-  const load = useCallback(async (queryFilters: { search: string; status: string }, nextOffset: number, preserveRows = false) => {
+  const load = useCallback(async (queryFilters: RegisterFilters, nextOffset: number, preserveRows = false) => {
     if (inFlight.current) return false;
     inFlight.current = true;
     setBusy(true);setError("");setExportError("");setAction(null);setUnconfirmed(null);
@@ -979,7 +988,7 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
   useEffect(() => {
     if (!aging && !invoiceId) return;
     registerSummary.current?.focus();
-    void Promise.resolve().then(() => load({ search: "", status: "" }, 0));
+    void Promise.resolve().then(() => load(emptyRegisterFilters, 0));
   }, [aging, invoiceId, load]);
 
   function onRecorded(invoiceNumber: string, message: string) {
@@ -1018,6 +1027,11 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
     </div> : <p>{focusedCustomerId ? "Search invoices for this customer." : "Search invoice numbers, customer names or customer codes."}</p>}
     <form onSubmit={event => {
       event.preventDefault();
+      if (filters.dueStart && filters.dueEnd && filters.dueStart > filters.dueEnd) {
+        setDateError("Enter a due end date on or after the due start date.");
+        return;
+      }
+      setDateError("");
       void load({ ...filters, search: filters.search.trim() }, 0);
     }}>
       {!invoiceId && <label>Search invoices <input value={filters.search} maxLength={120}
@@ -1027,8 +1041,28 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
         <option value="">All statuses</option>
         <option value="DRAFT">Draft</option>
         <option value="ISSUED">Issued</option>
+        <option value="OUTSTANDING">Outstanding</option>
         <option value="VOIDED">Voided</option>
       </select></label>}
+      {!invoiceId && !aging && <>
+        <button type="button" disabled={busy} onClick={() => {
+          const { start, end } = upcomingInvoiceDates();
+          const next = { ...filters, search: filters.search.trim(), status: "OUTSTANDING", dueStart: start, dueEnd: end };
+          setFilters(next);
+          setDateError("");
+          void load(next, 0);
+        }}>Invoices due in the next 30 days</button>
+        <details className="workspace-disclosure">
+          <summary>Payment due dates{loaded && applied.dueStart && ` · From ${applied.dueStart}`}{loaded && applied.dueEnd && ` · Through ${applied.dueEnd}`}</summary>
+          <div className="workspace-disclosure-content">
+            <label>Due from (UTC) <input type="date" max="9999-12-31" value={filters.dueStart}
+              onChange={event => { setFilters({ ...filters, dueStart: event.target.value }); setDateError(""); }} /></label>
+            <label>Due through (UTC) <input type="date" max="9999-12-31" value={filters.dueEnd}
+              onChange={event => { setFilters({ ...filters, dueEnd: event.target.value }); setDateError(""); }} /></label>
+            {dateError && <p role="alert">{dateError}</p>}
+          </div>
+        </details>
+      </>}
       <button type="submit" disabled={busy}>{busy ? "Loading…" : invoiceId ? "Refresh invoice" : "Search / refresh invoices"}</button>
     </form>
     {loaded && <button type="button" disabled={busy || exporting || Boolean(error)} onClick={() => void exportRegister()}>

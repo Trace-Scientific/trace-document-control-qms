@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { utcDateFilter } from "../billing/utc-date-filter";
 import { clientAgingBuckets } from "../billing/client-aging-buckets";
 import { countOccupiedSeats } from "../billing/occupied-seats";
 import { Prisma } from "@prisma/client";
@@ -122,7 +123,9 @@ type InvoiceRegisterFilters = {
   customerAccountId?: string;
   subscriptionId?: string;
   invoiceId?: string;
-  status?: "DRAFT" | "ISSUED" | "VOIDED";
+  status?: "DRAFT" | "ISSUED" | "VOIDED" | "OUTSTANDING";
+  dueStart?: string;
+  dueEnd?: string;
   aging?: Pick<ReceivablesInvoiceFilter, "currency" | "bucket">;
 };
 
@@ -466,6 +469,8 @@ export class SubscriptionCatalogService {
           invoiceId: filters.invoiceId ?? null,
           status: filters.status ?? null,
           aging: filters.aging ?? null,
+          ...(filters.dueStart ? { dueStart: filters.dueStart } : {}),
+          ...(filters.dueEnd ? { dueEnd: filters.dueEnd } : {}),
           searched: Boolean(filters.search),
           rowCount: rows.length,
           sha256: createHash("sha256").update(csv).digest("hex"),
@@ -476,13 +481,15 @@ export class SubscriptionCatalogService {
 
   private async readInvoiceRegister(
     client: Pick<Prisma.TransactionClient, "$queryRaw">,
-    { search, customerAccountId, subscriptionId, invoiceId, status, aging }: InvoiceRegisterFilters,
+    { search, customerAccountId, subscriptionId, invoiceId, status, aging, dueStart, dueEnd }: InvoiceRegisterFilters,
     offset: number,
     limit: number,
     includeVoidDisposition = true,
   ) {
     if (aging && !customerAccountId) throw new SubscriptionValidationError("Select a customer for the aging filter");
     const pattern = "%" + search.replace(/[\\%_]/g, value => "\\" + value) + "%";
+    const outstanding = status === "OUTSTANDING";
+    const lifecycleStatus = outstanding ? "ISSUED" : status;
     const bucket = aging && clientAgingBuckets.find(({ key }) => key === aging.bucket);
     return client.$queryRaw<InvoiceRegisterRow[]>(Prisma.sql`
       WITH invoices AS (
@@ -506,7 +513,8 @@ export class SubscriptionCatalogService {
           ${customerAccountId ? Prisma.sql`AND i."customerAccountId" = ${customerAccountId}::uuid` : Prisma.empty}
           ${subscriptionId ? Prisma.sql`AND i."subscriptionId" = ${subscriptionId}::uuid` : Prisma.empty}
           ${invoiceId ? Prisma.sql`AND i."id" = ${invoiceId}::uuid` : Prisma.empty}
-          ${status ? Prisma.sql`AND i."status" = ${status}` : Prisma.empty}
+          ${lifecycleStatus ? Prisma.sql`AND i."status" = ${lifecycleStatus}` : Prisma.empty}
+          ${utcDateFilter(Prisma.sql`i."dueAt"`, { start: dueStart, end: dueEnd })}
           ${aging ? Prisma.sql`AND i."currency" = ${aging.currency} AND i."status" = 'ISSUED'` : Prisma.empty}
       ), balances AS (
         SELECT *, "baseAmountCents" - "paidCents" - "creditCents" AS "remainingCents" FROM invoices
@@ -517,7 +525,7 @@ export class SubscriptionCatalogService {
         ${includeVoidDisposition ? Prisma.sql`commercial_invoice_void_disposition("id")` : Prisma.sql`NULL::text`} AS "voidDisposition"
       FROM balances
       WHERE true
-        ${aging ? Prisma.sql`AND "remainingCents" > 0` : Prisma.empty}
+        ${aging || outstanding ? Prisma.sql`AND "remainingCents" > 0` : Prisma.empty}
         ${bucket && bucket.min !== null ? Prisma.sql`AND days >= ${bucket.min}` : Prisma.empty}
         ${bucket && bucket.max !== null ? Prisma.sql`AND days <= ${bucket.max}` : Prisma.empty}
       ORDER BY invoice_order DESC LIMIT ${limit + 1} OFFSET ${offset}
