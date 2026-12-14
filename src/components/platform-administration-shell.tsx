@@ -13,7 +13,7 @@ import { CommercialInvoiceRegister, PlatformSubscriptionsPanel } from "./platfor
 import { PlatformSalesPanel } from "./platform-sales-panel";
 import { PlatformCommissionsPanel } from "./platform-commissions-panel";
 import { PlatformCustomersPanel, type CommercialCustomerAccount } from "./platform-customers-panel";
-import { PlatformAuditPanel } from "./platform-audit-panel";
+import { PlatformAuditPanel, type BillingAuditFocus, type BillingAuditKind } from "./platform-audit-panel";
 import { PlatformSecurityPanel } from "./platform-security-panel";
 import styles from "./platform-administration-shell.module.css";
 
@@ -62,7 +62,7 @@ export function PlatformAdministrationShell({ mfaEnrollmentEnabled }: { mfaEnrol
   const [contextError, setContextError] = useState<string | null>(null);
   const [activeSection, setActiveSection] = useState<SectionId>("overview");
   const [subscriptionCustomerId, setSubscriptionCustomerId] = useState<string | null>(null);
-  const [statementAuditCustomerId, setStatementAuditCustomerId] = useState<string | null>(null);
+  const [billingAuditRequest, setBillingAuditRequest] = useState<{ customerId: string; kind: BillingAuditKind } | null>(null);
   const [supportBilling, setSupportBilling] = useState<SupportBilling | null>(null);
   const [customers, setCustomers] = useState<CustomerAccount[] | null>(null);
   const [customerError, setCustomerError] = useState<string | null>(null);
@@ -101,13 +101,13 @@ export function PlatformAdministrationShell({ mfaEnrollmentEnabled }: { mfaEnrol
     if (activeSection === "subscriptions" && subscriptionCustomerId && !supportBilling?.showInvoice) {
       document.getElementById("focused-subscription-customer")?.focus();
     }
-    if (activeSection === "audit" && statementAuditCustomerId) {
-      document.getElementById("statement-download-audit-heading")?.focus();
+    if (activeSection === "audit" && billingAuditRequest) {
+      document.getElementById("billing-export-audit-heading")?.focus();
     }
     if (activeSection === "support" && supportBilling) {
       document.getElementById(`support-billing-${supportBilling.requestId}`)?.focus();
     }
-  }, [activeSection, subscriptionCustomerId, statementAuditCustomerId, supportBilling]);
+  }, [activeSection, subscriptionCustomerId, billingAuditRequest, supportBilling]);
 
   if (contextError) return <main className={styles.main}><div className={styles.error} role="alert"><strong>Platform Administration unavailable.</strong><p>{contextError}</p><a className={styles.cardLink} href="/platform/login">Return to platform login</a></div></main>;
   if (!context) return <main className={styles.main}><div className={styles.notice}>Loading platform authorization…</div></main>;
@@ -115,17 +115,20 @@ export function PlatformAdministrationShell({ mfaEnrollmentEnabled }: { mfaEnrol
   const fromSupport = supportBilling?.customer;
   const subscriptionCustomer = fromSupport && fromSupport.id === subscriptionCustomerId
     ? fromSupport : customers?.find(customer => customer.id === subscriptionCustomerId);
-  const statementAuditCustomer = fromSupport && fromSupport.id === statementAuditCustomerId
-    ? fromSupport : customers?.find(customer => customer.id === statementAuditCustomerId);
+  const auditCustomer = fromSupport && fromSupport.id === billingAuditRequest?.customerId
+    ? fromSupport : customers?.find(customer => customer.id === billingAuditRequest?.customerId);
+  const billingAudit = auditCustomer && billingAuditRequest && {
+    id: auditCustomer.id, displayName: auditCustomer.displayName, kind: billingAuditRequest.kind,
+  };
   const selectSection = (section: SectionId) => {
     setSupportBilling(null);
     setSubscriptionCustomerId(null);
-    setStatementAuditCustomerId(null);
+    setBillingAuditRequest(null);
     setActiveSection(section);
   };
   const openCustomerSubscriptions = context.permissions.includes("platform.subscription.read")
     ? (customerId: string) => {
-      setStatementAuditCustomerId(null);
+      setBillingAuditRequest(null);
       setSubscriptionCustomerId(customerId);
       setActiveSection("subscriptions");
     }
@@ -140,9 +143,9 @@ export function PlatformAdministrationShell({ mfaEnrollmentEnabled }: { mfaEnrol
     }
     : undefined;
 
-  const openStatementAudit = context.permissions.includes("platform.audit.read")
-    ? (customerId: string) => {
-      setStatementAuditCustomerId(customerId);
+  const openBillingAudit = context.permissions.includes("platform.audit.read")
+    ? (customerId: string, kind: BillingAuditKind) => {
+      setBillingAuditRequest({ customerId, kind });
       setActiveSection("audit");
     }
     : undefined;
@@ -181,7 +184,7 @@ export function PlatformAdministrationShell({ mfaEnrollmentEnabled }: { mfaEnrol
           <strong id="focused-subscription-customer" tabIndex={-1}>{subscriptionCustomer.displayName}</strong> · {subscriptionCustomer.accountCode}{" "}
           {supportBilling ? <button type="button" onClick={() => {
             setSubscriptionCustomerId(null);
-            setStatementAuditCustomerId(null);
+            setBillingAuditRequest(null);
             setActiveSection("support");
           }}>Back to billing requests</button>
             : <button type="button" onClick={() => selectSection("customers")}>Back to customers</button>}{" "}
@@ -189,8 +192,8 @@ export function PlatformAdministrationShell({ mfaEnrollmentEnabled }: { mfaEnrol
             ? <button type="button" onClick={() => setSupportBilling({ ...supportBilling, showInvoice: false })}>Open customer billing</button>
             : <button type="button" onClick={() => selectSection("subscriptions")}>All subscriptions</button>}
         </div>}
-        {active.id === "audit" && statementAuditCustomer && openCustomerSubscriptions &&
-          <button type="button" onClick={() => openCustomerSubscriptions(statementAuditCustomer.id)}>Back to customer billing</button>}
+        {active.id === "audit" && billingAudit && openCustomerSubscriptions &&
+          <button type="button" onClick={() => openCustomerSubscriptions(billingAudit.id)}>Back to customer billing</button>}
         {(active.id === "support" || supportBilling) && <div hidden={active.id !== "support"}>
           <PlatformSupportIntakePanel onOpenBilling={openBillingFromSupport}
             canResolveBilling={context.permissions.includes("platform.support.request") && context.permissions.includes("platform.subscription.read")} />
@@ -204,12 +207,12 @@ export function PlatformAdministrationShell({ mfaEnrollmentEnabled }: { mfaEnrol
           </article>
           : <SectionContent section={active} permissions={context.permissions} customers={customers} customerError={customerError}
           reloadCustomers={reloadCustomers} subscriptionCustomer={subscriptionCustomer} openCustomerSubscriptions={openCustomerSubscriptions}
-          statementAuditCustomer={statementAuditCustomer} openStatementAudit={openStatementAudit} />}</> : null}</main>
+          billingAudit={billingAudit} openBillingAudit={openBillingAudit} />}</> : null}</main>
     </div>
   </div>;
 }
 
-function SectionContent({ section, permissions, customers, customerError, reloadCustomers, subscriptionCustomer, openCustomerSubscriptions, statementAuditCustomer, openStatementAudit }: {
+function SectionContent({ section, permissions, customers, customerError, reloadCustomers, subscriptionCustomer, openCustomerSubscriptions, billingAudit, openBillingAudit }: {
   section: SectionDefinition;
   permissions: PlatformPermissionKey[];
   customers: CustomerAccount[] | null;
@@ -217,15 +220,15 @@ function SectionContent({ section, permissions, customers, customerError, reload
   reloadCustomers: () => Promise<void>;
   subscriptionCustomer?: BillingCustomer;
   openCustomerSubscriptions?: (customerId: string) => void;
-  statementAuditCustomer?: BillingCustomer;
-  openStatementAudit?: (customerId: string) => void;
+  billingAudit?: BillingAuditFocus | null;
+  openBillingAudit?: (customerId: string, kind: BillingAuditKind) => void;
 }) {
   if (section.id === "overview") { const enabled = sections.filter((item) => canSee(item, permissions) && item.id !== "overview"); return <div className={styles.grid}>{enabled.map((item) => <article className={styles.card} key={item.id}><h3>{item.label}</h3><p>{item.description}</p><PhaseBadge phase={item.phase} /></article>)}</div>; }
   if (section.id === "customers") { if (customerError) return <div className={styles.error}>{customerError}</div>; if (!customers) return <div className={styles.notice}>Loading customer accounts…</div>; return <PlatformCustomersPanel customers={customers} canManage={permissions.includes("platform.organization.manage")} onReload={reloadCustomers} onOpenSubscriptions={openCustomerSubscriptions} />; }
   if (section.id === "subscriptions") return <PlatformSubscriptionsPanel key={subscriptionCustomer?.id ?? "all"}
     customers={subscriptionCustomer ? [subscriptionCustomer] : customers ?? []} focusedCustomerId={subscriptionCustomer?.id}
     canManage={permissions.includes("platform.subscription.manage")} canManageEntitlements={permissions.includes("platform.entitlement.manage")}
-    onOpenStatementAudit={openStatementAudit} />;
+    onOpenBillingAudit={openBillingAudit} />;
   if (section.id === "sales") return <PlatformSalesPanel customers={customers ?? []} canManage={permissions.includes("platform.sales.manage")} />;
   if (section.id === "commissions") return <PlatformCommissionsPanel canManage={permissions.includes("platform.commission.manage")} />;
   if (section.id === "help") return <><div className={styles.grid}><article className={styles.card}><h3>Help Center</h3><p>Published operational articles are searchable by authenticated QMS users. Draft and archived content remain unavailable from the user-facing read API.</p><a className={styles.cardLink} href="/help">Open Help Center</a></article><PlatformReviewedHelpBaselinePanel /></div><PlatformControlledUserManualPanel /></>;
@@ -233,8 +236,8 @@ function SectionContent({ section, permissions, customers, customerError, reload
   if (section.id === "reporting") return <PlatformReportingPanel />;
   if (section.id === "health") return <PlatformSystemHealthPanel />;
   if (section.id === "integrations") return <PlatformIntegrationsPanel />;
-  if (section.id === "audit") return statementAuditCustomer
-    ? <PlatformAuditPanel key={statementAuditCustomer.id} statementCustomer={statementAuditCustomer} />
+  if (section.id === "audit") return billingAudit
+    ? <PlatformAuditPanel key={`${billingAudit.id}:${billingAudit.kind}`} billingAudit={billingAudit} />
     : <PlatformAuditPanel />;
   if (section.id === "security") return <PlatformSecurityPanel />;
   return null;

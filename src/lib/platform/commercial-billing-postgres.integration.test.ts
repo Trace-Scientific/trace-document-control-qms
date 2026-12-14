@@ -1804,6 +1804,23 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       filters: { kind: "PAYMENTS", status: "REVERSED", currency: "USD", number: invoice.invoiceNumber, start: receivedDay, end: receivedDay },
       referenceSearched: true, rowCount: 1, format: "csv", sha256: createHash("sha256").update(csv).digest("hex"),
     } }]);
+    await platformActor("activity-auditor", ["platform.audit.read"]);
+    await db.$executeRaw`
+      INSERT INTO "PlatformAuditEvent" ("id", "action", "entityType", "entityId")
+      VALUES (${randomUUID()}::uuid, 'billing.statement.exported', 'CustomerAccount', ${account.customerAccountId}::uuid),
+        (${randomUUID()}::uuid, 'billing.activity.exported', 'CustomerAccount', ${other.customerAccountId}::uuid)
+    `;
+    const auditPath = `/api/platform/audit?entityType=CustomerAccount&entityId=${account.customerAccountId}&exactAction=billing.activity.exported`;
+    expect((await readPlatformAudit(req(auditPath, "viewer"))).status).toBe(403);
+    const focusedHistory = await readPlatformAudit(req(auditPath, "activity-auditor"));
+    expect(focusedHistory.status).toBe(200);
+    const historyPayload = await focusedHistory.json();
+    expect(historyPayload.data).toHaveLength(1);
+    expect(historyPayload.data[0]).toMatchObject({
+      action: "billing.activity.exported", entityId: account.customerAccountId,
+      actorIdentityId: platformActors.get("viewer")!.platformIdentityId,
+      metadata: { rowCount: 1, sha256: createHash("sha256").update(csv).digest("hex") },
+    });
 
     const eurInvoice = randomUUID();
     await db.$executeRaw`

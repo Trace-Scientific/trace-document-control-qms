@@ -13,6 +13,7 @@ import { PlatformPricingAnalysisPanel } from "./platform-pricing-analysis-panel"
 import { PlatformLicenseEditor } from "./platform-license-editor";
 import { upcomingInvoiceDates } from "./client-billing-format";
 import { ClientStatementPanel } from "./client-statement-panel";
+import type { BillingAuditKind } from "./platform-audit-panel";
 import { PlatformBillingActivity } from "./platform-billing-activity";
 import { PlatformBillingContacts } from "./platform-billing-contacts";
 import { PlatformCapacityEditor } from "./platform-capacity-editor";
@@ -59,12 +60,12 @@ function contractedTerms(form: FormData) {
   };
 }
 
-export function PlatformSubscriptionsPanel({ customers, canManage, canManageEntitlements, focusedCustomerId, onOpenStatementAudit }: {
+export function PlatformSubscriptionsPanel({ customers, canManage, canManageEntitlements, focusedCustomerId, onOpenBillingAudit }: {
   customers: Customer[];
   canManage: boolean;
   canManageEntitlements: boolean;
   focusedCustomerId?: string;
-  onOpenStatementAudit?: (customerId: string) => void;
+  onOpenBillingAudit?: (customerId: string, kind: BillingAuditKind) => void;
 }) {
   const [plans,setPlans]=useState<Plan[]>([]);
   const [subscriptions,setSubscriptions]=useState<Subscription[]>([]);
@@ -445,7 +446,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
         {statementOpened && <div className="workspace-disclosure-content">
           <ClientStatementPanel key={focusedCustomerId} customerAccountId={focusedCustomerId}
             onOpenInvoice={(id, _number, trigger) => openBillingInvoice(id, "statement", trigger)} />
-          {onOpenStatementAudit && <button type="button" onClick={() => onOpenStatementAudit(focusedCustomerId)}>
+          {onOpenBillingAudit && <button type="button" onClick={() => onOpenBillingAudit(focusedCustomerId, "statements")}>
             View statement download history
           </button>}
         </div>}
@@ -455,6 +456,9 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
       }}>
         <summary>Payments and credits</summary>
         {activityOpened && <div className="workspace-disclosure-content">
+          {onOpenBillingAudit && <button type="button" onClick={() => onOpenBillingAudit(focusedCustomerId, "activity")}>
+            View payment and credit export history
+          </button>}
           <PlatformBillingActivity key={focusedCustomerId} customerAccountId={focusedCustomerId}
             onOpenInvoice={(id, trigger, refresh) => openBillingInvoice(id, "activity", trigger, refresh)} />
         </div>}

@@ -17,8 +17,26 @@ type Payload = {
 type Filters = { action: string; entityType: string; entityId: string; actorIdentityId: string; from: string; to: string };
 const emptyFilters: Filters = { action: "", entityType: "", entityId: "", actorIdentityId: "", from: "", to: "" };
 
-export function PlatformAuditPanel({ statementCustomer }: { statementCustomer?: { id: string; displayName: string } } = {}) {
-  const customerId = statementCustomer?.id;
+const billingAuditViews = {
+  statements: { title: "Statement downloads", action: "billing.statement.exported" },
+  activity: { title: "Payment and credit exports", action: "billing.activity.exported" },
+} as const;
+
+export type BillingAuditKind = keyof typeof billingAuditViews;
+export type BillingAuditFocus = { id: string; displayName: string; kind: BillingAuditKind };
+
+function auditEventTitle(item: AuditRecord, kind?: BillingAuditKind) {
+  if (kind !== "activity" || !item.metadata || typeof item.metadata !== "object") return item.action;
+  const metadata = item.metadata as { filters?: { kind?: unknown }; rowCount?: unknown };
+  const type = metadata.filters?.kind;
+  if (type !== "PAYMENTS" && type !== "CREDITS") return "Payment or credit CSV export";
+  const title = type === "PAYMENTS" ? "Payments CSV" : "Credits CSV";
+  return typeof metadata.rowCount === "number" ? `${title} · ${metadata.rowCount.toLocaleString()} rows` : title;
+}
+
+export function PlatformAuditPanel({ billingAudit }: { billingAudit?: BillingAuditFocus } = {}) {
+  const customerId = billingAudit?.id;
+  const view = billingAudit && billingAuditViews[billingAudit.kind];
   const [result, setResult] = useState<Payload | null>(null);
   const [filters, setFilters] = useState(emptyFilters);
   const [applied, setApplied] = useState(emptyFilters);
@@ -30,8 +48,8 @@ export function PlatformAuditPanel({ statementCustomer }: { statementCustomer?: 
     setError(null);
     try {
       const params = new URLSearchParams({ limit: "100" });
-      if (customerId) {
-        params.set("exactAction", "billing.statement.exported");
+      if (customerId && view) {
+        params.set("exactAction", view.action);
         params.set("entityType", "CustomerAccount");
         params.set("entityId", customerId);
       } else {
@@ -57,7 +75,7 @@ export function PlatformAuditPanel({ statementCustomer }: { statementCustomer?: 
     } finally {
       if (!signal?.aborted) setBusy(false);
     }
-  }, [customerId]);
+  }, [customerId, view]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -73,10 +91,12 @@ export function PlatformAuditPanel({ statementCustomer }: { statementCustomer?: 
 
   return <div className={styles.grid}>
     <article className={styles.card}>
-      <h3 id={statementCustomer ? "statement-download-audit-heading" : undefined} tabIndex={statementCustomer ? -1 : undefined}>{statementCustomer ? "Statement downloads for " + statementCustomer.displayName : "Immutable platform audit"}</h3>
-      {!statementCustomer && <p>Read-only Trace control-plane history. This browser does not join tenant document, training, quality, laboratory, or other regulated QMS record tables.</p>}
+      <h3 id={billingAudit ? "billing-export-audit-heading" : undefined} tabIndex={billingAudit ? -1 : undefined}>
+        {view && billingAudit ? view.title + " for " + billingAudit.displayName : "Immutable platform audit"}
+      </h3>
+      {!billingAudit && <p>Read-only Trace control-plane history. This browser does not join tenant document, training, quality, laboratory, or other regulated QMS record tables.</p>}
       <form onSubmit={event => { event.preventDefault(); if (!busy) void load(filters); }}>
-        {!statementCustomer && <>
+        {!billingAudit && <>
           <label>Action contains
             <input value={filters.action} onChange={event => change("action", event.target.value)} placeholder="customer_account, subscription, support..." />
           </label>
@@ -103,14 +123,14 @@ export function PlatformAuditPanel({ statementCustomer }: { statementCustomer?: 
           void load(emptyFilters);
         }}>Clear filters</button>
       </form>
-      {!statementCustomer && result && <p>{result.facets.actions.length} action types · {result.facets.entityTypes.length} entity types represented in audit facets</p>}
+      {!billingAudit && result && <p>{result.facets.actions.length} action types · {result.facets.entityTypes.length} entity types represented in audit facets</p>}
     </article>
 
     <article className={styles.card}>
       <h3>Audit events</h3>
       {result?.data.length === 0 && <p>No platform audit events match the current filters.</p>}
       {result?.data.map(item => <details key={item.id}>
-        <summary><strong>{item.action}</strong> · {item.entityType} · {new Date(item.occurredAt).toLocaleString()}</summary>
+        <summary><strong>{auditEventTitle(item, billingAudit?.kind)}</strong> · {item.entityType} · {new Date(item.occurredAt).toLocaleString()}</summary>
         <p>Actor: {item.actorEmail || item.actorIdentityId || "System / unattributed"}</p>
         <p>Entity: {item.entityId || "None"}{item.entityVersion ? " · version " + item.entityVersion : ""}</p>
         <p>Reason: {item.reason || "No reason recorded"}</p>
