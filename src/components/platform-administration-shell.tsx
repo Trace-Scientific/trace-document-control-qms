@@ -190,7 +190,8 @@ export function PlatformAdministrationShell({ mfaEnrollmentEnabled }: { mfaEnrol
         {active.id === "audit" && statementAuditCustomer && openCustomerSubscriptions &&
           <button type="button" onClick={() => openCustomerSubscriptions(statementAuditCustomer.id)}>Back to customer billing</button>}
         {(active.id === "support" || supportBilling) && <div hidden={active.id !== "support"}>
-          <PlatformSupportIntakePanel onOpenBilling={openBillingFromSupport} />
+          <PlatformSupportIntakePanel onOpenBilling={openBillingFromSupport}
+            canResolveBilling={context.permissions.includes("platform.support.request") && context.permissions.includes("platform.subscription.read")} />
         </div>}
         <SectionContent section={active} permissions={context.permissions} customers={customers} customerError={customerError}
           reloadCustomers={reloadCustomers} subscriptionCustomer={subscriptionCustomer} openCustomerSubscriptions={openCustomerSubscriptions}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import type { HelpSupportBillingCustomer } from "@/lib/platform/help-support-queue";
 import styles from "./platform-administration-shell.module.css";
 
@@ -13,17 +13,20 @@ type Intake = {
   responseDueAt: string | null; closureDueAt: string | null;
   responseSlaState: "NONE" | "ON_TRACK" | "OVERDUE" | "MET";
   closureSlaState: "NONE" | "ON_TRACK" | "OVERDUE" | "MET";
+  customerResolution: string | null;
   linkedSupportCaseId: string | null; linkedSupportCaseNumber: string | null;
 };
 type Owner = { platformIdentityId: string; displayName: string };
 
-export function PlatformSupportIntakePanel({ onOpenBilling }: {
+export function PlatformSupportIntakePanel({ onOpenBilling, canResolveBilling = false }: {
+  canResolveBilling?: boolean;
   onOpenBilling?: (customer: HelpSupportBillingCustomer, requestId: string) => void;
 } = {}) {
   const [items, setItems] = useState<Intake[] | null>(null);
   const [owners, setOwners] = useState<Owner[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<"OPEN" | "ACKNOWLEDGED" | "CLOSED" | "ALL">("OPEN");
+  const [resolutionNotice, setResolutionNotice] = useState("");
   const [billingOnly, setBillingOnly] = useState(false);
   const visibleItems = billingOnly ? items?.filter(item => item.category === "BILLING") : items;
   const [scanNotice, setScanNotice] = useState<string | null>(null);
@@ -146,6 +149,7 @@ export function PlatformSupportIntakePanel({ onOpenBilling }: {
     <div className={styles.toolbar}>
       <button type="button" disabled={scanBusy} onClick={() => void scanOverdueSlas()}>{scanBusy ? "Scanning…" : "Scan overdue SLAs"}</button>
     </div>
+    {resolutionNotice && <div className={styles.notice} role="status">{resolutionNotice}</div>}
     {scanNotice ? <div className={styles.notice} role="status">{scanNotice}</div> : null}
     <div className={styles.toolbar} aria-label="Support intake status filter">
       {(["OPEN","ACKNOWLEDGED","CLOSED","ALL"] as const).map((value) => <button type="button" key={value} onClick={() => changeStatus(value)} disabled={status === value}>{value === "ALL" ? "All" : value.toLowerCase()}</button>)}
@@ -167,6 +171,18 @@ export function PlatformSupportIntakePanel({ onOpenBilling }: {
         <p><strong>Context:</strong> {item.pageContext ?? "Not provided"} · <strong>Browser:</strong> {item.browserFamily ?? "Not provided"}</p>
         <p><strong>App version:</strong> {item.applicationVersion ?? "Not provided"} · <strong>Correlation:</strong> {item.correlationId ?? "Not provided"}</p>
         <p><strong>Controlled support case:</strong> {item.linkedSupportCaseNumber ?? "Not created"}</p>
+        {item.customerResolution && <details>
+          <summary>Published customer response</summary>
+          <p style={{ whiteSpace: "pre-wrap" }}>{item.customerResolution}</p>
+        </details>}
+        {canResolveBilling && item.category === "BILLING" && item.status !== "CLOSED" &&
+          <BillingResolutionForm requestId={item.id} onResolved={message => {
+            setItems(current => !current ? null : status === "ALL"
+              ? current.map(request => request.id === item.id ? { ...request, status: "CLOSED", customerResolution: message } : request)
+              : current.filter(request => request.id !== item.id));
+            setResolutionNotice("Customer response published and billing request closed.");
+            void load(status).catch(() => setError("The response was published. Refresh the queue to see the updated request."));
+          }} />}
         {billingError?.requestId === item.id && <p role="alert">{billingError.message}</p>}
         <div className={styles.toolbar}>
           {onOpenBilling && item.category === "BILLING" &&
@@ -177,9 +193,61 @@ export function PlatformSupportIntakePanel({ onOpenBilling }: {
           {item.status !== "CLOSED" && !item.linkedSupportCaseId ? <button type="button" onClick={() => void createControlledCase(item)}>Create controlled support case</button> : null}
           {item.linkedSupportCaseId ? <a className={styles.cardLink} href="/support-access">Open controlled support access</a> : null}
           {item.status === "OPEN" ? <button type="button" onClick={() => void act(item, "ACKNOWLEDGE")}>Acknowledge</button> : null}
-          {item.status !== "CLOSED" ? <button type="button" onClick={() => void act(item, "CLOSE")}>Close</button> : null}
+          {item.status !== "CLOSED" ? <button type="button" onClick={() => void act(item, "CLOSE")}>{canResolveBilling && item.category === "BILLING" ? "Close without response" : "Close"}</button> : null}
         </div>
       </article>)}
     </div>
   </div>;
+}
+
+function BillingResolutionForm({ requestId, onResolved }: { requestId: string; onResolved: (message: string) => void }) {
+  const [message, setMessage] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  const inFlight = useRef(false);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (inFlight.current || !message.trim()) return;
+    inFlight.current = true;
+    setSaving(true);
+    setError("");
+    try {
+      const response = await fetch("/api/platform/support/intake?id=" + encodeURIComponent(requestId), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "RESOLVE_BILLING", message: message.trim() }),
+      });
+      const payload = await response.json();
+      if (response.status >= 400 && response.status < 500 && response.status !== 408) {
+        setUnconfirmed(false);
+        setError(payload.error || "The customer response could not be published.");
+        return;
+      }
+      if (!response.ok || payload.data?.ok !== true) throw new Error("Publication unconfirmed");
+      onResolved(message.trim());
+    } catch {
+      setUnconfirmed(true);
+      setError("Publication could not be confirmed. Retry the same response.");
+    } finally {
+      inFlight.current = false;
+      setSaving(false);
+    }
+  }
+
+  return <details>
+    <summary>Resolve with customer response</summary>
+    <form onSubmit={submit}>
+      <label>Response visible to the requester
+        <textarea required maxLength={1500} rows={4} disabled={saving || unconfirmed} value={message}
+          onChange={event => setMessage(event.target.value)} />
+      </label>
+      <p>Keep internal notes, card details, and bank account information out of the response.</p>
+      {error && <p role="alert">{error}</p>}
+      <button type="submit" disabled={saving || !message.trim()}>
+        {saving ? "Publishing…" : unconfirmed ? "Retry same response" : "Publish response and close"}
+      </button>
+    </form>
+  </details>;
 }

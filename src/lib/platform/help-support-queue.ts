@@ -28,6 +28,7 @@ export type HelpSupportQueueRecord = {
   closureDueAt: Date | null;
   responseSlaState: "NONE" | "ON_TRACK" | "OVERDUE" | "MET";
   closureSlaState: "NONE" | "ON_TRACK" | "OVERDUE" | "MET";
+  customerResolution: string | null;
   linkedSupportCaseId: string | null;
   linkedSupportCaseNumber: string | null;
 };
@@ -79,6 +80,7 @@ export class HelpSupportQueueService {
                WHEN h."closureDueAt" < CURRENT_TIMESTAMP THEN 'OVERDUE'
                ELSE 'ON_TRACK'
              END AS "closureSlaState",
+             resolution."message" AS "customerResolution",
              sc."id" AS "linkedSupportCaseId",
              sc."caseNumber" AS "linkedSupportCaseNumber"
       FROM "HelpSupportRequest" h
@@ -86,6 +88,7 @@ export class HelpSupportQueueService {
       INNER JOIN "User" u ON u."id" = h."submittedByUserId"
       LEFT JOIN "PlatformIdentity" api ON api."id" = h."assignedToIdentityId"
       LEFT JOIN "User" au ON au."id" = api."sourceUserId"
+      LEFT JOIN "BillingSupportResolution" resolution ON resolution."requestId" = h."id"
       LEFT JOIN "SupportCase" sc ON sc."sourceHelpSupportRequestId" = h."id"
       WHERE (${status ?? null}::text IS NULL OR h."status"::text = ${status ?? null})
       ORDER BY CASE h."priority" WHEN 'HIGH' THEN 0 WHEN 'NORMAL' THEN 1 ELSE 2 END,
@@ -235,21 +238,45 @@ export class HelpSupportQueueService {
     });
   }
 
-  async close(context: PlatformAuthorizationContext, requestId: string, reason: string): Promise<void> {
+  async close(context: PlatformAuthorizationContext, requestId: string, reason: string, customerResolution?: string): Promise<void> {
     requirePlatformAuthorization(context, { permission: "platform.support.request" });
     validateReason(reason);
+    const message = customerResolution?.trim();
+    if (message !== undefined) {
+      requirePlatformAuthorization(context, { permission: "platform.subscription.read" });
+      if (!message || message.length > 1500) throw new HelpSupportQueueValidationError("Enter a customer response of up to 1,500 characters");
+    }
     await db.$transaction(async (tx) => {
       const rows = await tx.$queryRaw<Array<{ id: string; organizationId: string; submittedByUserId: string; subject: string }>>(Prisma.sql`
         UPDATE "HelpSupportRequest"
         SET "status" = 'CLOSED', "closedAt" = CURRENT_TIMESTAMP,
             "acknowledgedAt" = COALESCE("acknowledgedAt", CURRENT_TIMESTAMP)
         WHERE "id" = ${requestId}::uuid AND "status" IN ('OPEN', 'ACKNOWLEDGED')
+          ${message === undefined ? Prisma.empty : Prisma.sql`AND "category" = 'BILLING'`}
         RETURNING "id","organizationId","submittedByUserId","subject"
       `);
       const row = rows[0];
-      if (!row) throw new HelpSupportQueueConflictError("Support request is already closed or was not found");
+      if (!row) {
+        if (message !== undefined) {
+          const [previous] = await tx.$queryRaw<{ requestId: string }[]>`
+            SELECT "requestId" FROM "BillingSupportResolution"
+            WHERE "requestId" = ${requestId}::uuid AND "message" = ${message}
+              AND "publishedByIdentityId" = ${context.platformIdentityId}::uuid
+          `;
+          if (previous) return;
+        }
+        throw new HelpSupportQueueConflictError(message === undefined
+          ? "Support request is already closed or was not found" : "Billing request cannot be resolved or is already closed");
+      }
+      if (message !== undefined) {
+        await tx.$executeRaw`
+          INSERT INTO "BillingSupportResolution" ("requestId", "publishedByIdentityId", "message")
+          VALUES (${requestId}::uuid, ${context.platformIdentityId}::uuid, ${message})
+        `;
+      }
       await enqueueCustomerStatusNotification(tx, row, "CLOSED");
-      await writeAudit(tx, context, "help_support_request.closed", requestId, reason);
+      await writeAudit(tx, context, "help_support_request.closed", requestId, reason,
+        message === undefined ? {} : { customerResolutionPublished: true });
     });
   }
 }

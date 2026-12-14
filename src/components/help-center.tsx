@@ -8,7 +8,7 @@ type ArticleSummary = { slug: string; title: string; summary: string; categoryNa
 type ArticleDetail = ArticleSummary & { body: string; changeSummary: string };
 type ManualSummary = { manualCode: string; manualName: string; version: string; effectiveAt: string; releaseNotes: string; publishedAt: string; releaseApplicability: unknown };
 type ManualDetail = ManualSummary & { sections: { sectionCode: string; title: string; revisionNumber: number; body: string; changeSummary: string; displayOrder: number }[] };
-type SupportHistoryItem = { id: string; subject: string; category: string; priority: string; status: "OPEN" | "ACKNOWLEDGED" | "CLOSED"; submittedAt: string; acknowledgedAt: string | null; closedAt: string | null };
+type SupportHistoryItem = { id: string; subject: string; category: string; priority: string; status: "OPEN" | "ACKNOWLEDGED" | "CLOSED"; submittedAt: string; acknowledgedAt: string | null; closedAt: string | null; customerResolution: string | null };
 type HelpRecommendation = { key:string; label:string; description:string; query:string; context:string; articleSlug:string };
 
 const contextualSearch: Record<string, { label: string; query: string; articleSlug: string }> = {
@@ -168,7 +168,7 @@ export function HelpCenter() {
         <button className={`${styles.tab} ${tab === "articles" ? styles.active : ""}`} type="button" onClick={() => { setTab("articles"); setManual(null); }}>Help articles</button>
         <button className={`${styles.tab} ${tab === "manuals" ? styles.active : ""}`} type="button" onClick={() => { setTab("manuals"); setArticle(null); }}>Controlled user manual</button>
         <button className={`${styles.tab} ${tab === "support" ? styles.active : ""}`} type="button" onClick={() => { setTab("support"); setArticle(null); setManual(null); }}>Contact support</button>
-        <button className={`${styles.tab} ${tab === "history" ? styles.active : ""}`} type="button" onClick={() => { setTab("history"); setArticle(null); setManual(null); if (supportHistory === null) void loadSupportHistory().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Support request history could not be loaded.")); }}>My support requests</button>
+        <button className={`${styles.tab} ${tab === "history" ? styles.active : ""}`} type="button" onClick={() => { setTab("history"); setArticle(null); setManual(null); void loadSupportHistory().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Support request history could not be loaded.")); }}>My support requests</button>
       </div>
 
       {error && tab !== "support" ? <div className={styles.notice} role="alert">{error}</div> : null}
@@ -276,6 +276,10 @@ export function HelpCenter() {
                 <p className={styles.meta}>Submitted {new Date(item.submittedAt).toLocaleString()}</p>
                 {item.acknowledgedAt ? <p className={styles.meta}>Acknowledged {new Date(item.acknowledgedAt).toLocaleString()}</p> : null}
                 {item.closedAt ? <p className={styles.meta}>Closed {new Date(item.closedAt).toLocaleString()}</p> : null}
+                {item.customerResolution && <div>
+                  <h4>Response from Trace QMS</h4>
+                  <p style={{ whiteSpace: "pre-wrap" }}>{item.customerResolution}</p>
+                </div>}
                 <p className={styles.meta}>Request reference: {item.id.slice(0, 8)}</p>
               </article>
             ))}

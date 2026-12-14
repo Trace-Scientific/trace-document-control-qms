@@ -25,6 +25,8 @@ Approved development scope; not a release or deployment authorization.
 - Online payments, automatic payment enrollment and reminders: separate provider configuration and acceptance; no live charges or messages by default.
 - Select **Ask for payment instructions** from an invoice with a balance due or from **Payment settings** while online payments are unavailable. The Help Center opens a request in the **Billing** category. Customers can enter the invoice number if relevant, submit the request, and track it under **My support requests**. Platform support staff can select **Billing requests only** in the support queue. Staff with **Support request**, **Organization read**, and **Subscription read** can choose **Open customer billing** to go directly to the account linked to the request. **Back to billing requests** restores the queue with its filters.
 
+Platform staff with **Support request** and **Subscription read** can select **Resolve with customer response**, then **Publish response and close**. The requester can read the response under **My support requests**. The published response is retained with the closed request and produces the usual in-app closure notification. The platform audit records who published it without copying the message into the audit log.
+
 ## Platform billing contacts
 
 In the selected customer’s **Customer billing** workspace, expand **Billing contacts** to see saved recipients and their purposes. The view requires **Subscription read** on an active platform membership and loads only the selected customer’s current contacts. Contact changes remain in the laboratory billing workspace under **Billing contacts**.

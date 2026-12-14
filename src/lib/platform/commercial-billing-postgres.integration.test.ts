@@ -29,7 +29,7 @@ import { GET as readPlatformAudit } from "@/app/api/platform/audit/route";
 import { GET as platformStatement } from "@/app/api/platform/customers/[customerAccountId]/billing-statement/route";
 import { GET as statementPreview } from "@/app/api/billing/statement/route";
 import { GET as listHelpRequests, POST as submitHelpRequest } from "@/app/api/help/support-requests/route";
-import { GET as readHelpIntake } from "@/app/api/platform/support/intake/route";
+import { GET as readHelpIntake, POST as actOnHelpIntake } from "@/app/api/platform/support/intake/route";
 import { GET as recommendedHelp } from "@/app/api/help/recommendations/route";
 import { GET as publishedHelp } from "@/app/api/help/articles/[slug]/route";
 import { HelpContentService } from "./help-content";
@@ -272,6 +272,58 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     labActors.set(unlinkedOrganization.id, { organizationId: unlinkedOrganization.id, userId: user.id });
     const unlinked = await submit(unlinkedOrganization.id);
     expect((await resolve(unlinked.id)).status).toBe(404);
+  });
+
+  it("publishes one billing resolution atomically and exposes it only to the requester", async () => {
+    const customerFixture = await customer();
+    const otherCustomer = await customer();
+    const requester = labActors.get(customerFixture.customerAccountId)!;
+    const colleague = await db.user.create({ data: {
+      organizationId: requester.organizationId, email: `${randomUUID()}@example.invalid`,
+      firstName: "Synthetic", lastName: "Colleague", status: "ACTIVE",
+    } });
+    labActors.set(colleague.id, { organizationId: requester.organizationId, userId: colleague.id });
+    await platformActor("billing-resolver", ["platform.support.request", "platform.subscription.read"]);
+    await platformActor("billing-resolver-peer", ["platform.support.request", "platform.subscription.read"]);
+    const path = "/api/help/support-requests";
+    const input = {
+      subject: "Payment instructions", description: "Please send the available payment instructions.",
+      category: "BILLING", priority: "NORMAL",
+    };
+    const submitted = await data<{ id: string }>(await submitHelpRequest(req(path, customerFixture.customerAccountId, input)), 201);
+    const general = await data<{ id: string }>(await submitHelpRequest(req(path, customerFixture.customerAccountId, { ...input, category: "GENERAL" })), 201);
+    const message = "We reviewed your question. Please contact your authorized billing representative.";
+    const resolve = (id = submitted.id, actor = "billing-resolver", text = message, requestOrigin = origin) =>
+      actOnHelpIntake(req(`/api/platform/support/intake?id=${id}`, actor, { action: "RESOLVE_BILLING", message: text }, "POST", requestOrigin));
+    expect((await resolve(submitted.id, "support")).status).toBe(403);
+    expect((await resolve(submitted.id, "viewer")).status).toBe(403);
+    expect((await resolve(submitted.id, "billing-resolver", message, "https://foreign.example.test")).status).toBe(403);
+    expect((await resolve(general.id)).status).toBe(409);
+
+    const outcomes = await Promise.all([resolve(), resolve()]);
+    expect(outcomes.map(response => response.status)).toEqual([200, 200]);
+    expect((await resolve(submitted.id, "billing-resolver", message + " Changed.")).status).toBe(409);
+    expect((await resolve(submitted.id, "billing-resolver-peer")).status).toBe(409);
+    const history = await data(await listHelpRequests(req(path, customerFixture.customerAccountId)), 200);
+    expect(history).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: submitted.id, status: "CLOSED", customerResolution: message }),
+      expect.objectContaining({ id: general.id, status: "OPEN", customerResolution: null }),
+    ]));
+    expect(await data(await listHelpRequests(req(path, colleague.id)), 200)).toEqual([]);
+    expect(await data(await listHelpRequests(req(path, otherCustomer.customerAccountId)), 200)).toEqual([]);
+
+    const events = await db.$queryRaw<{ metadata: Record<string, unknown> }[]>`
+      SELECT "metadata" FROM "PlatformAuditEvent" WHERE "entityId" = ${submitted.id}::uuid
+    `;
+    expect(events).toEqual([{ metadata: { customerResolutionPublished: true, targetOrganizationId: requester.organizationId, status: "CLOSED" } }]);
+    const notifications = await db.notificationOutbox.findMany({ where: {
+      organizationId: requester.organizationId, recipientUserId: requester.userId,
+      eventKey: `help-support-request:${submitted.id}:status:closed`,
+    } });
+    expect(notifications).toHaveLength(1);
+    expect(notifications[0].channel).toBe("IN_APP");
+    expect(JSON.stringify(notifications[0].payload)).not.toContain(message);
+    await expect(db.$executeRaw`UPDATE "BillingSupportResolution" SET "message" = 'Changed' WHERE "requestId" = ${submitted.id}::uuid`).rejects.toThrow("append-only");
   });
 
   it("shows only the selected customer's current billing contacts to platform billing readers", async () => {

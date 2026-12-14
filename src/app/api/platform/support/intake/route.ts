@@ -1,12 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { authenticatePlatformRequest, PlatformAuthenticationRequiredError } from "@/lib/platform/authenticated-request";
+import { isSameOriginBrowserMutation } from "@/lib/security/browser-mutation-origin";
 import { PlatformAuthorizationError } from "@/lib/platform/authorization";
 import { HelpSupportQueueConflictError, HelpSupportQueueService, HelpSupportQueueValidationError } from "@/lib/platform/help-support-queue";
 
 const service = new HelpSupportQueueService();
 const statusSchema = z.enum(["OPEN","ACKNOWLEDGED","CLOSED"]);
 const actionSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("RESOLVE_BILLING"), message: z.string().trim().min(1).max(1500) }),
   z.object({ action: z.literal("ACKNOWLEDGE"), reason: z.string().min(1).max(1000) }),
   z.object({ action: z.literal("CLOSE"), reason: z.string().min(1).max(1000) }),
   z.object({
@@ -53,6 +55,11 @@ export async function POST(request: NextRequest) {
     const requestId = new URL(request.url).searchParams.get("id");
     if (!requestId || !z.string().uuid().safeParse(requestId).success) return NextResponse.json({ error: "Valid support request id is required" }, { status: 400 });
     const input = actionSchema.parse(await request.json());
+    if (input.action === "RESOLVE_BILLING") {
+      if (!isSameOriginBrowserMutation(request)) return NextResponse.json({ error: "Invalid request origin" }, { status: 403 });
+      await service.close(context, requestId, "Publish customer billing resolution", input.message);
+      return NextResponse.json({ data: { ok: true } });
+    }
     if (input.action === "ACKNOWLEDGE") {
       await service.acknowledge(context, requestId, input.reason);
       return NextResponse.json({ data: { ok: true } });
@@ -67,6 +74,7 @@ export async function POST(request: NextRequest) {
     }
     return NextResponse.json({ data: await service.createLinkedSupportCase(context, requestId, input.reason) }, { status: 201 });
   } catch (error) {
+    if (error instanceof PlatformAuthenticationRequiredError) return NextResponse.json({ error: "Platform authentication required" }, { status: 401 });
     if (error instanceof PlatformAuthorizationError) return NextResponse.json({ error: "Platform access denied" }, { status: 403 });
     if (error instanceof z.ZodError || error instanceof HelpSupportQueueValidationError) return NextResponse.json({ error: "Support queue action validation failed" }, { status: 400 });
     if (error instanceof HelpSupportQueueConflictError) return NextResponse.json({ error: error.message }, { status: 409 });
