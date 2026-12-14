@@ -2285,6 +2285,37 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       const ages = new Map<string, number>(matching.map(({ id, age }) => [id, age]));
       expect(invoices.every((row) => row.isOverdue === (ages.get(row.id)! > 0))).toBe(true);
     }
+
+    // A second currency shares the due window but belongs only in its own register results and export.
+    const otherCurrencyId = randomUUID();
+    await db.$executeRaw`
+      INSERT INTO "CommercialInvoice" ("id","subscriptionId","customerAccountId","periodStartsAt","periodEndsAt",
+        "currency","baseAmountCents","createdByIdentityId","reason")
+      VALUES (${otherCurrencyId}::uuid,${historicalSubscription}::uuid,${customerAccountId}::uuid,
+        ${month(-22)},${month(-21)},'EUR',23000,${reviewer.platformIdentityId}::uuid,${reason})
+    `;
+    await db.$executeRaw`
+      UPDATE "CommercialInvoice" SET "status"='ISSUED', "issuedAt"=now()-interval '600 days', "dueAt"=now()
+      WHERE "id"=${otherCurrencyId}::uuid
+    `;
+    const upcomingQuery = `status=OUTSTANDING&sort=DUE_ASC&dueStart=${dueStart.toISOString().slice(0, 10)}&dueEnd=${dueEnd.toISOString().slice(0, 10)}`;
+    expect(await data(await register(`customerAccountId=${customerAccountId}&${upcomingQuery}`), 200))
+      .toHaveLength(4);
+    const currencyQuery = scope + "&" + upcomingQuery;
+    const currencyRows = await data<(RegisterRow & { invoiceNumber: string })[]>(await register(currencyQuery), 200);
+    expect(currencyRows.map(row => row.id)).toEqual(upcoming.rows.map(row => row.id));
+    expect(await data(await register(currencyQuery.replace("USD", "EUR")), 200))
+      .toMatchObject([{ id: otherCurrencyId }]);
+    expect((await register(`currency=USD&${upcomingQuery}`)).status).toBe(422);
+    expect((await register(currencyQuery + "&format=csv", "customer-viewer")).status).toBe(403);
+    const currencyExport = await register(currencyQuery + "&format=csv");
+    expect(currencyExport.status).toBe(200);
+    const currencyCsv = await currencyExport.text();
+    expect(exportedNumbers(currencyCsv)).toEqual(currencyRows.map(row => `"${row.invoiceNumber}"`));
+    expect(await db.$queryRaw`
+      SELECT "metadata"->>'currency' AS currency FROM "PlatformAuditEvent" WHERE "action" = 'invoice.register.exported'
+        AND "metadata"->>'sha256' = ${createHash("sha256").update(currencyCsv).digest("hex")}
+    `).toEqual([{ currency: "USD" }]);
   });
 
   it("reconciles current and overdue balances by currency and authorizes direct downloads", async () => {

@@ -1,7 +1,7 @@
 "use client";
 
 import type { AccountingEvent, AccountingEventCursor } from "@/lib/platform/quickbooks-audit-events";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { downloadCommercialCsv, downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
 import { formatReceivablesAmount, receivablesAgingColumns, type ReceivablesAgingRow, type ReceivablesInvoiceFilter } from "@/lib/platform/receivables-aging";
 import { invoiceVoidBlockers, type InvoiceVoidDisposition } from "@/lib/platform/invoice-void-disposition";
@@ -433,8 +433,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
           </button>}
         </div>}
       </details>
-      <CustomerBillingDashboard key={`billing-dashboard:${focusedCustomerId}`} customers={customers.filter(customer => customer.id === focusedCustomerId)} focusedCustomerId={focusedCustomerId} />
-      <PlatformReceivablesWorkspace key={`receivables:${focusedCustomerId}`} canManage={canManage} focusedCustomerId={focusedCustomerId}
+      <PlatformReceivablesWorkspace key={`receivables:${focusedCustomerId}`} canManage={canManage} customers={customers} focusedCustomerId={focusedCustomerId}
         scheduleInvoice={scheduleInvoice} onCloseScheduleInvoice={closeScheduleInvoice} />
       <BillingSchedules subscriptions={subscriptions.filter(item => item.customerAccountId === focusedCustomerId)}
         customers={customers} canManage={canManage && !busy && !refreshRequired} onOpenInvoice={openScheduleInvoice} />
@@ -451,8 +450,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
       <details className="workspace-disclosure" ref={billingReceivablesDisclosure}>
         <summary>Billing dashboard and accounts receivable</summary>
         <div className="workspace-disclosure-content">
-          <CustomerBillingDashboard customers={customers} />
-          <PlatformReceivablesWorkspace canManage={canManage} scheduleInvoice={scheduleInvoice}
+          <PlatformReceivablesWorkspace canManage={canManage} customers={customers} scheduleInvoice={scheduleInvoice}
             onCloseScheduleInvoice={closeScheduleInvoice} />
         </div>
       </details>
@@ -868,34 +866,54 @@ type InvoiceRegisterRow = {id:string;invoiceNumber:string;customerName:string;cu
 
 type AgingSelection = ReceivablesInvoiceFilter & { customerName: string };
 
-function PlatformReceivablesWorkspace({ canManage, focusedCustomerId, scheduleInvoice, onCloseScheduleInvoice }: {
+type UpcomingSelection = {
+  customerAccountId: string;
+  customerName: string;
+  currency: string;
+  start: string;
+  end: string;
+};
+
+function PlatformReceivablesWorkspace({ canManage, customers, focusedCustomerId, scheduleInvoice, onCloseScheduleInvoice }: {
   canManage: boolean;
   focusedCustomerId?: string;
+  customers: Array<{ id: string; displayName: string; accountCode: string }>;
   scheduleInvoice: { id: string; visit: number } | null;
   onCloseScheduleInvoice: (restoreFocus: boolean) => void;
 }) {
-  const [selection, setSelection] = useState<{ value: AgingSelection; visit: number } | null>(null);
+  const [selection, setSelection] = useState<{
+    visit: number;
+    filter: { aging: AgingSelection } | { upcoming: UpcomingSelection };
+  } | null>(null);
   const origin = useRef<HTMLButtonElement | null>(null);
+  function openRegister(filter: NonNullable<typeof selection>["filter"], button: HTMLButtonElement) {
+    if (scheduleInvoice) onCloseScheduleInvoice(false);
+    origin.current = button;
+    setSelection(prior => ({ filter, visit: (prior?.visit ?? 0) + 1 }));
+  }
+  function clearSelection() {
+    setSelection(null);
+    origin.current?.focus();
+  }
+  const current = scheduleInvoice ? undefined : selection?.filter;
   return <>
-    <AccountsReceivableAgingReport focusedCustomerId={focusedCustomerId} onSelect={(value, button) => {
-      if (scheduleInvoice) onCloseScheduleInvoice(false);
-      origin.current = button;
-      setSelection((prior) => ({ value, visit: (prior?.visit ?? 0) + 1 }));
-    }} />
+    <CustomerBillingDashboard customers={customers} focusedCustomerId={focusedCustomerId}
+      onSelect={(upcoming, button) => openRegister({ upcoming }, button)} />
+    <AccountsReceivableAgingReport focusedCustomerId={focusedCustomerId}
+      onSelect={(aging, button) => openRegister({ aging }, button)} />
     <CommercialInvoiceRegister
       key={scheduleInvoice ? `invoice:${scheduleInvoice.visit}` : selection?.visit ?? 0}
       canManage={canManage}
       focusedCustomerId={focusedCustomerId}
-      aging={scheduleInvoice ? undefined : selection?.value}
+      aging={current && "aging" in current ? current.aging : undefined}
+      upcoming={current && "upcoming" in current ? current.upcoming : undefined}
       invoiceId={scheduleInvoice?.id}
       onBackToSchedule={() => {
         setSelection(null);
         onCloseScheduleInvoice(true);
       }}
-      onClearAging={() => {
-        setSelection(null);
-        origin.current?.focus();
-      }}
+      onClearAging={clearSelection}
+      onBackToSummary={clearSelection}
     />
   </>;
 }
@@ -903,10 +921,12 @@ function PlatformReceivablesWorkspace({ canManage, focusedCustomerId, scheduleIn
 const emptyRegisterFilters = { search: "", status: "", dueStart: "", dueEnd: "", sort: "" };
 type RegisterFilters = typeof emptyRegisterFilters;
 
-export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging, invoiceId, onBackToSchedule, onClearAging }: {
+export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging, upcoming, invoiceId, onBackToSchedule, onClearAging, onBackToSummary }: {
   canManage: boolean;
   focusedCustomerId?: string;
   aging?: AgingSelection;
+  upcoming?: UpcomingSelection;
+  onBackToSummary?: () => void;
   invoiceId?: string;
   onBackToSchedule?: () => void;
   onClearAging?: () => void;
@@ -918,7 +938,10 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
   const [unconfirmed,setUnconfirmed] = useState<{
     invoiceId: string; action: "ISSUE" | "VOID"; expectedStatus: "DRAFT" | "ISSUED"; reason: string; dueAt?: string;
   } | null>(null);
-  const [filters, setFilters] = useState(emptyRegisterFilters);
+  const initialFilters = useMemo(() => upcoming ? {
+    ...emptyRegisterFilters, status: "OUTSTANDING", dueStart: upcoming.start, dueEnd: upcoming.end, sort: "DUE_ASC",
+  } : emptyRegisterFilters, [upcoming]);
+  const [filters, setFilters] = useState(initialFilters);
   const [applied, setApplied] = useState(filters);
   const [offset,setOffset] = useState(0);
   const [rows,setRows] = useState<InvoiceRegisterRow[]>([]);
@@ -933,7 +956,7 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
   const registerSummary = useRef<HTMLElement>(null);
   const registerQuery = useCallback((queryFilters: RegisterFilters) => {
     const query = new URLSearchParams({ search: queryFilters.search });
-    const customerAccountId = focusedCustomerId ?? aging?.customerAccountId;
+    const customerAccountId = focusedCustomerId ?? aging?.customerAccountId ?? upcoming?.customerAccountId;
     if (customerAccountId) query.set("customerAccountId", customerAccountId);
     if (invoiceId) query.set("invoiceId", invoiceId);
     if (queryFilters.status && !invoiceId && !aging) query.set("status", queryFilters.status);
@@ -946,8 +969,9 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
       query.set("currency", aging.currency);
       query.set("agingBucket", aging.bucket);
     }
+    if (upcoming) query.set("currency", upcoming.currency);
     return query;
-  }, [aging, focusedCustomerId, invoiceId]);
+  }, [aging, focusedCustomerId, invoiceId, upcoming]);
 
   const load = useCallback(async (queryFilters: RegisterFilters, nextOffset: number, preserveRows = false) => {
     if (inFlight.current) return false;
@@ -987,10 +1011,10 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
   }, [registerQuery]);
 
   useEffect(() => {
-    if (!aging && !invoiceId) return;
+    if (!aging && !invoiceId && !upcoming) return;
     registerSummary.current?.focus();
-    void Promise.resolve().then(() => load(emptyRegisterFilters, 0));
-  }, [aging, invoiceId, load]);
+    void Promise.resolve().then(() => load(initialFilters, 0));
+  }, [aging, initialFilters, invoiceId, load, upcoming]);
 
   function onRecorded(invoiceNumber: string, message: string) {
     setNotice(`Invoice ${invoiceNumber} · ${message}`);
@@ -1019,12 +1043,15 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
   }
 
   const agingLabel = aging && receivablesAgingColumns.find(([, , bucket]) => bucket === aging.bucket)?.[1];
-  return <details open={aging || invoiceId ? true : undefined}>
-    <summary ref={registerSummary} tabIndex={aging || invoiceId ? -1 : undefined}>Invoice register</summary>
+  return <details open={aging || invoiceId || upcoming ? true : undefined}>
+    <summary ref={registerSummary} tabIndex={aging || invoiceId || upcoming ? -1 : undefined}>Invoice register</summary>
     {invoiceId ? onBackToSchedule && <button type="button" onClick={onBackToSchedule}>Back to billing schedule</button> : aging ? <div>
       <p><strong>{aging.customerName}</strong> · {aging.currency} · {agingLabel}</p>
       <p>Showing outstanding invoices at the time of retrieval.</p>
       <button type="button" onClick={onClearAging}>Clear aging filter</button>
+    </div> : upcoming ? <div>
+      <p><strong>{upcoming.customerName}</strong> · {upcoming.currency}. Balances reflect the time of retrieval.</p>
+      <button type="button" onClick={onBackToSummary}>Back to billing summary</button>
     </div> : <p>{focusedCustomerId ? "Search invoices for this customer." : "Search invoice numbers, customer names or customer codes."}</p>}
     <form onSubmit={event => {
       event.preventDefault();
@@ -1046,13 +1073,13 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
         <option value="VOIDED">Voided</option>
       </select></label>}
       {!invoiceId && !aging && <>
-        <button type="button" disabled={busy} onClick={() => {
+        {!upcoming && <button type="button" disabled={busy} onClick={() => {
           const { start, end } = upcomingInvoiceDates();
           const next = { ...filters, search: filters.search.trim(), status: "OUTSTANDING", dueStart: start, dueEnd: end, sort: "DUE_ASC" };
           setFilters(next);
           setDateError("");
           void load(next, 0);
-        }}>Invoices due in the next 30 days</button>
+        }}>Invoices due in the next 30 days</button>}
         <details className="workspace-disclosure">
           <summary>Payment due dates{loaded && applied.sort && " · Soonest due"}{loaded && applied.dueStart && ` · From ${applied.dueStart}`}{loaded && applied.dueEnd && ` · Through ${applied.dueEnd}`}</summary>
           <div className="workspace-disclosure-content">
@@ -1351,7 +1378,11 @@ function InvoiceCreditPanel({row,canManage,onRecorded}:{row:InvoiceRegisterRow;c
 
 type CustomerBillingTotal = {currency:string;invoiceCount:string;invoicedCents:string;paidCents:string;creditCents:string;outstandingCents:string;overdueCents:string;overdueCount:string;dueSoonCents:string};
 
-function CustomerBillingDashboard({customers,focusedCustomerId}:{customers:Array<{id:string;displayName:string;accountCode:string}>;focusedCustomerId?:string}) {
+function CustomerBillingDashboard({ customers, focusedCustomerId, onSelect }: {
+  customers: Array<{ id: string; displayName: string; accountCode: string }>;
+  focusedCustomerId?: string;
+  onSelect: (upcoming: UpcomingSelection, button: HTMLButtonElement) => void;
+}) {
   const [selected,setSelected]=useState(focusedCustomerId ?? "");
   const [summary,setSummary]=useState<{customerId:string;rows:CustomerBillingTotal[];asOf:string}|null>(null);
   const [busy,setBusy]=useState(false);
@@ -1395,7 +1426,17 @@ function CustomerBillingDashboard({customers,focusedCustomerId}:{customers:Array
           <dt>Net payments received</dt><dd>{formatTotal(total.currency,total.paidCents)}</dd>
           <dt>Net credits applied</dt><dd>{formatTotal(total.currency,total.creditCents)}</dd>
           <dt>Outstanding balance</dt><dd>{formatTotal(total.currency,total.outstandingCents)}</dd>
-          <dt>Due in the next 30 days (UTC)</dt><dd>{formatTotal(total.currency,total.dueSoonCents)}</dd>
+          <dt>Due in the next 30 days (UTC)</dt>
+          <dd>{BigInt(total.dueSoonCents) > 0n ? <button type="button"
+            aria-label={`View invoices due in the next 30 days for ${formatTotal(total.currency, total.dueSoonCents)}`}
+            onClick={event => onSelect({
+              customerAccountId: summary.customerId,
+              customerName: customers.find(customer => customer.id === summary.customerId)?.displayName ?? "Selected customer",
+              currency: total.currency,
+              ...upcomingInvoiceDates(new Date(summary.asOf)),
+            }, event.currentTarget)}>
+            {formatTotal(total.currency, total.dueSoonCents)}
+          </button> : formatTotal(total.currency, total.dueSoonCents)}</dd>
           <dt>Overdue balance</dt><dd>{formatTotal(total.currency,total.overdueCents)}</dd>
           <dt>Overdue invoices</dt><dd>{total.overdueCount}</dd>
         </dl>

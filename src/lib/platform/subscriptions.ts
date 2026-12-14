@@ -124,6 +124,7 @@ type InvoiceRegisterFilters = {
   subscriptionId?: string;
   invoiceId?: string;
   status?: "DRAFT" | "ISSUED" | "VOIDED" | "OUTSTANDING";
+  currency?: string;
   dueStart?: string;
   dueEnd?: string;
   sort?: "DUE_ASC";
@@ -471,6 +472,7 @@ export class SubscriptionCatalogService {
           invoiceId: filters.invoiceId ?? null,
           status: filters.status ?? null,
           aging: filters.aging ?? null,
+          ...(filters.currency ? { currency: filters.currency } : {}),
           ...(filters.dueStart ? { dueStart: filters.dueStart } : {}),
           ...(filters.dueEnd ? { dueEnd: filters.dueEnd } : {}),
           ...(filters.sort ? { sort: filters.sort } : {}),
@@ -484,12 +486,14 @@ export class SubscriptionCatalogService {
 
   private async readInvoiceRegister(
     client: Pick<Prisma.TransactionClient, "$queryRaw">,
-    { search, customerAccountId, subscriptionId, invoiceId, status, aging, dueStart, dueEnd, sort }: InvoiceRegisterFilters,
+    { search, customerAccountId, subscriptionId, invoiceId, status, aging, currency, dueStart, dueEnd, sort }: InvoiceRegisterFilters,
     offset: number,
     limit: number,
     includeVoidDisposition = true,
   ) {
     if (aging && !customerAccountId) throw new SubscriptionValidationError("Select a customer for the aging filter");
+    const selectedCurrency = aging?.currency ?? currency;
+    if (selectedCurrency && !customerAccountId) throw new SubscriptionValidationError("Select a customer for the currency filter");
     const pattern = "%" + search.replace(/[\\%_]/g, value => "\\" + value) + "%";
     const outstanding = status === "OUTSTANDING";
     const lifecycleStatus = outstanding ? "ISSUED" : status;
@@ -518,7 +522,8 @@ export class SubscriptionCatalogService {
           ${invoiceId ? Prisma.sql`AND i."id" = ${invoiceId}::uuid` : Prisma.empty}
           ${lifecycleStatus ? Prisma.sql`AND i."status" = ${lifecycleStatus}` : Prisma.empty}
           ${utcDateFilter(Prisma.sql`i."dueAt"`, { start: dueStart, end: dueEnd })}
-          ${aging ? Prisma.sql`AND i."currency" = ${aging.currency} AND i."status" = 'ISSUED'` : Prisma.empty}
+          ${selectedCurrency ? Prisma.sql`AND i."currency" = ${selectedCurrency}` : Prisma.empty}
+          ${aging ? Prisma.sql`AND i."status" = 'ISSUED'` : Prisma.empty}
       ), balances AS (
         SELECT *, "baseAmountCents" - "paidCents" - "creditCents" AS "remainingCents" FROM invoices
       )

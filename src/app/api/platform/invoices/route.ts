@@ -43,7 +43,7 @@ export async function GET(request: NextRequest) {
       sort: z.literal("DUE_ASC").optional(),
       bucket: z.enum(receivablesAgingColumns.map(([, , key]) => key)).optional(),
       currency: z.string().regex(/^[A-Z]{3}$/).optional(),
-    }).refine(({ bucket, currency, customerAccountId }) => (!bucket && !currency) || (bucket && currency && customerAccountId))
+    }).refine(({ bucket, currency, customerAccountId }) => (!bucket || currency !== undefined) && (!currency || customerAccountId !== undefined))
       .refine(({ format, offset }) => format === undefined || offset === undefined)
       .refine(({ dueStart, dueEnd }) => !dueStart || !dueEnd || dueStart <= dueEnd)
       .parse({
@@ -61,7 +61,7 @@ export async function GET(request: NextRequest) {
         currency: params.get("currency") ?? undefined,
       });
     const { bucket, currency, format, offset, ...scope } = query;
-    const filters = { ...scope, aging: bucket && currency ? { bucket, currency } : undefined };
+    const filters = { ...scope, currency: bucket ? undefined : currency, aging: bucket && currency ? { bucket, currency } : undefined };
     const service = new SubscriptionCatalogService();
     if (format === "csv") {
       return new NextResponse(await service.exportInvoiceRegister(context, filters), { headers: {
