@@ -61,9 +61,9 @@ In **Invoice register → Invoice downloads**, platform operators with subscript
 
 ## Platform payment and credit history
 
-In **Customer billing → Payments and credits**, review recorded and reversed activity across the selected account’s invoices. Filter by currency, status, invoice number, or inclusive UTC dates. Dates use the original receipt or credit posting date. Reversed entries retain the original amount, show zero net activity, and display the reversal date. The invoice link opens the exact register entry. **Back to payments and credits** returns to the filtered results.
+In **Customer billing → Payments and credits**, review recorded and reversed activity across the selected account’s invoices. Filter by currency, status, invoice number, transaction reference, or inclusive UTC dates. Reference searches match any part of the recorded reference and ignore capitalization. Dates use the original receipt or credit posting date. Reversed entries retain the original amount, show zero net activity, and display the reversal date. The invoice link opens the exact register entry. **Back to payments and credits** returns to the filtered results.
 
-Users with **Subscription read** can export the filtered activity up to 10,000 rows or open the individual receipt or credit memo. Each completed CSV download records the account, filters, actor, row count, and file digest.
+Users with **Subscription read** can export the filtered activity up to 10,000 rows or open the individual receipt or credit memo. Platform results and CSVs include the recorded reference. Each completed CSV download records the account, filters, actor, row count, and file digest. For reference searches, the audit records that a search was used without retaining the search text.
 
 ## Local payment and credit corrections
 

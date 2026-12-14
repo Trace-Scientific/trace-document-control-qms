@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { ClientSettlementHistoryRow } from "@/lib/billing/client-history";
+import type { BillingSettlementHistoryRow } from "@/lib/billing/client-history";
 import { downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
 import { date, money } from "./client-billing-format";
 
@@ -10,7 +10,7 @@ type ActivityResult = {
   kind: ActivityKind;
   page: number;
   hasMore: boolean;
-  rows: (Omit<ClientSettlementHistoryRow, "transactionAt" | "reversedAt"> & {
+  rows: (Omit<BillingSettlementHistoryRow, "transactionAt" | "reversedAt"> & {
     transactionAt: string;
     reversedAt: string | null;
   })[];
@@ -103,6 +103,7 @@ export function PlatformBillingActivity({ customerAccountId, onOpenInvoice }: {
         {currencies.map(currency => <option key={currency} value={currency}>{currency}</option>)}
       </select></label>
       <label>Invoice number <input name="number" inputMode="numeric" pattern="[0-9]{1,19}" maxLength={19} /></label>
+      <label>Transaction reference <input name="reference" maxLength={200} /></label>
       <label>From (UTC) <input name="start" type="date" max="9999-12-31" /></label>
       <label>Through (UTC) <input name="end" type="date" max="9999-12-31" /></label>
       {filterError && <p role="alert">{filterError}</p>}
@@ -116,7 +117,7 @@ export function PlatformBillingActivity({ customerAccountId, onOpenInvoice }: {
       {result.rows.length > 0 && <div className="table-wrap">
         <table>
           <thead><tr><th scope="col">Invoice</th><th scope="col">{result.kind === "PAYMENTS" ? "Received" : "Applied"} (UTC)</th>
-            <th scope="col">Original amount</th><th scope="col">Net amount</th><th scope="col">Status</th><th scope="col">Document</th>
+            <th scope="col">Reference</th><th scope="col">Original amount</th><th scope="col">Net amount</th><th scope="col">Status</th><th scope="col">Document</th>
           </tr></thead>
           <tbody>{result.rows.map(row => {
             const isPayment = result.kind === "PAYMENTS";
@@ -127,6 +128,7 @@ export function PlatformBillingActivity({ customerAccountId, onOpenInvoice }: {
               <th scope="row"><button type="button" className="billing-inline-action"
                 onClick={event => onOpenInvoice(row.invoiceId, event.currentTarget)}>Invoice {row.invoiceNumber}</button></th>
               <td>{date(row.transactionAt)}{row.method && ` · ${row.method}`}</td>
+              <td>{row.reference || "—"}</td>
               <td>{money(row.amountCents, row.currency)}</td><td>{money(row.netAmountCents, row.currency)}</td>
               <td>{row.reversedAt ? `Reversed ${date(row.reversedAt)}` : "Recorded"}</td>
               <td><a href={document}>{isPayment ? "Payment receipt" : "Credit memo"}</a></td>

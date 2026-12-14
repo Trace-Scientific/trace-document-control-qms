@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
-import { historyExportLimit, readClientBillingHistory } from "@/lib/billing/client-history";
+import { historyExportLimit, readBillingSettlementHistory } from "@/lib/billing/client-history";
 import { financialDownload } from "@/lib/billing/financial-download";
 import { billingSettlementCsvRows } from "@/lib/billing/settlement-history-csv";
 import { utcDate } from "@/lib/billing/utc-date-filter";
@@ -17,6 +17,7 @@ const activityInput = z.object({
   kind: z.enum(["PAYMENTS", "CREDITS"]),
   currency: z.string().regex(/^[A-Z]{3}$/).optional(),
   status: z.enum(["RECORDED", "REVERSED"]).optional(),
+  reference: z.string().trim().min(1).max(200).optional(),
   number: z.string().regex(/^[0-9]{1,19}$/).optional(),
   start: utcDate.optional(),
   end: utcDate.optional(),
@@ -31,15 +32,15 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     const actor = await authenticatePlatformRequest(request);
     requirePlatformAuthorization(actor, { permission: "platform.subscription.read" });
     const accountId = z.string().uuid().parse((await params).customerAccountId);
-    const { format, page, ...filters } = activityInput.parse(Object.fromEntries(request.nextUrl.searchParams));
+    const { format, page, reference, ...filters } = activityInput.parse(Object.fromEntries(request.nextUrl.searchParams));
     return await db.$transaction(async tx => {
       const [account] = await tx.$queryRaw<{ id: string }[]>`
         SELECT "id" FROM "CustomerAccount" WHERE "id" = ${accountId}::uuid
       `;
       if (!account) throw new CustomerAccountNotFoundError();
 
-      const data = await readClientBillingHistory(tx, accountId, { ...filters, page: page ?? 1 }, format ? "export" : "page");
-      if (data.kind === "INVOICES") throw new Error("Expected settlement history");
+      const data = await readBillingSettlementHistory(tx, accountId, { ...filters, page: page ?? 1 },
+        format ? "export" : "page", { reference });
       if (!format) {
         const currencies = await tx.$queryRaw<{ currency: string }[]>`
           SELECT DISTINCT "currency" FROM "CommercialInvoice"
@@ -52,10 +53,12 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
         error: `More than ${historyExportLimit.toLocaleString("en-US")} records match. Narrow the filters and try again.`,
       }, { status: 422, headers });
 
-      const response = financialDownload(`trace-qms-customer-${data.kind.toLowerCase()}.csv`, billingSettlementCsvRows(data.kind, data.rows));
+      const response = financialDownload(`trace-qms-customer-${data.kind.toLowerCase()}.csv`, billingSettlementCsvRows(data.kind, data.rows, { includeReference: true }));
       const sha256 = createHash("sha256").update(new Uint8Array(await response.clone().arrayBuffer())).digest("hex");
       await writePlatformAudit(tx, actor, "billing.activity.exported", "CustomerAccount", accountId,
-        "Download customer payment or credit history", { filters, rowCount: data.rows.length, format, sha256 });
+        "Download customer payment or credit history", {
+          filters, ...(reference ? { referenceSearched: true } : {}), rowCount: data.rows.length, format, sha256,
+        });
       return response;
     }, { isolationLevel: "RepeatableRead" });
   } catch (error) {

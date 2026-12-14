@@ -69,34 +69,63 @@ export async function getClientBillingHistory(request: NextRequest, input: z.inf
  return withClientBillingScope(request, "billing.read", (tx, scope) => readClientBillingHistory(tx, scope.customerAccountId, query));
 }
 
+type SettlementHistoryQuery = Pick<z.infer<typeof historyInput>, "invoiceId" | "number" | "currency" | "status" | "start" | "end" | "page"> &
+ { kind: "PAYMENTS" | "CREDITS" };
+
+export type BillingSettlementHistoryRow = ClientSettlementHistoryRow & { reference?: string };
+
+function billingInvoiceHistoryFilter(customerAccountId: string, v: Pick<SettlementHistoryQuery, "invoiceId" | "number" | "currency">) {
+ return Prisma.sql`
+   i."customerAccountId" = ${customerAccountId}::uuid AND i."issuedAt" IS NOT NULL AND i."status" IN ('ISSUED', 'VOIDED')
+   ${v.invoiceId ? Prisma.sql`AND i."id" = ${v.invoiceId}::uuid` : Prisma.empty}
+   ${v.number ? Prisma.sql`AND i."invoiceNumber"::text = ${v.number}` : Prisma.empty}
+   ${v.currency ? Prisma.sql`AND i."currency" = ${v.currency}` : Prisma.empty}
+ `;
+}
+
+export async function readBillingSettlementHistory(
+ tx: Prisma.TransactionClient,
+ customerAccountId: string,
+ v: SettlementHistoryQuery,
+ scope: "page" | "export",
+ platform?: { reference?: string },
+) {
+ const filter = billingInvoiceHistoryFilter(customerAccountId, v);
+ const limit = scope === "export" ? historyExportLimit : historyPageSize;
+ const offset = scope === "export" ? 0 : (v.page - 1) * historyPageSize;
+ const payment = v.kind === "PAYMENTS";
+ const transactionDate = payment ? Prisma.sql`t."receivedAt"` : Prisma.sql`t."createdAt"`;
+ const reversalFilter = v.status === "REVERSED" ? Prisma.sql`AND r."createdAt" IS NOT NULL`
+   : v.status === "RECORDED" ? Prisma.sql`AND r."createdAt" IS NULL` : Prisma.empty;
+ const rows = await tx.$queryRaw<BillingSettlementHistoryRow[]>(Prisma.sql`
+ SELECT t."id",i."id" AS "invoiceId",i."invoiceNumber"::text AS "invoiceNumber",i."currency",t."amountCents",
+ CASE WHEN r."createdAt" IS NULL THEN t."amountCents" ELSE 0 END AS "netAmountCents",
+ ${transactionDate} AS "transactionAt",
+ ${payment?Prisma.sql`t."method"`:Prisma.sql`NULL::text`} AS "method",
+ r."createdAt" AS "reversedAt"
+ ${platform ? Prisma.sql`,t."reference"` : Prisma.empty}
+ FROM ${payment?Prisma.sql`"CommercialPayment"`:Prisma.sql`"CommercialInvoiceCredit"`} t
+ JOIN "CommercialInvoice" i ON i."id"=t."invoiceId"
+ LEFT JOIN ${payment?Prisma.sql`"CommercialPaymentReversal" r ON r."paymentId"=t."id"`:Prisma.sql`"CommercialCreditReversal" r ON r."creditId"=t."id"`}
+ WHERE ${filter} ${utcDateFilter(transactionDate, v)} ${reversalFilter}
+ ${platform?.reference ? Prisma.sql`AND strpos(lower(t."reference"), lower(${platform.reference})) > 0` : Prisma.empty}
+ ORDER BY "transactionAt" DESC,t."id" DESC LIMIT ${limit + 1} OFFSET ${offset}
+ `);
+ return {kind:v.kind,page:v.page,rows:rows.slice(0,limit),hasMore:rows.length>limit};
+}
+
 export async function readClientBillingHistory(
  tx: Prisma.TransactionClient,
  customerAccountId: string,
  v: z.infer<typeof historyInput>,
  scope: "page" | "export" = "page",
 ) {
- const filter=Prisma.sql`i."customerAccountId"=${customerAccountId}::uuid AND i."issuedAt" IS NOT NULL AND i."status" IN ('ISSUED','VOIDED') ${v.invoiceId?Prisma.sql`AND i."id"=${v.invoiceId}::uuid`:Prisma.empty} ${v.number?Prisma.sql`AND i."invoiceNumber"::text=${v.number}`:Prisma.empty} ${v.currency ? Prisma.sql`AND i."currency" = ${v.currency}` : Prisma.empty}`;
+ if (v.kind === "PAYMENTS" || v.kind === "CREDITS") {
+   return readBillingSettlementHistory(tx, customerAccountId, { ...v, kind: v.kind }, scope);
+ }
+ const filter = billingInvoiceHistoryFilter(customerAccountId, v);
  const limit = scope === "export" ? historyExportLimit : historyPageSize;
  const offset = scope === "export" ? 0 : (v.page - 1) * historyPageSize;
- if(v.kind==="PAYMENTS"||v.kind==="CREDITS"){
- const payment=v.kind==="PAYMENTS";
- const transactionDate = payment ? Prisma.sql`t."receivedAt"` : Prisma.sql`t."createdAt"`;
- const reversalFilter = v.status === "REVERSED" ? Prisma.sql`AND r."createdAt" IS NOT NULL`
-   : v.status === "RECORDED" ? Prisma.sql`AND r."createdAt" IS NULL` : Prisma.empty;
- const rows=await tx.$queryRaw<ClientSettlementHistoryRow[]>(Prisma.sql`
- SELECT t."id",i."id" AS "invoiceId",i."invoiceNumber"::text AS "invoiceNumber",i."currency",t."amountCents",
- CASE WHEN r."createdAt" IS NULL THEN t."amountCents" ELSE 0 END AS "netAmountCents",
- ${transactionDate} AS "transactionAt",
- ${payment?Prisma.sql`t."method"`:Prisma.sql`NULL::text`} AS "method",
- r."createdAt" AS "reversedAt"
- FROM ${payment?Prisma.sql`"CommercialPayment"`:Prisma.sql`"CommercialInvoiceCredit"`} t
- JOIN "CommercialInvoice" i ON i."id"=t."invoiceId"
- LEFT JOIN ${payment?Prisma.sql`"CommercialPaymentReversal" r ON r."paymentId"=t."id"`:Prisma.sql`"CommercialCreditReversal" r ON r."creditId"=t."id"`}
- WHERE ${filter} ${utcDateFilter(transactionDate, v)} ${reversalFilter}
- ORDER BY "transactionAt" DESC,t."id" DESC LIMIT ${limit + 1} OFFSET ${offset}
- `);
- return {kind:v.kind,page:v.page,rows:rows.slice(0,limit),hasMore:rows.length>limit};
- }
  const bucket = clientAgingBuckets.find(item => item.key === v.agingBucket);
  const outstandingFilter = bucket || v.status === "OUTSTANDING"
    ? Prisma.sql`WHERE "status" = 'ISSUED' AND remaining > 0`

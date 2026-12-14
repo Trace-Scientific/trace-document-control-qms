@@ -1738,13 +1738,13 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       });
     }
     const payment = await service.recordInvoicePayment(reviewer, {
-      invoiceId: invoice.id, amountCents: 1400, method: "ACH", receivedAt, reference: "reconcile-payment", reason,
+      invoiceId: invoice.id, amountCents: 1400, method: "ACH", receivedAt, reference: "=ACH_%_1789", reason,
     });
     const otherPayment = await service.recordInvoicePayment(reviewer, {
-      invoiceId: anotherInvoice.id, amountCents: 2200, method: "ACH", receivedAt, reference: "reconcile-payment-two", reason,
+      invoiceId: anotherInvoice.id, amountCents: 2200, method: "ACH", receivedAt, reference: "ACH-1789", reason,
     });
     const credit = await service.recordInvoiceCredit(reviewer, {
-      invoiceId: invoice.id, amountCents: 400, reference: "reconcile-credit", reason,
+      invoiceId: invoice.id, amountCents: 400, reference: "Credit_410", reason,
     });
     await service.reverseInvoicePayment(reviewer, { paymentId: payment.id, reason });
 
@@ -1754,13 +1754,25 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const all = await read("kind=PAYMENTS");
     expect(all.headers.get("cache-control")).toBe("private, no-store");
     expect(await all.json()).toMatchObject({ currencies: ["USD"], data: { rows: expect.arrayContaining([
-      expect.objectContaining({ id: payment.id, invoiceId: invoice.id, netAmountCents: 0, reversedAt: expect.any(String) }),
+      expect.objectContaining({ id: payment.id, invoiceId: invoice.id, reference: "=ACH_%_1789", netAmountCents: 0, reversedAt: expect.any(String) }),
       expect.objectContaining({ id: otherPayment.id, invoiceId: anotherInvoice.id, netAmountCents: 2200, reversedAt: null }),
     ]) } });
-    expect(await data(await read("kind=CREDITS&status=RECORDED"), 200)).toMatchObject({
-      rows: [{ id: credit.id, invoiceId: invoice.id, netAmountCents: 400, reversedAt: null }],
+    expect(await data(await read("kind=CREDITS&status=RECORDED&reference=credit_4"), 200)).toMatchObject({
+      rows: [{ id: credit.id, invoiceId: invoice.id, reference: "Credit_410", netAmountCents: 400, reversedAt: null }],
     });
-    const query = `kind=PAYMENTS&status=REVERSED&currency=USD&number=${invoice.invoiceNumber}&start=${receivedDay}&end=${receivedDay}`;
+    const reference = new URLSearchParams({ reference: " ach_% " }).toString();
+    const referenceMatches = await data<{ rows: { id: string }[] }>(await read("kind=PAYMENTS&" + reference), 200);
+    expect(referenceMatches.rows.map(row => row.id)).toEqual([payment.id]);
+    const customerResult = await data<{ rows: Record<string, unknown>[] }>(await clientHistory(req(
+      "/api/billing/history?kind=PAYMENTS", account.customerAccountId,
+    )), 200);
+    expect(customerResult.rows).toHaveLength(2);
+    expect(customerResult.rows.every(row => !("reference" in row))).toBe(true);
+    const clientCsv = await exportBillingHistory(req("/api/billing/history/export?kind=PAYMENTS", account.customerAccountId));
+    expect(clientCsv.status).toBe(200);
+    expect(await clientCsv.text()).not.toMatch(/Reference|ACH_%_1789/);
+
+    const query = `kind=PAYMENTS&status=REVERSED&currency=USD&number=${invoice.invoiceNumber}&start=${receivedDay}&end=${receivedDay}&${reference}`;
     expect(await data(await read(query), 200)).toMatchObject({ rows: [{ id: payment.id, amountCents: 1400, netAmountCents: 0 }] });
     expect(await data(await read(query.replaceAll(receivedDay, today)), 200)).toMatchObject({ rows: [] });
     expect(await data(await read(query, "viewer", other.customerAccountId), 200)).toMatchObject({ rows: [] });
@@ -1779,10 +1791,12 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const csv = await exported.text();
     expect(csv.trimEnd().split("\r\n")).toHaveLength(2);
     expect(csv).toContain('"1400","0","Reversed"');
+    expect(csv).toContain('"Reference"');
+    expect(csv).toContain(`"'=ACH_%_1789"`);
     expect(csv).not.toContain(otherPayment.id);
     expect(await audit()).toEqual([{ actorIdentityId: platformActors.get("viewer")!.platformIdentityId, metadata: {
       filters: { kind: "PAYMENTS", status: "REVERSED", currency: "USD", number: invoice.invoiceNumber, start: receivedDay, end: receivedDay },
-      rowCount: 1, format: "csv", sha256: createHash("sha256").update(csv).digest("hex"),
+      referenceSearched: true, rowCount: 1, format: "csv", sha256: createHash("sha256").update(csv).digest("hex"),
     } }]);
   });
 
