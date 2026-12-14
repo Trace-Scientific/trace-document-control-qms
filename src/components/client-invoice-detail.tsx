@@ -64,7 +64,7 @@ export function ClientInvoiceDetail({ invoiceId, invoiceNumber, returnLabel, onR
         <button type="button" onClick={() => onViewActivity("CREDITS")}>View credits</button>
       </nav>
       {invoice.status === "ISSUED" && Number(invoice.remainingCents) > 0 &&
-        <p><a href={billingSupportUrl}>Ask for payment instructions</a></p>}
+        <p><a href={billingSupportUrl + "&" + new URLSearchParams({ invoice: invoice.id })}>Ask for payment instructions</a></p>}
       <p><a href={download}>Invoice CSV</a> · <a href={download + "&format=print"}>Print invoice</a> · <a href={download + "&format=pdf"}>Invoice PDF</a></p>
     </> : <p role="status">Loading invoice…</p>}
   </section>;

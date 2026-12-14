@@ -14,6 +14,7 @@ type Intake = {
   responseSlaState: "NONE" | "ON_TRACK" | "OVERDUE" | "MET";
   closureSlaState: "NONE" | "ON_TRACK" | "OVERDUE" | "MET";
   customerResolution: string | null;
+  billingInvoiceNumber: string | null;
   linkedSupportCaseId: string | null; linkedSupportCaseNumber: string | null;
 };
 type Owner = { platformIdentityId: string; displayName: string };
@@ -164,6 +165,7 @@ export function PlatformSupportIntakePanel({ onOpenBilling, canResolveBilling = 
         <h3>{item.subject}</h3>
         <p>{item.description}</p>
         <p><strong>Customer:</strong> {item.organizationName}</p>
+        {item.billingInvoiceNumber && <p><strong>Invoice:</strong> {item.billingInvoiceNumber}</p>}
         <p><strong>Submitted by:</strong> {item.submittedByName || "Tenant user"}</p>
         <p><strong>Owner:</strong> {item.assigneeName || "Unassigned"}</p>
         <p><strong>Submitted:</strong> {new Date(item.submittedAt).toLocaleString()}</p>

@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
-import { requirePlatformAuthorization, type PlatformAuthorizationContext } from "@/lib/platform/authorization";
+import { evaluatePlatformAuthorization, requirePlatformAuthorization, type PlatformAuthorizationContext } from "@/lib/platform/authorization";
 
 export type HelpSupportQueueStatus = "OPEN" | "ACKNOWLEDGED" | "CLOSED";
 export type HelpSupportQueueRecord = {
@@ -29,6 +29,7 @@ export type HelpSupportQueueRecord = {
   responseSlaState: "NONE" | "ON_TRACK" | "OVERDUE" | "MET";
   closureSlaState: "NONE" | "ON_TRACK" | "OVERDUE" | "MET";
   customerResolution: string | null;
+  billingInvoiceNumber: string | null;
   linkedSupportCaseId: string | null;
   linkedSupportCaseNumber: string | null;
 };
@@ -53,6 +54,10 @@ export class HelpSupportQueueService {
       FROM "HelpSupportRequest" request
       JOIN "CustomerAccount" account ON account."organizationId" = request."organizationId"
       WHERE request."id" = ${requestId}::uuid AND request."category" = 'BILLING'
+        AND (request."billingInvoiceId" IS NULL OR EXISTS (
+          SELECT 1 FROM "CommercialInvoice" invoice
+          WHERE invoice."id" = request."billingInvoiceId" AND invoice."customerAccountId" = account."id"
+        ))
       LIMIT 2
     `;
     return customers.length === 1 ? customers[0] : null;
@@ -60,6 +65,7 @@ export class HelpSupportQueueService {
 
   async list(context: PlatformAuthorizationContext, status?: HelpSupportQueueStatus): Promise<HelpSupportQueueRecord[]> {
     requirePlatformAuthorization(context, { permission: "platform.support.request" });
+    const showInvoice = evaluatePlatformAuthorization(context, { permission: "platform.subscription.read" }).allowed;
     return db.$queryRaw<HelpSupportQueueRecord[]>(Prisma.sql`
       SELECT h."id", h."organizationId", o."displayName" AS "organizationName",
              h."submittedByUserId", CONCAT_WS(' ', u."firstName", u."lastName") AS "submittedByName",
@@ -80,7 +86,7 @@ export class HelpSupportQueueService {
                WHEN h."closureDueAt" < CURRENT_TIMESTAMP THEN 'OVERDUE'
                ELSE 'ON_TRACK'
              END AS "closureSlaState",
-             resolution."message" AS "customerResolution",
+             resolution."message" AS "customerResolution", invoice."invoiceNumber"::text AS "billingInvoiceNumber",
              sc."id" AS "linkedSupportCaseId",
              sc."caseNumber" AS "linkedSupportCaseNumber"
       FROM "HelpSupportRequest" h
@@ -88,6 +94,7 @@ export class HelpSupportQueueService {
       INNER JOIN "User" u ON u."id" = h."submittedByUserId"
       LEFT JOIN "PlatformIdentity" api ON api."id" = h."assignedToIdentityId"
       LEFT JOIN "User" au ON au."id" = api."sourceUserId"
+      LEFT JOIN "CommercialInvoice" invoice ON ${showInvoice} AND invoice."id" = h."billingInvoiceId"
       LEFT JOIN "BillingSupportResolution" resolution ON resolution."requestId" = h."id"
       LEFT JOIN "SupportCase" sc ON sc."sourceHelpSupportRequestId" = h."id"
       WHERE (${status ?? null}::text IS NULL OR h."status"::text = ${status ?? null})

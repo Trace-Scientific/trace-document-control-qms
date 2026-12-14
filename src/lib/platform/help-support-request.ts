@@ -41,7 +41,7 @@ export async function listOwnHelpSupportRequests(context: AuthorizationContext, 
 }
 
 export async function createHelpSupportRequest(
-  context: AuthorizationContext,
+  context: Pick<AuthorizationContext, "organizationId" | "userId">,
   input: {
     subject: string;
     description: string;
@@ -52,6 +52,7 @@ export async function createHelpSupportRequest(
     browserFamily?: string | null;
     correlationId?: string | null;
   },
+  invoice?: { id: string; customerAccountId: string; tx: Prisma.TransactionClient },
 ): Promise<HelpSupportRequestRecord> {
   const subject = input.subject.trim();
   const description = input.description.trim();
@@ -61,15 +62,23 @@ export async function createHelpSupportRequest(
   if (!HELP_SUPPORT_PRIORITIES.includes(input.priority)) throw new HelpSupportRequestValidationError("Unsupported support priority");
 
   const diagnostic = sanitizeHelpDiagnosticContext(input);
-  return db.$transaction(async (tx) => {
+  async function save(tx: Prisma.TransactionClient) {
+    if (invoice) {
+      const [authorizedInvoice] = await tx.$queryRaw<{ id: string }[]>`
+        SELECT "id" FROM "CommercialInvoice"
+        WHERE "id" = ${invoice.id}::uuid AND "customerAccountId" = ${invoice.customerAccountId}::uuid
+          AND "issuedAt" IS NOT NULL AND "status" IN ('ISSUED', 'VOIDED')
+      `;
+      if (!authorizedInvoice) throw new HelpSupportInvoiceUnavailable();
+    }
     const rows = await tx.$queryRaw<HelpSupportRequestRecord[]>(Prisma.sql`
       INSERT INTO "HelpSupportRequest" (
         "id","organizationId","submittedByUserId","subject","description","category","priority",
-        "applicationVersion","pageContext","browserFamily","correlationId"
+        "applicationVersion","pageContext","browserFamily","correlationId","billingInvoiceId"
       ) VALUES (
         gen_random_uuid(),${context.organizationId}::uuid,${context.userId}::uuid,
         ${subject},${description},${input.category},${input.priority},
-        ${diagnostic.applicationVersion},${diagnostic.pageContext},${diagnostic.browserFamily},${diagnostic.correlationId}
+        ${diagnostic.applicationVersion},${diagnostic.pageContext},${diagnostic.browserFamily},${diagnostic.correlationId},${invoice?.id ?? null}::uuid
       )
       RETURNING "id","status"::text AS "status","submittedAt"
     `);
@@ -89,11 +98,13 @@ export async function createHelpSupportRequest(
           pageContext: diagnostic.pageContext,
           applicationVersion: diagnostic.applicationVersion,
           correlationIdPresent: Boolean(diagnostic.correlationId),
+          ...(invoice ? { billingInvoiceId: invoice.id } : {}),
         },
       },
     });
     return row;
-  });
+  }
+  return invoice ? save(invoice.tx) : db.$transaction(save);
 }
 
 export class HelpSupportRequestValidationError extends Error {
@@ -102,3 +113,5 @@ export class HelpSupportRequestValidationError extends Error {
     this.name = "HelpSupportRequestValidationError";
   }
 }
+
+export class HelpSupportInvoiceUnavailable extends Error {}

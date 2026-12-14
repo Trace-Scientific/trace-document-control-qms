@@ -353,6 +353,55 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     await expect(db.$executeRaw`UPDATE "BillingSupportResolution" SET "message" = 'Changed' WHERE "requestId" = ${submitted.id}::uuid`).rejects.toThrow("append-only");
   });
 
+  it("attaches only tenant-authorized issued invoices to billing support requests", async () => {
+    await platformActor("invoice-support", ["platform.support.request"]);
+    await platformActor("invoice-support-billing", ["platform.support.request", "platform.subscription.read", "platform.organization.read"]);
+    const first = await customer();
+    const other = await customer();
+    const fixture = await service.createDraftInvoice(reviewer, { subscriptionId: first.subscriptionId, periodStartsAt: month(-2), reason });
+    const draft = await service.createDraftInvoice(reviewer, { subscriptionId: first.subscriptionId, periodStartsAt: month(-1), reason });
+    await service.transitionInvoice(reviewer, {
+      invoiceId: fixture.id, action: "ISSUE", expectedStatus: "DRAFT", dueAt: new Date(Date.now() + 864000000), reason,
+    });
+    const tenant = labActors.get(first.customerAccountId)!;
+    const colleague = await db.user.create({ data: {
+      organizationId: tenant.organizationId, email: `${randomUUID()}@example.invalid`,
+      firstName: "Synthetic", lastName: "No billing role", status: "ACTIVE",
+    } });
+    labActors.set(colleague.id, { organizationId: tenant.organizationId, userId: colleague.id });
+    const input = {
+      subject: "Payment instructions", description: "Please send available payment instructions.",
+      category: "BILLING", priority: "NORMAL", billingInvoiceId: fixture.id,
+    };
+    const submit = (actor: string, body = input, requestOrigin = origin) =>
+      submitHelpRequest(req("/api/help/support-requests", actor, body, "POST", requestOrigin));
+
+    expect((await submit(other.customerAccountId)).status).toBe(404);
+    expect((await submit(colleague.id)).status).toBe(404);
+    expect((await submit(first.customerAccountId, { ...input, billingInvoiceId: draft.id })).status).toBe(404);
+    expect((await submit(first.customerAccountId, { ...input, billingInvoiceId: randomUUID() })).status).toBe(404);
+    expect((await submit(first.customerAccountId, { ...input, category: "GENERAL" })).status).toBe(400);
+    expect((await submit(first.customerAccountId, input, "https://foreign.example.test")).status).toBe(403);
+
+    const submitted = await data<{ id: string }>(await submit(first.customerAccountId), 201);
+    const references = await db.$queryRaw<{ billingInvoiceId: string }[]>`
+      SELECT "billingInvoiceId" FROM "HelpSupportRequest" WHERE "organizationId" = ${tenant.organizationId}::uuid
+    `;
+    expect(references).toEqual([{ billingInvoiceId: fixture.id }]);
+    expect(await db.auditEvent.findFirst({ where: {
+      organizationId: tenant.organizationId, actorUserId: tenant.userId, entityId: submitted.id,
+    } })).toMatchObject({ metadata: { category: "BILLING", billingInvoiceId: fixture.id } });
+
+    const intake = "/api/platform/support/intake?status=OPEN";
+    type Intake = { id: string; billingInvoiceNumber: string | null };
+    const support = await data<Intake[]>(await readHelpIntake(req(intake, "invoice-support")), 200);
+    expect(support.find(item => item.id === submitted.id)?.billingInvoiceNumber).toBeNull();
+    const billing = await data<Intake[]>(await readHelpIntake(req(intake, "invoice-support-billing")), 200);
+    expect(billing.find(item => item.id === submitted.id)?.billingInvoiceNumber).toBe(fixture.invoiceNumber);
+    const resolved = await readHelpIntake(req(`/api/platform/support/intake?view=billing-customer&id=${submitted.id}`, "invoice-support-billing"));
+    expect(await data(resolved, 200)).toMatchObject({ id: first.customerAccountId });
+  });
+
   it("shows only the selected customer's current billing contacts to platform billing readers", async () => {
     const first = await customer();
     const second = await customer();

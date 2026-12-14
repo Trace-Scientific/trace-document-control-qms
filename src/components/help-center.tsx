@@ -38,6 +38,9 @@ export function HelpCenter() {
   const [pageContext, setPageContext] = useState("help");
   const [supportError, setSupportError] = useState<string | null>(null);
   const [supportNotice, setSupportNotice] = useState<string | null>(null);
+  const [supportInvoiceId, setSupportInvoiceId] = useState<string | null>(null);
+  const [supportInvoice, setSupportInvoice] = useState<{ id: string; number: string } | null>(null);
+  const [supportInvoiceError, setSupportInvoiceError] = useState(false);
   const [supportSubmitting, setSupportSubmitting] = useState(false);
   const [historyQuery, setHistoryQuery] = useState<{ requestId: string | null } | null>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
@@ -64,7 +67,10 @@ export function HelpCenter() {
       const requestId = params.get("request");
       const requestedTab = params.get("tab");
       if (requestId !== null || requestedTab === "history") openHistory(requestId);
-      else if (rawContext === "billing" && requestedTab === "support") setTab("support");
+      else if (rawContext === "billing" && requestedTab === "support") {
+        setTab("support");
+        setSupportInvoiceId(params.get("invoice"));
+      }
       if (initialQuery) setQuery(initialQuery);
       void loadArticles(initialQuery).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Help articles could not be loaded."));
       if (directArticle) void openArticle(directArticle).catch((reason: unknown) => {
@@ -126,8 +132,32 @@ export function HelpCenter() {
     return () => controller.abort();
   }, [tab, historyQuery]);
 
+  useEffect(() => {
+    if (supportInvoiceId === null) return;
+    const controller = new AbortController();
+    void fetch("/api/billing/invoices/" + encodeURIComponent(supportInvoiceId), { cache: "no-store", signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) throw new Error("Invoice unavailable");
+        const payload = await response.json() as { data?: { id: string; invoiceNumber: string } };
+        if (payload.data?.id !== supportInvoiceId || !payload.data.invoiceNumber) throw new Error("Invoice unavailable");
+        if (!controller.signal.aborted) setSupportInvoice({ id: payload.data.id, number: payload.data.invoiceNumber });
+      })
+      .catch(() => { if (!controller.signal.aborted) setSupportInvoiceError(true); });
+    return () => controller.abort();
+  }, [supportInvoiceId]);
+
+  function removeSupportInvoice() {
+    const url = new URL(window.location.href);
+    url.searchParams.delete("invoice");
+    window.history.replaceState(window.history.state, "", url);
+    setSupportInvoiceId(null);
+    setSupportInvoice(null);
+    setSupportInvoiceError(false);
+  }
+
   async function submitSupportRequest(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (supportSubmitting || (supportInvoiceId !== null && !supportInvoice)) return;
     setSupportSubmitting(true);
     setSupportNotice(null);
     setSupportError(null);
@@ -142,7 +172,8 @@ export function HelpCenter() {
         body: JSON.stringify({
           subject: String(form.get("subject") ?? ""),
           description: String(form.get("description") ?? ""),
-          category: String(form.get("category") ?? "GENERAL"),
+          category: supportInvoice ? "BILLING" : String(form.get("category") ?? "GENERAL"),
+          ...(supportInvoice ? { billingInvoiceId: supportInvoice.id } : {}),
           priority: String(form.get("priority") ?? "NORMAL"),
           pageContext,
           browserFamily,
@@ -157,6 +188,7 @@ export function HelpCenter() {
       if (!response.ok || typeof id !== "string" || !id) throw new Error("Support submission unconfirmed");
 
       formElement.reset();
+      if (supportInvoice) removeSupportInvoice();
       setSupportNotice(`Support request ${id.slice(0, 8)} submitted successfully.`);
       setSupportHistory(null);
     } catch {
@@ -282,16 +314,24 @@ export function HelpCenter() {
           <p className={styles.eyebrow}>SUPPORT REQUEST</p>
           <h2>Contact Trace QMS support</h2>
           <p className={styles.muted}>Describe the problem without including passwords, credentials, patient information, controlled document content, or other regulated record data.</p>
-          {pageContext === "billing" && <p className={styles.muted}>For an invoice question, include its invoice number. Keep card and bank details out of the request.</p>}
+          {pageContext === "billing" && <p className={styles.muted}>Keep card and bank details out of the request.</p>}
+          {supportInvoiceId !== null && <div className={styles.notice}>
+            {supportInvoice ? <p>Invoice {supportInvoice.number} will be included.</p>
+              : supportInvoiceError ? <p role="alert">This invoice reference is unavailable.</p> : <p role="status">Checking invoice reference…</p>}
+            <button className={styles.tab} type="button" disabled={supportSubmitting} onClick={() => {
+              removeSupportInvoice();
+              setSupportError(null);
+            }}>Remove invoice reference</button>
+          </div>}
           {supportError ? <div className={styles.notice} role="alert">{supportError}</div> : null}
           {supportNotice ? <div className={styles.notice} role="status">{supportNotice}</div> : null}
           <form className={styles.supportForm} onSubmit={submitSupportRequest}>
-            <label>Category<select name="category" defaultValue={pageContext === "billing" ? "BILLING" : "GENERAL"}><option value="GENERAL">General</option><option value="BILLING">Billing</option><option value="ACCESS">Access</option><option value="DOCUMENTS">Documents</option><option value="TRAINING">Training</option><option value="QUALITY">Quality</option><option value="LABORATORY">Laboratory</option><option value="REPORTING">Reporting</option><option value="TECHNICAL">Technical</option></select></label>
+            <label>Category<select name="category" disabled={supportInvoiceId !== null} defaultValue={pageContext === "billing" ? "BILLING" : "GENERAL"}><option value="GENERAL">General</option><option value="BILLING">Billing</option><option value="ACCESS">Access</option><option value="DOCUMENTS">Documents</option><option value="TRAINING">Training</option><option value="QUALITY">Quality</option><option value="LABORATORY">Laboratory</option><option value="REPORTING">Reporting</option><option value="TECHNICAL">Technical</option></select></label>
             <label>Priority<select name="priority" defaultValue="NORMAL"><option value="LOW">Low</option><option value="NORMAL">Normal</option><option value="HIGH">High</option></select></label>
             <label>Subject<input name="subject" required minLength={3} maxLength={200} /></label>
             <label>Description<textarea name="description" required minLength={10} maxLength={4000} rows={8} /></label>
             <p className={styles.meta}>Safe diagnostic context included automatically: current QMS workspace and browser family only.</p>
-            <button type="submit" disabled={supportSubmitting}>{supportSubmitting ? "Submitting…" : "Submit support request"}</button>
+            <button type="submit" disabled={supportSubmitting || (supportInvoiceId !== null && !supportInvoice)}>{supportSubmitting ? "Submitting…" : "Submit support request"}</button>
           </form>
         </section>
       ) : null}
