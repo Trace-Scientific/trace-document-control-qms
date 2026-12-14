@@ -534,6 +534,7 @@ export class SubscriptionCatalogService {
       FROM balances
       WHERE true
         ${aging || outstanding ? Prisma.sql`AND "remainingCents" > 0` : Prisma.empty}
+        ${aging?.bucket === "OVERDUE" ? Prisma.sql`AND days > 0` : Prisma.empty}
         ${bucket && bucket.min !== null ? Prisma.sql`AND days >= ${bucket.min}` : Prisma.empty}
         ${bucket && bucket.max !== null ? Prisma.sql`AND days <= ${bucket.max}` : Prisma.empty}
       ORDER BY ${sort === "DUE_ASC" ? Prisma.sql`"dueAt" ASC NULLS LAST,` : Prisma.empty} invoice_order DESC LIMIT ${limit + 1} OFFSET ${offset}

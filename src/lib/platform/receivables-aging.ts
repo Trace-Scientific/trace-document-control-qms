@@ -21,7 +21,7 @@ export const receivablesAgingColumns = [
   ["totalCents", "Total outstanding", "TOTAL"] as const,
 ];
 
-export type ReceivablesInvoiceBucket = ClientAgingBucket | "TOTAL";
+export type ReceivablesInvoiceBucket = ClientAgingBucket | "TOTAL" | "OVERDUE";
 export type ReceivablesInvoiceFilter = {
   customerAccountId: string;
   currency: string;

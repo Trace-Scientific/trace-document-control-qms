@@ -41,7 +41,7 @@ export async function GET(request: NextRequest) {
       dueStart: utcDate.optional(),
       dueEnd: utcDate.optional(),
       sort: z.literal("DUE_ASC").optional(),
-      bucket: z.enum(receivablesAgingColumns.map(([, , key]) => key)).optional(),
+      bucket: z.enum([...receivablesAgingColumns.map(([, , key]) => key), "OVERDUE"] as const).optional(),
       currency: z.string().regex(/^[A-Z]{3}$/).optional(),
     }).refine(({ bucket, currency, customerAccountId }) => (!bucket || currency !== undefined) && (!currency || customerAccountId !== undefined))
       .refine(({ format, offset }) => format === undefined || offset === undefined)

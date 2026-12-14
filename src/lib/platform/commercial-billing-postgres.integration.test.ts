@@ -2263,7 +2263,27 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const beforeReversal = await customerOutstanding();
     expect(beforeReversal.rows).toHaveLength(cases.length - 1);
     expect(beforeReversal.rows.map(row => row.id)).not.toContain(recentlyOverdue);
+    const overdueQuery = scope + "&agingBucket=OVERDUE";
+    const paidOverdueRows = await data<RegisterRow[]>(await register(overdueQuery), 200);
+    expect(paidOverdueRows.map(({ id }) => id)).toEqual(cases.filter(({ age }) => age > 1).toReversed().map(({ id }) => id));
     await service.reverseInvoiceCredit(reviewer, { creditId: credit.id, reason });
+    const overdueRows = await data<(RegisterRow & { invoiceNumber: string })[]>(await register(overdueQuery), 200);
+    expect(overdueRows.map(({ id }) => id)).toEqual(cases.filter(({ age }) => age > 0).toReversed().map(({ id }) => id));
+    const [customerSummary] = await service.customerBillingSummary(reviewer, customerAccountId);
+    const remainingTotal = (rows: RegisterRow[]) =>
+      String(rows.reduce((sum, row) => sum + row.baseAmountCents - row.paidCents - row.creditCents, 0));
+    expect(remainingTotal(overdueRows)).toBe(customerSummary.overdueCents);
+    expect(remainingTotal(await bucketRows("TOTAL"))).toBe(customerSummary.outstandingCents);
+    expect((await register(overdueQuery + "&format=csv", "customer-viewer")).status).toBe(403);
+    expect((await register("agingBucket=OVERDUE")).status).toBe(422);
+    const overdueExport = await register(overdueQuery + "&format=csv");
+    expect(overdueExport.status).toBe(200);
+    const overdueCsv = await overdueExport.text();
+    expect(exportedNumbers(overdueCsv)).toEqual(overdueRows.map(row => `"${row.invoiceNumber}"`));
+    expect(await db.$queryRaw`
+      SELECT "metadata"->'aging' AS aging FROM "PlatformAuditEvent" WHERE "action" = 'invoice.register.exported'
+        AND "metadata"->>'sha256' = ${createHash("sha256").update(overdueCsv).digest("hex")}
+    `).toEqual([{ aging: { bucket: "OVERDUE", currency: "USD" } }]);
     const afterReversal = await customerOutstanding();
     expect(afterReversal.rows).toHaveLength(cases.length);
     expect(afterReversal.rows).toContainEqual(expect.objectContaining({ id: recentlyOverdue, remainingCents: "10000" }));

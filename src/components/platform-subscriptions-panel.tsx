@@ -864,7 +864,8 @@ function BillingSchedulePreview({ item, canCreate, onOpenInvoice }: {
 
 type InvoiceRegisterRow = {id:string;invoiceNumber:string;customerName:string;customerCode:string;subscriptionId:string;periodStartsAt:string;periodEndsAt:string;currency:string;baseAmountCents:number;status:string;createdAt:string;issuedAt:string|null;dueAt:string|null;voidedAt:string|null;replacesInvoiceNumber:string|null;paidCents:number;creditCents:number;isOverdue:boolean;voidDisposition:InvoiceVoidDisposition};
 
-type AgingSelection = ReceivablesInvoiceFilter & { customerName: string };
+type AgingSelection = ReceivablesInvoiceFilter & { customerName: string; fromBillingSummary?: true };
+type BillingSummarySelection = { aging: AgingSelection } | { upcoming: UpcomingSelection };
 
 type UpcomingSelection = {
   customerAccountId: string;
@@ -883,7 +884,7 @@ function PlatformReceivablesWorkspace({ canManage, customers, focusedCustomerId,
 }) {
   const [selection, setSelection] = useState<{
     visit: number;
-    filter: { aging: AgingSelection } | { upcoming: UpcomingSelection };
+    filter: BillingSummarySelection;
   } | null>(null);
   const origin = useRef<HTMLButtonElement | null>(null);
   function openRegister(filter: NonNullable<typeof selection>["filter"], button: HTMLButtonElement) {
@@ -898,7 +899,7 @@ function PlatformReceivablesWorkspace({ canManage, customers, focusedCustomerId,
   const current = scheduleInvoice ? undefined : selection?.filter;
   return <>
     <CustomerBillingDashboard customers={customers} focusedCustomerId={focusedCustomerId}
-      onSelect={(upcoming, button) => openRegister({ upcoming }, button)} />
+      onSelect={openRegister} />
     <AccountsReceivableAgingReport focusedCustomerId={focusedCustomerId}
       onSelect={(aging, button) => openRegister({ aging }, button)} />
     <CommercialInvoiceRegister
@@ -1042,13 +1043,14 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
     }
   }
 
-  const agingLabel = aging && receivablesAgingColumns.find(([, , bucket]) => bucket === aging.bucket)?.[1];
+  const agingLabel = aging?.bucket === "OVERDUE" ? "Overdue balance"
+    : aging && receivablesAgingColumns.find(([, , bucket]) => bucket === aging.bucket)?.[1];
   return <details open={aging || invoiceId || upcoming ? true : undefined}>
     <summary ref={registerSummary} tabIndex={aging || invoiceId || upcoming ? -1 : undefined}>Invoice register</summary>
     {invoiceId ? onBackToSchedule && <button type="button" onClick={onBackToSchedule}>Back to billing schedule</button> : aging ? <div>
       <p><strong>{aging.customerName}</strong> · {aging.currency} · {agingLabel}</p>
       <p>Showing outstanding invoices at the time of retrieval.</p>
-      <button type="button" onClick={onClearAging}>Clear aging filter</button>
+      <button type="button" onClick={onClearAging}>{aging.fromBillingSummary ? "Back to billing summary" : "Clear aging filter"}</button>
     </div> : upcoming ? <div>
       <p><strong>{upcoming.customerName}</strong> · {upcoming.currency}. Balances reflect the time of retrieval.</p>
       <button type="button" onClick={onBackToSummary}>Back to billing summary</button>
@@ -1381,7 +1383,7 @@ type CustomerBillingTotal = {currency:string;invoiceCount:string;invoicedCents:s
 function CustomerBillingDashboard({ customers, focusedCustomerId, onSelect }: {
   customers: Array<{ id: string; displayName: string; accountCode: string }>;
   focusedCustomerId?: string;
-  onSelect: (upcoming: UpcomingSelection, button: HTMLButtonElement) => void;
+  onSelect: (selection: BillingSummarySelection, button: HTMLButtonElement) => void;
 }) {
   const [selected,setSelected]=useState(focusedCustomerId ?? "");
   const [summary,setSummary]=useState<{customerId:string;rows:CustomerBillingTotal[];asOf:string}|null>(null);
@@ -1418,29 +1420,40 @@ function CustomerBillingDashboard({ customers, focusedCustomerId, onSelect }: {
     {summary&&summary.customerId===selected&&<div>
       <p>Retrieved {new Date(summary.asOf).toLocaleString()}. Refresh after recording billing changes.</p>
       {summary.rows.length===0&&<p>No issued invoices for this customer.</p>}
-      {summary.rows.map(total=><div key={total.currency}>
-        <h5>{total.currency}</h5>
-        <dl>
-          <dt>Issued invoices</dt><dd>{total.invoiceCount}</dd>
-          <dt>Total invoiced</dt><dd>{formatTotal(total.currency,total.invoicedCents)}</dd>
-          <dt>Net payments received</dt><dd>{formatTotal(total.currency,total.paidCents)}</dd>
-          <dt>Net credits applied</dt><dd>{formatTotal(total.currency,total.creditCents)}</dd>
-          <dt>Outstanding balance</dt><dd>{formatTotal(total.currency,total.outstandingCents)}</dd>
-          <dt>Due in the next 30 days (UTC)</dt>
-          <dd>{BigInt(total.dueSoonCents) > 0n ? <button type="button"
-            aria-label={`View invoices due in the next 30 days for ${formatTotal(total.currency, total.dueSoonCents)}`}
-            onClick={event => onSelect({
-              customerAccountId: summary.customerId,
-              customerName: customers.find(customer => customer.id === summary.customerId)?.displayName ?? "Selected customer",
-              currency: total.currency,
-              ...upcomingInvoiceDates(new Date(summary.asOf)),
-            }, event.currentTarget)}>
-            {formatTotal(total.currency, total.dueSoonCents)}
-          </button> : formatTotal(total.currency, total.dueSoonCents)}</dd>
-          <dt>Overdue balance</dt><dd>{formatTotal(total.currency,total.overdueCents)}</dd>
-          <dt>Overdue invoices</dt><dd>{total.overdueCount}</dd>
-        </dl>
-      </div>)}
+      {summary.rows.map(total => {
+        const account = {
+          customerAccountId: summary.customerId,
+          customerName: customers.find(customer => customer.id === summary.customerId)?.displayName ?? "Selected customer",
+          currency: total.currency,
+        };
+        function balanceLink(cents: string, label: string, selection: BillingSummarySelection) {
+          const amount = formatTotal(total.currency, cents);
+          return BigInt(cents) > 0n ? <button type="button" aria-label={`${label} for ${amount}`}
+            onClick={event => onSelect(selection, event.currentTarget)}>{amount}</button> : amount;
+        }
+        return <div key={total.currency}>
+          <h5>{total.currency}</h5>
+          <dl>
+            <dt>Issued invoices</dt><dd>{total.invoiceCount}</dd>
+            <dt>Total invoiced</dt><dd>{formatTotal(total.currency,total.invoicedCents)}</dd>
+            <dt>Net payments received</dt><dd>{formatTotal(total.currency,total.paidCents)}</dd>
+            <dt>Net credits applied</dt><dd>{formatTotal(total.currency,total.creditCents)}</dd>
+            <dt>Outstanding balance</dt>
+            <dd>{balanceLink(total.outstandingCents, "View outstanding invoices", {
+              aging: { ...account, bucket: "TOTAL", fromBillingSummary: true },
+            })}</dd>
+            <dt>Due in the next 30 days (UTC)</dt>
+            <dd>{balanceLink(total.dueSoonCents, "View invoices due in the next 30 days", {
+              upcoming: { ...account, ...upcomingInvoiceDates(new Date(summary.asOf)) },
+            })}</dd>
+            <dt>Overdue balance</dt>
+            <dd>{balanceLink(total.overdueCents, "View overdue invoices", {
+              aging: { ...account, bucket: "OVERDUE", fromBillingSummary: true },
+            })}</dd>
+            <dt>Overdue invoices</dt><dd>{total.overdueCount}</dd>
+          </dl>
+        </div>;
+      })}
     </div>}
   </section>;
 }
