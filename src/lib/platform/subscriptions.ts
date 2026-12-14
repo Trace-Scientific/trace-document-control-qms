@@ -126,6 +126,7 @@ type InvoiceRegisterFilters = {
   status?: "DRAFT" | "ISSUED" | "VOIDED" | "OUTSTANDING";
   dueStart?: string;
   dueEnd?: string;
+  sort?: "DUE_ASC";
   aging?: Pick<ReceivablesInvoiceFilter, "currency" | "bucket">;
 };
 
@@ -471,6 +472,7 @@ export class SubscriptionCatalogService {
           aging: filters.aging ?? null,
           ...(filters.dueStart ? { dueStart: filters.dueStart } : {}),
           ...(filters.dueEnd ? { dueEnd: filters.dueEnd } : {}),
+          ...(filters.sort ? { sort: filters.sort } : {}),
           searched: Boolean(filters.search),
           rowCount: rows.length,
           sha256: createHash("sha256").update(csv).digest("hex"),
@@ -481,7 +483,7 @@ export class SubscriptionCatalogService {
 
   private async readInvoiceRegister(
     client: Pick<Prisma.TransactionClient, "$queryRaw">,
-    { search, customerAccountId, subscriptionId, invoiceId, status, aging, dueStart, dueEnd }: InvoiceRegisterFilters,
+    { search, customerAccountId, subscriptionId, invoiceId, status, aging, dueStart, dueEnd, sort }: InvoiceRegisterFilters,
     offset: number,
     limit: number,
     includeVoidDisposition = true,
@@ -528,7 +530,7 @@ export class SubscriptionCatalogService {
         ${aging || outstanding ? Prisma.sql`AND "remainingCents" > 0` : Prisma.empty}
         ${bucket && bucket.min !== null ? Prisma.sql`AND days >= ${bucket.min}` : Prisma.empty}
         ${bucket && bucket.max !== null ? Prisma.sql`AND days <= ${bucket.max}` : Prisma.empty}
-      ORDER BY invoice_order DESC LIMIT ${limit + 1} OFFSET ${offset}
+      ORDER BY ${sort === "DUE_ASC" ? Prisma.sql`"dueAt" ASC NULLS LAST,` : Prisma.empty} invoice_order DESC LIMIT ${limit + 1} OFFSET ${offset}
     `);
   }
 

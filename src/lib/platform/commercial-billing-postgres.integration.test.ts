@@ -2216,6 +2216,29 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       sha256: createHash("sha256").update(dueCsv).digest("hex"),
     }) }]);
 
+    const sortedQuery = dueWindow + "&status=ISSUED&sort=DUE_ASC";
+    const sorted = await data<{ id: string; invoiceNumber: string }[]>(await register(sortedQuery), 200);
+    expect(sorted.map(row => row.id)).toEqual([cases[3].id, cases[2].id]);
+    const sortedCsv = await register(sortedQuery + "&format=csv");
+    expect(sortedCsv.status).toBe(200);
+    const sortedExport = await sortedCsv.text();
+    const exportedNumbers = (csv: string) => csv.trimEnd().split("\r\n").slice(1).map(row => row.split(",")[0]);
+    expect(exportedNumbers(sortedExport)).toEqual(sorted.map(row => `"${row.invoiceNumber}"`));
+    expect(await db.$queryRaw`
+      SELECT "metadata"->>'sort' AS sort FROM "PlatformAuditEvent" WHERE "action" = 'invoice.register.exported'
+        AND "metadata"->>'sha256' = ${createHash("sha256").update(sortedExport).digest("hex")}
+    `).toEqual([{ sort: "DUE_ASC" }]);
+
+    const clientSortQuery = `sort=DUE_ASC&dueStart=${utcDays.start}&dueEnd=${utcDays.end}`;
+    const clientSorted = await data<{ rows: { id: string }[] }>(
+      await clientHistory(req("/history?" + clientSortQuery, customerAccountId)), 200,
+    );
+    expect(clientSorted.rows.map(row => row.id)).toEqual(sorted.map(row => row.id));
+    const clientSortedCsv = await exportBillingHistory(req("/history/export?" + clientSortQuery, customerAccountId));
+    expect(clientSortedCsv.status).toBe(200);
+    expect(exportedNumbers(await clientSortedCsv.text())).toEqual(sorted.map(row => `"${row.invoiceNumber}"`));
+    expect((await register("sort=UNKNOWN")).status).toBe(422);
+
     const customerOutstanding = () => clientHistory(req("/history?status=OUTSTANDING", customerAccountId))
       .then(response => data<{ rows: { id: string }[] }>(response, 200));
     const beforeReversal = await customerOutstanding();

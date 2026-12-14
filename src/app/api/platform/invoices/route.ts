@@ -40,6 +40,7 @@ export async function GET(request: NextRequest) {
       status: z.enum(["DRAFT", "ISSUED", "VOIDED", "OUTSTANDING"]).optional(),
       dueStart: utcDate.optional(),
       dueEnd: utcDate.optional(),
+      sort: z.literal("DUE_ASC").optional(),
       bucket: z.enum(receivablesAgingColumns.map(([, , key]) => key)).optional(),
       currency: z.string().regex(/^[A-Z]{3}$/).optional(),
     }).refine(({ bucket, currency, customerAccountId }) => (!bucket && !currency) || (bucket && currency && customerAccountId))
@@ -55,6 +56,7 @@ export async function GET(request: NextRequest) {
         status: params.get("status") ?? undefined,
         dueStart: params.get("dueStart") ?? undefined,
         dueEnd: params.get("dueEnd") ?? undefined,
+        sort: params.get("sort") ?? undefined,
         bucket: params.get("agingBucket") ?? undefined,
         currency: params.get("currency") ?? undefined,
       });

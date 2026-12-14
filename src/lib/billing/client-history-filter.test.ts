@@ -36,6 +36,12 @@ describe("customer history filters",()=>{
    expect(historyInput.safeParse(filters).success).toBe(false);
    expect(historyExportInput.safeParse(filters).success).toBe(false);
  });
+ it("allows due-date sorting only for invoices", () => {
+   expect(historyExportInput.parse({ sort: "DUE_ASC" })).toEqual({ kind: "INVOICES", sort: "DUE_ASC" });
+   expect(historyInput.safeParse({ kind: "CREDITS", sort: "DUE_ASC" }).success).toBe(false);
+   expect(historyExportInput.safeParse({ kind: "PAYMENTS", sort: "DUE_ASC" }).success).toBe(false);
+   expect(historyInput.safeParse({ sort: "UNKNOWN" }).success).toBe(false);
+ });
  it("rejects a reversal filter on invoice history", () =>
    expect(historyInput.safeParse({ kind: "INVOICES", status: "REVERSED" }).success).toBe(false));
  it("accepts a currency and a supported invoice aging range", () =>

@@ -900,7 +900,7 @@ function PlatformReceivablesWorkspace({ canManage, focusedCustomerId, scheduleIn
   </>;
 }
 
-const emptyRegisterFilters = { search: "", status: "", dueStart: "", dueEnd: "" };
+const emptyRegisterFilters = { search: "", status: "", dueStart: "", dueEnd: "", sort: "" };
 type RegisterFilters = typeof emptyRegisterFilters;
 
 export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging, invoiceId, onBackToSchedule, onClearAging }: {
@@ -940,6 +940,7 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
     if (!invoiceId && !aging) {
       if (queryFilters.dueStart) query.set("dueStart", queryFilters.dueStart);
       if (queryFilters.dueEnd) query.set("dueEnd", queryFilters.dueEnd);
+      if (queryFilters.sort) query.set("sort", queryFilters.sort);
     }
     if (aging) {
       query.set("currency", aging.currency);
@@ -1047,18 +1048,22 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
       {!invoiceId && !aging && <>
         <button type="button" disabled={busy} onClick={() => {
           const { start, end } = upcomingInvoiceDates();
-          const next = { ...filters, search: filters.search.trim(), status: "OUTSTANDING", dueStart: start, dueEnd: end };
+          const next = { ...filters, search: filters.search.trim(), status: "OUTSTANDING", dueStart: start, dueEnd: end, sort: "DUE_ASC" };
           setFilters(next);
           setDateError("");
           void load(next, 0);
         }}>Invoices due in the next 30 days</button>
         <details className="workspace-disclosure">
-          <summary>Payment due dates{loaded && applied.dueStart && ` · From ${applied.dueStart}`}{loaded && applied.dueEnd && ` · Through ${applied.dueEnd}`}</summary>
+          <summary>Payment due dates{loaded && applied.sort && " · Soonest due"}{loaded && applied.dueStart && ` · From ${applied.dueStart}`}{loaded && applied.dueEnd && ` · Through ${applied.dueEnd}`}</summary>
           <div className="workspace-disclosure-content">
             <label>Due from (UTC) <input type="date" max="9999-12-31" value={filters.dueStart}
               onChange={event => { setFilters({ ...filters, dueStart: event.target.value }); setDateError(""); }} /></label>
             <label>Due through (UTC) <input type="date" max="9999-12-31" value={filters.dueEnd}
               onChange={event => { setFilters({ ...filters, dueEnd: event.target.value }); setDateError(""); }} /></label>
+            <label>Sort invoices <select value={filters.sort} onChange={event => setFilters({ ...filters, sort: event.target.value })}>
+              <option value="">Newest invoice number</option>
+              <option value="DUE_ASC">Soonest due</option>
+            </select></label>
             {dateError && <p role="alert">{dateError}</p>}
           </div>
         </details>

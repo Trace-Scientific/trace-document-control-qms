@@ -17,11 +17,12 @@ export const historyExportInput = z.object({
  end: utcDate.optional(),
  dueStart: utcDate.optional(),
  dueEnd: utcDate.optional(),
+ sort: z.literal("DUE_ASC").optional(),
 }).strict()
  .refine(v => {
    const activityStatus = v.status === "RECORDED" || v.status === "REVERSED";
-   return v.kind === "INVOICES" ? !activityStatus : !v.agingBucket && !v.dueStart && !v.dueEnd && (!v.status || activityStatus);
- }, { message: "A status, due date, or aging filter is unavailable for this transaction type" })
+   return v.kind === "INVOICES" ? !activityStatus : !v.agingBucket && !v.dueStart && !v.dueEnd && !v.sort && (!v.status || activityStatus);
+ }, { message: "A status, due date, aging filter, or sort is unavailable for this transaction type" })
  .refine(v => !v.agingBucket || Boolean(v.currency), { message: "Aging filter requires a currency" })
  .refine(v => !v.start || !v.end || v.start <= v.end, { message: "End date must be on or after start date" })
  .refine(v => !v.dueStart || !v.dueEnd || v.dueStart <= v.dueEnd, { message: "Due end date must be on or after due start date" });
@@ -121,7 +122,7 @@ export async function readClientBillingHistory(
  ("status"='ISSUED' AND remaining>0 AND days>0) AS overdue
  FROM balances ${outstandingFilter} ${agingFilter})
  SELECT * FROM classified ${statusFilter}
- ORDER BY "issuedAt" DESC,"id" DESC LIMIT ${limit + 1} OFFSET ${offset}
+ ORDER BY ${v.sort === "DUE_ASC" ? Prisma.sql`"dueAt" ASC NULLS LAST,` : Prisma.empty} "issuedAt" DESC,"id" DESC LIMIT ${limit + 1} OFFSET ${offset}
  `);
  return {kind:v.kind,page:v.page,rows:rows.slice(0,limit),hasMore:rows.length>limit};
 }

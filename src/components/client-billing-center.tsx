@@ -32,9 +32,10 @@ const activityStatuses = [["RECORDED", "Recorded"], ["REVERSED", "Reversed"]] as
 type HistoryScope = { currency: string; agingBucket?: ClientAgingBucket };
 type HistoryDates = { basis: "transaction" | "due"; start: string; end: string };
 const emptyDates: HistoryDates = { basis: "transaction", start: "", end: "" };
+type InvoiceSort = "" | "DUE_ASC";
 type ActivityOrigin =
  | { section: "statements"; trigger: HTMLButtonElement }
- | { section: "history"; kind: Kind; page: number; number: string; status: string; dates: typeof emptyDates; scope: HistoryScope | null };
+ | { section: "history"; kind: Kind; page: number; number: string; status: string; dates: typeof emptyDates; sort: InvoiceSort; scope: HistoryScope | null };
 async function read<T>(url:string,signal:AbortSignal):Promise<T>{const response=await fetch(url,{cache:"no-store",signal});if(!response.ok)throw new Error(response.status===403?"Billing access denied":response.status===401?"Sign in to view billing":"Unable to load billing information");return (await response.json()).data as T;}
 export function ClientBillingCenter({ permissions }: { permissions: readonly ClientBillingPermission[] }) {
  const canRead = permissions.includes("billing.read");
@@ -63,6 +64,7 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
  const [numberDraft,setNumberDraft]=useState("");
  const [number,setNumber]=useState("");
  const [status,setStatus]=useState("");
+ const [invoiceSort, setInvoiceSort] = useState<InvoiceSort>("");
  const [dates, setDates] = useState(emptyDates);
  const [draftDates, setDraftDates] = useState(emptyDates);
  const [dateError, setDateError] = useState("");
@@ -100,6 +102,7 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
  if (historyScope) params.set("currency", historyScope.currency);
  if (status) params.set("status", status);
  if (kind === "INVOICES") {
+   if (invoiceSort) params.set("sort", invoiceSort);
    if (historyScope?.agingBucket) params.set("agingBucket", historyScope.agingBucket);
  }
  const historyFilterQuery = params.toString();
@@ -168,6 +171,7 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
    setNumber(activityOrigin.number);
    setNumberDraft(activityOrigin.number);
    setStatus(activityOrigin.status);
+   setInvoiceSort(activityOrigin.sort);
    setDates(activityOrigin.dates);
    setDraftDates(activityOrigin.dates);
    setDateError("");
@@ -185,6 +189,7 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
      if (kind === "INVOICES" || nextKind === "INVOICES") setStatus("");
      if (historyScope?.agingBucket) setHistoryScope({ currency: historyScope.currency });
      if (nextKind !== "INVOICES") {
+       setInvoiceSort("");
        if (dates.basis === "due") {
          setDates(emptyDates);
          setDraftDates(emptyDates);
@@ -196,17 +201,17 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
    setPage(nextPage);
  }
  function showInvoiceActivity(
-   nextKind: Kind, nextNumber: string, nextStatus = "", nextScope: HistoryScope | null = null, nextDates = emptyDates,
+   nextKind: Kind, nextNumber: string, nextStatus = "", nextScope: HistoryScope | null = null, nextDates = emptyDates, nextSort: InvoiceSort = "",
  ) {
    const scopeChanged = nextScope?.currency !== historyScope?.currency || nextScope?.agingBucket !== historyScope?.agingBucket;
    const historyChanged = kind !== nextKind || status !== nextStatus || page !== 1
-     || number !== nextNumber || scopeChanged
+     || number !== nextNumber || scopeChanged || invoiceSort !== nextSort
      || dates.basis !== nextDates.basis || dates.start !== nextDates.start || dates.end !== nextDates.end;
    if (selectedInvoice && !activityOrigin) {
      if (section === "statements" && invoiceOrigin.current) {
        setActivityOrigin({ section: "statements", trigger: invoiceOrigin.current });
      } else if (section === "history" && historyChanged) {
-       setActivityOrigin({ section: "history", kind, page, number, status, dates, scope: historyScope });
+       setActivityOrigin({ section: "history", kind, page, number, status, dates, sort: invoiceSort, scope: historyScope });
      }
    }
    if (historyChanged) {
@@ -218,6 +223,7 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
    setDateError("");
    setKind(nextKind);
    setStatus(nextStatus);
+   setInvoiceSort(nextSort);
    if (scopeChanged) setHistoryScope(nextScope);
    setPage(1);
    setNumber(nextNumber);
@@ -246,7 +252,7 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
  const dateLabel = dates.start && dates.end ? `${dueDatesApplied ? "Due " : ""}${dates.start} to ${dates.end} (UTC)`
    : dates.start ? `${dueDatesApplied ? "Due from" : "From"} ${dates.start} (UTC)`
      : dates.end ? `${dueDatesApplied ? "Due through" : "Through"} ${dates.end} (UTC)` : "";
- const hasFilters = Boolean(number || status || historyScope || dateLabel);
+ const hasFilters = Boolean(number || status || historyScope || dateLabel || invoiceSort);
  const documentKind = isInvoiceHistory ? "invoice" : kind === "PAYMENTS" ? "receipt" : "credit";
  const documentLabel = isInvoiceHistory ? "Invoice file" : kind === "PAYMENTS" ? "Receipt" : "Credit memo";
  const availableSections = sections.filter(([value]) => value === "settings" ? canOpenSettings : canRead);
@@ -293,7 +299,7 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
       {balances?.some(balance => Number(balance.outstandingCents) > 0) &&
         <button type="button" onClick={() => {
           setActivityOrigin(null);
-          showInvoiceActivity("INVOICES", "", "OUTSTANDING", null, { basis: "due", ...upcomingInvoiceDates() });
+          showInvoiceActivity("INVOICES", "", "OUTSTANDING", null, { basis: "due", ...upcomingInvoiceDates() }, "DUE_ASC");
         }}>Invoices due in the next 30 days</button>}
       {balances && balancesObservedAt && <p>Balances retrieved <time dateTime={balancesObservedAt}>
         {new Date(balancesObservedAt).toLocaleString(undefined, { timeZone: "UTC" })} UTC
@@ -390,6 +396,7 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
               setHistoryError("");
               setNumber("");
               setStatus("");
+              setInvoiceSort("");
               setHistoryScope(null);
               setDates(emptyDates);
               setPage(1);
@@ -398,7 +405,7 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
           }}>Clear filters</button>}
         </form>
         <details className="workspace-disclosure">
-          <summary>Filters{historyScope && ` · ${historyScope.currency}`}{activeStatus && ` · ${activeStatus}`}{dateLabel && ` · ${dateLabel}`}</summary>
+          <summary>Filters{historyScope && ` · ${historyScope.currency}`}{activeStatus && ` · ${activeStatus}`}{dateLabel && ` · ${dateLabel}`}{invoiceSort && " · Soonest due"}</summary>
           <div className="workspace-disclosure-content">
             {(historyCurrencies.length > 0 || historyScope) && <label>Currency <select value={historyScope?.currency ?? ""} onChange={event => {
               const currency = event.target.value;
@@ -423,6 +430,15 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
               {isInvoiceHistory && <option value="OUTSTANDING">Outstanding</option>}
               {statusOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select></label>
+            {isInvoiceHistory && <label>Sort invoices <select value={invoiceSort} onChange={event => {
+              setHistory(null);
+              setHistoryError("");
+              setInvoiceSort(event.target.value === "DUE_ASC" ? "DUE_ASC" : "");
+              setPage(1);
+            }}>
+              <option value="">Newest issued</option>
+              <option value="DUE_ASC">Soonest due</option>
+            </select></label>}
             <form onSubmit={event => {
               event.preventDefault();
               if (draftDates.start && draftDates.end && draftDates.start > draftDates.end) {
