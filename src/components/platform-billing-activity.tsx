@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { BillingSettlementHistoryRow, BillingSettlementTotals } from "@/lib/billing/client-history";
-import { formatReceivablesAmount } from "@/lib/platform/receivables-aging";
+import { BillingSettlementTotalsTable } from "./billing-settlement-totals-table";
 import { downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
 import { date, money } from "./client-billing-format";
 
@@ -150,21 +150,7 @@ export function PlatformBillingActivity({ customerAccountId, onOpenInvoice }: {
     </p>
     {error && <button type="button" onClick={() => load(request.query, request.page)}>Retry activity</button>}
     {result && activity && <>
-      {result.totals.length > 0 && <div className="table-wrap">
-        <table>
-          <caption>Totals for all matches</caption>
-          <thead><tr><th scope="col">Currency</th><th scope="col">Transactions</th>
-            <th scope="col">Original amount</th><th scope="col">Reversed amount</th><th scope="col">Net amount</th>
-          </tr></thead>
-          <tbody>{result.totals.map(total => <tr key={total.currency}>
-            <th scope="row">{total.currency}</th>
-            <td>{BigInt(total.transactionCount).toLocaleString()}</td>
-            <td>{formatReceivablesAmount(total.originalCents)}</td>
-            <td>{formatReceivablesAmount(total.reversedCents)}</td>
-            <td>{formatReceivablesAmount(total.netCents)}</td>
-          </tr>)}</tbody>
-        </table>
-      </div>}
+      <BillingSettlementTotalsTable totals={result.totals} />
       {activity.rows.length > 0 && <div className="table-wrap">
         <table>
           <thead><tr><th scope="col">Invoice</th><th scope="col">{activity.kind === "PAYMENTS" ? "Received" : "Applied"} (UTC)</th>

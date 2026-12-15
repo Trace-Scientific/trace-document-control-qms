@@ -66,7 +66,13 @@ export type ClientInvoiceHistoryRow = {
 
 export async function getClientBillingHistory(request: NextRequest, input: z.infer<typeof historyInput>) {
  const query = historyInput.parse(input);
- return withClientBillingScope(request, "billing.read", (tx, scope) => readClientBillingHistory(tx, scope.customerAccountId, query));
+ return withClientBillingScope(request, "billing.read", async (tx, scope) => {
+   if (query.kind === "INVOICES") return readClientBillingHistory(tx, scope.customerAccountId, query);
+   const filters = { ...query, kind: query.kind };
+   const history = await readBillingSettlementHistory(tx, scope.customerAccountId, filters, "page");
+   const totals = await summarizeBillingSettlementHistory(tx, scope.customerAccountId, filters);
+   return { ...history, totals };
+ });
 }
 
 type SettlementHistoryQuery = Pick<z.infer<typeof historyInput>, "invoiceId" | "number" | "currency" | "status" | "start" | "end" | "page"> &

@@ -2,6 +2,8 @@
 import {useEffect,useRef,useState} from "react";
 import {ClientSubscriptionPanel,ClientPaymentPanel} from "./client-billing-details";
 import { ClientStatementPanel } from "./client-statement-panel";
+import type { BillingSettlementTotals } from "@/lib/billing/client-history";
+import { BillingSettlementTotalsTable } from "./billing-settlement-totals-table";
 import { ClientInvoiceDetail } from "./client-invoice-detail";
 import { date, invoiceStatuses, money, upcomingInvoiceDates } from "./client-billing-format";
 import {ClientBillingContacts} from "./client-billing-contacts";
@@ -23,7 +25,7 @@ const billingHelp: Record<BillingSection, string> = {
 };
 type Balance={currency:string;outstandingCents:string;overdueCents:string;dueSoonCents:string;netPaidCents:string;ytdNetPaidCents:string;netCreditCents:string;currentCents:string;days1to30Cents:string;days31to60Cents:string;days61to90Cents:string;days91to120Cents:string;over120Cents:string};
 type Entry={id:string;invoiceId?:string;invoiceNumber:string;currency:string;baseAmountCents?:number;amountCents?:number;netAmountCents?:number;method?:string|null;remainingCents?:string;settlementStatus?:string;overdue?:boolean;issuedAt?:string;dueAt?:string;transactionAt?:string;reversedAt?:string|null};
-type History={rows:Entry[];hasMore:boolean};
+type History={rows:Entry[];hasMore:boolean;totals?:BillingSettlementTotals[]};
 const transactionTypes = [
   ["INVOICES", "Invoices"], ["PAYMENTS", "Payments"], ["CREDITS", "Credits"],
 ] as const;
@@ -480,6 +482,7 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
             {dateError && <p role="alert">{dateError}</p>}
           </div>
         </details>
+        {!isInvoiceHistory && !historyError && history?.totals && <BillingSettlementTotalsTable totals={history.totals} />}
         {historyError ? <p role="alert">{historyError}</p> : history === null ? <p role="status">Loading history…</p> :
           history.rows.length === 0 ? <p>{emptyHistory}</p> :
           <div className="table-wrap">

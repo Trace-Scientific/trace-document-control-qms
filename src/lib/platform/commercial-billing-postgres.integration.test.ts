@@ -1851,11 +1851,26 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       const payload = await response.json();
       expect(payload.data.rows).toHaveLength(count);
       expect(payload.totals).toEqual(totals);
+      const customerHistory = await data<{ rows: unknown[]; totals: unknown[] }>(await clientHistory(req(
+        `/api/billing/history?kind=PAYMENTS&page=${page}`, account.customerAccountId,
+      )), 200);
+      expect(customerHistory.rows).toHaveLength(count);
+      expect(customerHistory.totals).toEqual(totals);
     }
-    const creditSummary = await read("kind=CREDITS&currency=USD");
-    expect(await creditSummary.json()).toMatchObject({
-      totals: [{ currency: "USD", transactionCount: "1", originalCents: "400", reversedCents: "0", netCents: "400" }],
+    const reversedOnly = await data(await clientHistory(req(
+      `/api/billing/history?kind=PAYMENTS&status=REVERSED&currency=USD&start=${receivedDay}&end=${receivedDay}`,
+      account.customerAccountId,
+    )), 200);
+    expect(reversedOnly).toMatchObject({
+      totals: [{ currency: "USD", transactionCount: "1", originalCents: "1400", reversedCents: "1400", netCents: "0" }],
     });
+    expect(await data(await clientHistory(req("/api/billing/history?kind=PAYMENTS", other.customerAccountId)), 200))
+      .toMatchObject({ rows: [], totals: [] });
+    const creditSummary = await read("kind=CREDITS&currency=USD");
+    const creditTotals = [{ currency: "USD", transactionCount: "1", originalCents: "400", reversedCents: "0", netCents: "400" }];
+    expect(await creditSummary.json()).toMatchObject({ totals: creditTotals });
+    expect(await data(await clientHistory(req("/api/billing/history?kind=CREDITS&currency=USD", account.customerAccountId)), 200))
+      .toMatchObject({ totals: creditTotals });
   });
 
   it("scopes statement download audit history and retains events from the same millisecond across pages", async () => {
