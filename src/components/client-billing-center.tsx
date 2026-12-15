@@ -73,7 +73,7 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
  const [dateError, setDateError] = useState("");
  const [historyScope, setHistoryScope] = useState<HistoryScope | null>(null);
  const [history,setHistory]=useState<History|null>(null);
- const [exportingHistory, setExportingHistory] = useState(false);
+ const [exportingHistory, setExportingHistory] = useState<"details" | "totals" | null>(null);
  const [historyExportError, setHistoryExportError] = useState<{ query: string; message: string } | null>(null);
  const [historyError,setHistoryError]=useState("");
  const [selectedInvoice, setSelectedInvoice] = useState<{ id: string; number: string } | null>(null);
@@ -134,22 +134,24 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
      invoiceReturnFocus.current = null;
    }
  }, [selectedInvoice]);
- async function exportHistory() {
+ async function exportHistory(scope: "details" | "totals") {
    if (exportingHistory) return;
-   setExportingHistory(true);
+   setExportingHistory(scope);
    setHistoryExportError(null);
    try {
-     const response = await fetch("/api/billing/history/export?" + historyFilterQuery, { cache: "no-store" });
+     const query = new URLSearchParams(historyFilterQuery);
+     if (scope === "totals") query.set("format", "totals-csv");
+     const response = await fetch("/api/billing/history/export?" + query, { cache: "no-store" });
      if (!response.ok) {
        const body = await response.json();
        throw new Error(typeof body.error === "string" ? body.error : "Unable to export billing history.");
      }
      if (!response.headers.get("content-type")?.startsWith("text/csv")) throw new Error("Billing history CSV unavailable.");
-     downloadCommercialCsvFile(`trace-qms-billing-${kind.toLowerCase()}.csv`, await response.blob());
+     downloadCommercialCsvFile(`trace-qms-billing-${kind.toLowerCase()}${scope === "totals" ? "-totals" : ""}.csv`, await response.blob());
    } catch (error) {
      setHistoryExportError({ query: historyFilterQuery, message: error instanceof Error ? error.message : "Unable to export billing history." });
    } finally {
-     setExportingHistory(false);
+     setExportingHistory(null);
    }
  }
  function openInvoice(id: string, invoiceNumber: string, origin: HTMLButtonElement) {
@@ -376,9 +378,14 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
        {historyOpened && <>
         <h2 ref={historyHeading} tabIndex={-1}>Financial history</h2>
         <button type="button" disabled={history===null&&!historyError} onClick={()=>{setHistory(null);setHistoryError("");setHistoryRefresh(value=>value+1);}}>Refresh history</button>
-        <button type="button" disabled={!history || exportingHistory} onClick={() => void exportHistory()}>
-          {exportingHistory ? "Exporting…" : `Export ${transactionLabel} CSV`}
+        <button type="button" disabled={!history || Boolean(exportingHistory)} onClick={() => void exportHistory("details")}>
+          {exportingHistory === "details" ? "Exporting…" : `Export ${transactionLabel} CSV`}
         </button>
+        {!historyError && (history?.invoiceTotals?.length || history?.totals?.length) ? (
+          <button type="button" disabled={Boolean(exportingHistory)} onClick={() => void exportHistory("totals")}>
+            {exportingHistory === "totals" ? "Exporting totals…" : `Export ${transactionLabel} totals CSV`}
+          </button>
+        ) : null}
         {historyExportError?.query === historyFilterQuery && <p role="alert">{historyExportError.message}</p>}
         {activityOrigin && <button type="button" onClick={returnFromActivity}>
           {activityOrigin.section === "statements" ? "Back to statement" : "Back to previous results"}

@@ -188,7 +188,7 @@ export type ClientInvoiceHistoryTotals = {
  overdueCents: string;
 };
 
-function clientInvoiceHistoryMatches(customerAccountId: string, v: z.infer<typeof historyInput>) {
+function clientInvoiceHistoryMatches(customerAccountId: string, v: z.infer<typeof historyExportInput>) {
  const filter = billingInvoiceHistoryFilter(customerAccountId, v);
  const bucket = clientAgingBuckets.find(item => item.key === v.agingBucket);
  const outstandingFilter = bucket || v.status === "OUTSTANDING"
@@ -218,10 +218,10 @@ function clientInvoiceHistoryMatches(customerAccountId: string, v: z.infer<typeo
  `;
 }
 
-function summarizeClientInvoiceHistory(
+export function summarizeClientInvoiceHistory(
  tx: Prisma.TransactionClient,
  customerAccountId: string,
- query: z.infer<typeof historyInput>,
+ query: z.infer<typeof historyExportInput>,
 ) {
  return tx.$queryRaw<ClientInvoiceHistoryTotals[]>(Prisma.sql`
    ${clientInvoiceHistoryMatches(customerAccountId, query)}

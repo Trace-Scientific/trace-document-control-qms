@@ -1864,6 +1864,24 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(reversedOnly).toMatchObject({
       totals: [{ currency: "USD", transactionCount: "1", originalCents: "1400", reversedCents: "1400", netCents: "0" }],
     });
+    const totalsPath = `/api/billing/history/export?kind=PAYMENTS&status=REVERSED&currency=USD&start=${receivedDay}&end=${receivedDay}&format=totals-csv`;
+    const customerTotalsExport = await exportBillingHistory(req(totalsPath, account.customerAccountId));
+    expect(customerTotalsExport.status).toBe(200);
+    expect(customerTotalsExport.headers.get("cache-control")).toBe("private, no-store");
+    expect(customerTotalsExport.headers.get("content-disposition")).toContain("trace-qms-billing-payments-totals.csv");
+    const customerTotalsCsv = await customerTotalsExport.text();
+    expect(customerTotalsCsv.trimEnd().split("\r\n").slice(1)).toEqual(['"USD","1","1400","1400","0"']);
+    expect((await exportBillingHistory(req(totalsPath))).status).toBe(401);
+    expect((await exportBillingHistory(req(totalsPath + "&page=2", account.customerAccountId))).status).toBe(400);
+    const actor = labActors.get(account.customerAccountId)!;
+    const auditTotals = await db.auditEvent.findMany({ where: {
+      entityId: account.customerAccountId, action: "BILLING_HISTORY_TOTALS_EXPORTED_CSV",
+    } });
+    expect(auditTotals).toMatchObject([{
+      organizationId: actor.organizationId, actorUserId: actor.userId,
+      metadata: { filters: { kind: "PAYMENTS", status: "REVERSED", currency: "USD", start: receivedDay, end: receivedDay },
+        rowCount: 1, sha256: createHash("sha256").update(customerTotalsCsv).digest("hex") },
+    }]);
     expect(await data(await clientHistory(req("/api/billing/history?kind=PAYMENTS", other.customerAccountId)), 200))
       .toMatchObject({ rows: [], totals: [] });
     const creditSummary = await read("kind=CREDITS&currency=USD");
@@ -2395,6 +2413,14 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
         currency: "USD", issuedCount: "0", voidedCount: "1", issuedCents: "0",
         paidCents: "0", creditCents: "0", outstandingCents: "0", overdueCents: "0",
       }] });
+    const totalsPath = clientIssueScope.replace("/history?", "/history/export?") + "&format=totals-csv";
+    const invoiceTotalsExport = await exportBillingHistory(req(totalsPath, customerAccountId));
+    expect(invoiceTotalsExport.status).toBe(200);
+    const invoiceTotalsCsv = await invoiceTotalsExport.text();
+    expect(invoiceTotalsCsv.trimEnd().split("\r\n").slice(1)[0]).toMatch(/^"USD","1","1","8000","1600","300","6100","(?:0|6100)"$/);
+    const otherTotalsExport = await exportBillingHistory(req(totalsPath, other.customerAccountId));
+    expect(otherTotalsExport.status).toBe(200);
+    expect((await otherTotalsExport.text()).trimEnd().split("\r\n")).toHaveLength(1);
     expect(await data(await clientHistory(req(clientIssueScope, other.customerAccountId)), 200))
       .toMatchObject({ rows: [], invoiceTotals: [] });
     expect(rows.map(({ id, status }) => ({ id, status }))).toEqual([
