@@ -2379,6 +2379,24 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       currency: "USD", draftCount: "0", issuedCount: "1", voidedCount: "1", issuedCents: "8000",
       paidCents: "1600", creditCents: "300", outstandingCents: "6100",
     }]);
+    const clientIssueScope = "/api/billing/history?kind=INVOICES&start=" + issuedStart + "&end=" + issuedEnd;
+    const customerRows = await data<{ rows: Row[]; invoiceTotals: unknown[] }>(
+      await clientHistory(req(clientIssueScope, customerAccountId)), 200,
+    );
+    expect(customerRows.rows.map(({ id }) => id)).toEqual(rows.map(({ id }) => id));
+    expect(customerRows.invoiceTotals).toMatchObject([{
+      currency: "USD", issuedCount: "1", voidedCount: "1", issuedCents: "8000",
+      paidCents: "1600", creditCents: "300", outstandingCents: "6100",
+    }]);
+    expect(await data(await clientHistory(req(clientIssueScope + "&page=2", customerAccountId)), 200))
+      .toMatchObject({ rows: [], invoiceTotals: customerRows.invoiceTotals });
+    expect(await data(await clientHistory(req(clientIssueScope + "&status=VOIDED", customerAccountId)), 200))
+      .toMatchObject({ invoiceTotals: [{
+        currency: "USD", issuedCount: "0", voidedCount: "1", issuedCents: "0",
+        paidCents: "0", creditCents: "0", outstandingCents: "0", overdueCents: "0",
+      }] });
+    expect(await data(await clientHistory(req(clientIssueScope, other.customerAccountId)), 200))
+      .toMatchObject({ rows: [], invoiceTotals: [] });
     expect(rows.map(({ id, status }) => ({ id, status }))).toEqual([
       { id: ids[2], status: "VOIDED" }, { id: ids[1], status: "ISSUED" },
     ]);

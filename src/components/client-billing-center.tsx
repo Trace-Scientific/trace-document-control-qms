@@ -2,7 +2,8 @@
 import {useEffect,useRef,useState} from "react";
 import {ClientSubscriptionPanel,ClientPaymentPanel} from "./client-billing-details";
 import { ClientStatementPanel } from "./client-statement-panel";
-import type { BillingSettlementTotals } from "@/lib/billing/client-history";
+import type { BillingSettlementTotals, ClientInvoiceHistoryTotals } from "@/lib/billing/client-history";
+import { formatReceivablesAmount } from "@/lib/platform/receivables-aging";
 import { BillingSettlementTotalsTable } from "./billing-settlement-totals-table";
 import { ClientInvoiceDetail } from "./client-invoice-detail";
 import { date, invoiceStatuses, money, upcomingInvoiceDates } from "./client-billing-format";
@@ -25,7 +26,7 @@ const billingHelp: Record<BillingSection, string> = {
 };
 type Balance={currency:string;outstandingCents:string;overdueCents:string;dueSoonCents:string;netPaidCents:string;ytdNetPaidCents:string;netCreditCents:string;currentCents:string;days1to30Cents:string;days31to60Cents:string;days61to90Cents:string;days91to120Cents:string;over120Cents:string};
 type Entry={id:string;invoiceId?:string;invoiceNumber:string;currency:string;baseAmountCents?:number;amountCents?:number;netAmountCents?:number;method?:string|null;remainingCents?:string;settlementStatus?:string;overdue?:boolean;issuedAt?:string;dueAt?:string;transactionAt?:string;reversedAt?:string|null};
-type History={rows:Entry[];hasMore:boolean;totals?:BillingSettlementTotals[]};
+type History={rows:Entry[];hasMore:boolean;totals?:BillingSettlementTotals[];invoiceTotals?:ClientInvoiceHistoryTotals[]};
 const transactionTypes = [
   ["INVOICES", "Invoices"], ["PAYMENTS", "Payments"], ["CREDITS", "Credits"],
 ] as const;
@@ -249,6 +250,7 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
  const statusOptions = isInvoiceHistory ? invoiceStatuses : activityStatuses;
  const activeStatus = status === "OUTSTANDING" ? "Outstanding" : statusOptions.find(([value]) => value === status)?.[1];
  const transactionLabel = transactionTypes.find(([value]) => value === kind)![1].toLowerCase();
+ const invoiceTotals = history?.invoiceTotals ?? [];
  const emptyHistory = number ? `No ${transactionLabel} found for invoice ${number}.`
    : historyScope?.agingBucket ? "No outstanding invoices match this aging range."
      : status === "OUTSTANDING" ? "No outstanding invoices match."
@@ -482,6 +484,24 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
             {dateError && <p role="alert">{dateError}</p>}
           </div>
         </details>
+        {isInvoiceHistory && !historyError && invoiceTotals.length > 0 && <div className="table-wrap">
+          <table>
+            <caption>Totals for all matching invoices</caption>
+            <thead><tr><th scope="col">Currency</th><th scope="col">Issued</th><th scope="col">Voided</th>
+              <th scope="col">Issued amount</th><th scope="col">Net payments</th><th scope="col">Net credits</th>
+              <th scope="col">Outstanding</th><th scope="col">Past due</th></tr></thead>
+            <tbody>{invoiceTotals.map(total => <tr key={total.currency}>
+              <th scope="row">{total.currency}</th>
+              <td>{BigInt(total.issuedCount).toLocaleString()}</td>
+              <td>{BigInt(total.voidedCount).toLocaleString()}</td>
+              <td>{formatReceivablesAmount(total.issuedCents)}</td>
+              <td>{formatReceivablesAmount(total.paidCents)}</td>
+              <td>{formatReceivablesAmount(total.creditCents)}</td>
+              <td>{formatReceivablesAmount(total.outstandingCents)}</td>
+              <td>{formatReceivablesAmount(total.overdueCents)}</td>
+            </tr>)}</tbody>
+          </table>
+        </div>}
         {!isInvoiceHistory && !historyError && history?.totals && <BillingSettlementTotalsTable totals={history.totals} />}
         {historyError ? <p role="alert">{historyError}</p> : history === null ? <p role="status">Loading history…</p> :
           history.rows.length === 0 ? <p>{emptyHistory}</p> :

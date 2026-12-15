@@ -67,7 +67,11 @@ export type ClientInvoiceHistoryRow = {
 export async function getClientBillingHistory(request: NextRequest, input: z.infer<typeof historyInput>) {
  const query = historyInput.parse(input);
  return withClientBillingScope(request, "billing.read", async (tx, scope) => {
-   if (query.kind === "INVOICES") return readClientBillingHistory(tx, scope.customerAccountId, query);
+   if (query.kind === "INVOICES") {
+     const history = await readClientBillingHistory(tx, scope.customerAccountId, query);
+     const invoiceTotals = await summarizeClientInvoiceHistory(tx, scope.customerAccountId, query);
+     return { ...history, invoiceTotals };
+   }
    const filters = { ...query, kind: query.kind };
    const history = await readBillingSettlementHistory(tx, scope.customerAccountId, filters, "page");
    const totals = await summarizeBillingSettlementHistory(tx, scope.customerAccountId, filters);
@@ -161,9 +165,31 @@ export async function readClientBillingHistory(
  if (v.kind === "PAYMENTS" || v.kind === "CREDITS") {
    return readBillingSettlementHistory(tx, customerAccountId, { ...v, kind: v.kind }, scope);
  }
- const filter = billingInvoiceHistoryFilter(customerAccountId, v);
  const limit = scope === "export" ? historyExportLimit : historyPageSize;
  const offset = scope === "export" ? 0 : (v.page - 1) * historyPageSize;
+ const rows = await tx.$queryRaw<ClientInvoiceHistoryRow[]>(Prisma.sql`
+ ${clientInvoiceHistoryMatches(customerAccountId, v)}
+ SELECT "id","invoiceNumber","currency","baseAmountCents","status","issuedAt","dueAt","voidedAt","periodStartsAt","periodEndsAt",
+   paid::text AS "paidCents", credits::text AS "creditCents", remaining::text AS "remainingCents", "settlementStatus", overdue
+ FROM matches
+ ORDER BY ${v.sort === "DUE_ASC" ? Prisma.sql`"dueAt" ASC NULLS LAST,` : Prisma.empty} "issuedAt" DESC,"id" DESC LIMIT ${limit + 1} OFFSET ${offset}
+ `);
+ return {kind:v.kind,page:v.page,rows:rows.slice(0,limit),hasMore:rows.length>limit};
+}
+
+export type ClientInvoiceHistoryTotals = {
+ currency: string;
+ issuedCount: string;
+ voidedCount: string;
+ issuedCents: string;
+ paidCents: string;
+ creditCents: string;
+ outstandingCents: string;
+ overdueCents: string;
+};
+
+function clientInvoiceHistoryMatches(customerAccountId: string, v: z.infer<typeof historyInput>) {
+ const filter = billingInvoiceHistoryFilter(customerAccountId, v);
  const bucket = clientAgingBuckets.find(item => item.key === v.agingBucket);
  const outstandingFilter = bucket || v.status === "OUTSTANDING"
    ? Prisma.sql`WHERE "status" = 'ISSUED' AND remaining > 0`
@@ -173,7 +199,7 @@ export async function readClientBillingHistory(
    ${bucket.max === null ? Prisma.empty : Prisma.sql`AND days <= ${bucket.max}`}` : Prisma.empty;
  const statusFilter = v.status === "OVERDUE" ? Prisma.sql`WHERE overdue`
    : v.status && v.status !== "OUTSTANDING" ? Prisma.sql`WHERE "settlementStatus" = ${v.status}` : Prisma.empty;
- const rows=await tx.$queryRaw<ClientInvoiceHistoryRow[]>(Prisma.sql`
+ return Prisma.sql`
  WITH invoices AS (
  SELECT i."id",i."invoiceNumber"::text AS "invoiceNumber",i."currency",i."baseAmountCents",i."status",i."issuedAt",i."dueAt",i."voidedAt",i."periodStartsAt",i."periodEndsAt",
  (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date - (i."dueAt" AT TIME ZONE 'UTC')::date AS days,
@@ -184,12 +210,29 @@ export async function readClientBillingHistory(
  
  ), balances AS (SELECT *,CASE WHEN "status"='VOIDED' THEN 0 ELSE "baseAmountCents"-paid-credits END AS remaining FROM invoices)
  , classified AS (SELECT "id","invoiceNumber","currency","baseAmountCents","status","issuedAt","dueAt","voidedAt","periodStartsAt","periodEndsAt",
- paid::text AS "paidCents",credits::text AS "creditCents",remaining::text AS "remainingCents",
+ paid, credits, remaining,
  CASE WHEN "status"='VOIDED' THEN 'VOIDED' WHEN remaining=0 AND credits>0 AND paid=0 THEN 'CREDITED' WHEN remaining=0 AND credits>0 THEN 'SETTLED' WHEN remaining=0 AND "baseAmountCents"=0 THEN 'NO_BALANCE' WHEN remaining=0 THEN 'PAID' WHEN paid+credits>0 THEN 'PARTIAL' ELSE 'OPEN' END AS "settlementStatus",
  ("status"='ISSUED' AND remaining>0 AND days>0) AS overdue
  FROM balances ${outstandingFilter} ${agingFilter})
- SELECT * FROM classified ${statusFilter}
- ORDER BY ${v.sort === "DUE_ASC" ? Prisma.sql`"dueAt" ASC NULLS LAST,` : Prisma.empty} "issuedAt" DESC,"id" DESC LIMIT ${limit + 1} OFFSET ${offset}
+ , matches AS (SELECT * FROM classified ${statusFilter})
+ `;
+}
+
+function summarizeClientInvoiceHistory(
+ tx: Prisma.TransactionClient,
+ customerAccountId: string,
+ query: z.infer<typeof historyInput>,
+) {
+ return tx.$queryRaw<ClientInvoiceHistoryTotals[]>(Prisma.sql`
+   ${clientInvoiceHistoryMatches(customerAccountId, query)}
+   SELECT "currency",
+     (COUNT(*) FILTER (WHERE "status" = 'ISSUED'))::text AS "issuedCount",
+     (COUNT(*) FILTER (WHERE "status" = 'VOIDED'))::text AS "voidedCount",
+     COALESCE(SUM("baseAmountCents") FILTER (WHERE "status" = 'ISSUED'), 0)::text AS "issuedCents",
+     COALESCE(SUM(paid) FILTER (WHERE "status" = 'ISSUED'), 0)::text AS "paidCents",
+     COALESCE(SUM(credits) FILTER (WHERE "status" = 'ISSUED'), 0)::text AS "creditCents",
+     COALESCE(SUM(remaining), 0)::text AS "outstandingCents",
+     COALESCE(SUM(remaining) FILTER (WHERE overdue), 0)::text AS "overdueCents"
+   FROM matches GROUP BY "currency" ORDER BY "currency"
  `);
- return {kind:v.kind,page:v.page,rows:rows.slice(0,limit),hasMore:rows.length>limit};
 }
