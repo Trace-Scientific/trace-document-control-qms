@@ -46,6 +46,8 @@ jobs:
         run: npx vitest run src/lib/personnel/assignment-postgres.integration.test.ts
       - name: Verify assigned acknowledgment retrieval and signing
         run: npx vitest run 'src/app/api/documents/acknowledgments/[assignmentId]/route-postgres.integration.test.ts'
+      - name: Verify platform sign-in and customer onboarding
+        run: npx vitest run src/lib/platform/customer-onboarding-postgres.integration.test.ts
 
   verify:
     # Keep browser PDF verification on a stable runner image.

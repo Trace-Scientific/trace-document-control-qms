@@ -1,0 +1,162 @@
+import { randomUUID } from "node:crypto";
+import { NextRequest, type NextResponse } from "next/server";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { POST as login } from "@/app/api/auth/login/route";
+import { POST as createCustomer } from "@/app/api/platform/customers/route";
+import { POST as provision } from "@/app/api/platform/customers/[customerAccountId]/provision-organization/route";
+import { POST as changeStatus } from "@/app/api/platform/customers/[customerAccountId]/status/route";
+import { GET as getPlatformContext } from "@/app/api/platform/me/route";
+import { POST as createSubscription } from "@/app/api/platform/subscriptions/route";
+import { db } from "@/lib/db";
+import { hashPassword } from "@/lib/security/crypto";
+import { authenticatePlatformRequest } from "./authenticated-request";
+import { SubscriptionCatalogService } from "./subscriptions";
+
+const enabled = process.env.RUN_DEMO_FIXTURE_INTEGRATION === "1";
+const disposableUrl = "postgresql://trace_qms_test:local_integration_test_only@127.0.0.1:5433/trace_qms_integration_test?schema=public";
+const permissionKeys = [
+  "platform.organization.manage",
+  "platform.organization.read",
+  "platform.subscription.manage",
+  "platform.subscription.read",
+];
+const reason = "Synthetic customer onboarding acceptance";
+
+function request(path: string, session?: string, body?: object) {
+  const headers = new Headers();
+  if (session) headers.set("cookie", `qms_session=${session}`);
+  if (body) headers.set("content-type", "application/json");
+  return new NextRequest(`https://qms.example.test${path}`, {
+    headers,
+    ...(body && { method: "POST", body: JSON.stringify(body) }),
+  });
+}
+
+async function dataFrom<T>(response: NextResponse, status: number): Promise<T> {
+  const body = await response.json();
+  expect(response.status, JSON.stringify(body)).toBe(status);
+  return body.data;
+}
+
+describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
+  beforeAll(async () => {
+    expect(process.env.DATABASE_URL).toBe(disposableUrl);
+    const [identity] = await db.$queryRaw<{ name: string; username: string }[]>
+      `SELECT current_database() AS name, current_user AS username`;
+    expect(identity).toEqual({ name: "trace_qms_integration_test", username: "trace_qms_test" });
+  });
+
+  afterAll(async () => db.$disconnect());
+
+  it("isolates lab sessions and records a pending subscription for a linked onboarding customer", async () => {
+    const suffix = randomUUID();
+    const organization = await db.organization.create({ data: {
+      loginCode: `uat-${suffix}`, legalName: "Synthetic operator lab", displayName: "Synthetic operator lab",
+    } });
+    const user = await db.user.create({ data: {
+      organizationId: organization.id,
+      email: `operator-${suffix}@example.invalid`,
+      firstName: "Synthetic",
+      lastName: "Operator",
+      status: "ACTIVE",
+    } });
+    const password = randomUUID();
+    await db.credential.create({ data: {
+      organizationId: organization.id, userId: user.id, passwordHash: hashPassword(password),
+    } });
+    const [identity] = await db.$queryRaw<{ id: string }[]>`
+      INSERT INTO "PlatformIdentity" ("id", "sourceUserId", "status", "updatedAt")
+      VALUES (gen_random_uuid(), ${user.id}::uuid, 'ACTIVE', CURRENT_TIMESTAMP) RETURNING "id"
+    `;
+    const [membership] = await db.$queryRaw<{ id: string }[]>`
+      INSERT INTO "PlatformMembership" ("id", "identityId", "status", "updatedAt")
+      VALUES (gen_random_uuid(), ${identity.id}::uuid, 'ACTIVE', CURRENT_TIMESTAMP) RETURNING "id"
+    `;
+    const [role] = await db.$queryRaw<{ id: string }[]>`
+      INSERT INTO "PlatformRole" ("id", "name", "updatedAt")
+      VALUES (gen_random_uuid(), ${`Onboarding acceptance ${suffix}`}, CURRENT_TIMESTAMP) RETURNING "id"
+    `;
+    const grants = await db.$executeRaw`
+      INSERT INTO "PlatformRolePermission" ("roleId", "permissionId")
+      SELECT ${role.id}::uuid, "id" FROM "PlatformPermission" WHERE "key" = ANY(${permissionKeys}::text[])
+    `;
+    expect(grants).toBe(permissionKeys.length);
+    await db.$executeRaw`
+      INSERT INTO "PlatformMembershipRole" ("membershipId", "roleId")
+      VALUES (${membership.id}::uuid, ${role.id}::uuid)
+    `;
+
+    async function signIn(organizationCode: string) {
+      const response = await login(request("/api/auth/login", undefined, {
+        organizationCode, email: user.email, password,
+      }));
+      expect(response.status).toBe(200);
+      const session = response.cookies.get("qms_session")?.value;
+      expect(session).toBeTruthy();
+      return session;
+    }
+
+    const laboratorySession = await signIn(organization.loginCode);
+    const prospect = {
+      accountCode: `uat-${suffix}`, legalName: "Synthetic customer lab", displayName: "Synthetic customer lab", reason,
+    };
+    expect((await createCustomer(request("/api/platform/customers", laboratorySession, prospect))).status).toBe(401);
+
+    const session = await signIn("trace-qms");
+    const platformRequest = request("/api/platform/me", session);
+    const platformResponse = await getPlatformContext(platformRequest);
+    expect(platformResponse.status).toBe(200);
+    await expect(platformResponse.json()).resolves.toMatchObject({
+      platformMembershipId: membership.id, permissions: permissionKeys,
+    });
+
+    type Customer = { id: string; status: string; lockVersion: number; organizationId: string | null };
+    const customer = await dataFrom<Customer>(await createCustomer(request("/api/platform/customers", session, prospect)), 201);
+    expect(customer).toMatchObject({ status: "PROSPECT", organizationId: null });
+
+    const params = { params: Promise.resolve({ customerAccountId: customer.id }) };
+    const path = `/api/platform/customers/${customer.id}`;
+    const onboarding = await dataFrom<Customer>(await changeStatus(request(`${path}/status`, session, {
+      toStatus: "ONBOARDING", expectedLockVersion: customer.lockVersion, reason,
+    }), params), 200);
+    expect(onboarding).toMatchObject({ status: "ONBOARDING", organizationId: null });
+
+    const linked = await dataFrom<Customer>(await provision(request(`${path}/provision-organization`, session, {
+      loginCode: `customer-${suffix}`, expectedLockVersion: onboarding.lockVersion,
+      confirmation: "CREATE_INACTIVE_TENANT", reason,
+    }), params), 201);
+    if (!linked.organizationId) throw new Error("Provisioning did not link a laboratory");
+    const linkedOrganization = await db.organization.findUniqueOrThrow({ where: { id: linked.organizationId } });
+    expect(linkedOrganization.active).toBe(false);
+    const rejectedActivation = await changeStatus(request(`${path}/status`, session, {
+      toStatus: "ACTIVE", expectedLockVersion: linked.lockVersion, reason,
+    }), params);
+    expect(rejectedActivation.status).toBe(409);
+    await expect(rejectedActivation.json()).resolves.toEqual({
+      error: "Activate the laboratory organization before marking its customer account active",
+    });
+
+    const context = await authenticatePlatformRequest(platformRequest);
+    const catalog = new SubscriptionCatalogService();
+    const product = await catalog.createProduct(context, { code: prospect.accountCode, name: "Synthetic product", reason });
+    const plan = await catalog.createPlan(context, { productId: product.id, code: prospect.accountCode, name: "Synthetic plan", reason });
+    const version = await catalog.createPlanVersion(context, { planId: plan.id, reason });
+    await catalog.setDraftCommercialTerms(context, {
+      planVersionId: version.id, billingCadence: "MONTHLY", currency: "USD", baseAmountCents: 0, includedFullUsers: 1, reason,
+    });
+    await catalog.activatePlanVersion(context, { planVersionId: version.id, reason, businessApprovalReason: reason });
+    const subscription = await dataFrom<{ id: string; status: string }>(await createSubscription(request("/api/platform/subscriptions", session, {
+      customerAccountId: customer.id, planVersionId: version.id, startsAt: new Date().toISOString(), reason,
+    })), 201);
+    expect(subscription).toMatchObject({ status: "PENDING", customerAccountId: customer.id, planVersionId: version.id });
+
+    const audit = await db.$queryRaw<{ action: string }[]>`
+      SELECT "action" FROM "PlatformAuditEvent" WHERE "actorMembershipId" = ${membership.id}::uuid
+        AND "entityId" IN (${customer.id}::uuid, ${subscription.id}::uuid)
+    `;
+    expect(audit.map((event) => event.action).sort()).toEqual([
+      "customer_account.created", "customer_account.organization_provisioned",
+      "customer_account.status_changed", "subscription.created",
+    ]);
+  });
+});
