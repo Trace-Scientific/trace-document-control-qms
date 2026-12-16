@@ -22,6 +22,8 @@ const definitions: readonly RecommendationDefinition[] = [
   { key:"quality", label:"Quality events", description:"Create, investigate, CAPA, review, and close quality events within your authorized scope.", query:"quality event investigation CAPA closure", context:"quality", articleSlug:"quality-events", anyPermission:["quality_event.read"] },
   { key:"equipment", label:"Equipment operations", description:"Review equipment status, qualification, calibration, maintenance, service, and evidence.", query:"equipment qualification calibration maintenance service", context:"laboratory", articleSlug:"equipment-operations", anyPermission:["equipment.read"] },
   { key:"reporting", label:"Reporting & analytics", description:"Generate, finalize, and export governed reports according to your permissions.", query:"reporting finalize export", context:"reporting", articleSlug:"governed-reporting", anyPermission:["report.read"] },
+  { key:"billing", label:"Billing and subscription", description:"Review balances, invoices, statements, and subscription access.", query:"billing", context:"billing", articleSlug:"billing-and-subscriptions", anyPermission:["billing.read"] },
+  { key:"billing-contacts", label:"Billing contacts and access", description:"Maintain billing contacts and troubleshoot billing access.", query:"billing", context:"billing", articleSlug:"billing-contacts-and-access", anyPermission:["billing.contacts.manage","billing.payment.manage"] },
   { key:"administration", label:"Administration", description:"Configure tenant access, document controls, retention, workflows, and other authorized settings.", query:"administration access configuration workflow retention", context:"administration", articleSlug:"tenant-administration", anyPermission:["administration.manage"] },
 ];
 
@@ -32,11 +34,16 @@ function permissionSet(context: AuthorizationContext) {
 export function helpRecommendations(context: AuthorizationContext, pageContext = "help"): HelpRecommendation[] {
   if (context.userState !== "ACTIVE") return [];
   const permissions = permissionSet(context);
-  const allowed = definitions.filter((item) => item.anyPermission.some((permission) => permissions.has(permission)));
+  const organizationPermissions = new Set(context.grants.filter(grant =>
+    grant.scopeType === "ORGANIZATION" && grant.scopeId === null,
+  ).map(grant => grant.permission));
+  const allowed = definitions.filter(item => item.anyPermission.some(permission =>
+    item.context === "billing" ? organizationPermissions.has(permission) : permissions.has(permission),
+  ));
   return [...allowed].sort((a,b) => {
     const aContext = a.context === pageContext ? 0 : 1;
     const bContext = b.context === pageContext ? 0 : 1;
     if (aContext !== bContext) return aContext - bContext;
     return a.label.localeCompare(b.label);
-  }).map(({ anyPermission: _permissions, ...item }) => item);
+  }).map(({ key, label, description, query, context, articleSlug }) => ({ key, label, description, query, context, articleSlug }));
 }

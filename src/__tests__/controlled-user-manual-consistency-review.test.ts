@@ -16,9 +16,13 @@ describe("UM-QMS-001 consistency-reviewed draft set", () => {
     }
   });
 
-  it("keeps every section substantive and traceable as an initial launch draft", () => {
+  it("keeps every section substantive and traceable as a launch draft", () => {
+    const updates = new Map([
+      ["UM-11", "Adds billing history, statement, and reconciliation guidance."],
+      ["UM-12", "Adds billing access and contact management guidance."],
+    ]);
     for (const section of CONTROLLED_USER_MANUAL_DRAFTS) {
-      expect(section.changeSummary).toBe("Initial launch operating guidance.");
+      expect(section.changeSummary).toBe(updates.get(section.sectionCode) ?? "Initial launch operating guidance.");
       expect(section.body.trim().length).toBeGreaterThan(250);
     }
   });

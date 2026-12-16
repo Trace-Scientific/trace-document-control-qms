@@ -15,12 +15,20 @@ export function EquipmentOperationsWorkspace({ today, canManage }: { today: stri
   const [evidenceTarget, setEvidenceTarget] = useState<EvidenceShortcut | null>(null);
   const holdHeading = useRef<HTMLHeadingElement>(null);
   const evidenceHeading = useRef<HTMLHeadingElement>(null);
+  const holdPanel = useRef<HTMLDetailsElement>(null);
+  const evidencePanel = useRef<HTMLDetailsElement>(null);
 
   useEffect(() => {
-    if (holdTarget) holdHeading.current?.focus();
+    if (holdTarget && holdPanel.current) {
+      holdPanel.current.open = true;
+      holdHeading.current?.focus();
+    }
   }, [holdTarget]);
   useEffect(() => {
-    if (evidenceTarget) evidenceHeading.current?.focus();
+    if (evidenceTarget && evidencePanel.current) {
+      evidencePanel.current.open = true;
+      evidenceHeading.current?.focus();
+    }
   }, [evidenceTarget]);
 
   function reviewHolds(id: string, holdId?: string) {
@@ -38,22 +46,37 @@ export function EquipmentOperationsWorkspace({ today, canManage }: { today: stri
       onReviewHolds={reviewHolds}
       onRecordEvidence={canManage ? recordEvidence : undefined}
     />
-    {canManage && <EquipmentComplianceEvidenceWorkspace
-      key={evidenceTarget?.revision ?? 0}
-      today={today}
-      headingRef={evidenceHeading}
-      initialEquipmentId={evidenceTarget?.id}
-      initialEvidenceType={evidenceTarget?.evidenceType}
-      onReturnToHold={evidenceTarget?.holdId ? () => reviewHolds(evidenceTarget.id, evidenceTarget.holdId) : undefined}
-    />}
-    {canManage && <EquipmentScheduleCorrectionWorkspace />}
-    <EquipmentComplianceWorkspace
-      key={holdTarget?.revision ?? 0}
-      canManage={canManage}
-      headingRef={holdHeading}
-      initialEquipmentId={holdTarget?.id}
-      initialHoldId={holdTarget?.holdId}
-      onRecordEvidence={canManage ? (id, holdId, type) => recordEvidence(id, type, holdId) : undefined}
-    />
+    <details className="workspace-disclosure" ref={holdPanel}>
+      <summary>Compliance holds</summary>
+      <div className="workspace-disclosure-content">
+        <EquipmentComplianceWorkspace
+          key={holdTarget?.revision ?? 0}
+          canManage={canManage}
+          headingRef={holdHeading}
+          initialEquipmentId={holdTarget?.id}
+          initialHoldId={holdTarget?.holdId}
+          onRecordEvidence={canManage ? (id, holdId, type) => recordEvidence(id, type, holdId) : undefined}
+        />
+      </div>
+    </details>
+    {canManage && <>
+      <details className="workspace-disclosure" ref={evidencePanel}>
+        <summary>Calibration and maintenance evidence</summary>
+        <div className="workspace-disclosure-content">
+          <EquipmentComplianceEvidenceWorkspace
+            key={evidenceTarget?.revision ?? 0}
+            today={today}
+            headingRef={evidenceHeading}
+            initialEquipmentId={evidenceTarget?.id}
+            initialEvidenceType={evidenceTarget?.evidenceType}
+            onReturnToHold={evidenceTarget?.holdId ? () => reviewHolds(evidenceTarget.id, evidenceTarget.holdId) : undefined}
+          />
+        </div>
+      </details>
+      <details className="workspace-disclosure">
+        <summary>Schedule corrections</summary>
+        <div className="workspace-disclosure-content"><EquipmentScheduleCorrectionWorkspace /></div>
+      </details>
+    </>}
   </>;
 }

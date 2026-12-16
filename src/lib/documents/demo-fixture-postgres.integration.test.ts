@@ -14,6 +14,8 @@ import { PrismaApprovalSignatureStore } from "../signatures/prisma-store";
 import { hashApprovalPayload } from "../signatures/payload";
 import { ApprovalSignatureService } from "../signatures/service";
 import { hashPassword } from "../security/crypto";
+import { DocumentReviewService, ReviewConflictError } from "../reviews/service";
+import { PrismaReviewStore } from "../reviews/prisma-store";
 import type { AuthorizationContext } from "../security/authorization";
 
 const expected = "postgresql://trace_qms_test:local_integration_test_only@127.0.0.1:5433/trace_qms_integration_test?schema=public";
@@ -21,6 +23,97 @@ const enabled = process.env.RUN_DEMO_FIXTURE_INTEGRATION === "1";
 const fixtureRoot = resolve(process.cwd(), "fixtures/demo");
 
 describe.skipIf(!enabled)("demo fixtures through real service and migrated PostgreSQL", () => {
+  it("lists only the signed-in reviewer's pending periodic reviews and saves an authorized outcome", async () => {
+    expect(process.env.DATABASE_URL).toBe(expected);
+    const [identity] = await db.$queryRaw<{ name: string; username: string }[]>`
+      SELECT current_database() AS name, current_user AS username
+    `;
+    expect(identity).toEqual({ name: "trace_qms_integration_test", username: "trace_qms_test" });
+    const suffix = randomBytes(8).toString("hex");
+    async function tenant(key: string) {
+      return db.organization.create({ data: {
+        loginCode: `periodic-${key}-${suffix}`, legalName: "Synthetic review lab", displayName: "Synthetic review lab",
+      } });
+    }
+    async function reviewer(organizationId: string, key: string) {
+      return db.user.create({ data: {
+        organizationId, email: `${key}-${suffix}@example.invalid`, firstName: "Synthetic", lastName: "Reviewer",
+      } });
+    }
+    const organization = await tenant("primary");
+    const outsider = await tenant("other");
+    const mine = await reviewer(organization.id, "mine");
+    const other = await reviewer(organization.id, "other");
+    const external = await reviewer(outsider.id, "external");
+    async function assignTask(organizationId: string, userId: string, code: string) {
+      const type = await db.documentType.create({ data: { organizationId, code, name: "Synthetic SOP", reviewMonths: 12 } });
+      const document = await db.document.create({ data: {
+        organizationId, documentTypeId: type.id, documentNumber: code, title: "Synthetic periodic review",
+      } });
+      const version = await db.documentVersion.create({ data: {
+        organizationId, documentId: document.id, status: "EFFECTIVE", versionNumber: 1, revisionLabel: "1.0",
+        authoredByUserId: userId, effectiveAt: new Date("2026-01-01"), contentHash: "b".repeat(64), changeSummary: "Synthetic",
+      } });
+      await db.document.update({ where: { id: document.id }, data: { currentVersionId: version.id } });
+      return db.documentReviewTask.create({ data: {
+        organizationId, documentId: document.id, documentVersionId: version.id, assignedToUserId: userId, dueAt: new Date("2026-01-31"),
+      } });
+    }
+    const ownTask = await assignTask(organization.id, mine.id, "MY-REVIEW");
+    const otherTask = await assignTask(organization.id, other.id, "OTHER-REVIEW");
+    const externalTask = await assignTask(outsider.id, external.id, "EXT-REVIEW");
+    const context: AuthorizationContext = { organizationId: organization.id, userId: mine.id, userState: "ACTIVE",
+      grants: [{ permission: "document.review.complete", scopeType: "ORGANIZATION", scopeId: null }] };
+    const service = new DocumentReviewService(new PrismaReviewStore(), () => new Date("2026-02-01T00:00:00Z"));
+    await expect(service.listMine(context)).resolves.toMatchObject([{ id: ownTask.id, reviewState: "OVERDUE" }]);
+    await expect(service.listOutstanding(context, organization.id)).rejects.toThrow("Access denied");
+    await expect(service.listMine({ ...context, grants: [] })).rejects.toThrow("Access denied");
+    const command = { organizationId: organization.id, outcome: "REVISION_REQUIRED" as const, comments: "Synthetic review requiring a revision" };
+    await expect(service.complete(context, { ...command, taskId: otherTask.id })).rejects.toThrow(ReviewConflictError);
+    await expect(service.complete(context, { ...command, taskId: externalTask.id })).rejects.toThrow(ReviewConflictError);
+    await expect(service.complete(context, { ...command, taskId: ownTask.id })).resolves.toEqual({ completed: true });
+    await expect(service.listMine(context)).resolves.toEqual([]);
+    expect(await db.auditEvent.count({ where: { organizationId: organization.id, entityId: ownTask.id, reason: command.comments } })).toBe(1);
+
+    const permissionKey = "document.review.complete";
+    await db.permission.createMany({ data: { key: permissionKey }, skipDuplicates: true });
+    const permission = await db.permission.findUniqueOrThrow({ where: { key: permissionKey } });
+    const scoped = await reviewer(organization.id, "site-scope");
+    const inactive = await reviewer(organization.id, "inactive");
+    await db.user.update({ where: { id: inactive.id }, data: { status: "INACTIVE" } });
+    const site = await db.site.create({ data: { organizationId: organization.id, name: "Synthetic site" } });
+    const role = await db.role.create({ data: {
+      organizationId: organization.id, name: "Synthetic periodic reviewer",
+      permissions: { create: { permissionId: permission.id } },
+    } });
+    const outsideRole = await db.role.create({ data: {
+      organizationId: outsider.id, name: "Synthetic periodic reviewer",
+      permissions: { create: { permissionId: permission.id } },
+    } });
+    await db.userRole.createMany({ data: [
+      ...[mine, other, scoped, inactive].map(user => ({ organizationId: organization.id, roleId: role.id, userId: user.id })),
+      { organizationId: outsider.id, roleId: outsideRole.id, userId: external.id },
+    ] });
+    await db.$executeRaw`
+      UPDATE "UserRole" SET "scopeType"='SITE', "scopeId"=${site.id}::uuid
+      WHERE "organizationId"=${organization.id}::uuid AND "userId"=${scoped.id}::uuid
+    `;
+    const manager: AuthorizationContext = { ...context,
+      grants: [{ permission: "document.review.manage", scopeType: "ORGANIZATION", scopeId: null }],
+    };
+    await expect(service.listEligibleReviewers(context)).rejects.toThrow("Access denied");
+    const eligible = await service.listEligibleReviewers(manager);
+    expect(eligible.map(user => user.id).sort()).toEqual([mine.id, other.id].sort());
+    const assignment = { organizationId: organization.id, taskId: otherTask.id,
+      expectedAssignedToUserId: other.id, reason: "Synthetic assignment coverage" };
+    await expect(service.assign(manager, { ...assignment, assignedToUserId: external.id })).rejects.toThrow(ReviewConflictError);
+    await expect(service.assign(manager, { ...assignment, assignedToUserId: scoped.id })).rejects.toThrow(ReviewConflictError);
+    await expect(service.assign(manager, { ...assignment, assignedToUserId: mine.id })).resolves.toEqual({ assigned: true });
+    await expect(service.assign(manager, { ...assignment, assignedToUserId: other.id })).rejects.toThrow(ReviewConflictError);
+    await expect(service.listMine(context)).resolves.toMatchObject([{ id: otherTask.id }]);
+    expect(await db.auditEvent.count({ where: { organizationId: organization.id, entityId: otherTask.id, reason: assignment.reason } })).toBe(1);
+  });
+
   it("completes password-to-TOTP-to-session login against disposable migrated PostgreSQL", async () => {
     expect(process.env.DATABASE_URL).toBe(expected);
     const identity = await db.$queryRaw<Array<{ name: string; username: string }>>`SELECT current_database() AS name, current_user AS username`;

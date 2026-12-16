@@ -71,3 +71,7 @@ Staff can narrow stock history by transaction type or either date bound. Dates a
 ### Evidence selection for lot receipts and acceptance
 
 The picker and attachment writes use the same tenant-scoped evidence rules. Inventory uploads require an upload audit event with the file's current SHA-256 digest. Reuse of older evidence already linked to an Inventory receipt or acceptance certificate also requires organization-wide `document.read`. Only files marked `AVAILABLE` can be attached. The write transaction holds a shared lock on the file row while recording the link to guard against a concurrent scan-state change. Existing certificate and receipt download permissions continue to apply.
+
+## Inventory calendar dates
+
+Receiving stores the receipt date and expiration date as calendar dates. The lot register, issued label and label audit use that stored date. Automatic evaluation expires an accepted lot after the end of its expiration day in UTC. Low-stock escalations target active inventory managers with access to the alert's organization or location.

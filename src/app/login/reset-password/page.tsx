@@ -49,7 +49,7 @@ export default function ResetPasswordPage() {
   }
   return (
     <main style={{ maxWidth: "32rem", margin: "3rem auto", padding: "1rem" }}>
-      <form className={styles.loginCard} onSubmit={submit}>
+      <form method="post" className={styles.loginCard} onSubmit={submit}>
         <div className={styles.loginHeading}>
           <h2>{done ? "Password updated" : "Choose a new password"}</h2>
           <p>{done ? "Sign in again using your new password." : "Use at least 12 characters."}</p>

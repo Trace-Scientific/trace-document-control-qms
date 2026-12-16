@@ -23,6 +23,10 @@ export async function GET(request: NextRequest) {
       organizationId,
       permission: "document.review.manage",
     }).allowed;
+    const canCompletePeriodicReviews = evaluateAuthorization(context, {
+      organizationId,
+      permission: "document.review.complete",
+    }).allowed;
     const canManageNotifications = evaluateAuthorization(context, {
       organizationId,
       permission: "notification.manage",
@@ -57,6 +61,7 @@ export async function GET(request: NextRequest) {
     }).allowed;
     const capabilities = {
       canManageReviews,
+      canCompletePeriodicReviews,
       canManageNotifications,
       canManageAccess,
       canReadDocuments,

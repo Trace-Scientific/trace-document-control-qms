@@ -2,6 +2,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { supportRequestNotificationUrl } from "@/lib/help/support-request-notification";
+
 const queue = readFileSync(join(process.cwd(), "src/lib/platform/help-support-queue.ts"), "utf8");
 const dashboard = readFileSync(join(process.cwd(), "src/components/document-control-dashboard.tsx"), "utf8");
 
@@ -34,5 +36,15 @@ describe("support request customer in-app notifications", () => {
     expect(dashboard).toContain("Support request");
     expect(dashboard).toContain("Acknowledged");
     expect(dashboard).toContain("Closed");
+  });
+
+  it("links recognized notices to an exact support request using an internal URL", () => {
+    const id = "11111111-1111-4111-8111-111111111111";
+    const payload = { supportRequestId: id, helpPath: "https://other.example.invalid" };
+    expect(supportRequestNotificationUrl("HELP_SUPPORT_CLOSED", payload)).toBe("/help?request=" + id);
+    expect(supportRequestNotificationUrl("HELP_SUPPORT_ACKNOWLEDGED", payload)).toBe("/help?request=" + id);
+    expect(supportRequestNotificationUrl("HELP_SUPPORT_RESPONSE_OVERDUE", payload)).toBeNull();
+    expect(supportRequestNotificationUrl("HELP_SUPPORT_CLOSED", { supportRequestId: "../other" })).toBeNull();
+    expect(supportRequestNotificationUrl("HELP_SUPPORT_CLOSED", null)).toBeNull();
   });
 });

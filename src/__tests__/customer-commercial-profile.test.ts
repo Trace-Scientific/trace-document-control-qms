@@ -38,7 +38,7 @@ describe("customer commercial profile",()=>{
     expect(migration).not.toContain('"planVersionId"');
     expect(migration).not.toContain('"billingCadence"');
     expect(migration).not.toContain('"subscriptionAmount');
-    expect(panel).toContain("remain governed in Subscriptions & entitlements rather than duplicated here");
+    expect(panel).toContain("Manage subscription terms in Subscriptions &amp; entitlements.");
   });
 
   it("uses optimistic locking and reasoned platform updates",()=>{

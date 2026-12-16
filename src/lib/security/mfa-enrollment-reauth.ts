@@ -1,19 +1,28 @@
+import type { AuthenticationScope } from "@prisma/client";
 import type { NextRequest } from "next/server";
 import { db } from "../db";
 import { verifyPassword } from "./crypto";
-import { authenticateRequest } from "./authenticated-request";
+import { authenticateRequest, AuthenticationRequiredError } from "./authenticated-request";
+import { PlatformAuthenticationRequiredError, requireActivePlatformPrincipal } from "../platform/authenticated-request";
 
 const FAILURE_WINDOW_MS = 15 * 60 * 1000;
 const MAX_FAILURES = 5;
 
-// Enrollment is a sensitive account change. Require a valid tenant-scoped
-// session AND a fresh password check; possession of a session alone is not enough.
+// Require a valid session in the requested workspace and verify a fresh password.
 // Never accept organizationId/userId from the request body.
 export async function reauthenticateForMfaEnrollment(
   request: NextRequest,
   password: string,
+  scope: AuthenticationScope = "LABORATORY",
 ): Promise<{ organizationId: string; userId: string } | null> {
-  const context = await authenticateRequest(request);
+  let context;
+  try {
+    context = await authenticateRequest(request, scope);
+    if (scope === "PLATFORM") await requireActivePlatformPrincipal(context.userId);
+  } catch (error) {
+    if (error instanceof AuthenticationRequiredError || error instanceof PlatformAuthenticationRequiredError) return null;
+    throw error;
+  }
   const now = new Date();
   const failures = await db.authenticationEvent.count({
     where: {

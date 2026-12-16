@@ -11,7 +11,11 @@ export function commercialCsv(rows: readonly (readonly CsvCell[])[]): string {
 }
 
 export function downloadCommercialCsv(filename: string, rows: readonly (readonly CsvCell[])[]) {
-  const url = URL.createObjectURL(new Blob([commercialCsv(rows)], { type: "text/csv;charset=utf-8" }));
+  downloadCommercialCsvFile(filename, new Blob([commercialCsv(rows)], { type: "text/csv;charset=utf-8" }));
+}
+
+export function downloadCommercialCsvFile(filename: string, contents: Blob) {
+  const url = URL.createObjectURL(contents);
   const anchor = document.createElement("a");
   anchor.href = url;
   anchor.download = filename;

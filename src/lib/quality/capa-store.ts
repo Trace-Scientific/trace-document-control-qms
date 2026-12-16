@@ -72,7 +72,7 @@ export class PrismaQualityCapaStore implements QualityCapaStore{
         throw new QualityCapaValidationError("CAPA actions require an ACTION_REQUIRED or VERIFICATION quality event");
       }
       const owner=await tx.user.findFirst({where:{organizationId:input.organizationId,id:input.ownerUserId,status:"ACTIVE"},select:{id:true}});if(!owner)throw new Error("Access denied");
-      const rows=await tx.$queryRaw<CapaRecord[]>(Prisma.sql`INSERT INTO "QualityCapaAction" ("organizationId","eventId","actionType","description","ownerUserId","dueAt","createdByUserId") VALUES (${input.organizationId}::uuid,${input.eventId}::uuid,${input.actionType}::"QualityCapaActionType",${input.description},${input.ownerUserId}::uuid,${input.dueAt}::date,${input.actorUserId}::uuid) RETURNING *`);
+      const rows=await tx.$queryRaw<CapaRecord[]>(Prisma.sql`INSERT INTO "QualityCapaAction" ("organizationId","eventId","actionType","description","ownerUserId","dueAt","createdByUserId") VALUES (${input.organizationId}::uuid,${input.eventId}::uuid,${input.actionType}::"QualityCapaActionType",${input.description},${input.ownerUserId}::uuid,${input.dueAt.toISOString().slice(0, 10)}::date,${input.actorUserId}::uuid) RETURNING *`);
       const action=rows[0];if(!action)throw new QualityCapaValidationError("CAPA action could not be created");
       await tx.auditEvent.create({data:{organizationId:input.organizationId,actorUserId:input.actorUserId,action:"QUALITY_CAPA_ACTION_CREATED",entityType:"QualityCapaAction",entityId:action.id,metadata:{eventId:input.eventId,actionType:action.actionType,ownerUserId:action.ownerUserId,dueAt:action.dueAt.toISOString().slice(0,10)}}});return action;
     });

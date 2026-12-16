@@ -1,5 +1,28 @@
-import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { linkRequirementSource, listRequirementSourceLinks, searchRequirementSources } from "../audits/requirement-source-links";
+import { exportAccreditationInspectionPacket } from "../audits/accreditation-inspection-packet";
+import { LaboratoryTestMethodService } from "../laboratory/test-methods";
+import { ProficiencyTestingService } from "../laboratory/proficiency-testing";
+import { escalatePtEvent } from "../laboratory/proficiency-testing-quality-event";
+import { findLinkedPtFile, listPtEvidenceFiles } from "../laboratory/proficiency-testing-evidence";
+import { getQaMeasurementSchedule } from "../qa/schedule-records";
+import { listQaObjectiveRecords, recordQaObjectiveReview } from "../qa/objective-reviews";
+import { AuditAccreditationService } from "../audits/accreditation";
+import { getAuditRecord, listAccreditationWork, listProgramRequirements } from "../audits/accreditation-records";
+import { exportAccreditationCoverage } from "../audits/accreditation-coverage-export";
+import { RequirementEvidenceService } from "../audits/requirement-evidence";
+import { findAccreditationFile } from "../audits/accreditation-files";
+import { getManagementReview, listAssignedReviewActions, listManagementReviews, listManagementReviewOwners } from "../audits/management-review-records";
+import { findReviewInputEvidence, listReviewEvidence } from "../audits/management-review-evidence";
+import { ManagementReviewService } from "../audits/management-reviews";
+import { PrismaDeliveryStore } from "../notifications/prisma-store";
+import { createHash, randomUUID } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { exportQaInspectionEvidence } from "../qa/inspection-evidence";
+import { exportQaPerformance, qaReportPeriod } from "../qa/performance-report";
+import { listQaPerformance } from "../qa/performance";
+import { listQaMeasurements, recordQaMeasurement } from "../qa/measurement-records";
+import { initiateQaMeasurementQualityEvent } from "../qa/measurement-quality-event";
+import type { AuthorizationContext } from "../security/authorization";
 import { db } from "../db";
 import { PrismaQualityCapaStore } from "./capa-store";
 import { findQualityEvidenceFile } from "./evidence-download";
@@ -94,6 +117,668 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     expect((await store.listWorklist(tenant.organizationId)).map(item => item.id)).toEqual([open, pending]);
   });
 
+  it("reloads a QA measurement's linked event and CAPA only for authorized same-tenant readers", async () => {
+    const { organizationId, ownerId } = await createTenant();
+    const other = await createTenant();
+    await db.user.update({ where: { id: ownerId }, data: { status: "ACTIVE" } });
+    const context: AuthorizationContext = {
+      organizationId, userId: ownerId, userState: "ACTIVE",
+      grants: ["qa.read", "qa.manage", "quality_event.read", "quality_event.manage"].map(permission => ({
+        permission, scopeType: "ORGANIZATION", scopeId: null,
+      })),
+    };
+    const [plan] = await db.$queryRaw<{ id: string }[]>`
+      INSERT INTO "QaPlan" ("organizationId", "planNumber", title, "periodStart", "periodEnd", "ownerUserId", "createdByUserId", status)
+      VALUES (${organizationId}::uuid, 'QA-1', '=Synthetic QA', '2020-01-01', '2020-12-31', ${ownerId}::uuid, ${ownerId}::uuid, 'APPROVED')
+      RETURNING id
+    `;
+    const [indicator] = await db.$queryRaw<{ id: string }[]>`
+      INSERT INTO "QaIndicator" ("organizationId", "planId", "indicatorNumber", title, description, phase,
+        "ownerUserId", frequency, "measurementType", "numeratorDefinition", direction, target, "warningThreshold")
+      VALUES (${organizationId}::uuid, ${plan.id}::uuid, 'QI-1', 'Synthetic indicator', 'Count exceptions', 'SYSTEM',
+        ${ownerId}::uuid, 'MONTHLY', 'COUNT', 'Exceptions', 'LOWER_IS_BETTER', 1, 3)
+      RETURNING id
+    `;
+    await expect(listQaPerformance(context, "CUSTOM", "2026-12-08")).resolves.toMatchObject([{
+      id: plan.id, indicatorCount: 1, indicatorsWithoutMeasurements: 1, meetsTarget: 0, warnings: 0,
+      outsideLimit: 0, noData: 0, quality: { openEvents: 0, openActions: 0, overdueActions: 0, completedActions: 0 },
+    }]);
+    const measurement = await recordQaMeasurement(context, indicator.id, {
+      periodStart: "2020-01-01", periodEnd: "2020-01-31", numerator: 4, denominator: null, sourceNote: "Synthetic log <script>alert(1)</script>",
+    });
+    await expect(listQaMeasurements(context, indicator.id)).resolves.toMatchObject([{ id: measurement.id, qualityEvent: null }]);
+    const event = await initiateQaMeasurementQualityEvent(context, measurement.id, { severity: "HIGH", reason: "Investigate exceptions" });
+    await expect(initiateQaMeasurementQualityEvent(context, measurement.id.toUpperCase(), {
+      severity: "LOW", reason: "Different retry details",
+    })).resolves.toEqual({ ...event, created: false });
+
+    await db.$executeRaw`
+      UPDATE "QualityEvent" SET "ownerUserId" = ${ownerId}::uuid, "dueAt" = '2020-03-01', "status" = 'VERIFICATION'
+      WHERE "organizationId" = ${organizationId}::uuid AND id = ${event.eventId}::uuid
+    `;
+    await new PrismaQualityInvestigationStore().create({
+      organizationId, eventId: event.eventId, investigatorUserId: ownerId, findings: "Synthetic finding",
+      affectedScope: "Synthetic scope", evidenceSummary: null, evidenceFileId: null, rootCauseMethod: "FIVE_WHYS",
+      rootCause: "Incomplete instructions", riskLikelihood: 1, riskImpact: 2,
+    });
+    const tenant = { organizationId, ownerId };
+    const open = await createAction(tenant, event.eventId, "Follow up", null);
+    const completed = await createAction(tenant, event.eventId, "Revise instructions", new Date("2020-02-20"));
+    await recordCheck(tenant, event.eventId, completed, "FAIL");
+    await recordCheck(tenant, event.eventId, completed, "PASS");
+    await expect(listQaMeasurements(context, indicator.id)).resolves.toMatchObject([{
+      id: measurement.id,
+      qualityEvent: {
+        id: event.eventId, eventNumber: event.eventNumber, ownerName: "Synthetic Owner", dueAt: "2020-03-01",
+        status: "VERIFICATION", severity: "HIGH", closedAt: null,
+        investigation: { method: "FIVE_WHYS", rootCause: "Incomplete instructions" },
+        actions: expect.arrayContaining([
+          expect.objectContaining({ id: open, status: "OPEN", overdue: true, effectiveness: null }),
+          expect.objectContaining({ id: completed, status: "COMPLETED", overdue: false, effectiveness: "PASS" }),
+        ]),
+      },
+    }]);
+    await expect(listQaPerformance(context, null, "2026-12-08")).resolves.toMatchObject([{
+      id: plan.id, indicatorCount: 1, indicatorsWithoutMeasurements: 0, outsideLimit: 1, noData: 0,
+      quality: { openEvents: 1, openActions: 1, overdueActions: 1, completedActions: 1 },
+    }]);
+    await expect(listQaPerformance(context, "MONTHLY", "2026-12-08")).resolves.toEqual([]);
+    await expect(listQaPerformance({ ...context, organizationId: other.organizationId, userId: other.ownerId }, null, "2026-12-08"))
+      .resolves.toEqual([]);
+    const qaOnly = { ...context, grants: context.grants.filter(grant => grant.permission === "qa.read") };
+    await expect(listQaPerformance(qaOnly, null, "2026-12-08")).resolves.toMatchObject([{
+      id: plan.id, outsideLimit: 1, quality: null,
+    }]);
+    await expect(listQaMeasurements(qaOnly, indicator.id)).resolves.toMatchObject([{ id: measurement.id, qualityEvent: null }]);
+    await expect(listQaMeasurements({
+      ...context, grants: [...qaOnly.grants, { permission: "quality_event.read", scopeType: "SITE", scopeId: indicator.id }],
+    }, indicator.id)).resolves.toMatchObject([{ id: measurement.id, qualityEvent: null }]);
+    await expect(listQaMeasurements({ ...context, organizationId: other.organizationId, userId: other.ownerId }, indicator.id))
+      .resolves.toEqual([]);
+
+    const exportGrant = { permission: "report.export", scopeType: "ORGANIZATION", scopeId: null } as const;
+    const reportingContext = { ...context, grants: [...context.grants, exportGrant] };
+    const period = { start: "2020-01-01", end: "2020-03-31" };
+    await expect(exportQaPerformance(context, plan.id, period)).rejects.toThrow();
+    const report = await exportQaPerformance(reportingContext, plan.id, period);
+    expect(report?.filename).toBe("qa-performance-2020-01-01-2020-03-31.csv");
+    expect(report?.csv).toContain("'=Synthetic QA");
+    expect(report?.csv).toContain("2020-03-31");
+    const audit = await db.auditEvent.findFirst({ where: {
+      organizationId, entityId: plan.id, action: "QA_PERFORMANCE_EXPORTED_CSV",
+    } });
+    expect(audit?.metadata).toMatchObject({
+      periodStart: period.start, periodEnd: period.end, includesQualityEvents: true,
+      sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
+    expect(await exportQaPerformance({ ...qaOnly, grants: [...qaOnly.grants, exportGrant] }, plan.id, period))
+      .toMatchObject({ csv: expect.stringContaining("Restricted") });
+    await expect(exportQaPerformance(reportingContext, plan.id, { start: "2020-02-01", end: "2020-02-29" }))
+      .resolves.toMatchObject({ csv: expect.stringContaining("2020-02-29") });
+    await expect(listQaPerformance(context, null, "2026-12-08", { planId: plan.id, start: "2020-02-01", end: "2020-02-29" }))
+      .resolves.toMatchObject([{ outsideLimit: 0, indicatorsWithoutMeasurements: 1, quality: { openEvents: 0, completedActions: 0 } }]);
+    expect(qaReportPeriod.safeParse({ start: "2020-02-30", end: "2020-03-31" }).success).toBe(false);
+    await expect(exportQaPerformance(reportingContext, plan.id, { start: "2019-01-01", end: "2020-03-31" })).resolves.toBeNull();
+    await expect(exportQaPerformance({ ...reportingContext, organizationId: other.organizationId, userId: other.ownerId }, plan.id, period))
+      .resolves.toBeNull();
+
+    const management = new ManagementReviewService();
+    const managementGrant = { permission: "management_review.manage", scopeType: "ORGANIZATION", scopeId: null } as const;
+    const reviewContext = { ...context, grants: [...context.grants, managementGrant] };
+    const review = await management.createReview(reviewContext, {
+      organizationId, reviewNumber: "MR-1", title: "Synthetic management review",
+    });
+    const input = { managementReviewId: review.id, planId: plan.id, ...period };
+    await expect(management.listOpenReviewsForQa(reviewContext)).resolves.toMatchObject([{ id: review.id }]);
+    await expect(management.addQaPerformanceInput(context, input)).rejects.toThrow("Access denied");
+    await expect(management.addQaPerformanceInput({
+      ...reviewContext, organizationId: other.organizationId, userId: other.ownerId,
+    }, input)).rejects.toThrow("before review completion");
+    const [first, second] = await Promise.all([
+      management.addQaPerformanceInput(reviewContext, input),
+      management.addQaPerformanceInput(reviewContext, input),
+    ]);
+    expect(first.id).toBe(second.id);
+    expect([first.created, second.created].sort()).toEqual([false, true]);
+    const [record] = await db.$queryRaw<Array<{ summary: string; type: string }>>`
+      SELECT summary, "inputType"::text AS type FROM "ManagementReviewInput"
+      WHERE "organizationId" = ${organizationId}::uuid AND id = ${first.id}::uuid
+    `;
+    expect(record.type).toBe("QUALITY_METRICS");
+    expect(record.summary).toContain("Outside limit: 1");
+    expect(record.summary).toContain("Linked open events: 1");
+    expect(record.summary).not.toContain("Incomplete instructions");
+    const reviewAudit = await db.auditEvent.findFirst({ where: {
+      organizationId, entityId: review.id, action: "MANAGEMENT_REVIEW_INPUT_RECORDED",
+    } });
+    expect(reviewAudit?.metadata).toMatchObject({ inputId: first.id, qaSource: { planId: plan.id, ...period } });
+    await management.transitionReview(reviewContext, {
+      organizationId, managementReviewId: review.id, toStatus: "CANCELLED", reason: "Synthetic review ended",
+    });
+    await expect(management.listOpenReviewsForQa(reviewContext)).resolves.toEqual([]);
+    await expect(management.addQaPerformanceInput(reviewContext, input)).rejects.toThrow("before review completion");
+
+    const reviewReadGrant = { permission: "management_review.read", scopeType: "ORGANIZATION", scopeId: null } as const;
+    const evidenceContext = { ...reportingContext, grants: [...reportingContext.grants, reviewReadGrant] };
+    expect(await getManagementReview(evidenceContext, review.id)).toMatchObject({
+      inputs: [{ qaPlanId: plan.id, summary: expect.stringContaining("Linked open events: 1") }],
+    });
+    expect(await getManagementReview({ ...qaOnly, grants: [...qaOnly.grants, reviewReadGrant] }, review.id))
+      .toMatchObject({ hasInputs: true, inputs: [] });
+    expect(await getManagementReview({ ...reviewContext, grants: [reviewReadGrant] }, review.id))
+      .toMatchObject({ hasInputs: true, inputs: [] });
+
+    const evidence = await exportQaInspectionEvidence(evidenceContext, plan.id);
+    expect(evidence?.html).toContain("Incomplete instructions");
+    expect(evidence?.html).toContain("QA audit and approval history");
+    expect(evidence?.html).toContain("MR-1");
+    expect(evidence?.html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+    expect(evidence?.html).not.toContain("<script>");
+    const restricted = await exportQaInspectionEvidence({
+      ...qaOnly, grants: [...qaOnly.grants, exportGrant, reviewReadGrant],
+    }, plan.id);
+    expect(restricted?.html).not.toContain(event.eventNumber);
+    expect(restricted?.html).not.toContain("MR-1");
+    expect(restricted?.html).not.toContain("Incomplete instructions");
+    await expect(exportQaInspectionEvidence(context, plan.id)).rejects.toThrow();
+    await expect(exportQaInspectionEvidence({
+      ...evidenceContext, organizationId: other.organizationId, userId: other.ownerId,
+    }, plan.id)).resolves.toBeNull();
+    const evidenceAudit = await db.auditEvent.findFirst({ where: {
+      organizationId, entityId: plan.id, action: "QA_INSPECTION_EVIDENCE_EXPORTED",
+    }, orderBy: { occurredAt: "asc" } });
+    expect(evidenceAudit?.metadata).toMatchObject({
+      includeQuality: true, includeReviews: true, measurements: 1, sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
+  });
+
+  it("governs review inputs, decisions, and actions after review completion", async () => {
+    const tenant = await createTenant();
+    const other = await createTenant();
+    const scope = { scopeType: "ORGANIZATION", scopeId: null } as const;
+    const context: AuthorizationContext = {
+      organizationId: tenant.organizationId, userId: tenant.ownerId, userState: "ACTIVE",
+      grants: [{ permission: "management_review.read", ...scope }, { permission: "management_review.manage", ...scope }],
+    };
+    const service = new ManagementReviewService();
+    const organizationId = tenant.organizationId;
+    const review = await service.createReview(context, { organizationId, reviewNumber: "MR-WORKSPACE", title: "Synthetic review cycle" });
+    const fields = { organizationId, managementReviewId: review.id };
+    await expect(listManagementReviews(context)).resolves.toMatchObject([{ id: review.id, status: "PLANNED" }]);
+    await expect(listManagementReviewOwners(context)).resolves.toMatchObject([{ id: tenant.ownerId }]);
+    await service.transitionReview(context, { ...fields, toStatus: "IN_PROGRESS", reason: "Meeting started" });
+    const complete = { ...fields, toStatus: "COMPLETED" as const, reason: "Review recorded" };
+    await expect(service.transitionReview(context, complete)).rejects.toThrow(/one input and one decision/);
+    const file = await db.fileObject.create({ data: {
+      organizationId, uploadedByUserId: tenant.ownerId, storageKey: "synthetic-review-evidence",
+      originalName: "Review input.txt", mimeType: "text/plain", sizeBytes: 12, sha256: "a".repeat(64),
+    } });
+    await db.auditEvent.create({ data: {
+      organizationId, actorUserId: tenant.ownerId, action: "EVIDENCE_FILE_UPLOADED_PENDING_SCAN",
+      entityType: "FileObject", entityId: file.id, newHash: file.sha256, metadata: { evidenceDomain: "MANAGEMENT-REVIEW" },
+    } });
+    await expect(listReviewEvidence(organizationId)).resolves.toMatchObject([{ id: file.id, status: "PENDING_SCAN" }]);
+    const evidence = { ...fields, inputType: "AUDIT_SUMMARY" as const, summary: "Synthetic audit input", evidenceFileId: file.id };
+    await expect(service.addInput(context, evidence)).rejects.toThrow(/passed malware scanning/);
+    await db.fileObject.update({ where: { id: file.id }, data: { status: "AVAILABLE" } });
+    const input = await service.addInput(context, evidence);
+    await expect(service.transitionReview(context, complete)).rejects.toThrow(/one input and one decision/);
+    const decision = await service.addDecision(context, { ...fields, decision: "Record follow-up", rationale: "Synthetic finding" });
+    await expect(service.addAction(context, { ...fields, ownerUserId: other.ownerId, description: "Invalid assignee" }))
+      .rejects.toThrow(/active user in the organization/);
+    const action = await service.addAction(context, {
+      ...fields, ownerUserId: tenant.ownerId, description: "Follow up after meeting", dueAt: "2020-01-01T12:00:00Z",
+    });
+    await service.transitionReview(context, complete);
+    const coworker = await db.user.create({ data: {
+      organizationId, email: "follow-up-coworker@example.invalid", firstName: "Review", lastName: "Coworker",
+    } });
+    const assignmentPayload = { managementReviewId: review.id, managementReviewActionId: action.id };
+    await db.$executeRaw`
+      INSERT INTO "NotificationOutbox" ("organizationId", "eventKey", "recipientUserId", channel, status,
+        "templateKey", "topicKey", payload, "sentAt")
+      VALUES (${organizationId}::uuid, ${"review-action-" + action.id}, ${tenant.ownerId}::uuid, 'IN_APP', 'SENT',
+        'LAB_CONFIGURED_TEMPLATE', 'management_review.action.created', ${JSON.stringify(assignmentPayload)}::jsonb, CURRENT_TIMESTAMP)
+    `;
+    const inbox = new PrismaDeliveryStore();
+    await expect(inbox.listInbox(organizationId, tenant.ownerId)).resolves.toMatchObject([
+      { topicKey: "management_review.action.created", payload: assignmentPayload },
+    ]);
+    await expect(inbox.listInbox(organizationId, coworker.id)).resolves.toEqual([]);
+    await expect(listAssignedReviewActions(context)).resolves.toMatchObject([
+      { id: action.id, reviewId: review.id, reviewNumber: "MR-WORKSPACE", status: "OPEN", overdue: true },
+    ]);
+    await expect(listAssignedReviewActions({ ...context, userId: coworker.id })).resolves.toEqual([]);
+    await expect(listAssignedReviewActions({ ...context, organizationId: other.organizationId, userId: other.ownerId }))
+      .resolves.toEqual([]);
+    await expect(service.addDecision(context, { ...fields, decision: "Too late", rationale: "Synthetic finding" }))
+      .rejects.toThrow(/IN_PROGRESS/);
+    await expect(getManagementReview(context, review.id)).resolves.toMatchObject({
+      status: "COMPLETED", hasInputs: true, decisions: [{ id: decision.id }],
+      inputs: [{ id: input.id, evidence: { name: file.originalName, available: true } }],
+      actions: [{ id: action.id, status: "OPEN", overdue: true }],
+    });
+    await service.transitionAction(context, {
+      organizationId, managementReviewActionId: action.id, toStatus: "COMPLETED", reason: "Follow-up confirmed",
+    });
+    await expect(listAssignedReviewActions(context)).resolves.toEqual([]);
+    await expect(getManagementReview(context, review.id)).resolves.toMatchObject({
+      actions: [{ id: action.id, status: "COMPLETED", overdue: false, history: [{ reason: "Follow-up confirmed" }] }],
+    });
+    await expect(findReviewInputEvidence(context, review.id, input.id)).resolves.toMatchObject({ id: file.id });
+    const outsider = { ...context, organizationId: other.organizationId, userId: other.ownerId };
+    await expect(getManagementReview(outsider, review.id)).resolves.toBeNull();
+    await expect(findReviewInputEvidence(outsider, review.id, input.id)).resolves.toBeNull();
+  });
+
+  it("captures dated management review inputs and preserves each source permission", async () => {
+    const { organizationId, ownerId } = await createTenant();
+    const outsider = await createTenant();
+    const scope = { scopeType: "ORGANIZATION", scopeId: null } as const;
+    const context: AuthorizationContext = { organizationId, userId: ownerId, userState: "ACTIVE",
+      grants: ["management_review.read", "management_review.manage", "lab_test.read", "training.read",
+        "equipment.read", "document.read", "document.review.manage", "audit.read", "audit.manage"]
+        .map(permission => ({ ...scope, permission })) };
+    const managed = new ManagementReviewService();
+    const review = await managed.createReview(context, { organizationId, reviewNumber: "MR-SNAPSHOT", title: "Synthetic review cycle" });
+    const input = { managementReviewId: review.id };
+    const audits = new AuditAccreditationService();
+    await audits.createAudit(context, { organizationId, auditNumber: "AUD-SNAPSHOT", title: "Tenant audit", scope: "Synthetic scope" });
+    const isolatedContext = { ...context, organizationId: outsider.organizationId, userId: outsider.ownerId };
+    await audits.createAudit(isolatedContext, {
+      organizationId: outsider.organizationId, auditNumber: "AUD-SNAPSHOT", title: "Other tenant audit", scope: "Synthetic scope",
+    });
+    await db.$executeRaw`
+      INSERT INTO "Equipment" ("organizationId", "equipmentNumber", name, "createdByUserId", status)
+      VALUES (${organizationId}::uuid, 'EQ-SNAPSHOT', 'Synthetic instrument', ${ownerId}::uuid, 'OUT_OF_SERVICE')
+    `;
+    const [employee] = await db.$queryRaw<{ id: string }[]>`
+      INSERT INTO "Employee" ("organizationId", "employeeNumber", "firstName", "lastName")
+      VALUES (${organizationId}::uuid, 'EMP-SNAPSHOT', 'Synthetic', 'Employee') RETURNING id
+    `;
+    const [course] = await db.$queryRaw<{ id: string }[]>`
+      INSERT INTO "TrainingCourse" ("organizationId", code, title)
+      VALUES (${organizationId}::uuid, 'TR-SNAPSHOT', 'Synthetic training') RETURNING id
+    `;
+    await db.$executeRaw`
+      INSERT INTO "TrainingAssignment" ("organizationId", "employeeId", "courseId", "assignedAt", "dueAt", "createdByUserId")
+      VALUES (${organizationId}::uuid, ${employee.id}::uuid, ${course.id}::uuid, '2020-01-01', '2020-02-01', ${ownerId}::uuid)
+    `;
+    const type = await db.documentType.create({ data: { organizationId, code: "SOP-SNAPSHOT", name: "Synthetic SOP" } });
+    const document = await db.document.create({ data: {
+      organizationId, documentTypeId: type.id, documentNumber: "SOP-SNAPSHOT", title: "Synthetic controlled document",
+    } });
+    const version = await db.documentVersion.create({ data: {
+      organizationId, documentId: document.id, versionNumber: 1, revisionLabel: "1.0", status: "EFFECTIVE",
+      authoredByUserId: ownerId, effectiveAt: new Date("2020-01-01"), contentHash: "a".repeat(64), changeSummary: "Synthetic revision",
+    } });
+    await db.document.update({ where: { id: document.id }, data: { currentVersionId: version.id } });
+    await db.documentReviewTask.create({ data: {
+      organizationId, documentId: document.id, documentVersionId: version.id, dueAt: new Date("2020-01-31"),
+    } });
+
+    const attempts = await Promise.all([
+      managed.addSourceSnapshot(context, { ...input, source: "AUDITS" }),
+      managed.addSourceSnapshot(context, { ...input, source: "AUDITS" }),
+    ]);
+    expect(attempts[0].id).toBe(attempts[1].id);
+    expect(attempts.map(attempt => attempt.created).sort()).toEqual([false, true]);
+    for (const source of ["PT", "EQUIPMENT", "TRAINING", "DOCUMENTS"] as const) {
+      await managed.addSourceSnapshot(context, { ...input, source });
+    }
+    const recorded = await getManagementReview(context, review.id);
+    expect(recorded?.inputs).toEqual(expect.arrayContaining([
+      expect.objectContaining({ snapshotSource: "AUDITS", summary: expect.stringContaining("Planned audits: 1") }),
+      expect.objectContaining({ snapshotSource: "PT", summary: expect.stringContaining("PT events in register: 0") }),
+      expect.objectContaining({ snapshotSource: "TRAINING", summary: expect.stringContaining("Overdue training assignments: 1") }),
+      expect.objectContaining({ snapshotSource: "EQUIPMENT", summary: expect.stringContaining("Out-of-service equipment: 1") }),
+      expect.objectContaining({ snapshotSource: "DOCUMENTS", summary: expect.stringContaining("Overdue reviews of current versions: 1") }),
+    ]));
+    const docReader = { ...context, grants: ["management_review.read", "management_review.manage", "document.read"]
+      .map(permission => ({ ...scope, permission })) };
+    await expect(managed.addSourceSnapshot(docReader, { ...input, source: "DOCUMENTS" })).rejects.toThrow("Access denied");
+    await expect(getManagementReview(docReader, review.id)).resolves.toMatchObject({ hasInputs: true, inputs: [] });
+    const auditReader = { ...docReader, grants: [...docReader.grants, { ...scope, permission: "audit.read" }] };
+    expect((await getManagementReview(auditReader, review.id))?.inputs.map(row => row.snapshotSource)).toEqual(["AUDITS"]);
+    await expect(managed.addSourceSnapshot(isolatedContext, { ...input, source: "AUDITS" })).rejects.toThrow(/review completion/);
+    await expect(getManagementReview(isolatedContext, review.id)).resolves.toBeNull();
+    const audit = await db.auditEvent.findMany({ where: {
+      organizationId, entityId: review.id, action: "MANAGEMENT_REVIEW_INPUT_RECORDED",
+    } });
+    expect(audit).toHaveLength(5);
+    expect(audit.map(row => row.metadata)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ sourceSnapshot: expect.objectContaining({ source: "AUDITS", digest: expect.stringMatching(/^[a-f0-9]{64}$/) }) }),
+    ]));
+    await audits.createAudit(context, { organizationId, auditNumber: "AUD-SNAPSHOT-2", title: "Later audit", scope: "Synthetic scope" });
+    await expect(managed.addSourceSnapshot(context, { ...input, source: "AUDITS" })).resolves.toMatchObject({ created: true });
+    expect((await getManagementReview(auditReader, review.id))?.inputs.map(row => row.summary)).toEqual(expect.arrayContaining([
+      expect.stringContaining("Planned audits: 1"), expect.stringContaining("Planned audits: 2"),
+    ]));
+    await managed.transitionReview(context, { organizationId, ...input, toStatus: "CANCELLED", reason: "Synthetic review stopped" });
+    await expect(managed.addSourceSnapshot(context, { ...input, source: "AUDITS" })).rejects.toThrow(/review completion/);
+  });
+
+  it("maps scanned accreditation evidence and closes linked findings before completing the audit", async () => {
+    const { organizationId, ownerId } = await createTenant();
+    const other = await createTenant();
+    const scope = { scopeType: "ORGANIZATION" as const, scopeId: null };
+    const context: AuthorizationContext = { organizationId, userId: ownerId, userState: "ACTIVE",
+      grants: ["audit.read", "audit.manage", "accreditation.read", "accreditation.manage",
+        "requirement_evidence.read", "requirement_evidence.manage", "report.export"]
+        .map(permission => ({ ...scope, permission })) };
+    const audits = new AuditAccreditationService();
+    const evidence = new RequirementEvidenceService();
+    const data = { organizationId };
+    const program = await audits.createProgram(context, { ...data, programCode: "ACC-1", name: "Synthetic program", authorityName: "Internal" });
+    const programId = program.id;
+    const requirement = await audits.addRequirement(context, { ...data, accreditationProgramId: programId,
+      requirementCode: "R-1", title: "=Synthetic title", requirementText: "Synthetic evidence requirement" });
+    const requirementId = requirement.id;
+    const foreignProgram = await audits.createProgram(context, { ...data, programCode: "ACC-2", name: "Different program", authorityName: "Internal" });
+    const foreignRequirement = await audits.addRequirement(context, { ...data, accreditationProgramId: foreignProgram.id,
+      requirementCode: "R-2", title: "Different requirement", requirementText: "Separate program scope" });
+    const audit = await audits.createAudit(context, { ...data, auditNumber: "AUD-1", title: "Synthetic audit",
+      scope: "Synthetic requirement review", accreditationProgramId: programId });
+    const auditFields = { ...data, auditId: audit.id };
+    await expect(listProgramRequirements(context, programId)).resolves.toMatchObject([{ id: requirementId }]);
+    const auditOnly = { ...context, grants: [{ ...scope, permission: "audit.read" }] };
+    await expect(listAccreditationWork(auditOnly)).resolves.toMatchObject({ programs: [], audits: [{ id: audit.id }] });
+    await expect(getAuditRecord(auditOnly, audit.id)).resolves.toMatchObject({ programName: null, requirements: [] });
+    const finding = { ...auditFields, findingNumber: "F-1", severity: "MINOR" as const, description: "Synthetic finding" };
+    await expect(audits.addFinding(context, finding)).rejects.toThrow(/IN_PROGRESS/);
+    await audits.transitionAudit(context, { ...auditFields, toStatus: "IN_PROGRESS", reason: "Audit started" });
+    await expect(audits.addFinding(context, { ...finding, requirementId: foreignRequirement.id })).rejects.toThrow(/belong to the audit/);
+    const opened = await audits.addFinding(context, { ...finding, requirementId });
+    const complete = { ...auditFields, toStatus: "COMPLETED" as const, reason: "Findings resolved" };
+    await expect(audits.transitionAudit(context, complete)).rejects.toThrow(/findings remain open/);
+    const findingFields = { ...data, auditFindingId: opened.id };
+    await expect(audits.transitionFinding(context, { ...findingFields, toStatus: "CLOSED", reason: "Bypass review" })).rejects.toThrow(/unavailable/);
+    await audits.transitionFinding(context, { ...findingFields, toStatus: "UNDER_REVIEW", reason: "Review opened" });
+    await audits.transitionFinding(context, { ...findingFields, toStatus: "CLOSED", reason: "Evidence checked" });
+    await audits.transitionAudit(context, complete);
+    const linkInput = { requirementId, kind: "AUDIT" as const, sourceId: audit.id, note: "Audit supports control verification" };
+    const sourceSearch = { requirementId, kind: "AUDIT" as const, query: "AUD-1" };
+    await expect(searchRequirementSources(context, sourceSearch)).resolves.toMatchObject([
+      { id: audit.id, number: "AUD-1", status: "COMPLETED" },
+    ]);
+    const links = await Promise.all([linkRequirementSource(context, linkInput), linkRequirementSource(context, linkInput)]);
+    expect(links.map(link => link.created).sort()).toEqual([false, true]);
+    await expect(searchRequirementSources(context, sourceSearch)).resolves.toEqual([]);
+    await expect(listRequirementSourceLinks(context, { requirementId }, 10)).resolves.toMatchObject([
+      { sourceId: audit.id, sourceKind: "AUDIT", note: linkInput.note },
+    ]);
+    const noAudit = { ...context, grants: context.grants.filter(grant => grant.permission !== "audit.read") };
+    await expect(listRequirementSourceLinks(noAudit, { requirementId }, 10)).resolves.toEqual([]);
+    await expect(linkRequirementSource(noAudit, linkInput)).rejects.toThrow("Access denied");
+    await expect(linkRequirementSource(context, { ...linkInput, kind: "QA_PLAN" })).rejects.toThrow("Access denied");
+    expect(await db.auditEvent.count({ where: { organizationId, action: "REQUIREMENT_SOURCE_LINKED" } })).toBe(1);
+    await expect(db.$executeRaw`UPDATE "RequirementSourceLink" SET note = 'Edited' WHERE "requirementId" = ${requirementId}::uuid`)
+      .rejects.toThrow(/append-only/);
+
+    await expect(getAuditRecord(context, audit.id)).resolves.toMatchObject({
+      status: "COMPLETED", programId, findings: [{ status: "CLOSED", requirementCode: "R-1", requirementId,
+        history: [{ reason: "Evidence checked" }, { reason: "Review opened" }] }],
+    });
+    await expect(getAuditRecord(auditOnly, audit.id)).resolves.toMatchObject({
+      programId: null, findings: [{ requirementCode: null, requirementId: null }],
+    });
+
+    const supportingBytes = "evidence log";
+    const [qaProgram] = await db.$queryRaw<{ id: string }[]>`
+      INSERT INTO "QaPlan" ("organizationId", "planNumber", title, "periodStart", "periodEnd",
+        "ownerUserId", "createdByUserId", status)
+      VALUES (${organizationId}::uuid, 'QA-SOURCE', 'Synthetic QA source', '2020-01-01', '2020-12-31',
+        ${ownerId}::uuid, ${ownerId}::uuid, 'APPROVED')
+      RETURNING id
+    `;
+    const bothSources = { ...context, grants: [...context.grants, { ...scope, permission: "qa.read" }] };
+    await expect(linkRequirementSource(bothSources, { ...linkInput, kind: "QA_PLAN", sourceId: qaProgram.id, note: "QA program supports control verification" }))
+      .resolves.toMatchObject({ created: true });
+    await expect(listRequirementSourceLinks(bothSources, { programId }, 10)).resolves.toEqual(
+      expect.arrayContaining([{ sourceKind: "AUDIT", sourceId: audit.id, note: linkInput.note, id: expect.any(String),
+        requirementCode: "R-1", number: "AUD-1", title: "Synthetic audit", status: "COMPLETED", createdAt: expect.any(Date) },
+      { sourceKind: "QA_PLAN", sourceId: qaProgram.id, note: "QA program supports control verification", id: expect.any(String),
+        requirementCode: "R-1", number: "QA-SOURCE", title: "Synthetic QA source", status: "APPROVED", createdAt: expect.any(Date) }]),
+    );
+    const file = await db.fileObject.create({ data: {
+      ...data, uploadedByUserId: ownerId, storageKey: "synthetic-accreditation-evidence",
+      originalName: "Evidence.txt", mimeType: "text/plain", sizeBytes: supportingBytes.length, sha256: createHash("sha256").update(supportingBytes).digest("hex"),
+    } });
+    await db.auditEvent.create({ data: {
+      ...data, actorUserId: ownerId, entityType: "FileObject", entityId: file.id,
+      action: "EVIDENCE_FILE_UPLOADED_PENDING_SCAN", newHash: file.sha256, metadata: { evidenceDomain: "ACCREDITATION" },
+    } });
+    const mapping = { ...data, accreditationRequirementId: requirementId, evidenceType: "RECORD" as const,
+      description: "Synthetic record", evidenceFileId: file.id };
+    await expect(evidence.addEvidence(context, mapping)).rejects.toThrow(/passed malware scanning/);
+    await db.fileObject.update({ where: { id: file.id }, data: { status: "AVAILABLE" } });
+    await evidence.addEvidence(context, { ...mapping, expiresAt: "2020-01-01T00:00:00Z" });
+    await evidence.addEvidence(context, { ...mapping, effectiveAt: "2099-01-01T00:00:00Z" });
+    const assessment = { ...data, accreditationRequirementId: requirementId, outcome: "COMPLIANT" as const, rationale: "Reviewed" };
+    await expect(evidence.assessRequirement(context, assessment)).rejects.toThrow(/current, available evidence/);
+    const mapped = await evidence.addEvidence(context, mapping);
+    await evidence.assessRequirement(context, assessment);
+    await expect(evidence.listCoverage(context, { ...data, accreditationProgramId: programId })).resolves.toMatchObject([
+      { id: requirementId, currentEvidenceCount: 1, evidenceCount: 3, latestOutcome: "COMPLIANT" },
+    ]);
+    await expect(evidence.detail(context, requirementId)).resolves.toMatchObject({
+      evidence: expect.arrayContaining([{ id: mapped.id, state: "CURRENT", file: { name: file.originalName, available: true },
+        evidenceType: "RECORD", description: "Synthetic record", effectiveAt: null, expiresAt: null }]),
+      assessments: [{ outcome: "COMPLIANT" }],
+    });
+    await expect(findAccreditationFile(context, requirementId, mapped.id)).resolves.toMatchObject({ id: file.id });
+    await expect(findAccreditationFile(context, foreignRequirement.id, mapped.id)).resolves.toBeNull();
+    const outsider = { ...context, organizationId: other.organizationId, userId: other.ownerId };
+    await expect(listRequirementSourceLinks(outsider, { requirementId }, 10)).resolves.toEqual([]);
+    await expect(linkRequirementSource(outsider, linkInput)).rejects.toThrow(/requirement unavailable/);
+
+    await expect(evidence.detail(outsider, requirementId)).resolves.toBeNull();
+    await expect(getAuditRecord(outsider, audit.id)).resolves.toBeNull();
+    await expect(exportAccreditationCoverage(outsider, programId)).resolves.toBeNull();
+    const report = await exportAccreditationCoverage(context, programId);
+    expect(report?.csv).toContain("'=Synthetic title");
+    const exportAudit = await db.auditEvent.findFirst({ where: { ...data, entityId: programId, action: "ACCREDITATION_COVERAGE_EXPORTED" } });
+    expect(exportAudit?.metadata).toMatchObject({ requirementCount: 1, sha256: expect.stringMatching(/^[a-f0-9]{64}$/) });
+
+    const legacy = await db.fileObject.create({ data: {
+      ...data, uploadedByUserId: ownerId, storageKey: "restricted-object-key", originalName: "Restricted original name.txt",
+      mimeType: "text/plain", sizeBytes: 1, sha256: "b".repeat(64), status: "AVAILABLE",
+    } });
+    await evidence.addEvidence({ ...context, grants: [...context.grants, { ...scope, permission: "document.read" }] },
+      { ...mapping, evidenceFileId: legacy.id, description: "Legacy evidence mapping" });
+    await evidence.addEvidence(context, mapping);
+    const withoutAuditRead = { ...context, grants: context.grants.filter(grant => grant.permission !== "audit.read") };
+    await expect(exportAccreditationInspectionPacket(outsider, programId)).resolves.toBeNull();
+    await expect(exportAccreditationInspectionPacket(auditOnly, programId)).rejects.toThrow("Access denied");
+    const fixture = {
+      OBJECT_STORAGE_ENDPOINT: "https://fixture-storage.example.invalid", OBJECT_STORAGE_REGION: "us-test-1",
+      OBJECT_STORAGE_BUCKET: "synthetic-evidence", OBJECT_STORAGE_ACCESS_KEY_ID: "fixture",
+      OBJECT_STORAGE_SECRET_ACCESS_KEY: "fixture",
+    };
+    for (const [name, value] of Object.entries(fixture)) vi.stubEnv(name, value);
+    const storage = vi.spyOn(globalThis, "fetch");
+    try {
+      storage.mockResolvedValueOnce(new Response(supportingBytes));
+      const packet = await exportAccreditationInspectionPacket(withoutAuditRead, programId);
+      expect(packet?.filename).toContain(programId);
+      expect(packet?.bytes.readUInt32LE(0)).toBe(0x04034b50);
+      const archive = packet!.bytes.toString("utf8");
+      expect(archive).toContain("inspection-summary.html");
+      expect(archive).toContain("requirement-coverage.csv");
+      expect(archive).toContain("manifest.json");
+      expect(archive).toContain(supportingBytes);
+      expect(archive).toContain('"state": "RESTRICTED"');
+      expect(archive).toContain('"state": "EXPIRED"');
+      expect(archive).not.toContain("Restricted original name.txt");
+      expect(archive).not.toContain("restricted-object-key");
+      expect(archive).not.toContain("Synthetic finding");
+      expect(archive).not.toContain(linkInput.note);
+      expect(storage).toHaveBeenCalledTimes(1);
+
+      storage.mockResolvedValueOnce(new Response(supportingBytes));
+      const withAudits = await exportAccreditationInspectionPacket(context, programId);
+      expect(withAudits?.bytes.toString("utf8")).toContain("Synthetic finding");
+      expect(withAudits?.bytes.toString("utf8")).toContain(linkInput.note);
+      const packetAudit = await db.auditEvent.findFirst({
+        where: { ...data, entityId: programId, action: "ACCREDITATION_INSPECTION_PACKET_EXPORTED" },
+        orderBy: { occurredAt: "desc" },
+      });
+      expect(packetAudit?.metadata).toMatchObject({
+        includesLinkedAudits: true, evidenceFileIds: [file.id],
+        sha256: createHash("sha256").update(withAudits!.bytes).digest("hex"),
+      });
+      storage.mockResolvedValueOnce(new Response("x".repeat(supportingBytes.length)));
+      await expect(exportAccreditationInspectionPacket(context, programId)).rejects.toThrow(/integrity check/);
+      storage.mockResolvedValueOnce(new Response(supportingBytes + "!"));
+      await expect(exportAccreditationInspectionPacket(context, programId)).rejects.toThrow(/could not be retrieved/);
+      storage.mockImplementationOnce(async () => {
+        await db.fileObject.update({ where: { id: file.id }, data: { status: "QUARANTINED" } });
+        return new Response(supportingBytes);
+      });
+      await expect(exportAccreditationInspectionPacket(context, programId)).rejects.toThrow(/changed while/);
+      expect(await db.auditEvent.count({ where: { ...data, entityId: programId, action: "ACCREDITATION_INSPECTION_PACKET_EXPORTED" } }))
+        .toBe(2);
+    } finally {
+      storage.mockRestore();
+      vi.unstubAllEnvs();
+    }
+
+  });
+
+  it("derives QA measurement coverage and records an overdue objective review once", async () => {
+    const { organizationId, ownerId } = await createTenant();
+    const other = await createTenant();
+    const context: AuthorizationContext = { organizationId, userId: ownerId, userState: "ACTIVE",
+      grants: ["qa.read", "qa.manage", "report.export"].map(permission => ({
+        permission, scopeType: "ORGANIZATION", scopeId: null,
+      })) };
+    const [plan] = await db.$queryRaw<{ id: string }[]>`
+      INSERT INTO "QaPlan" ("organizationId", "planNumber", title, "periodStart", "periodEnd", "ownerUserId", "createdByUserId", status)
+      VALUES (${organizationId}::uuid, 'QA-SCHEDULE', 'Synthetic QA', '2020-02-15', '2020-03-31',
+        ${ownerId}::uuid, ${ownerId}::uuid, 'DRAFT') RETURNING id
+    `;
+    const [objective] = await db.$queryRaw<{ id: string }[]>`
+      INSERT INTO "QaObjective" ("organizationId", "planId", title, description, phase, "ownerUserId", "reviewDueOn")
+      VALUES (${organizationId}::uuid, ${plan.id}::uuid, 'Sample objective', 'Review the synthetic trend',
+        'SYSTEM', ${ownerId}::uuid, '2020-02-29') RETURNING id
+    `;
+    const [indicator] = await db.$queryRaw<{ id: string }[]>`
+      INSERT INTO "QaIndicator" ("organizationId", "planId", "indicatorNumber", title, description, phase,
+        "ownerUserId", frequency, "measurementType", "numeratorDefinition", direction, target, "warningThreshold")
+      VALUES (${organizationId}::uuid, ${plan.id}::uuid, 'QI-SCHEDULE', 'System QA', 'Scheduled count', 'SYSTEM',
+        ${ownerId}::uuid, 'MONTHLY', 'COUNT', 'Exceptions', 'LOWER_IS_BETTER', 1, 3) RETURNING id
+    `;
+    const notes = { notes: "Trend reviewed <script>example</script>" };
+    await expect(getQaMeasurementSchedule(context, indicator.id)).resolves.toBeNull();
+    await expect(recordQaObjectiveReview(context, plan.id, objective.id, notes)).rejects.toThrow(/approved plans/);
+    await db.$executeRaw`UPDATE "QaPlan" SET status = 'APPROVED' WHERE id = ${plan.id}::uuid`;
+    await expect(listQaPerformance(context, null, "2020-02-29")).resolves.toMatchObject([{ overdueObjectiveReviews: 0 }]);
+    await expect(listQaPerformance(context, null, "2020-03-01")).resolves.toMatchObject([{ overdueObjectiveReviews: 1 }]);
+    await recordQaMeasurement(context, indicator.id, {
+      periodStart: "2020-02-20", periodEnd: "2020-02-29", numerator: 1, denominator: null, sourceNote: "Legacy partial measurement",
+    });
+    await expect(getQaMeasurementSchedule(context, indicator.id)).resolves.toMatchObject({ year: 2020, windows: [
+      { start: "2020-02-15", end: "2020-02-29", status: "OVERDUE", firstGap: { start: "2020-02-15", end: "2020-02-19" } },
+      { start: "2020-03-01", end: "2020-03-31", status: "OVERDUE", missingDays: 31 },
+    ] });
+    await recordQaMeasurement(context, indicator.id, {
+      periodStart: "2020-02-15", periodEnd: "2020-02-19", numerator: 0, denominator: null, sourceNote: "Remaining days",
+    });
+    await expect(getQaMeasurementSchedule(context, indicator.id, 2020))
+      .resolves.toMatchObject({ windows: [{ status: "RECORDED", missingDays: 0 }, { status: "OVERDUE" }] });
+    const readOnly = { ...context, grants: context.grants.filter(grant => grant.permission === "qa.read") };
+    await expect(recordQaObjectiveReview(readOnly, plan.id, objective.id, notes)).rejects.toThrow();
+    const outsider = { ...context, organizationId: other.organizationId, userId: other.ownerId };
+    await expect(getQaMeasurementSchedule(outsider, indicator.id)).resolves.toBeNull();
+    await expect(recordQaObjectiveReview(outsider, plan.id, objective.id, notes)).rejects.toThrow(/unavailable/);
+    const results = await Promise.all([
+      recordQaObjectiveReview(context, plan.id, objective.id, notes),
+      recordQaObjectiveReview(context, plan.id, objective.id, notes),
+    ]);
+    expect(results.map(result => result.created).sort()).toEqual([false, true]);
+    await expect(recordQaObjectiveReview(context, plan.id, objective.id, { notes: "Different content" })).rejects.toThrow(/already/);
+    expect(await db.auditEvent.count({ where: { organizationId, entityId: plan.id, action: "QA_OBJECTIVE_REVIEW_RECORDED" } })).toBe(1);
+    await expect(listQaPerformance(context, null, "2020-03-01")).resolves.toMatchObject([{ overdueObjectiveReviews: 0 }]);
+    await expect(listQaObjectiveRecords(db, organizationId, plan.id)).resolves.toMatchObject([
+      { id: objective.id, review: { reviewer: "Synthetic Owner", notes: notes.notes } },
+    ]);
+    await expect(db.$executeRaw`UPDATE "QaObjectiveReview" SET notes = 'Altered' WHERE "objectiveId" = ${objective.id}::uuid`)
+      .rejects.toThrow(/append-only/);
+    expect((await exportQaInspectionEvidence(context, plan.id))?.html).toContain("Trend reviewed &lt;script&gt;example&lt;/script&gt;");
+  });
+
+  it("checks PT evidence authorization and links one quality event per unsatisfactory score", async () => {
+    const { organizationId, ownerId } = await createTenant();
+    const outsider = await createTenant();
+    const scope = { scopeType: "ORGANIZATION", scopeId: null } as const;
+    const context: AuthorizationContext = { organizationId, userId: ownerId, userState: "ACTIVE",
+      grants: ["lab_test.read", "lab_test.manage", "quality_event.read", "quality_event.manage"]
+        .map(permission => ({ ...scope, permission })) };
+    const other = { ...context, organizationId: outsider.organizationId, userId: outsider.ownerId };
+    const labOnly = { ...context, grants: context.grants.filter(grant => grant.permission.startsWith("lab_test.")) };
+    const catalog = new LaboratoryTestMethodService();
+    const service = new ProficiencyTestingService();
+    const test = await catalog.createTest(context, { organizationId, testCode: "TEST", name: "Synthetic test" });
+    const method = await catalog.createMethod(context, {
+      organizationId, laboratoryTestId: test.id, methodCode: "METHOD", name: "Synthetic method",
+    });
+    const version = await catalog.createMethodVersion(context, {
+      organizationId, laboratoryMethodId: method.id, versionLabel: "1", changeSummary: "Synthetic version",
+    });
+    const program = await service.createProgram(context, {
+      organizationId, laboratoryTestId: test.id, laboratoryMethodId: method.id,
+      programCode: "PT-SYNTH", providerName: "Synthetic provider",
+    });
+    const event = await service.createEvent(context, {
+      organizationId, proficiencyTestingProgramId: program.id, eventCode: "PT-1", laboratoryMethodVersionId: version.id,
+    });
+    const eventInput = { organizationId, proficiencyTestingEventId: event.id };
+    const escalation = { severity: "MEDIUM", reason: "Review proficiency testing outcome" };
+    await expect(escalatePtEvent(context, event.id, escalation)).rejects.toThrow(/unsatisfactory/);
+    await service.transitionEvent(context, { ...eventInput, toStatus: "OPEN", reason: "Start" });
+
+    const file = await db.fileObject.create({ data: {
+      organizationId, uploadedByUserId: ownerId, storageKey: "synthetic-pt-upload",
+      originalName: "PT evidence.txt", mimeType: "text/plain", sizeBytes: 12, sha256: "a".repeat(64),
+    } });
+    await db.auditEvent.create({ data: {
+      organizationId, actorUserId: ownerId, entityType: "FileObject", entityId: file.id,
+      action: "EVIDENCE_FILE_UPLOADED_PENDING_SCAN", newHash: file.sha256, metadata: { evidenceDomain: "PROFICIENCY-TESTING" },
+    } });
+    await expect(listPtEvidenceFiles(organizationId)).resolves.toMatchObject([{ id: file.id, status: "PENDING_SCAN" }]);
+    const result = { ...eventInput, reportedResult: "Synthetic reported result", reason: "Reported", evidenceFileId: file.id };
+    await expect(service.submitResult(context, result)).rejects.toThrow(/passed malware scanning/);
+    await db.fileObject.update({ where: { id: file.id }, data: { status: "AVAILABLE" } });
+    await expect(findLinkedPtFile(context, event.id, file.id)).resolves.toBeNull();
+    await service.submitResult(context, result);
+    await service.scoreEvent(context, {
+      ...eventInput, outcome: "UNSATISFACTORY", scoreSummary: "Synthetic provider assessment",
+      reason: "Outcome recorded", evidenceFileId: file.id,
+    });
+    await expect(escalatePtEvent(labOnly, event.id, escalation)).rejects.toThrow("Access denied");
+    await expect(escalatePtEvent(other, event.id, escalation)).rejects.toThrow(/unsatisfactory/);
+    const records = await Promise.all([escalatePtEvent(context, event.id, escalation), escalatePtEvent(context, event.id, escalation)]);
+    expect(records[0].eventId).toBe(records[1].eventId);
+    expect(records.map(record => record.created).sort()).toEqual([false, true]);
+    const actionId = await createAction({ organizationId, ownerId }, records[0].eventId, "Synthetic PT corrective action", null);
+    await expect(service.transitionEvent(context, { ...eventInput, toStatus: "CLOSED", reason: "Close" }))
+      .rejects.toThrow(/documented follow-up/);
+    await service.addFollowUp(context, { ...eventInput, description: "Synthetic corrective follow-up", evidenceFileId: file.id });
+    await service.transitionEvent(context, { ...eventInput, toStatus: "CLOSED", reason: "Follow-up recorded" });
+
+    const expectedFile = { id: file.id, name: file.originalName, available: true };
+    await expect(service.eventRecord(context, event.id)).resolves.toMatchObject({
+      status: "CLOSED", qualityEvent: { id: records[0].eventId, actions: [{ id: actionId, status: "OPEN" }] },
+      submission: { evidence: expectedFile }, score: { evidence: expectedFile }, followUps: [{ evidence: expectedFile }],
+    });
+    await expect(service.eventRecord(labOnly, event.id)).resolves.toMatchObject({ qualityEvent: null, score: { evidence: expectedFile } });
+    await expect(service.eventRecord(other, event.id)).resolves.toBeNull();
+    await expect(findLinkedPtFile(other, event.id, file.id)).resolves.toBeNull();
+    await expect(findLinkedPtFile(context, event.id, file.id)).resolves.toMatchObject({ id: file.id });
+    await db.fileObject.update({ where: { id: file.id }, data: { status: "QUARANTINED" } });
+    await expect(findLinkedPtFile(context, event.id, file.id)).resolves.toBeNull();
+  });
+
   it("returns all recorded checks newest first only for the requested event and tenant", async () => {
     const store = new PrismaQualityCapaStore();
     const tenant = await createTenant();
@@ -138,6 +823,7 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     await expect(store.loadReadiness(otherTenant.organizationId, eventId)).resolves.toBeNull();
     await expect(readiness()).resolves.toEqual({
       status: "VERIFICATION", hasInvestigation: false, totalActions: 0, openActions: 0, completedWithoutPass: 0,
+      nextOpenActionId: null, nextEffectivenessActionId: null,
     });
     await expect(sign()).rejects.toThrow("Investigation evidence is required before closure");
     await db.$executeRaw`
@@ -154,6 +840,7 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
 
     await expect(readiness()).resolves.toEqual({
       status: "VERIFICATION", hasInvestigation: true, totalActions: 2, openActions: 1, completedWithoutPass: 1,
+      nextOpenActionId: openAction, nextEffectivenessActionId: completedAction,
     });
     await expect(sign()).rejects.toThrow("All CAPA actions must be completed before closure");
     await capaStore.complete({
@@ -168,6 +855,7 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     })).resolves.toMatchObject({ result: "PASS", capaActionId: openAction });
     await expect(readiness()).resolves.toEqual({
       status: "VERIFICATION", hasInvestigation: true, totalActions: 2, openActions: 0, completedWithoutPass: 0,
+      nextOpenActionId: null, nextEffectivenessActionId: null,
     });
     await expect(sign()).resolves.toEqual({ closureId: expect.any(String), signatureId: expect.any(String) });
     await expect(readiness()).resolves.toMatchObject({ status: "CLOSED" });

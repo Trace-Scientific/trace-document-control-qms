@@ -4,7 +4,9 @@ import { requirePlatformAuthorization, type PlatformAuthorizationContext } from 
 
 export interface PlatformAuditQuery {
   action?: string | null;
+  exactAction?: string | null;
   entityType?: string | null;
+  entityId?: string | null;
   actorIdentityId?: string | null;
   from?: Date | null;
   to?: Date | null;
@@ -45,6 +47,8 @@ export class PlatformAuditReadService {
       LEFT JOIN "PlatformIdentity" pi ON pi."id"=pae."actorIdentityId"
       LEFT JOIN "User" u ON u."id"=pi."sourceUserId"
       WHERE (${action}::text IS NULL OR pae."action" ILIKE '%' || ${action} || '%')
+        AND (${query.exactAction ?? null}::text IS NULL OR pae."action"=${query.exactAction ?? null})
+        AND (${query.entityId ?? null}::uuid IS NULL OR pae."entityId"=${query.entityId ?? null}::uuid)
         AND (${entityType}::text IS NULL OR pae."entityType"=${entityType})
         AND (${query.actorIdentityId ?? null}::uuid IS NULL OR pae."actorIdentityId"=${query.actorIdentityId ?? null}::uuid)
         AND (${query.from ?? null}::timestamptz IS NULL OR pae."occurredAt">=${query.from ?? null})

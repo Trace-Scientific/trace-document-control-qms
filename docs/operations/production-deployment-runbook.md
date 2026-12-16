@@ -1,5 +1,9 @@
 # Production deployment runbook
 
+## QA and billing browser requests
+
+Set `QMS_PUBLIC_ORIGIN` on the web service to the environment’s canonical public HTTPS origin before testing QA plan changes, QA reviews, measurements, reports, and billing contact edits through the ingress. Use the scheme and host with any non-default port and omit the trailing slash and path. The routes compare the browser’s Origin header to this value. Set a separate value for each environment.
+
 ## Required configuration
 
 Provision the application and PostgreSQL database in the same protected network.

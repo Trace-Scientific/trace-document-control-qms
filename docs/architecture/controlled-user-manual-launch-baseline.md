@@ -9,7 +9,7 @@ The authoritative product manual is reserved as:
 - Owner: Trace Scientific product/QMS governance
 - Release model: existing `UserManualRelease` controlled release architecture
 
-This slice does not publish a manual release. It establishes the launch baseline and an administrative readiness view so content can be authored, reviewed, frozen into a release, and published through the existing governed lifecycle.
+The platform Controlled User Manual panel lists releases, assembles reviewed section revisions, retains PDF snapshots, and publishes release compositions.
 
 ## Required launch sections
 
@@ -34,7 +34,9 @@ This slice does not publish a manual release. It establishes the launch baseline
 
 Manual content is not authoritative merely because a section revision exists. A controlled release must snapshot explicit section-revision IDs, be published by an authorized platform Help manager, and reach its configured effective date before ordinary authenticated users can see it.
 
-The first release should be versioned only after the content is reviewed against the actual launch build. Software changes that materially affect operating instructions require a new manual section revision and a new controlled release.
+Review the source content against the actual launch build. In the platform Controlled User Manual panel, enter the draft version and assembly reason. The initial version defaults to `0.1`. Subsequent versions use numeric major and minor components with an optional patch component, such as `1.1` or `1.1.1`. Refreshing a draft version applies the reviewed source composition to that draft. Published and archived versions retain their original section revisions.
+
+Generate and review a controlled PDF snapshot of the draft before opening its publication form. Enter an effective date and publication reason. Dates entered in the panel take effect at midnight UTC. If an effective time is already configured, the panel displays it for confirmation. Publication records the actor, reason, and effective time. Readers gain access when that time is reached.
 
 ## Separation
 

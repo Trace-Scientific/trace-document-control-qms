@@ -2,10 +2,18 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { NextRequest } from "next/server";
 
 vi.mock("../db", () => ({ db: { user: { findUnique: vi.fn() }, authenticationEvent: { count: vi.fn(), create: vi.fn() } } }));
-vi.mock("./authenticated-request", () => ({ authenticateRequest: vi.fn() }));
+vi.mock("./authenticated-request", async importOriginal => ({
+  ...await importOriginal<typeof import("./authenticated-request")>(),
+  authenticateRequest: vi.fn(),
+}));
+vi.mock("../platform/authenticated-request", async importOriginal => ({
+  ...await importOriginal<typeof import("../platform/authenticated-request")>(),
+  requireActivePlatformPrincipal: vi.fn(),
+}));
 vi.mock("./crypto", () => ({ verifyPassword: vi.fn() }));
 import { db } from "../db";
-import { authenticateRequest } from "./authenticated-request";
+import { authenticateRequest, AuthenticationRequiredError } from "./authenticated-request";
+import { PlatformAuthenticationRequiredError, requireActivePlatformPrincipal } from "../platform/authenticated-request";
 import { verifyPassword } from "./crypto";
 import { reauthenticateForMfaEnrollment } from "./mfa-enrollment-reauth";
 
@@ -33,6 +41,24 @@ describe("MFA enrollment reauthentication", () => {
       userId: "user-a", organizationId: "org-a",
     });
     expect(verifyPassword).toHaveBeenCalledWith("correct-password", "stored-hash");
+  });
+  it("checks active platform membership before accepting a platform password credential", async () => {
+    await expect(reauthenticateForMfaEnrollment(request, "correct-password", "PLATFORM")).resolves.toEqual({
+      userId: "user-a", organizationId: "org-a",
+    });
+    expect(authenticateRequest).toHaveBeenCalledWith(request, "PLATFORM");
+    expect(requireActivePlatformPrincipal).toHaveBeenCalledWith("user-a");
+  });
+  it("requires an active platform membership", async () => {
+    vi.mocked(requireActivePlatformPrincipal).mockRejectedValueOnce(new PlatformAuthenticationRequiredError());
+    await expect(reauthenticateForMfaEnrollment(request, "correct-password", "PLATFORM")).resolves.toBeNull();
+    expect(verifyPassword).not.toHaveBeenCalled();
+  });
+  it("rejects a session from the other workspace before checking membership", async () => {
+    vi.mocked(authenticateRequest).mockRejectedValueOnce(new AuthenticationRequiredError());
+    await expect(reauthenticateForMfaEnrollment(request, "correct-password", "PLATFORM")).resolves.toBeNull();
+    expect(requireActivePlatformPrincipal).not.toHaveBeenCalled();
+    expect(verifyPassword).not.toHaveBeenCalled();
   });
   it("rejects a wrong password", async () => {
     vi.mocked(verifyPassword).mockReturnValue(false);

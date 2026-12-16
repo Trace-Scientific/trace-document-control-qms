@@ -2,15 +2,19 @@ import { Prisma } from "@prisma/client";
 import type { AuthorizationContext } from "@/lib/security/authorization";
 import { db } from "@/lib/db";
 
-export const HELP_SUPPORT_CATEGORIES = ["GENERAL","ACCESS","DOCUMENTS","TRAINING","QUALITY","LABORATORY","REPORTING","TECHNICAL"] as const;
+export const HELP_SUPPORT_CATEGORIES = ["GENERAL","ACCESS","DOCUMENTS","TRAINING","QUALITY","LABORATORY","REPORTING","TECHNICAL","BILLING"] as const;
 export type HelpSupportCategory = (typeof HELP_SUPPORT_CATEGORIES)[number];
 export const HELP_SUPPORT_PRIORITIES = ["LOW","NORMAL","HIGH"] as const;
 export type HelpSupportPriority = (typeof HELP_SUPPORT_PRIORITIES)[number];
 
 export type HelpSupportRequestRecord = { id: string; status: "OPEN" | "ACKNOWLEDGED" | "CLOSED"; submittedAt: Date };
-export type HelpSupportRequestHistoryRecord = HelpSupportRequestRecord & { subject: string; category: HelpSupportCategory; priority: HelpSupportPriority; acknowledgedAt: Date | null; closedAt: Date | null };
+export type HelpSupportBillingInvoice = { id: string; number: string };
+export type HelpSupportRequestHistoryRecord = HelpSupportRequestRecord & {
+  subject: string; category: HelpSupportCategory; priority: HelpSupportPriority; acknowledgedAt: Date | null;
+  closedAt: Date | null; customerResolution: string | null; billingInvoice?: HelpSupportBillingInvoice;
+};
 
-const SAFE_PAGE_CONTEXTS = new Set(["documents","review-queue","administration","records","personnel","training","quality","laboratory","reporting","help"]);
+const SAFE_PAGE_CONTEXTS = new Set(["documents","review-queue","administration","records","personnel","training","quality","laboratory","reporting","billing","help"]);
 
 function boundedText(value: string | undefined | null, max: number) {
   const normalized = value?.trim() || "";
@@ -27,29 +31,49 @@ export function sanitizeHelpDiagnosticContext(input: { applicationVersion?: stri
   };
 }
 
-export async function listOwnHelpSupportRequests(context: AuthorizationContext): Promise<HelpSupportRequestHistoryRecord[]> {
-  return db.$queryRaw<HelpSupportRequestHistoryRecord[]>(Prisma.sql`
-    SELECT "id","subject","category","priority","status"::text AS "status","submittedAt","acknowledgedAt","closedAt"
-    FROM "HelpSupportRequest"
+export async function listOwnHelpSupportRequests(
+  context: Pick<AuthorizationContext, "organizationId" | "userId">,
+  requestId?: string,
+  billing?: { tx: Prisma.TransactionClient; customerAccountId: string },
+): Promise<HelpSupportRequestHistoryRecord[]> {
+  const client = billing?.tx ?? db;
+  const results = await client.$queryRaw<(Omit<HelpSupportRequestHistoryRecord, "billingInvoice"> & {
+    billingInvoice?: HelpSupportBillingInvoice | null;
+  })[]>(Prisma.sql`
+    SELECT "id","subject","category","priority","status"::text AS "status","submittedAt","acknowledgedAt","closedAt",
+      (SELECT resolution."message" FROM "BillingSupportResolution" resolution
+       WHERE resolution."requestId" = request."id") AS "customerResolution"
+    ${billing ? Prisma.sql`,
+      (SELECT jsonb_build_object('id', invoice."id", 'number', invoice."invoiceNumber"::text)
+       FROM "CommercialInvoice" invoice
+       WHERE invoice."id" = request."billingInvoiceId" AND request."category" = 'BILLING'
+         AND invoice."customerAccountId" = ${billing.customerAccountId}::uuid
+         AND invoice."issuedAt" IS NOT NULL AND invoice."status" IN ('ISSUED', 'VOIDED')) AS "billingInvoice"
+    ` : Prisma.empty}
+    FROM "HelpSupportRequest" request
     WHERE "organizationId"=${context.organizationId}::uuid AND "submittedByUserId"=${context.userId}::uuid
+    ${requestId ? Prisma.sql`AND request."id" = ${requestId}::uuid` : Prisma.empty}
     ORDER BY "submittedAt" DESC, "id"
     LIMIT 100
   `);
+  return results.map(({ billingInvoice, ...item }) => billingInvoice ? { ...item, billingInvoice } : item);
 }
 
 export async function createHelpSupportRequest(
-  context: AuthorizationContext,
+  context: Pick<AuthorizationContext, "organizationId" | "userId">,
   input: {
     subject: string;
     description: string;
     category: HelpSupportCategory;
     priority: HelpSupportPriority;
+    submissionKey?: string;
     applicationVersion?: string | null;
     pageContext?: string | null;
     browserFamily?: string | null;
     correlationId?: string | null;
   },
-): Promise<HelpSupportRequestRecord> {
+  invoice?: { id: string; customerAccountId: string; tx: Prisma.TransactionClient },
+): Promise<HelpSupportRequestRecord & { replayed: boolean }> {
   const subject = input.subject.trim();
   const description = input.description.trim();
   if (subject.length < 3 || subject.length > 200) throw new HelpSupportRequestValidationError("Subject must be 3-200 characters");
@@ -58,20 +82,46 @@ export async function createHelpSupportRequest(
   if (!HELP_SUPPORT_PRIORITIES.includes(input.priority)) throw new HelpSupportRequestValidationError("Unsupported support priority");
 
   const diagnostic = sanitizeHelpDiagnosticContext(input);
-  return db.$transaction(async (tx) => {
+  async function save(tx: Prisma.TransactionClient) {
+    if (invoice) {
+      const [authorizedInvoice] = await tx.$queryRaw<{ id: string }[]>`
+        SELECT "id" FROM "CommercialInvoice"
+        WHERE "id" = ${invoice.id}::uuid AND "customerAccountId" = ${invoice.customerAccountId}::uuid
+          AND "issuedAt" IS NOT NULL AND "status" IN ('ISSUED', 'VOIDED')
+      `;
+      if (!authorizedInvoice) throw new HelpSupportInvoiceUnavailable();
+    }
     const rows = await tx.$queryRaw<HelpSupportRequestRecord[]>(Prisma.sql`
       INSERT INTO "HelpSupportRequest" (
         "id","organizationId","submittedByUserId","subject","description","category","priority",
-        "applicationVersion","pageContext","browserFamily","correlationId"
+        "applicationVersion","pageContext","browserFamily","correlationId","billingInvoiceId","submissionKey"
       ) VALUES (
         gen_random_uuid(),${context.organizationId}::uuid,${context.userId}::uuid,
         ${subject},${description},${input.category},${input.priority},
-        ${diagnostic.applicationVersion},${diagnostic.pageContext},${diagnostic.browserFamily},${diagnostic.correlationId}
+        ${diagnostic.applicationVersion},${diagnostic.pageContext},${diagnostic.browserFamily},${diagnostic.correlationId},
+        ${invoice?.id ?? null}::uuid,${input.submissionKey ?? null}::uuid
       )
+      ON CONFLICT ("organizationId", "submittedByUserId", "submissionKey") DO NOTHING
       RETURNING "id","status"::text AS "status","submittedAt"
     `);
     const row = rows[0];
-    if (!row) throw new Error("Support request could not be created");
+    if (!row) {
+      const [existing] = await tx.$queryRaw<HelpSupportRequestRecord[]>`
+        SELECT "id","status"::text AS "status","submittedAt"
+        FROM "HelpSupportRequest"
+        WHERE "organizationId" = ${context.organizationId}::uuid AND "submittedByUserId" = ${context.userId}::uuid
+          AND "submissionKey" = ${input.submissionKey ?? null}::uuid
+          AND "subject" = ${subject} AND "description" = ${description}
+          AND "category" = ${input.category} AND "priority" = ${input.priority}
+          AND "applicationVersion" IS NOT DISTINCT FROM ${diagnostic.applicationVersion}::text
+          AND "pageContext" IS NOT DISTINCT FROM ${diagnostic.pageContext}::text
+          AND "browserFamily" IS NOT DISTINCT FROM ${diagnostic.browserFamily}::text
+          AND "correlationId" IS NOT DISTINCT FROM ${diagnostic.correlationId}::text
+          AND "billingInvoiceId" IS NOT DISTINCT FROM ${invoice?.id ?? null}::uuid
+      `;
+      if (!existing) throw new HelpSupportSubmissionConflict();
+      return { ...existing, replayed: true };
+    }
 
     await tx.auditEvent.create({
       data: {
@@ -86,11 +136,13 @@ export async function createHelpSupportRequest(
           pageContext: diagnostic.pageContext,
           applicationVersion: diagnostic.applicationVersion,
           correlationIdPresent: Boolean(diagnostic.correlationId),
+          ...(invoice ? { billingInvoiceId: invoice.id } : {}),
         },
       },
     });
-    return row;
-  });
+    return { ...row, replayed: false };
+  }
+  return invoice ? save(invoice.tx) : db.$transaction(save);
 }
 
 export class HelpSupportRequestValidationError extends Error {
@@ -99,3 +151,7 @@ export class HelpSupportRequestValidationError extends Error {
     this.name = "HelpSupportRequestValidationError";
   }
 }
+
+export class HelpSupportInvoiceUnavailable extends Error {}
+
+export class HelpSupportSubmissionConflict extends Error {}

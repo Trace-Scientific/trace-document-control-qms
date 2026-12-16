@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { GovernedEvidenceFilePicker } from "./governed-evidence-file-picker";
 import { DemoTrainingLesson } from "./demo-training-lesson";
 import { TrainingAssessmentReport } from "./training-assessment-report";
+import { AssignedTrainingVersionDisclosure, AssignedTrainingVersionPreview } from "./assigned-training-version-preview";
 import type { RemediationCoverage } from "@/lib/training/competency-remediation";
 import type { CompetencyCoverage } from "@/lib/training/competency-coverage";
 import { TrainingRenewalForecast } from "./training-renewal-forecast";
@@ -11,12 +12,12 @@ import { TrainingRenewalForecast } from "./training-renewal-forecast";
 type Employee = { id: string; employeeNumber: string; firstName: string; lastName: string; status: "ACTIVE" | "INACTIVE" | "TERMINATED" };
 type Course = { id: string; code: string; title: string; active: boolean };
 type RenewalPolicy = { courseId: string; intervalMonths: number };
-type Assignment = { id: string; employeeId: string; courseId: string; assignedAt: string; dueAt: string | null; status: "ASSIGNED" | "COMPLETED" | "CANCELLED"; cancelReason?: string | null };
+type Assignment = { id: string; employeeId: string; courseId: string; assignedAt: string; dueAt: string | null; status: "ASSIGNED" | "COMPLETED" | "CANCELLED"; cancelReason?: string | null; publishedVersionId?: string | null };
 type LearnerCourseContent = { publicationId: string; version: number; lessons: { heading: string; content: string }[]; assessment: { passingScorePercent: number; questions: { prompt: string; choices: string[] }[] } };
 type ReviewContent = { lessons: { heading: string; content: string }[]; assessment: { passingScorePercent: number; questions: { prompt: string; choices: string[]; correctIndex: number; explanation: string }[] } };
 type CourseReview = { id: string; courseId: string; draftRevision: number; status: string; submittedAt: string; submittedByUserId?: string };
 type CoursePublication = { id: string; courseId: string; version: number; publishedAt: string };
-type AssessmentResult = { assignmentId: string; submittedAt: string; passed: boolean; scorePercent: number; passingScorePercent: number; publishedVersionId: string };
+type AssessmentResult = { assignmentId: string; submittedAt: string; passed: boolean; scorePercent: number };
 type Completion = { id: string; assignmentId: string; employeeId: string; courseId: string; completedAt: string; result: string | null; fileId: string | null; evidenceName?: string | null; evidenceStatus?: string | null };
 const courseCategories = ["All categories", "Safety & OSHA", "HIPAA & Compliance", "Quality Management", "Laboratory Operations", "Clinical Disciplines", "Leadership & Personnel", "Uncategorized"] as const;
 type CourseCategory = (typeof courseCategories)[number];
@@ -29,6 +30,16 @@ function courseCategory(course: Course): CourseCategory {
 }
 
 type Section = "assignments" | "assign" | "complete" | "history" | "lifecycle" | "courses";
+const sections = [
+  { id: "assignments", label: "Training assignments" },
+  { id: "history", label: "Completion history" },
+  { id: "courses", label: "Course configuration" },
+] as const;
+const trainingActions = [
+  { id: "assign", label: "Assign training" },
+  { id: "complete", label: "Record completion" },
+  { id: "lifecycle", label: "Cancel or reassign" },
+] as const;
 
 function formatDateOnly(value: string | null) {
   if (!value) return "—";
@@ -62,14 +73,23 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
   const [assessmentResults, setAssessmentResults] = useState<AssessmentResult[]>([]);
   const [overviewStatus, setOverviewStatus] = useState<"loading" | "ready" | "error">("loading");
   const [assessmentReportStatus, setAssessmentReportStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [assessmentEvidenceRevision, setAssessmentEvidenceRevision] = useState(0);
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const submissionLock = useRef(false);
   const [assignmentFeedback, setAssignmentFeedback] = useState("");
   const [assignmentFormVersion, setAssignmentFormVersion] = useState(0);
+  const [renewalForecastOpened, setRenewalForecastOpened] = useState(false);
+  const [assessmentReportOpened, setAssessmentReportOpened] = useState(false);
   const [section, setSection] = useState<Section>("assignments");
+  const trainingActionsMenu = useRef<HTMLDetailsElement>(null);
+  const assignmentFormHeading = useRef<HTMLHeadingElement>(null);
   const [preselectedCourseId, setPreselectedCourseId] = useState("");
   const [completionAssignmentId, setCompletionAssignmentId] = useState("");
+  const [completionFromAssignment, setCompletionFromAssignment] = useState(false);
+  const completionHeading = useRef<HTMLHeadingElement>(null);
+  const assignmentListHeading = useRef<HTMLDivElement>(null);
+  const returnToAssignmentList = useRef(false);
   const [completionEvidenceFileId, setCompletionEvidenceFileId] = useState("");
   const [completionEvidencePending, setCompletionEvidencePending] = useState(false);
   const [employeeOverviewQuery, setEmployeeOverviewQuery] = useState("");
@@ -85,6 +105,9 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
   const [assignmentEmployeeId, setAssignmentEmployeeId] = useState("");
   const [assignmentQuery, setAssignmentQuery] = useState("");
   const [assignmentStatus, setAssignmentStatus] = useState("ALL");
+  const [lifecycleAssignmentId, setLifecycleAssignmentId] = useState("");
+  const [lifecycleAction, setLifecycleAction] = useState<"" | "cancel" | "reassign">("");
+  const lifecycleHeading = useRef<HTMLHeadingElement>(null);
   const [completionQuery, setCompletionQuery] = useState("");
   const [completionEvidence, setCompletionEvidence] = useState("ALL");
   const [courseQuery, setCourseQuery] = useState("");
@@ -113,8 +136,6 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
   const [publishedPreview, setPublishedPreview] = useState<LearnerCourseContent | null>(null);
   const [publishedPreviewBusy, setPublishedPreviewBusy] = useState(false);
   const [pinnedPreviewAssignmentId, setPinnedPreviewAssignmentId] = useState("");
-  const [pinnedPreview, setPinnedPreview] = useState<LearnerCourseContent | null>(null);
-  const [pinnedPreviewBusy, setPinnedPreviewBusy] = useState(false);
   const [previewAssignmentId, setPreviewAssignmentId] = useState("");
 
   useEffect(() => {
@@ -200,15 +221,20 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
   useEffect(() => {
     if (!canManage || (section !== "complete" && section !== "assignments")) return;
     const controller = new AbortController();
-    void fetch("/api/training/assessment-report?limit=200", { credentials: "same-origin", cache: "no-store", signal: controller.signal })
+    void fetch("/api/training/verification-evidence", { credentials: "same-origin", cache: "no-store", signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) throw new Error("Assessment results unavailable");
         const body: { data?: { attempts?: AssessmentResult[] } } = await response.json();
         if (!controller.signal.aborted) { setAssessmentResults(body.data?.attempts ?? []); setAssessmentReportStatus("ready"); }
       })
-      .catch(() => { if (!controller.signal.aborted) setAssessmentReportStatus("error"); });
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setAssessmentResults([]);
+          setAssessmentReportStatus("error");
+        }
+      });
     return () => controller.abort();
-  }, [canManage, section]);
+  }, [canManage, section, assessmentEvidenceRevision]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -252,8 +278,22 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
   const activeAssignments = assignments.filter((assignment) => assignment.status === "ASSIGNED");
   const completedCount = assignments.filter(assignment => assignment.status === "COMPLETED").length;
   const countedAssignments = activeAssignments.length + completedCount;
-  const passingIds = new Set(assessmentResults.filter(attempt => attempt.passed).map(attempt => attempt.assignmentId));
+  const passingIds = new Set(assessmentReportStatus === "ready"
+    ? assessmentResults.filter(attempt => attempt.passed).map(attempt => attempt.assignmentId) : []);
   const awaitingVerification = activeAssignments.filter(assignment => passingIds.has(assignment.id));
+  const lifecycleAssignment = activeAssignments.find(assignment => assignment.id === lifecycleAssignmentId);
+
+  useEffect(() => {
+    if (section === "assign") assignmentFormHeading.current?.focus();
+    if (section === "lifecycle") lifecycleHeading.current?.focus();
+  }, [section]);
+  useEffect(() => {
+    if (section === "complete") completionHeading.current?.focus();
+    if (section === "assignments" && returnToAssignmentList.current) {
+      returnToAssignmentList.current = false;
+      assignmentListHeading.current?.focus();
+    }
+  }, [section, completionFromAssignment]);
   const activeCourses = courses.filter((course) => course.active);
   const visibleCourses = courses.filter((course) => {
     if (courseCategoryFilter !== "All categories" && courseCategory(course) !== courseCategoryFilter) return false;
@@ -262,18 +302,18 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
     return courseQuery.trim().toLowerCase().split(/\s+/).filter(Boolean).every((word) => `${course.code} ${course.title}`.toLowerCase().includes(word));
   });
   const eligibleEmployees = employees.filter((employee) => employee.status === "ACTIVE");
-  const completionAssignment = assignments.find((assignment) => assignment.id === completionAssignmentId);
-  const completionAttempts = assessmentResults.filter((attempt) => attempt.assignmentId === completionAssignmentId);
-  const latestAssessment = completionAttempts[0];
-  const passingAssessment = completionAttempts.find((attempt) => attempt.passed);
+  const completionAssignment = activeAssignments.find((assignment) => assignment.id === completionAssignmentId);
+  const completionEmployee = completionAssignment && employeeById.get(completionAssignment.employeeId);
+  const completionCourse = completionAssignment && courseById.get(completionAssignment.courseId);
+  const completionAssessment = assessmentResults.find(attempt => attempt.assignmentId === completionAssignmentId);
   const completionAssessmentStatus = assessmentReportStatus !== "ready"
     ? "Assessment reporting unavailable or loading; server will validate eligibility."
-    : passingAssessment
-      ? `Passing assessment recorded: ${passingAssessment.scorePercent}% on ${new Date(passingAssessment.submittedAt).toLocaleString()}. Verify assigned publication and evidence before completion.`
-      : latestAssessment
-        ? `Latest assessment: ${latestAssessment.scorePercent}% (${latestAssessment.passed ? "passed" : "not passed"}). No passing attempt found in the most recent 200 results; server will validate full history.`
-        : "No assessment found in the most recent 200 results; server will validate full history.";
-  const completionCourseCode = completionAssignment ? courseById.get(completionAssignment.courseId)?.code : undefined;
+    : completionAssessment?.passed
+      ? `Passing assessment recorded: ${completionAssessment.scorePercent}% on ${new Date(completionAssessment.submittedAt).toLocaleString()}. Review the evidence before recording completion.`
+      : completionAssessment
+        ? `Latest assessment: ${completionAssessment.scorePercent}% (not passed).`
+        : "No recorded assessment for the assigned course version.";
+  const completionCourseCode = completionCourse?.code;
   const demoCompletionEvidenceRequired = completionCourseCode === "DEMO-HIPAA" || completionCourseCode === "DEMO-BBP";
 
   // Existing assignment due dates are authoritative; no inferred annual renewal interval.
@@ -314,7 +354,9 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
     return { assignment, status, employeeLabel, courseLabel };
   }).filter(({ assignment, status, employeeLabel, courseLabel }) => {
     if (assignmentEmployeeId && assignment.employeeId !== assignmentEmployeeId) return false;
-    if (assignmentStatus !== "ALL" && status !== assignmentStatus) return false;
+    if (assignmentStatus === "AWAITING_VERIFICATION") {
+      if (assignment.status !== "ASSIGNED" || !passingIds.has(assignment.id)) return false;
+    } else if (assignmentStatus !== "ALL" && status !== assignmentStatus) return false;
     const searchText = `${employeeLabel} ${courseLabel}`.toLowerCase();
     return queryWords.every((word) => searchText.includes(word));
   });
@@ -442,20 +484,6 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
     } catch { setNotice("Course review queue could not be loaded."); }
   }
 
-  async function previewAssignedVersion(assignment: Assignment) {
-    if (pinnedPreviewAssignmentId === assignment.id) { setPinnedPreviewAssignmentId(""); setPinnedPreview(null); return; }
-    setPinnedPreview(null);
-    setPinnedPreviewAssignmentId("");
-    setPinnedPreviewBusy(true);
-    try {
-      const response = await fetch("/api/training/assignment-content?assignmentId=" + encodeURIComponent(assignment.id), { credentials: "same-origin", cache: "no-store" });
-      const body = await response.json();
-      if (!response.ok) { setNotice(body.error || "Assigned course version could not be loaded."); return; }
-      setPinnedPreview(body.data as LearnerCourseContent);
-      setPinnedPreviewAssignmentId(assignment.id);
-    } catch { setNotice("Assigned course version could not be loaded."); } finally { setPinnedPreviewBusy(false); }
-  }
-
   async function previewPublishedCourse(course: Course) {
     if (publishedPreviewCourseId === course.id) { setPublishedPreviewCourseId(""); setPublishedPreview(null); return; }
     setPublishedPreview(null);
@@ -518,8 +546,49 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
 
   function startCompletion(assignment: Assignment) {
     selectCompletionAssignment(assignment.id);
+    setCompletionFromAssignment(true);
     setAssessmentReportStatus("loading");
     setSection("complete");
+  }
+
+  function refreshAssessmentEvidence() {
+    setAssessmentReportStatus("loading");
+    setAssessmentEvidenceRevision(value => value + 1);
+  }
+
+  function backToTrainingAssignments() {
+    setCompletionFromAssignment(false);
+    setAssessmentReportStatus("loading");
+    returnToAssignmentList.current = true;
+    setSection("assignments");
+    refreshCompetencyCoverage();
+  }
+
+  function startLifecycle(assignment: Assignment) {
+    setLifecycleAssignmentId(assignment.id);
+    setLifecycleAction("");
+    setNotice("");
+    setSection("lifecycle");
+  }
+
+  function navigateTraining(nextSection: Section) {
+    if (busy) return;
+    if (trainingActionsMenu.current?.open) {
+      const actionMenu = trainingActionsMenu.current;
+      const restoreMenuFocus = actionMenu.contains(document.activeElement);
+      actionMenu.open = false;
+      if (restoreMenuFocus) actionMenu.querySelector("summary")?.focus();
+    }
+    if (nextSection === section) return;
+    setPreselectedCourseId("");
+    selectCompletionAssignment("");
+    setCompletionFromAssignment(false);
+    setLifecycleAssignmentId("");
+    setLifecycleAction("");
+    refreshAssessmentEvidence();
+    setSection(nextSection);
+    if (nextSection === "assignments") refreshCompetencyCoverage();
+    void load();
   }
 
   async function submit(path: string, payload: unknown, form: HTMLFormElement) {
@@ -538,6 +607,10 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
       }
       form.reset();
       if (path === "/api/training/completions") selectCompletionAssignment("");
+      if (path === "/api/training/lifecycle") {
+        setLifecycleAssignmentId("");
+        setLifecycleAction("");
+      }
       if (assigning) {
         setPreselectedCourseId("");
         setAssignmentFormVersion(version => version + 1);
@@ -548,6 +621,7 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
         const message = "Saved successfully, but the register could not be refreshed. Reload before making further changes.";
         if (assigning) setAssignmentFeedback(message); else setNotice(message);
       }
+      return true;
     } catch {
       const message = "Unable to confirm the save. Check the assignment register before retrying.";
       if (assigning) setAssignmentFeedback(message); else setNotice(message);
@@ -568,10 +642,18 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
   }
 
   async function lifecycle(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); const form = new FormData(event.currentTarget); const action = String(form.get("action"));
-    const payload = action === "cancel"
-      ? { action, assignmentId: String(form.get("assignmentId")), reason: String(form.get("reason")) }
-      : { action, assignmentId: String(form.get("assignmentId")), reason: String(form.get("reason")), assignedAt: String(form.get("assignedAt")), dueAt: String(form.get("dueAt")) || null };
+    event.preventDefault();
+    if (!canManage || !lifecycleAssignment || !lifecycleAction || busy) return;
+    const form = new FormData(event.currentTarget);
+    const action = lifecycleAction;
+    const reason = String(form.get("reason") ?? "").trim();
+    if (!reason) {
+      setNotice("Enter a reason for the assignment change.");
+      return;
+    }
+    const assignmentId = lifecycleAssignment.id;
+    const payload = action === "cancel" ? { action, assignmentId, reason }
+      : { action, assignmentId, reason, assignedAt: String(form.get("assignedAt")), dueAt: String(form.get("dueAt")) || null };
     await submit("/api/training/lifecycle", payload, event.currentTarget);
   }
 
@@ -584,37 +666,130 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
       setNotice("Select an AVAILABLE governed evidence file before recording this demo training completion.");
       return;
     }
-    await submit("/api/training/completions", { assignmentId: String(form.get("assignmentId")), completedAt: new Date(String(form.get("completedAt"))).toISOString(), result: String(form.get("result")) || null, fileId: fileId || null }, event.currentTarget);
+    const saved = await submit("/api/training/completions", { assignmentId: completionAssignmentId, completedAt: new Date(String(form.get("completedAt"))).toISOString(), result: String(form.get("result")) || null, fileId: fileId || null }, event.currentTarget);
+    if (saved && completionFromAssignment) {
+      setAssignments(current => current.map(assignment => assignment.id === completionAssignmentId
+        ? { ...assignment, status: "COMPLETED" } : assignment));
+      backToTrainingAssignments();
+    }
   }
 
-  const sections = [
-    { id: "assignments" as const, label: "Training assignments", description: "Browse active, completed, cancelled, and overdue training." },
-    { id: "assign" as const, label: "Assign training", description: "Assign an approved course to an eligible employee." },
-    { id: "complete" as const, label: "Record completion", description: "Record completion results and governed supporting evidence." },
-    { id: "history" as const, label: "Completion history", description: "Review immutable completion results, timestamps, and evidence." },
-    { id: "lifecycle" as const, label: "Lifecycle actions", description: "Cancel or reassign active training with a controlled reason." },
-    { id: "courses" as const, label: "Course configuration", description: "Browse courses and start new assignments." },
-  ].filter((item) => canManage || item.id === "assignments" || item.id === "history" || item.id === "courses");
-
+  const pendingReviews = courseReviews.filter(review => review.status === "PENDING");
   return <section className="workspace-section" aria-labelledby="training-heading">
-    <div className="section-heading"><div><p className="eyebrow">Training & competency</p><h2 id="training-heading">Training management</h2><p>Open one governed training function at a time while preserving assignment, completion, and lifecycle history.</p></div></div>
-    <nav className="module-subnav" aria-label="Training management sections">{sections.map((item) => <button key={item.id} type="button" className={section === item.id ? "active" : ""} aria-current={section === item.id ? "page" : undefined} onClick={() => { setPreselectedCourseId(""); selectCompletionAssignment(""); setAssessmentReportStatus("loading"); setSection(item.id); setNotice(""); if (item.id === "assignments") refreshCompetencyCoverage(); void load(); }}><strong>{item.label}</strong><span>{item.description}</span></button>)}</nav>
+    <div className="section-heading"><div><p className="eyebrow">Training & competency</p><h2 id="training-heading">Training management</h2></div></div>
+    <nav className="module-subnav" aria-label="Training management sections">
+      {sections.map(item => <button key={item.id} type="button" className={section === item.id ? "active" : ""}
+        aria-current={section === item.id ? "page" : undefined} disabled={busy} onClick={() => navigateTraining(item.id)}>
+        <strong>{item.label}</strong>
+      </button>)}
+      {canManage && <details className="training-actions-menu" ref={trainingActionsMenu} onKeyDown={event => {
+        if (event.key !== "Escape" || !event.currentTarget.open) return;
+        event.preventDefault();
+        event.currentTarget.open = false;
+        event.currentTarget.querySelector("summary")?.focus();
+      }}>
+        <summary aria-disabled={busy} onClick={event => { if (busy) event.preventDefault(); }}>Training actions</summary>
+        <div className="training-menu-actions">
+          {trainingActions.map(item => <button key={item.id} type="button" disabled={busy}
+            aria-current={section === item.id ? "page" : undefined} onClick={() => navigateTraining(item.id)}>{item.label}</button>)}
+        </div>
+      </details>}
+    </nav>
     {notice && <p role="status">{notice}</p>}
 
     {section === "assignments" && <div className="module-section-stack">
       <section aria-label="Training assignment overview">
         <h3>Training assignment overview</h3>
-        <button type="button" disabled={overviewStatus === "loading" || busy} onClick={() => { void load(); refreshCompetencyCoverage(); }}>Refresh assignment and competency counts</button>
+        <button type="button" disabled={overviewStatus === "loading" || busy} onClick={() => { void load(); refreshCompetencyCoverage(); refreshAssessmentEvidence(); }}>Refresh assignment and competency counts</button>
         {overviewStatus !== "ready" ? <p role="status">{overviewStatus === "loading" ? "Loading assignment counts…" : "Assignment counts unavailable. Refresh to retry."}</p> : <>
           <div className="stat-grid">{[["Non-cancelled assignments", countedAssignments], ["Completed", completedCount], ["Outstanding", activeAssignments.length], ["Overdue", overdueCount], ["Due within 30 days", dueSoonCount]].map(([label, value]) => <article key={label}><strong>{value}</strong><span>{label}</span></article>)}</div>
           <p><strong>Assignment completion:</strong> {countedAssignments ? Math.round(completedCount / countedAssignments * 1000) / 10 + "%" : "Not applicable"} (excludes cancelled assignments; not a current competency measure).</p>
-          {canManage && <p>{assessmentReportStatus === "ready" ? awaitingVerification.length + " open assignments with a passing attempt among the latest 200 assessment results. Verify evidence and publication before recording completion." : "Passing assessment summary unavailable or loading."}</p>}
-          {canManage && assessmentReportStatus === "ready" && awaitingVerification.length > 0 && <ul>{awaitingVerification.map(assignment => <li key={assignment.id}>{employeeById.get(assignment.employeeId)?.employeeNumber ?? assignment.employeeId} · {courseById.get(assignment.courseId)?.title ?? assignment.courseId} <button type="button" disabled={busy} onClick={() => startCompletion(assignment)}>Review completion</button></li>)}</ul>}
-          <div className="table-wrap"><table><thead><tr><th>Course</th><th>Completed</th><th>Outstanding</th><th>Completion</th></tr></thead><tbody>{courses.map(course => { const rows = assignments.filter(assignment => assignment.courseId === course.id && assignment.status !== "CANCELLED"); const done = rows.filter(assignment => assignment.status === "COMPLETED").length; return <tr key={course.id}><td>{course.title}</td><td>{done}</td><td>{rows.length - done}</td><td>{rows.length ? Math.round(done / rows.length * 1000) / 10 + "%" : "Not applicable"}</td></tr>; })}</tbody></table></div>
+          {canManage && assessmentReportStatus !== "ready" && <p role="status">
+            {assessmentReportStatus === "loading" ? "Checking for passing assessments…" : "Passing assessment summary unavailable."}
+          </p>}
+          {canManage && assessmentReportStatus === "ready" && awaitingVerification.length > 0 &&
+            <button type="button" disabled={busy} onClick={() => {
+              setAssignmentEmployeeId("");
+              setAssignmentQuery("");
+              setAssignmentStatus("AWAITING_VERIFICATION");
+              assignmentListHeading.current?.focus();
+            }}>Passing assessments to verify ({awaitingVerification.length})</button>}
+
+          {courses.length > 0 && <details className="workspace-disclosure">
+            <summary>Completion by course</summary>
+            <div className="workspace-disclosure-content">
+              <div className="table-wrap"><table><thead><tr><th>Course</th><th>Completed</th><th>Outstanding</th><th>Completion</th></tr></thead><tbody>{courses.map(course => { const rows = assignments.filter(assignment => assignment.courseId === course.id && assignment.status !== "CANCELLED"); const done = rows.filter(assignment => assignment.status === "COMPLETED").length; return <tr key={course.id}><td>{course.title}</td><td>{done}</td><td>{rows.length - done}</td><td>{rows.length ? Math.round(done / rows.length * 1000) / 10 + "%" : "Not applicable"}</td></tr>; })}</tbody></table></div>
+            </div>
+          </details>}
         </>}
       </section>
-      {overviewStatus === "ready" && <section aria-label="Employee training and competency summary">
-        <h3>Employee training and competency</h3>
+      <div ref={assignmentListHeading} id="training-assignment-list" tabIndex={-1} className="section-heading"><div><h3>Training assignments</h3><p>Browse governed training assignments and their current lifecycle state.</p></div></div>
+      {unscheduledCount > 0 && <p>{unscheduledCount} open assignment{unscheduledCount === 1 ? "" : "s"} without a due date.</p>}
+      <div className="admin-form">
+        {assignmentEmployeeId && <p>Filtered to {employeeById.get(assignmentEmployeeId)?.employeeNumber ?? assignmentEmployeeId} <button type="button" onClick={() => setAssignmentEmployeeId("")}>Clear employee filter</button></p>}
+        <label>Search assignments<input type="search" value={assignmentQuery} onChange={(event) => setAssignmentQuery(event.target.value)} placeholder="Employee name, number, or course" /></label>
+        <label>Assignment status<select value={assignmentStatus} onChange={(event) => setAssignmentStatus(event.target.value)}>
+          <option value="ALL">All statuses</option>
+          <option value="ASSIGNED">Assigned</option>
+          <option value="OVERDUE">Overdue</option>
+          <option value="DUE_SOON">Due within 30 days</option>
+          {canManage && (assessmentReportStatus === "ready" || assignmentStatus === "AWAITING_VERIFICATION") &&
+            <option value="AWAITING_VERIFICATION">Awaiting verification</option>}
+          <option value="COMPLETED">Completed</option>
+          <option value="CANCELLED">Cancelled</option>
+        </select></label>
+      </div>
+      {assignmentStatus === "AWAITING_VERIFICATION" && assessmentReportStatus === "ready" &&
+        <p>Review the evidence before recording completion.</p>}
+      <div className="table-wrap">
+        <table>
+          <thead><tr><th>Employee</th><th>Course</th><th>Assigned</th><th>Due</th><th>Status</th><th>Lifecycle evidence</th>{canManage && <th>Action</th>}</tr></thead>
+          <tbody>{visibleAssignments.map(({ assignment, status, employeeLabel, courseLabel }) => (
+            <tr key={assignment.id}>
+              <td>{employeeLabel}</td><td>{courseLabel}{canManage && assignment.publishedVersionId && <div>
+                <button type="button" aria-expanded={pinnedPreviewAssignmentId === assignment.id}
+                  onClick={() => setPinnedPreviewAssignmentId(current => current === assignment.id ? "" : assignment.id)}>
+                  {pinnedPreviewAssignmentId === assignment.id ? "Hide assigned version" : "View assigned version"}
+                </button>
+              </div>}{["DEMO-HIPAA", "DEMO-BBP"].includes(courseById.get(assignment.courseId)?.code ?? "") && <div className="training-assignment-preview-action"><button type="button" className="training-lesson-button" aria-expanded={previewAssignmentId === assignment.id} onClick={() => setPreviewAssignmentId(previewAssignmentId === assignment.id ? "" : assignment.id)}>{previewAssignmentId === assignment.id ? "Hide lessons" : "Open practice lessons"}</button></div>}</td>
+              <td>{formatDateOnly(assignment.assignedAt)}</td><td>{formatDateOnly(assignment.dueAt)}</td>
+              <td>{status}{canManage && assignment.status === "ASSIGNED" && passingIds.has(assignment.id) &&
+                <div>Passed · awaiting verification</div>}</td><td>{assignment.cancelReason ?? "—"}</td>
+              {canManage && <td>{assignment.status === "ASSIGNED" && <>
+                <button type="button" disabled={busy}
+                  aria-label={`${passingIds.has(assignment.id) ? "Verify" : "Record"} completion for ${courseLabel} assigned to ${employeeLabel}`}
+                  onClick={() => startCompletion(assignment)}>{passingIds.has(assignment.id) ? "Verify completion" : "Record completion"}</button>
+                <details className="workspace-disclosure">
+                  <summary>More actions</summary>
+                  <button type="button" className="secondary-button" disabled={busy}
+                    onClick={() => startLifecycle(assignment)}>Cancel or reassign</button>
+                </details>
+              </>}</td>}
+            </tr>
+          ))}
+          {!visibleAssignments.length && <tr><td colSpan={canManage ? 7 : 6}>
+            {assignmentStatus === "AWAITING_VERIFICATION" && assessmentReportStatus !== "ready"
+              ? assessmentReportStatus === "loading" ? "Loading verification evidence…" : "Verification evidence unavailable."
+              : assignments.length ? "No training assignments match these filters." : "No training assignments have been recorded."}
+          </td></tr>}</tbody>
+        </table>
+      </div>
+      {canManage && pinnedPreviewAssignmentId && visibleAssignments.some(({ assignment }) => assignment.id === pinnedPreviewAssignmentId) &&
+        <AssignedTrainingVersionPreview key={pinnedPreviewAssignmentId} assignmentId={pinnedPreviewAssignmentId} />}
+      {previewAssignmentId && (() => {
+        const assignment = assignments.find((item) => item.id === previewAssignmentId);
+        const course = assignment ? courseById.get(assignment.courseId) : undefined;
+        const employee = assignment ? employeeById.get(assignment.employeeId) : undefined;
+        if (!assignment || !course || !["DEMO-HIPAA", "DEMO-BBP"].includes(course.code)) return null;
+        return <div className="module-section-stack">
+          <p><strong>Assigned training preview:</strong> {employee ? `${employee.employeeNumber} · ${employee.lastName}, ${employee.firstName}` : assignment.employeeId} · {course.title} · {assignment.status}</p>
+          <p>This is a supervisor-accessible demonstration preview, not an authenticated employee learning session. Practice answers are not saved, and completing the quiz does not change the assignment or create a completion record.</p>
+          {canManage ? <DemoTrainingLesson key={assignment.id} courseCode={course.code} assignmentId={assignment.id} /> : <DemoTrainingLesson key={assignment.id} courseCode={course.code} />}
+        </div>;
+      })()}
+      {overviewStatus === "ready" && <details className="workspace-disclosure">
+        <summary>Employee training and competency</summary>
+        <div className="workspace-disclosure-content">
         <p>Training counts exclude cancelled assignments. Competency counts cover active requirements and use recorded assessment outcomes.</p>
         <label>Search employees<input type="search" value={employeeOverviewQuery} onChange={event => setEmployeeOverviewQuery(event.target.value)} /></label>
         <label><input type="checkbox" checked={employeeAttentionOnly} onChange={event => setEmployeeAttentionOnly(event.target.checked)} /> Outstanding assignments only</label>
@@ -657,63 +832,18 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
           </tr>)}</tbody>
         </table></div>
         {!employeeOverview.length && <p>No visible active employees match these filters.</p>}
-      </section>}
-      <TrainingRenewalForecast />
-      <div id="training-assignment-list" className="section-heading"><div><h3>Training assignments</h3><p>Browse governed training assignments and their current lifecycle state.</p></div></div>
-      <p role="status"><strong>{overdueCount} overdue</strong> · <strong>{dueSoonCount} due within 30 days</strong> · {unscheduledCount} assigned without a due date. Counts include only open assignments.</p>
-      <p>Due dates are taken from existing training assignments. Recurring renewal intervals and automatic reassignments are not configured by this view.</p>
-      <div className="admin-form">
-        {assignmentEmployeeId && <p>Filtered to {employeeById.get(assignmentEmployeeId)?.employeeNumber ?? assignmentEmployeeId} <button type="button" onClick={() => setAssignmentEmployeeId("")}>Clear employee filter</button></p>}
-        <label>Search assignments<input type="search" value={assignmentQuery} onChange={(event) => setAssignmentQuery(event.target.value)} placeholder="Employee name, number, or course" /></label>
-        <label>Assignment status<select value={assignmentStatus} onChange={(event) => setAssignmentStatus(event.target.value)}>
-          <option value="ALL">All statuses</option>
-          <option value="ASSIGNED">Assigned</option>
-          <option value="OVERDUE">Overdue</option>
-          <option value="DUE_SOON">Due within 30 days</option>
-          <option value="COMPLETED">Completed</option>
-          <option value="CANCELLED">Cancelled</option>
-        </select></label>
-      </div>
-      <div className="table-wrap">
-        <table>
-          <thead><tr><th>Employee</th><th>Course</th><th>Assigned</th><th>Due</th><th>Status</th><th>Lifecycle evidence</th>{canManage && <th>Action</th>}</tr></thead>
-          <tbody>{visibleAssignments.map(({ assignment, status, employeeLabel, courseLabel }) => (
-            <tr key={assignment.id}>
-              <td>{employeeLabel}</td><td>{courseLabel}{canManage && <div><button type="button" disabled={pinnedPreviewBusy} aria-expanded={pinnedPreviewAssignmentId === assignment.id} onClick={() => { void previewAssignedVersion(assignment); }}>{pinnedPreviewAssignmentId === assignment.id ? "Hide assigned version" : "View assigned version"}</button></div>}{["DEMO-HIPAA", "DEMO-BBP"].includes(courseById.get(assignment.courseId)?.code ?? "") && <div className="training-assignment-preview-action"><button type="button" className="training-lesson-button" aria-expanded={previewAssignmentId === assignment.id} onClick={() => setPreviewAssignmentId(previewAssignmentId === assignment.id ? "" : assignment.id)}>{previewAssignmentId === assignment.id ? "Hide lessons" : "Open practice lessons"}</button></div>}</td>
-              <td>{formatDateOnly(assignment.assignedAt)}</td><td>{formatDateOnly(assignment.dueAt)}</td>
-              <td>{status}</td><td>{assignment.cancelReason ?? "—"}</td>
-              {canManage && <td>{assignment.status === "ASSIGNED" && (
-                <button type="button" disabled={busy} aria-label={`Record completion for ${courseLabel} assigned to ${employeeLabel}`} onClick={() => startCompletion(assignment)}>Record completion</button>
-              )}</td>}
-            </tr>
-          ))}
-          {!visibleAssignments.length && <tr><td colSpan={canManage ? 7 : 6}>
-            {assignments.length ? "No training assignments match these filters." : "No training assignments have been recorded."}
-          </td></tr>}</tbody>
-        </table>
-      </div>
-      {canManage && pinnedPreviewAssignmentId && pinnedPreview && <section aria-label="Assigned published course version">
-        <h4>Assigned course version {pinnedPreview.version} — manager preview</h4>
-        <p>Read-only view of the version pinned when the assignment was created. This is not an employee training session or completion record.</p>
-        {pinnedPreview.lessons.map((lesson, index) => <div key={index}><h5>{index + 1}. {lesson.heading}</h5><p style={{ whiteSpace: "pre-wrap" }}>{lesson.content}</p></div>)}
-        <h5>Assessment questions ({pinnedPreview.assessment.questions.length}); passing score {pinnedPreview.assessment.passingScorePercent}%</h5>
-        {pinnedPreview.assessment.questions.map((question, index) => <div key={index}><strong>{index + 1}. {question.prompt}</strong><ol>{question.choices.map((choice, choiceIndex) => <li key={choiceIndex}>{choice}</li>)}</ol></div>)}
-      </section>}
-      {previewAssignmentId && (() => {
-        const assignment = assignments.find((item) => item.id === previewAssignmentId);
-        const course = assignment ? courseById.get(assignment.courseId) : undefined;
-        const employee = assignment ? employeeById.get(assignment.employeeId) : undefined;
-        if (!assignment || !course || !["DEMO-HIPAA", "DEMO-BBP"].includes(course.code)) return null;
-        return <div className="module-section-stack">
-          <p><strong>Assigned training preview:</strong> {employee ? `${employee.employeeNumber} · ${employee.lastName}, ${employee.firstName}` : assignment.employeeId} · {course.title} · {assignment.status}</p>
-          <p>This is a supervisor-accessible demonstration preview, not an authenticated employee learning session. Practice answers are not saved, and completing the quiz does not change the assignment or create a completion record.</p>
-          {canManage ? <DemoTrainingLesson key={assignment.id} courseCode={course.code} assignmentId={assignment.id} /> : <DemoTrainingLesson key={assignment.id} courseCode={course.code} />}
-        </div>;
-      })()}
+        </div>
+      </details>}
+      <details className="workspace-disclosure" onToggle={event => {
+        if (event.currentTarget.open) setRenewalForecastOpened(true);
+      }}>
+        <summary>Renewal forecast</summary>
+        <div className="workspace-disclosure-content">{renewalForecastOpened && <TrainingRenewalForecast />}</div>
+      </details>
     </div>}
 
     {section === "assign" && canManage && <div className="module-section-stack">
-      <div className="section-heading"><div><h3>Assign training</h3><p>Assign an active course to an eligible employee with governed dates.</p></div></div>
+      <div className="section-heading"><div><h3 ref={assignmentFormHeading} tabIndex={-1}>Assign training</h3><p>Assign an active course to an eligible employee with governed dates.</p></div></div>
       {!eligibleEmployees.length && <p>No eligible employees are available. Check Personnel and your access to employee records.</p>}
       <form key={assignmentFormVersion} onSubmit={createAssignment} className="admin-form" aria-busy={busy}>
         <label>Employee<select disabled={busy} name="employeeId" defaultValue="" required><option value="" disabled>Select employee</option>{eligibleEmployees.map((employee) => (
@@ -731,11 +861,20 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
 
     {section === "complete" && canManage && <div className="module-section-stack">
       <div className="section-heading"><div>
-        <h3>Record completion</h3>
+        <h3 ref={completionHeading} tabIndex={-1}>Record completion</h3>
         <p>Record completion results with governed supporting evidence. Demo HIPAA and Bloodborne Pathogens assignments require an available evidence file. Practice quiz scores do not qualify as official completion evidence.</p>
       </div></div>
+      {completionFromAssignment && <>
+        {completionAssignment ? <p><strong>{completionCourse ? `${completionCourse.code} · ${completionCourse.title}` : completionAssignment.courseId}</strong>
+          {" for "}{completionEmployee ? `${completionEmployee.employeeNumber} · ${completionEmployee.firstName} ${completionEmployee.lastName}` : completionAssignment.employeeId}</p>
+          : <p role="status">This assignment is no longer open for completion.</p>}
+        <button type="button" className="secondary-button" disabled={busy} onClick={() => {
+          selectCompletionAssignment("");
+          backToTrainingAssignments();
+        }}>Back to training assignments</button>
+      </>}
       <form key={completionAssignmentId} onSubmit={complete} className="admin-form">
-        <label>Assignment
+        {!completionFromAssignment && <label>Assignment
           <select name="assignmentId" value={completionAssignmentId}
             onChange={(event) => selectCompletionAssignment(event.target.value)} disabled={busy} required>
             <option value="" disabled>Select active assignment</option>
@@ -743,15 +882,16 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
               {employeeById.get(assignment.employeeId)?.employeeNumber ?? assignment.employeeId} · {courseById.get(assignment.courseId)?.code ?? assignment.courseId}
             </option>)}
           </select>
-        </label>
+        </label>}
         {completionAssignmentId && <p role="status"><strong>Assessment evidence:</strong> {completionAssessmentStatus}</p>}
+        {completionAssignment?.publishedVersionId && <AssignedTrainingVersionDisclosure assignmentId={completionAssignment.id} />}
         <label>Completed at<input name="completedAt" type="datetime-local" defaultValue={localDateTimeInputValue(new Date())} required /></label>
         <label>Result<input name="result" maxLength={500} /></label>
         {demoCompletionEvidenceRequired && <p role="status"><strong>Evidence required for {completionCourseCode}:</strong> Select an AVAILABLE governed training evidence file before recording this completion. The administrator must independently verify that the evidence supports completion; a practice score alone is insufficient.</p>}
         {completionAssignmentId && <GovernedEvidenceFilePicker domain="training" disabled={busy}
           required={demoCompletionEvidenceRequired} onSelectionChange={setCompletionEvidenceFileId}
           onAttachmentPendingChange={setCompletionEvidencePending} />}
-        <button type="submit" disabled={busy || !completionAssignmentId || completionEvidencePending ||
+        <button type="submit" disabled={busy || !completionAssignment || completionEvidencePending ||
           (demoCompletionEvidenceRequired && !completionEvidenceFileId)}>Record completion</button>
       </form>
     </div>}
@@ -761,56 +901,34 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
       return <tr key={completion.id}><td>{employee ? `${employee.employeeNumber} · ${employee.lastName}, ${employee.firstName}` : completion.employeeId}</td><td>{course ? `${course.code} · ${course.title}` : completion.courseId}</td><td>{new Date(completion.completedAt).toLocaleString()}</td><td>{completion.result ?? "—"}</td><td>{completion.fileId ? `${completion.evidenceName ?? "Attached file"} · ${completion.evidenceStatus ?? "Linked"}` : "—"}</td></tr>;
     })}{!visibleCompletions.length && <tr><td colSpan={5}>{completions.length ? "No completion records match the selected filters." : "No training completions have been recorded."}</td></tr>}</tbody></table></div></div>}
 
-    {section === "lifecycle" && canManage && <div className="module-section-stack"><div className="section-heading"><div><h3>Lifecycle actions</h3><p>Cancel or reassign active training without rewriting assignment history.</p></div></div><form onSubmit={lifecycle} className="admin-form"><label>Assignment<select name="assignmentId" defaultValue="" required><option value="" disabled>Select active assignment</option>{activeAssignments.map((assignment) => <option key={assignment.id} value={assignment.id}>{employeeById.get(assignment.employeeId)?.employeeNumber ?? assignment.employeeId} · {courseById.get(assignment.courseId)?.code ?? assignment.courseId}</option>)}</select></label><label>Action<select name="action" defaultValue="cancel"><option value="cancel">Cancel</option><option value="reassign">Reassign</option></select></label><label>Reason<input name="reason" maxLength={500} required /></label><label>New assigned date<input name="assignedAt" type="date" /></label><label>New due date<input name="dueAt" type="date" /></label><button type="submit" disabled={busy}>Apply lifecycle action</button></form></div>}
+    {section === "lifecycle" && canManage && <div className="module-section-stack">
+      <div className="section-heading"><h3 ref={lifecycleHeading} tabIndex={-1}>Cancel or reassign training</h3></div>
+      <form onSubmit={lifecycle} className="admin-form">
+        <label>Assignment<select name="assignmentId" value={lifecycleAssignment?.id ?? ""} required
+          onChange={event => { setLifecycleAssignmentId(event.target.value); setLifecycleAction(""); }} disabled={busy}>
+          <option value="" disabled>Select active assignment</option>
+          {activeAssignments.map(assignment => <option value={assignment.id} key={assignment.id}>
+            {employeeById.get(assignment.employeeId)?.employeeNumber ?? assignment.employeeId} · {courseById.get(assignment.courseId)?.title ?? assignment.courseId}
+          </option>)}
+        </select></label>
+        <label>Action<select name="action" value={lifecycleAction} required disabled={busy || !lifecycleAssignment}
+          onChange={event => setLifecycleAction(event.target.value as typeof lifecycleAction)}>
+          <option value="" disabled>Choose an action</option>
+          <option value="cancel">Cancel assignment</option>
+          <option value="reassign">Reassign training</option>
+        </select></label>
+        {lifecycleAssignment && lifecycleAction && <label>Reason<input key={lifecycleAction} name="reason" maxLength={500} disabled={busy} required /></label>}
+        {lifecycleAssignment && lifecycleAction === "reassign" && <>
+          <label>New assigned date<input name="assignedAt" type="date" disabled={busy} required /></label>
+          <label>New due date<input name="dueAt" type="date" disabled={busy} /></label>
+        </>}
+        <button type="submit" disabled={busy || !lifecycleAssignment || !lifecycleAction}>
+          {lifecycleAction === "cancel" ? "Cancel assignment" : lifecycleAction === "reassign" ? "Reassign training" : "Apply action"}
+        </button>
+      </form>
+    </div>}
 
     {section === "courses" && <div className="module-section-stack">
-      {canManage && <section aria-label="Course renewal policies">
-        <h3>Recurring training policy</h3>
-        <p>Configure a course renewal interval in months. This records the policy only; it does not automatically assign training, expire completions, or issue reminders.</p>
-        <form className="admin-form" onSubmit={(event) => { void saveRenewalPolicy(event); }}>
-          <label>Course<select value={renewalCourseId} onChange={(event) => {
-            const id = event.target.value;
-            setRenewalCourseId(id);
-            setRenewalMonths(String(renewalPolicies.find((policy) => policy.courseId === id)?.intervalMonths ?? 12));
-          }} required>
-            <option value="">Select course</option>
-            {courses.map((course) => <option key={course.id} value={course.id}>{course.code} · {course.title}</option>)}
-          </select></label>
-          <label>Renewal interval<select value={renewalMonths} onChange={(event) => setRenewalMonths(event.target.value)}>
-            <option value="none">No renewal policy</option>
-            <option value="6">Every 6 months</option>
-            <option value="12">Every 12 months</option>
-            <option value="24">Every 24 months</option>
-            <option value="36">Every 36 months</option>
-          </select></label>
-          <button type="submit" disabled={busy || !renewalCourseId}>Save renewal policy</button>
-        </form>
-        <p>{renewalPolicies.length} course(s) with configured renewal intervals.</p>
-      </section>}
-
-      {canManage && <section aria-label="Course review and publication queue">
-        <h3>Course review and publication</h3>
-        <p>Review saved course submissions before publishing. Submitters cannot decide their own submissions. Publishing does not enable employee quizzes or certificates.</p>
-        <button type="button" onClick={() => { void refreshCourseReviews(); }} disabled={!!reviewBusyId}>Refresh review queue</button>
-        <p role="status">{courseReviews.filter((review) => review.status === "PENDING").length} pending review(s); {coursePublications.length} published version(s) shown.</p>
-        {courseReviews.filter((review) => review.status === "PENDING").map((review) => <div key={review.id}>
-          <p><strong>{courses.find((course) => course.id === review.courseId)?.title ?? "Course"}</strong> — draft revision {review.draftRevision}, submitted {new Date(review.submittedAt).toLocaleDateString()}</p>
-          <button type="button" disabled={!!reviewBusyId} onClick={() => { void inspectCourseReview(review); }}>Inspect submitted lessons and quiz</button>
-          {inspectedReviewId === review.id && inspectedReviewContent && <div aria-label="Submitted course content">
-            <h4>Submitted lessons ({inspectedReviewContent.lessons.length})</h4>
-            {inspectedReviewContent.lessons.map((lesson, index) => <div key={index}><strong>{index + 1}. {lesson.heading}</strong><p style={{ whiteSpace: "pre-wrap" }}>{lesson.content}</p></div>)}
-            <h4>Submitted assessment ({inspectedReviewContent.assessment.questions.length} questions; pass score {inspectedReviewContent.assessment.passingScorePercent}%)</h4>
-            {inspectedReviewContent.assessment.questions.map((question, index) => <div key={index}><strong>{index + 1}. {question.prompt}</strong>
-              <ol>{question.choices.map((choice, choiceIndex) => <li key={choiceIndex}>{choice}{choiceIndex === question.correctIndex ? " (correct answer)" : ""}</li>)}</ol>
-              <p>Explanation: {question.explanation}</p>
-            </div>)}
-          </div>}
-          <label>Decision reason (required for rejection)<input maxLength={1000} value={reviewReason[review.id] ?? ""} onChange={(event) => setReviewReason((current) => ({ ...current, [review.id]: event.target.value }))} /></label>
-          <button type="button" disabled={!!reviewBusyId || inspectedReviewId !== review.id} onClick={() => { void decideCourseReview(review, "APPROVE"); }}>Approve and publish</button>
-          <button type="button" disabled={!!reviewBusyId || inspectedReviewId !== review.id} onClick={() => { void decideCourseReview(review, "REJECT"); }}>Reject</button>
-        </div>)}
-        {coursePublications.length > 0 && <p>Latest published versions: {coursePublications.slice(0, 10).map((publication) => `${courses.find((course) => course.id === publication.courseId)?.code ?? "Course"} v${publication.version}`).join(", ")}</p>}
-      </section>}
       <div className="section-heading"><div><h3>Training course library</h3><p>Find and assign courses configured for your organization. Demonstration lessons are practice only and do not grant CE credit.</p></div></div>
       <label>Search courses by title or code<input type="search" value={courseQuery} onChange={(event) => setCourseQuery(event.target.value)} placeholder="Search training courses" /></label>
       <label>Course availability<select value={courseStatusFilter} onChange={(event) => setCourseStatusFilter(event.target.value)}><option value="ACTIVE">Active courses</option><option value="ALL">All courses</option><option value="INACTIVE">Inactive courses</option></select></label>
@@ -842,7 +960,58 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
         {publishedPreview.assessment.questions.map((question, index) => <div key={index}><strong>{index + 1}. {question.prompt}</strong><ol>{question.choices.map((choice, choiceIndex) => <li key={choiceIndex}>{choice}</li>)}</ol></div>)}
       </section>}
       {previewCourseCode && <DemoTrainingLesson key={previewCourseCode} courseCode={previewCourseCode} />}
-      {canManage && <div className="approval-box"><h4>Lesson draft composer</h4><p>Create original course lessons and quizzes, save a controlled draft, and submit it for separate review. Local edits remain unsaved until you select Save draft. Only approved published versions are available in the published course preview; this composer does not record employee completion.</p>
+      {canManage && <details className="workspace-disclosure">
+        <summary>Recurring training policy</summary>
+        <div className="workspace-disclosure-content">
+        <p>Configure a course renewal interval in months. This records the policy only; it does not automatically assign training, expire completions, or issue reminders.</p>
+        <form className="admin-form" onSubmit={(event) => { void saveRenewalPolicy(event); }}>
+          <label>Course<select value={renewalCourseId} onChange={(event) => {
+            const id = event.target.value;
+            setRenewalCourseId(id);
+            setRenewalMonths(String(renewalPolicies.find((policy) => policy.courseId === id)?.intervalMonths ?? 12));
+          }} required>
+            <option value="">Select course</option>
+            {courses.map((course) => <option key={course.id} value={course.id}>{course.code} · {course.title}</option>)}
+          </select></label>
+          <label>Renewal interval<select value={renewalMonths} onChange={(event) => setRenewalMonths(event.target.value)}>
+            <option value="none">No renewal policy</option>
+            <option value="6">Every 6 months</option>
+            <option value="12">Every 12 months</option>
+            <option value="24">Every 24 months</option>
+            <option value="36">Every 36 months</option>
+          </select></label>
+          <button type="submit" disabled={busy || !renewalCourseId}>Save renewal policy</button>
+        </form>
+        <p>{renewalPolicies.length} course(s) with configured renewal intervals.</p>
+        </div>
+      </details>}
+
+      {canManage && <details className="workspace-disclosure">
+        <summary>Course review and publication · {pendingReviews.length} pending</summary>
+        <div className="workspace-disclosure-content">
+        <p>Review saved course submissions before publishing. Submitters cannot decide their own submissions. Publishing does not enable employee quizzes or certificates.</p>
+        <button type="button" onClick={() => { void refreshCourseReviews(); }} disabled={!!reviewBusyId}>Refresh review queue</button>
+        <p role="status">{pendingReviews.length} pending review(s); {coursePublications.length} published version(s) shown.</p>
+        {pendingReviews.map((review) => <div key={review.id}>
+          <p><strong>{courses.find((course) => course.id === review.courseId)?.title ?? "Course"}</strong> — draft revision {review.draftRevision}, submitted {new Date(review.submittedAt).toLocaleDateString()}</p>
+          <button type="button" disabled={!!reviewBusyId} onClick={() => { void inspectCourseReview(review); }}>Inspect submitted lessons and quiz</button>
+          {inspectedReviewId === review.id && inspectedReviewContent && <div aria-label="Submitted course content">
+            <h4>Submitted lessons ({inspectedReviewContent.lessons.length})</h4>
+            {inspectedReviewContent.lessons.map((lesson, index) => <div key={index}><strong>{index + 1}. {lesson.heading}</strong><p style={{ whiteSpace: "pre-wrap" }}>{lesson.content}</p></div>)}
+            <h4>Submitted assessment ({inspectedReviewContent.assessment.questions.length} questions; pass score {inspectedReviewContent.assessment.passingScorePercent}%)</h4>
+            {inspectedReviewContent.assessment.questions.map((question, index) => <div key={index}><strong>{index + 1}. {question.prompt}</strong>
+              <ol>{question.choices.map((choice, choiceIndex) => <li key={choiceIndex}>{choice}{choiceIndex === question.correctIndex ? " (correct answer)" : ""}</li>)}</ol>
+              <p>Explanation: {question.explanation}</p>
+            </div>)}
+          </div>}
+          <label>Decision reason (required for rejection)<input maxLength={1000} value={reviewReason[review.id] ?? ""} onChange={(event) => setReviewReason((current) => ({ ...current, [review.id]: event.target.value }))} /></label>
+          <button type="button" disabled={!!reviewBusyId || inspectedReviewId !== review.id} onClick={() => { void decideCourseReview(review, "APPROVE"); }}>Approve and publish</button>
+          <button type="button" disabled={!!reviewBusyId || inspectedReviewId !== review.id} onClick={() => { void decideCourseReview(review, "REJECT"); }}>Reject</button>
+        </div>)}
+        {coursePublications.length > 0 && <p>Latest published versions: {coursePublications.slice(0, 10).map((publication) => `${courses.find((course) => course.id === publication.courseId)?.code ?? "Course"} v${publication.version}`).join(", ")}</p>}
+        </div>
+      </details>}
+      {canManage && <details className="workspace-disclosure"><summary>Lesson draft composer</summary><div className="workspace-disclosure-content"><p>Create original course lessons and quizzes, save a controlled draft, and submit it for separate review. Local edits remain unsaved until you select Save draft. Only approved published versions are available in the published course preview; this composer does not record employee completion.</p>
         <label>Course for saved draft<select value={draftCourseId} onChange={(event) => { setDraftCourseId(event.target.value); setDraftRevision(0); setDraftLessons([]); setDraftQuestions([]); setDraftPassingScore(80); setNotice("Course changed. Load its saved draft before editing."); }}><option value="">Select a course</option>{courses.map((course) => <option key={course.id} value={course.id}>{course.code} — {course.title}</option>)}</select></label>
         <p>Saved revision: {draftRevision || "Not loaded"}. Drafts are not published.</p>
         <button type="button" disabled={!draftCourseId || draftSaving} onClick={() => { void loadSavedDraft(); }}>Load saved draft</button>
@@ -868,14 +1037,22 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
         <p role="status">{draftQuestions.length} draft question(s).</p>
         {draftQuestions.map((question, index) => <div key={index}><strong>{index + 1}. {question.prompt}</strong><p>Correct answer: {question.choices[question.correctIndex]}</p><button type="button" onClick={() => setDraftQuestions((current) => current.filter((_, position) => position !== index))}>Remove question {index + 1}</button></div>)}
         {(draftLessons.length > 0 || draftQuestions.length > 0) && <button type="button" onClick={() => { const blob = new Blob([JSON.stringify({ format: "trace-qms-course-draft-v2", status: "LOCAL_DRAFT_NOT_PUBLISHED", lessons: draftLessons, assessment: { passingScorePercent: draftPassingScore, questions: draftQuestions } }, null, 2)], { type: "application/json" }); const url = URL.createObjectURL(blob); const link = document.createElement("a"); link.href = url; link.download = "trace-qms-course-lessons-draft.json"; link.click(); URL.revokeObjectURL(url); }}>Export local lesson draft (JSON)</button>}
-      </div>}
-      {canManage && <form onSubmit={createCourse} className="admin-form">
+      </div></details>}
+      {canManage && <details className="workspace-disclosure">
+        <summary>Create course</summary>
+        <form onSubmit={createCourse} className="admin-form workspace-disclosure-content">
         <label>Course code<input name="code" maxLength={80} required /></label>
         <label>Course title<input name="title" maxLength={240} required /></label>
         <label>Description<textarea name="description" maxLength={2000} /></label>
         <button type="submit" disabled={busy}>Create course</button>
-      </form>}
+        </form>
+      </details>}
     </div>}
-    {canManage && <TrainingAssessmentReport />}
+    {canManage && <details className="workspace-disclosure" onToggle={event => {
+      if (event.currentTarget.open) setAssessmentReportOpened(true);
+    }}>
+      <summary>Employee assessment results</summary>
+      <div className="workspace-disclosure-content">{assessmentReportOpened && <TrainingAssessmentReport />}</div>
+    </details>}
   </section>;
 }

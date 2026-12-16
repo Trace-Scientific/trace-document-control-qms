@@ -8,6 +8,7 @@ import { SubscriptionCatalogService } from "@/lib/platform/subscriptions";
 const root = process.cwd();
 const migration = readFileSync(join(root, "prisma/migrations/20260916200000_product_plan_subscription_entitlements/migration.sql"), "utf8");
 const serviceSource = readFileSync(join(root, "src/lib/platform/subscriptions.ts"), "utf8");
+const entitlementSource = readFileSync(join(root, "src/lib/platform/customer-module-entitlements.ts"), "utf8");
 const tenantAuthorization = readFileSync(join(root, "src/lib/security/authorization.ts"), "utf8");
 const subscriptionRoute = readFileSync(join(root, "src/app/api/platform/subscriptions/[subscriptionId]/route.ts"), "utf8");
 
@@ -61,16 +62,16 @@ describe("product plan subscription entitlement foundation", () => {
   });
 
   it("resolves explicit active overrides before plan-derived entitlements", () => {
-    expect(serviceSource).toContain('FROM "EntitlementOverride" eo');
-    expect(serviceSource).toContain('FROM "Subscription" s');
-    expect(serviceSource).toContain('source: overrides[0].decision === "ENABLE" ? "OVERRIDE_ENABLE" : "OVERRIDE_DISABLE"');
+    expect(serviceSource).toContain("readCustomerModuleEntitlements(db, { organizationId }, at, featureKey)");
+    expect(entitlementSource).toContain('FROM "EntitlementOverride" o');
+    expect(entitlementSource).toContain('plan ON eo."decision" IS NULL');
   });
 
   it("requires an active customer, active subscription, active plan version, and active feature", () => {
-    expect(serviceSource).toContain('WHERE "organizationId" = ${organizationId}::uuid AND "status" = \'ACTIVE\'');
-    expect(serviceSource).toContain('AND s."status" = \'ACTIVE\'');
-    expect(serviceSource).toContain('AND pv."status" = \'ACTIVE\'');
-    expect(serviceSource).toContain('AND f."status" = \'ACTIVE\'');
+    expect(entitlementSource).toContain(`WHERE ca."status" = 'ACTIVE'`);
+    expect(entitlementSource).toContain(`AND s."status" = 'ACTIVE'`);
+    expect(entitlementSource).toContain(`AND pv."status" = 'ACTIVE'`);
+    expect(entitlementSource).toContain(`WHERE f."status" = 'ACTIVE'`);
   });
 
   it("uses optimistic locking for subscription lifecycle changes", () => {
@@ -82,5 +83,6 @@ describe("product plan subscription entitlement foundation", () => {
   it("keeps providers out of runtime entitlement authority", () => {
     expect(serviceSource).not.toMatch(/stripe|quickbooks|paypal|braintree/i);
     expect(migration).not.toMatch(/stripe|quickbooks|paypal|braintree/i);
+    expect(entitlementSource).not.toMatch(/stripe|quickbooks|paypal|braintree/i);
   });
 });

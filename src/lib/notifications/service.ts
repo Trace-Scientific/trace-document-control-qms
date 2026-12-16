@@ -4,7 +4,7 @@ export interface DeliveryStore {
   claimBatch(organizationId:string,workerId:string,now:Date,leaseExpiredAt:Date,limit:number):Promise<ClaimedNotification[]>;
   markSent(id:string,workerId:string,sentAt:Date):Promise<boolean>;
   markFailed(id:string,workerId:string,input:{failedAt:Date;availableAt:Date;error:string;deadLetter:boolean}):Promise<boolean>;
-  listInbox(organizationId:string,userId:string):Promise<Array<{id:string;templateKey:string;payload:unknown;sentAt:Date|null;readAt:Date|null}>>;
+  listInbox(organizationId:string,userId:string):Promise<Array<{id:string;templateKey:string;topicKey?:string|null;payload:unknown;sentAt:Date|null;readAt:Date|null}>>;
   markRead(organizationId:string,userId:string,id:string,readAt:Date):Promise<boolean>;
   listDeliveryFailures(organizationId:string):Promise<Array<{id:string;status:string;attempts:number;lastError:string|null;availableAt:Date}>>;
   requeue(organizationId:string,id:string,actorUserId:string,now:Date):Promise<boolean>;

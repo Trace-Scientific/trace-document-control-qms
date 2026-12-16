@@ -4,6 +4,11 @@ import { cliaCompetencyMethods } from "./clia-competency-methods";
 import type { AuthorizationContext } from "../security/authorization";
 import { evaluateAuthorization, requireAuthorization } from "../security/authorization";
 
+// Commercial access is an additional restriction, not a role grant.
+function requireCompetencyEntitlement(context: AuthorizationContext): void {
+  if (context.competencyEntitled === false) throw new Error("Access denied");
+}
+
 export class CompetencyValidationError extends Error {}
 export class CompetencyEligibilityError extends Error {}
 
@@ -38,9 +43,9 @@ export interface CompetencyStore {
 
 export class CompetencyService {
   constructor(private readonly store:CompetencyStore) {}
-  listPrograms(context:AuthorizationContext, organizationId:string){ requireAuthorization(context,{organizationId,permission:"training.read"}); return this.store.listPrograms(organizationId, evaluateAuthorization(context, { organizationId, permission: "equipment.read" }).allowed); }
+  listPrograms(context:AuthorizationContext, organizationId:string){ requireCompetencyEntitlement(context); requireAuthorization(context,{organizationId,permission:"training.read"}); return this.store.listPrograms(organizationId, evaluateAuthorization(context, { organizationId, permission: "equipment.read" }).allowed); }
   createProgram(context:AuthorizationContext,input:{organizationId:string;code:string;title:string;description?:string|null;validityDays?:number|null} & CompetencyProgramScopeInput & CompetencyScheduleSettings){
-    requireAuthorization(context,{organizationId:input.organizationId,permission:"training.manage"});
+    requireCompetencyEntitlement(context); requireAuthorization(context,{organizationId:input.organizationId,permission:"training.manage"});
     const code=input.code.trim(), title=input.title.trim(), description=input.description?.trim()||null, validityDays=input.validityDays??null;
     if(!code||code.length>80) throw new CompetencyValidationError("Competency program code is required");
     if(!title||title.length>240) throw new CompetencyValidationError("Competency program title is required");
@@ -75,9 +80,9 @@ export class CompetencyService {
       initialDueDays, firstReassessmentDays, reassessmentIntervalDays,
     });
   }
-  listElements(context:AuthorizationContext,organizationId:string,programId:string){ requireAuthorization(context,{organizationId,permission:"training.read"}); return this.store.listElements(organizationId,programId); }
+  listElements(context:AuthorizationContext,organizationId:string,programId:string){ requireCompetencyEntitlement(context); requireAuthorization(context,{organizationId,permission:"training.read"}); return this.store.listElements(organizationId,programId); }
   createElement(context:AuthorizationContext,input:{organizationId:string;programId:string;code:string;title:string;method?:string|null;required?:boolean;sortOrder?:number}){
-    requireAuthorization(context,{organizationId:input.organizationId,permission:"training.manage"});
+    requireCompetencyEntitlement(context); requireAuthorization(context,{organizationId:input.organizationId,permission:"training.manage"});
     const code=input.code.trim(), title=input.title.trim(), method=input.method?.trim()||null, sortOrder=input.sortOrder??0;
     if(!code||code.length>80) throw new CompetencyValidationError("Competency element code is required");
     if(!title||title.length>240) throw new CompetencyValidationError("Competency element title is required");
@@ -91,7 +96,7 @@ export class CompetencyService {
     elements: CliaTemplateElementInput[];
   }) {
     const { organizationId, programId } = input;
-    requireAuthorization(context, { organizationId, permission: "training.manage" });
+    requireCompetencyEntitlement(context); requireAuthorization(context, { organizationId, permission: "training.manage" });
 
     const byCode = new Map(input.elements.map((element) => [element.code, element]));
     if (input.elements.length !== cliaCompetencyMethods.length || byCode.size !== input.elements.length) {
@@ -111,9 +116,9 @@ export class CompetencyService {
 
     return this.store.createCliaTemplate({ organizationId, programId, actorUserId: context.userId, elements });
   }
-  listAssessments(context:AuthorizationContext,organizationId:string,employeeId?:string){ requireAuthorization(context,{organizationId,permission:"training.read"}); return this.store.listAssessments(organizationId,employeeId); }
+  listAssessments(context:AuthorizationContext,organizationId:string,employeeId?:string){ requireCompetencyEntitlement(context); requireAuthorization(context,{organizationId,permission:"training.read"}); return this.store.listAssessments(organizationId,employeeId); }
   createAssessment(context:AuthorizationContext,input:{organizationId:string;employeeId:string;programId:string;assessedAt:Date;outcome:CompetencyAssessmentRecord["outcome"];expiresAt?:Date|null;fileId?:string|null;notes?:string|null;elementResults:CompetencyElementResultInput[];signatureProof?:CompetencySignatureProof}){
-    requireAuthorization(context,{organizationId:input.organizationId,permission:"training.manage"});
+    requireCompetencyEntitlement(context); requireAuthorization(context,{organizationId:input.organizationId,permission:"training.manage"});
     const notes=input.notes?.trim()||null, expiresAt=input.expiresAt??null;
     if(Number.isNaN(input.assessedAt.getTime())) throw new CompetencyValidationError("Competency assessment date is invalid");
     if(input.assessedAt.getTime()>Date.now()) throw new CompetencyValidationError("Competency assessment date cannot be in the future");

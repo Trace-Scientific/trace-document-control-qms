@@ -2,12 +2,13 @@
 
 import { useState } from "react";
 
-export function EvidenceDownloadButton({ endpoint, label, fallbackName, errorMessage, accessibleLabel }: {
+export function EvidenceDownloadButton({ endpoint, label, fallbackName, errorMessage, accessibleLabel, method = "GET" }: {
   endpoint: string;
   label: string;
   fallbackName: string;
   errorMessage: string;
   accessibleLabel?: string;
+  method?: "GET" | "POST";
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -16,7 +17,7 @@ export function EvidenceDownloadButton({ endpoint, label, fallbackName, errorMes
     setBusy(true);
     setError("");
     try {
-      const response = await fetch(endpoint, { credentials: "same-origin" });
+      const response = await fetch(endpoint, { credentials: "same-origin", method, cache: "no-store" });
       if (!response.ok) {
         const body = await response.json().catch(() => null);
         setError(body?.error ?? errorMessage);

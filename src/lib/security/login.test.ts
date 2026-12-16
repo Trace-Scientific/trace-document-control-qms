@@ -34,6 +34,7 @@ describe("login session lifecycle", () => {
 
   it("issues a hashed session token and attributable authentication event", async () => {
     const tx = {
+      $queryRaw: vi.fn().mockResolvedValue([{ id: user.id }]),
       authenticationEvent: { create: vi.fn().mockResolvedValue({ id: "event-1" }) },
       session: { create: vi.fn().mockResolvedValue({ id: "session-1" }) },
       user: { update: vi.fn().mockResolvedValue(user) },
@@ -47,6 +48,7 @@ describe("login session lifecycle", () => {
 
   it("does not issue a session when the authentication transaction fails", async () => {
     const tx = {
+      $queryRaw: vi.fn().mockResolvedValue([{ id: user.id }]),
       authenticationEvent: { create: vi.fn().mockResolvedValue({ id: "event-1" }) },
       session: { create: vi.fn().mockRejectedValue(new Error("session storage unavailable")) },
       user: { update: vi.fn() },
@@ -56,8 +58,20 @@ describe("login session lifecycle", () => {
     expect(tx.user.update).not.toHaveBeenCalled();
   });
 
+  it("rejects a login if the user was deactivated before session issuance", async () => {
+    const tx = {
+      $queryRaw: vi.fn().mockResolvedValue([]),
+      authenticationEvent: { create: vi.fn() },
+      session: { create: vi.fn() },
+    };
+    mocks.transaction.mockImplementation((work) => work(tx));
+    await expect(login({ organizationCode: "orange-county-labs", email: "admin@example.com", password: "correct horse battery staple", now })).rejects.toBeInstanceOf(LoginRejectedError);
+    expect(tx.session.create).not.toHaveBeenCalled();
+  });
+
   it("sets the session idle and absolute expiration boundaries at login", async () => {
     const tx = {
+      $queryRaw: vi.fn().mockResolvedValue([{ id: user.id }]),
       authenticationEvent: { create: vi.fn().mockResolvedValue({ id: "event-1" }) },
       session: { create: vi.fn().mockResolvedValue({ id: "session-1" }) },
       user: { update: vi.fn().mockResolvedValue(user) },
@@ -89,6 +103,7 @@ describe("login session lifecycle", () => {
     mocks.user.findUnique.mockResolvedValue({ ...user, mfaEnabled: true });
     mocks.mfaTotpFactor.findUnique.mockResolvedValue({ verifiedAt: now, disabledAt: null });
     const tx = {
+      $queryRaw: vi.fn().mockResolvedValue([{ id: user.id }]),
       pendingMfaChallenge: { create: vi.fn().mockResolvedValue({ id: "challenge-1" }) },
       authenticationEvent: { create: vi.fn().mockResolvedValue({ id: "event-1" }) },
       session: { create: vi.fn() },

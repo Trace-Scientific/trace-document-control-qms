@@ -41,15 +41,16 @@ export class InventoryWorkspaceService {
  async issueLabel(context:AuthorizationContext,input:{organizationId:string;lotId:string;expectedBarcode?:string}): Promise<Omit<IssuedInventoryLabel, "issuedAt"> & { issuedAt: Date }>{
   requireAuthorization(context,{organizationId:input.organizationId,permission:"inventory.manage"});
   return db.$transaction(async tx=>{
-    const lot=(await tx.$queryRaw<Array<{id:string;lotNumber:string;status:MaterialLotStatus;expirationDate:Date|null;barcodeValue:string|null;materialNumber:string;materialName:string}>>(Prisma.sql`
-      SELECT l.id,l."lotNumber",l.status,l."expirationDate",l."barcodeValue",m."materialNumber",m.name AS "materialName"
+    const lot=(await tx.$queryRaw<Array<{id:string;lotNumber:string;status:MaterialLotStatus;expirationDate:string|null;barcodeValue:string|null;materialNumber:string;materialName:string}>>(Prisma.sql`
+      SELECT l.id,l."lotNumber",l.status,to_char(l."expirationDate",'YYYY-MM-DD') AS "expirationDate",
+        l."barcodeValue",m."materialNumber",m.name AS "materialName"
       FROM "MaterialLot" l JOIN "Material" m ON m."organizationId"=l."organizationId" AND m.id=l."materialId"
       WHERE l."organizationId"=${input.organizationId}::uuid AND l.id=${input.lotId}::uuid FOR UPDATE
     `))[0];
     if(!lot)throw new InventoryValidationError("Material lot not found");
     if(!lot.barcodeValue)throw new InventoryValidationError("Material lot requires an assigned barcode before label issuance");
     if(input.expectedBarcode !== undefined && lot.barcodeValue !== input.expectedBarcode)throw new InventoryValidationError("The barcode changed. Refresh inventory before issuing a label.");
-    const labelPayload={barcodeValue:lot.barcodeValue,materialNumber:lot.materialNumber,materialName:lot.materialName,lotNumber:lot.lotNumber,status:lot.status,expirationDate:lot.expirationDate?.toISOString().slice(0,10)??null};
+    const labelPayload={barcodeValue:lot.barcodeValue,materialNumber:lot.materialNumber,materialName:lot.materialName,lotNumber:lot.lotNumber,status:lot.status,expirationDate:lot.expirationDate};
     const row=(await tx.$queryRaw<Array<{id:string;issuedAt:Date}>>(Prisma.sql`INSERT INTO "InventoryLabelIssue" ("organizationId","materialLotId","barcodeValue","labelPayload","issuedByUserId") VALUES (${input.organizationId}::uuid,${input.lotId}::uuid,${lot.barcodeValue},${JSON.stringify(labelPayload)}::jsonb,${context.userId}::uuid) RETURNING id,"issuedAt"`))[0];
     if(!row)throw new InventoryValidationError("Inventory label could not be issued");
     await tx.auditEvent.create({data:{organizationId:input.organizationId,actorUserId:context.userId,action:"INVENTORY_LABEL_ISSUED",entityType:"MaterialLot",entityId:input.lotId,metadata:{labelIssueId:row.id,barcodeValue:lot.barcodeValue,labelPayload}}});

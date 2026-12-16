@@ -27,26 +27,7 @@ export async function authenticatePlatformRequest(
     throw error;
   });
 
-  const principals = await db.$queryRaw<PlatformPrincipalRow[]>(Prisma.sql`
-    SELECT
-      pi."id" AS "platformIdentityId",
-      pm."id" AS "platformMembershipId",
-      pi."status"::text AS "identityStatus",
-      pm."status"::text AS "membershipStatus"
-    FROM "PlatformIdentity" pi
-    INNER JOIN "PlatformMembership" pm ON pm."identityId" = pi."id"
-    WHERE pi."sourceUserId" = ${tenantActor.userId}::uuid
-    LIMIT 2
-  `);
-
-  if (principals.length !== 1) {
-    throw new PlatformAuthenticationRequiredError();
-  }
-
-  const principal = principals[0];
-  if (principal.identityStatus !== "ACTIVE" || principal.membershipStatus !== "ACTIVE") {
-    throw new PlatformAuthenticationRequiredError();
-  }
+  const principal = await requireActivePlatformPrincipal(tenantActor.userId);
 
   const grants = await db.$queryRaw<PlatformGrantRow[]>(Prisma.sql`
     SELECT DISTINCT pp."key" AS "permissionKey"
@@ -64,6 +45,34 @@ export async function authenticatePlatformRequest(
     membershipStatus: principal.membershipStatus,
     grants: grants.map((grant) => grant.permissionKey),
   };
+}
+
+export async function requireActivePlatformPrincipal(
+  userId: string,
+  reader: Pick<Prisma.TransactionClient, "$queryRaw"> = db,
+) {
+  const principals = await reader.$queryRaw<PlatformPrincipalRow[]>(Prisma.sql`
+    SELECT
+      pi."id" AS "platformIdentityId",
+      pm."id" AS "platformMembershipId",
+      pi."status"::text AS "identityStatus",
+      pm."status"::text AS "membershipStatus"
+    FROM "PlatformIdentity" pi
+    INNER JOIN "PlatformMembership" pm ON pm."identityId" = pi."id"
+    WHERE pi."sourceUserId" = ${userId}::uuid
+    LIMIT 2
+  `);
+
+  if (principals.length !== 1) {
+    throw new PlatformAuthenticationRequiredError();
+  }
+
+  const principal = principals[0];
+  if (principal.identityStatus !== "ACTIVE" || principal.membershipStatus !== "ACTIVE") {
+    throw new PlatformAuthenticationRequiredError();
+  }
+
+  return principal;
 }
 
 export class PlatformAuthenticationRequiredError extends Error {

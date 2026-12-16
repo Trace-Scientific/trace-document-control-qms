@@ -82,6 +82,17 @@ export class HelpContentService {
     `);
   }
 
+  async listPublishedArticleSlugs(slugs: readonly string[]) {
+    if (!slugs.length) return new Set<string>();
+    const rows = await db.$queryRaw<Array<{ slug: string }>>(Prisma.sql`
+      SELECT ha."slug"
+      FROM "HelpArticle" ha
+      INNER JOIN "HelpArticleRevision" har ON har."id" = ha."publishedRevisionId"
+      WHERE ha."status" = 'PUBLISHED' AND ha."slug" IN (${Prisma.join(slugs)})
+    `);
+    return new Set(rows.map(row => row.slug));
+  }
+
   async getPublishedArticle(slug: string) {
     const rows = await db.$queryRaw<PublishedHelpArticleRow[]>(Prisma.sql`
       SELECT ha."id", ha."slug", ha."title", ha."summary", hc."code" AS "categoryCode", hc."name" AS "categoryName",
@@ -376,32 +387,39 @@ export class HelpContentService {
     });
   }
 
-  async publishManualRelease(context: PlatformAuthorizationContext, input: { releaseId: string; expectedLockVersion: number; reason: string }) {
+  async publishManualRelease(context: PlatformAuthorizationContext, input: { releaseId: string; expectedLockVersion: number; effectiveAt?: Date; reason: string }) {
     requirePlatformAuthorization(context, { permission: "platform.help.manage" });
     requireReason(input.reason);
+    if (input.effectiveAt && Number.isNaN(input.effectiveAt.getTime())) {
+      throw new HelpContentValidationError("A valid effective date is required");
+    }
     return db.$transaction(async (tx) => {
-      const releases = await tx.$queryRaw<{ id: string; status: string; lockVersion: number; sectionCount: bigint; effectiveAt: Date | null }[]>(Prisma.sql`
-        SELECT umr."id", umr."status"::text AS "status", umr."lockVersion", umr."effectiveAt", COUNT(umrs."sectionRevisionId") AS "sectionCount"
-        FROM "UserManualRelease" umr LEFT JOIN "UserManualReleaseSection" umrs ON umrs."releaseId" = umr."id"
-        WHERE umr."id" = ${input.releaseId}::uuid GROUP BY umr."id" FOR UPDATE OF umr
+      const releases = await tx.$queryRaw<{ id: string; status: string; lockVersion: number; effectiveAt: Date | null }[]>(Prisma.sql`
+        SELECT umr."id", umr."status"::text AS "status", umr."lockVersion", umr."effectiveAt"
+        FROM "UserManualRelease" umr
+        WHERE umr."id" = ${input.releaseId}::uuid FOR UPDATE OF umr
       `);
       if (releases.length !== 1) throw new HelpContentNotFoundError("Manual release not found");
       if (releases[0].status !== "DRAFT") throw new HelpContentValidationError("Only draft manual releases can be published");
       if (releases[0].lockVersion !== input.expectedLockVersion) throw new HelpContentConflictError();
-      if (Number(releases[0].sectionCount) < 1) throw new HelpContentValidationError("A manual release must contain at least one section");
-      if (!releases[0].effectiveAt) throw new HelpContentValidationError("Set an effective date before publishing a manual release");
-      const updated = await tx.$queryRaw<{ id: string; status: string; lockVersion: number }[]>(Prisma.sql`
+      const [composition] = await tx.$queryRaw<{ sectionCount: bigint }[]>(Prisma.sql`
+        SELECT COUNT(*) AS "sectionCount" FROM "UserManualReleaseSection" WHERE "releaseId" = ${input.releaseId}::uuid
+      `);
+      if (composition.sectionCount === 0n) throw new HelpContentValidationError("A manual release must contain at least one section");
+      const effectiveAt = input.effectiveAt ?? releases[0].effectiveAt;
+      if (!effectiveAt) throw new HelpContentValidationError("Set an effective date before publishing a manual release");
+      const updated = await tx.$queryRaw<{ id: string; status: string; lockVersion: number; effectiveAt: Date }[]>(Prisma.sql`
         UPDATE "UserManualRelease"
-        SET "status" = 'PUBLISHED', "publishedAt" = CURRENT_TIMESTAMP, "lockVersion" = "lockVersion" + 1, "updatedAt" = CURRENT_TIMESTAMP
+        SET "status" = 'PUBLISHED', "effectiveAt" = ${effectiveAt}, "publishedAt" = CURRENT_TIMESTAMP, "lockVersion" = "lockVersion" + 1, "updatedAt" = CURRENT_TIMESTAMP
         WHERE "id" = ${input.releaseId}::uuid AND "status" = 'DRAFT' AND "lockVersion" = ${input.expectedLockVersion}
-        RETURNING "id", "status"::text AS "status", "lockVersion"
+        RETURNING "id", "status"::text AS "status", "lockVersion", "effectiveAt"
       `);
       if (updated.length !== 1) throw new HelpContentConflictError();
       await tx.$executeRaw(Prisma.sql`
         INSERT INTO "UserManualReleaseEvent" ("id", "releaseId", "action", "actorIdentityId", "actorMembershipId", "reason")
         VALUES (gen_random_uuid(), ${input.releaseId}::uuid, 'PUBLISHED', ${context.platformIdentityId}::uuid, ${context.platformMembershipId}::uuid, ${input.reason})
       `);
-      await audit(tx, context, "manual.release.published", "UserManualRelease", input.releaseId, input.reason);
+      await audit(tx, context, "manual.release.published", "UserManualRelease", input.releaseId, input.reason, { effectiveAt: effectiveAt.toISOString() });
       return updated[0];
     });
   }

@@ -1,13 +1,15 @@
-// Sensitive cookie-authenticated account changes must originate from the
-// application's own origin. Missing/malformed Origin is rejected fail-closed.
-export function isSameOriginAccountMutation(request: { headers: Pick<Headers, "get">; nextUrl: Pick<URL, "origin"> }): boolean {
-  const origin = request.headers.get("origin");
-  if (!origin) return false;
+import { isSameOriginBrowserMutation } from "./browser-mutation-origin";
+
+// Sensitive account changes may arrive through a configured HTTPS ingress.
+export function isSameOriginAccountMutation(
+  request: { headers: Pick<Headers, "get">; nextUrl: Pick<URL, "origin"> },
+  publicOrigin = process.env.QMS_PUBLIC_ORIGIN,
+): boolean {
+  if (!isSameOriginBrowserMutation(request, publicOrigin)) return false;
   try {
-    const supplied = new URL(origin);
-    return supplied.origin === request.nextUrl.origin &&
-      (supplied.protocol === "https:" ||
-        (process.env.NODE_ENV !== "production" && supplied.protocol === "http:"));
+    const supplied = new URL(publicOrigin ?? request.nextUrl.origin);
+    return supplied.protocol === "https:" ||
+      (process.env.NODE_ENV !== "production" && supplied.protocol === "http:");
   } catch {
     return false;
   }

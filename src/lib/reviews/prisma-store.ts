@@ -1,6 +1,6 @@
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { db } from "../db";
-import type { ReviewOutcome, ReviewStore } from "./service";
+import type { PeriodicReviewer, ReviewOutcome, ReviewStore } from "./service";
 
 type ReviewRow = {
   id: string;
@@ -31,7 +31,28 @@ function addMonthsUtc(value: Date, months: number): Date {
   return result;
 }
 
+function eligibleReviewers(organizationId: string, userId?: string, client: Prisma.TransactionClient = db) {
+  return client.$queryRaw<PeriodicReviewer[]>`
+    SELECT u."id", u."firstName", u."lastName" FROM "User" u
+    WHERE u."organizationId" = ${organizationId}::uuid AND u."status" = 'ACTIVE'
+    ${userId ? Prisma.sql`AND u."id" = ${userId}::uuid` : Prisma.empty}
+    AND EXISTS (
+      SELECT 1 FROM "UserRole" ur
+      JOIN "RolePermission" rp ON rp."roleId" = ur."roleId"
+      JOIN "Permission" p ON p."id" = rp."permissionId"
+      WHERE ur."organizationId" = u."organizationId" AND ur."userId" = u."id"
+        AND ur."scopeType" = 'ORGANIZATION' AND ur."scopeId" IS NULL
+        AND p."key" = 'document.review.complete'
+    )
+    ORDER BY u."lastName", u."firstName", u."id"
+  `;
+}
+
 export class PrismaReviewStore implements ReviewStore {
+  listEligibleReviewers(organizationId: string) {
+    return eligibleReviewers(organizationId);
+  }
+
   async listDue(organizationId: string, through: Date) {
     return db.$queryRaw<ReviewRow[]>`
       SELECT rt."id", rt."documentId", rt."documentVersionId",
@@ -51,7 +72,7 @@ export class PrismaReviewStore implements ReviewStore {
     `;
   }
 
-  async listOutstanding(organizationId: string, now: Date) {
+  async listOutstanding(organizationId: string, now: Date, assignedToUserId?: string) {
     const rows = await db.$queryRaw<ReviewRow[]>`
       SELECT rt."id", rt."documentId", rt."documentVersionId",
              d."documentNumber", d."title", dv."revisionLabel", rt."dueAt",
@@ -63,6 +84,7 @@ export class PrismaReviewStore implements ReviewStore {
         ON dv."organizationId" = rt."organizationId" AND dv."id" = rt."documentVersionId"
       WHERE rt."organizationId" = CAST(${organizationId} AS uuid)
         AND rt."status" = 'PENDING'
+        ${assignedToUserId ? Prisma.sql`AND rt."assignedToUserId" = ${assignedToUserId}::uuid` : Prisma.empty}
         AND dv."status" = 'EFFECTIVE'
         AND d."currentVersionId" = rt."documentVersionId"
       ORDER BY rt."dueAt" ASC
@@ -213,23 +235,7 @@ export class PrismaReviewStore implements ReviewStore {
 
   async assign(input: Parameters<ReviewStore["assign"]>[0]) {
     return db.$transaction(async (transaction) => {
-      const eligible = await transaction.user.findFirst({
-        where: {
-          organizationId: input.organizationId,
-          id: input.assignedToUserId,
-          status: "ACTIVE",
-          roles: {
-            some: {
-              role: {
-                permissions: {
-                  some: { permission: { key: "document.review.complete" } },
-                },
-              },
-            },
-          },
-        },
-        select: { id: true },
-      });
+      const [eligible] = await eligibleReviewers(input.organizationId, input.assignedToUserId, transaction);
       if (!eligible) return false;
 
       const changed = await transaction.$executeRaw`
@@ -239,6 +245,9 @@ export class PrismaReviewStore implements ReviewStore {
         WHERE rt."organizationId" = CAST(${input.organizationId} AS uuid)
           AND rt."id" = CAST(${input.taskId} AS uuid)
           AND rt."status" = 'PENDING'
+          ${input.expectedAssignedToUserId === undefined ? Prisma.empty : Prisma.sql`
+            AND rt."assignedToUserId" IS NOT DISTINCT FROM ${input.expectedAssignedToUserId}::uuid
+          `}
           AND d."organizationId" = rt."organizationId"
           AND d."id" = rt."documentId"
           AND d."currentVersionId" = rt."documentVersionId"
@@ -303,6 +312,7 @@ export class PrismaReviewStore implements ReviewStore {
             organizationId: input.organizationId,
             id: input.taskId,
             status: "PENDING",
+            assignedToUserId: input.actorUserId,
           },
           data: {
             status: "COMPLETED",

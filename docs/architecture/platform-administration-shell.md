@@ -33,6 +33,8 @@ The approved control-plane navigation is represented as:
 
 Navigation is permission-aware. A platform member only sees a domain when at least one relevant platform permission is present. The Overview itself is always available after platform authentication.
 
+The platform navigation uses the shared QMS sidebar button states and exposes the current section to assistive technology. Customer cards use the shared color and spacing tokens and the QMS disclosure style for the onboarding checklist.
+
 ## Current implementation status
 
 ### Available
@@ -69,3 +71,11 @@ These entries are not implemented early. They are shown only when the relevant p
 ## Validation boundary
 
 Railway remains synthetic-data development preview only. Protected validation and production remain on the governed AWS path.
+
+## First laboratory administrator
+
+In Customers, create or select a prospect and choose **Create laboratory organization**. The form suggests the customer account code when it is a valid laboratory login code. After provisioning succeeds, the enrollment form opens with the provisioning reason available to edit. Confirm the recipient and send the invitation. For an existing linked laboratory, **Administrator enrollment** opens the invitation form or shows the current invitation status.
+
+After the administrator completes enrollment, refresh the enrollment history and continue to activation. For a prospect, confirming onboarding opens the activation form with the same reason available to edit. Confirm activation to enable laboratory sign-in.
+
+The interface guides these steps because delivery can fail after provisioning succeeds. Each action still uses its own server authorization, version checks, and audit event. Refresh enrollment history to resume or replace an invitation for a linked inactive laboratory. Activation remains explicit and the server still verifies that the first administrator completed enrollment.

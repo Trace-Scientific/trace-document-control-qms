@@ -6,6 +6,7 @@ import { InventoryService } from "./inventory";
 import { PrismaInventoryStore } from "./inventory-store";
 import { InventoryTraceabilityService } from "./inventory-traceability";
 import { InventoryControlsService } from "./inventory-controls";
+import { InventoryAutomationService } from "./inventory-automation";
 import { InventoryWorkspaceService } from "./inventory-workspace";
 import { listInventoryLabelHistory } from "./inventory-label-history";
 import { findAcceptanceCertificate } from "./acceptance-certificate";
@@ -105,7 +106,13 @@ describe.skipIf(!enabled)("inventory receiving in migrated PostgreSQL", () => {
     const material = await inventory.createMaterial(manager, { organizationId, materialNumber: "MAT-001", name: "Sample tubes" });
     const receipt = { organizationId, materialId: material.id, receivedAt: new Date("2026-12-01"), expirationDate: new Date("2027-12-01") };
     const first = await inventory.receiveLot(manager, { ...receipt, lotNumber: "L-001" });
-    const second = await inventory.receiveLot(manager, { ...receipt, lotNumber: "L-002" });
+    const second = await inventory.receiveLot(manager, { ...receipt, lotNumber: "L-002", expirationDate: null });
+    expect(first.receivedAt.toISOString()).toBe("2026-12-01T00:00:00.000Z");
+    expect(first.expirationDate?.toISOString()).toBe("2027-12-01T00:00:00.000Z");
+    expect(await inventory.listLots(manager, organizationId, material.id)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: first.id, expirationDate: new Date("2027-12-01") }),
+      expect.objectContaining({ id: second.id, expirationDate: null }),
+    ]));
     const exactLot = { organizationId, lotId: first.id };
     const assignment = { ...exactLot, barcodeValue: " SYNTHETIC-001 ", onlyIfUnassigned: true };
 
@@ -140,6 +147,7 @@ describe.skipIf(!enabled)("inventory receiving in migrated PostgreSQL", () => {
 
     await controls.assignBarcode(manager, { ...assignment, lotId: second.id, barcodeValue: "SYNTHETIC-002" });
     const secondIssue = await workspace.issueLabel(manager, { organizationId, lotId: second.id });
+    expect(secondIssue.labelPayload.expirationDate).toBeNull();
     await expect(listInventoryLabelHistory(manager, first.id, secondIssue.id)).resolves.toEqual({ entries: [], nextCursor: null });
 
     const issues = [issued];
@@ -154,6 +162,96 @@ describe.skipIf(!enabled)("inventory receiving in migrated PostgreSQL", () => {
     const olderPage = await listInventoryLabelHistory(manager, first.id, latestPage.nextCursor!);
     expect(olderPage.entries.map(entry => entry.id)).toEqual([sorted[25].id]);
     expect(olderPage.nextCursor).toBeNull();
+  });
+
+  it("expires accepted lots on the next UTC day and queues low-stock alerts only for authorized scopes", async () => {
+    const inventory = new InventoryService(new PrismaInventoryStore());
+    const automation = new InventoryAutomationService();
+    const manager = await createContext("inventory.manage");
+    const otherTenant = await createContext("inventory.manage");
+    const { organizationId, userId } = manager;
+    const material = await inventory.createMaterial(manager, { organizationId, materialNumber: "EXP-001", name: "Synthetic supply" });
+    const otherMaterial = await inventory.createMaterial(otherTenant, {
+      organizationId: otherTenant.organizationId, materialNumber: "EXP-001", name: "Other tenant supply",
+    });
+    const sites = await Promise.all(["Main store", "Other store"].map(name => db.site.create({ data: { organizationId, name } })));
+    const [site, otherSite] = sites;
+    const [department, otherDepartment] = await Promise.all(["Receiving", "Chemistry"].map(name =>
+      db.department.create({ data: { organizationId, siteId: site.id, name } }),
+    ));
+    const asOf = await db.$queryRaw<{ today: string }[]>`
+      SELECT to_char((CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date,'YYYY-MM-DD') AS today
+    `;
+    const seedAcceptedLot = async (org: string, actor: string, materialId: string, lotNumber: string, expirationShift: number | null) => {
+      const [lot] = await db.$queryRaw<{ id: string }[]>`
+        INSERT INTO "MaterialLot" ("organizationId","materialId","lotNumber","receivedAt","expirationDate","status","createdByUserId")
+        VALUES (${org}::uuid,${materialId}::uuid,${lotNumber},${asOf[0].today}::date - 3,
+          ${asOf[0].today}::date + ${expirationShift}::int,'ACCEPTED',${actor}::uuid)
+        RETURNING id
+      `;
+      return lot;
+    };
+    const expired = await seedAcceptedLot(organizationId, userId, material.id, "YESTERDAY", -1);
+    const current = await seedAcceptedLot(organizationId, userId, material.id, "TODAY", 0);
+    const openEnded = await seedAcceptedLot(organizationId, userId, material.id, "NO-EXPIRATION", null);
+    const untouched = await seedAcceptedLot(otherTenant.organizationId, otherTenant.userId, otherMaterial.id, "OTHER", -1);
+
+    const permission = await db.permission.upsert({
+      where: { key: "inventory.manage" }, create: { key: "inventory.manage" }, update: {},
+    });
+    const role = await db.role.create({ data: { organizationId, name: "Synthetic inventory role" } });
+    await db.rolePermission.create({ data: { roleId: role.id, permissionId: permission.id } });
+    const createOperator = (name: string, status: "ACTIVE" | "LOCKED") => db.user.create({ data: {
+      organizationId, firstName: "Synthetic", lastName: name, email: `${name}@example.invalid`, status,
+    } });
+    const sameSite = await createOperator("same-site", "ACTIVE");
+    const outsideSite = await createOperator("other-site", "ACTIVE");
+    const sameDepartment = await createOperator("same-department", "ACTIVE");
+    const outsideDepartment = await createOperator("other-department", "ACTIVE");
+    const locked = await createOperator("locked-user", "LOCKED");
+    await db.$executeRaw`
+      INSERT INTO "UserRole" ("organizationId","userId","roleId","scopeType","scopeId")
+      VALUES (${organizationId}::uuid,${userId}::uuid,${role.id}::uuid,'ORGANIZATION',NULL),
+        (${organizationId}::uuid,${sameSite.id}::uuid,${role.id}::uuid,'SITE',${site.id}::uuid),
+        (${organizationId}::uuid,${outsideSite.id}::uuid,${role.id}::uuid,'SITE',${otherSite.id}::uuid),
+        (${organizationId}::uuid,${sameDepartment.id}::uuid,${role.id}::uuid,'DEPARTMENT',${department.id}::uuid),
+        (${organizationId}::uuid,${outsideDepartment.id}::uuid,${role.id}::uuid,'DEPARTMENT',${otherDepartment.id}::uuid),
+        (${organizationId}::uuid,${locked.id}::uuid,${role.id}::uuid,'ORGANIZATION',NULL)
+    `;
+    const [threshold] = await db.$queryRaw<{ id: string }[]>`
+      INSERT INTO "InventoryLowStockThreshold" ("organizationId","materialId","departmentId","thresholdQuantity","unitOfMeasure","createdByUserId")
+      VALUES (${organizationId}::uuid,${material.id}::uuid,${department.id}::uuid,5,'box',${userId}::uuid) RETURNING id
+    `;
+    const [event] = await db.$queryRaw<{ id: string }[]>`
+      INSERT INTO "InventoryLowStockEvent" ("organizationId","thresholdId","quantityOnHand","thresholdQuantity","unitOfMeasure","openedAt")
+      VALUES (${organizationId}::uuid,${threshold.id}::uuid,0,5,'box',CURRENT_TIMESTAMP - interval '2 days') RETURNING id
+    `;
+    await expect(automation.evaluate(otherTenant, organizationId)).rejects.toThrow("Access denied");
+    await expect(automation.evaluate(manager, organizationId)).resolves.toEqual({ expiredLots: 1, notificationsQueued: 3 });
+    await expect(automation.evaluate(manager, organizationId)).resolves.toEqual({ expiredLots: 0, notificationsQueued: 0 });
+    const states = await db.$queryRaw<{ id: string; status: string }[]>`
+      SELECT id,status::text FROM "MaterialLot"
+      WHERE id IN (${expired.id}::uuid,${current.id}::uuid,${openEnded.id}::uuid,${untouched.id}::uuid)
+    `;
+    expect(states).toEqual(expect.arrayContaining([
+      { id: expired.id, status: "EXPIRED" }, { id: current.id, status: "ACCEPTED" },
+      { id: openEnded.id, status: "ACCEPTED" }, { id: untouched.id, status: "ACCEPTED" },
+    ]));
+    const changes = await db.$queryRaw<{ toStatus: string; sourceSystem: string | null }[]>`
+      SELECT "toStatus"::text,"sourceSystem" FROM "MaterialLotStatusChange"
+      WHERE "organizationId"=${organizationId}::uuid AND "materialLotId"=${expired.id}::uuid
+    `;
+    expect(changes).toEqual([{ toStatus: "EXPIRED", sourceSystem: "inventory-automation" }]);
+    const notifications = await db.notificationOutbox.findMany({
+      where: { organizationId, eventKey: `inventory-low-stock:${event.id}:level:1` },
+      select: { recipientUserId: true, channel: true },
+    });
+    expect(notifications).toHaveLength(3);
+    expect(notifications).toEqual(expect.arrayContaining([
+      { recipientUserId: userId, channel: "IN_APP" },
+      { recipientUserId: sameSite.id, channel: "IN_APP" },
+      { recipientUserId: sameDepartment.id, channel: "IN_APP" },
+    ]));
   });
 
   it("lists only tenant receipt locations and posts accepted stock to its recorded site and department", async () => {

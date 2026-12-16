@@ -44,11 +44,14 @@ export class PrismaInventoryStore implements InventoryStore{
     const file = await findAttachableInventoryEvidence(tx, organizationId, evidenceFileId, input.canReadLegacyEvidence);
     if (!file) throw new Error("Access denied");
    }
+   // Both database columns are dates. Sending timestamps lets the session time zone shift the calendar day.
+   const receivedDay = input.receivedAt.toISOString().slice(0, 10);
+   const expirationDay = input.expirationDate?.toISOString().slice(0, 10) ?? null;
    const [lot] = await tx.$queryRaw<MaterialLotRecord[]>`
      INSERT INTO "MaterialLot" ("organizationId", "materialId", "lotNumber", "receivedAt", "expirationDate",
        "quantityReceived", "unitOfMeasure", "siteId", "departmentId", "evidenceFileId", "barcodeValue", "createdByUserId")
-     VALUES (${organizationId}::uuid, ${input.materialId}::uuid, ${input.lotNumber}, ${input.receivedAt},
-       ${input.expirationDate}, ${input.quantityReceived}, ${input.unitOfMeasure},
+     VALUES (${organizationId}::uuid, ${input.materialId}::uuid, ${input.lotNumber}, ${receivedDay}::date,
+       ${expirationDay}::date, ${input.quantityReceived}, ${input.unitOfMeasure},
        ${siteId}::uuid, ${departmentId}::uuid, ${evidenceFileId}::uuid, ${barcodeValue}, ${actorUserId}::uuid)
      ON CONFLICT ("organizationId", "barcodeValue") WHERE "barcodeValue" IS NOT NULL DO NOTHING
      RETURNING *

@@ -1,14 +1,17 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import styles from "./help-center.module.css";
+import { billingSupportSubject } from "./client-billing-format";
+import { ClientInvoiceDetail } from "./client-invoice-detail";
+import type { HelpSupportBillingInvoice } from "@/lib/platform/help-support-request";
 
 type ArticleSummary = { slug: string; title: string; summary: string; categoryName: string; revisionNumber: number; publishedAt: string };
 type ArticleDetail = ArticleSummary & { body: string; changeSummary: string };
 type ManualSummary = { manualCode: string; manualName: string; version: string; effectiveAt: string; releaseNotes: string; publishedAt: string; releaseApplicability: unknown };
 type ManualDetail = ManualSummary & { sections: { sectionCode: string; title: string; revisionNumber: number; body: string; changeSummary: string; displayOrder: number }[] };
-type SupportHistoryItem = { id: string; subject: string; category: string; priority: string; status: "OPEN" | "ACKNOWLEDGED" | "CLOSED"; submittedAt: string; acknowledgedAt: string | null; closedAt: string | null };
+type SupportHistoryItem = { id: string; subject: string; category: string; priority: string; status: "OPEN" | "ACKNOWLEDGED" | "CLOSED"; submittedAt: string; acknowledgedAt: string | null; closedAt: string | null; customerResolution: string | null; billingInvoice?: HelpSupportBillingInvoice };
 type HelpRecommendation = { key:string; label:string; description:string; query:string; context:string; articleSlug:string };
 
 const contextualSearch: Record<string, { label: string; query: string; articleSlug: string }> = {
@@ -21,7 +24,10 @@ const contextualSearch: Record<string, { label: string; query: string; articleSl
   quality: { label: "Quality", query: "quality event CAPA", articleSlug: "quality-events" },
   laboratory: { label: "Laboratory operations", query: "laboratory equipment validation calibration", articleSlug: "equipment-operations" },
   reporting: { label: "Reporting & analytics", query: "reporting export", articleSlug: "governed-reporting" },
+  billing: { label: "Billing & subscription", query: "billing", articleSlug: "billing-and-subscriptions" },
 };
+
+class PublishedArticleUnavailable extends Error {}
 
 export function HelpCenter() {
   const [tab, setTab] = useState<"articles" | "manuals" | "support" | "history">("articles");
@@ -33,8 +39,20 @@ export function HelpCenter() {
   const [error, setError] = useState<string | null>(null);
   const [contextLabel, setContextLabel] = useState<string | null>(null);
   const [pageContext, setPageContext] = useState("help");
-  const [supportNotice, setSupportNotice] = useState<string | null>(null);
+  const [supportError, setSupportError] = useState<string | null>(null);
+  const [submittedRequestId, setSubmittedRequestId] = useState<string | null>(null);
+  const [supportSubject, setSupportSubject] = useState("");
+  const [supportInvoiceId, setSupportInvoiceId] = useState<string | null>(null);
+  const [supportInvoice, setSupportInvoice] = useState<{ id: string; number: string } | null>(null);
+  const [supportInvoiceError, setSupportInvoiceError] = useState(false);
   const [supportSubmitting, setSupportSubmitting] = useState(false);
+  const [pendingSubmission, setPendingSubmission] = useState<string | null>(null);
+  const supportInFlight = useRef(false);
+  const [historyQuery, setHistoryQuery] = useState<{ requestId: string | null } | null>(null);
+  const historyHeading = useRef<HTMLHeadingElement>(null);
+  const [historyInvoice, setHistoryInvoice] = useState<HelpSupportBillingInvoice | null>(null);
+  const invoiceOrigin = useRef<HTMLButtonElement | null>(null);
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const [supportHistory, setSupportHistory] = useState<SupportHistoryItem[] | null>(null);
   const [recommendations, setRecommendations] = useState<HelpRecommendation[]>([]);
 
@@ -50,14 +68,27 @@ export function HelpCenter() {
     void Promise.resolve().then(() => {
       const params = new URLSearchParams(window.location.search);
       const rawContext = params.get("context") ?? "help";
-      const context = contextualSearch[rawContext];
+      const context = Object.hasOwn(contextualSearch, rawContext) ? contextualSearch[rawContext] : undefined;
       setPageContext(context ? rawContext : "help");
       const initialQuery = params.get("query")?.trim() || context?.query || "";
       const directArticle = params.get("article")?.trim() || context?.articleSlug || "";
       if (context) setContextLabel(context.label);
+      const requestId = params.get("request");
+      const requestedTab = params.get("tab");
+      if (requestId !== null || requestedTab === "history") openHistory(requestId);
+      else if (rawContext === "billing" && requestedTab === "support") {
+        setTab("support");
+        const invoiceId = params.get("invoice");
+        setSupportInvoiceId(invoiceId);
+        setSupportSubject(billingSupportSubject(params.get("topic"), invoiceId));
+      }
       if (initialQuery) setQuery(initialQuery);
       void loadArticles(initialQuery).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Help articles could not be loaded."));
-      if (directArticle) void openArticle(directArticle).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Contextual Help article could not be loaded."));
+      if (directArticle) void openArticle(directArticle).catch((reason: unknown) => {
+        if (!(reason instanceof PublishedArticleUnavailable)) {
+          setError(reason instanceof Error ? reason.message : "Contextual Help article could not be loaded.");
+        }
+      });
       void fetch(`/api/help/recommendations?context=${encodeURIComponent(context ? rawContext : "help")}`, { cache: "no-store" })
         .then(async (response) => {
           if (!response.ok) throw new Error("Role-aware Help recommendations could not be loaded.");
@@ -75,48 +106,146 @@ export function HelpCenter() {
     });
   }, []);
 
-  async function loadSupportHistory() {
-    setError(null);
-    const response = await fetch("/api/help/support-requests", { cache: "no-store" });
-    if (!response.ok) throw new Error("Support request history could not be loaded.");
-    const payload = await response.json() as { data: SupportHistoryItem[] };
-    setSupportHistory(payload.data);
+  function openHistory(requestId: string | null = null) {
+    setArticle(null);
+    setManual(null);
+    setSupportHistory(null);
+    setHistoryInvoice(null);
+    invoiceOrigin.current = null;
+    setHistoryError(null);
+    setHistoryQuery({ requestId });
+    setTab("history");
+  }
+
+  function openSubmittedRequest(id: string) {
+    const url = new URL(window.location.href);
+    url.searchParams.set("tab", "history");
+    url.searchParams.set("request", id);
+    window.history.replaceState(window.history.state, "", url);
+    openHistory(id);
+  }
+
+  function showAllSupportRequests() {
+    const url = new URL(window.location.href);
+    if (url.searchParams.has("request")) {
+      url.searchParams.delete("request");
+      url.searchParams.set("tab", "history");
+      window.history.replaceState(window.history.state, "", url);
+    }
+    openHistory();
+  }
+
+  useEffect(() => {
+    if (tab === "history" && !historyInvoice) {
+      (invoiceOrigin.current ?? historyHeading.current)?.focus();
+      invoiceOrigin.current = null;
+    }
+  }, [tab, historyInvoice]);
+
+  useEffect(() => {
+    if (tab !== "history" || !historyQuery) return;
+    const controller = new AbortController();
+    const { requestId } = historyQuery;
+    const path = "/api/help/support-requests" + (requestId === null ? "" : "?" + new URLSearchParams({ id: requestId }));
+    void fetch(path, { cache: "no-store", signal: controller.signal })
+      .then(async response => {
+        if (response.status === 400 || response.status === 404) throw new Error("This support request is unavailable.");
+        if (!response.ok) throw new Error("Support request history could not be loaded.");
+        return response.json() as Promise<{ data: SupportHistoryItem[] }>;
+      })
+      .then(payload => { if (!controller.signal.aborted) setSupportHistory(payload.data); })
+      .catch((cause: unknown) => {
+        if (!controller.signal.aborted) setHistoryError(cause instanceof Error ? cause.message : "Support request history could not be loaded.");
+      });
+    return () => controller.abort();
+  }, [tab, historyQuery]);
+
+  useEffect(() => {
+    if (supportInvoiceId === null) return;
+    const controller = new AbortController();
+    void fetch("/api/billing/invoices/" + encodeURIComponent(supportInvoiceId), { cache: "no-store", signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) throw new Error("Invoice unavailable");
+        const payload = await response.json() as { data?: { id: string; invoiceNumber: string } };
+        if (payload.data?.id !== supportInvoiceId || !payload.data.invoiceNumber) throw new Error("Invoice unavailable");
+        if (!controller.signal.aborted) setSupportInvoice({ id: payload.data.id, number: payload.data.invoiceNumber });
+      })
+      .catch(() => { if (!controller.signal.aborted) setSupportInvoiceError(true); });
+    return () => controller.abort();
+  }, [supportInvoiceId]);
+
+  function clearBillingSupportContext() {
+    const url = new URL(window.location.href);
+    url.searchParams.delete("invoice");
+    url.searchParams.delete("topic");
+    window.history.replaceState(window.history.state, "", url);
+    setSupportInvoiceId(null);
+    setSupportInvoice(null);
+    setSupportInvoiceError(false);
   }
 
   async function submitSupportRequest(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (supportInFlight.current || (supportInvoiceId !== null && !supportInvoice)) return;
+    const formElement = event.currentTarget;
+    supportInFlight.current = true;
     setSupportSubmitting(true);
-    setSupportNotice(null);
-    setError(null);
-    const form = new FormData(event.currentTarget);
-    const userAgent = navigator.userAgent;
-    const browserFamily = /Edg\//.test(userAgent) ? "Edge" : /Firefox\//.test(userAgent) ? "Firefox" : /Chrome\//.test(userAgent) ? "Chrome" : /Safari\//.test(userAgent) ? "Safari" : "Other";
-    const response = await fetch("/api/help/support-requests", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        subject: String(form.get("subject") ?? ""),
-        description: String(form.get("description") ?? ""),
-        category: String(form.get("category") ?? "GENERAL"),
-        priority: String(form.get("priority") ?? "NORMAL"),
-        pageContext,
-        browserFamily,
-      }),
-    });
-    const body = await response.json().catch(() => null);
-    setSupportSubmitting(false);
-    if (!response.ok) {
-      setError(body?.error || "Support request could not be submitted.");
-      return;
+    setSubmittedRequestId(null);
+    setSupportError(null);
+    let submission = pendingSubmission;
+    try {
+      if (!submission) {
+        const form = new FormData(formElement);
+        const userAgent = navigator.userAgent;
+        const browserFamily = /Edg\//.test(userAgent) ? "Edge" : /Firefox\//.test(userAgent) ? "Firefox" : /Chrome\//.test(userAgent) ? "Chrome" : /Safari\//.test(userAgent) ? "Safari" : "Other";
+        submission = JSON.stringify({
+          submissionKey: crypto.randomUUID(),
+          subject: String(form.get("subject") ?? ""),
+          description: String(form.get("description") ?? ""),
+          category: supportInvoice ? "BILLING" : String(form.get("category") ?? "GENERAL"),
+          ...(supportInvoice ? { billingInvoiceId: supportInvoice.id } : {}),
+          priority: String(form.get("priority") ?? "NORMAL"),
+          pageContext,
+          browserFamily,
+        });
+      }
+      const response = await fetch("/api/help/support-requests", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: submission,
+      });
+      const body = await response.json().catch(() => null);
+      if (response.status >= 400 && response.status < 500 && response.status !== 408) {
+        const message = body?.error || "Support request could not be submitted.";
+        setSupportError(pendingSubmission && response.status !== 409
+          ? message + " Check My support requests before starting a new submission." : message);
+        setPendingSubmission(null);
+        return;
+      }
+      const id = body?.data?.id;
+      if (!response.ok || typeof id !== "string" || !id) throw new Error("Support submission unconfirmed");
+
+      formElement.reset();
+      if (supportInvoice || (pageContext === "billing" && new URLSearchParams(window.location.search).has("topic"))) {
+        clearBillingSupportContext();
+      }
+      setSupportSubject("");
+      setPendingSubmission(null);
+      setSubmittedRequestId(id);
+    } catch {
+      setPendingSubmission(submission);
+      setSupportError(submission ? "Submission could not be confirmed. Retry the same request or check My support requests."
+        : "Support request delivery is unavailable. Refresh the page and try again.");
+    } finally {
+      supportInFlight.current = false;
+      setSupportSubmitting(false);
     }
-    event.currentTarget.reset();
-    setSupportNotice(`Support request ${String(body?.data?.id ?? "").slice(0, 8)} submitted successfully.`);
-    setSupportHistory(null);
   }
 
   async function openArticle(slug: string) {
     setError(null);
     const response = await fetch(`/api/help/articles/${encodeURIComponent(slug)}`, { cache: "no-store" });
+    if (response.status === 404) throw new PublishedArticleUnavailable("This Help article is unavailable.");
     if (!response.ok) throw new Error("Help article could not be loaded.");
     const payload = await response.json() as { data: ArticleDetail };
     setArticle(payload.data);
@@ -139,17 +268,19 @@ export function HelpCenter() {
           <p className={styles.muted}>Search published operational guidance or open a controlled user-manual release.</p>
           {contextLabel ? <p className={styles.context}>Showing guidance for: <strong>{contextLabel}</strong></p> : null}
         </div>
-        <Link className={styles.back} href="/">Return to QMS</Link>
+        <Link className={styles.back} href={pageContext === "billing" ? "/billing" : "/"}>
+          {pageContext === "billing" ? "Return to billing" : "Return to QMS"}
+        </Link>
       </header>
 
       <div className={styles.tabs} role="tablist" aria-label="Help Center content">
         <button className={`${styles.tab} ${tab === "articles" ? styles.active : ""}`} type="button" onClick={() => { setTab("articles"); setManual(null); }}>Help articles</button>
         <button className={`${styles.tab} ${tab === "manuals" ? styles.active : ""}`} type="button" onClick={() => { setTab("manuals"); setArticle(null); }}>Controlled user manual</button>
         <button className={`${styles.tab} ${tab === "support" ? styles.active : ""}`} type="button" onClick={() => { setTab("support"); setArticle(null); setManual(null); }}>Contact support</button>
-        <button className={`${styles.tab} ${tab === "history" ? styles.active : ""}`} type="button" onClick={() => { setTab("history"); setArticle(null); setManual(null); if (supportHistory === null) void loadSupportHistory().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Support request history could not be loaded.")); }}>My support requests</button>
+        <button className={`${styles.tab} ${tab === "history" ? styles.active : ""}`} type="button" onClick={showAllSupportRequests}>My support requests</button>
       </div>
 
-      {error ? <div className={styles.notice} role="alert">{error}</div> : null}
+      {error && tab !== "support" && tab !== "history" ? <div className={styles.notice} role="alert">{error}</div> : null}
 
       {tab === "articles" && !article ? (
         <>
@@ -221,29 +352,48 @@ export function HelpCenter() {
         </div>
       ) : null}
 
-      {tab === "support" ? (
-        <section className={styles.detail}>
+      <section className={styles.detail} hidden={tab !== "support"}>
           <p className={styles.eyebrow}>SUPPORT REQUEST</p>
           <h2>Contact Trace QMS support</h2>
           <p className={styles.muted}>Describe the problem without including passwords, credentials, patient information, controlled document content, or other regulated record data.</p>
-          {supportNotice ? <div className={styles.notice} role="status">{supportNotice}</div> : null}
-          <form className={styles.supportForm} onSubmit={submitSupportRequest}>
-            <label>Category<select name="category" defaultValue="GENERAL"><option value="GENERAL">General</option><option value="ACCESS">Access</option><option value="DOCUMENTS">Documents</option><option value="TRAINING">Training</option><option value="QUALITY">Quality</option><option value="LABORATORY">Laboratory</option><option value="REPORTING">Reporting</option><option value="TECHNICAL">Technical</option></select></label>
-            <label>Priority<select name="priority" defaultValue="NORMAL"><option value="LOW">Low</option><option value="NORMAL">Normal</option><option value="HIGH">High</option></select></label>
-            <label>Subject<input name="subject" required minLength={3} maxLength={200} /></label>
-            <label>Description<textarea name="description" required minLength={10} maxLength={4000} rows={8} /></label>
+          {pageContext === "billing" && <p className={styles.muted}>Keep card and bank details out of the request.</p>}
+          {supportInvoiceId !== null && <div className={styles.notice}>
+            {supportInvoice ? <p>Invoice {supportInvoice.number} will be included.</p>
+              : supportInvoiceError ? <p role="alert">This invoice reference is unavailable.</p> : <p role="status">Checking invoice reference…</p>}
+            <button className={styles.tab} type="button" disabled={supportSubmitting || pendingSubmission !== null} onClick={() => {
+              clearBillingSupportContext();
+              setSupportError(null);
+            }}>Remove invoice reference</button>
+          </div>}
+          {supportError ? <div className={styles.notice} role="alert">{supportError}</div> : null}
+          {submittedRequestId && <div className={styles.notice} role="status">
+            <p>Support request {submittedRequestId.slice(0, 8)} submitted successfully.</p>
+            <button className={styles.tab} type="button" onClick={() => openSubmittedRequest(submittedRequestId)}>View submitted request</button>
+          </div>}
+          <form key={pageContext} className={styles.supportForm} onSubmit={submitSupportRequest}>
+            <fieldset disabled={supportSubmitting || pendingSubmission !== null}>
+              <label>Category<select name="category" disabled={supportInvoiceId !== null} defaultValue={pageContext === "billing" ? "BILLING" : "GENERAL"}><option value="GENERAL">General</option><option value="BILLING">Billing</option><option value="ACCESS">Access</option><option value="DOCUMENTS">Documents</option><option value="TRAINING">Training</option><option value="QUALITY">Quality</option><option value="LABORATORY">Laboratory</option><option value="REPORTING">Reporting</option><option value="TECHNICAL">Technical</option></select></label>
+              <label>Priority<select name="priority" defaultValue="NORMAL"><option value="LOW">Low</option><option value="NORMAL">Normal</option><option value="HIGH">High</option></select></label>
+              <label>Subject<input name="subject" value={supportSubject} onChange={event => setSupportSubject(event.target.value)} required minLength={3} maxLength={200} /></label>
+              <label>Description<textarea name="description" required minLength={10} maxLength={4000} rows={8} /></label>
+            </fieldset>
             <p className={styles.meta}>Safe diagnostic context included automatically: current QMS workspace and browser family only.</p>
-            <button type="submit" disabled={supportSubmitting}>{supportSubmitting ? "Submitting…" : "Submit support request"}</button>
+            <button type="submit" disabled={supportSubmitting || (supportInvoiceId !== null && !supportInvoice)}>{supportSubmitting ? "Submitting…" : pendingSubmission ? "Retry same request" : "Submit support request"}</button>
           </form>
-        </section>
-      ) : null}
+      </section>
 
+      {tab === "history" && historyInvoice && <section className={styles.detail}>
+        <ClientInvoiceDetail key={historyInvoice.id} invoiceId={historyInvoice.id} invoiceNumber={historyInvoice.number}
+          returnLabel="Back to support requests" onReturn={() => setHistoryInvoice(null)} showSupportActions={false} />
+      </section>}
       {tab === "history" ? (
-        <section className={styles.detail}>
+        <section className={styles.detail} hidden={historyInvoice !== null}>
           <p className={styles.eyebrow}>SUPPORT HISTORY</p>
-          <h2>My support requests</h2>
+          <h2 ref={historyHeading} tabIndex={-1}>My support requests</h2>
           <p className={styles.muted}>Only requests submitted by your account are shown. Internal Trace notes, platform audit details, and controlled support-access information are never displayed here.</p>
-          {supportHistory === null ? <div className={styles.notice}>Loading your support requests…</div> : null}
+          {historyQuery && historyQuery.requestId !== null && <button type="button" className={styles.tab} onClick={showAllSupportRequests}>View all support requests</button>}
+          {historyError && <div className={styles.notice} role="alert">{historyError}</div>}
+          {supportHistory === null && !historyError ? <div className={styles.notice}>Loading your support requests…</div> : null}
           {supportHistory?.length === 0 ? <div className={styles.notice}>You have not submitted any support requests.</div> : null}
           <div className={styles.historyList}>
             {supportHistory?.map((item) => (
@@ -252,6 +402,15 @@ export function HelpCenter() {
                 <p className={styles.meta}>Submitted {new Date(item.submittedAt).toLocaleString()}</p>
                 {item.acknowledgedAt ? <p className={styles.meta}>Acknowledged {new Date(item.acknowledgedAt).toLocaleString()}</p> : null}
                 {item.closedAt ? <p className={styles.meta}>Closed {new Date(item.closedAt).toLocaleString()}</p> : null}
+                {item.customerResolution && <div>
+                  <h4>Response from Trace QMS</h4>
+                  <p style={{ whiteSpace: "pre-wrap" }}>{item.customerResolution}</p>
+                </div>}
+                {item.billingInvoice && <button className={styles.tab} type="button"
+                  onClick={event => {
+                    invoiceOrigin.current = event.currentTarget;
+                    setHistoryInvoice(item.billingInvoice ?? null);
+                  }}>Open invoice {item.billingInvoice.number}</button>}
                 <p className={styles.meta}>Request reference: {item.id.slice(0, 8)}</p>
               </article>
             ))}

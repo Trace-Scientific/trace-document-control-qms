@@ -119,3 +119,32 @@ it("requires equipment read access before linking a registered instrument", () =
   })).toThrow("Access denied");
   expect(backing.createProgram).not.toHaveBeenCalled();
 });
+
+describe("competency commercial entitlement", () => {
+  it("blocks all seven service operations when competency is not licensed", () => {
+    const backing = store();
+    const service = new CompetencyService(backing);
+    const denied = { ...context(["training.read", "training.manage"]), competencyEntitled: false };
+    const organizationId = denied.organizationId;
+    const programId = "program";
+    const operations = [
+      () => service.listPrograms(denied, organizationId),
+      () => service.createProgram(denied, { organizationId, code: "PCR", title: "PCR" }),
+      () => service.listElements(denied, organizationId, programId),
+      () => service.createElement(denied, { organizationId, programId, code: "E", title: "Element" }),
+      () => service.createCliaTemplate(denied, { organizationId, programId, elements: [...cliaCompetencyMethods] }),
+      () => service.listAssessments(denied, organizationId),
+      () => service.createAssessment(denied, { organizationId, programId, employeeId: "employee", assessedAt: new Date(), outcome: "QUALIFIED", elementResults: [{ elementId: "E", outcome: "PASS" }] }),
+    ];
+    for (const operation of operations) expect(operation).toThrow("Access denied");
+    for (const method of Object.values(backing)) expect(method).not.toHaveBeenCalled();
+  });
+  it("allows licensed readers but does not elevate their role", async () => {
+    const backing = store();
+    const service = new CompetencyService(backing);
+    const reader = { ...context(["training.read"]), competencyEntitled: true };
+    await expect(service.listPrograms(reader, reader.organizationId)).resolves.toEqual([]);
+    expect(() => service.createProgram(reader, { organizationId: reader.organizationId, code: "PCR", title: "PCR" })).toThrow("Access denied");
+    expect(backing.createProgram).not.toHaveBeenCalled();
+  });
+});

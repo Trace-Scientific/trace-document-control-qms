@@ -10,12 +10,13 @@ export function dashboardVisibility(capabilities: {
   canReadDocuments: boolean;
   canCreateDocuments: boolean;
   canManageReviews: boolean;
+  canCompletePeriodicReviews?: boolean;
   canManageNotifications: boolean;
   canManageAccess: boolean;
 }): DashboardVisibility {
   return {
     documents: capabilities.canReadDocuments,
-    reviewQueue: capabilities.canManageReviews,
+    reviewQueue: capabilities.canManageReviews || capabilities.canCompletePeriodicReviews === true,
     administration:
       capabilities.canManageAccess ||
       capabilities.canManageReviews ||

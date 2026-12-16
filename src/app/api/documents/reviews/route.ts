@@ -20,6 +20,7 @@ const command = z.discriminatedUnion("operation", [
     organizationId: uuid,
     taskId: uuid,
     assignedToUserId: uuid,
+    expectedAssignedToUserId: uuid.nullable().optional(),
     reason: z.string().max(4000),
   }),
   z.object({
@@ -38,6 +39,13 @@ const command = z.discriminatedUnion("operation", [
 export async function GET(request: NextRequest) {
   try {
     const context = await authenticateRequest(request);
+    const scope = request.nextUrl.searchParams.get("scope");
+    if (scope === "mine" || scope === "reviewers") {
+      const data = scope === "mine" ? await service.listMine(context) : await service.listEligibleReviewers(context);
+      return NextResponse.json({ data }, {
+        headers: { "Cache-Control": "private, no-store" },
+      });
+    }
     const organizationId = uuid.parse(
       request.nextUrl.searchParams.get("organizationId"),
     );

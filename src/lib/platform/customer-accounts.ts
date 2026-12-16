@@ -1,6 +1,8 @@
 import { Prisma } from "@prisma/client";
+import { countOccupiedSeats } from "../billing/occupied-seats";
 import { db } from "../db";
 import {
+  evaluatePlatformAuthorization,
   requirePlatformAuthorization,
   type PlatformAuthorizationContext,
 } from "./authorization";
@@ -31,6 +33,19 @@ export interface CustomerAccount {
   lockVersion: number;
   createdAt: Date;
   updatedAt: Date;
+}
+
+export interface CustomerOnboardingProgress {
+  customerStatus: CustomerAccountStatus;
+  laboratoryActive: boolean | null;
+  contractDateRecorded: boolean;
+  administratorEnrollment: "PENDING" | "EXPIRED" | "COMPLETED" | "REVOKED" | null;
+  laboratorySignInRecorded: boolean;
+  activeSites: number;
+  activeDepartments: number;
+  subscription: "ACTIVE" | "PENDING" | "SUSPENDED" | "CONFLICT" | "NONE" | null;
+  fullUserCapacity: { occupied: number; allowance: number | null } | null;
+  billingContactsRecorded: boolean | null;
 }
 
 export interface CreateCustomerAccountInput {
@@ -122,6 +137,68 @@ export class CustomerAccountService {
     `);
     if (rows.length !== 1) throw new CustomerAccountNotFoundError();
     return mapRow(rows[0]);
+  }
+
+  async getOnboardingProgress(context: PlatformAuthorizationContext, customerAccountId: string): Promise<CustomerOnboardingProgress> {
+    requirePlatformAuthorization(context, { permission: "platform.organization.read" });
+    const canReadSubscriptions = evaluatePlatformAuthorization(context, { permission: "platform.subscription.read" }).allowed;
+    const [progress] = await db.$queryRaw<CustomerOnboardingProgress[]>`
+      SELECT ca."status"::text AS "customerStatus", o."active" AS "laboratoryActive",
+        (ca."contractAt" IS NOT NULL) AS "contractDateRecorded",
+        enrollment.status AS "administratorEnrollment",
+        EXISTS (
+          SELECT 1 FROM "User" u WHERE u."organizationId" = o."id" AND u."lastLoginAt" IS NOT NULL
+        ) AS "laboratorySignInRecorded",
+        (SELECT COUNT(*)::int FROM "Site" WHERE "organizationId" = o."id" AND "active") AS "activeSites",
+        (SELECT COUNT(*)::int FROM "Department" WHERE "organizationId" = o."id" AND "active") AS "activeDepartments",
+        CASE WHEN ${canReadSubscriptions} THEN
+          CASE WHEN current_contracts."activeCount" > 1 THEN 'CONFLICT'
+          WHEN current_contracts."activeCount" = 1 THEN 'ACTIVE'
+          WHEN current_contracts."suspendedCount" > 0 THEN 'SUSPENDED'
+          WHEN EXISTS (
+            SELECT 1 FROM "Subscription" s WHERE s."customerAccountId" = ca."id"
+              AND (s."status" = 'PENDING' OR (s."status" = 'ACTIVE' AND s."startsAt" > CURRENT_TIMESTAMP))
+              AND (s."endsAt" IS NULL OR s."endsAt" > CURRENT_TIMESTAMP)
+          ) THEN 'PENDING'
+          ELSE 'NONE' END
+        END AS subscription,
+        CASE WHEN ${canReadSubscriptions} AND current_contracts."activeCount" = 1 AND o."id" IS NOT NULL THEN
+          jsonb_build_object('allowance', current_contracts."fullUserAllowance", 'occupied', (
+            SELECT COUNT(*)::int FROM "User" u
+            WHERE u."organizationId" = o."id" AND u."status" IN ('ACTIVE','PENDING','LOCKED')
+              AND COALESCE(u."commercialLicenseClass", 'FULL') = 'FULL'
+          ))
+        END AS "fullUserCapacity",
+        CASE WHEN ${canReadSubscriptions} THEN EXISTS (
+          SELECT 1 FROM "ClientBillingContacts" c WHERE c."customerAccountId" = ca."id"
+            AND jsonb_array_length(c."contacts") > 0
+        ) END AS "billingContactsRecorded"
+      FROM "CustomerAccount" ca
+      LEFT JOIN "Organization" o ON o."id" = ca."organizationId"
+      LEFT JOIN LATERAL (
+        SELECT COUNT(*) FILTER (WHERE s."status" = 'ACTIVE') AS "activeCount",
+          COUNT(*) FILTER (WHERE s."status" = 'SUSPENDED') AS "suspendedCount",
+          MIN(COALESCE(s."contractIncludedFullUsers", pv."includedFullUsers"))
+            FILTER (WHERE s."status" = 'ACTIVE') AS "fullUserAllowance"
+        FROM "Subscription" s JOIN "PlanVersion" pv ON pv."id" = s."planVersionId"
+        WHERE ${canReadSubscriptions} AND s."customerAccountId" = ca."id"
+          AND s."status" IN ('ACTIVE','SUSPENDED') AND s."startsAt" <= CURRENT_TIMESTAMP
+          AND (s."endsAt" IS NULL OR s."endsAt" > CURRENT_TIMESTAMP)
+      ) current_contracts ON true
+      LEFT JOIN LATERAL (
+        SELECT CASE WHEN e."consumedAt" IS NOT NULL THEN 'COMPLETED'
+          WHEN e."revokedAt" IS NOT NULL THEN 'REVOKED'
+          WHEN e."expiresAt" <= CURRENT_TIMESTAMP THEN 'EXPIRED'
+          ELSE 'PENDING' END AS status
+        FROM "AdministratorEnrollment" e
+        WHERE e."customerAccountId" = ca."id" AND e."organizationId" = o."id"
+        ORDER BY e."issuedAt" DESC, e."id" DESC
+        LIMIT 1
+      ) enrollment ON TRUE
+      WHERE ca."id" = ${customerAccountId}::uuid
+    `;
+    if (!progress) throw new CustomerAccountNotFoundError();
+    return progress;
   }
 
   async create(
@@ -402,6 +479,21 @@ async function activateEnrolledLaboratory(
   `);
   if (!administrator) {
     throw new CustomerAccountValidationError("Complete first administrator enrollment before activating the laboratory");
+  }
+  const active = await tx.$queryRaw<Array<{ fullUsers: number | null }>>`
+    SELECT COALESCE(s."contractIncludedFullUsers", pv."includedFullUsers") AS "fullUsers"
+    FROM "Subscription" s JOIN "PlanVersion" pv ON pv."id" = s."planVersionId"
+    WHERE s."customerAccountId" = ${customerAccountId}::uuid AND s."status" = 'ACTIVE'
+      AND s."startsAt" <= CURRENT_TIMESTAMP AND (s."endsAt" IS NULL OR s."endsAt" > CURRENT_TIMESTAMP)
+    ORDER BY s."id"
+    FOR SHARE OF s
+  `;
+  if (active.length > 1) {
+    throw new CustomerAccountValidationError("Resolve the overlapping active subscriptions before activating the laboratory");
+  }
+  const allowance = active[0]?.fullUsers;
+  if (allowance != null && await countOccupiedSeats(tx, customerAccountId, "FULL") > allowance) {
+    throw new CustomerAccountValidationError("The active subscription needs an allowance that covers the laboratory's full users before activation");
   }
   await tx.organization.update({ where: { id: organizationId }, data: { active: true } });
 }

@@ -1,0 +1,3150 @@
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { NextRequest } from "next/server";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { GET as readAccountingOperations, PATCH as recoverAccountingJob, POST as recordAccountingDecision } from "@/app/api/platform/accounting/quickbooks/operations/route";
+import type { AccountingEvent, AccountingEventCursor } from "./quickbooks-audit-events";
+import { registerQuickBooksSandboxConnection } from "./quickbooks-credentials";
+import { saveQuickBooksTaxConfiguration } from "./quickbooks-tax-configuration";
+import { queueQuickBooksInvoiceExport } from "./quickbooks-invoice-export";
+import { executeInvoiceAdoption } from "./quickbooks-invoice-adoption-execution";
+import { GET as readCustomerBillingContacts } from "@/app/api/platform/customers/[customerAccountId]/billing-contacts/route";
+import { GET as getOnboarding } from "@/app/api/platform/customers/[customerAccountId]/onboarding/route";
+import { POST as changeCustomerStatus } from "@/app/api/platform/customers/[customerAccountId]/status/route";
+import { PATCH as changeSubscriptionStatus } from "@/app/api/platform/subscriptions/[subscriptionId]/route";
+import { GET as readAdministration } from "@/app/api/admin/route";
+import { GET as invoiceSchedule } from "@/app/api/platform/subscriptions/[subscriptionId]/billing-schedule/route";
+import type { InvoiceBillingSchedule } from "./invoice-billing-schedule";
+import { GET as readCapacity, PATCH as updateCapacity } from "@/app/api/platform/subscriptions/[subscriptionId]/capacity/route";
+import { POST as administer } from "@/app/api/admin/commands/route";
+import { PATCH as bulkClassify } from "@/app/api/platform/customers/[customerAccountId]/licenses/bulk/route";
+import { GET as download } from "@/app/api/billing/download/route";
+import { GET as platformInvoiceDocument } from "@/app/api/platform/invoices/[invoiceId]/document/route";
+import { GET as invoicePayments, PATCH as reversePayment, POST as postPayment } from "@/app/api/platform/invoices/payments/route";
+import { GET as invoiceCredits, PATCH as reverseCredit, POST as postCredit } from "@/app/api/platform/invoices/credits/route";
+import { GET as platformInvoiceRegister, PATCH as changeInvoiceStatus, POST as postDraftInvoice } from "@/app/api/platform/invoices/route";
+import { receivablesAgingColumns } from "./receivables-aging";
+import { GET as platformAging } from "@/app/api/platform/invoices/aging/route";
+import { GET as overview } from "@/app/api/billing/overview/route";
+import { GET as readPlatformAudit } from "@/app/api/platform/audit/route";
+import { GET as platformActivity } from "@/app/api/platform/customers/[customerAccountId]/billing-activity/route";
+import { GET as platformStatement } from "@/app/api/platform/customers/[customerAccountId]/billing-statement/route";
+import { GET as statementPreview } from "@/app/api/billing/statement/route";
+import { GET as listHelpRequests, POST as submitHelpRequest } from "@/app/api/help/support-requests/route";
+import { GET as readHelpIntake, POST as actOnHelpIntake } from "@/app/api/platform/support/intake/route";
+import { GET as recommendedHelp } from "@/app/api/help/recommendations/route";
+import { GET as publishedHelp } from "@/app/api/help/articles/[slug]/route";
+import { HelpContentService } from "./help-content";
+import { POST as assembleManual } from "@/app/api/platform/help/manuals/assemble-reviewed-draft/route";
+import { POST as publishManual } from "@/app/api/platform/help/manual-releases/[releaseId]/publish/route";
+import { CONTROLLED_USER_MANUAL } from "./controlled-user-manual";
+import { GET as readHelpBaseline, POST as changeHelpBaseline } from "@/app/api/platform/help/reviewed-baseline/route";
+import { GET as clientHistory } from "@/app/api/billing/history/route";
+import { GET as exportBillingHistory } from "@/app/api/billing/history/export/route";
+import { GET as clientInvoice } from "@/app/api/billing/invoices/[invoiceId]/route";
+import { GET as clientSubscription } from "@/app/api/billing/subscription/route";
+import { POST as activate } from "@/app/api/platform/subscriptions/[subscriptionId]/seat-amendments/activate/route";
+import { POST as cancel } from "@/app/api/platform/subscriptions/[subscriptionId]/seat-amendments/cancel/route";
+import { GET as history, PATCH as decide, POST as propose } from "@/app/api/platform/subscriptions/[subscriptionId]/seat-amendments/route";
+import { db } from "@/lib/db";
+import { canOpenClientBilling } from "@/lib/billing/client-authorization";
+import { login, LoginRejectedError } from "@/lib/security/login";
+import { authenticateRequest, AuthenticationRequiredError } from "@/lib/security/authenticated-request";
+import { authenticatePlatformRequest, PlatformAuthenticationRequiredError } from "./authenticated-request";
+import type { PlatformAuthorizationContext } from "./authorization";
+import { CustomerAccountService } from "./customer-accounts";
+import { issueAdministratorEnrollment } from "./administrator-enrollment";
+import { redeemAdministratorEnrollment } from "./redeem-administrator-enrollment";
+import { requireTenantFeatureEntitlement, resolveCustomerEntitlement, SubscriptionCatalogService } from "./subscriptions";
+
+vi.mock("./authenticated-request", async importOriginal => ({
+  ...await importOriginal<typeof import("./authenticated-request")>(),
+  authenticatePlatformRequest: vi.fn(),
+}));
+vi.mock("@/lib/security/authenticated-request", async importOriginal => ({
+  ...await importOriginal<typeof import("@/lib/security/authenticated-request")>(),
+  authenticateRequest: vi.fn(),
+}));
+
+const enabled = process.env.RUN_DEMO_FIXTURE_INTEGRATION === "1";
+const disposableUrl = "postgresql://trace_qms_test:local_integration_test_only@127.0.0.1:5433/trace_qms_integration_test?schema=public";
+const origin = "https://qms.example.test";
+const reason = "Synthetic billing integration";
+const service = new SubscriptionCatalogService();
+const platformActors = new Map<string, PlatformAuthorizationContext>();
+const labActors = new Map<string, { organizationId: string; userId: string }>();
+
+function month(offset: number) {
+  const now = new Date();
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + offset, 1));
+}
+
+function req(path: string, actor?: string, body?: object, method = "POST", requestOrigin = origin) {
+  const headers = new Headers({ origin: requestOrigin });
+  if (actor) headers.set("x-test-actor", actor);
+  if (body) headers.set("content-type", "application/json");
+  return new NextRequest(origin + path, { headers, ...(body && { method, body: JSON.stringify(body) }) });
+}
+
+async function data<T>(response: Response, status: number): Promise<T> {
+  const body = await response.json();
+  expect(response.status, JSON.stringify(body)).toBe(status);
+  return body.data;
+}
+
+async function administrationPermission() {
+  const key = "administration.manage";
+  await db.permission.createMany({ data: { key }, skipDuplicates: true });
+  return db.permission.findUniqueOrThrow({ where: { key } });
+}
+
+async function customer(includedFullUsers = 10, {
+  includedSites = null,
+  onboarding = false,
+}: { includedSites?: number | null; onboarding?: boolean } = {}) {
+  const customerAccountId = randomUUID();
+  const subscriptionId = randomUUID();
+  const productId = randomUUID();
+  const planId = randomUUID();
+  const planVersionId = randomUUID();
+  const org = await db.organization.create({ data: { loginCode: `uat-${customerAccountId}`, legalName: "Synthetic lab", displayName: "Synthetic lab" } });
+  const user = await db.user.create({ data: {
+    organizationId: org.id, email: `${org.id}@example.invalid`, firstName: "Synthetic", lastName: "Viewer", status: "ACTIVE",
+  } });
+  const role = await db.role.create({ data: { organizationId: org.id, name: "Billing viewer" } });
+  const permission = await db.permission.upsert({ where: { key: "billing.read" }, create: { key: "billing.read" }, update: {} });
+  await db.rolePermission.create({ data: { roleId: role.id, permissionId: permission.id } });
+  await db.$executeRaw`
+    INSERT INTO "UserRole" ("organizationId","userId","roleId","scopeType")
+    VALUES (${org.id}::uuid,${user.id}::uuid,${role.id}::uuid,'ORGANIZATION')
+  `;
+  await db.$executeRaw`
+    INSERT INTO "CustomerAccount" ("id","organizationId","accountCode","legalName","displayName","status","updatedAt")
+    VALUES (${customerAccountId}::uuid,${org.id}::uuid,${customerAccountId},'Synthetic lab','Synthetic lab',${onboarding ? 'ONBOARDING' : 'ACTIVE'}::"CustomerAccountStatus",now())
+  `;
+  await db.$executeRaw`INSERT INTO "Product" ("id","code","name") VALUES (${productId}::uuid,${productId},'Synthetic')`;
+  await db.$executeRaw`INSERT INTO "Plan" ("id","productId","code","name") VALUES (${planId}::uuid,${productId}::uuid,${planId},'Synthetic')`;
+  await db.$executeRaw`
+    INSERT INTO "PlanVersion" ("id","planId","version","status","billingCadence","currency","baseAmountCents","includedFullUsers")
+    VALUES (${planVersionId}::uuid,${planId}::uuid,1,'ACTIVE','MONTHLY','USD',50000,${includedFullUsers})
+  `;
+  await db.$executeRaw`
+    INSERT INTO "Subscription" ("id","customerAccountId","planVersionId","status","startsAt","endsAt","contractIncludedSites")
+    VALUES (${subscriptionId}::uuid,${customerAccountId}::uuid,${planVersionId}::uuid,${onboarding ? 'PENDING' : 'ACTIVE'}::"SubscriptionStatus",
+      ${month(-3)},${month(6)},${includedSites})
+  `;
+  labActors.set(customerAccountId, { organizationId: org.id, userId: user.id });
+  return { customerAccountId, subscriptionId, planVersionId, productId, params: { params: Promise.resolve({ subscriptionId }) } };
+}
+
+async function platformActor(label: string, grants: PlatformAuthorizationContext["grants"]) {
+  const organization = await db.organization.create({ data: { loginCode: `uat-${randomUUID()}`, legalName: "Synthetic operators", displayName: "Synthetic operators" } });
+  const user = await db.user.create({ data: {
+    organizationId: organization.id, email: `${organization.id}@example.invalid`, firstName: "Synthetic", lastName: label, status: "ACTIVE",
+  } });
+  const platformIdentityId = randomUUID();
+  const platformMembershipId = randomUUID();
+  await db.$executeRaw`
+    INSERT INTO "PlatformIdentity" ("id","sourceUserId","status","updatedAt")
+    VALUES (${platformIdentityId}::uuid,${user.id}::uuid,'ACTIVE',now())
+  `;
+  await db.$executeRaw`
+    INSERT INTO "PlatformMembership" ("id","identityId","status","updatedAt")
+    VALUES (${platformMembershipId}::uuid,${platformIdentityId}::uuid,'ACTIVE',now())
+  `;
+  const context = { platformIdentityId, platformMembershipId, identityStatus: "ACTIVE", membershipStatus: "ACTIVE", grants } as const;
+  platformActors.set(label, context);
+  return context;
+}
+
+// Seed an approval recorded before its effective date so time-sensitive activation can run against the database clock.
+async function pastApproval(subscriptionId: string, effectiveAt = month(-1)) {
+  const amendmentId = randomUUID();
+  await db.$executeRaw`
+    INSERT INTO "SubscriptionSeatAmendment" ("id","subscriptionId","createdByIdentityId","expectedLockVersion",
+      "currentAllowance","requestedAllowance","rateCents","currentRecurringCents","revisedRecurringCents","currency","cadence","effectiveAt","reason")
+    VALUES (${amendmentId}::uuid,${subscriptionId}::uuid,${platformActors.get("proposer")!.platformIdentityId}::uuid,
+      0,10,15,800,50000,54000,'USD','MONTHLY',${effectiveAt},${reason})
+  `;
+  await db.$executeRaw`
+    INSERT INTO "SubscriptionSeatAmendmentDecision" ("amendmentId","creatorIdentityId","actorIdentityId","decision","reason")
+    SELECT "id","createdByIdentityId",${platformActors.get("reviewer")!.platformIdentityId}::uuid,'APPROVED',${reason}
+    FROM "SubscriptionSeatAmendment" WHERE "id"=${amendmentId}::uuid
+  `;
+  return amendmentId;
+}
+
+describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
+  let reviewer: PlatformAuthorizationContext;
+  beforeAll(async () => {
+    expect(process.env.DATABASE_URL).toBe(disposableUrl);
+    const [identity] = await db.$queryRaw<{ name: string; username: string }[]>`
+      SELECT current_database() AS name, current_user AS username
+    `;
+    expect(identity).toEqual({ name: "trace_qms_integration_test", username: "trace_qms_test" });
+    await platformActor("proposer", ["platform.subscription.manage", "platform.subscription.read"]);
+    reviewer = await platformActor("reviewer", ["platform.subscription.manage", "platform.subscription.read", "platform.organization.manage", "platform.organization.read"]);
+    await platformActor("viewer", ["platform.subscription.read"]);
+    await platformActor("customer-viewer", ["platform.organization.read"]);
+    vi.mocked(authenticatePlatformRequest).mockImplementation(async request => {
+      const actor = platformActors.get(request.headers.get("x-test-actor") ?? "");
+      if (!actor) throw new PlatformAuthenticationRequiredError();
+      return actor;
+    });
+    vi.mocked(authenticateRequest).mockImplementation(async request => {
+      const actor = labActors.get(request.headers.get("x-test-actor") ?? "");
+      if (!actor) throw new AuthenticationRequiredError();
+      return { ...actor, userState: "ACTIVE", grants: [{ permission: "administration.manage", scopeType: "ORGANIZATION", scopeId: null }] };
+    });
+  });
+  afterAll(() => db.$disconnect());
+
+  it("records billing questions in customer support history and the authorized platform intake queue", async () => {
+    const first = await customer();
+    const other = await customer();
+    const actor = labActors.get(first.customerAccountId)!;
+    await platformActor("support", ["platform.support.request"]);
+    const path = "/api/help/support-requests";
+    const input = {
+      subject: "Payment instructions", description: "Please send the available payment instructions.",
+      category: "BILLING", priority: "NORMAL", pageContext: "billing", browserFamily: "Chrome",
+    };
+
+    expect((await submitHelpRequest(req(path, undefined, input))).status).toBe(401);
+    const submitted = await data<{ id: string }>(await submitHelpRequest(req(path, first.customerAccountId, input)), 201);
+    expect(await data(await listHelpRequests(req(path, first.customerAccountId)), 200)).toEqual([
+      expect.objectContaining({ id: submitted.id, subject: input.subject, category: "BILLING", status: "OPEN" }),
+    ]);
+    expect(await data(await listHelpRequests(req(path, other.customerAccountId)), 200)).toEqual([]);
+    expect(await db.auditEvent.findFirst({
+      where: { organizationId: actor.organizationId, actorUserId: actor.userId, entityId: submitted.id },
+    })).toMatchObject({
+      action: "HELP_SUPPORT_REQUEST_SUBMITTED",
+      metadata: { category: "BILLING", pageContext: "billing" },
+    });
+
+    const intakePath = "/api/platform/support/intake?status=OPEN";
+    expect((await readHelpIntake(req(intakePath, "viewer"))).status).toBe(403);
+    expect(await data(await readHelpIntake(req(intakePath, "support")), 200)).toEqual([
+      expect.objectContaining({ id: submitted.id, category: "BILLING", pageContext: "billing", organizationId: actor.organizationId }),
+    ]);
+  });
+
+  it("resolves billing requests to the linked commercial account only for authorized support operators", async () => {
+    const first = await customer();
+    const other = await customer();
+    const requestPath = "/api/help/support-requests";
+    const input = {
+      subject: "Payment instructions", description: "Please send the available payment instructions.",
+      category: "BILLING", priority: "NORMAL", pageContext: "billing",
+    };
+    const submit = async (actor: string, category = "BILLING") =>
+      data<{ id: string }>(await submitHelpRequest(req(requestPath, actor, { ...input, category })), 201);
+    const selectedRequest = await submit(first.customerAccountId);
+    const otherRequest = await submit(other.customerAccountId);
+    const generalRequest = await submit(first.customerAccountId, "GENERAL");
+    await platformActor("billing-support", ["platform.support.request", "platform.subscription.read", "platform.organization.read"]);
+    await platformActor("support-without-organization", ["platform.support.request", "platform.subscription.read"]);
+    await platformActor("support-without-subscription", ["platform.support.request", "platform.organization.read"]);
+    const resolve = (id: string, actor = "billing-support") =>
+      readHelpIntake(req(`/api/platform/support/intake?view=billing-customer&id=${id}`, actor));
+
+    const found = await resolve(selectedRequest.id);
+    expect(found.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(await data(found, 200)).toEqual({
+      id: first.customerAccountId, organizationId: labActors.get(first.customerAccountId)!.organizationId,
+      accountCode: first.customerAccountId, legalName: "Synthetic lab", displayName: "Synthetic lab", status: "ACTIVE", billingInvoiceId: null,
+    });
+    expect(await data(await resolve(otherRequest.id), 200)).toMatchObject({ id: other.customerAccountId });
+    expect((await resolve(generalRequest.id)).status).toBe(404);
+    expect((await resolve(randomUUID())).status).toBe(404);
+    expect((await resolve("invalid")).status).toBe(400);
+    expect((await resolve(selectedRequest.id, "reviewer")).status).toBe(403);
+    expect((await resolve(selectedRequest.id, "support-without-organization")).status).toBe(403);
+    expect((await resolve(selectedRequest.id, "support-without-subscription")).status).toBe(403);
+    expect((await resolve(selectedRequest.id, first.customerAccountId)).status).toBe(401);
+
+    const unlinkedOrganization = await db.organization.create({ data: {
+      loginCode: `uat-${randomUUID()}`, legalName: "Synthetic unlinked lab", displayName: "Synthetic unlinked lab",
+    } });
+    const user = await db.user.create({ data: {
+      organizationId: unlinkedOrganization.id, email: `${unlinkedOrganization.id}@example.invalid`,
+      firstName: "Synthetic", lastName: "Requester", status: "ACTIVE",
+    } });
+    labActors.set(unlinkedOrganization.id, { organizationId: unlinkedOrganization.id, userId: user.id });
+    const unlinked = await submit(unlinkedOrganization.id);
+    expect((await resolve(unlinked.id)).status).toBe(404);
+  });
+
+  it("publishes one billing resolution atomically and exposes it only to the requester", async () => {
+    const customerFixture = await customer();
+    const otherCustomer = await customer();
+    const requester = labActors.get(customerFixture.customerAccountId)!;
+    const colleague = await db.user.create({ data: {
+      organizationId: requester.organizationId, email: `${randomUUID()}@example.invalid`,
+      firstName: "Synthetic", lastName: "Colleague", status: "ACTIVE",
+    } });
+    labActors.set(colleague.id, { organizationId: requester.organizationId, userId: colleague.id });
+    await platformActor("billing-resolver", ["platform.support.request", "platform.subscription.read"]);
+    await platformActor("billing-resolver-peer", ["platform.support.request", "platform.subscription.read"]);
+    const path = "/api/help/support-requests";
+    const input = {
+      subject: "Payment instructions", description: "Please send the available payment instructions.",
+      category: "BILLING", priority: "NORMAL",
+    };
+    const submitted = await data<{ id: string }>(await submitHelpRequest(req(path, customerFixture.customerAccountId, input)), 201);
+    const general = await data<{ id: string }>(await submitHelpRequest(req(path, customerFixture.customerAccountId, { ...input, category: "GENERAL" })), 201);
+    const message = "We reviewed your question. Please contact your authorized billing representative.";
+    const resolve = (id = submitted.id, actor = "billing-resolver", text = message, requestOrigin = origin) =>
+      actOnHelpIntake(req(`/api/platform/support/intake?id=${id}`, actor, { action: "RESOLVE_BILLING", message: text }, "POST", requestOrigin));
+    expect((await resolve(submitted.id, "support")).status).toBe(403);
+    expect((await resolve(submitted.id, "viewer")).status).toBe(403);
+    expect((await resolve(submitted.id, "billing-resolver", message, "https://foreign.example.test")).status).toBe(403);
+    expect((await resolve(general.id)).status).toBe(409);
+
+    const outcomes = await Promise.all([resolve(), resolve()]);
+    expect(outcomes.map(response => response.status)).toEqual([200, 200]);
+    expect((await resolve(submitted.id, "billing-resolver", message + " Changed.")).status).toBe(409);
+    expect((await resolve(submitted.id, "billing-resolver-peer")).status).toBe(409);
+    const history = await data(await listHelpRequests(req(path, customerFixture.customerAccountId)), 200);
+    expect(history).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: submitted.id, status: "CLOSED", customerResolution: message }),
+      expect.objectContaining({ id: general.id, status: "OPEN", customerResolution: null }),
+    ]));
+    expect(await data(await listHelpRequests(req(path, colleague.id)), 200)).toEqual([]);
+    expect(await data(await listHelpRequests(req(path, otherCustomer.customerAccountId)), 200)).toEqual([]);
+
+    const exactPath = `${path}?id=${submitted.id}`;
+    const readExact = (actor?: string, url = exactPath) => listHelpRequests(req(url, actor));
+    const focused = await readExact(customerFixture.customerAccountId);
+    expect(focused.headers.get("Cache-Control")).toBe("no-store");
+    expect(await data(focused, 200)).toEqual([
+      expect.objectContaining({ id: submitted.id, customerResolution: message }),
+    ]);
+    for (const actor of [colleague.id, otherCustomer.customerAccountId]) {
+      expect((await readExact(actor)).status).toBe(404);
+    }
+    expect((await readExact(customerFixture.customerAccountId, `${path}?id=${randomUUID()}`)).status).toBe(404);
+    expect((await readExact(customerFixture.customerAccountId, `${path}?id=invalid`)).status).toBe(400);
+    expect((await readExact()).status).toBe(401);
+
+    await db.$executeRaw`
+      INSERT INTO "HelpSupportRequest" ("id", "organizationId", "submittedByUserId", "subject", "description", "category", "priority", "submittedAt")
+      SELECT gen_random_uuid(), ${requester.organizationId}::uuid, ${requester.userId}::uuid,
+        'Synthetic newer support request', 'Synthetic request history fixture.', 'GENERAL', 'NORMAL', CURRENT_TIMESTAMP + INTERVAL '1 second'
+      FROM generate_series(1, 100)
+    `;
+    const recent = await data<{ id: string }[]>(await listHelpRequests(req(path, customerFixture.customerAccountId)), 200);
+    expect(recent).toHaveLength(100);
+    expect(recent.some(item => item.id === submitted.id)).toBe(false);
+    expect(await data(await readExact(customerFixture.customerAccountId), 200)).toEqual([
+      expect.objectContaining({ id: submitted.id, customerResolution: message }),
+    ]);
+
+    const events = await db.$queryRaw<{ metadata: Record<string, unknown> }[]>`
+      SELECT "metadata" FROM "PlatformAuditEvent" WHERE "entityId" = ${submitted.id}::uuid
+    `;
+    expect(events).toEqual([{ metadata: { customerResolutionPublished: true, targetOrganizationId: requester.organizationId, status: "CLOSED" } }]);
+    const notifications = await db.notificationOutbox.findMany({ where: {
+      organizationId: requester.organizationId, recipientUserId: requester.userId,
+      eventKey: `help-support-request:${submitted.id}:status:closed`,
+    } });
+    expect(notifications).toHaveLength(1);
+    expect(notifications[0].channel).toBe("IN_APP");
+    expect(JSON.stringify(notifications[0].payload)).not.toContain(message);
+    await expect(db.$executeRaw`UPDATE "BillingSupportResolution" SET "message" = 'Changed' WHERE "requestId" = ${submitted.id}::uuid`).rejects.toThrow("append-only");
+  });
+
+  it("attaches only tenant-authorized issued invoices to billing support requests", async () => {
+    await platformActor("invoice-support", ["platform.support.request"]);
+    await platformActor("invoice-support-billing", ["platform.support.request", "platform.subscription.read", "platform.organization.read"]);
+    const first = await customer();
+    const other = await customer();
+    const fixture = await service.createDraftInvoice(reviewer, { subscriptionId: first.subscriptionId, periodStartsAt: month(-2), reason });
+    const draft = await service.createDraftInvoice(reviewer, { subscriptionId: first.subscriptionId, periodStartsAt: month(-1), reason });
+    await service.transitionInvoice(reviewer, {
+      invoiceId: fixture.id, action: "ISSUE", expectedStatus: "DRAFT", dueAt: new Date(Date.now() + 864000000), reason,
+    });
+    const tenant = labActors.get(first.customerAccountId)!;
+    const colleague = await db.user.create({ data: {
+      organizationId: tenant.organizationId, email: `${randomUUID()}@example.invalid`,
+      firstName: "Synthetic", lastName: "No billing role", status: "ACTIVE",
+    } });
+    labActors.set(colleague.id, { organizationId: tenant.organizationId, userId: colleague.id });
+    const input = {
+      subject: "Payment instructions", description: "Please send available payment instructions.",
+      category: "BILLING", priority: "NORMAL", billingInvoiceId: fixture.id,
+    };
+    const submit = (actor: string, body = input, requestOrigin = origin) =>
+      submitHelpRequest(req("/api/help/support-requests", actor, body, "POST", requestOrigin));
+
+    expect((await submit(other.customerAccountId)).status).toBe(404);
+    expect((await submit(colleague.id)).status).toBe(404);
+    expect((await submit(first.customerAccountId, { ...input, billingInvoiceId: draft.id })).status).toBe(404);
+    expect((await submit(first.customerAccountId, { ...input, billingInvoiceId: randomUUID() })).status).toBe(404);
+    expect((await submit(first.customerAccountId, { ...input, category: "GENERAL" })).status).toBe(400);
+    expect((await submit(first.customerAccountId, input, "https://foreign.example.test")).status).toBe(403);
+
+    const submitted = await data<{ id: string }>(await submit(first.customerAccountId), 201);
+    const references = await db.$queryRaw<{ billingInvoiceId: string }[]>`
+      SELECT "billingInvoiceId" FROM "HelpSupportRequest" WHERE "organizationId" = ${tenant.organizationId}::uuid
+    `;
+    expect(references).toEqual([{ billingInvoiceId: fixture.id }]);
+    const ownRequest = (actor: string, id = submitted.id) => listHelpRequests(req("/api/help/support-requests?id=" + id, actor));
+    expect(await data(await ownRequest(first.customerAccountId), 200)).toMatchObject([
+      { id: submitted.id, billingInvoice: { id: fixture.id, number: fixture.invoiceNumber } },
+    ]);
+    expect((await ownRequest(colleague.id)).status).toBe(404);
+    expect((await ownRequest(other.customerAccountId)).status).toBe(404);
+    expect(await db.auditEvent.findFirst({ where: {
+      organizationId: tenant.organizationId, actorUserId: tenant.userId, entityId: submitted.id,
+    } })).toMatchObject({ metadata: { category: "BILLING", billingInvoiceId: fixture.id } });
+
+    const intake = "/api/platform/support/intake?status=OPEN";
+    type Intake = { id: string; billingInvoiceNumber: string | null };
+    const support = await data<Intake[]>(await readHelpIntake(req(intake, "invoice-support")), 200);
+    expect(support.find(item => item.id === submitted.id)?.billingInvoiceNumber).toBeNull();
+    const billing = await data<Intake[]>(await readHelpIntake(req(intake, "invoice-support-billing")), 200);
+    expect(billing.find(item => item.id === submitted.id)?.billingInvoiceNumber).toBe(fixture.invoiceNumber);
+    const resolved = await readHelpIntake(req(`/api/platform/support/intake?view=billing-customer&id=${submitted.id}`, "invoice-support-billing"));
+    expect(await data(resolved, 200)).toMatchObject({ id: first.customerAccountId, billingInvoiceId: fixture.id });
+
+    const readRegister = (customerId: string) => platformInvoiceRegister(req(
+      `/api/platform/invoices?customerAccountId=${customerId}&invoiceId=${fixture.id}`, "invoice-support-billing",
+    ));
+    expect(await data(await readRegister(first.customerAccountId), 200)).toMatchObject([{ id: fixture.id }]);
+    expect(await data(await readRegister(other.customerAccountId), 200)).toEqual([]);
+
+    const staleRequest = randomUUID();
+    const otherTenant = labActors.get(other.customerAccountId)!;
+    await db.$executeRaw`
+      INSERT INTO "HelpSupportRequest" ("id","organizationId","submittedByUserId","subject","description","category","priority","billingInvoiceId")
+      VALUES (${staleRequest}::uuid,${otherTenant.organizationId}::uuid,${otherTenant.userId}::uuid,
+              'Synthetic stale account binding','Synthetic mismatch for invoice linkage validation.','BILLING','NORMAL',${fixture.id}::uuid)
+    `;
+    expect((await readHelpIntake(req(
+      `/api/platform/support/intake?view=billing-customer&id=${staleRequest}`, "invoice-support-billing",
+    ))).status).toBe(404);
+    const afterStale = await data<Intake[]>(await readHelpIntake(req(intake, "invoice-support-billing")), 200);
+    expect(afterStale.find(item => item.id === staleRequest)?.billingInvoiceNumber).toBeNull();
+    const staleHistory = await data<Record<string, unknown>[]>(await ownRequest(other.customerAccountId, staleRequest), 200);
+    expect(staleHistory[0]).not.toHaveProperty("billingInvoice");
+    await db.$executeRaw`
+      UPDATE "UserRole" SET "scopeType" = 'SITE', "scopeId" = ${randomUUID()}::uuid
+      WHERE "organizationId" = ${tenant.organizationId}::uuid AND "userId" = ${tenant.userId}::uuid
+    `;
+    const revokedHistory = await data<Record<string, unknown>[]>(await ownRequest(first.customerAccountId), 200);
+    expect(revokedHistory[0]).toMatchObject({ id: submitted.id });
+    expect(revokedHistory[0]).not.toHaveProperty("billingInvoice");
+  });
+
+  it("deduplicates concurrent support submissions for the same requester and preserves the original audit", async () => {
+    const first = await customer();
+    const other = await customer();
+    const requester = labActors.get(first.customerAccountId)!;
+    const peer = await db.user.create({ data: {
+      organizationId: requester.organizationId, email: `${randomUUID()}@example.invalid`,
+      firstName: "Synthetic", lastName: "Peer", status: "ACTIVE",
+    } });
+    labActors.set(peer.id, { organizationId: requester.organizationId, userId: peer.id });
+    const details = {
+      subject: "Payment instructions", description: "Please send available payment instructions.",
+      category: "BILLING", priority: "NORMAL", pageContext: "billing", submissionKey: randomUUID(),
+    };
+    const path = "/api/help/support-requests";
+    const submit = (actor: string = first.customerAccountId, body = details, requestOrigin = origin) =>
+      submitHelpRequest(req(path, actor, body, "POST", requestOrigin));
+    expect((await submit(first.customerAccountId, details, "https://foreign.example.test")).status).toBe(403);
+    const outcomes = await Promise.all([submit(), submit()]);
+    expect(outcomes.map(response => response.status).sort()).toEqual([200, 201]);
+    const records = await Promise.all(outcomes.map(response => data<{ id: string; status: string }>(response, response.status)));
+    expect(records[0]).toEqual(records[1]);
+    expect((await submit(first.customerAccountId, { ...details, description: "This is a different support question." })).status).toBe(409);
+    expect((await submit(first.customerAccountId, { ...details, pageContext: "help" })).status).toBe(409);
+    expect(await data(await submit(), 200)).toEqual(records[0]);
+    expect(await data(await submit(peer.id), 201)).not.toEqual(records[0]);
+    expect(await data(await submit(other.customerAccountId), 201)).not.toEqual(records[0]);
+    expect(await data(await listHelpRequests(req(path, first.customerAccountId)), 200)).toMatchObject([{ id: records[0].id }]);
+    expect(await db.auditEvent.count({ where: {
+      organizationId: requester.organizationId, actorUserId: requester.userId,
+      entityId: records[0].id, action: "HELP_SUPPORT_REQUEST_SUBMITTED",
+    } })).toBe(1);
+
+    const invoice = await service.createDraftInvoice(reviewer, { subscriptionId: first.subscriptionId, periodStartsAt: month(-1), reason });
+    await service.transitionInvoice(reviewer, {
+      invoiceId: invoice.id, action: "ISSUE", expectedStatus: "DRAFT", dueAt: new Date(Date.now() + 864000000), reason,
+    });
+    const linked = { ...details, submissionKey: randomUUID(), billingInvoiceId: invoice.id };
+    const original = await data(await submit(first.customerAccountId, linked), 201);
+    expect(await data(await submit(first.customerAccountId, linked), 200)).toEqual(original);
+    const withoutInvoice = { ...details, submissionKey: linked.submissionKey };
+    expect((await submit(first.customerAccountId, withoutInvoice)).status).toBe(409);
+  });
+
+  it("shows only the selected customer's current billing contacts to platform billing readers", async () => {
+    const first = await customer();
+    const second = await customer();
+    const empty = await customer();
+    const contacts = [
+      [{ name: "Synthetic primary", email: "primary@example.invalid", phone: null, purpose: "PRIMARY" }],
+      [{ name: "Synthetic payables", email: "payables@example.invalid", phone: "555-0100", purpose: "ACCOUNTS_PAYABLE" }],
+    ];
+    const updatedAt = new Date("2026-12-01T12:00:00.000Z");
+    await db.$executeRaw`
+      INSERT INTO "ClientBillingContacts" ("customerAccountId","contacts","version","updatedAt")
+      VALUES
+        (${first.customerAccountId}::uuid,${JSON.stringify(contacts[0])}::jsonb,1,${updatedAt}),
+        (${second.customerAccountId}::uuid,${JSON.stringify(contacts[1])}::jsonb,1,${updatedAt})
+    `;
+    function read(customerAccountId: string, actor?: string) {
+      return readCustomerBillingContacts(req(`/api/platform/customers/${customerAccountId}/billing-contacts`, actor), {
+        params: Promise.resolve({ customerAccountId }),
+      });
+    }
+    const firstResponse = await read(first.customerAccountId, "viewer");
+    expect(firstResponse.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(await data(firstResponse, 200)).toEqual({ contacts: contacts[0], updatedAt: updatedAt.toISOString() });
+    expect(await data(await read(second.customerAccountId, "viewer"), 200)).toEqual({ contacts: contacts[1], updatedAt: updatedAt.toISOString() });
+    expect(await data(await read(empty.customerAccountId, "viewer"), 200)).toEqual({ contacts: [], updatedAt: null });
+    expect((await read(randomUUID(), "viewer")).status).toBe(404);
+    expect((await read("invalid", "viewer")).status).toBe(422);
+    expect((await read(first.customerAccountId, "customer-viewer")).status).toBe(403);
+    expect((await read(first.customerAccountId, first.customerAccountId)).status).toBe(401);
+    expect((await read(first.customerAccountId)).status).toBe(401);
+  });
+
+  it("publishes exact reviewed Help updates while preserving article history and protected revisions", async () => {
+    const { customerAccountId } = await customer();
+    const editor = await platformActor("help-editor", ["platform.help.manage"]);
+    const billingReader = labActors.get(customerAccountId)!;
+    const context = {
+      ...billingReader, userState: "ACTIVE" as const,
+      grants: [
+        { permission: "billing.read", scopeType: "ORGANIZATION" as const, scopeId: null },
+        { permission: "billing.contacts.manage", scopeType: "ORGANIZATION" as const, scopeId: null },
+      ],
+    };
+    const help = new HelpContentService();
+    const baselinePath = "/api/platform/help/reviewed-baseline";
+    const editBaseline = (action: "assemble" | "publish", actor = "help-editor") =>
+      changeHelpBaseline(req(baselinePath, actor, { action, reason }));
+    const contactsSlug = "billing-contacts-and-access";
+    const category = await help.createCategory(editor, { code: "SYNTHETIC_BILLING_HELP", name: "Synthetic Help", reason });
+    const legacy = await help.createArticle(editor, {
+      categoryId: category.id, slug: contactsSlug, title: "Billing contacts and access",
+      summary: "Synthetic legacy summary", body: "Synthetic legacy billing guidance.",
+      changeSummary: "Synthetic legacy baseline", reason,
+    });
+    const legacyRelease = await help.publishArticleRevision(editor, {
+      articleId: legacy.id, revisionId: legacy.revision.id, expectedLockVersion: 1, reason,
+    });
+
+    expect((await editBaseline("publish", "viewer")).status).toBe(403);
+    expect((await editBaseline("publish")).status).toBe(409);
+    expect((await readHelpBaseline(req(baselinePath + "?slug=" + contactsSlug, "viewer"))).status).toBe(403);
+    const preview = await readHelpBaseline(req(baselinePath + "?slug=" + contactsSlug, "help-editor"));
+    expect(preview.headers.get("cache-control")).toBe("private, no-store");
+    expect(await data(preview, 200)).toMatchObject({
+      slug: contactsSlug, body: expect.stringContaining("Billing Contact Manager includes read access"),
+    });
+    expect(await data(await editBaseline("assemble"), 200)).toMatchObject({
+      created: expect.any(Number), revised: expect.any(Number),
+    });
+    expect(await data(await editBaseline("assemble"), 200)).toMatchObject({ created: 0, revised: 0 });
+    const statuses = () => readHelpBaseline(req(baselinePath, "help-editor"));
+    expect(await data(await statuses(), 200)).toEqual(expect.arrayContaining([expect.objectContaining({
+      slug: contactsSlug, published: true, publicationState: "READY", publishedRevisionNumber: 1, reviewedRevisionNumber: 2,
+    })]));
+    expect(await help.getPublishedArticle(contactsSlug)).toMatchObject({ body: "Synthetic legacy billing guidance." });
+    await expect(help.addArticleRevision(editor, {
+      articleId: legacy.id, expectedLockVersion: legacyRelease.lockVersion, reason, body: "Stale edit", changeSummary: "Stale draft",
+    })).rejects.toThrow("Help content changed");
+    const slug = "billing-and-subscriptions";
+    const helpRoute = () => publishedHelp(req("/help/articles/" + slug, customerAccountId), { params: Promise.resolve({ slug }) });
+    const recommendations = () => {
+      vi.mocked(authenticateRequest).mockResolvedValueOnce(context);
+      return recommendedHelp(req("/help/recommendations?context=billing", customerAccountId));
+    };
+    expect((await helpRoute()).status).toBe(404);
+    expect(await data(await recommendations(), 200)).toEqual([
+      expect.objectContaining({ key: "billing-contacts", articleSlug: contactsSlug }),
+    ]);
+
+    const [article] = await db.$queryRaw<{ id: string; revisionId: string; lockVersion: number }[]>`
+      SELECT ha."id",ha."lockVersion",har."id" AS "revisionId"
+      FROM "HelpArticle" ha JOIN "HelpArticleRevision" har ON har."articleId"=ha."id"
+      WHERE ha."slug"=${slug} ORDER BY har."revisionNumber" DESC LIMIT 1
+    `;
+    await new HelpContentService().publishArticleRevision(editor, {
+      articleId: article.id, revisionId: article.revisionId, expectedLockVersion: article.lockVersion, reason,
+    });
+    const response = await recommendations();
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(await data(response, 200)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ key: "billing", articleSlug: slug }),
+      expect.objectContaining({ key: "billing-contacts", articleSlug: contactsSlug }),
+    ]));
+    expect(await data(await helpRoute(), 200)).toMatchObject({
+      slug, body: expect.stringContaining("The history CSV includes all rows matching the applied filters"),
+    });
+
+    const [archived, newer] = await Promise.all(["quality-events", "equipment-operations"].map(async (articleSlug) => {
+      const [row] = await db.$queryRaw<{ id: string; lockVersion: number }[]>`
+        SELECT "id","lockVersion" FROM "HelpArticle" WHERE "slug"=${articleSlug}
+      `;
+      return { ...row, slug: articleSlug };
+    }));
+    await help.archiveArticle(editor, { articleId: archived.id, expectedLockVersion: archived.lockVersion, reason });
+    const newerRevision = await help.addArticleRevision(editor, {
+      articleId: newer.id, expectedLockVersion: newer.lockVersion, reason,
+      body: "Synthetic independently released operating guidance.", changeSummary: "Synthetic independent edit",
+    });
+    await help.publishArticleRevision(editor, {
+      articleId: newer.id, revisionId: newerRevision.id, expectedLockVersion: newer.lockVersion + 1, reason,
+    });
+    const readyStates = await data<{ slug: string; publicationState: string }[]>(await statuses(), 200);
+    expect(readyStates).toEqual(expect.arrayContaining([
+      expect.objectContaining({ slug: archived.slug, publicationState: "ARCHIVED" }),
+      expect.objectContaining({ slug: newer.slug, publicationState: "NEWER_PUBLISHED" }),
+      expect.objectContaining({ slug, publicationState: "CURRENT" }),
+    ]));
+    const released = await data<{ published: number }>(await editBaseline("publish"), 200);
+    expect(released.published).toBe(readyStates.filter((row) => row.publicationState === "READY").length);
+    expect(await data(await editBaseline("publish"), 200)).toEqual({ published: 0 });
+    await expect(help.getPublishedArticle(archived.slug)).rejects.toThrow("Published help article not found");
+    expect(await help.getPublishedArticle(newer.slug)).toMatchObject({ body: "Synthetic independently released operating guidance." });
+    const reviewed = await help.getPublishedArticle(contactsSlug);
+    expect(reviewed).toMatchObject({ revisionNumber: 2, body: expect.stringContaining("Billing Contact Manager includes read access") });
+    const history = await db.$queryRaw<{ action: string; revisionNumber: number; actorIdentityId: string; reason: string }[]>`
+      SELECT event."action", revision."revisionNumber", event."actorIdentityId", event."reason"
+      FROM "HelpArticleEvent" event
+      JOIN "HelpArticleRevision" revision ON revision."id"=event."revisionId"
+      WHERE event."articleId"=${legacy.id}::uuid
+      ORDER BY revision."revisionNumber", event."action"
+    `;
+    expect(history.map(({ action, revisionNumber }) => [action, revisionNumber])).toEqual([
+      ["CREATED", 1], ["PUBLISHED", 1], ["PUBLISHED", 2], ["REVISION_CREATED", 2],
+    ]);
+    expect(history.every((event) => event.actorIdentityId === editor.platformIdentityId && event.reason === reason)).toBe(true);
+    const [audit] = await db.$queryRaw<{ metadata: unknown }[]>`
+      SELECT "metadata" FROM "PlatformAuditEvent" WHERE "entityId"=${legacy.id}::uuid
+      AND "action"='help.article.published' AND "metadata"->>'source'='reviewed-launch-baseline'
+    `;
+    expect(audit.metadata).toMatchObject({ slug: contactsSlug, previousRevisionId: legacy.revision.id, revisionNumber: 2 });
+  });
+
+  it("assembles later manual versions and publishes only the reviewed release at its effective date", async () => {
+    const help = new HelpContentService();
+    const editor = await platformActor("manual-editor", ["platform.help.manage"]);
+    const assemble = (actor: string, version?: string) => assembleManual(req(
+      "/api/platform/help/manuals/assemble-reviewed-draft", actor, { reason, version },
+    ));
+    const publish = (actor: string, releaseId: string, expectedLockVersion: number, effectiveAt?: string) => publishManual(
+      req(`/api/platform/help/manual-releases/${releaseId}/publish`, actor, { reason, expectedLockVersion, effectiveAt }),
+      { params: Promise.resolve({ releaseId }) },
+    );
+    const releaseLock = async (id: string) => {
+      const [row] = await db.$queryRaw<{ lockVersion: number }[]>`
+        SELECT "lockVersion" FROM "UserManualRelease" WHERE "id" = ${id}::uuid
+      `;
+      return row.lockVersion;
+    };
+    const manualCode = CONTROLLED_USER_MANUAL.code;
+
+    expect((await assemble("viewer", "1.0")).status).toBe(403);
+    expect((await assemble("manual-editor", "01.0")).status).toBe(409);
+    const initial = await data<{ releaseId: string; sectionRevisionIds: string[]; version: string }>(
+      await assemble("manual-editor"), 201,
+    );
+    expect(initial.version).toBe("0.1");
+    const [section] = await db.$queryRaw<{ id: string }[]>`
+      SELECT "sectionId" AS "id" FROM "UserManualSectionRevision" WHERE "id" = ${initial.sectionRevisionIds[0]}::uuid
+    `;
+    const earlierBody = "Synthetic wording from the first reviewed release.";
+    const revision = await help.addManualSectionRevision(editor, {
+      sectionId: section.id, body: earlierBody, changeSummary: "Synthetic initial release wording", reason,
+    });
+    const initialLock = await releaseLock(initial.releaseId);
+    const composition = await help.setManualReleaseSections(editor, {
+      releaseId: initial.releaseId,
+      sectionRevisionIds: [revision.id, ...initial.sectionRevisionIds.slice(1)],
+      expectedLockVersion: initialLock,
+      reason,
+    });
+    const nextDate = month(1).toISOString();
+    const firstDate = month(-1).toISOString();
+    expect((await publish("viewer", initial.releaseId, composition.lockVersion, firstDate)).status).toBe(403);
+    expect((await publish("manual-editor", initial.releaseId, initialLock, firstDate)).status).toBe(409);
+    expect((await publish("manual-editor", initial.releaseId, composition.lockVersion)).status).toBe(409);
+    expect(await data(await publish("manual-editor", initial.releaseId, composition.lockVersion, firstDate), 200))
+      .toMatchObject({ status: "PUBLISHED", effectiveAt: firstDate });
+    const original = await help.getPublishedManualRelease(manualCode, initial.version);
+    expect(original.sections).toMatchObject(expect.arrayContaining([expect.objectContaining({ body: earlierBody })]));
+    expect((await assemble("manual-editor")).status).toBe(409);
+
+    const subsequent = await data<{ releaseId: string }>(await assemble("manual-editor", "1.0"), 201);
+    expect(subsequent).toMatchObject({
+      version: "1.0", status: "DRAFT", effectiveAt: null, sectionRevisionIds: initial.sectionRevisionIds, changed: true,
+    });
+    const subsequentLock = await releaseLock(subsequent.releaseId);
+    expect(await data(await assemble("manual-editor", "1.0"), 201)).toMatchObject({ changed: false });
+    expect(await releaseLock(subsequent.releaseId)).toBe(subsequentLock);
+    expect(await data(await publish("manual-editor", subsequent.releaseId, subsequentLock, nextDate), 200))
+      .toMatchObject({ status: "PUBLISHED", effectiveAt: nextDate });
+    await expect(help.getPublishedManualRelease(manualCode, "1.0")).rejects.toThrow("Published manual release not found");
+    expect(await help.getPublishedManualRelease(manualCode, initial.version)).toEqual(original);
+
+    const events = await db.$queryRaw<{ action: string; metadata: object; actorIdentityId: string; reason: string }[]>`
+      SELECT "action","metadata","actorIdentityId","reason" FROM "PlatformAuditEvent"
+      WHERE "entityId" = ${subsequent.releaseId}::uuid
+    `;
+    expect(events).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        action: "manual.reviewed_draft.assembled", actorIdentityId: editor.platformIdentityId, reason,
+        metadata: expect.objectContaining({ version: "1.0", sectionRevisionIds: initial.sectionRevisionIds }),
+      }),
+      expect.objectContaining({
+        action: "manual.release.published", actorIdentityId: editor.platformIdentityId, reason,
+        metadata: { effectiveAt: nextDate },
+      }),
+    ]));
+    expect(events).toHaveLength(2);
+  });
+
+  it("uses the same effective module decisions in customer billing and tenant access checks", async () => {
+    const mine = await customer();
+    const other = await customer();
+    const org = labActors.get(mine.customerAccountId)!.organizationId;
+    const otherOrg = labActors.get(other.customerAccountId)!.organizationId;
+    const operator = await platformActor("entitlement-operator", ["platform.entitlement.manage"]);
+    const included = { id: randomUUID(), key: "synthetic-included-" + randomUUID() };
+    const extra = { id: randomUUID(), key: "synthetic-extra-" + randomUUID() };
+    await db.$executeRaw`
+      INSERT INTO "Feature" ("id","productId","key","name","status") VALUES
+      (${included.id}::uuid,${mine.productId}::uuid,${included.key},'Included module','ACTIVE'),
+      (${extra.id}::uuid,${mine.productId}::uuid,${extra.key},'Additional module','ACTIVE')
+    `;
+    await db.$executeRaw`
+      INSERT INTO "PlanFeature" ("planVersionId","featureId") VALUES (${mine.planVersionId}::uuid,${included.id}::uuid)
+    `;
+
+    type Module = { key: string; entitled: boolean; source: string };
+    const billing = async (actor: string) => data<{ effectiveModules: Module[]; subscription: { contractedModules: { key: string }[] } }>(
+      await clientSubscription(req("/subscription", actor)), 200,
+    );
+    const expectDecision = async (key: string, source: string, entitled: boolean) => {
+      const result = await resolveCustomerEntitlement(org, key);
+      expect(result).toMatchObject({ customerAccountId: mine.customerAccountId, source, entitled });
+      const entry = (await billing(mine.customerAccountId)).effectiveModules.find((module) => module.key === key);
+      if (source === "NONE") expect(entry).toBeUndefined();
+      else expect(entry).toMatchObject({ key, source, entitled });
+      return result;
+    };
+
+    expect(await expectDecision(included.key, "PLAN", true)).toMatchObject({
+      subscriptionId: mine.subscriptionId, planVersionId: mine.planVersionId,
+    });
+    await expectDecision(extra.key, "NONE", false);
+    await service.createEntitlementOverride(operator, {
+      customerAccountId: mine.customerAccountId, featureId: included.id, decision: "DISABLE", effectiveFrom: month(1), effectiveTo: month(2), reason,
+    });
+    await expectDecision(included.key, "PLAN", true);
+
+    const disabled = await service.createEntitlementOverride(operator, {
+      customerAccountId: mine.customerAccountId, featureId: included.id, decision: "DISABLE",
+      effectiveFrom: month(-1), effectiveTo: month(2), reason,
+    });
+    await service.createEntitlementOverride(operator, {
+      customerAccountId: mine.customerAccountId, featureId: extra.id, decision: "ENABLE", effectiveFrom: month(-1), reason,
+    });
+    expect(await expectDecision(included.key, "OVERRIDE_DISABLE", false)).toMatchObject({ subscriptionId: null, planVersionId: null });
+    expect(await resolveCustomerEntitlement(org, included.key, month(2))).toMatchObject({ source: "PLAN" });
+    expect(await expectDecision(extra.key, "OVERRIDE_ENABLE", true)).toMatchObject({ subscriptionId: null, planVersionId: null });
+    await expect(requireTenantFeatureEntitlement(org, included.key)).rejects.toThrow();
+    await expect(requireTenantFeatureEntitlement(org, extra.key)).resolves.toMatchObject({ entitled: true });
+    expect(await resolveCustomerEntitlement(otherOrg, extra.key)).toMatchObject({ source: "NONE", entitled: false });
+    expect((await billing(other.customerAccountId)).effectiveModules).toEqual([]);
+    expect((await billing(mine.customerAccountId)).subscription.contractedModules).toEqual([
+      expect.objectContaining({ key: included.key }),
+    ]);
+
+    await service.revokeEntitlementOverride(operator, { overrideId: disabled.id, reason });
+    await expectDecision(included.key, "PLAN", true);
+    await db.$executeRaw`UPDATE "Subscription" SET "status"='SUSPENDED' WHERE "id"=${mine.subscriptionId}::uuid`;
+    await expectDecision(included.key, "NONE", false);
+    await expectDecision(extra.key, "OVERRIDE_ENABLE", true);
+
+    // Seed conflicting decisions recorded at the same timestamp by a bulk import.
+    const tiedDisableId = randomUUID();
+    await db.$executeRaw`
+      INSERT INTO "EntitlementOverride" ("id","customerAccountId","featureId","decision","effectiveFrom","reason","createdByIdentityId","createdByMembershipId","createdAt")
+      VALUES
+      (gen_random_uuid(),${mine.customerAccountId}::uuid,${extra.id}::uuid,'ENABLE',${month(-1)},${reason},${operator.platformIdentityId}::uuid,${operator.platformMembershipId}::uuid,CURRENT_TIMESTAMP),
+      (${tiedDisableId}::uuid,${mine.customerAccountId}::uuid,${extra.id}::uuid,'DISABLE',${month(-1)},${reason},${operator.platformIdentityId}::uuid,${operator.platformMembershipId}::uuid,CURRENT_TIMESTAMP)
+    `;
+    await expectDecision(extra.key, "OVERRIDE_DISABLE", false);
+    await service.revokeEntitlementOverride(operator, { overrideId: tiedDisableId, reason });
+    await expectDecision(extra.key, "OVERRIDE_ENABLE", true);
+  });
+
+  it("registers synthetic sandbox credentials and records tax setup in the connection history", async () => {
+    vi.stubEnv("QBO_SANDBOX_AUTHORIZATION_ENABLED", "true");
+    vi.stubEnv("QBO_SANDBOX_ENCRYPTION_KEY", randomBytes(32).toString("base64"));
+    vi.stubEnv("QBO_SANDBOX_KEY_VERSION", "test-v1");
+    try {
+      const realm = BigInt("0x" + randomUUID().replaceAll("-", "")).toString();
+      const accessToken = randomUUID();
+      const refreshToken = randomUUID();
+      const now = Date.now();
+      const { id } = await registerQuickBooksSandboxConnection(reviewer, realm, {
+        accessToken, refreshToken, accessExpiresAt: new Date(now + 3_600_000),
+        refreshExpiresAt: new Date(now + 86_400_000),
+      });
+      await saveQuickBooksTaxConfiguration(reviewer, { connectionId: id, treatment: "TAX_REVIEW_REQUIRED", reason });
+      const stored = await db.$queryRaw<{ encryptedAccessToken: string; encryptedRefreshToken: string }[]>`
+        SELECT "encryptedAccessToken","encryptedRefreshToken" FROM "CommercialAccountingCredential"
+        WHERE "connectionId"=${id}::uuid
+      `;
+      expect(stored).toHaveLength(1);
+      expect(stored[0].encryptedAccessToken).not.toContain(accessToken);
+      expect(stored[0].encryptedRefreshToken).not.toContain(refreshToken);
+      const response = await readAccountingOperations(req("/accounting/operations?connectionId=" + id, "viewer"));
+      expect(response.status).toBe(200);
+      const serialized = await response.text();
+      for (const token of [accessToken, refreshToken, stored[0].encryptedAccessToken, stored[0].encryptedRefreshToken]) {
+        expect(serialized).not.toContain(token);
+      }
+      const { data: snapshot } = JSON.parse(serialized);
+      expect(snapshot.connection.status).toBe("CREDENTIALS_AVAILABLE");
+      expect(snapshot.events.map((event: AccountingEvent) => event.action).sort()).toEqual([
+        "accounting.connection.registered", "accounting.tax.configured",
+      ]);
+      expect(snapshot.events.every((event: AccountingEvent) =>
+        event.platformIdentityId === reviewer.platformIdentityId && event.actorMembershipId === reviewer.platformMembershipId,
+      )).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("recovers a sandbox lease once and pages attributable accounting history", async () => {
+    const connection = randomUUID();
+    const other = randomUUID();
+    const production = randomUUID();
+    const job = randomUUID();
+    await db.$executeRaw`
+      INSERT INTO "CommercialAccountingConnection" ("id","provider","environment","realmId")
+      VALUES (${connection}::uuid,'QUICKBOOKS_ONLINE','SANDBOX',${connection}),
+        (${other}::uuid,'QUICKBOOKS_ONLINE','SANDBOX',${other}),
+        (${production}::uuid,'QUICKBOOKS_ONLINE','PRODUCTION',${production})
+    `;
+    await db.$executeRaw`
+      INSERT INTO "CommercialAccountingSyncJob" ("id","connectionId","operation","sourceKey","status","leaseExpiresAt","attemptCount")
+      VALUES (${job}::uuid,${connection}::uuid,'CUSTOMER_EXPORT',${job},'PROCESSING',now()-interval '1 hour',1)
+    `;
+    // A timestamp tie spans the page boundary. Connection events historically use the entity ID.
+    await db.$executeRaw`
+      INSERT INTO "PlatformAuditEvent" ("id","action","entityType","entityId","occurredAt","metadata")
+      SELECT gen_random_uuid(),'accounting.connection.registered','CommercialAccountingConnection',${connection}::uuid,
+        '2026-01-01T00:00:00Z', '{}'::jsonb FROM generate_series(1,55)
+    `;
+    await db.$executeRaw`
+      INSERT INTO "PlatformAuditEvent" ("id","action","entityType","entityId","metadata")
+      VALUES (gen_random_uuid(),'accounting.connection.registered','CommercialAccountingConnection',${other}::uuid,
+        jsonb_build_object('connectionId',${connection}::text)),
+        (gen_random_uuid(),'security.synthetic.event','CommercialAccountingConnection',${connection}::uuid,'{}'::jsonb)
+    `;
+    const path = "/accounting/operations";
+    const recover = (actor: string) => recoverAccountingJob(req(path, actor, {
+      connectionId: connection, jobId: job, reason, action: "RECOVER_EXPIRED", confirmed: true,
+    }, "PATCH"));
+    vi.stubEnv("QBO_SANDBOX_AUTHORIZATION_ENABLED", "true");
+    vi.stubEnv("QBO_SANDBOX_REDIRECT_URI", origin + "/oauth");
+    try {
+      expect((await recover("viewer")).status).toBe(403);
+      const attempts = await Promise.all([recover("reviewer"), recover("reviewer")]);
+      expect(attempts.map(response => response.status).sort()).toEqual([200, 409]);
+      const recovered = attempts.find(response => response.status === 200)!;
+      expect(await data(recovered, 200)).toEqual({ id: job, status: "REVIEW_REQUIRED", retryEnabled: false });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+
+    const read = (id: string, actor?: string, cursor?: AccountingEventCursor) => {
+      const params = new URLSearchParams({ connectionId: id });
+      if (cursor) {
+        params.set("before", cursor.occurredAt);
+        params.set("beforeId", cursor.id);
+      }
+      return readAccountingOperations(req(path + "?" + params, actor));
+    };
+    expect((await read(connection)).status).toBe(401);
+    expect((await read(connection, "customer-viewer")).status).toBe(403);
+    expect((await read(production, "viewer")).status).toBe(404);
+    expect((await readAccountingOperations(req(path + "?connectionId=" + connection + "&beforeId=" + job, "viewer"))).status).toBe(422);
+    const overview = await read(connection.toUpperCase(), "viewer");
+    expect(overview.headers.get("Cache-Control")).toBe("private, no-store");
+    const first = await data<{ events: AccountingEvent[]; nextEventCursor: AccountingEventCursor | null; jobs: unknown[] }>(overview, 200);
+    expect(first.jobs).toMatchObject([{ id: job, status: "REVIEW_REQUIRED", attemptCount: 1 }]);
+    expect(first.events).toHaveLength(50);
+    expect(first.events[0]).toMatchObject({
+      action: "accounting.sync.lease.recovered", entityId: job, reason,
+      platformIdentityId: reviewer.platformIdentityId, actorMembershipId: reviewer.platformMembershipId,
+    });
+    if (!first.nextEventCursor) throw new Error("Missing accounting event cursor");
+    const second = await data<{ events: AccountingEvent[]; nextCursor: AccountingEventCursor | null }>(
+      await read(connection, "viewer", first.nextEventCursor), 200,
+    );
+    expect(second.events).toHaveLength(6);
+    expect(second.nextCursor).toBeNull();
+    const registrations = [...first.events.slice(1), ...second.events];
+    expect(new Set(registrations.map(event => event.id)).size).toBe(55);
+    expect(registrations.every(event => event.entityId === connection && event.action === "accounting.connection.registered")).toBe(true);
+    expect((await read(production, "viewer", first.nextEventCursor)).status).toBe(404);
+    expect((await read(connection, "customer-viewer", first.nextEventCursor)).status).toBe(403);
+    const otherPage = await data<{ events: AccountingEvent[] }>(await read(other, "viewer"), 200);
+    expect(otherPage.events).toMatchObject([{ entityId: other }]);
+    expect(otherPage.events).toHaveLength(1);
+  });
+
+  it("requires current evidence, limits each export to one adoption intent, and permits a replacement after withdrawal", async () => {
+    vi.stubEnv("QBO_SANDBOX_AUTHORIZATION_ENABLED", "true");
+    vi.stubEnv("QBO_SANDBOX_REDIRECT_URI", origin + "/oauth");
+    vi.stubEnv("QBO_SANDBOX_ENCRYPTION_KEY", randomBytes(32).toString("base64"));
+    vi.stubEnv("QBO_SANDBOX_KEY_VERSION", "test-v1");
+    try {
+      const { customerAccountId, subscriptionId } = await customer();
+      const invoice = await service.createDraftInvoice(reviewer, { subscriptionId, periodStartsAt: month(-2), reason });
+      await service.transitionInvoice(reviewer, {
+        invoiceId: invoice.id, expectedStatus: "DRAFT", action: "ISSUE",
+        dueAt: new Date(Date.now() + 86400000), reason,
+      });
+      const realm = BigInt("0x" + randomUUID().replaceAll("-", "")).toString();
+      const now = Date.now();
+      const { id: connectionId } = await registerQuickBooksSandboxConnection(reviewer, realm, {
+        accessToken: randomUUID(), refreshToken: randomUUID(),
+        accessExpiresAt: new Date(now + 3_600_000), refreshExpiresAt: new Date(now + 86_400_000),
+      });
+      await saveQuickBooksTaxConfiguration(reviewer, { connectionId, treatment: "NON_TAXABLE_CONFIRMED", reason });
+      await db.$executeRaw`
+        INSERT INTO "CommercialAccountingCustomerMap" ("connectionId","customerAccountId","externalCustomerId")
+        VALUES (${connectionId}::uuid,${customerAccountId}::uuid,'11')
+      `;
+      await db.$executeRaw`
+        INSERT INTO "CommercialAccountingItemMap" ("connectionId","purpose","externalItemId","externalItemName","createdByIdentityId")
+        VALUES (${connectionId}::uuid,'SUBSCRIPTION_SERVICE','22','Synthetic item',${reviewer.platformIdentityId}::uuid)
+      `;
+      await db.$executeRaw`
+        INSERT INTO "CommercialAccountingTaxCodeMap" ("connectionId","externalTaxCodeId","externalTaxCodeName","reason","createdByIdentityId")
+        VALUES (${connectionId}::uuid,'33','Synthetic tax code',${reason},${reviewer.platformIdentityId}::uuid)
+      `;
+      const { id: jobId } = await queueQuickBooksInvoiceExport(reviewer, {
+        connectionId, invoiceId: invoice.id, expectedInvoiceNumber: invoice.invoiceNumber,
+        expectedAmountCents: 50000, expectedCustomerId: "11", expectedItemId: "22", expectedTaxCodeId: "33",
+        taxVerificationReason: reason, approvalReason: reason,
+      });
+      await db.$executeRaw`
+        UPDATE "CommercialAccountingSyncJob" SET "status"='REVIEW_REQUIRED',"attemptCount"=1
+        WHERE "id"=${jobId}::uuid
+      `;
+      const [dates] = await db.$queryRaw<{ issuedAt: Date; dueAt: Date }[]>`
+        SELECT "issuedAt","dueAt" FROM "CommercialInvoice" WHERE "id"=${invoice.id}::uuid
+      `;
+      const providerInvoice = {
+        Id: "44", SyncToken: "1", DocNumber: "TQ-" + invoice.invoiceNumber,
+        CustomerRef: { value: "11" }, CurrencyRef: { value: "USD" },
+        TxnDate: dates.issuedAt.toISOString().slice(0, 10), DueDate: dates.dueAt.toISOString().slice(0, 10),
+        TotalAmt: 500, Balance: 500, TxnTaxDetail: { TotalTax: 0 },
+        Line: [{ Amount: 500, DetailType: "SalesItemLineDetail", SalesItemLineDetail: {
+          ItemRef: { value: "22" }, TaxCodeRef: { value: "33" },
+        } }],
+      };
+      const providerFetch = vi.fn<typeof fetch>();
+      vi.stubGlobal("fetch", providerFetch);
+      const path = "/accounting/operations";
+      const scope = { connectionId, jobId, externalInvoiceId: providerInvoice.Id };
+      const verify = () => recordAccountingDecision(req(path, "reviewer", { ...scope, action: "VERIFY_INVOICE" }));
+      const record = (expectedVersion = "1") => recordAccountingDecision(req(path, "reviewer", {
+        ...scope, expectedVersion, reason, confirmed: true, action: "RECORD_REVIEW",
+      }));
+      const candidate = { Id: providerInvoice.Id, DocNumber: providerInvoice.DocNumber };
+      const serveProvider = ({
+        candidates = [candidate],
+        totalCount = candidates.length,
+        invoiceResponse = providerInvoice,
+        beforeInvoice,
+      }: {
+        candidates?: typeof candidate[];
+        totalCount?: number;
+        invoiceResponse?: typeof providerInvoice & { LinkedTxn?: unknown[] };
+        beforeInvoice?: () => Promise<unknown>;
+      } = {}) => {
+        providerFetch.mockImplementation(async input => {
+          const url = new URL(String(input));
+          expect(url.origin).toBe("https://sandbox-quickbooks.api.intuit.com");
+          if (url.pathname === `/v3/company/${realm}/query`) {
+            expect(url.searchParams.get("query")).toBe(
+              `SELECT * FROM Invoice WHERE DocNumber = '${candidate.DocNumber}' MAXRESULTS 2`,
+            );
+            return Response.json({ QueryResponse: { Invoice: candidates, totalCount } });
+          }
+          expect(url.pathname).toBe(`/v3/company/${realm}/invoice/${candidate.Id}`);
+          await beforeInvoice?.();
+          return Response.json({ Invoice: invoiceResponse });
+        });
+      };
+
+      // A direct invoice read can succeed even though the search is inconclusive.
+      const otherCandidate = { ...candidate, Id: "45" };
+      for (const result of [
+        { candidates: [] },
+        { candidates: [otherCandidate] },
+        { candidates: [candidate, otherCandidate] },
+        { candidates: [candidate], totalCount: 2 },
+      ]) {
+        serveProvider(result);
+        expect(await data(await verify(), 200)).toMatchObject({
+          fieldsMatch: false, blockers: ["UNIQUE_CANDIDATE_NOT_ESTABLISHED"],
+        });
+        expect((await record()).status).toBe(409);
+      }
+
+      serveProvider({ invoiceResponse: { ...providerInvoice, LinkedTxn: [{ TxnId: "55", TxnType: "Payment" }] } });
+      expect(await data(await verify(), 200)).toMatchObject({
+        fieldsMatch: false, blockers: ["EXTERNAL_LINKED_TRANSACTION_REVIEW_REQUIRED"],
+      });
+      expect((await record()).status).toBe(409);
+      const linkedLine = { ...providerInvoice.Line[0], LinkedTxn: [{ TxnId: "55" }] };
+      serveProvider({ invoiceResponse: { ...providerInvoice, Line: [linkedLine] } });
+      expect(await data(await verify(), 200)).toMatchObject({
+        fieldsMatch: false, blockers: ["EXTERNAL_LINKED_TRANSACTION_REVIEW_REQUIRED"],
+      });
+      serveProvider();
+      expect((await record("2")).status).toBe(409);
+      const { id: reviewId } = await data<{ id: string }>(await record(), 201);
+      const recordIntent = (targetReviewId: string) => recordAccountingDecision(req(path, "reviewer", {
+        connectionId, jobId, reviewId: targetReviewId, reason, confirmed: true, action: "RECORD_ADOPTION_INTENT",
+      }));
+      serveProvider({ candidates: [candidate], totalCount: 2 });
+      expect((await recordIntent(reviewId)).status).toBe(409);
+      serveProvider();
+      const { id: authorizationId } = await data<{ id: string }>(await recordIntent(reviewId), 201);
+
+      const laterProviderInvoice = { ...providerInvoice, SyncToken: "2" };
+      serveProvider({ invoiceResponse: laterProviderInvoice });
+      const { id: laterReviewId } = await data<{ id: string }>(await record("2"), 201);
+      const competingIntent = await recordIntent(laterReviewId);
+      expect(competingIntent.status).toBe(409);
+      expect(await competingIntent.json()).toMatchObject({ error: expect.stringContaining("Withdraw the outstanding") });
+
+      // Even a direct database write through another review cannot claim an occupied slot.
+      await expect(db.$executeRaw`
+        INSERT INTO "CommercialAccountingInvoiceAdoptionAuthorization"
+          ("reviewId","authorizedByIdentityId","authorizedByMembershipId","authorizationReason","verifiedAt","decision")
+        VALUES (${laterReviewId}::uuid,${reviewer.platformIdentityId}::uuid,${reviewer.platformMembershipId}::uuid,
+          ${reason},clock_timestamp(),'ADOPTION_INTENT_EXECUTION_DISABLED')
+      `).rejects.toThrow("An outstanding adoption intent already exists");
+
+      const change = {
+        action: "WITHDRAW_ADOPTION_INTENT", connectionId, jobId, reviewId, authorizationId,
+        confirmed: true, reason: "Synthetic provider records are under review",
+      };
+      const withdraw = (actor: string, payload = change, requestOrigin = origin) =>
+        recordAccountingDecision(req(path, actor, payload, "POST", requestOrigin));
+      expect((await withdraw("reviewer", change, "https://unrelated.example")).status).toBe(403);
+      expect((await withdraw("viewer")).status).toBe(403);
+      expect((await withdraw("reviewer", { ...change, connectionId: randomUUID() })).status).toBe(409);
+      expect((await withdraw("reviewer", { ...change, reason: "" })).status).toBe(422);
+      const results = await Promise.all([withdraw("reviewer"), withdraw("reviewer")]);
+      expect(results.map(result => result.status).sort()).toEqual([201, 409]);
+      expect(await data(results.find(result => result.status === 201)!, 201)).toMatchObject({
+        id: authorizationId, withdrawnAt: expect.any(String), adoptionEnabled: false, retryEnabled: false,
+      });
+
+      const { id: replacementId } = await data<{ id: string }>(await recordIntent(laterReviewId), 201);
+      expect(replacementId).not.toBe(authorizationId);
+
+      // Payment posts after the first local read, before the mocked provider returns.
+      serveProvider({
+        beforeInvoice: () => service.recordInvoicePayment(reviewer, {
+          invoiceId: invoice.id, amountCents: 1000, method: "ACH", receivedAt: new Date(),
+          reference: "Synthetic concurrent accounting settlement", reason,
+        }),
+      });
+      const staleReview = await record();
+      expect(staleReview.status).toBe(409);
+      expect(await staleReview.json()).toMatchObject({ error: expect.stringContaining("Local invoice changed") });
+      serveProvider();
+      expect(await data(await verify(), 200)).toMatchObject({
+        fieldsMatch: false, blockers: ["LOCAL_SOURCE_CHANGED"],
+      });
+
+      const snapshot = await data<{ reviews: unknown[]; events: AccountingEvent[]; jobs: unknown[] }>(
+        await readAccountingOperations(req(path + "?connectionId=" + connectionId, "viewer")), 200,
+      );
+      expect(snapshot.reviews).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          id: reviewId, authorizationId, intentRecordedAt: expect.any(String), intentWithdrawnAt: expect.any(String),
+          intentWithdrawnByIdentityId: reviewer.platformIdentityId, intentWithdrawalReason: change.reason,
+        }),
+        expect.objectContaining({ id: laterReviewId, authorizationId: replacementId, intentWithdrawnAt: null }),
+      ]));
+      expect(snapshot.reviews).toHaveLength(2);
+      expect(snapshot.events.filter(event => event.action === "accounting.invoice.recovery.reviewed")).toHaveLength(2);
+      expect(snapshot.events.filter(event => event.action === "accounting.invoice.adoption.intent")).toHaveLength(2);
+      expect(snapshot.events.filter(event => event.action === "accounting.invoice.adoption.intent.withdrawn")).toMatchObject([{
+        entityId: jobId, actorMembershipId: reviewer.platformMembershipId, reason: change.reason,
+      }]);
+      expect(snapshot.jobs).toMatchObject([{ id: jobId, status: "REVIEW_REQUIRED", attemptCount: 1, hasOutstandingIntent: true }]);
+      await expect(executeInvoiceAdoption(reviewer, {
+        connectionId, jobId, reviewId, authorizationId, confirmed: true, reason,
+      })).rejects.toThrow("Invoice adoption execution disabled");
+      expect(await db.$queryRaw`SELECT "invoiceId" FROM "CommercialAccountingInvoiceMap" WHERE "invoiceId"=${invoice.id}::uuid`).toEqual([]);
+      await expect(db.$executeRaw`
+        DELETE FROM "CommercialAccountingInvoiceAdoptionWithdrawal" WHERE "authorizationId"=${authorizationId}::uuid
+      `).rejects.toThrow("Adoption intent withdrawals are immutable");
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("requires independent approval, limits outstanding approvals, and records cancellation in scoped history", async () => {
+    const { params, customerAccountId, subscriptionId } = await customer();
+    const other = await customer();
+    const contract = { requestedAllowance: 15, rateCents: 800, effectiveAt: month(1).toISOString(), expectedLockVersion: 0, reason };
+    const first = await data<{ id: string }>(await propose(req("/amendments", "proposer", contract), params), 201);
+    const second = await data<{ id: string }>(await propose(req("/amendments", "proposer", { ...contract, requestedAllowance: 16 }), params), 201);
+    const approval = { amendmentId: first.id, decision: "APPROVED", reason };
+    expect((await decide(req("/amendments", "proposer", approval, "PATCH"), params)).status).toBe(409);
+    expect((await decide(req("/amendments", "viewer", approval, "PATCH"), params)).status).toBe(403);
+    expect((await cancel(req("/cancel", "reviewer", { amendmentId: first.id, reason }), params)).status).toBe(409);
+
+    const approvals = await Promise.all([first, second].map(item =>
+      decide(req("/amendments", "reviewer", { ...approval, amendmentId: item.id }, "PATCH"), params)));
+    expect(approvals.map(r => r.status).sort()).toEqual([200, 409]);
+    const approved = approvals[0].status === 200 ? first : second;
+    const waiting = approved === first ? second : first;
+    const cancellation = { amendmentId: approved.id, reason };
+    expect((await activate(req("/activate", "reviewer", { amendmentId: approved.id }), params)).status).toBe(409);
+    expect((await cancel(req("/cancel", undefined, cancellation), params)).status).toBe(401);
+    expect((await cancel(req("/cancel", "viewer", cancellation), params)).status).toBe(403);
+    expect((await cancel(req("/cancel", "reviewer", cancellation, "POST", "https://other.example.test"), params)).status).toBe(403);
+    expect((await cancel(req("/cancel", "reviewer", { ...cancellation, reason: " \t\n " }), params)).status).toBe(422);
+    expect((await cancel(req("/cancel", "reviewer", cancellation), other.params)).status).toBe(404);
+    const result = await data<{ status: string; cancelledAt: string }>(await cancel(req("/cancel", "reviewer", cancellation), params), 200);
+    expect(result).toMatchObject({ status: "CANCELLED", cancelledAt: expect.any(String) });
+    expect((await cancel(req("/cancel", "reviewer", cancellation), params)).status).toBe(409);
+    expect((await decide(req("/amendments", "reviewer", { ...approval, amendmentId: waiting.id }, "PATCH"), params)).status).toBe(200);
+
+    const adminRows = await data<Record<string, unknown>[]>(await history(req("/amendments", "viewer"), params), 200);
+    expect(adminRows).toContainEqual(expect.objectContaining({
+      id: approved.id, decision: "APPROVED", cancelledAt: result.cancelledAt,
+      cancellationReason: reason, cancelledByIdentityId: reviewer.platformIdentityId,
+      revisedRecurringCents: approved === first ? 54000 : 54800,
+    }));
+    const [event] = await db.$queryRaw<Record<string, unknown>[]>`
+      SELECT "actorIdentityId","reason","metadata" FROM "PlatformAuditEvent"
+      WHERE "entityId"=${approved.id}::uuid AND "action"='subscription.seat_amendment.cancelled'
+    `;
+    expect(event).toMatchObject({ actorIdentityId: reviewer.platformIdentityId, reason, metadata: { subscriptionId } });
+    const mine = await data<{ amendments: Record<string, unknown>[] }>(await clientSubscription(req("/subscription", customerAccountId)), 200);
+    expect(mine.amendments).toContainEqual(expect.objectContaining({ id: approved.id, cancelledAt: result.cancelledAt }));
+    expect(mine.amendments.find(row => row.id === approved.id)).not.toHaveProperty("cancellationReason");
+    const theirs = await data<{ amendments: unknown[] }>(await clientSubscription(req("/subscription", other.customerAccountId)), 200);
+    expect(theirs.amendments).toEqual([]);
+    await expect(db.$executeRaw`
+      DELETE FROM "SubscriptionSeatAmendmentCancellation" WHERE "amendmentId"=${approved.id}::uuid
+    `).rejects.toThrow("append-only");
+  });
+
+  it("blocks invoice drafting until cancellation and preserves the existing rate afterward", async () => {
+    const { params, subscriptionId } = await customer();
+    const amendmentId = await pastApproval(subscriptionId);
+    const invoice = { subscriptionId, periodStartsAt: month(-1), reason };
+    const preview = (actor: string) => invoiceSchedule(req("/api/platform/subscriptions/billing-schedule", actor), params);
+    expect((await preview("customer-viewer")).status).toBe(403);
+    expect((await preview("")).status).toBe(401);
+    const held = await preview("viewer");
+    expect(held.headers.get("cache-control")).toBe("private, no-store");
+    expect((await data<InvoiceBillingSchedule>(held, 200)).periods.find(period => period.startsAt === month(-1).toISOString()))
+      .toMatchObject({ baseAmountCents: null, blockReason: "Resolve approved seat amendment before drafting this billing period" });
+    await expect(service.createDraftInvoice(reviewer, invoice)).rejects.toThrow("Resolve approved seat amendment");
+    expect((await cancel(req("/cancel", "reviewer", { amendmentId, reason }), params)).status).toBe(200);
+    expect((await activate(req("/activate", "reviewer", { amendmentId }), params)).status).toBe(409);
+    await expect(db.$executeRaw`
+      INSERT INTO "SubscriptionSeatAmendmentActivation" ("amendmentId","actorIdentityId","previousLockVersion","nextLockVersion")
+      VALUES (${amendmentId}::uuid,${reviewer.platformIdentityId}::uuid,0,1)
+    `).rejects.toThrow("not eligible for activation");
+    expect((await data<InvoiceBillingSchedule>(await preview("viewer"), 200)).periods.find(period => period.startsAt === month(-1).toISOString()))
+      .toMatchObject({ baseAmountCents: 50000, blockReason: null });
+    const draft = await service.createDraftInvoice(reviewer, invoice);
+    const [stored] = await db.$queryRaw<Record<string, unknown>[]>`
+      SELECT "baseAmountCents" FROM "CommercialInvoice" WHERE "id"=${draft.id}::uuid
+    `;
+    expect(stored.baseAmountCents).toBe(50000);
+  });
+
+  it("commits exactly one terminal event and keeps contract effects consistent during a race", async () => {
+    const { params, subscriptionId } = await customer();
+    const amendmentId = await pastApproval(subscriptionId);
+    const [activation, cancellation] = await Promise.all([
+      activate(req("/activate", "reviewer", { amendmentId }), params),
+      cancel(req("/cancel", "reviewer", { amendmentId, reason }), params),
+    ]);
+    expect([activation.status, cancellation.status].sort()).toEqual([200, 409]);
+    const activated = activation.status === 200;
+    const [state] = await db.$queryRaw<Record<string, unknown>[]>`
+      SELECT s."lockVersion", s."contractIncludedFullUsers", s."contractBaseAmountCents",
+        EXISTS (SELECT 1 FROM "SubscriptionSeatAmendmentActivation" WHERE "amendmentId"=${amendmentId}::uuid) AS activated,
+        EXISTS (SELECT 1 FROM "SubscriptionSeatAmendmentCancellation" WHERE "amendmentId"=${amendmentId}::uuid) AS cancelled
+      FROM "Subscription" s WHERE s."id"=${subscriptionId}::uuid
+    `;
+    expect(state).toEqual({
+      activated, cancelled: !activated, lockVersion: activated ? 1 : 0,
+      contractIncludedFullUsers: activated ? 15 : null, contractBaseAmountCents: activated ? 54000 : null,
+    });
+  });
+
+  it("blocks activation on an affected invoice, allows it after voiding, and prices each period from its snapshot", async () => {
+    const { params, subscriptionId } = await customer();
+    const affectedDraft = await service.createDraftInvoice(reviewer, { subscriptionId, periodStartsAt: month(-1), reason });
+    const amendmentId = await pastApproval(subscriptionId);
+    const action = () => activate(req("/activate", "reviewer", { amendmentId }), params);
+    await expect(db.$executeRaw`
+      UPDATE "Subscription" SET "contractIncludedFullUsers"=30 WHERE "id"=${subscriptionId}::uuid
+    `).rejects.toThrow("contracted commercial terms are immutable");
+    expect((await action()).status).toBe(409);
+    await service.transitionInvoice(reviewer, { invoiceId: affectedDraft.id, action: "VOID", expectedStatus: "DRAFT", reason });
+    expect((await action()).status).toBe(200);
+    expect(await data<{status: string}>(await action(), 200)).toMatchObject({ status: "ALREADY_ACTIVATED" });
+    expect((await cancel(req("/cancel", "reviewer", { amendmentId, reason }), params)).status).toBe(409);
+    await expect(db.$executeRaw`
+      INSERT INTO "SubscriptionSeatAmendmentCancellation" ("amendmentId","actorIdentityId","reason")
+      VALUES (${amendmentId}::uuid,${reviewer.platformIdentityId}::uuid,${reason})
+    `).rejects.toThrow("not eligible for cancellation");
+    const schedule = await data<InvoiceBillingSchedule>(
+      await invoiceSchedule(req("/api/platform/subscriptions/billing-schedule", "viewer"), params), 200,
+    );
+    expect(schedule.periods).toEqual(expect.arrayContaining([
+      expect.objectContaining({ startsAt: month(-2).toISOString(), baseAmountCents: 50000, blockReason: null }),
+      expect.objectContaining({ startsAt: month(-1).toISOString(), invoices: [
+        expect.objectContaining({ id: affectedDraft.id, status: "VOIDED", baseAmountCents: 50000 }),
+      ] }),
+      expect.objectContaining({ startsAt: month(0).toISOString(), baseAmountCents: 54000, blockReason: null }),
+    ]));
+    const newPeriod = { subscriptionId, periodStartsAt: month(0).toISOString(), reason };
+    const draftAt = (baseAmountCents: number) => postDraftInvoice(req("/api/platform/invoices", "reviewer", {
+      ...newPeriod, expectedPrice: { currency: "USD", baseAmountCents },
+    }));
+    const stalePrice = await draftAt(50000);
+    expect(stalePrice.status).toBe(409);
+    expect(await stalePrice.json()).toMatchObject({ error: expect.stringContaining("price changed") });
+    const after = await data<{ id: string }>(await draftAt(54000), 201);
+    const before = await service.createDraftInvoice(reviewer, { subscriptionId, periodStartsAt: month(-2), reason });
+    const invoices = await db.$queryRaw<Record<string, unknown>[]>`
+      SELECT "id","status","baseAmountCents" FROM "CommercialInvoice"
+      WHERE "subscriptionId"=${subscriptionId}::uuid ORDER BY "periodStartsAt"
+    `;
+    expect(invoices).toEqual([
+      { id: before.id, status: "DRAFT", baseAmountCents: 50000 },
+      { id: affectedDraft.id, status: "VOIDED", baseAmountCents: 50000 },
+      { id: after.id, status: "DRAFT", baseAmountCents: 54000 },
+    ]);
+  });
+
+  it("serializes user creation and rolls back every change in an over-capacity bulk classification", async () => {
+    const { customerAccountId } = await customer(2);
+    const { organizationId } = labActors.get(customerAccountId)!;
+    const commands = await Promise.all(["First", "Second"].map(firstName => administer(req("/admin/commands", customerAccountId, {
+      operation: "CREATE_USER", email: `${randomUUID()}@example.invalid`, firstName, lastName: "Synthetic", temporaryPassword: randomUUID(),
+    }))));
+    expect(commands.map(r => r.status).sort()).toEqual([201, 409]);
+    expect(await db.user.count({ where: { organizationId } })).toBe(2);
+    await db.user.update({ where: { id: labActors.get(customerAccountId)!.userId }, data: { status: "INACTIVE" } });
+
+    const candidates = await Promise.all(["One", "Two"].map(firstName => db.user.create({
+      data: { organizationId, firstName, lastName: "Synthetic", email: `${randomUUID()}@example.invalid`, status: "ACTIVE" },
+    })));
+    const ids = candidates.map(user => user.id);
+    await db.$executeRaw`UPDATE "User" SET "commercialLicenseClass"='NON_BILLABLE' WHERE "id"=ANY(${ids}::uuid[])`;
+    const response = await bulkClassify(req("/licenses/bulk", "reviewer", {
+      users: ids.map(userId => ({ userId, expectedClass: "NON_BILLABLE" })), nextClass: "FULL", reason,
+    }, "PATCH"), { params: Promise.resolve({ customerAccountId }) });
+    expect(response.status).toBe(409);
+    const classifications = await db.$queryRaw<Array<{ commercialLicenseClass: string }>>`
+      SELECT "commercialLicenseClass" FROM "User" WHERE "id"=ANY(${ids}::uuid[])
+    `;
+    expect(classifications.map(user => user.commercialLicenseClass)).toEqual(["NON_BILLABLE", "NON_BILLABLE"]);
+    const [audit] = await db.$queryRaw<Array<{ count: number }>>`
+      SELECT COUNT(*)::int AS count FROM "CommercialUserLicenseChange" WHERE "userId"=ANY(${ids}::uuid[])
+    `;
+    expect(audit.count).toBe(0);
+  });
+
+  it("redeems administrator enrollments for separate laboratories concurrently", async () => {
+    const accounts = new CustomerAccountService();
+    const customers = [];
+    for (const label of ["One", "Two"]) {
+      const code = `uat-${randomUUID()}`;
+      const email = `${code}@example.invalid`;
+      const account = await accounts.create(reviewer, {
+        accountCode: code, legalName: `Synthetic lab ${label}`, displayName: `Synthetic lab ${label}`, reason,
+      });
+      const onboarding = await accounts.transitionStatus(reviewer, {
+        customerAccountId: account.id, expectedLockVersion: account.lockVersion, toStatus: "ONBOARDING", reason,
+      });
+      const linked = await accounts.provisionInactiveOrganization(reviewer, {
+        customerAccountId: account.id, expectedLockVersion: onboarding.lockVersion, loginCode: code, reason,
+      });
+      const enrollment = await issueAdministratorEnrollment(reviewer, {
+        customerAccountId: account.id, expectedLockVersion: linked.lockVersion, email, firstName: "Synthetic",
+        lastName: label, reason, replaceOutstanding: false, expectedInvitationId: null,
+      });
+      if (!linked.organizationId) throw new Error("Synthetic laboratory was not provisioned");
+      customers.push({ organizationId: linked.organizationId, email, token: enrollment.token });
+    }
+    expect(await Promise.all(customers.map(({ token }) => redeemAdministratorEnrollment(token, randomUUID())))).toEqual([true, true]);
+    for (const { organizationId, email, token } of customers) {
+      expect(await db.user.count({ where: { organizationId } })).toBe(1);
+      const administrator = await db.user.findUniqueOrThrow({
+        where: { organizationId_email: { organizationId, email } },
+        include: { roles: { include: { role: { include: { permissions: { include: { permission: true } } } } } } },
+      });
+      expect(administrator.roles.flatMap(assignment => assignment.role.permissions.map(grant => grant.permission.key)))
+        .toContain("administration.manage");
+      expect(await redeemAdministratorEnrollment(token, randomUUID())).toBe(false);
+      expect(await db.credential.count({ where: { organizationId, userId: administrator.id } })).toBe(1);
+      expect(await db.auditEvent.count({
+        where: { organizationId, entityId: administrator.id, action: "BOOTSTRAP_ADMIN_CREATED" },
+      })).toBe(1);
+    }
+  });
+
+  it("manages laboratory access with audit, session revocation and shared full-user capacity", async () => {
+    const { customerAccountId } = await customer(2);
+    const { organizationId, userId: adminId } = labActors.get(customerAccountId)!;
+    const { loginCode } = await db.organization.findUniqueOrThrow({ where: { id: organizationId } });
+    const permission = await administrationPermission();
+    const adminAssignment = await db.userRole.findFirstOrThrow({ where: { organizationId, userId: adminId } });
+    const targetEmail = `${randomUUID()}@example.invalid`;
+    const password = randomUUID();
+    const create = (email: string) => administer(req("/admin/commands", customerAccountId, {
+      operation: "CREATE_USER", email, firstName: "Synthetic", lastName: "Analyst", temporaryPassword: password,
+    }));
+    const { entityId: userId } = await data<{ entityId: string }>(await create(targetEmail), 201);
+    // Prior accounts can have no explicit classification.
+    await db.$executeRaw`UPDATE "User" SET "commercialLicenseClass"=NULL WHERE "id"=${userId}::uuid`;
+    const change = (targetId: string, status: "ACTIVE" | "INACTIVE", note = reason) =>
+      administer(req("/admin/commands", customerAccountId, { operation: "SET_USER_ACCESS_STATUS", userId: targetId, status, reason: note }));
+
+    expect((await change(userId, "INACTIVE")).status).toBe(403); // Missing persisted grant.
+    await db.rolePermission.create({ data: { roleId: adminAssignment.roleId, permissionId: permission.id } });
+    expect((await change(adminId, "INACTIVE")).status).toBe(409);
+    expect((await change(userId, "INACTIVE", "  ")).status).toBe(400);
+    const otherCustomer = await customer();
+    expect((await change(labActors.get(otherCustomer.customerAccountId)!.userId, "INACTIVE")).status).toBe(403);
+
+    const original = await login({ organizationCode: loginCode, email: targetEmail, password });
+    const { authenticateRequest: authenticateSession } = await vi.importActual<typeof import("@/lib/security/authenticated-request")>("@/lib/security/authenticated-request");
+    const sessionRequest = (token: string) => new NextRequest(origin + "/admin", { headers: { cookie: `qms_session=${token}` } });
+    await expect(authenticateSession(sessionRequest(original.token!))).resolves.toMatchObject({ userId });
+    const openChallenge = await db.pendingMfaChallenge.create({ data: {
+      organizationId, userId, tokenHash: randomUUID(), expiresAt: new Date(Date.now() + 60_000),
+    } });
+    const resetToken = await db.passwordResetToken.create({ data: {
+      organizationId, userId, tokenHash: randomUUID(), expiresAt: new Date(Date.now() + 60_000), credentialVersion: 1,
+    } });
+    expect((await change(userId, "INACTIVE")).status).toBe(201);
+    expect((await change(userId, "INACTIVE")).status).toBe(409);
+    await expect(login({ organizationCode: loginCode, email: targetEmail, password })).rejects.toBeInstanceOf(LoginRejectedError);
+    expect((await db.pendingMfaChallenge.findUniqueOrThrow({ where: { id: openChallenge.id } })).consumedAt).toBeInstanceOf(Date);
+    expect((await db.passwordResetToken.findUniqueOrThrow({ where: { id: resetToken.id } })).consumedAt).toBeInstanceOf(Date);
+
+    const replacement = await create(`${randomUUID()}@example.invalid`);
+    const { entityId: replacementId } = await data<{ entityId: string }>(replacement, 201);
+    const overCapacity = await change(userId, "ACTIVE");
+    expect(overCapacity.status).toBe(409);
+    await expect(overCapacity.json()).resolves.toMatchObject({ error: expect.stringContaining("full-user seat") });
+    expect((await change(replacementId, "INACTIVE")).status).toBe(201);
+    const outcomes = await Promise.all([change(userId, "ACTIVE"), change(replacementId, "ACTIVE")]);
+    expect(outcomes.map(response => response.status).sort()).toEqual([201, 409]);
+    if (outcomes[0].status !== 201) {
+      expect((await change(replacementId, "INACTIVE")).status).toBe(201);
+      expect((await change(userId, "ACTIVE")).status).toBe(201);
+    }
+    await expect(authenticateSession(sessionRequest(original.token!))).rejects.toBeInstanceOf(AuthenticationRequiredError);
+    const fresh = await login({ organizationCode: loginCode, email: targetEmail, password });
+    await expect(authenticateSession(sessionRequest(fresh.token!))).resolves.toMatchObject({ userId });
+    const list = await data<{ users: Array<{ id: string; status: string; canChangeAccess: boolean }> }>(
+      await readAdministration(req("/admin", customerAccountId)), 200,
+    );
+    expect(list.users).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: adminId, canChangeAccess: false }),
+      expect.objectContaining({ id: userId, status: "ACTIVE", canChangeAccess: true }),
+    ]));
+    const events = await db.auditEvent.findMany({ where: { organizationId, entityId: userId, action: "SET_USER_ACCESS_STATUS" } });
+    expect(events).toHaveLength(2);
+    expect(events).toEqual(expect.arrayContaining([
+      expect.objectContaining({ actorUserId: adminId, metadata: expect.objectContaining({ priorStatus: "ACTIVE", status: "INACTIVE", reason, sessionsRevoked: 1 }) }),
+      expect.objectContaining({ actorUserId: adminId, metadata: expect.objectContaining({ priorStatus: "INACTIVE", status: "ACTIVE", reason }) }),
+    ]));
+  });
+
+  it("uses the limited-user allowance and keeps platform accounts protected", async () => {
+    const { customerAccountId, subscriptionId } = await customer(1);
+    const { organizationId, userId } = labActors.get(customerAccountId)!;
+    const permission = await administrationPermission();
+    const assignment = await db.userRole.findFirstOrThrow({ where: { organizationId, userId } });
+    await db.rolePermission.create({ data: { roleId: assignment.roleId, permissionId: permission.id } });
+    const limited = await db.user.create({ data: { organizationId, email: `${randomUUID()}@example.invalid`, firstName: "Limited", lastName: "Synthetic", status: "INACTIVE" } });
+    const platform = await db.user.create({ data: { organizationId, email: `${randomUUID()}@example.invalid`, firstName: "Platform", lastName: "Synthetic" } });
+    await db.$executeRaw`UPDATE "User" SET "commercialLicenseClass"='LIMITED' WHERE "id"=${limited.id}::uuid`;
+    await db.$executeRaw`INSERT INTO "PlatformIdentity" ("id","sourceUserId","status","updatedAt") VALUES (${randomUUID()}::uuid,${platform.id}::uuid,'ACTIVE',now())`;
+    const change = (targetId: string, status: "ACTIVE" | "INACTIVE") => administer(req("/admin/commands", customerAccountId, {
+      operation: "SET_USER_ACCESS_STATUS", userId: targetId, status, reason,
+    }));
+    expect((await change(platform.id, "INACTIVE")).status).toBe(403);
+    const denied = await change(limited.id, "ACTIVE");
+    expect(denied.status).toBe(409);
+    await expect(denied.json()).resolves.toMatchObject({ error: expect.stringContaining("limited-user seat") });
+    await db.$executeRaw`UPDATE "Subscription" SET "contractIncludedLimitedUsers"=1 WHERE "id"=${subscriptionId}::uuid`;
+    expect((await change(limited.id, "ACTIVE")).status).toBe(201);
+  });
+
+  it("reserves the last active site for one concurrent request and reflects an approved allowance change", async () => {
+    const { customerAccountId, params } = await customer(10, { includedSites: 1 });
+    const { organizationId } = labActors.get(customerAccountId)!;
+    await db.site.create({ data: { organizationId, name: "Historical inactive site", active: false } });
+    const createSite = (name: string) => administer(req("/admin/commands", customerAccountId, { operation: "CREATE_SITE", name }));
+    const responses = await Promise.all([createSite("Primary lab"), createSite("Second lab")]);
+    expect(responses.map(response => response.status).sort()).toEqual([201, 409]);
+    await expect(responses.find(response => response.status === 409)!.json()).resolves.toMatchObject({
+      error: expect.stringContaining("Site allowance reached"),
+    });
+    expect(await db.site.count({ where: { organizationId, active: true } })).toBe(1);
+    expect(await db.auditEvent.count({ where: { organizationId, action: "CREATE_SITE" } })).toBe(1);
+
+    const admin = await data<{ siteAllowance: unknown; sites: Array<{ active: boolean }> }>(
+      await readAdministration(req("/admin", customerAccountId)), 200,
+    );
+    expect(admin.siteAllowance).toEqual({ status: "LIMITED", allowance: 1 });
+    expect(admin.sites.filter(site => site.active)).toHaveLength(1);
+    const billing = await data<{ usage: unknown }>(await clientSubscription(req("/subscription", customerAccountId)), 200);
+    expect(billing.usage).toMatchObject({ activeSites: 1, siteCapacity: 1 });
+
+    const change = await updateCapacity(req("/capacity", "reviewer", {
+      includedSites: 2, includedLimitedUsers: null, expectedLockVersion: 0, reason,
+    }, "PATCH"), params);
+    expect(change.status).toBe(200);
+    expect((await createSite("Additional lab")).status).toBe(201);
+    expect(await db.site.count({ where: { organizationId, active: true } })).toBe(2);
+  });
+
+  it("allows baseline setup and distinguishes an unset commercial allowance from zero", async () => {
+    const legacy = randomUUID();
+    const organization = await db.organization.create({
+      data: { loginCode: `uat-${legacy}`, legalName: "Synthetic internal lab", displayName: "Synthetic internal lab" },
+    });
+    const user = await db.user.create({ data: {
+      organizationId: organization.id, email: `${legacy}@example.invalid`, firstName: "Site", lastName: "Administrator", status: "ACTIVE",
+    } });
+    labActors.set(legacy, { organizationId: organization.id, userId: user.id });
+    const onboarding = await customer(10, { onboarding: true });
+    const missing = await customer();
+    const zero = await customer(10, { includedSites: 0 });
+    const createSite = (actor?: string) => administer(req("/admin/commands", actor, { operation: "CREATE_SITE", name: "Synthetic site" }));
+    expect((await createSite()).status).toBe(401);
+    expect((await createSite(legacy)).status).toBe(201);
+    expect((await createSite(onboarding.customerAccountId)).status).toBe(201);
+    const noAllowance = await createSite(missing.customerAccountId);
+    expect(noAllowance.status).toBe(409);
+    await expect(noAllowance.json()).resolves.toMatchObject({ error: expect.stringContaining("Site allowance is unavailable") });
+    const zeroAllowance = await createSite(zero.customerAccountId);
+    expect(zeroAllowance.status).toBe(409);
+    await expect(zeroAllowance.json()).resolves.toMatchObject({ error: expect.stringContaining("Site allowance reached") });
+  });
+
+  it("preserves a pending contract when activation would exceed the full-user allowance", async () => {
+    const { customerAccountId, subscriptionId, planVersionId, params } = await customer(0);
+    await db.$executeRaw`UPDATE "Subscription" SET "status" = 'PENDING' WHERE "id" = ${subscriptionId}::uuid`;
+    const actor = labActors.get(customerAccountId)!;
+    await db.user.update({ where: { id: actor.userId }, data: { status: "LOCKED" } });
+
+    const activateContract = (expectedLockVersion: number) => changeSubscriptionStatus(req("/subscription", "reviewer", {
+      toStatus: "ACTIVE", expectedLockVersion, reason,
+    }, "PATCH"), params);
+    const denied = await activateContract(0);
+    expect(denied.status).toBe(409);
+    await expect(denied.json()).resolves.toMatchObject({ error: expect.stringContaining("below the laboratory's occupied seats") });
+    const [stored] = await db.$queryRaw<Array<{ status: string; lockVersion: number }>>`
+      SELECT "status"::text, "lockVersion" FROM "Subscription" WHERE "id" = ${subscriptionId}::uuid
+    `;
+    expect(stored).toEqual({ status: "PENDING", lockVersion: 0 });
+    const [audit] = await db.$queryRaw<Array<{ count: number }>>`
+      SELECT COUNT(*)::int AS count FROM "PlatformAuditEvent" WHERE "entityId" = ${subscriptionId}::uuid
+    `;
+    expect(audit.count).toBe(0);
+
+    const view = await data<{ effectiveFullUsers: number; includedFullUsers: number | null }>(
+      await readCapacity(req("/capacity", "reviewer"), params), 200,
+    );
+    expect(view).toMatchObject({ effectiveFullUsers: 0, includedFullUsers: null });
+    const directEdit = await updateCapacity(req("/capacity", "reviewer", {
+      includedSites: null, includedLimitedUsers: null, includedFullUsers: 1, expectedLockVersion: 0, reason,
+    }, "PATCH"), params);
+    expect(directEdit.status).toBe(409);
+    await expect(directEdit.json()).resolves.toMatchObject({ error: expect.stringContaining("Replace the pending subscription") });
+
+    await service.transitionSubscription(reviewer, { subscriptionId, toStatus: "CANCELLED", expectedLockVersion: 0, reason });
+    const replacement = await service.createSubscription(reviewer, {
+      customerAccountId, planVersionId, startsAt: month(-1), contractIncludedFullUsers: 1, reason,
+    });
+    expect(await service.transitionSubscription(reviewer, {
+      subscriptionId: replacement.id, toStatus: "ACTIVE", expectedLockVersion: replacement.lockVersion, reason,
+    })).toMatchObject({ status: "ACTIVE" });
+  });
+
+  it("stages the first administrator and holds laboratory activation until the subscription covers the seat", async () => {
+    const { planVersionId } = await customer(0);
+    const accounts = new CustomerAccountService();
+    const code = `uat-${randomUUID()}`;
+    const prospect = await accounts.create(reviewer, {
+      accountCode: code, legalName: "Synthetic onboarding site", displayName: "Synthetic onboarding site", reason,
+    });
+    const onboarding = await accounts.transitionStatus(reviewer, {
+      customerAccountId: prospect.id, expectedLockVersion: prospect.lockVersion, toStatus: "ONBOARDING", reason,
+    });
+    const linked = await accounts.provisionInactiveOrganization(reviewer, {
+      customerAccountId: onboarding.id, expectedLockVersion: onboarding.lockVersion, loginCode: code, reason,
+    });
+    if (!linked.organizationId) throw new Error("Synthetic laboratory was not provisioned");
+    const contract = await service.createSubscription(reviewer, {
+      customerAccountId: linked.id, planVersionId, startsAt: month(-1), reason,
+    });
+    const active = await service.transitionSubscription(reviewer, {
+      subscriptionId: contract.id, toStatus: "ACTIVE", expectedLockVersion: contract.lockVersion, reason,
+    });
+    const email = `${code}@example.invalid`;
+    const invitation = await issueAdministratorEnrollment(reviewer, {
+      customerAccountId: linked.id, expectedLockVersion: linked.lockVersion, email, firstName: "Synthetic",
+      lastName: "Administrator", reason, replaceOutstanding: false, expectedInvitationId: null,
+    });
+    expect(await redeemAdministratorEnrollment(invitation.token, randomUUID())).toBe(true);
+    const [administrator] = await db.$queryRaw<Array<{ licenseClass: string }>>`
+      SELECT "commercialLicenseClass" AS "licenseClass" FROM "User"
+      WHERE "organizationId" = ${linked.organizationId}::uuid AND "email" = ${email}
+    `;
+    expect(administrator.licenseClass).toBe("FULL");
+
+    const onboardingParams = { params: Promise.resolve({ customerAccountId: linked.id }) };
+    const progress = (actor: string) => getOnboarding(req("/onboarding", actor), onboardingParams)
+      .then(response => data<Record<string, unknown>>(response, 200));
+    expect(await progress("reviewer")).toMatchObject({
+      subscription: "ACTIVE", fullUserCapacity: { occupied: 1, allowance: 0 }, laboratoryActive: false,
+    });
+    expect(await progress("customer-viewer")).toMatchObject({ subscription: null, fullUserCapacity: null });
+    const activateLaboratory = () => changeCustomerStatus(req("/status", "reviewer", {
+      toStatus: "ACTIVE", activateOrganization: true, expectedLockVersion: linked.lockVersion, reason,
+    }), { params: Promise.resolve({ customerAccountId: linked.id }) });
+    const blocked = await activateLaboratory();
+    expect(blocked.status).toBe(409);
+    await expect(blocked.json()).resolves.toMatchObject({ error: expect.stringContaining("allowance that covers") });
+    expect(await db.organization.findUniqueOrThrow({ where: { id: linked.organizationId } })).toMatchObject({ active: false });
+
+    await service.transitionSubscription(reviewer, {
+      subscriptionId: active.id, toStatus: "CANCELLED", expectedLockVersion: active.lockVersion, reason,
+    });
+    const replacement = await service.createSubscription(reviewer, {
+      customerAccountId: linked.id, planVersionId, startsAt: month(-1), contractIncludedFullUsers: 1, reason,
+    });
+    await service.transitionSubscription(reviewer, {
+      subscriptionId: replacement.id, toStatus: "ACTIVE", expectedLockVersion: replacement.lockVersion, reason,
+    });
+    expect(await data<{ status: string }>(await activateLaboratory(), 200)).toMatchObject({ status: "ACTIVE" });
+    expect(await db.organization.findUniqueOrThrow({ where: { id: linked.organizationId } })).toMatchObject({ active: true });
+    expect(await progress("reviewer")).toMatchObject({
+      subscription: "ACTIVE", fullUserCapacity: { occupied: 1, allowance: 1 }, laboratoryActive: true,
+    });
+    const suspended = await service.transitionSubscription(reviewer, {
+      subscriptionId: replacement.id, toStatus: "SUSPENDED", expectedLockVersion: replacement.lockVersion + 1, reason,
+    });
+    expect(suspended.status).toBe("SUSPENDED");
+    expect(await progress("reviewer")).toMatchObject({ subscription: "SUSPENDED", fullUserCapacity: null });
+
+  });
+
+  it("exports a complete statement period with an audit record and keeps page downloads available", async () => {
+    const { customerAccountId, subscriptionId } = await customer();
+    const other = await customer();
+    const actor = labActors.get(customerAccountId)!;
+    const invoice = await service.createDraftInvoice(reviewer, { subscriptionId, periodStartsAt: month(-2), reason });
+    const issuedAt = new Date();
+    const today = issuedAt.toISOString().slice(0, 10);
+    await service.transitionInvoice(reviewer, {
+      invoiceId: invoice.id, action: "ISSUE", expectedStatus: "DRAFT", dueAt: new Date(issuedAt.getTime() + 864000000), reason,
+    });
+    await db.$executeRaw`
+      INSERT INTO "CommercialPayment" ("invoiceId","amountCents","receivedAt","method","reference","reason","createdByIdentityId")
+      SELECT ${invoice.id}::uuid,1,${issuedAt},'ACH','statement-'||series,${reason},${reviewer.platformIdentityId}::uuid
+      FROM generate_series(1, 105) AS series
+    `;
+    const paymentFilters = `kind=PAYMENTS&number=${invoice.invoiceNumber}&start=${today}&end=${today}`;
+    const history = await data<{ rows: unknown[]; hasMore: boolean }>(
+      await clientHistory(req("/history?" + paymentFilters, customerAccountId)), 200,
+    );
+    expect(history.rows).toHaveLength(50);
+    expect(history.hasMore).toBe(true);
+    const historyPath = "/history/export?" + paymentFilters;
+    const historyExport = await exportBillingHistory(req(historyPath, customerAccountId));
+    expect(historyExport.status).toBe(200);
+    expect(historyExport.headers.get("cache-control")).toBe("private, no-store");
+    expect(historyExport.headers.get("content-disposition")).toContain("trace-qms-billing-payments.csv");
+    const historyCsv = await historyExport.text();
+    expect(historyCsv.trimEnd().split("\r\n")).toHaveLength(106);
+    expect(historyCsv.match(/"ACH"/g)).toHaveLength(105);
+    expect(historyCsv).not.toContain("statement-1");
+    expect((await exportBillingHistory(req(historyPath))).status).toBe(401);
+    expect((await exportBillingHistory(req(historyPath + "&page=2", customerAccountId))).status).toBe(400);
+    const otherExport = await exportBillingHistory(req(historyPath, other.customerAccountId));
+    expect(otherExport.status).toBe(200);
+    expect((await otherExport.text()).trimEnd().split("\r\n")).toHaveLength(1);
+    expect(await db.auditEvent.findMany({
+      where: { organizationId: actor.organizationId, action: "BILLING_HISTORY_EXPORTED_CSV" },
+    })).toMatchObject([{
+      actorUserId: actor.userId, entityId: customerAccountId,
+      metadata: { filters: { kind: "PAYMENTS", number: invoice.invoiceNumber, start: today, end: today }, rowCount: 105 },
+    }]);
+
+    const path = `/download?kind=statement&start=${today}&end=${today}`;
+    const period = await download(req(path + "&scope=period", customerAccountId));
+    expect(period.status).toBe(200);
+    expect(period.headers.get("cache-control")).toBe("private, no-store");
+    expect(period.headers.get("content-disposition")).toBe(`attachment; filename="trace-qms-statement-${today}-to-${today}.csv"`);
+    const csv = await period.text();
+    expect(csv).toContain('"Transactions","106"');
+    expect(csv).toContain('"USD","0","49895","49895"');
+    expect(csv.match(/"PAYMENT","-1"/g)).toHaveLength(105);
+    expect(csv).toContain('"USD","INVOICE_ISSUED","50000"');
+    const page = await download(req(path + "&page=2", customerAccountId));
+    expect(page.status).toBe(200);
+    const pageCsv = await page.text();
+    expect(pageCsv).toContain('"Page","2","More pages","No"');
+    expect(pageCsv.match(/"PAYMENT"|"INVOICE_ISSUED"/g)).toHaveLength(6);
+    expect((await download(req(path + "&scope=period", undefined))).status).toBe(401);
+    expect((await download(req(path + "&scope=period&format=pdf", customerAccountId))).status).toBe(400);
+    expect((await download(req(path + "&scope=period&page=2", customerAccountId))).status).toBe(400);
+    const otherPeriod = await download(req(path + "&scope=period", other.customerAccountId));
+    expect(otherPeriod.status).toBe(200);
+    expect(await otherPeriod.text()).toContain('"Transactions","0"');
+    const audit = await db.auditEvent.findMany({
+      where: { organizationId: actor.organizationId, action: "BILLING_STATEMENT_EXPORTED_CSV" },
+    });
+    expect(audit).toMatchObject([{
+      actorUserId: actor.userId, entityId: customerAccountId, metadata: { start: today, end: today, transactionCount: 106 },
+    }]);
+    expect((await statementPreview(req(`/statement?start=${today}&end=${today}`, customerAccountId))).status).toBe(200);
+    expect(await db.auditEvent.findMany({
+      where: { organizationId: actor.organizationId, action: "BILLING_DOCUMENT_EXPORTED" },
+    })).toMatchObject([{
+      actorUserId: actor.userId, entityId: customerAccountId,
+      metadata: { kind: "statement", scope: "page", format: "csv", start: today, end: today, page: 2, transactionCount: 6 },
+    }]);
+  });
+
+  it("lets platform billing readers preview and export the selected customer's statement with an export audit", async () => {
+    const { customerAccountId, subscriptionId } = await customer();
+    const other = await customer();
+    const invoice = await service.createDraftInvoice(reviewer, { subscriptionId, periodStartsAt: month(-2), reason });
+    const now = new Date();
+    const today = now.toISOString().slice(0, 10);
+    await service.transitionInvoice(reviewer, {
+      invoiceId: invoice.id, action: "ISSUE", expectedStatus: "DRAFT", dueAt: new Date(now.getTime() + 864000000), reason,
+    });
+    await service.createDraftInvoice(reviewer, { subscriptionId, periodStartsAt: month(-1), reason });
+
+    const range = `start=${today}&end=${today}`;
+    const statement = (actor = "viewer", query = range, id = customerAccountId) => platformStatement(
+      req(`/api/platform/customers/${id}/billing-statement?${query}`, actor),
+      { params: Promise.resolve({ customerAccountId: id }) },
+    );
+    const preview = await statement();
+    expect(preview.status).toBe(200);
+    expect(preview.headers.get("cache-control")).toBe("private, no-store");
+    const { data: platform, currencies } = await preview.json();
+    const client = await data(await statementPreview(req("/statement?" + range, customerAccountId)), 200);
+    expect(platform).toEqual({ ...(client as object), generatedAt: expect.any(String) });
+    expect(platform.transactions).toHaveLength(1);
+    expect(platform.transactions[0]).toMatchObject({ invoiceId: invoice.id, kind: "INVOICE_ISSUED" });
+    const invoiceRegister = (id: string, actor = "viewer") => platformInvoiceRegister(req(
+      `/api/platform/invoices?customerAccountId=${id}&invoiceId=${platform.transactions[0].invoiceId}`, actor,
+    ));
+    expect(await data(await invoiceRegister(customerAccountId), 200)).toMatchObject([{ id: invoice.id, status: "ISSUED" }]);
+    expect(await data(await invoiceRegister(other.customerAccountId), 200)).toEqual([]);
+    expect((await invoiceRegister(customerAccountId, "customer-viewer")).status).toBe(403);
+    expect(currencies).toEqual(["USD"]);
+    expect(await data(await statement("viewer", range, other.customerAccountId), 200)).toMatchObject({ transactions: [], currencyTotals: [] });
+    expect(await data(await statement("viewer", range + "&currency=EUR"), 200)).toMatchObject({ transactions: [], currencyTotals: [] });
+    expect((await statement("viewer", range, randomUUID())).status).toBe(404);
+    expect((await statement("viewer", range + "&currency=usd")).status).toBe(422);
+    expect((await statement("viewer", range + "&scope=period&format=print")).status).toBe(422);
+    expect((await statement("viewer", range + "&scope=period&format=csv&page=1")).status).toBe(422);
+    expect((await statement("customer-viewer", range + "&format=csv")).status).toBe(403);
+    expect((await statement(customerAccountId, range + "&format=csv")).status).toBe(401);
+
+    const exportAudit = () => db.$queryRaw`
+      SELECT "actorIdentityId", "metadata" FROM "PlatformAuditEvent"
+      WHERE "entityId" = ${customerAccountId}::uuid AND "action" = 'billing.statement.exported'
+    `;
+    expect(await exportAudit()).toEqual([]);
+    const full = await statement("viewer", range + "&scope=period&format=csv&currency=USD");
+    expect(full.status).toBe(200);
+    expect(full.headers.get("content-disposition")).toContain("trace-qms-statement-USD-");
+    const csv = await full.text();
+    expect(csv).toContain(`"Customer","Synthetic lab","Account code","${customerAccountId}"`);
+    expect(csv).toContain('"USD","0","50000","50000"');
+    const print = await statement("viewer", range + "&format=print&page=1");
+    expect(print.status).toBe(200);
+    expect(await print.text()).toContain(customerAccountId);
+    const pdf = await statement("viewer", range + "&format=pdf&page=1");
+    expect(pdf.status).toBe(200);
+    expect(pdf.headers.get("content-type")).toContain("application/pdf");
+    const audits = await exportAudit() as { actorIdentityId: string; metadata: Record<string, unknown> }[];
+    expect(audits).toHaveLength(3);
+    expect(audits).toEqual(expect.arrayContaining([
+      {
+        actorIdentityId: platformActors.get("viewer")!.platformIdentityId,
+        metadata: {
+          start: today, end: today, scope: "period", transactionCount: 1,
+          currency: "USD", format: "csv", sha256: createHash("sha256").update(csv).digest("hex"),
+        },
+      },
+      expect.objectContaining({ metadata: expect.objectContaining({ scope: "page", page: 1, format: "print", transactionCount: 1 }) }),
+      expect.objectContaining({ metadata: expect.objectContaining({ scope: "page", page: 1, format: "pdf", transactionCount: 1 }) }),
+    ]));
+  });
+
+  it("reconciles and audits filtered platform settlement activity for one customer", async () => {
+    const account = await customer();
+    const other = await customer();
+    const invoice = await service.createDraftInvoice(reviewer, { subscriptionId: account.subscriptionId, periodStartsAt: month(-2), reason });
+    const anotherInvoice = await service.createDraftInvoice(reviewer, { subscriptionId: account.subscriptionId, periodStartsAt: month(-1), reason });
+    const now = new Date();
+    const receivedAt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - 1, 23, 59));
+    const receivedDay = receivedAt.toISOString().slice(0, 10);
+    const today = now.toISOString().slice(0, 10);
+    for (const id of [invoice.id, anotherInvoice.id]) {
+      await service.transitionInvoice(reviewer, {
+        invoiceId: id, action: "ISSUE", expectedStatus: "DRAFT", dueAt: new Date(now.getTime() + 864000000), reason,
+      });
+    }
+    const payment = await service.recordInvoicePayment(reviewer, {
+      invoiceId: invoice.id, amountCents: 1400, method: "ACH", receivedAt, reference: "=ACH_%_1789", reason,
+    });
+    const otherPayment = await service.recordInvoicePayment(reviewer, {
+      invoiceId: anotherInvoice.id, amountCents: 2200, method: "ACH", receivedAt, reference: "ACH-1789", reason,
+    });
+    const credit = await service.recordInvoiceCredit(reviewer, {
+      invoiceId: invoice.id, amountCents: 400, reference: "Credit_410", reason,
+    });
+    await service.reverseInvoicePayment(reviewer, { paymentId: payment.id, reason });
+
+    const read = (query: string, actor = "viewer", customerAccountId = account.customerAccountId) =>
+      platformActivity(req(`/api/platform/customers/${customerAccountId}/billing-activity?${query}`, actor),
+        { params: Promise.resolve({ customerAccountId }) });
+    const all = await read("kind=PAYMENTS");
+    expect(all.headers.get("cache-control")).toBe("private, no-store");
+    expect(await all.json()).toMatchObject({ currencies: ["USD"], data: { rows: expect.arrayContaining([
+      expect.objectContaining({ id: payment.id, invoiceId: invoice.id, reference: "=ACH_%_1789", netAmountCents: 0, reversedAt: expect.any(String) }),
+      expect.objectContaining({ id: otherPayment.id, invoiceId: anotherInvoice.id, netAmountCents: 2200, reversedAt: null }),
+    ]) } });
+    expect(await data(await read("kind=CREDITS&status=RECORDED&reference=credit_4"), 200)).toMatchObject({
+      rows: [{ id: credit.id, invoiceId: invoice.id, reference: "Credit_410", netAmountCents: 400, reversedAt: null }],
+    });
+    const reference = new URLSearchParams({ reference: " ach_% " }).toString();
+    const referenceMatches = await data<{ rows: { id: string }[] }>(await read("kind=PAYMENTS&" + reference), 200);
+    expect(referenceMatches.rows.map(row => row.id)).toEqual([payment.id]);
+    const customerResult = await data<{ rows: Record<string, unknown>[] }>(await clientHistory(req(
+      "/api/billing/history?kind=PAYMENTS", account.customerAccountId,
+    )), 200);
+    expect(customerResult.rows).toHaveLength(2);
+    expect(customerResult.rows.every(row => !("reference" in row))).toBe(true);
+    const clientCsv = await exportBillingHistory(req("/api/billing/history/export?kind=PAYMENTS", account.customerAccountId));
+    expect(clientCsv.status).toBe(200);
+    expect(await clientCsv.text()).not.toMatch(/Reference|ACH_%_1789/);
+
+    const query = `kind=PAYMENTS&status=REVERSED&currency=USD&number=${invoice.invoiceNumber}&start=${receivedDay}&end=${receivedDay}&${reference}`;
+    const filtered = await read(query);
+    expect(filtered.status).toBe(200);
+    expect(await filtered.json()).toMatchObject({
+      data: { rows: [{ id: payment.id, amountCents: 1400, netAmountCents: 0 }] },
+      totals: [{ currency: "USD", transactionCount: "1", originalCents: "1400", reversedCents: "1400", netCents: "0" }],
+    });
+    for (const empty of [await read(query.replaceAll(receivedDay, today)), await read(query, "viewer", other.customerAccountId)]) {
+      expect(await empty.json()).toMatchObject({ data: { rows: [] }, totals: [] });
+    }
+    expect((await read(query, "customer-viewer")).status).toBe(403);
+    expect((await read(query, account.customerAccountId)).status).toBe(401);
+    expect((await read(query, "viewer", randomUUID())).status).toBe(404);
+    expect((await read(query + "&page=1&format=csv")).status).toBe(422);
+
+    const audit = () => db.$queryRaw`
+      SELECT "actorIdentityId", "metadata" FROM "PlatformAuditEvent"
+      WHERE "entityId" = ${account.customerAccountId}::uuid AND "action" = 'billing.activity.exported'
+    `;
+    expect(await audit()).toEqual([]);
+    const exported = await read(query + "&format=csv");
+    expect(exported.status).toBe(200);
+    const csv = await exported.text();
+    expect(csv.trimEnd().split("\r\n")).toHaveLength(2);
+    expect(csv).toContain('"1400","0","Reversed"');
+    expect(csv).toContain('"Reference"');
+    expect(csv).toContain(`"'=ACH_%_1789"`);
+    expect(csv).not.toContain(otherPayment.id);
+    expect(await audit()).toEqual([{ actorIdentityId: platformActors.get("viewer")!.platformIdentityId, metadata: {
+      filters: { kind: "PAYMENTS", status: "REVERSED", currency: "USD", number: invoice.invoiceNumber, start: receivedDay, end: receivedDay },
+      referenceSearched: true, rowCount: 1, format: "csv", sha256: createHash("sha256").update(csv).digest("hex"),
+    } }]);
+    await platformActor("activity-auditor", ["platform.audit.read"]);
+    await db.$executeRaw`
+      INSERT INTO "PlatformAuditEvent" ("id", "action", "entityType", "entityId")
+      VALUES (${randomUUID()}::uuid, 'billing.statement.exported', 'CustomerAccount', ${account.customerAccountId}::uuid),
+        (${randomUUID()}::uuid, 'billing.activity.exported', 'CustomerAccount', ${other.customerAccountId}::uuid)
+    `;
+    const auditPath = `/api/platform/audit?entityType=CustomerAccount&entityId=${account.customerAccountId}&exactAction=billing.activity.exported`;
+    expect((await readPlatformAudit(req(auditPath, "viewer"))).status).toBe(403);
+    const focusedHistory = await readPlatformAudit(req(auditPath, "activity-auditor"));
+    expect(focusedHistory.status).toBe(200);
+    const historyPayload = await focusedHistory.json();
+    expect(historyPayload.data).toHaveLength(1);
+    expect(historyPayload.data[0]).toMatchObject({
+      action: "billing.activity.exported", entityId: account.customerAccountId,
+      actorIdentityId: platformActors.get("viewer")!.platformIdentityId,
+      metadata: { rowCount: 1, sha256: createHash("sha256").update(csv).digest("hex") },
+    });
+
+    const eurInvoice = randomUUID();
+    await db.$executeRaw`
+      INSERT INTO "CommercialInvoice" ("id","subscriptionId","customerAccountId","periodStartsAt","periodEndsAt",
+        "currency","baseAmountCents","createdByIdentityId","reason")
+      VALUES (${eurInvoice}::uuid,${account.subscriptionId}::uuid,${account.customerAccountId}::uuid,
+        ${month(-3)},${month(-2)},'EUR',23000,${reviewer.platformIdentityId}::uuid,${reason})
+    `;
+    await db.$executeRaw`
+      UPDATE "CommercialInvoice" SET "status" = 'ISSUED', "issuedAt" = now() - interval '60 days', "dueAt" = now()
+      WHERE "id" = ${eurInvoice}::uuid
+    `;
+    await service.recordInvoicePayment(reviewer, {
+      invoiceId: eurInvoice, amountCents: 900, method: "ACH", receivedAt, reference: "reconcile-eur", reason,
+    });
+    await db.$executeRaw`
+      INSERT INTO "CommercialPayment" ("invoiceId","amountCents","receivedAt","method","reference","reason","createdByIdentityId")
+      SELECT ${anotherInvoice.id}::uuid,1,${receivedAt},'ACH','reconcile-page-' || series,${reason},${reviewer.platformIdentityId}::uuid
+      FROM generate_series(1,51) AS series
+    `;
+    const totals = [
+      { currency: "EUR", transactionCount: "1", originalCents: "900", reversedCents: "0", netCents: "900" },
+      { currency: "USD", transactionCount: "53", originalCents: "3651", reversedCents: "1400", netCents: "2251" },
+    ];
+    for (const [page, count] of [[1, 50], [2, 4], [3, 0]]) {
+      const response = await read(`kind=PAYMENTS&page=${page}`);
+      expect(response.status).toBe(200);
+      const payload = await response.json();
+      expect(payload.data.rows).toHaveLength(count);
+      expect(payload.totals).toEqual(totals);
+      const customerHistory = await data<{ rows: unknown[]; totals: unknown[] }>(await clientHistory(req(
+        `/api/billing/history?kind=PAYMENTS&page=${page}`, account.customerAccountId,
+      )), 200);
+      expect(customerHistory.rows).toHaveLength(count);
+      expect(customerHistory.totals).toEqual(totals);
+    }
+    const platformTotals = await read("kind=PAYMENTS&format=totals-csv");
+    expect(platformTotals.status).toBe(200);
+    expect(platformTotals.headers.get("content-disposition")).toContain("trace-qms-customer-payments-totals.csv");
+    expect(platformTotals.headers.get("cache-control")).toBe("private, no-store");
+    const totalsCsv = await platformTotals.text();
+    expect(totalsCsv.trimEnd().split("\r\n").slice(1)).toEqual([
+      '"EUR","1","900","0","900"',
+      '"USD","53","3651","1400","2251"',
+    ]);
+    const filteredTotals = await read(query + "&format=totals-csv");
+    expect(filteredTotals.status).toBe(200);
+    const filteredTotalsCsv = await filteredTotals.text();
+    expect(filteredTotalsCsv.trimEnd().split("\r\n").slice(1)).toEqual(['"USD","1","1400","1400","0"']);
+    expect(await audit()).toEqual(expect.arrayContaining([
+      { actorIdentityId: platformActors.get("viewer")!.platformIdentityId, metadata: {
+        filters: { kind: "PAYMENTS" }, rowCount: 2, format: "totals-csv",
+        sha256: createHash("sha256").update(totalsCsv).digest("hex"),
+      } },
+      { actorIdentityId: platformActors.get("viewer")!.platformIdentityId, metadata: {
+        filters: { kind: "PAYMENTS", status: "REVERSED", currency: "USD", number: invoice.invoiceNumber, start: receivedDay, end: receivedDay },
+        referenceSearched: true, rowCount: 1, format: "totals-csv",
+        sha256: createHash("sha256").update(filteredTotalsCsv).digest("hex"),
+      } },
+    ]));
+    expect((await read(query + "&format=totals-csv", "customer-viewer")).status).toBe(403);
+    expect((await read(query + "&format=totals-csv&page=1")).status).toBe(422);
+    const reversedOnly = await data(await clientHistory(req(
+      `/api/billing/history?kind=PAYMENTS&status=REVERSED&currency=USD&start=${receivedDay}&end=${receivedDay}`,
+      account.customerAccountId,
+    )), 200);
+    expect(reversedOnly).toMatchObject({
+      totals: [{ currency: "USD", transactionCount: "1", originalCents: "1400", reversedCents: "1400", netCents: "0" }],
+    });
+    const totalsPath = `/api/billing/history/export?kind=PAYMENTS&status=REVERSED&currency=USD&start=${receivedDay}&end=${receivedDay}&format=totals-csv`;
+    const customerTotalsExport = await exportBillingHistory(req(totalsPath, account.customerAccountId));
+    expect(customerTotalsExport.status).toBe(200);
+    expect(customerTotalsExport.headers.get("cache-control")).toBe("private, no-store");
+    expect(customerTotalsExport.headers.get("content-disposition")).toContain("trace-qms-billing-payments-totals.csv");
+    const customerTotalsCsv = await customerTotalsExport.text();
+    expect(customerTotalsCsv.trimEnd().split("\r\n").slice(1)).toEqual(['"USD","1","1400","1400","0"']);
+    expect((await exportBillingHistory(req(totalsPath))).status).toBe(401);
+    expect((await exportBillingHistory(req(totalsPath + "&page=2", account.customerAccountId))).status).toBe(400);
+    const actor = labActors.get(account.customerAccountId)!;
+    const auditTotals = await db.auditEvent.findMany({ where: {
+      entityId: account.customerAccountId, action: "BILLING_HISTORY_TOTALS_EXPORTED_CSV",
+    } });
+    expect(auditTotals).toMatchObject([{
+      organizationId: actor.organizationId, actorUserId: actor.userId,
+      metadata: { filters: { kind: "PAYMENTS", status: "REVERSED", currency: "USD", start: receivedDay, end: receivedDay },
+        rowCount: 1, sha256: createHash("sha256").update(customerTotalsCsv).digest("hex") },
+    }]);
+    expect(await data(await clientHistory(req("/api/billing/history?kind=PAYMENTS", other.customerAccountId)), 200))
+      .toMatchObject({ rows: [], totals: [] });
+    const creditSummary = await read("kind=CREDITS&currency=USD");
+    const creditTotals = [{ currency: "USD", transactionCount: "1", originalCents: "400", reversedCents: "0", netCents: "400" }];
+    expect(await creditSummary.json()).toMatchObject({ totals: creditTotals });
+    expect(await data(await clientHistory(req("/api/billing/history?kind=CREDITS&currency=USD", account.customerAccountId)), 200))
+      .toMatchObject({ totals: creditTotals });
+  });
+
+  it("scopes statement download audit history and retains events from the same millisecond across pages", async () => {
+    const selected = await customer();
+    const other = await customer();
+    const actor = await platformActor("statement-auditor", ["platform.audit.read"]);
+    const ids = [randomUUID(), randomUUID(), randomUUID(), randomUUID()].sort().reverse();
+    const action = "billing.statement.exported";
+    const date = "2026-12-01T12:00:00.000Z";
+    await db.$executeRaw`
+      INSERT INTO "PlatformAuditEvent" ("id", "actorIdentityId", "actorMembershipId", "action", "entityType", "entityId", "occurredAt")
+      VALUES
+        (${ids[0]}::uuid,${actor.platformIdentityId}::uuid,${actor.platformMembershipId}::uuid,${action},'CustomerAccount',${selected.customerAccountId}::uuid,${date}::timestamptz),
+        (${ids[1]}::uuid,${actor.platformIdentityId}::uuid,${actor.platformMembershipId}::uuid,${action},'CustomerAccount',${selected.customerAccountId}::uuid,${date}::timestamptz),
+        (${ids[2]}::uuid,${actor.platformIdentityId}::uuid,${actor.platformMembershipId}::uuid,${action},'CustomerAccount',${other.customerAccountId}::uuid,${date}::timestamptz),
+        (${ids[3]}::uuid,${actor.platformIdentityId}::uuid,${actor.platformMembershipId}::uuid,${action + ".different"},'CustomerAccount',${selected.customerAccountId}::uuid,${date}::timestamptz)
+    `;
+    const path = `/api/platform/audit?entityType=CustomerAccount&entityId=${selected.customerAccountId}&exactAction=${action}&limit=1`;
+    expect((await readPlatformAudit(req(path, "viewer"))).status).toBe(403);
+    expect((await readPlatformAudit(req(path, selected.customerAccountId))).status).toBe(401);
+    expect((await readPlatformAudit(req("/api/platform/audit?entityId=invalid", "statement-auditor"))).status).toBe(400);
+    const first = await readPlatformAudit(req(path, "statement-auditor"));
+    expect(first.status).toBe(200);
+    expect(first.headers.get("Cache-Control")).toBe("no-store");
+    const firstPage = await first.json();
+    expect(firstPage.data).toMatchObject([{ id: ids[0], action, entityId: selected.customerAccountId }]);
+    expect(firstPage.nextCursor).toEqual({ occurredAt: date, id: ids[0] });
+    const cursor = new URLSearchParams({ cursorOccurredAt: firstPage.nextCursor.occurredAt, cursorId: firstPage.nextCursor.id });
+    const second = await readPlatformAudit(req(path + "&" + cursor, "statement-auditor"));
+    expect(second.status).toBe(200);
+    const secondPage = await second.json();
+    expect(secondPage.data).toMatchObject([{ id: ids[1], action, entityId: selected.customerAccountId }]);
+    expect(secondPage.nextCursor).toBeNull();
+  });
+
+  it("replaces only the latest voided unissued draft and preserves its invoice lineage", async () => {
+    const { subscriptionId, params } = await customer();
+    const other = await customer();
+    const start = month(-1);
+    const input = { subscriptionId, periodStartsAt: start.toISOString(), reason };
+    const create = (predecessor?: string) => postDraftInvoice(req("/api/platform/invoices", "reviewer", {
+      ...input, ...(predecessor ? { replacesInvoiceId: predecessor } : {}),
+    }));
+    const original = await data<{ id: string; invoiceNumber: string }>(await create(), 201);
+    expect((await create(original.id)).status).toBe(409);
+    const voidDraft = (id: string) => service.transitionInvoice(reviewer, { invoiceId: id, action: "VOID", expectedStatus: "DRAFT", reason });
+    await voidDraft(original.id);
+    expect((await create()).status).toBe(409);
+    await expect(db.$executeRaw`
+      INSERT INTO "CommercialInvoice" ("subscriptionId","customerAccountId","periodStartsAt","periodEndsAt",
+        "currency","baseAmountCents","createdByIdentityId","reason")
+      SELECT "subscriptionId","customerAccountId","periodStartsAt","periodEndsAt","currency","baseAmountCents","createdByIdentityId","reason"
+      FROM "CommercialInvoice" WHERE "id"=${original.id}::uuid
+    `).rejects.toThrow("Invoice billing periods cannot overlap");
+    expect((await postDraftInvoice(req("/api/platform/invoices", "reviewer", {
+      ...input, subscriptionId: other.subscriptionId, replacesInvoiceId: original.id,
+    }))).status).toBe(409);
+    const preview = async () => {
+      const schedule = await data<InvoiceBillingSchedule>(
+        await invoiceSchedule(req("/api/platform/subscriptions/billing-schedule", "viewer"), params), 200,
+      );
+      return schedule.periods.find(period => period.startsAt === input.periodStartsAt);
+    };
+    expect(await preview()).toMatchObject({
+      replacementFor: { id: original.id, invoiceNumber: original.invoiceNumber },
+      invoices: [{ id: original.id, status: "VOIDED" }],
+    });
+    const submitted = await Promise.all([create(original.id), create(original.id)]);
+    expect(submitted.map(response => response.status).sort()).toEqual([200, 201]);
+    const replacement = await data<{ id: string; invoiceNumber: string; replayed: boolean }>(
+      submitted.find(response => response.status === 201)!, 201,
+    );
+    expect(replacement.invoiceNumber).not.toBe(original.invoiceNumber);
+    expect(await data(submitted.find(response => response.status === 200)!, 200))
+      .toEqual({ ...replacement, replayed: true });
+    expect(await preview()).toMatchObject({
+      replacementFor: null, invoices: [{ id: original.id, status: "VOIDED" }, { id: replacement.id, status: "DRAFT" }],
+    });
+    const register = await data(await platformInvoiceRegister(req(`/api/platform/invoices?invoiceId=${replacement.id}`, "viewer")), 200);
+    expect(register).toMatchObject([{ id: replacement.id, replacesInvoiceNumber: original.invoiceNumber }]);
+    expect(await db.$queryRaw<{ metadata: unknown }[]>`
+      SELECT "metadata" FROM "PlatformAuditEvent"
+      WHERE "entityId"=${replacement.id}::uuid AND "action"='invoice.draft.created'
+    `).toMatchObject([{ metadata: { replacesInvoiceId: original.id, subscriptionId } }]);
+
+    await voidDraft(replacement.id);
+    expect((await create(original.id)).status).toBe(409);
+    expect(await preview()).toMatchObject({ replacementFor: { id: replacement.id, invoiceNumber: replacement.invoiceNumber } });
+    const issued = await data<{ id: string }>(await create(replacement.id), 201);
+    await service.transitionInvoice(reviewer, {
+      invoiceId: issued.id, action: "ISSUE", expectedStatus: "DRAFT", dueAt: month(2), reason,
+    });
+    await service.transitionInvoice(reviewer, { invoiceId: issued.id, action: "VOID", expectedStatus: "ISSUED", reason });
+    expect(await preview()).toMatchObject({ replacementFor: null });
+    expect((await create(issued.id)).status).toBe(409);
+  });
+
+  it("confirms an exact draft invoice retry without creating another draft or audit event", async () => {
+    const { subscriptionId } = await customer();
+    const input = { subscriptionId, periodStartsAt: month(-1).toISOString(), reason };
+    const create = (draft = input, actor = "reviewer") => postDraftInvoice(req("/api/platform/invoices", actor, draft));
+    expect((await create(input, "viewer")).status).toBe(403);
+    const results = await Promise.all([create(), create()]);
+    expect(results.map(response => response.status).sort()).toEqual([200, 201]);
+    type Draft = { id: string; invoiceNumber: string; status: string; replayed: boolean };
+    const [first, retry] = await Promise.all([
+      data<Draft>(results.find(response => response.status === 201)!, 201),
+      data<Draft>(results.find(response => response.status === 200)!, 200),
+    ]);
+    expect(first).toMatchObject({ status: "DRAFT", replayed: false, invoiceNumber: expect.any(String) });
+    expect(retry).toEqual({ ...first, replayed: true });
+    expect((await create({ ...input, reason: "Changed invoice reason" })).status).toBe(409);
+    expect((await create(input, "proposer")).status).toBe(409);
+    const audit = await db.$queryRaw<{ reason: string }[]>`
+      SELECT "reason" FROM "PlatformAuditEvent"
+      WHERE "entityType"='CommercialInvoice' AND "entityId"=${first.id}::uuid AND "action"='invoice.draft.created'
+    `;
+    expect(audit).toEqual([{ reason }]);
+    await service.transitionInvoice(reviewer, {
+      invoiceId: first.id, action: "ISSUE", expectedStatus: "DRAFT", dueAt: month(2), reason,
+    });
+    expect((await create()).status).toBe(409);
+    expect(await db.$queryRaw<{ id: string; status: string }[]>`
+      SELECT "id","status" FROM "CommercialInvoice"
+      WHERE "subscriptionId"=${subscriptionId}::uuid AND "periodStartsAt"=${month(-1)}
+    `).toEqual([{ id: first.id, status: "ISSUED" }]);
+  });
+
+  it("confirms an exact invoice issuance retry once and rejects a mismatched request", async () => {
+    const { subscriptionId } = await customer();
+    const draft = await service.createDraftInvoice(reviewer, { subscriptionId, periodStartsAt: month(-1), reason });
+    const issue = { invoiceId: draft.id, action: "ISSUE", expectedStatus: "DRAFT", dueAt: month(2).toISOString(), reason };
+    const transition = (change: Omit<typeof issue, "dueAt"> & { dueAt?: string } = issue, actor = "reviewer") =>
+      changeInvoiceStatus(req("/api/platform/invoices", actor, change, "PATCH"));
+    expect((await transition(issue, "viewer")).status).toBe(403);
+    const results = await Promise.all([transition(), transition()]);
+    const saved = await Promise.all(results.map(response => data<Record<string, unknown>>(response, 200)));
+    expect(saved).toEqual(expect.arrayContaining([
+      { id: draft.id, status: "ISSUED", cancelledExportCount: 0, replayed: false },
+      { id: draft.id, status: "ISSUED", cancelledExportCount: 0, replayed: true },
+    ]));
+    expect((await transition(issue, "proposer")).status).toBe(409);
+    expect((await transition({ ...issue, dueAt: month(3).toISOString() })).status).toBe(409);
+    expect((await transition({ ...issue, reason: "Changed payment deadline request" })).status).toBe(409);
+    expect((await transition({ ...issue, expectedStatus: "ISSUED" })).status).toBe(409);
+    const audits = await db.$queryRaw<{ reason: string; metadata: unknown }[]>`
+      SELECT "reason","metadata" FROM "PlatformAuditEvent"
+      WHERE "entityType"='CommercialInvoice' AND "entityId"=${draft.id}::uuid AND "action"='invoice.issued'
+    `;
+    expect(audits).toMatchObject([{ reason, metadata: { previousStatus: "DRAFT", status: "ISSUED", dueAt: issue.dueAt } }]);
+    const voided = await transition({ ...issue, action: "VOID", expectedStatus: "ISSUED", dueAt: undefined });
+    expect(voided.status).toBe(200);
+    expect((await transition()).status).toBe(409);
+  });
+
+  it("voids only eligible invoices and atomically cancels unattempted accounting exports", async () => {
+    const { subscriptionId, customerAccountId } = await customer();
+    const issued = async (period: number) => {
+      const draft = await service.createDraftInvoice(reviewer, { subscriptionId, periodStartsAt: month(period), reason });
+      await service.transitionInvoice(reviewer, {
+        invoiceId: draft.id, action: "ISSUE", expectedStatus: "DRAFT", dueAt: month(2), reason,
+      });
+      return draft;
+    };
+    const queued = await issued(-3);
+    const attempted = await issued(-2);
+    const linked = await issued(-1);
+    const reversed = await issued(0);
+    const competing = await issued(1);
+    const connectionId = randomUUID();
+    const queuedJob = randomUUID();
+    const attemptedJob = randomUUID();
+    await db.$executeRaw`
+      INSERT INTO "CommercialAccountingConnection" ("id","provider","environment","realmId")
+      VALUES (${connectionId}::uuid,'QUICKBOOKS_ONLINE','SANDBOX',${connectionId})
+    `;
+    await db.$executeRaw`
+      INSERT INTO "CommercialAccountingSyncJob" ("id","connectionId","operation","sourceKey","status","attemptCount")
+      VALUES (${queuedJob}::uuid,${connectionId}::uuid,'INVOICE_EXPORT',${queued.id},'PENDING',0),
+        (${attemptedJob}::uuid,${connectionId}::uuid,'INVOICE_EXPORT',${attempted.id},'REVIEW_REQUIRED',1)
+    `;
+    await db.$executeRaw`
+      INSERT INTO "CommercialAccountingInvoiceMap" ("connectionId","invoiceId","externalInvoiceId")
+      VALUES (${connectionId}::uuid,${linked.id}::uuid,'2001')
+    `;
+    const credit = await service.recordInvoiceCredit(reviewer, {
+      invoiceId: reversed.id, amountCents: 2500, reference: "prior-credit", reason,
+    });
+    await service.reverseInvoiceCredit(reviewer, { creditId: credit.id, reason });
+    const list = () => platformInvoiceRegister(req("/api/platform/invoices?customerAccountId=" + customerAccountId, "viewer"));
+    expect(await data(await list(), 200)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: queued.id, voidDisposition: "CANCEL_UNATTEMPTED_EXPORT" }),
+      expect.objectContaining({ id: attempted.id, voidDisposition: "ACCOUNTING_REVIEW" }),
+      expect.objectContaining({ id: linked.id, voidDisposition: "ACCOUNTING_REVIEW" }),
+      expect.objectContaining({ id: reversed.id, creditCents: 0, voidDisposition: "PAYMENT_OR_CREDIT_HISTORY" }),
+    ]));
+    const voidInvoice = (invoiceId: string, actor = "reviewer") => changeInvoiceStatus(req("/api/platform/invoices", actor, {
+      invoiceId, action: "VOID", expectedStatus: "ISSUED", reason,
+    }, "PATCH"));
+    expect((await voidInvoice(queued.id, "viewer")).status).toBe(403);
+    for (const blocked of [attempted, linked, reversed]) {
+      expect((await voidInvoice(blocked.id)).status).toBe(409);
+    }
+    await expect(db.$executeRaw`
+      UPDATE "CommercialInvoice" SET "status"='VOIDED',"voidedAt"=CURRENT_TIMESTAMP WHERE "id"=${queued.id}::uuid
+    `).rejects.toThrow("Invoice void requires");
+    expect(await data(await voidInvoice(queued.id), 200))
+      .toMatchObject({ id: queued.id, status: "VOIDED", cancelledExportCount: 1, replayed: false });
+    expect(await data(await voidInvoice(queued.id), 200))
+      .toMatchObject({ id: queued.id, status: "VOIDED", cancelledExportCount: 1, replayed: true });
+    expect((await voidInvoice(queued.id, "proposer")).status).toBe(409);
+
+    const jobs = await db.$queryRaw<{ id: string; status: string; attemptCount: number }[]>`
+      SELECT "id","status","attemptCount" FROM "CommercialAccountingSyncJob" WHERE "connectionId"=${connectionId}::uuid
+    `;
+    expect(jobs).toEqual(expect.arrayContaining([
+      { id: queuedJob, status: "CANCELLED", attemptCount: 0 },
+      { id: attemptedJob, status: "REVIEW_REQUIRED", attemptCount: 1 },
+    ]));
+    const audit = await db.$queryRaw<{ action: string; actorIdentityId: string; reason: string; metadata: object }[]>`
+      SELECT "action","actorIdentityId","reason","metadata" FROM "PlatformAuditEvent"
+      WHERE "entityId" IN (${queued.id}::uuid, ${queuedJob}::uuid) AND "action" IN ('invoice.voided','accounting.invoice.export.cancelled')
+    `;
+    expect(audit).toHaveLength(2);
+    expect(audit).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        action: "accounting.invoice.export.cancelled", actorIdentityId: reviewer.platformIdentityId, reason,
+        metadata: { connectionId, invoiceId: queued.id, previousStatus: "PENDING", status: "CANCELLED" },
+      }),
+      expect.objectContaining({ action: "invoice.voided", metadata: expect.objectContaining({ cancelledExportCount: 1 }) }),
+    ]));
+
+    const [voidAttempt, paymentAttempt] = await Promise.all([
+      voidInvoice(competing.id),
+      postPayment(req("/api/platform/invoices/payments", "reviewer", {
+        invoiceId: competing.id, amountCents: 1000, receivedAt: month(-1).toISOString(), method: "ACH",
+        reason, reference: "competing-payment",
+      })),
+    ]);
+    expect([[200, 409], [409, 201]]).toContainEqual([voidAttempt.status, paymentAttempt.status]);
+  });
+
+  it("pages and searches platform payment and credit history within one invoice", async () => {
+    const account = await customer();
+    const [invoice, other] = await Promise.all([-3, -2].map(async (period) =>
+      service.createDraftInvoice(reviewer, { subscriptionId: account.subscriptionId, periodStartsAt: month(period), reason }),
+    ));
+    for (const item of [invoice, other]) {
+      await service.transitionInvoice(reviewer, {
+        invoiceId: item.id, action: "ISSUE", expectedStatus: "DRAFT", dueAt: month(1), reason,
+      });
+    }
+    const [paymentCursor] = await db.$queryRaw<{ id: string }[]>`
+      INSERT INTO "CommercialPayment" ("invoiceId","amountCents","receivedAt","method","reference","reason","createdByIdentityId")
+      VALUES (${other.id}::uuid,1,${month(-1)},'ACH','other-payment',${reason},${reviewer.platformIdentityId}::uuid)
+      RETURNING "id"
+    `;
+    const [creditCursor] = await db.$queryRaw<{ id: string }[]>`
+      INSERT INTO "CommercialInvoiceCredit" ("invoiceId","amountCents","reference","reason","createdByIdentityId")
+      VALUES (${other.id}::uuid,1,'other-credit',${reason},${reviewer.platformIdentityId}::uuid)
+      RETURNING "id"
+    `;
+    await db.$executeRaw`
+      INSERT INTO "CommercialPayment" ("invoiceId","amountCents","receivedAt","method","reference","reason","createdByIdentityId")
+      SELECT ${invoice.id}::uuid, 1, ${month(-1)}::timestamptz + ((n % 2) * interval '1 microsecond'), 'ACH',
+        CASE WHEN n = 1 THEN 'Marker %_ Payment' ELSE 'Paged payment ' || n END,
+        ${reason}, ${reviewer.platformIdentityId}::uuid
+      FROM generate_series(1, 55) AS n
+    `;
+    await db.$executeRaw`
+      INSERT INTO "CommercialInvoiceCredit" ("invoiceId","amountCents","reference","reason","createdByIdentityId","createdAt")
+      SELECT ${invoice.id}::uuid, 1, CASE WHEN n = 1 THEN 'Marker %_ Credit' ELSE 'Paged credit ' || n END,
+        ${reason}, ${reviewer.platformIdentityId}::uuid,
+        CURRENT_TIMESTAMP + ((n % 2) * interval '1 microsecond')
+      FROM generate_series(1, 55) AS n
+    `;
+
+    for (const [kind, requestHistory, foreignCursor] of [
+      ["payments", invoicePayments, paymentCursor.id],
+      ["credits", invoiceCredits, creditCursor.id],
+    ] as const) {
+      const request = (query: { limit?: string; before?: string; search?: string }, actor = "viewer") => {
+        const params = new URLSearchParams({ invoiceId: invoice.id });
+        for (const [key, value] of Object.entries(query)) params.set(key, value);
+        return requestHistory(req(`/api/platform/invoices/${kind}?${params}`, actor));
+      };
+      const full = await (await request({})).json();
+      const first = await (await request({ limit: "50" })).json();
+      const second = await (await request({ limit: "50", before: first.nextCursor })).json();
+      expect(full.data).toHaveLength(55);
+      expect(full.nextCursor).toBeNull();
+      expect(first.data).toHaveLength(50);
+      expect(first.nextCursor).toBe(first.data.at(-1).id);
+      expect(second.data).toHaveLength(5);
+      expect(second.nextCursor).toBeNull();
+      expect([...first.data, ...second.data]).toEqual(full.data);
+      expect(await data(await request({ search: "marker %_" }), 200)).toMatchObject([
+        { reference: kind === "payments" ? "Marker %_ Payment" : "Marker %_ Credit" },
+      ]);
+      expect(await data(await request({ before: foreignCursor }), 200)).toEqual([]);
+      expect((await request({ before: "invalid" })).status).toBe(422);
+      expect((await request({ limit: "501" })).status).toBe(422);
+      expect((await request({}, "customer-viewer")).status).toBe(403);
+      expect((await request({}, account.customerAccountId)).status).toBe(401);
+    }
+  });
+
+  it("confirms identical local ledger retries and requires accounting review for mapped corrections", async () => {
+    const { subscriptionId, customerAccountId } = await customer();
+    const otherActor = "other-ledger-operator";
+    await platformActor(otherActor, ["platform.subscription.read", "platform.subscription.manage"]);
+    const draft = await service.createDraftInvoice(reviewer, { subscriptionId, periodStartsAt: month(-2), reason });
+    await service.transitionInvoice(reviewer, {
+      invoiceId: draft.id, action: "ISSUE", expectedStatus: "DRAFT", dueAt: month(1), reason,
+    });
+    const paymentUrl = "/api/platform/invoices/payments";
+    const creditUrl = "/api/platform/invoices/credits";
+    const payment = {
+      invoiceId: draft.id, amountCents: 30000, receivedAt: month(-1).toISOString(), method: "ACH",
+      reference: "local-payment-retry", reason,
+    };
+    const credit = { invoiceId: draft.id, amountCents: 20000, reference: "local-credit-retry", reason };
+    const sendPayment = (input = payment, actor = "reviewer") => postPayment(req(paymentUrl, actor, input));
+    const sendCredit = (input = credit, actor = "reviewer") => postCredit(req(creditUrl, actor, input));
+    type LedgerResult = { id: string; replayed: boolean };
+    const attempts = await Promise.all([sendPayment(), sendPayment()]);
+    expect(attempts.map(({ status }) => status).sort()).toEqual([200, 201]);
+    const [first, second] = await Promise.all(attempts.map((response) => data<LedgerResult>(response, response.status)));
+    expect(first.id).toBe(second.id);
+    expect([first.replayed, second.replayed]).toContain(true);
+    const savedCredit = await data<LedgerResult>(await sendCredit(), 201);
+    expect(await data(await sendPayment(), 200)).toEqual({ id: first.id, replayed: true });
+    expect(await data(await sendCredit(), 200)).toEqual({ id: savedCredit.id, replayed: true });
+    expect((await sendPayment({ ...payment, method: "WIRE" })).status).toBe(409);
+    expect((await sendCredit({ ...credit, amountCents: 10000 })).status).toBe(409);
+    expect((await sendCredit({ ...credit, reason: "Changed reason" })).status).toBe(409);
+    expect((await sendPayment(payment, otherActor)).status).toBe(409);
+    expect((await sendCredit(credit, "viewer")).status).toBe(403);
+    expect((await sendPayment(payment, customerAccountId)).status).toBe(401);
+
+    const paymentReversal = { paymentId: first.id, reason };
+    const creditReversal = { creditId: savedCredit.id, reason };
+    const paymentPatch = (input = paymentReversal) => reversePayment(req(paymentUrl, "reviewer", input, "PATCH"));
+    const creditPatch = (input = creditReversal) => reverseCredit(req(creditUrl, "reviewer", input, "PATCH"));
+    const reversedPayment = await data<LedgerResult>(await paymentPatch(), 200);
+    const reversedCredit = await data<LedgerResult>(await creditPatch(), 200);
+    expect(reversedPayment.replayed).toBe(false);
+    expect(reversedCredit.replayed).toBe(false);
+    expect(await data(await paymentPatch(), 200)).toEqual({ id: reversedPayment.id, replayed: true });
+    expect(await data(await creditPatch(), 200)).toEqual({ id: reversedCredit.id, replayed: true });
+    expect((await paymentPatch({ ...paymentReversal, reason: "Changed reversal" })).status).toBe(409);
+    expect((await sendPayment()).status).toBe(409);
+    expect((await sendCredit()).status).toBe(409);
+
+    const linkedPayment = {
+      ...payment, amountCents: 5000, reference: "synthetic-mapped-payment",
+    };
+    const linkedCredit = { ...credit, amountCents: 6000, reference: "synthetic-mapped-credit" };
+    const mappedPayment = await data<LedgerResult>(await sendPayment(linkedPayment), 201);
+    const mappedCredit = await data<LedgerResult>(await sendCredit(linkedCredit), 201);
+    const connectionId = randomUUID();
+    await db.$executeRaw`
+      INSERT INTO "CommercialAccountingConnection" ("id","provider","environment","realmId")
+      VALUES (${connectionId}::uuid,'QUICKBOOKS_ONLINE','SANDBOX',${connectionId})
+    `;
+    await db.$executeRaw`
+      INSERT INTO "CommercialAccountingInvoiceMap" ("connectionId","invoiceId","externalInvoiceId")
+      VALUES (${connectionId}::uuid,${draft.id}::uuid,'1001')
+    `;
+    await db.$executeRaw`
+      INSERT INTO "CommercialAccountingPaymentMap" ("connectionId","paymentId","externalPaymentId","externalInvoiceId")
+      VALUES (${connectionId}::uuid,${mappedPayment.id}::uuid,'1002','1001')
+    `;
+    await db.$executeRaw`
+      INSERT INTO "CommercialAccountingCreditMap" ("connectionId","creditId","externalCreditMemoId")
+      VALUES (${connectionId}::uuid,${mappedCredit.id}::uuid,'1003')
+    `;
+    expect((await paymentPatch({ paymentId: mappedPayment.id, reason })).status).toBe(409);
+    expect((await creditPatch({ creditId: mappedCredit.id, reason })).status).toBe(409);
+    expect((await sendPayment(linkedPayment)).status).toBe(409);
+    expect((await sendCredit(linkedCredit)).status).toBe(409);
+
+    expect(await data(await invoicePayments(req(paymentUrl + "?invoiceId=" + draft.id, "viewer")), 200)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: first.id, reversedAt: expect.any(String), reversalReason: reason, providerManaged: false }),
+      expect.objectContaining({ id: mappedPayment.id, reversedAt: null, providerManaged: true }),
+    ]));
+    expect(await data(await invoiceCredits(req(creditUrl + "?invoiceId=" + draft.id, "viewer")), 200)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: savedCredit.id, reversedAt: expect.any(String), reversalReason: reason, providerManaged: false }),
+      expect.objectContaining({ id: mappedCredit.id, reversedAt: null, providerManaged: true }),
+    ]));
+    const audit = await db.$queryRaw<{ action: string; count: number }[]>`
+      SELECT "action", COUNT(*)::int AS "count" FROM "PlatformAuditEvent"
+      WHERE "metadata"->>'invoiceId' = ${draft.id} AND "action" IN (
+        'invoice.payment.recorded','invoice.credit.recorded','invoice.payment.reversed','invoice.credit.reversed'
+      )
+      GROUP BY "action" ORDER BY "action"
+    `;
+    expect(audit).toEqual([
+      { action: "invoice.credit.recorded", count: 2 }, { action: "invoice.credit.reversed", count: 1 },
+      { action: "invoice.payment.recorded", count: 2 }, { action: "invoice.payment.reversed", count: 1 },
+    ]);
+    expect(await service.customerBillingSummary(reviewer, customerAccountId)).toMatchObject([
+      { paidCents: "5000", creditCents: "6000", outstandingCents: "39000" },
+    ]);
+  });
+
+  it("exports all matching invoice register pages and audits the exact CSV", async () => {
+    const { customerAccountId, planVersionId } = await customer();
+    const subscriptionId = randomUUID();
+    await db.$executeRaw`
+      INSERT INTO "Subscription" ("id","customerAccountId","planVersionId","status","startsAt","endsAt")
+      VALUES (${subscriptionId}::uuid,${customerAccountId}::uuid,${planVersionId}::uuid,'ACTIVE',${month(-60)},${month(-9)})
+    `;
+    await db.$executeRaw`
+      UPDATE "CustomerAccount" SET "displayName"='=Synthetic export lab' WHERE "id"=${customerAccountId}::uuid
+    `;
+    await db.$executeRaw`
+      INSERT INTO "CommercialInvoice" ("subscriptionId","customerAccountId","periodStartsAt","periodEndsAt",
+        "currency","baseAmountCents","createdByIdentityId","reason")
+      SELECT ${subscriptionId}::uuid,${customerAccountId}::uuid,
+        ${month(-60)}::timestamptz + n * interval '1 month',
+        ${month(-60)}::timestamptz + (n + 1) * interval '1 month',
+        'USD',50000,${reviewer.platformIdentityId}::uuid,${reason}
+      FROM generate_series(0, 50) AS n
+    `;
+    const scope = `customerAccountId=${customerAccountId}&subscriptionId=${subscriptionId}&status=DRAFT&search=Synthetic%20export`;
+    const list = (params = "", actor = "viewer") => platformInvoiceRegister(req(`/api/platform/invoices?${scope}${params}`, actor));
+    const page = await (await list("&includeTotals=1")).json();
+    expect(page.data).toHaveLength(50);
+    expect(page.hasMore).toBe(true);
+    expect(page.totals).toEqual([{
+      currency: "USD", draftCount: "51", issuedCount: "0", voidedCount: "0", issuedCents: "0",
+      paidCents: "0", creditCents: "0", outstandingCents: "0",
+    }]);
+    const secondPage = await (await list("&offset=50&includeTotals=1")).json();
+    expect(secondPage.data).toHaveLength(1);
+    expect(secondPage.totals).toEqual(page.totals);
+    expect((await list("&format=csv", "customer-viewer")).status).toBe(403);
+    expect((await list("&format=csv", customerAccountId)).status).toBe(401);
+    expect((await list("&format=csv&offset=0")).status).toBe(422);
+    const exported = await list("&format=csv");
+    expect(exported.status).toBe(200);
+    expect(exported.headers.get("cache-control")).toBe("private, no-store");
+    expect(exported.headers.get("content-disposition")).toContain("trace-qms-invoice-register.csv");
+    const csv = await exported.text();
+    expect(csv.trimEnd().split("\r\n")).toHaveLength(52);
+    expect(csv).toContain(`"'=Synthetic export lab","DRAFT","USD","50000","0","0","",""`);
+    const viewer = platformActors.get("viewer")!;
+    const audit = await db.$queryRaw<{ actorIdentityId: string; metadata: unknown }[]>`
+      SELECT "actorIdentityId","metadata" FROM "PlatformAuditEvent"
+      WHERE "action"='invoice.register.exported' AND "metadata"->>'subscriptionId'=${subscriptionId}
+    `;
+    expect(audit).toEqual([{ actorIdentityId: viewer.platformIdentityId, metadata: {
+      customerAccountId, subscriptionId, invoiceId: null, status: "DRAFT", aging: null, searched: true,
+      rowCount: 51, sha256: createHash("sha256").update(csv).digest("hex"),
+    } }]);
+  });
+
+  it("filters the platform invoice register and audited CSV by inclusive UTC issue dates", async () => {
+    const { customerAccountId, planVersionId } = await customer();
+    const other = await customer();
+    const subscriptionId = randomUUID();
+    await db.$executeRaw`
+      INSERT INTO "Subscription" ("id","customerAccountId","planVersionId","status","startsAt","endsAt")
+      VALUES (${subscriptionId}::uuid,${customerAccountId}::uuid,${planVersionId}::uuid,'ACTIVE',${month(-7)},${month(-2)})
+    `;
+    const issues = [
+      "2026-10-31T23:59:59.999Z", "2026-11-01T00:00:00.000Z", "2026-11-30T23:59:59.999Z", "2026-12-01T00:00:00.000Z", null,
+    ];
+    const ids = issues.map(() => randomUUID());
+    for (const [index, id] of ids.entries()) {
+      await db.$executeRaw`
+        INSERT INTO "CommercialInvoice" ("id","subscriptionId","customerAccountId","periodStartsAt","periodEndsAt",
+          "currency","baseAmountCents","createdByIdentityId","reason")
+        VALUES (${id}::uuid,${subscriptionId}::uuid,${customerAccountId}::uuid,${month(-7 + index)},${month(-6 + index)},
+          'USD',8000,${reviewer.platformIdentityId}::uuid,${reason})
+      `;
+      if (issues[index]) await db.$executeRaw`
+        UPDATE "CommercialInvoice" SET "status"='ISSUED', "issuedAt"=${issues[index]}::timestamptz,
+          "dueAt"=${index === 1 ? "2026-12-14T00:00:00.000Z" : "2026-12-15T00:00:00.000Z"}::timestamptz
+        WHERE "id"=${id}::uuid
+      `;
+    }
+    await service.transitionInvoice(reviewer, { invoiceId: ids[2], action: "VOID", expectedStatus: "ISSUED", reason });
+    await service.recordInvoicePayment(reviewer, {
+      invoiceId: ids[1], amountCents: 1600, method: "ACH", receivedAt: new Date(), reference: "period-payment", reason,
+    });
+    const reversedPayment = await service.recordInvoicePayment(reviewer, {
+      invoiceId: ids[1], amountCents: 200, method: "ACH", receivedAt: new Date(), reference: "period-reversal", reason,
+    });
+    await service.reverseInvoicePayment(reviewer, { paymentId: reversedPayment.id, reason });
+    await service.recordInvoiceCredit(reviewer, {
+      invoiceId: ids[1], amountCents: 300, reference: "period-credit", reason,
+    });
+
+    const path = `/api/platform/invoices?customerAccountId=${customerAccountId}`;
+    const read = (query: string, actor = "viewer", url = path) => platformInvoiceRegister(req(url + "&" + query, actor));
+    const issuedStart = "2026-11-01";
+    const issuedEnd = "2026-11-30";
+    const scope = `issuedStart=${issuedStart}&issuedEnd=${issuedEnd}`;
+    type Row = { id: string; invoiceNumber: string; status: string };
+    const registerPage = await read(scope + "&includeTotals=1");
+    expect(registerPage.status).toBe(200);
+    const { data: rows, totals } = await registerPage.json() as { data: Row[]; totals: unknown[] };
+    expect(totals).toEqual([{
+      currency: "USD", draftCount: "0", issuedCount: "1", voidedCount: "1", issuedCents: "8000",
+      paidCents: "1600", creditCents: "300", outstandingCents: "6100",
+    }]);
+    const clientIssueScope = "/api/billing/history?kind=INVOICES&start=" + issuedStart + "&end=" + issuedEnd;
+    const customerRows = await data<{ rows: Row[]; invoiceTotals: unknown[] }>(
+      await clientHistory(req(clientIssueScope, customerAccountId)), 200,
+    );
+    expect(customerRows.rows.map(({ id }) => id)).toEqual(rows.map(({ id }) => id));
+    expect(customerRows.invoiceTotals).toMatchObject([{
+      currency: "USD", issuedCount: "1", voidedCount: "1", issuedCents: "8000",
+      paidCents: "1600", creditCents: "300", outstandingCents: "6100",
+    }]);
+    expect(await data(await clientHistory(req(clientIssueScope + "&page=2", customerAccountId)), 200))
+      .toMatchObject({ rows: [], invoiceTotals: customerRows.invoiceTotals });
+    expect(await data(await clientHistory(req(clientIssueScope + "&status=VOIDED", customerAccountId)), 200))
+      .toMatchObject({ invoiceTotals: [{
+        currency: "USD", issuedCount: "0", voidedCount: "1", issuedCents: "0",
+        paidCents: "0", creditCents: "0", outstandingCents: "0", overdueCents: "0",
+      }] });
+    const totalsPath = clientIssueScope.replace("/history?", "/history/export?") + "&format=totals-csv";
+    const invoiceTotalsExport = await exportBillingHistory(req(totalsPath, customerAccountId));
+    expect(invoiceTotalsExport.status).toBe(200);
+    const invoiceTotalsCsv = await invoiceTotalsExport.text();
+    expect(invoiceTotalsCsv.trimEnd().split("\r\n").slice(1)[0]).toMatch(/^"USD","1","1","8000","1600","300","6100","(?:0|6100)"$/);
+    const otherTotalsExport = await exportBillingHistory(req(totalsPath, other.customerAccountId));
+    expect(otherTotalsExport.status).toBe(200);
+    expect((await otherTotalsExport.text()).trimEnd().split("\r\n")).toHaveLength(1);
+    expect(await data(await clientHistory(req(clientIssueScope, other.customerAccountId)), 200))
+      .toMatchObject({ rows: [], invoiceTotals: [] });
+    expect(rows.map(({ id, status }) => ({ id, status }))).toEqual([
+      { id: ids[2], status: "VOIDED" }, { id: ids[1], status: "ISSUED" },
+    ]);
+    expect(await data(await read(scope + "&dueStart=2026-12-14&dueEnd=2026-12-14"), 200))
+      .toMatchObject([{ id: ids[1] }]);
+    expect(await data(await read(scope + "&status=DRAFT"), 200)).toEqual([]);
+    expect(await data(await read(scope, "viewer", path.replace(customerAccountId, other.customerAccountId)), 200)).toEqual([]);
+    expect((await read("issuedStart=2026-11-30&issuedEnd=2026-11-01")).status).toBe(422);
+    expect((await read("issuedStart=2026-02-29")).status).toBe(422);
+    expect((await read(scope + "&format=csv", "customer-viewer")).status).toBe(403);
+
+    const exported = await read(scope + "&format=csv");
+    expect(exported.status).toBe(200);
+    const csv = await exported.text();
+    expect(csv.trimEnd().split("\r\n").slice(1).map(line => line.split(",")[0]))
+      .toEqual(rows.map(row => `"${row.invoiceNumber}"`));
+    expect(await db.$queryRaw`
+      SELECT "metadata" FROM "PlatformAuditEvent" WHERE "action"='invoice.register.exported'
+        AND "metadata"->>'sha256'=${createHash("sha256").update(csv).digest("hex")}
+    `).toMatchObject([{ metadata: { customerAccountId, issuedStart, issuedEnd, rowCount: 2 } }]);
+  });
+
+  it("drills into platform aging buckets using UTC days and live outstanding balances", async () => {
+    const { customerAccountId, planVersionId } = await customer();
+    const other = await customer();
+    const historicalSubscription = randomUUID();
+    await db.$executeRaw`
+      INSERT INTO "Subscription" ("id","customerAccountId","planVersionId","status","startsAt","endsAt")
+      VALUES (${historicalSubscription}::uuid,${customerAccountId}::uuid,${planVersionId}::uuid,'ACTIVE',${month(-36)},${month(-20)})
+    `;
+    const cases = [
+      { age: -2, bucket: "CURRENT" }, { age: 0, bucket: "CURRENT" },
+      { age: 1, bucket: "DAYS_1_30" }, { age: 30, bucket: "DAYS_1_30" },
+      { age: 31, bucket: "DAYS_31_60" }, { age: 60, bucket: "DAYS_31_60" },
+      { age: 61, bucket: "DAYS_61_90" }, { age: 90, bucket: "DAYS_61_90" },
+      { age: 91, bucket: "DAYS_91_120" }, { age: 120, bucket: "DAYS_91_120" },
+      { age: 121, bucket: "OVER_120" }, { age: 500, bucket: "OVER_120" },
+      { age: -29, bucket: "CURRENT" }, { age: -30, bucket: "CURRENT" },
+    ].map((entry) => ({ ...entry, id: randomUUID() }));
+    for (const [index, entry] of cases.entries()) {
+      await db.$executeRaw`
+        INSERT INTO "CommercialInvoice" ("id","subscriptionId","customerAccountId","periodStartsAt","periodEndsAt",
+          "currency","baseAmountCents","createdByIdentityId","reason")
+        VALUES (${entry.id}::uuid,${historicalSubscription}::uuid,${customerAccountId}::uuid,${month(-36 + index)},${month(-35 + index)},
+          'USD',10000,${reviewer.platformIdentityId}::uuid,${reason})
+      `;
+      await db.$executeRaw`
+        UPDATE "CommercialInvoice" SET "status"='ISSUED',
+          "issuedAt"=now()-interval '600 days',
+          "dueAt"=(((CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date - ${entry.age}::int)::timestamp AT TIME ZONE 'UTC')
+        WHERE "id"=${entry.id}::uuid
+      `;
+    }
+    const recentlyOverdue = cases[2].id;
+    const credit = await service.recordInvoiceCredit(reviewer, {
+      invoiceId: recentlyOverdue, amountCents: 10000, reference: "aging-settlement", reason,
+    });
+    const scope = `customerAccountId=${customerAccountId}&currency=USD`;
+    type RegisterRow = { id: string; isOverdue: boolean; baseAmountCents: number; paidCents: number; creditCents: number };
+    const register = (query: string, actor = "viewer") =>
+      platformInvoiceRegister(req("/api/platform/invoices?" + query, actor));
+    const bucketRows = (bucket: string) =>
+      register(scope + "&agingBucket=" + bucket).then((response) => data<RegisterRow[]>(response, 200));
+    expect(await bucketRows("DAYS_1_30")).toMatchObject([{ id: cases[3].id, isOverdue: true }]);
+    const [utcDays] = await db.$queryRaw<{ start: string; end: string }[]>`
+      SELECT ((CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date - 30)::text AS "start",
+             ((CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date - 1)::text AS "end"
+    `;
+    const dueWindow = `customerAccountId=${customerAccountId}&dueStart=${utcDays.start}&dueEnd=${utcDays.end}`;
+    const dueRows = await data<RegisterRow[]>(await register(dueWindow + "&status=ISSUED"), 200);
+    expect(dueRows.map(row => row.id).sort()).toEqual([cases[2].id, cases[3].id].sort());
+    const outstandingWindow = dueWindow + "&status=OUTSTANDING";
+    expect(await data(await register(outstandingWindow), 200)).toMatchObject([{ id: cases[3].id, isOverdue: true }]);
+    expect(await data(await register(outstandingWindow.replace(customerAccountId, other.customerAccountId)), 200)).toEqual([]);
+    expect((await register(outstandingWindow + "&format=csv", "customer-viewer")).status).toBe(403);
+    expect((await register(`dueStart=${utcDays.end}&dueEnd=${utcDays.start}`)).status).toBe(422);
+    expect((await register("dueStart=2026-02-29")).status).toBe(422);
+    const dueExport = await register(outstandingWindow + "&format=csv");
+    expect(dueExport.status).toBe(200);
+    const dueCsv = await dueExport.text();
+    expect(dueCsv.trimEnd().split("\r\n")).toHaveLength(2);
+    const dueAudit = await db.$queryRaw<{ metadata: object }[]>`
+      SELECT "metadata" FROM "PlatformAuditEvent" WHERE "action" = 'invoice.register.exported'
+        AND "metadata"->>'customerAccountId' = ${customerAccountId} AND "metadata"->>'status' = 'OUTSTANDING'
+    `;
+    expect(dueAudit).toEqual([{ metadata: expect.objectContaining({
+      customerAccountId, status: "OUTSTANDING", dueStart: utcDays.start, dueEnd: utcDays.end, rowCount: 1,
+      sha256: createHash("sha256").update(dueCsv).digest("hex"),
+    }) }]);
+
+    const sortedQuery = dueWindow + "&status=ISSUED&sort=DUE_ASC";
+    const sorted = await data<{ id: string; invoiceNumber: string }[]>(await register(sortedQuery), 200);
+    expect(sorted.map(row => row.id)).toEqual([cases[3].id, cases[2].id]);
+    const sortedCsv = await register(sortedQuery + "&format=csv");
+    expect(sortedCsv.status).toBe(200);
+    const sortedExport = await sortedCsv.text();
+    const exportedNumbers = (csv: string) => csv.trimEnd().split("\r\n").slice(1).map(row => row.split(",")[0]);
+    expect(exportedNumbers(sortedExport)).toEqual(sorted.map(row => `"${row.invoiceNumber}"`));
+    expect(await db.$queryRaw`
+      SELECT "metadata"->>'sort' AS sort FROM "PlatformAuditEvent" WHERE "action" = 'invoice.register.exported'
+        AND "metadata"->>'sha256' = ${createHash("sha256").update(sortedExport).digest("hex")}
+    `).toEqual([{ sort: "DUE_ASC" }]);
+
+    const clientSortQuery = `sort=DUE_ASC&dueStart=${utcDays.start}&dueEnd=${utcDays.end}`;
+    const clientSorted = await data<{ rows: { id: string }[] }>(
+      await clientHistory(req("/history?" + clientSortQuery, customerAccountId)), 200,
+    );
+    expect(clientSorted.rows.map(row => row.id)).toEqual(sorted.map(row => row.id));
+    const clientSortedCsv = await exportBillingHistory(req("/history/export?" + clientSortQuery, customerAccountId));
+    expect(clientSortedCsv.status).toBe(200);
+    expect(exportedNumbers(await clientSortedCsv.text())).toEqual(sorted.map(row => `"${row.invoiceNumber}"`));
+    expect((await register("sort=UNKNOWN")).status).toBe(422);
+
+    const overviewResult = await data<{
+      observedAt: string; balances: { currency: string; dueSoonCents: string }[];
+    }>(await overview(req("/overview", customerAccountId)), 200);
+    expect(overviewResult.balances).toMatchObject([{ currency: "USD", dueSoonCents: "30000" }]);
+    expect(await service.customerBillingSummary(reviewer, customerAccountId)).toMatchObject([
+      { currency: "USD", dueSoonCents: "30000" },
+    ]);
+    const dueStart = new Date(overviewResult.observedAt);
+    const dueEnd = new Date(dueStart);
+    dueEnd.setUTCDate(dueEnd.getUTCDate() + 29);
+    const upcoming = await data<{ rows: { id: string; remainingCents: string }[] }>(await clientHistory(req(
+      `/history?currency=USD&status=OUTSTANDING&sort=DUE_ASC&dueStart=${dueStart.toISOString().slice(0, 10)}&dueEnd=${dueEnd.toISOString().slice(0, 10)}`,
+      customerAccountId,
+    )), 200);
+    expect(upcoming.rows.map(row => row.id)).toEqual([cases[1].id, cases[0].id, cases[12].id]);
+    expect(upcoming.rows.reduce((total, row) => total + BigInt(row.remainingCents), 0n).toString())
+      .toBe(overviewResult.balances[0].dueSoonCents);
+
+    const customerOutstanding = () => clientHistory(req("/history?status=OUTSTANDING", customerAccountId))
+      .then(response => data<{ rows: { id: string }[] }>(response, 200));
+    const beforeReversal = await customerOutstanding();
+    expect(beforeReversal.rows).toHaveLength(cases.length - 1);
+    expect(beforeReversal.rows.map(row => row.id)).not.toContain(recentlyOverdue);
+    const overdueQuery = scope + "&agingBucket=OVERDUE";
+    const paidOverdueRows = await data<RegisterRow[]>(await register(overdueQuery), 200);
+    expect(paidOverdueRows.map(({ id }) => id)).toEqual(cases.filter(({ age }) => age > 1).toReversed().map(({ id }) => id));
+    await service.reverseInvoiceCredit(reviewer, { creditId: credit.id, reason });
+    const overdueRows = await data<(RegisterRow & { invoiceNumber: string })[]>(await register(overdueQuery), 200);
+    expect(overdueRows.map(({ id }) => id)).toEqual(cases.filter(({ age }) => age > 0).toReversed().map(({ id }) => id));
+    const [customerSummary] = await service.customerBillingSummary(reviewer, customerAccountId);
+    const remainingTotal = (rows: RegisterRow[]) =>
+      String(rows.reduce((sum, row) => sum + row.baseAmountCents - row.paidCents - row.creditCents, 0));
+    expect(remainingTotal(overdueRows)).toBe(customerSummary.overdueCents);
+    expect(remainingTotal(await bucketRows("TOTAL"))).toBe(customerSummary.outstandingCents);
+    expect((await register(overdueQuery + "&format=csv", "customer-viewer")).status).toBe(403);
+    expect((await register("agingBucket=OVERDUE")).status).toBe(422);
+    const overdueExport = await register(overdueQuery + "&format=csv");
+    expect(overdueExport.status).toBe(200);
+    const overdueCsv = await overdueExport.text();
+    expect(exportedNumbers(overdueCsv)).toEqual(overdueRows.map(row => `"${row.invoiceNumber}"`));
+    expect(await db.$queryRaw`
+      SELECT "metadata"->'aging' AS aging FROM "PlatformAuditEvent" WHERE "action" = 'invoice.register.exported'
+        AND "metadata"->>'sha256' = ${createHash("sha256").update(overdueCsv).digest("hex")}
+    `).toEqual([{ aging: { bucket: "OVERDUE", currency: "USD" } }]);
+    const afterReversal = await customerOutstanding();
+    expect(afterReversal.rows).toHaveLength(cases.length);
+    expect(afterReversal.rows).toContainEqual(expect.objectContaining({ id: recentlyOverdue, remainingCents: "10000" }));
+    expect((await register(scope + "&agingBucket=CURRENT")).headers.get("cache-control")).toBe("private, no-store");
+    expect((await register(scope + "&agingBucket=CURRENT", "customer-viewer")).status).toBe(403);
+    expect((await register(scope + "&agingBucket=CURRENT", customerAccountId)).status).toBe(401);
+    expect((await register("currency=USD&agingBucket=CURRENT")).status).toBe(422);
+    expect((await register(scope + "&agingBucket=UNKNOWN")).status).toBe(422);
+    expect(await data(await register(`customerAccountId=${other.customerAccountId}&currency=USD&agingBucket=TOTAL`), 200)).toEqual([]);
+    expect(await data(await register(`customerAccountId=${customerAccountId}&currency=EUR&agingBucket=TOTAL`), 200)).toEqual([]);
+
+    const { rows: [summary] } = await service.accountsReceivableAging(reviewer, customerAccountId);
+    for (const [amount, , bucket] of receivablesAgingColumns) {
+      const invoices = await bucketRows(bucket);
+      const matching = cases.filter((entry) => bucket === "TOTAL" || entry.bucket === bucket);
+      expect(invoices.map(({ id }) => id)).toEqual(matching.toReversed().map(({ id }) => id));
+      const currentBalance = invoices.reduce((sum, row) => sum + row.baseAmountCents - row.paidCents - row.creditCents, 0);
+      expect(String(currentBalance)).toBe(summary[amount]);
+      const ages = new Map<string, number>(matching.map(({ id, age }) => [id, age]));
+      expect(invoices.every((row) => row.isOverdue === (ages.get(row.id)! > 0))).toBe(true);
+    }
+
+    // A second currency shares the due window but belongs only in its own register results and export.
+    const otherCurrencyId = randomUUID();
+    await db.$executeRaw`
+      INSERT INTO "CommercialInvoice" ("id","subscriptionId","customerAccountId","periodStartsAt","periodEndsAt",
+        "currency","baseAmountCents","createdByIdentityId","reason")
+      VALUES (${otherCurrencyId}::uuid,${historicalSubscription}::uuid,${customerAccountId}::uuid,
+        ${month(-22)},${month(-21)},'EUR',23000,${reviewer.platformIdentityId}::uuid,${reason})
+    `;
+    await db.$executeRaw`
+      UPDATE "CommercialInvoice" SET "status"='ISSUED', "issuedAt"=now()-interval '600 days', "dueAt"=now()
+      WHERE "id"=${otherCurrencyId}::uuid
+    `;
+    const upcomingQuery = `status=OUTSTANDING&sort=DUE_ASC&dueStart=${dueStart.toISOString().slice(0, 10)}&dueEnd=${dueEnd.toISOString().slice(0, 10)}`;
+    const allCurrencyRegister = await register(`customerAccountId=${customerAccountId}&${upcomingQuery}&includeTotals=1`);
+    expect(allCurrencyRegister.status).toBe(200);
+    const currencyPayload = await allCurrencyRegister.json();
+    expect(currencyPayload.data).toHaveLength(4);
+    expect(currencyPayload.totals).toEqual([
+      { currency: "EUR", draftCount: "0", issuedCount: "1", voidedCount: "0",
+        issuedCents: "23000", paidCents: "0", creditCents: "0", outstandingCents: "23000" },
+      { currency: "USD", draftCount: "0", issuedCount: "3", voidedCount: "0",
+        issuedCents: "30000", paidCents: "0", creditCents: "0", outstandingCents: "30000" },
+    ]);
+    const totalsRequest = `customerAccountId=${customerAccountId}&${upcomingQuery}&format=totals-csv`;
+    expect((await register(totalsRequest, "customer-viewer")).status).toBe(403);
+    expect((await register(totalsRequest + "&offset=50")).status).toBe(422);
+    expect((await register(totalsRequest + "&includeTotals=1")).status).toBe(422);
+    const totalsExport = await register(totalsRequest);
+    expect(totalsExport.status).toBe(200);
+    expect(totalsExport.headers.get("cache-control")).toBe("private, no-store");
+    expect(totalsExport.headers.get("content-disposition")).toContain("trace-qms-invoice-register-totals.csv");
+    const totalsCsv = await totalsExport.text();
+    expect(totalsCsv.trimEnd().split("\r\n").slice(1)).toEqual([
+      '"EUR","0","1","0","23000","0","0","23000"',
+      '"USD","0","3","0","30000","0","0","30000"',
+    ]);
+    expect(await db.$queryRaw`
+      SELECT "actorIdentityId","metadata" FROM "PlatformAuditEvent"
+      WHERE "action"='invoice.register.totals.exported' AND "metadata"->>'customerAccountId'=${customerAccountId}
+    `).toMatchObject([{
+      actorIdentityId: platformActors.get("viewer")!.platformIdentityId,
+      metadata: { customerAccountId, status: "OUTSTANDING", rowCount: 2, sort: "DUE_ASC",
+        sha256: createHash("sha256").update(totalsCsv).digest("hex") },
+    }]);
+    const currencyQuery = scope + "&" + upcomingQuery;
+    const currencyRows = await data<(RegisterRow & { invoiceNumber: string })[]>(await register(currencyQuery), 200);
+    expect(currencyRows.map(row => row.id)).toEqual(upcoming.rows.map(row => row.id));
+    expect(await data(await register(currencyQuery.replace("USD", "EUR")), 200))
+      .toMatchObject([{ id: otherCurrencyId }]);
+    expect((await register(`currency=USD&${upcomingQuery}`)).status).toBe(422);
+    expect((await register(currencyQuery + "&format=csv", "customer-viewer")).status).toBe(403);
+    const currencyExport = await register(currencyQuery + "&format=csv");
+    expect(currencyExport.status).toBe(200);
+    const currencyCsv = await currencyExport.text();
+    expect(exportedNumbers(currencyCsv)).toEqual(currencyRows.map(row => `"${row.invoiceNumber}"`));
+    expect(await db.$queryRaw`
+      SELECT "metadata"->>'currency' AS currency FROM "PlatformAuditEvent" WHERE "action" = 'invoice.register.exported'
+        AND "metadata"->>'sha256' = ${createHash("sha256").update(currencyCsv).digest("hex")}
+    `).toEqual([{ currency: "USD" }]);
+  });
+
+  it("reconciles current and overdue balances by currency and authorizes direct downloads", async () => {
+    const { customerAccountId, subscriptionId, planVersionId } = await customer();
+    const other = await customer();
+    const draft = await service.createDraftInvoice(reviewer, { subscriptionId, periodStartsAt: month(-3), reason });
+    const usd = await service.createDraftInvoice(reviewer, { subscriptionId, periodStartsAt: month(-2), reason });
+    const dueAt = new Date(Date.now() + 86400000 * 10);
+    await service.transitionInvoice(reviewer, { invoiceId: usd.id, action: "ISSUE", expectedStatus: "DRAFT", dueAt, reason });
+
+    // Historical invoice denominated in a different currency, with a controlled historical issue and due date.
+    const historicSub = randomUUID();
+    const eur = randomUUID();
+    await db.$executeRaw`
+      INSERT INTO "Subscription" ("id","customerAccountId","planVersionId","status","startsAt","endsAt")
+      VALUES (${historicSub}::uuid,${customerAccountId}::uuid,${planVersionId}::uuid,'ACTIVE',${month(-14)},${month(-12)})
+    `;
+    await db.$executeRaw`
+      INSERT INTO "CommercialInvoice" ("id","subscriptionId","customerAccountId","periodStartsAt","periodEndsAt",
+        "currency","baseAmountCents","createdByIdentityId","reason")
+      VALUES (${eur}::uuid,${historicSub}::uuid,${customerAccountId}::uuid,${month(-14)},${month(-13)},'EUR',20000,
+        ${reviewer.platformIdentityId}::uuid,${reason})
+    `;
+    await db.$executeRaw`
+      UPDATE "CommercialInvoice" SET "status"='ISSUED', "issuedAt"=now()-interval '60 days', "dueAt"=now()-interval '45 days'
+      WHERE "id"=${eur}::uuid
+    `;
+    const receivedAt = new Date(Date.now() - 86400000);
+    receivedAt.setUTCHours(23, 59, 59, 999);
+    const receivedDay = receivedAt.toISOString().slice(0, 10);
+    const followingDay = new Date(receivedAt.getTime() + 1).toISOString().slice(0, 10);
+    const payment = await service.recordInvoicePayment(reviewer, {
+      invoiceId: usd.id, amountCents: 11000, method: "ACH", receivedAt, reference: "payment-1", reason,
+    });
+    const credit = await service.recordInvoiceCredit(reviewer, { invoiceId: usd.id, amountCents: 4000, reference: "credit-1", reason });
+    const creditDocument = (actor?: string, format = "csv", id = credit.id) =>
+      download(req(`/download?kind=credit&id=${id}&format=${format}`, actor));
+    const appliedMemo = await creditDocument(customerAccountId);
+    expect(appliedMemo.status).toBe(200);
+    expect(appliedMemo.headers.get("cache-control")).toBe("private, no-store");
+    expect(appliedMemo.headers.get("content-disposition")).toContain("trace-qms-credit-memo.csv");
+    const appliedMemoText = await appliedMemo.text();
+    expect(appliedMemoText).toContain('"Status","Applied"');
+    expect(appliedMemoText).toContain('"Net applied credit (cents)","4000"');
+    expect(appliedMemoText).toContain(`"Credit memo ID","${credit.id}"`);
+    expect(appliedMemoText).not.toContain("credit-1");
+    expect(appliedMemoText).not.toContain(reason);
+    expect((await creditDocument()).status).toBe(401);
+    const crossTenantMemo = await creditDocument(other.customerAccountId);
+    expect(crossTenantMemo.status).toBe(404);
+    expect(await crossTenantMemo.json()).toEqual({ error: "Document not found" });
+    expect((await creditDocument(customerAccountId, "csv", payment.id)).status).toBe(404);
+    const balances = () => overview(req("/overview", customerAccountId))
+      .then(r => data<{ balances: Record<string, unknown>[]; historyCurrencies: string[] }>(r, 200));
+    expect((await balances()).historyCurrencies).toEqual(["EUR", "USD"]);
+    const otherOverview = await data<{ historyCurrencies: string[] }>(await overview(req("/overview", other.customerAccountId)), 200);
+    expect(otherOverview.historyCurrencies).toEqual([]);
+    expect((await balances()).balances).toMatchObject([
+      { currency: "EUR", invoiceCount: "1", outstandingCents: "20000", currentCents: "0", dueSoonCents: "0", days31to60Cents: "20000" },
+      { currency: "USD", invoiceCount: "1", outstandingCents: "35000", currentCents: "35000", dueSoonCents: "35000", netPaidCents: "11000", netCreditCents: "4000" },
+    ]);
+    const registerUrl = `/api/platform/invoices?customerAccountId=${customerAccountId}`;
+    expect(await data(await platformInvoiceRegister(req(registerUrl + "&currency=USD&agingBucket=CURRENT", "viewer")), 200))
+      .toMatchObject([{ id: usd.id, paidCents: 11000, creditCents: 4000, isOverdue: false }]);
+    const scopedRegister = (params: string, actor = "viewer") =>
+      platformInvoiceRegister(req("/api/platform/invoices?" + params, actor));
+    const bySubscription = await data<{ id: string }[]>(await scopedRegister(`subscriptionId=${subscriptionId}`), 200);
+    expect(bySubscription.map(row => row.id)).toEqual([usd.id, draft.id]);
+    expect(await data(await scopedRegister(`customerAccountId=${customerAccountId}&invoiceId=${draft.id}`), 200))
+      .toMatchObject([{ id: draft.id, status: "DRAFT" }]);
+    expect(await data(await scopedRegister(`customerAccountId=${other.customerAccountId}&invoiceId=${draft.id}`), 200)).toEqual([]);
+    expect(await data(await scopedRegister(`customerAccountId=${other.customerAccountId}&subscriptionId=${subscriptionId}`), 200)).toEqual([]);
+    expect((await scopedRegister(`invoiceId=${draft.id}`, "customer-viewer")).status).toBe(403);
+    expect((await scopedRegister("invoiceId=invalid")).status).toBe(422);
+    expect((await scopedRegister("status=UNKNOWN")).status).toBe(422);
+    expect(await data(await platformInvoiceRegister(req(registerUrl + "&status=DRAFT", "viewer")), 200))
+      .toMatchObject([{ id: draft.id, status: "DRAFT" }]);
+    expect(await data(await platformInvoiceRegister(req(registerUrl + "&status=ISSUED&currency=USD&agingBucket=CURRENT", "viewer")), 200))
+      .toMatchObject([{ id: usd.id, status: "ISSUED" }]);
+    expect(await data(await platformInvoiceRegister(req(registerUrl + "&status=VOIDED", "viewer")), 200)).toEqual([]);
+    const draftSearch = await data<{ id: string; status: string; isOverdue: boolean }[]>(await platformInvoiceRegister(req(
+      registerUrl + "&search=" + encodeURIComponent(draft.invoiceNumber), "viewer",
+    )), 200);
+    expect(draftSearch.find((row) => row.id === draft.id)).toMatchObject({ status: "DRAFT", isOverdue: false });
+    const invoiceDetail = (invoiceId: string, actor?: string) =>
+      clientInvoice(req(`/invoices/${invoiceId}`, actor), { params: Promise.resolve({ invoiceId }) });
+    const invoiceResponse = await invoiceDetail(usd.id, customerAccountId);
+    expect(invoiceResponse.headers.get("cache-control")).toBe("private, no-store");
+    expect(await data(invoiceResponse, 200)).toMatchObject({
+      id: usd.id, invoiceNumber: usd.invoiceNumber, currency: "USD", status: "ISSUED",
+      settlementStatus: "PARTIAL", baseAmountCents: 50000, paidCents: "11000",
+      creditCents: "4000", remainingCents: "35000", dueAt: dueAt.toISOString(),
+    });
+    expect((await invoiceDetail(usd.id)).status).toBe(401);
+    const crossTenantInvoice = await invoiceDetail(usd.id, other.customerAccountId);
+    expect(crossTenantInvoice.status).toBe(404);
+    expect(await crossTenantInvoice.json()).toEqual({ error: "Invoice not found" });
+    expect((await invoiceDetail(draft.id, customerAccountId)).status).toBe(404);
+    expect((await invoiceDetail("invalid", customerAccountId)).status).toBe(400);
+    const historyRows = (query: string, actor: string = customerAccountId) =>
+      clientHistory(req(`/history?${query}`, actor))
+        .then(response => data<{ rows: Record<string, unknown>[] }>(response, 200)).then(value => value.rows);
+    expect(await historyRows("kind=PAYMENTS&currency=USD")).toMatchObject([{ id: payment.id, currency: "USD" }]);
+    expect(await historyRows("kind=PAYMENTS&currency=EUR")).toEqual([]);
+    expect(await historyRows("kind=CREDITS&currency=USD")).toMatchObject([{ id: credit.id, currency: "USD" }]);
+    expect(await historyRows("kind=CREDITS&currency=EUR")).toEqual([]);
+    expect(await historyRows("kind=CREDITS&currency=USD", other.customerAccountId)).toEqual([]);
+    const filteredCredits = await exportBillingHistory(req("/history/export?kind=CREDITS&currency=EUR", customerAccountId));
+    expect(filteredCredits.status).toBe(200);
+    expect((await filteredCredits.text()).trimEnd().split("\r\n")).toHaveLength(1);
+
+    expect(await historyRows("kind=PAYMENTS&currency=USD&status=RECORDED")).toMatchObject([{ id: payment.id }]);
+    expect(await historyRows("kind=CREDITS&currency=USD&status=RECORDED")).toMatchObject([{ id: credit.id }]);
+    expect(await historyRows("kind=PAYMENTS&status=REVERSED")).toEqual([]);
+    expect(await historyRows("kind=CREDITS&status=REVERSED")).toEqual([]);
+    const invoiceRows = (currency: string, agingBucket: string, actor?: string) =>
+      historyRows(`currency=${currency}&agingBucket=${agingBucket}`, actor);
+    expect(await invoiceRows("EUR", "DAYS_31_60")).toMatchObject([{ id: eur, remainingCents: "20000", overdue: true }]);
+    expect(await invoiceRows("USD", "CURRENT")).toMatchObject([{ id: usd.id, remainingCents: "35000", overdue: false }]);
+    expect(await invoiceRows("EUR", "DAYS_1_30")).toEqual([]);
+    expect(await invoiceRows("USD", "DAYS_31_60")).toEqual([]);
+    expect(await invoiceRows("EUR", "DAYS_31_60", other.customerAccountId)).toEqual([]);
+    expect(await historyRows("currency=EUR&status=OVERDUE")).toMatchObject([{ id: eur, remainingCents: "20000" }]);
+    expect(await historyRows("currency=USD&status=OVERDUE")).toEqual([]);
+    expect(await historyRows("currency=EUR&status=OVERDUE", other.customerAccountId)).toEqual([]);
+    expect(await historyRows("status=OUTSTANDING")).toMatchObject([
+      { id: usd.id, remainingCents: "35000", settlementStatus: "PARTIAL", overdue: false },
+      { id: eur, remainingCents: "20000", settlementStatus: "OPEN", overdue: true },
+    ]);
+    expect(await historyRows("currency=USD&status=OUTSTANDING")).toMatchObject([{ id: usd.id }]);
+    expect(await historyRows("currency=EUR&status=OUTSTANDING")).toMatchObject([{ id: eur }]);
+
+    const dueDay = dueAt.toISOString().slice(0, 10);
+    const dueQuery = `status=OUTSTANDING&dueStart=${dueDay}&dueEnd=${dueDay}`;
+    expect(await historyRows(dueQuery)).toMatchObject([{ id: usd.id, currency: "USD", remainingCents: "35000" }]);
+    expect(await historyRows(dueQuery + "&currency=EUR")).toEqual([]);
+    expect(await historyRows(dueQuery, other.customerAccountId)).toEqual([]);
+    const dueCsv = await exportBillingHistory(req("/history/export?" + dueQuery, customerAccountId));
+    expect(dueCsv.status).toBe(200);
+    const dueRows = (await dueCsv.text()).trimEnd().split("\r\n");
+    expect(dueRows).toHaveLength(2);
+    expect(dueRows[1]).toContain(`"${usd.invoiceNumber}","USD"`);
+    const dueAudit = await db.auditEvent.findMany({
+      where: { action: "BILLING_HISTORY_EXPORTED_CSV", entityId: customerAccountId },
+    });
+    expect(dueAudit).toEqual(expect.arrayContaining([expect.objectContaining({
+      metadata: { filters: { kind: "INVOICES", status: "OUTSTANDING", dueStart: dueDay, dueEnd: dueDay }, rowCount: 1 },
+    })]));
+    expect((await clientHistory(req("/history?kind=PAYMENTS&dueStart=" + dueDay, customerAccountId))).status).toBe(400);
+
+    const outstandingCsv = await exportBillingHistory(req("/history/export?currency=USD&status=OUTSTANDING", customerAccountId));
+    expect(outstandingCsv.status).toBe(200);
+    expect(outstandingCsv.headers.get("cache-control")).toBe("private, no-store");
+    const outstandingExport = await outstandingCsv.text();
+    expect(outstandingExport.trimEnd().split("\r\n")).toHaveLength(2);
+    expect(outstandingExport).toContain('"50000","11000","4000","35000","PARTIAL","No"');
+    expect(outstandingExport).not.toContain('"EUR"');
+    expect(await historyRows(`kind=INVOICES&end=${receivedDay}`)).toMatchObject([{ id: eur }]);
+    expect(await historyRows(`kind=PAYMENTS&start=${receivedDay}&end=${receivedDay}`)).toMatchObject([{ id: payment.id }]);
+    expect(await historyRows(`kind=PAYMENTS&start=${followingDay}`)).toEqual([]);
+    expect(await historyRows(`kind=CREDITS&start=${followingDay}`)).toMatchObject([{ id: credit.id }]);
+    expect(await historyRows(`kind=CREDITS&end=${receivedDay}`)).toEqual([]);
+    expect(await historyRows(`kind=PAYMENTS&end=${receivedDay}`, other.customerAccountId)).toEqual([]);
+    const invoiceActivity = (kind: string, number = usd.invoiceNumber, actor?: string) =>
+      historyRows(`kind=${kind}&number=${number}`, actor);
+    expect(await invoiceActivity("INVOICES")).toMatchObject([{ id: usd.id }]);
+    expect(await invoiceActivity("PAYMENTS")).toMatchObject([{
+      id: payment.id, invoiceId: usd.id, amountCents: 11000, netAmountCents: 11000, method: "ACH", reversedAt: null,
+    }]);
+    expect(await invoiceActivity("CREDITS")).toMatchObject([{
+      id: credit.id, invoiceId: usd.id, amountCents: 4000, netAmountCents: 4000, reversedAt: null,
+    }]);
+    expect(await invoiceActivity("INVOICES", draft.invoiceNumber)).toEqual([]);
+    for (const kind of ["INVOICES", "PAYMENTS", "CREDITS"]) {
+      expect(await invoiceActivity(kind, usd.invoiceNumber, other.customerAccountId)).toEqual([]);
+    }
+    await service.reverseInvoicePayment(reviewer, { paymentId: payment.id, reason });
+    await service.reverseInvoiceCredit(reviewer, { creditId: credit.id, reason });
+    expect(await historyRows(`kind=PAYMENTS&status=REVERSED&start=${receivedDay}&end=${receivedDay}`))
+      .toMatchObject([{ id: payment.id, netAmountCents: 0 }]);
+    expect(await historyRows("kind=CREDITS&status=REVERSED")).toMatchObject([{ id: credit.id, netAmountCents: 0 }]);
+    expect(await historyRows("kind=PAYMENTS&status=RECORDED")).toEqual([]);
+    expect(await historyRows("kind=CREDITS&status=RECORDED")).toEqual([]);
+    expect(await historyRows("kind=PAYMENTS&status=REVERSED", other.customerAccountId)).toEqual([]);
+    const overdueCsv = await exportBillingHistory(req("/history/export?currency=EUR&status=OVERDUE&agingBucket=DAYS_31_60", customerAccountId));
+    expect(overdueCsv.status).toBe(200);
+    const overdueExport = await overdueCsv.text();
+    expect(overdueExport.trimEnd().split("\r\n")).toHaveLength(2);
+    expect(overdueExport).toContain('"20000","0","0","20000","OPEN","Yes"');
+    expect(overdueExport).not.toContain('"USD"');
+    const reversedCredit = await exportBillingHistory(req(`/history/export?kind=CREDITS&status=REVERSED&number=${usd.invoiceNumber}`, customerAccountId));
+    expect(reversedCredit.status).toBe(200);
+    expect(await reversedCredit.text()).toContain('"4000","0","Reversed"');
+
+    const reversedMemo = await creditDocument(customerAccountId, "print");
+    expect(reversedMemo.status).toBe(200);
+    expect(reversedMemo.headers.get("content-type")).toContain("text/html");
+    expect(await reversedMemo.text()).toMatch(/<td>Status<\/td><td>Reversed<\/td>.*<td>Net applied credit \(cents\)<\/td><td>0<\/td>.*<td>Reversed at \(UTC\)<\/td><td>\d{4}-/);
+    const reversedPdf = await creditDocument(customerAccountId, "pdf");
+    expect(reversedPdf.status).toBe(200);
+    expect(reversedPdf.headers.get("content-type")).toBe("application/pdf");
+    expect(reversedPdf.headers.get("content-disposition")).toContain("trace-qms-credit-memo.pdf");
+    expect(await reversedPdf.text()).toContain("Status | Reversed");
+
+    const statementPath = `/statement?start=${receivedDay}&end=${followingDay}`;
+    const statement = await data<{ transactions: unknown[] }>(await statementPreview(req(statementPath, customerAccountId)), 200);
+    expect(statement.transactions).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "INVOICE_ISSUED", invoiceId: usd.id, documentId: null }),
+      expect.objectContaining({ kind: "PAYMENT", invoiceId: usd.id, documentId: payment.id, amountCents: "-11000" }),
+      expect.objectContaining({ kind: "PAYMENT_REVERSAL", invoiceId: usd.id, documentId: payment.id, amountCents: "11000" }),
+      expect.objectContaining({ kind: "CREDIT", invoiceId: usd.id, documentId: credit.id, amountCents: "-4000" }),
+      expect.objectContaining({ kind: "CREDIT_REVERSAL", invoiceId: usd.id, documentId: credit.id, amountCents: "4000" }),
+    ]));
+    const otherStatement = await data<{ transactions: unknown[] }>(await statementPreview(req(statementPath, other.customerAccountId)), 200);
+    expect(otherStatement.transactions).toEqual([]);
+    const euroStatement = await data(await statementPreview(req(statementPath + "&currency=EUR", customerAccountId)), 200);
+    expect(euroStatement).toMatchObject({
+      currency: "EUR", transactions: [], hasMore: false,
+      currencyTotals: [{ currency: "EUR", openingCents: "20000", closingCents: "20000", periodChangeCents: "0" }],
+    });
+    const dollarStatement = await data<{ currencyTotals: { currency: string }[]; transactions: { currency: string }[] }>(
+      await statementPreview(req(statementPath + "&currency=USD", customerAccountId)), 200,
+    );
+    expect(dollarStatement.currencyTotals.map(row => row.currency)).toEqual(["USD"]);
+    expect(dollarStatement.transactions.map(row => row.currency)).toEqual(Array(statement.transactions.length).fill("USD"));
+    const privateEuro = await data(await statementPreview(req(statementPath + "&currency=EUR", other.customerAccountId)), 200);
+    expect(privateEuro).toMatchObject({ currencyTotals: [], transactions: [] });
+    expect((await statementPreview(req(statementPath + "&currency=eur", customerAccountId))).status).toBe(400);
+
+    const statementDownload = `/download?kind=statement&start=${receivedDay}&end=${followingDay}&currency=EUR`;
+    const euroCsv = await download(req(statementDownload + "&scope=period", customerAccountId));
+    expect(euroCsv.status).toBe(200);
+    expect(euroCsv.headers.get("content-disposition")).toContain("trace-qms-statement-EUR-");
+    const statementCsv = await euroCsv.text();
+    expect(statementCsv).toContain('"Currency filter","EUR"');
+    expect(statementCsv).toContain('"EUR","20000","20000","0"');
+    expect(statementCsv).not.toContain('"USD"');
+    const euroPrint = await download(req(statementDownload + "&format=print&page=1", customerAccountId));
+    expect(euroPrint.status).toBe(200);
+    expect(await euroPrint.text()).toContain("<td>Currency filter</td><td>EUR</td>");
+    const euroPdf = await download(req(statementDownload + "&format=pdf&page=1", customerAccountId));
+    expect(euroPdf.status).toBe(200);
+    expect(euroPdf.headers.get("content-type")).toBe("application/pdf");
+    const { organizationId: statementOrg } = labActors.get(customerAccountId)!;
+    expect(await db.auditEvent.findMany({
+      where: { organizationId: statementOrg, action: "BILLING_STATEMENT_EXPORTED_CSV" },
+    })).toMatchObject([{ metadata: { currency: "EUR", scope: "period", transactionCount: 0 } }]);
+
+    expect(await invoiceActivity("PAYMENTS")).toMatchObject([{
+      id: payment.id, amountCents: 11000, netAmountCents: 0, method: "ACH", reversedAt: expect.any(String),
+    }]);
+    expect(await invoiceActivity("CREDITS")).toMatchObject([{
+      id: credit.id, amountCents: 4000, netAmountCents: 0, reversedAt: expect.any(String),
+    }]);
+    expect((await balances()).balances[1]).toMatchObject({ currency: "USD", outstandingCents: "50000", netPaidCents: "0", netCreditCents: "0" });
+    const { rows: aging } = await service.accountsReceivableAging(reviewer, customerAccountId);
+    expect(aging).toMatchObject([
+      { currency: "EUR", totalCents: "20000", days31to60Cents: "20000" },
+      { currency: "USD", totalCents: "50000", currentCents: "50000" },
+    ]);
+
+    const platformExport = (params: string, actor?: string) =>
+      platformAging(req("/platform/aging?format=csv&" + params, actor));
+    const customerScope = `customerAccountId=${customerAccountId}`;
+    const readAging = await platformAging(req("/platform/aging?" + customerScope, "viewer"));
+    expect(await readAging.json()).toMatchObject({ data: aging, asOf: expect.any(String) });
+    expect((await platformExport(customerScope, customerAccountId)).status).toBe(401);
+    expect((await platformExport(customerScope, "customer-viewer")).status).toBe(403);
+    expect((await platformExport("customerAccountId=" + randomUUID(), "viewer")).status).toBe(404);
+    expect((await platformExport("customerAccountId=invalid", "viewer")).status).toBe(422);
+
+    const otherInvoice = await service.createDraftInvoice(reviewer, {
+      subscriptionId: other.subscriptionId, periodStartsAt: month(-2), reason,
+    });
+    await service.transitionInvoice(reviewer, {
+      invoiceId: otherInvoice.id, action: "ISSUE", expectedStatus: "DRAFT", dueAt, reason,
+    });
+    expect(await historyRows("currency=USD&status=OUTSTANDING", other.customerAccountId)).toMatchObject([{ id: otherInvoice.id }]);
+    expect(await historyRows("currency=USD&status=OUTSTANDING")).toMatchObject([{ id: usd.id }]);
+    await db.$executeRaw`
+      UPDATE "CustomerAccount" SET "displayName"='=Synthetic lab' WHERE "id"=${customerAccountId}::uuid
+    `;
+    const exported = await platformExport(customerScope + "&search=eur", "viewer");
+    expect(exported.status).toBe(200);
+    expect(exported.headers.get("cache-control")).toBe("private, no-store");
+    expect(exported.headers.get("content-disposition")).toContain("attachment");
+    const csv = await exported.text();
+    expect(csv).toContain(`"${customerAccountId}","'=Synthetic lab","EUR","1","0.00","0.00","200.00"`);
+    expect(csv).not.toContain('"USD"');
+    expect(csv).not.toContain(other.customerAccountId);
+
+    const portfolio = await platformExport("search=" + other.customerAccountId, "viewer");
+    expect(portfolio.status).toBe(200);
+    const portfolioCsv = await portfolio.text();
+    expect(portfolioCsv).toContain(`"${other.customerAccountId}","Synthetic lab","USD","1","500.00"`);
+    expect(portfolioCsv).not.toContain(customerAccountId);
+
+    const viewer = platformActors.get("viewer")!;
+    const audit = await db.$queryRaw<{ metadata: unknown }[]>`
+      SELECT "metadata" FROM "PlatformAuditEvent" WHERE "action"='invoice.aging.exported'
+        AND "actorIdentityId"=${viewer.platformIdentityId}::uuid
+        AND "actorMembershipId"=${viewer.platformMembershipId}::uuid
+    `;
+    expect(audit).toHaveLength(2);
+    expect(audit.map(row => row.metadata)).toEqual(expect.arrayContaining([
+      { scope: "CUSTOMER", customerAccountId, filtered: true, format: "csv", asOf: expect.any(String),
+        rowCount: 1, sha256: createHash("sha256").update(csv).digest("hex") },
+      { scope: "PORTFOLIO", customerAccountId: null, filtered: true, format: "csv", asOf: expect.any(String),
+        rowCount: 1, sha256: createHash("sha256").update(portfolioCsv).digest("hex") },
+    ]));
+
+    expect(await data(await invoiceDetail(usd.id, customerAccountId), 200)).toMatchObject({
+      settlementStatus: "OPEN", paidCents: "0", creditCents: "0", remainingCents: "50000",
+    });
+    expect(await data(await invoiceDetail(eur, customerAccountId), 200)).toMatchObject({
+      currency: "EUR", overdue: true, remainingCents: "20000",
+    });
+    const voided = await service.createDraftInvoice(reviewer, { subscriptionId, periodStartsAt: month(-1), reason });
+    await service.transitionInvoice(reviewer, { invoiceId: voided.id, action: "ISSUE", expectedStatus: "DRAFT", dueAt, reason });
+    await service.transitionInvoice(reviewer, { invoiceId: voided.id, action: "VOID", expectedStatus: "ISSUED", reason });
+    expect(await data(await invoiceDetail(voided.id, customerAccountId), 200)).toMatchObject({
+      id: voided.id, status: "VOIDED", settlementStatus: "VOIDED", remainingCents: "0",
+      baseAmountCents: 50000, overdue: false, voidedAt: expect.any(String),
+    });
+
+    expect(await historyRows("currency=USD&status=OUTSTANDING")).toMatchObject([{ id: usd.id }]);
+    expect(await historyRows("currency=USD&status=VOIDED")).toMatchObject([{ id: voided.id }]);
+    expect(await data(await platformInvoiceRegister(req(registerUrl + "&status=VOIDED", "viewer")), 200))
+      .toMatchObject([{ id: voided.id, status: "VOIDED" }]);
+
+    const document = (invoiceId: string, actor?: string) => download(req(`/download?kind=invoice&id=${invoiceId}`, actor));
+    const clientCsv = await document(usd.id, customerAccountId);
+    expect(clientCsv.status).toBe(200);
+    const platformDocument = (id: string, actor = "viewer", format = "csv") => platformInvoiceDocument(
+      req(`/api/platform/invoices/${id}/document?format=${format}`, actor),
+      { params: Promise.resolve({ invoiceId: id }) },
+    );
+    expect((await platformDocument(usd.id, "customer-viewer")).status).toBe(403);
+    expect((await platformDocument(usd.id, customerAccountId)).status).toBe(401);
+    expect((await platformDocument(draft.id)).status).toBe(404);
+    expect((await platformDocument(usd.id, "viewer", "unknown")).status).toBe(422);
+    const platformCsv = await platformDocument(usd.id);
+    expect(platformCsv.status).toBe(200);
+    expect(platformCsv.headers.get("cache-control")).toBe("private, no-store");
+    const csvPayload = await platformCsv.text();
+    expect(csvPayload).toBe(await clientCsv.text());
+    const voidedCopy = await platformDocument(voided.id, "viewer", "print");
+    expect(voidedCopy.status).toBe(200);
+    expect(await voidedCopy.text()).toContain("<td>status</td><td>VOIDED</td>");
+    const platformPdf = await platformDocument(usd.id, "viewer", "pdf");
+    expect(platformPdf.headers.get("content-type")).toBe("application/pdf");
+    const pdfDigest = createHash("sha256").update(new Uint8Array(await platformPdf.arrayBuffer())).digest("hex");
+    const activityDocument = (invoiceId: string, kind: string, documentId: string, format = "csv") => platformInvoiceDocument(
+      req(`/api/platform/invoices/${invoiceId}/document?` + new URLSearchParams({ kind, documentId, format }), "viewer"),
+      { params: Promise.resolve({ invoiceId }) },
+    );
+    expect((await activityDocument(eur, "receipt", payment.id)).status).toBe(404);
+    expect((await activityDocument(otherInvoice.id, "credit", credit.id)).status).toBe(404);
+    expect((await activityDocument(usd.id, "receipt", credit.id)).status).toBe(404);
+    expect((await activityDocument(usd.id, "invoice", credit.id)).status).toBe(422);
+    const platformReceipt = await activityDocument(usd.id, "receipt", payment.id, "pdf");
+    expect(platformReceipt.status).toBe(200);
+    const receiptDigest = createHash("sha256").update(new Uint8Array(await platformReceipt.arrayBuffer())).digest("hex");
+    const platformMemo = await activityDocument(usd.id, "credit", credit.id);
+    expect(platformMemo.status).toBe(200);
+    const memoCsv = await platformMemo.text();
+    expect(memoCsv).toContain('"Status","Reversed"');
+    expect(memoCsv).toContain('"Net applied credit (cents)","0"');
+    expect((await document(usd.id, other.customerAccountId)).status).toBe(404);
+    expect((await document(usd.id)).status).toBe(401);
+    expect((await document(draft.id, customerAccountId)).status).toBe(404);
+    const receipt = await download(req(`/download?kind=receipt&id=${payment.id}&format=pdf`, customerAccountId));
+    expect(receipt.status).toBe(200);
+    expect(receipt.headers.get("content-type")).toBe("application/pdf");
+    expect(createHash("sha256").update(new Uint8Array(await receipt.arrayBuffer())).digest("hex")).toBe(receiptDigest);
+    const agingPrint = await download(req("/download?kind=aging&format=print", customerAccountId));
+    expect(agingPrint.status).toBe(200);
+    expect(agingPrint.headers.get("content-type")).toContain("text/html");
+    expect(await agingPrint.text()).toContain("<td>USD</td>");
+    const agingScope = "/download?kind=aging&currency=EUR";
+    const euroAging = await download(req(agingScope, customerAccountId));
+    expect(euroAging.status).toBe(200);
+    expect(euroAging.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(euroAging.headers.get("content-disposition")).toContain("trace-qms-aging-EUR.csv");
+    const euroAgingCsv = await euroAging.text();
+    expect(euroAgingCsv).toContain('"Currency filter","EUR"');
+    expect(euroAgingCsv).toContain('"EUR","0","0","20000","0","0","0","20000"');
+    expect(euroAgingCsv).not.toContain('"USD"');
+    const euroAgingPrint = await download(req(agingScope + "&format=print", customerAccountId));
+    expect(euroAgingPrint.status).toBe(200);
+    expect(await euroAgingPrint.text()).toContain("<td>Currency filter</td><td>EUR</td>");
+    const euroAgingPdf = await download(req(agingScope + "&format=pdf", customerAccountId));
+    expect(euroAgingPdf.status).toBe(200);
+    expect(euroAgingPdf.headers.get("content-disposition")).toContain("trace-qms-aging-EUR.pdf");
+    expect(await euroAgingPdf.text()).toContain("Currency filter | EUR");
+    expect((await download(req(agingScope, undefined))).status).toBe(401);
+    expect((await download(req("/download?kind=aging&currency=eur", customerAccountId))).status).toBe(400);
+
+    await db.$executeRaw`UPDATE "CustomerAccount" SET "displayName"='Laboratório de teste' WHERE "id"=${customerAccountId}::uuid`;
+    const invoicePdf = () => download(req(`/download?kind=invoice&id=${usd.id}&format=pdf`, customerAccountId));
+    const accentedInvoice = await invoicePdf();
+    expect(accentedInvoice.status).toBe(200);
+    expect(await accentedInvoice.text()).toContain(String.raw`Laborat\363rio de teste`);
+    await db.$executeRaw`UPDATE "CustomerAccount" SET "displayName"='東京' WHERE "id"=${customerAccountId}::uuid`;
+    expect((await invoicePdf()).status).toBe(422);
+    expect((await platformDocument(usd.id, "viewer", "pdf")).status).toBe(422);
+    const platformDocumentAudit = await db.$queryRaw<{ actorIdentityId: string; entityId: string; metadata: object }[]>`
+      SELECT "actorIdentityId","entityId","metadata" FROM "PlatformAuditEvent"
+      WHERE "action"='invoice.document.exported' AND "entityId" IN (${usd.id}::uuid,${voided.id}::uuid)
+    `;
+    expect(platformDocumentAudit).toHaveLength(5);
+    expect(platformDocumentAudit.every(event => event.actorIdentityId === viewer.platformIdentityId)).toBe(true);
+    expect(platformDocumentAudit).toEqual(expect.arrayContaining([
+      expect.objectContaining({ entityId: usd.id, metadata: {
+        customerAccountId, format: "csv", sha256: createHash("sha256").update(csvPayload).digest("hex"),
+      } }),
+      expect.objectContaining({ entityId: usd.id, metadata: { customerAccountId, format: "pdf", sha256: pdfDigest } }),
+      expect.objectContaining({ entityId: voided.id, metadata: { customerAccountId, format: "print", sha256: expect.any(String) } }),
+      expect.objectContaining({ entityId: usd.id, metadata: {
+        customerAccountId, format: "pdf", kind: "receipt", documentId: payment.id, sha256: receiptDigest,
+      } }),
+      expect.objectContaining({ entityId: usd.id, metadata: {
+        customerAccountId, format: "csv", kind: "credit", documentId: credit.id,
+        sha256: createHash("sha256").update(memoCsv).digest("hex"),
+      } }),
+    ]));
+
+    const otherActor = labActors.get(other.customerAccountId)!;
+    const otherSession = { ...otherActor, scope: "LABORATORY" } as const;
+    expect(await canOpenClientBilling(otherSession, ["billing.read"])).toBe(true);
+    await db.$executeRaw`DELETE FROM "UserRole" WHERE "userId"=${otherActor.userId}::uuid`;
+    expect(await canOpenClientBilling(otherSession, ["billing.read"])).toBe(false);
+    expect((await invoiceDetail(otherInvoice.id, other.customerAccountId)).status).toBe(403);
+    expect((await exportBillingHistory(req("/history/export", other.customerAccountId))).status).toBe(403);
+    expect((await download(req("/download?kind=aging&currency=EUR", other.customerAccountId))).status).toBe(403);
+    expect(await db.auditEvent.count({
+      where: { organizationId: otherActor.organizationId, action: "BILLING_DOCUMENT_EXPORTED" },
+    })).toBe(0);
+
+    const actor = labActors.get(customerAccountId)!;
+    const exports = await db.auditEvent.findMany({
+      where: { organizationId: actor.organizationId, action: "BILLING_DOCUMENT_EXPORTED" },
+    });
+    expect(exports).toHaveLength(12);
+    expect(exports.every(event => event.actorUserId === actor.userId && event.entityId === customerAccountId)).toBe(true);
+    expect(exports.map(event => event.metadata)).toEqual(expect.arrayContaining([
+      { kind: "invoice", format: "csv", documentId: usd.id },
+      { kind: "invoice", format: "pdf", documentId: usd.id },
+      { kind: "receipt", format: "pdf", documentId: payment.id },
+      { kind: "aging", format: "print", observedAt: expect.any(String) },
+      { kind: "aging", format: "csv", currency: "EUR", observedAt: expect.stringMatching(/Z$/) },
+      { kind: "aging", format: "print", currency: "EUR", observedAt: expect.stringMatching(/Z$/) },
+      { kind: "aging", format: "pdf", currency: "EUR", observedAt: expect.stringMatching(/Z$/) },
+      { kind: "credit", format: "csv", documentId: credit.id },
+      { kind: "credit", format: "print", documentId: credit.id },
+      { kind: "credit", format: "pdf", documentId: credit.id },
+      { kind: "statement", format: "print", currency: "EUR", start: receivedDay, end: followingDay, scope: "page", page: 1, transactionCount: 0 },
+      { kind: "statement", format: "pdf", currency: "EUR", start: receivedDay, end: followingDay, scope: "page", page: 1, transactionCount: 0 },
+    ]));
+  });
+});

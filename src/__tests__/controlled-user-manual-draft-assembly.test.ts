@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
+const manual = readFileSync(join(process.cwd(), "src/lib/platform/controlled-user-manual.ts"), "utf8");
 const assembly = readFileSync(join(process.cwd(), "src/lib/platform/controlled-user-manual-assembly.ts"), "utf8");
 const help = readFileSync(join(process.cwd(), "src/lib/platform/help-content.ts"), "utf8");
 const migration = readFileSync(join(process.cwd(), "prisma/migrations/20260921062000_manual_draft_unscheduled_effective_date/migration.sql"), "utf8");
@@ -20,8 +21,9 @@ describe("UM-QMS-001 governed draft assembly", () => {
     expect(assembly).toContain("sectionsAlreadyExact");
   });
 
-  it("assembles exactly the canonical reviewed draft set into v0.1", () => {
-    expect(assembly).toContain('const INITIAL_DRAFT_VERSION = "0.1"');
+  it("assembles exactly the canonical reviewed draft set into a specified version with v0.1 as the default", () => {
+    expect(manual).toContain('const INITIAL_DRAFT_VERSION = "0.1"');
+    expect(assembly).toContain("requestedVersion = INITIAL_DRAFT_VERSION");
     expect(assembly).toContain("CONTROLLED_USER_MANUAL_DRAFTS.length");
     expect(assembly).toContain('publicationState: "DRAFT"');
   });
@@ -40,8 +42,8 @@ describe("UM-QMS-001 governed draft assembly", () => {
   });
 
   it("shows the assembly control and unscheduled draft state to platform authors", () => {
-    expect(panel).toContain("Assemble reviewed draft v0.1");
-    expect(panel).toContain("It is not published or effective.");
+    expect(panel).toContain("Assemble reviewed draft");
+    expect(panel).toContain("Draft version");
     expect(panel).toContain('"Not scheduled"');
   });
 });

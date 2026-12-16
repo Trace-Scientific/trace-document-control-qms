@@ -3,5 +3,5 @@ import { PlatformAdministrationShell } from "@/components/platform-administratio
 export const dynamic = "force-dynamic";
 
 export default function PlatformAdministrationPage() {
-  return <PlatformAdministrationShell />;
+  return <PlatformAdministrationShell mfaEnrollmentEnabled={process.env.QMS_MFA_ENROLLMENT_ENABLED === "true"} />;
 }

@@ -6,7 +6,7 @@ type Question = { prompt: string; choices: string[] };
 type Assessment = { passingScorePercent: number; questions: Question[] };
 type Result = { attemptId: string; scorePercent: number; passed: boolean; correctCount: number; questionCount: number };
 
-export function AssignedTrainingAssessment({ assignmentId, assessment, onRecorded }: { assignmentId: string; assessment: Assessment; onRecorded?: () => void }) {
+export function AssignedTrainingAssessment({ assignmentId, assessment, onRecorded }: { assignmentId: string; assessment: Assessment; onRecorded?: (result: Result) => void }) {
   const [answers, setAnswers] = useState<Record<number, number>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -31,7 +31,7 @@ export function AssignedTrainingAssessment({ assignmentId, assessment, onRecorde
       const body: { data?: Result; error?: string } = await response.json();
       if (!response.ok || !body.data) throw new Error(body.error || "Assessment submission failed.");
       setResult(body.data);
-      onRecorded?.();
+      onRecorded?.(body.data);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Assessment submission failed.");
     } finally {

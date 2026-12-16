@@ -34,11 +34,10 @@ These articles are not auto-published merely because they are present in source 
 
 The existing `ReviewedHelpBaselineService` remains authoritative:
 
-1. An authorized platform user with `platform.help.manage` assembles the reviewed baseline.
-2. Missing articles are created as DRAFT.
-3. Changed content creates a new revision only when the reviewed body/change summary differs.
-4. A separate authorized publish action publishes the reviewed revision.
-5. Platform audit evidence is written for assembly and publication.
+1. In **Platform → Help & User Manual**, open **Article readiness and previews** to check reviewed and published revision numbers and read the reviewed text.
+2. Select **Assemble reviewed drafts** and record the reason. New articles start as drafts. Updates add a revision while the current published text stays available.
+3. Select **Publish ready revisions** and confirm the reason. The batch publishes the exact reviewed revisions. Archived articles, already-published reviewed revisions, and newer published edits keep their current status.
+4. Each publication records its revision, actor, reason, and publication time in article history and the platform audit trail. Repeating a completed publication creates no additional publication event.
 
 This preserves review/publish separation and historical revisions.
 

@@ -11,6 +11,7 @@ export interface AuthorizationContext {
   organizationId: string;
   userState: "INVITED" | "ACTIVE" | "SUSPENDED" | "DEACTIVATED";
   grants: readonly RoleGrant[];
+  competencyEntitled?: boolean;
 }
 
 export interface AuthorizationRequest {
@@ -58,3 +59,4 @@ export function requireAuthorization(
     throw new Error("Access denied");
   }
 }
+

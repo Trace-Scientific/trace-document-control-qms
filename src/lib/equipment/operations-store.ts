@@ -15,8 +15,8 @@ export class PrismaEquipmentOperationsStore implements EquipmentOperationsStore{
       return record;
     });
   }
-  async analytics(organizationId:string){
-    const rows=await db.$queryRaw<EquipmentAnalytics[]>(Prisma.sql`
+  async analytics(organizationId:string,client: Prisma.TransactionClient = db){
+    const rows=await client.$queryRaw<EquipmentAnalytics[]>(Prisma.sql`
       SELECT
         count(*)::int AS total,
         count(*) FILTER (WHERE e.status='ACTIVE')::int AS active,

@@ -4,6 +4,8 @@ import type { AuthorizationContext } from "../security/authorization";
 import { requireAuthorization } from "../security/authorization";
 import { QmsNotificationRouter } from "../notifications/qms-router";
 
+import { allowedAuditTransitions, allowedFindingTransitions, type AuditStatus, type FindingStatus } from "./accreditation-workspace";
+
 export class AuditAccreditationError extends Error {}
 const notificationRouter=new QmsNotificationRouter();
 
@@ -13,8 +15,8 @@ export class AuditAccreditationService {
     const programCode=input.programCode.trim(),name=input.name.trim(),authorityName=input.authorityName.trim();
     if(!programCode||!name||!authorityName)throw new AuditAccreditationError("Program code, name, and authority are required");
     return db.$transaction(async tx=>{
-      const row=(await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`INSERT INTO "AccreditationProgram" ("organizationId","programCode",name,"authorityName","createdByUserId") VALUES (${input.organizationId}::uuid,${programCode},${name},${authorityName},${context.userId}::uuid) RETURNING id`))[0];
-      if(!row)throw new AuditAccreditationError("Accreditation program could not be created");
+      const row=(await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`INSERT INTO "AccreditationProgram" ("organizationId","programCode",name,"authorityName","createdByUserId") VALUES (${input.organizationId}::uuid,${programCode},${name},${authorityName},${context.userId}::uuid) ON CONFLICT ("organizationId","programCode") DO NOTHING RETURNING id`))[0];
+      if(!row)throw new AuditAccreditationError("This program code is already in use.");
       await tx.auditEvent.create({data:{organizationId:input.organizationId,actorUserId:context.userId,action:"ACCREDITATION_PROGRAM_CREATED",entityType:"AccreditationProgram",entityId:row.id,metadata:{programCode,authorityName}}});
       return row;
     });
@@ -27,8 +29,8 @@ export class AuditAccreditationService {
     return db.$transaction(async tx=>{
       const program=(await tx.$queryRaw<Array<{status:string}>>(Prisma.sql`SELECT status FROM "AccreditationProgram" WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.accreditationProgramId}::uuid`))[0];
       if(!program||program.status!=="ACTIVE")throw new AuditAccreditationError("Accreditation program must be ACTIVE");
-      const row=(await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`INSERT INTO "AccreditationRequirement" ("organizationId","accreditationProgramId","requirementCode",title,"requirementText","createdByUserId") VALUES (${input.organizationId}::uuid,${input.accreditationProgramId}::uuid,${requirementCode},${title},${requirementText},${context.userId}::uuid) RETURNING id`))[0];
-      if(!row)throw new AuditAccreditationError("Accreditation requirement could not be created");
+      const row=(await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`INSERT INTO "AccreditationRequirement" ("organizationId","accreditationProgramId","requirementCode",title,"requirementText","createdByUserId") VALUES (${input.organizationId}::uuid,${input.accreditationProgramId}::uuid,${requirementCode},${title},${requirementText},${context.userId}::uuid) ON CONFLICT ("organizationId","accreditationProgramId","requirementCode") DO NOTHING RETURNING id`))[0];
+      if(!row)throw new AuditAccreditationError("This requirement code is already in use on the program.");
       await tx.auditEvent.create({data:{organizationId:input.organizationId,actorUserId:context.userId,action:"ACCREDITATION_REQUIREMENT_CREATED",entityType:"AccreditationRequirement",entityId:row.id,metadata:{accreditationProgramId:input.accreditationProgramId,requirementCode}}});
       return row;
     });
@@ -43,8 +45,8 @@ export class AuditAccreditationService {
         const program=(await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`SELECT id FROM "AccreditationProgram" WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.accreditationProgramId}::uuid AND status='ACTIVE'`))[0];
         if(!program)throw new AuditAccreditationError("Accreditation program not found or inactive");
       }
-      const row=(await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`INSERT INTO "Audit" ("organizationId","auditNumber",title,scope,"accreditationProgramId","scheduledStartAt","createdByUserId") VALUES (${input.organizationId}::uuid,${auditNumber},${title},${scope},${input.accreditationProgramId??null}::uuid,${input.scheduledStartAt??null}::timestamptz,${context.userId}::uuid) RETURNING id`))[0];
-      if(!row)throw new AuditAccreditationError("Audit could not be created");
+      const row=(await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`INSERT INTO "Audit" ("organizationId","auditNumber",title,scope,"accreditationProgramId","scheduledStartAt","createdByUserId") VALUES (${input.organizationId}::uuid,${auditNumber},${title},${scope},${input.accreditationProgramId??null}::uuid,${input.scheduledStartAt??null}::timestamptz,${context.userId}::uuid) ON CONFLICT ("organizationId","auditNumber") DO NOTHING RETURNING id`))[0];
+      if(!row)throw new AuditAccreditationError("This audit number is already in use.");
       await tx.auditEvent.create({data:{organizationId:input.organizationId,actorUserId:context.userId,action:"AUDIT_CREATED",entityType:"Audit",entityId:row.id,metadata:{auditNumber,accreditationProgramId:input.accreditationProgramId??null}}});
       await notificationRouter.publishConfigured(tx,{organizationId:input.organizationId,topicKey:"audit.created",eventKey:`audit:${row.id}:created`,payload:{auditId:row.id,auditNumber,scheduledStartAt:input.scheduledStartAt??null}});
       return row;
@@ -56,14 +58,14 @@ export class AuditAccreditationService {
     const findingNumber=input.findingNumber.trim(),description=input.description.trim();
     if(!findingNumber||!description)throw new AuditAccreditationError("Finding number and description are required");
     return db.$transaction(async tx=>{
-      const audit=(await tx.$queryRaw<Array<{status:string;accreditationProgramId:string|null}>>(Prisma.sql`SELECT status,"accreditationProgramId" FROM "Audit" WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.auditId}::uuid`))[0];
+      const audit=(await tx.$queryRaw<Array<{status:string;accreditationProgramId:string|null}>>(Prisma.sql`SELECT status,"accreditationProgramId" FROM "Audit" WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.auditId}::uuid FOR UPDATE`))[0];
       if(!audit||audit.status!=="IN_PROGRESS")throw new AuditAccreditationError("Findings may only be added while an audit is IN_PROGRESS");
       if(input.requirementId){
         const requirement=(await tx.$queryRaw<Array<{accreditationProgramId:string}>>(Prisma.sql`SELECT "accreditationProgramId" FROM "AccreditationRequirement" WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.requirementId}::uuid`))[0];
         if(!requirement||!audit.accreditationProgramId||requirement.accreditationProgramId!==audit.accreditationProgramId)throw new AuditAccreditationError("Finding requirement must belong to the audit accreditation program");
       }
-      const row=(await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`INSERT INTO "AuditFinding" ("organizationId","auditId","findingNumber",severity,description,"requirementId","createdByUserId") VALUES (${input.organizationId}::uuid,${input.auditId}::uuid,${findingNumber},${input.severity}::"AuditFindingSeverity",${description},${input.requirementId??null}::uuid,${context.userId}::uuid) RETURNING id`))[0];
-      if(!row)throw new AuditAccreditationError("Audit finding could not be created");
+      const row=(await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`INSERT INTO "AuditFinding" ("organizationId","auditId","findingNumber",severity,description,"requirementId","createdByUserId") VALUES (${input.organizationId}::uuid,${input.auditId}::uuid,${findingNumber},${input.severity}::"AuditFindingSeverity",${description},${input.requirementId??null}::uuid,${context.userId}::uuid) ON CONFLICT ("organizationId","auditId","findingNumber") DO NOTHING RETURNING id`))[0];
+      if(!row)throw new AuditAccreditationError("This finding number is already in use on the audit.");
       await tx.auditEvent.create({data:{organizationId:input.organizationId,actorUserId:context.userId,action:"AUDIT_FINDING_CREATED",entityType:"AuditFinding",entityId:row.id,metadata:{auditId:input.auditId,findingNumber,severity:input.severity,requirementId:input.requirementId??null}}});
       await notificationRouter.publishConfigured(tx,{organizationId:input.organizationId,topicKey:"audit.finding.created",eventKey:`audit-finding:${row.id}:created`,payload:{auditId:input.auditId,auditFindingId:row.id,findingNumber,severity:input.severity,requirementId:input.requirementId??null}});
       return row;
@@ -74,8 +76,9 @@ export class AuditAccreditationService {
     requireAuthorization(context,{organizationId:input.organizationId,permission:"audit.manage"});
     const reason=input.reason.trim(); if(!reason)throw new AuditAccreditationError("Transition reason is required");
     return db.$transaction(async tx=>{
-      const current=(await tx.$queryRaw<Array<{status:"PLANNED"|"IN_PROGRESS"|"COMPLETED"|"CANCELLED"}>>(Prisma.sql`SELECT status FROM "Audit" WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.auditId}::uuid FOR UPDATE`))[0];
+      const current=(await tx.$queryRaw<Array<{status:AuditStatus}>>(Prisma.sql`SELECT status FROM "Audit" WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.auditId}::uuid FOR UPDATE`))[0];
       if(!current)throw new AuditAccreditationError("Audit not found");
+      if (!allowedAuditTransitions(current.status).includes(input.toStatus)) throw new AuditAccreditationError("That status change is unavailable for this audit.");
       if(input.toStatus==="COMPLETED"){
         const open=(await tx.$queryRaw<Array<{count:number}>>(Prisma.sql`SELECT count(*)::integer AS count FROM "AuditFinding" WHERE "organizationId"=${input.organizationId}::uuid AND "auditId"=${input.auditId}::uuid AND status<>'CLOSED'`))[0]?.count??0;
         if(open>0)throw new AuditAccreditationError("Audit cannot complete while findings remain open");
@@ -93,8 +96,9 @@ export class AuditAccreditationService {
     requireAuthorization(context,{organizationId:input.organizationId,permission:"audit.manage"});
     const reason=input.reason.trim(); if(!reason)throw new AuditAccreditationError("Transition reason is required");
     return db.$transaction(async tx=>{
-      const current=(await tx.$queryRaw<Array<{status:"OPEN"|"UNDER_REVIEW"|"CLOSED"}>>(Prisma.sql`SELECT status FROM "AuditFinding" WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.auditFindingId}::uuid FOR UPDATE`))[0];
+      const current=(await tx.$queryRaw<Array<{status:FindingStatus}>>(Prisma.sql`SELECT status FROM "AuditFinding" WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.auditFindingId}::uuid FOR UPDATE`))[0];
       if(!current)throw new AuditAccreditationError("Audit finding not found");
+      if (!allowedFindingTransitions(current.status).includes(input.toStatus)) throw new AuditAccreditationError("That status change is unavailable for this finding.");
       const closed=input.toStatus==="CLOSED"?Prisma.sql`,"closedAt"=CURRENT_TIMESTAMP`:Prisma.empty;
       await tx.$executeRaw(Prisma.sql`UPDATE "AuditFinding" SET status=${input.toStatus}::"AuditFindingStatus" ${closed} WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.auditFindingId}::uuid`);
       await tx.$executeRaw(Prisma.sql`INSERT INTO "AuditFindingStatusChange" ("organizationId","auditFindingId","fromStatus","toStatus",reason,"actorUserId") VALUES (${input.organizationId}::uuid,${input.auditFindingId}::uuid,${current.status}::"AuditFindingStatus",${input.toStatus}::"AuditFindingStatus",${reason},${context.userId}::uuid)`);
