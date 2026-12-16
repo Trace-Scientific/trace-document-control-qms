@@ -296,5 +296,48 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
       subscriptionId: approved.id, toStatus: "ACTIVE", expectedLockVersion: 0,
       planVersionId: customVersion.id, reason,
     })).rejects.toThrow("A subscription linked to an approved proposal keeps its original plan version");
+    const renewalProposal = await proposals.create(context, {
+      customerName: prospect.displayName, package: "essential", users: 10, foundingDiscountPercent: 0,
+    });
+    const renewalSubmitted = await proposals.transition(context, {
+      proposalId: renewalProposal.id, expectedRevision: 0, action: "SUBMIT", reason,
+    });
+    await proposals.transition({ ...context, platformIdentityId: approverIdentity.id }, {
+      proposalId: renewalProposal.id, expectedRevision: renewalSubmitted.revision, action: "APPROVE", reason,
+    });
+    const renewalInput = {
+      customerAccountId: customer.id, planVersionId: packageVersion.id,
+      commercialProposalId: renewalProposal.id, predecessorSubscriptionId: approved.id,
+      startsAt: "2029-02-28T12:00:00.000Z", reason,
+    };
+    await expect(catalog.createSubscription(context, { ...renewalInput, startsAt: new Date(renewalInput.startsAt) }))
+      .rejects.toThrow("Renewal must follow an eligible contract");
+    await catalog.transitionSubscription(context, {
+      subscriptionId: approved.id, toStatus: "ACTIVE", expectedLockVersion: 0, reason,
+    });
+    await expect(catalog.createSubscription(context, { ...renewalInput, startsAt: new Date("2029-03-01T12:00:00Z") }))
+      .rejects.toThrow("Renewal must follow an eligible contract");
+    const successor = await dataFrom<{ id: string }>(await createSubscription(request(
+      "/api/platform/subscriptions", session, renewalInput,
+    )), 201);
+    expect(successor).toMatchObject({
+      predecessorSubscriptionId: approved.id, commercialProposalId: renewalProposal.id,
+      status: "PENDING", startsAt: renewalInput.startsAt, endsAt: "2030-02-28T12:00:00.000Z",
+      contractBaseAmountCents: 23900,
+    });
+    const duplicateRenewal = await createSubscription(request("/api/platform/subscriptions", session, renewalInput));
+    expect(duplicateRenewal.status).toBe(409);
+    const [original] = await db.$queryRaw<{ status: string; contractBaseAmountCents: number; endsAt: Date }[]>`
+      SELECT "status"::text AS "status", "contractBaseAmountCents", "endsAt"
+      FROM "Subscription" WHERE "id" = ${approved.id}::uuid
+    `;
+    expect(original).toMatchObject({ status: "ACTIVE", contractBaseAmountCents: 21510,
+      endsAt: new Date(renewalInput.startsAt) });
+    const [renewalAudit] = await db.$queryRaw<{ predecessor: string }[]>`
+      SELECT "metadata"->>'predecessorSubscriptionId' AS "predecessor"
+      FROM "PlatformAuditEvent" WHERE "entityId" = ${successor.id}::uuid AND "action" = 'subscription.created'
+    `;
+    expect(renewalAudit.predecessor).toBe(approved.id);
+
   });
 });
