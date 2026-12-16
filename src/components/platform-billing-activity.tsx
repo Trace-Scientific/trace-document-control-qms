@@ -29,7 +29,7 @@ export function PlatformBillingActivity({ customerAccountId, onOpenInvoice }: {
   const [error, setError] = useState("");
   const [dateRange, setDateRange] = useState({ start: "", end: "" });
   const [filterError, setFilterError] = useState("");
-  const [exporting, setExporting] = useState(false);
+  const [exporting, setExporting] = useState<"csv" | "totals-csv" | null>(null);
   const [exportError, setExportError] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const status = useRef<HTMLParagraphElement>(null);
@@ -92,13 +92,13 @@ export function PlatformBillingActivity({ customerAccountId, onOpenInvoice }: {
     }));
   }
 
-  async function exportCsv() {
+  async function exportCsv(format: "csv" | "totals-csv") {
     if (!activity || exporting || refreshing) return;
-    setExporting(true);
+    setExporting(format);
     setExportError("");
     try {
-      const name = `trace-qms-customer-${activity.kind.toLowerCase()}.csv`;
-      const response = await fetch(endpoint + request.query + "&format=csv", { cache: "no-store" });
+      const name = `trace-qms-customer-${activity.kind.toLowerCase()}${format === "totals-csv" ? "-totals" : ""}.csv`;
+      const response = await fetch(endpoint + request.query + "&format=" + format, { cache: "no-store" });
       if (!response.ok) {
         const body = await response.json().catch(() => null);
         throw new Error(body?.error ?? "Export unavailable.");
@@ -108,7 +108,7 @@ export function PlatformBillingActivity({ customerAccountId, onOpenInvoice }: {
     } catch (problem) {
       setExportError(problem instanceof Error ? problem.message : "Export unavailable.");
     } finally {
-      setExporting(false);
+      setExporting(null);
     }
   }
 
@@ -146,7 +146,7 @@ export function PlatformBillingActivity({ customerAccountId, onOpenInvoice }: {
       <label>Through (UTC) <input name="end" type="date" max="9999-12-31" value={dateRange.end}
         onChange={event => { setDateRange({ ...dateRange, end: event.target.value }); setFilterError(""); }} /></label>
       {filterError && <p role="alert">{filterError}</p>}
-      <button type="submit" disabled={pending || exporting || refreshing}>Apply activity filters</button>
+      <button type="submit" disabled={pending || Boolean(exporting) || refreshing}>Apply activity filters</button>
     </form>
     <p role={error ? "alert" : "status"} ref={status} tabIndex={-1}>
       {refreshing ? "Refreshing payment and credit history…" : pending ? "Loading payment and credit history…"
@@ -156,6 +156,9 @@ export function PlatformBillingActivity({ customerAccountId, onOpenInvoice }: {
     {error && <button type="button" onClick={() => load(request.query, request.page)}>Retry activity</button>}
     {result && activity && <>
       <BillingSettlementTotalsTable totals={result.totals} />
+      {result.totals.length > 0 && <button type="button" disabled={Boolean(exporting) || refreshing} onClick={() => void exportCsv("totals-csv")}>
+        {exporting === "totals-csv" ? "Exporting totals…" : `Export ${activity.kind.toLowerCase()} totals CSV`}
+      </button>}
       {activity.rows.length > 0 && <div className="table-wrap">
         <table>
           <thead><tr><th scope="col">Invoice</th><th scope="col">{activity.kind === "PAYMENTS" ? "Received" : "Applied"} (UTC)</th>
@@ -183,11 +186,11 @@ export function PlatformBillingActivity({ customerAccountId, onOpenInvoice }: {
           })}</tbody>
         </table>
       </div>}
-      <button type="button" disabled={exporting || refreshing} onClick={() => void exportCsv()}>{exporting ? "Exporting…" : `Export ${activity.kind.toLowerCase()} CSV`}</button>
+      <button type="button" disabled={Boolean(exporting) || refreshing} onClick={() => void exportCsv("csv")}>{exporting === "csv" ? "Exporting…" : `Export ${activity.kind.toLowerCase()} CSV`}</button>
       {exportError && <p role="alert">{exportError}</p>}
       {(activity.page > 1 || activity.hasMore) && <nav aria-label="Payment and credit history pages">
-        <button type="button" disabled={exporting || refreshing || activity.page === 1} onClick={() => load(request.query, activity.page - 1)}>Previous</button>
-        <button type="button" disabled={exporting || refreshing || !activity.hasMore || activity.page === 10000} onClick={() => load(request.query, activity.page + 1)}>Next</button>
+        <button type="button" disabled={Boolean(exporting) || refreshing || activity.page === 1} onClick={() => load(request.query, activity.page - 1)}>Previous</button>
+        <button type="button" disabled={Boolean(exporting) || refreshing || !activity.hasMore || activity.page === 10000} onClick={() => load(request.query, activity.page + 1)}>Next</button>
       </nav>}
     </>}
   </>;

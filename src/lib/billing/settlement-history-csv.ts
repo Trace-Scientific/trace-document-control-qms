@@ -1,4 +1,4 @@
-import type { BillingSettlementHistoryRow } from "./client-history";
+import type { BillingSettlementHistoryRow, BillingSettlementTotals } from "./client-history";
 
 export function billingSettlementCsvRows(
   kind: "PAYMENTS" | "CREDITS",
@@ -14,5 +14,12 @@ export function billingSettlementCsvRows(
       row.netAmountCents, row.reversedAt ? "Reversed" : "Recorded", row.reversedAt,
       ...(payments ? [row.method] : []), ...(includeReference ? [row.reference] : []),
     ]),
+  ];
+}
+
+export function billingSettlementTotalsCsvRows(totals: readonly BillingSettlementTotals[]) {
+  return [
+    ["Currency", "Transactions", "Original amount (cents)", "Reversed amount (cents)", "Net amount (cents)"],
+    ...totals.map(row => [row.currency, row.transactionCount, row.originalCents, row.reversedCents, row.netCents]),
   ];
 }

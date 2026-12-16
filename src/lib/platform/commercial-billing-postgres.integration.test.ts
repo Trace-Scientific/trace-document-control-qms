@@ -1857,6 +1857,32 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       expect(customerHistory.rows).toHaveLength(count);
       expect(customerHistory.totals).toEqual(totals);
     }
+    const platformTotals = await read("kind=PAYMENTS&format=totals-csv");
+    expect(platformTotals.status).toBe(200);
+    expect(platformTotals.headers.get("content-disposition")).toContain("trace-qms-customer-payments-totals.csv");
+    expect(platformTotals.headers.get("cache-control")).toBe("private, no-store");
+    const totalsCsv = await platformTotals.text();
+    expect(totalsCsv.trimEnd().split("\r\n").slice(1)).toEqual([
+      '"EUR","1","900","0","900"',
+      '"USD","53","3651","1400","2251"',
+    ]);
+    const filteredTotals = await read(query + "&format=totals-csv");
+    expect(filteredTotals.status).toBe(200);
+    const filteredTotalsCsv = await filteredTotals.text();
+    expect(filteredTotalsCsv.trimEnd().split("\r\n").slice(1)).toEqual(['"USD","1","1400","1400","0"']);
+    expect(await audit()).toEqual(expect.arrayContaining([
+      { actorIdentityId: platformActors.get("viewer")!.platformIdentityId, metadata: {
+        filters: { kind: "PAYMENTS" }, rowCount: 2, format: "totals-csv",
+        sha256: createHash("sha256").update(totalsCsv).digest("hex"),
+      } },
+      { actorIdentityId: platformActors.get("viewer")!.platformIdentityId, metadata: {
+        filters: { kind: "PAYMENTS", status: "REVERSED", currency: "USD", number: invoice.invoiceNumber, start: receivedDay, end: receivedDay },
+        referenceSearched: true, rowCount: 1, format: "totals-csv",
+        sha256: createHash("sha256").update(filteredTotalsCsv).digest("hex"),
+      } },
+    ]));
+    expect((await read(query + "&format=totals-csv", "customer-viewer")).status).toBe(403);
+    expect((await read(query + "&format=totals-csv&page=1")).status).toBe(422);
     const reversedOnly = await data(await clientHistory(req(
       `/api/billing/history?kind=PAYMENTS&status=REVERSED&currency=USD&start=${receivedDay}&end=${receivedDay}`,
       account.customerAccountId,

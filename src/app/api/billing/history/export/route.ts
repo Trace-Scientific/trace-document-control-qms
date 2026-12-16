@@ -4,7 +4,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { z, ZodError } from "zod";
 import { ClientBillingAccessDenied, withClientBillingScope } from "@/lib/billing/client-authorization";
 import { historyExportInput, historyExportLimit, readClientBillingHistory, summarizeBillingSettlementHistory, summarizeClientInvoiceHistory } from "@/lib/billing/client-history";
-import { billingSettlementCsvRows } from "@/lib/billing/settlement-history-csv";
+import { billingSettlementCsvRows, billingSettlementTotalsCsvRows } from "@/lib/billing/settlement-history-csv";
 import { financialDownload } from "@/lib/billing/financial-download";
 import { AuthenticationRequiredError } from "@/lib/security/authenticated-request";
 
@@ -25,10 +25,7 @@ async function billingHistoryTotalsCsvRows(
     ];
   }
   const totals = await summarizeBillingSettlementHistory(tx, customerAccountId, { ...filters, kind: filters.kind });
-  return [
-    ["Currency", "Transactions", "Original amount (cents)", "Reversed amount (cents)", "Net amount (cents)"],
-    ...totals.map(row => [row.currency, row.transactionCount, row.originalCents, row.reversedCents, row.netCents]),
-  ];
+  return billingSettlementTotalsCsvRows(totals);
 }
 
 export async function GET(request: NextRequest) {

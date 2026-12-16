@@ -3,7 +3,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { historyExportLimit, readBillingSettlementHistory, summarizeBillingSettlementHistory } from "@/lib/billing/client-history";
 import { financialDownload } from "@/lib/billing/financial-download";
-import { billingSettlementCsvRows } from "@/lib/billing/settlement-history-csv";
+import { billingSettlementCsvRows, billingSettlementTotalsCsvRows } from "@/lib/billing/settlement-history-csv";
 import { utcDate } from "@/lib/billing/utc-date-filter";
 import { db } from "@/lib/db";
 import { authenticatePlatformRequest } from "@/lib/platform/authenticated-request";
@@ -22,7 +22,7 @@ const activityInput = z.object({
   start: utcDate.optional(),
   end: utcDate.optional(),
   page: z.coerce.number().int().min(1).max(10000).optional(),
-  format: z.literal("csv").optional(),
+  format: z.enum(["csv", "totals-csv"]).optional(),
 }).strict()
   .refine(({ start, end }) => !start || !end || start <= end)
   .refine(({ page, format }) => !format || page === undefined);
@@ -39,9 +39,8 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
       `;
       if (!account) throw new CustomerAccountNotFoundError();
 
-      const data = await readBillingSettlementHistory(tx, accountId, { ...filters, page: page ?? 1 },
-        format ? "export" : "page", { reference });
       if (!format) {
+        const data = await readBillingSettlementHistory(tx, accountId, { ...filters, page: page ?? 1 }, "page", { reference });
         const currencies = await tx.$queryRaw<{ currency: string }[]>`
           SELECT DISTINCT "currency" FROM "CommercialInvoice"
           WHERE "customerAccountId" = ${accountId}::uuid AND "issuedAt" IS NOT NULL AND "status" IN ('ISSUED', 'VOIDED')
@@ -50,15 +49,24 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
         const totals = await summarizeBillingSettlementHistory(tx, accountId, filters, reference);
         return NextResponse.json({ data, totals, currencies: currencies.map(row => row.currency) }, { headers });
       }
-      if (data.hasMore) return NextResponse.json({
-        error: `More than ${historyExportLimit.toLocaleString("en-US")} records match. Narrow the filters and try again.`,
-      }, { status: 422, headers });
-
-      const response = financialDownload(`trace-qms-customer-${data.kind.toLowerCase()}.csv`, billingSettlementCsvRows(data.kind, data.rows, { includeReference: true }));
+      const totalsOnly = format === "totals-csv";
+      let rows: ReturnType<typeof billingSettlementCsvRows>;
+      if (totalsOnly) {
+        const totals = await summarizeBillingSettlementHistory(tx, accountId, filters, reference);
+        rows = billingSettlementTotalsCsvRows(totals);
+      } else {
+        const data = await readBillingSettlementHistory(tx, accountId, { ...filters, page: 1 }, "export", { reference });
+        if (data.hasMore) return NextResponse.json({
+          error: `More than ${historyExportLimit.toLocaleString("en-US")} records match. Narrow the filters and try again.`,
+        }, { status: 422, headers });
+        rows = billingSettlementCsvRows(data.kind, data.rows, { includeReference: true });
+      }
+      const filename = `trace-qms-customer-${filters.kind.toLowerCase()}${totalsOnly ? "-totals" : ""}.csv`;
+      const response = financialDownload(filename, rows);
       const sha256 = createHash("sha256").update(new Uint8Array(await response.clone().arrayBuffer())).digest("hex");
       await writePlatformAudit(tx, actor, "billing.activity.exported", "CustomerAccount", accountId,
-        "Download customer payment or credit history", {
-          filters, ...(reference ? { referenceSearched: true } : {}), rowCount: data.rows.length, format, sha256,
+        totalsOnly ? "Download customer payment or credit totals" : "Download customer payment or credit history", {
+          filters, ...(reference ? { referenceSearched: true } : {}), rowCount: rows.length - 1, format, sha256,
         });
       return response;
     }, { isolationLevel: "RepeatableRead" });

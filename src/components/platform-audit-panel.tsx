@@ -27,10 +27,10 @@ export type BillingAuditFocus = { id: string; displayName: string; kind: Billing
 
 function auditEventTitle(item: AuditRecord, kind?: BillingAuditKind) {
   if (kind !== "activity" || !item.metadata || typeof item.metadata !== "object") return item.action;
-  const metadata = item.metadata as { filters?: { kind?: unknown }; rowCount?: unknown };
+  const metadata = item.metadata as { filters?: { kind?: unknown }; rowCount?: unknown; format?: unknown };
   const type = metadata.filters?.kind;
   if (type !== "PAYMENTS" && type !== "CREDITS") return "Payment or credit CSV export";
-  const title = type === "PAYMENTS" ? "Payments CSV" : "Credits CSV";
+  const title = `${type === "PAYMENTS" ? "Payments" : "Credits"}${metadata.format === "totals-csv" ? " totals" : ""} CSV`;
   return typeof metadata.rowCount === "number" ? `${title} · ${metadata.rowCount.toLocaleString()} rows` : title;
 }
 
