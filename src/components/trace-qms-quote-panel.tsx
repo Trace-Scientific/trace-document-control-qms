@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { downloadCommercialCsv } from "@/lib/platform/commercial-csv";
 import { calculateTraceQmsProposal } from "@/lib/platform/trace-qms-proposal";
 import {
   TRACE_QMS_MODULES,
@@ -163,6 +164,10 @@ export function TraceQmsQuotePanel({ onUseApprovedProposal }: { onUseApprovedPro
       {pipelineError && <p role="alert">{pipelineError}</p>}
       {pipeline && <div>
         <p>As of {new Date(pipeline.evaluatedAt).toLocaleString()} · USD</p>
+        <button type="button" onClick={() => downloadCommercialCsv("trace-qms-proposal-pipeline.csv", [
+          ["Snapshot UTC","Currency","Stage","Proposal count","Quoted annual recurring cents","Monthly founding discount cents"],
+          ...pipeline.stages.map(row => [pipeline.evaluatedAt,pipeline.currency,row.stage,row.proposalCount,row.annualRecurringCents,row.foundingDiscountMonthlyCents])
+        ])}>Download proposal pipeline CSV</button>
         {pipeline.stages.length === 0 && <p>No saved proposals.</p>}
         {pipeline.stages.map(row => <div key={row.stage}>
           <strong>{row.stage} · {row.proposalCount} proposals</strong>
