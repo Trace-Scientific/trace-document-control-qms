@@ -1,12 +1,19 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { traceQmsPackageTerms, type TraceQmsPackage } from "@/lib/platform/trace-qms-pricing";
 import styles from "./platform-administration-shell.module.css";
 
 type Product={id:string;code:string;name:string;description:string|null;status:"DRAFT"|"ACTIVE"|"RETIRED"};
 type Feature={id:string;productId:string;key:string;name:string;description:string|null;status:"DRAFT"|"ACTIVE"|"RETIRED"};
 type Plan={id:string;productId:string;code:string;name:string;description:string|null;status:"DRAFT"|"ACTIVE"|"RETIRED"};
-type Version={id:string;planId:string;version:number;status:"DRAFT"|"ACTIVE"|"RETIRED";effectiveFrom:string|null;effectiveTo:string|null;activatedAt:string|null;billingCadence:"MONTHLY"|"ANNUAL"|"CUSTOM"|null;currency:string|null;baseAmountCents:number|null;includedFullUsers:number|null;additionalUserRateCents:number|null;storageAllowanceGb:number|null;businessApprovedAt:string|null;businessApprovedByIdentityId:string|null;businessApprovedByMembershipId:string|null;businessApprovalReason:string|null};
+type Version={id:string;planId:string;version:number;status:"DRAFT"|"ACTIVE"|"RETIRED";effectiveFrom:string|null;effectiveTo:string|null;activatedAt:string|null;billingCadence:"MONTHLY"|"ANNUAL"|"CUSTOM"|null;currency:string|null;baseAmountCents:number|null;includedFullUsers:number|null;additionalUserRateCents:number|null;storageAllowanceGb:number|null;businessApprovedAt:string|null;businessApprovedByIdentityId:string|null;businessApprovedByMembershipId:string|null;businessApprovalReason:string|null;commercialMetadata?:{traceQmsPricing?:{priceVersion:string;packageCode:TraceQmsPackage;moduleKeys:string[]}}};
+
+const packageNames: Record<TraceQmsPackage, string> = {
+  essential: "Essential",
+  professional: "Professional",
+  enterprise: "Enterprise",
+};
 
 export function PlatformCatalogAdministrationPanel({canManage}:{canManage:boolean}){
   const [products,setProducts]=useState<Product[]>([]);
@@ -16,6 +23,12 @@ export function PlatformCatalogAdministrationPanel({canManage}:{canManage:boolea
   const [error,setError]=useState<string|null>(null);
   const [notice,setNotice]=useState<string|null>(null);
   const [busy,setBusy]=useState(false);
+  const [packageDraft, setPackageDraft] = useState<{
+    versionId: string; packageCode: TraceQmsPackage; cadence: "MONTHLY" | "ANNUAL";
+  } | null>(null);
+  const [featureDraftId, setFeatureDraftId] = useState<string | null>(null);
+  const [featureMatrixVersionId, setFeatureMatrixVersionId] = useState<string | null>(null);
+  const packagePreview = packageDraft && traceQmsPackageTerms(packageDraft.packageCode, packageDraft.cadence);
 
   async function load(){
     const r=await fetch("/api/platform/catalog/workspace",{cache:"no-store"});
@@ -32,7 +45,8 @@ export function PlatformCatalogAdministrationPanel({canManage}:{canManage:boolea
       const p=await r.json().catch(()=>null);
       if(!r.ok) throw new Error(p?.error||"Catalog action failed.");
       setNotice(success);await load();
-    }catch(e){setError(e instanceof Error?e.message:"Catalog action failed.");}
+      return true;
+    }catch(e){setError(e instanceof Error?e.message:"Catalog action failed."); return false;}
     finally{setBusy(false);}
   }
 
@@ -79,16 +93,46 @@ export function PlatformCatalogAdministrationPanel({canManage}:{canManage:boolea
     }catch(e){setError(e instanceof Error?e.message:"Commercial terms could not be saved.");}
     finally{setBusy(false);}
   }
-  async function setFeature(version:Version){
-    const eligible=features.filter(f=>plans.find(p=>p.id===version.planId)?.productId===f.productId);
-    if(!eligible.length){setError("No compatible feature exists for this plan.");return;}
-    const featureId=window.prompt("Feature ID",eligible[0].id); if(!featureId) return;
-    const enabled=window.confirm("Enable this feature in the draft plan version? Cancel records it as disabled.");
-    const reason=window.prompt("Reason for changing plan feature"); if(!reason?.trim()) return;
+
+  async function applyPackage(reason: string) {
+    if (!canManage || busy || !packageDraft || !reason.trim()) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const response = await fetch(`/api/platform/catalog/plan-versions/${encodeURIComponent(packageDraft.versionId)}/commercial-terms`, {
+        method: "PATCH", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ packageCode: packageDraft.packageCode, billingCadence: packageDraft.cadence, reason }),
+      });
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(payload?.error || "Package pricing could not be applied.");
+      setPackageDraft(null);
+      setNotice("Approved package pricing saved to the draft plan version.");
+      await load();
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Package pricing could not be applied.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function approveFeature(feature: Feature, reason: string) {
+    if (!canManage || busy || featureDraftId !== feature.id || feature.status !== "DRAFT" || !reason.trim()) return;
+    const saved = await post(`/api/platform/catalog/features/${encodeURIComponent(feature.id)}/activate`,
+      { reason }, `${feature.name} is active in the catalog.`);
+    if (saved) setFeatureDraftId(null);
+  }
+  async function setFeature(version:Version, form: FormData){
+    if (!canManage || busy || featureMatrixVersionId !== version.id) return;
+    const featureId = form.get("featureId")?.toString();
+    const enabled = form.get("enabled") === "true";
+    const reason = form.get("reason")?.toString().trim();
+    if (!featureId || !reason) return;
     setBusy(true);setError(null);setNotice(null);
     try{
       const r=await fetch("/api/platform/catalog/plan-versions/"+encodeURIComponent(version.id)+"/features",{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify({featureId,enabled,reason})});
       const p=await r.json().catch(()=>null);if(!r.ok) throw new Error(p?.error||"Plan feature could not be changed.");
+      setFeatureMatrixVersionId(null);
       setNotice("Draft plan feature matrix updated.");await load();
     }catch(e){setError(e instanceof Error?e.message:"Plan feature could not be changed.");}
     finally{setBusy(false);}
@@ -109,14 +153,104 @@ export function PlatformCatalogAdministrationPanel({canManage}:{canManage:boolea
       <button type="button" disabled={busy} onClick={()=>void createPlan()}>Create plan</button>
     </div>:null}
     <p>{products.length} products · {features.length} features/modules · {plans.length} plans · {versions.length} plan versions</p>
+    {features.length > 0 && <section>
+      <h4>Catalog features</h4>
+      <ul>{features.map(feature => <li key={feature.id}>
+        <strong>{feature.name}</strong> · {feature.key} · {feature.status}
+        {canManage && feature.status === "DRAFT" && (
+          featureDraftId === feature.id ? (
+            <form onSubmit={event => {
+              event.preventDefault();
+              void approveFeature(feature, String(new FormData(event.currentTarget).get("reason") ?? ""));
+            }}>
+              <fieldset disabled={busy}>
+                <label>Release approval reason <textarea name="reason" required maxLength={1000} /></label>
+                <button type="submit">Confirm feature activation</button>
+                <button type="button" onClick={() => setFeatureDraftId(null)}>Cancel</button>
+              </fieldset>
+            </form>
+          ) : (
+            <button type="button" disabled={busy || featureDraftId !== null} onClick={() => setFeatureDraftId(feature.id)}>
+              Activate feature
+            </button>
+          )
+        )}
+      </li>)}</ul>
+    </section>}
     {plans.map(plan=><div key={plan.id}>
       <strong>{plan.name} · {plan.code} · {plan.status}</strong>
       {canManage?<button type="button" disabled={busy} onClick={()=>void createVersion(plan)}>New draft version</button>:null}
       {versions.filter(v=>v.planId===plan.id).map(version=><div key={version.id}>
-        <p>v{version.version} · {version.status} · {version.billingCadence??"terms incomplete"} · {version.currency??""} {version.baseAmountCents!==null?(version.baseAmountCents/100).toFixed(2):""}</p>\n        {version.businessApprovedAt?<p>Business-approved {new Date(version.businessApprovedAt).toLocaleString()} · {version.businessApprovalReason}</p>:<p>Business approval not yet recorded.</p>}
+        <p>v{version.version} · {version.status} · {version.billingCadence??"terms incomplete"} · {version.currency??""} {version.baseAmountCents!==null?(version.baseAmountCents/100).toFixed(2):""}</p>
+        {version.businessApprovedAt?<p>Business-approved {new Date(version.businessApprovedAt).toLocaleString()} · {version.businessApprovalReason}</p>:<p>Business approval not yet recorded.</p>}
+        {version.commercialMetadata?.traceQmsPricing && (
+          <p>Approved pricing: {packageNames[version.commercialMetadata.traceQmsPricing.packageCode]} · {version.commercialMetadata.traceQmsPricing.priceVersion}.
+            Required catalog keys: {version.commercialMetadata.traceQmsPricing.moduleKeys.join(", ")}.</p>
+        )}
         {canManage&&version.status==="DRAFT"?<>
-          <button type="button" disabled={busy} onClick={()=>void configure(version)}>Set commercial terms</button>
-          <button type="button" disabled={busy} onClick={()=>void setFeature(version)}>Set feature/module</button>
+          {!version.commercialMetadata?.traceQmsPricing && (
+            <button type="button" disabled={busy} onClick={()=>void configure(version)}>Set commercial terms</button>
+          )}
+          {packageDraft?.versionId === version.id && packagePreview ? (
+            <form onSubmit={event => {
+              event.preventDefault();
+              void applyPackage(String(new FormData(event.currentTarget).get("reason") ?? ""));
+            }}>
+              <fieldset disabled={busy}>
+                <legend>Apply approved package pricing</legend>
+                <label>Package <select value={packageDraft.packageCode} onChange={event => {
+                  setPackageDraft({ ...packageDraft, packageCode: event.target.value as TraceQmsPackage });
+                }}>
+                  <option value="essential">Essential</option>
+                  <option value="professional">Professional</option>
+                  <option value="enterprise">Enterprise</option>
+                </select></label>
+                <label>Billing cadence <select value={packageDraft.cadence} onChange={event => {
+                  setPackageDraft({ ...packageDraft, cadence: event.target.value === "ANNUAL" ? "ANNUAL" : "MONTHLY" });
+                }}>
+                  <option value="MONTHLY">Monthly</option>
+                  <option value="ANNUAL">Annual prepay</option>
+                </select></label>
+                <p>{new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" })
+                  .format(packagePreview.baseAmountCents / 100)} {packageDraft.cadence === "ANNUAL" ? "per year" : "per month"} · {packagePreview.includedFullUsers} named users</p>
+                <label>Reason <textarea name="reason" required maxLength={1000} /></label>
+                <button type="submit">Save pricing to draft</button>
+                <button type="button" onClick={() => setPackageDraft(null)}>Cancel</button>
+              </fieldset>
+            </form>
+          ) : (
+            <button type="button" disabled={busy || packageDraft !== null} onClick={() => setPackageDraft({
+              versionId: version.id,
+              packageCode: version.commercialMetadata?.traceQmsPricing?.packageCode ?? "essential",
+              cadence: version.billingCadence === "ANNUAL" ? "ANNUAL" : "MONTHLY",
+            })}>Apply approved package pricing</button>
+          )}
+          {featureMatrixVersionId === version.id ? (
+            <form onSubmit={event => {
+              event.preventDefault();
+              void setFeature(version, new FormData(event.currentTarget));
+            }}>
+              <fieldset disabled={busy}>
+                <legend>Set feature in this draft</legend>
+                <label>Feature <select name="featureId" required defaultValue="">
+                  <option value="">Select a feature</option>
+                  {features.filter(feature => feature.productId === plan.productId && feature.status !== "RETIRED")
+                    .map(feature => <option key={feature.id} value={feature.id}>{feature.name} · {feature.key} · {feature.status}</option>)}
+                </select></label>
+                <label>Include in plan <select name="enabled">
+                  <option value="true">Enable</option>
+                  <option value="false">Disable</option>
+                </select></label>
+                <label>Reason <textarea name="reason" required maxLength={1000} /></label>
+                <button type="submit">Save draft feature</button>
+                <button type="button" onClick={() => setFeatureMatrixVersionId(null)}>Cancel</button>
+              </fieldset>
+            </form>
+          ) : (
+            <button type="button" disabled={busy || featureMatrixVersionId !== null ||
+              !features.some(feature => feature.productId === plan.productId && feature.status !== "RETIRED")}
+              onClick={() => setFeatureMatrixVersionId(version.id)}>Set feature/module</button>
+          )}
           <button type="button" disabled={busy} onClick={()=>void activate(version)}>Activate version</button>
         </>:null}
       </div>)}

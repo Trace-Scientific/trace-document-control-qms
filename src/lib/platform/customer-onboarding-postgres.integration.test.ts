@@ -5,12 +5,14 @@ import { POST as login } from "@/app/api/auth/login/route";
 import { POST as createCustomer } from "@/app/api/platform/customers/route";
 import { POST as provision } from "@/app/api/platform/customers/[customerAccountId]/provision-organization/route";
 import { POST as changeStatus } from "@/app/api/platform/customers/[customerAccountId]/status/route";
+import { PATCH as saveCommercialTerms } from "@/app/api/platform/catalog/plan-versions/[planVersionId]/commercial-terms/route";
 import { GET as getPlatformContext } from "@/app/api/platform/me/route";
 import { POST as createSubscription } from "@/app/api/platform/subscriptions/route";
 import { db } from "@/lib/db";
 import { hashPassword } from "@/lib/security/crypto";
 import { issueAdministratorEnrollment } from "./administrator-enrollment";
 import { authenticatePlatformRequest } from "./authenticated-request";
+import { activateFeature } from "./catalog-lifecycle";
 import { redeemAdministratorEnrollment } from "./redeem-administrator-enrollment";
 import { SubscriptionCatalogService } from "./subscriptions";
 
@@ -24,13 +26,13 @@ const permissionKeys = [
 ];
 const reason = "Synthetic customer onboarding acceptance";
 
-function request(path: string, session?: string, body?: object) {
+function request(path: string, session?: string, body?: object, method = "POST") {
   const headers = new Headers();
   if (session) headers.set("cookie", `qms_session=${session}`);
   if (body) headers.set("content-type", "application/json");
   return new NextRequest(`https://qms.example.test${path}`, {
     headers,
-    ...(body && { method: "POST", body: JSON.stringify(body) }),
+    ...(body && { method, body: JSON.stringify(body) }),
   });
 }
 
@@ -154,7 +156,15 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
     await catalog.setDraftCommercialTerms(context, {
       planVersionId: version.id, billingCadence: "MONTHLY", currency: "USD", baseAmountCents: 0, includedFullUsers: 1, reason,
     });
+    const legacyFeature = await catalog.createFeature(context, {
+      productId: product.id, key: `legacy-${suffix}`, name: "Synthetic legacy feature", reason,
+    });
+    await catalog.setDraftPlanFeature(context, {
+      planVersionId: version.id, featureId: legacyFeature.id, enabled: true, reason,
+    });
     await catalog.activatePlanVersion(context, { planVersionId: version.id, reason, businessApprovalReason: reason });
+    await expect(activateFeature(context, { featureId: legacyFeature.id, reason }))
+      .rejects.toThrow("no enabled references on active plan versions");
     const subscription = await dataFrom<{ id: string; status: string }>(await createSubscription(request("/api/platform/subscriptions", session, {
       customerAccountId: customer.id, planVersionId: version.id, startsAt: new Date().toISOString(), reason,
     })), 201);
@@ -198,5 +208,28 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
         AND "metadata"->>'toStatus' = 'ACTIVE'
     `;
     expect(activationAudit.organizationId).toBe(linkedOrganization.id);
+
+    const packageVersion = await catalog.createPlanVersion(context, { planId: plan.id, reason });
+    const packagePath = `/api/platform/catalog/plan-versions/${packageVersion.id}/commercial-terms`;
+    const packageRequest = request(packagePath, session, { packageCode: "essential", billingCadence: "MONTHLY", reason }, "PATCH");
+    const priced = await dataFrom(await saveCommercialTerms(packageRequest, {
+      params: Promise.resolve({ planVersionId: packageVersion.id }),
+    }), 200);
+    expect(priced).toMatchObject({ status: "DRAFT", baseAmountCents: 23900, includedFullUsers: 10 });
+    const approval = { planVersionId: packageVersion.id, reason, businessApprovalReason: reason };
+    const documentControl = await catalog.createFeature(context, {
+      productId: product.id, key: "document_control", name: "Synthetic Document Control", reason,
+    });
+    await catalog.setDraftPlanFeature(context, {
+      planVersionId: packageVersion.id, featureId: documentControl.id, enabled: true, reason,
+    });
+    await expect(catalog.activatePlanVersion(context, approval))
+      .rejects.toThrow("Enable exactly the approved package modules using active catalog features before activation");
+    await activateFeature(context, { featureId: documentControl.id, reason });
+    await expect(catalog.activatePlanVersion(context, approval)).resolves.toMatchObject({ status: "ACTIVE" });
+    const [legacy] = await db.$queryRaw<{ planVersionId: string }[]>`
+      SELECT "planVersionId" FROM "Subscription" WHERE "id" = ${subscription.id}::uuid
+    `;
+    expect(legacy.planVersionId).toBe(version.id);
   });
 });

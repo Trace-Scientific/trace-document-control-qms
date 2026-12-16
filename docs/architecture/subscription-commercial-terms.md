@@ -32,6 +32,12 @@ In Customers, a platform user with organization management permission can move a
 
 The subscription setup form inherits the selected plan terms by default. The operator can opt into customer-specific terms and enter a reason before creating the pending subscription. The customer subscription record shows available status actions with an in-place reason field. A rejected save preserves form input. An uncertain save requires a refresh so the operator can check the subscription list before retrying.
 
+## Approved Trace QMS packages
+
+In the product catalog, apply Essential, Professional, or Enterprise pricing to a draft plan version. Monthly billing saves the complete monthly package amount. Annual prepayment saves the discounted annual amount. The version records the approved price schedule, package modules, whole-tier named-user rates, extra-site rate, and one-time setup amount. The existing subscription base amount remains the recurring charge for one billing period. The tier schedule does not imply a flat additional-seat rate.
+
+Release each catalog feature through its explicit activation action and include the matching feature keys in the draft. Package activation requires exactly the approved module keys, each from an active feature for the plan's product, and still needs a recorded business approval. A feature already enabled on an active version cannot be activated retroactively. Existing subscriptions keep their assigned plan version.
+
 ## Boundaries
 
 Commercial terms do not alter tenant RBAC, signatures, regulated records, or historical QMS data. Feature entitlements remain a separate commercial layer resolved through plan features and effective-dated overrides.
