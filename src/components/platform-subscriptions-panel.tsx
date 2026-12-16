@@ -12,6 +12,7 @@ import styles from "./platform-administration-shell.module.css";
 import { PlatformCatalogAdministrationPanel } from "./platform-catalog-administration-panel";
 import { PlatformPricingAnalysisPanel } from "./platform-pricing-analysis-panel";
 import { PlatformLicenseEditor } from "./platform-license-editor";
+import { BillingDatePreset } from "./billing-date-preset";
 import { upcomingInvoiceDates } from "./client-billing-format";
 import { ClientStatementPanel } from "./client-statement-panel";
 import type { BillingAuditKind } from "./platform-audit-panel";
@@ -1132,6 +1133,10 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
         <details className="workspace-disclosure">
           <summary>Invoice issue dates{loaded && applied.issuedStart && ` · From ${applied.issuedStart}`}{loaded && applied.issuedEnd && ` · Through ${applied.issuedEnd}`}</summary>
           <div className="workspace-disclosure-content">
+            <BillingDatePreset label="Issued date preset (UTC)" onSelect={range => {
+              setFilters({ ...filters, issuedStart: range.start, issuedEnd: range.end });
+              setDateError("");
+            }} />
             <label>Issued from (UTC) <input type="date" max="9999-12-31" value={filters.issuedStart}
               onChange={event => { setFilters({ ...filters, issuedStart: event.target.value }); setDateError(""); }} /></label>
             <label>Issued through (UTC) <input type="date" max="9999-12-31" value={filters.issuedEnd}
@@ -1141,6 +1146,10 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
         <details className="workspace-disclosure">
           <summary>Payment due dates{loaded && applied.sort && " · Soonest due"}{loaded && applied.dueStart && ` · From ${applied.dueStart}`}{loaded && applied.dueEnd && ` · Through ${applied.dueEnd}`}</summary>
           <div className="workspace-disclosure-content">
+            <BillingDatePreset label="Due date preset (UTC)" onSelect={range => {
+              setFilters({ ...filters, dueStart: range.start, dueEnd: range.end });
+              setDateError("");
+            }} />
             <label>Due from (UTC) <input type="date" max="9999-12-31" value={filters.dueStart}
               onChange={event => { setFilters({ ...filters, dueStart: event.target.value }); setDateError(""); }} /></label>
             <label>Due through (UTC) <input type="date" max="9999-12-31" value={filters.dueEnd}

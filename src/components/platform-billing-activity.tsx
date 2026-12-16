@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { BillingSettlementHistoryRow, BillingSettlementTotals } from "@/lib/billing/client-history";
+import { BillingDatePreset } from "./billing-date-preset";
 import { BillingSettlementTotalsTable } from "./billing-settlement-totals-table";
 import { downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
 import { date, money } from "./client-billing-format";
@@ -26,6 +27,7 @@ export function PlatformBillingActivity({ customerAccountId, onOpenInvoice }: {
   const [result, setResult] = useState<{ data: ActivityResult; totals: BillingSettlementTotals[] } | null>(null);
   const [currencies, setCurrencies] = useState<string[]>([]);
   const [error, setError] = useState("");
+  const [dateRange, setDateRange] = useState({ start: "", end: "" });
   const [filterError, setFilterError] = useState("");
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState("");
@@ -138,8 +140,11 @@ export function PlatformBillingActivity({ customerAccountId, onOpenInvoice }: {
       </select></label>
       <label>Invoice number <input name="number" inputMode="numeric" pattern="[0-9]{1,19}" maxLength={19} /></label>
       <label>Transaction reference <input name="reference" maxLength={200} /></label>
-      <label>From (UTC) <input name="start" type="date" max="9999-12-31" /></label>
-      <label>Through (UTC) <input name="end" type="date" max="9999-12-31" /></label>
+      <BillingDatePreset onSelect={range => { setDateRange(range); setFilterError(""); }} />
+      <label>From (UTC) <input name="start" type="date" max="9999-12-31" value={dateRange.start}
+        onChange={event => { setDateRange({ ...dateRange, start: event.target.value }); setFilterError(""); }} /></label>
+      <label>Through (UTC) <input name="end" type="date" max="9999-12-31" value={dateRange.end}
+        onChange={event => { setDateRange({ ...dateRange, end: event.target.value }); setFilterError(""); }} /></label>
       {filterError && <p role="alert">{filterError}</p>}
       <button type="submit" disabled={pending || exporting || refreshing}>Apply activity filters</button>
     </form>
