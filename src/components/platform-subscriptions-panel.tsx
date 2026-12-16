@@ -367,7 +367,7 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
     <article className={styles.card}>
       <h3>Contracted recurring revenue</h3>
       <p>Current base subscription commitments only. Excludes taxes, one-time charges, usage, collections and pending contracts. Currency totals are separate.</p>
-      {asOf !== null && <CommercialRevenueSummary subscriptions={subscriptions} customers={customers} asOf={asOf} />}
+      {asOf !== null && <><CommercialRevenueSummary subscriptions={subscriptions} customers={customers} asOf={asOf} /><RenewalValueSummary subscriptions={subscriptions} customers={customers} asOf={asOf} /></>}
     </article>
 
     <article className={styles.card}>
@@ -575,4 +575,44 @@ function CommercialRevenueSummary({ subscriptions, customers, asOf }: {
     {Array.from(packages).map(([name, count]) => <p key={name}>{name}: {count}</p>)}
     <p>These are normalized contract values, not recognized revenue or confirmed payments.</p>
   </div>;
+}
+
+function RenewalValueSummary({ subscriptions, customers, asOf }: {
+  subscriptions: Subscription[]; customers: Customer[]; asOf: number;
+}) {
+  const [windowDays, setWindowDays] = useState(90);
+  const activeCustomers = new Set(customers.filter(c => c.status === "ACTIVE" && c.organizationId).map(c => c.id));
+  const current = subscriptions.filter(s => activeCustomers.has(s.customerAccountId) && s.status === "ACTIVE" &&
+    Date.parse(s.startsAt) <= asOf && (!s.endsAt || Date.parse(s.endsAt) > asOf));
+  const counts = new Map<string, number>();
+  for (const item of current) counts.set(item.customerAccountId, (counts.get(item.customerAccountId) ?? 0) + 1);
+  const successors = new Map(subscriptions.filter(s => s.predecessorSubscriptionId).map(s => [s.predecessorSubscriptionId, s]));
+  const due = current.filter(s => s.endsAt && Date.parse(s.endsAt) <= asOf + windowDays * 86400000)
+    .sort((a,b) => Date.parse(a.endsAt!) - Date.parse(b.endsAt!));
+  const totals = new Map<string, number>();
+  let excluded = 0;
+  for (const item of due) {
+    if (counts.get(item.customerAccountId) !== 1 || !item.effectiveCurrency ||
+      item.effectiveBaseAmountCents === null || !["MONTHLY", "ANNUAL"].includes(item.effectiveBillingCadence ?? "")) {
+      excluded++; continue;
+    }
+    const annual = item.effectiveBaseAmountCents * (item.effectiveBillingCadence === "MONTHLY" ? 12 : 1);
+    totals.set(item.effectiveCurrency, (totals.get(item.effectiveCurrency) ?? 0) + annual);
+  }
+  return <section aria-label="Upcoming contract renewals">
+    <h4>Upcoming contract renewals</h4>
+    <label>Renewal horizon<select value={windowDays} onChange={event => setWindowDays(Number(event.target.value))}>
+      <option value={30}>Next 30 days</option><option value={60}>Next 60 days</option><option value={90}>Next 90 days</option>
+    </select></label>
+    <p>{due.length} expiring contracts · {due.filter(s => !successors.has(s.id)).length} without linked successor · {due.filter(s => successors.get(s.id)?.status === "PENDING").length} pending successors</p>
+    {Array.from(totals).map(([currency, annual]) => <p key={currency}>Expiring annualized base value: {money(currency, annual)}</p>)}
+    {excluded > 0 && <p>{excluded} contracts excluded from value totals because of overlap or missing/unsupported pricing.</p>}
+    {due.length === 0 && <p>No current contracts expire in this window.</p>}
+    {due.map(item => <div key={item.id}>
+      <strong>{item.customerName} · {item.planName}</strong>
+      <p>Ends {new Date(item.endsAt!).toLocaleString()} · {money(item.effectiveCurrency,item.effectiveBaseAmountCents)} / {item.effectiveBillingCadence ?? "unspecified cadence"}</p>
+      <p>{successors.has(item.id) ? "Linked successor: " + successors.get(item.id)?.status : item.commercialProposalId ? "No linked successor — renewal follow-up" : "No linked successor — review contract manually"}</p>
+    </div>)}
+    <p>Annualized expiring value is not a renewal forecast or guaranteed revenue. Horizon uses elapsed 24-hour days from the workspace refresh.</p>
+  </section>;
 }
