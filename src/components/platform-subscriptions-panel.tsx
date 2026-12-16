@@ -9,7 +9,7 @@ import { TraceQmsQuotePanel } from "./trace-qms-quote-panel";
 
 type Customer={id:string;accountCode:string;displayName:string;legalName:string;status:string;organizationId:string|null};
 type Plan={planVersionId:string;planId:string;planCode:string;planName:string;version:number;billingCadence:"MONTHLY"|"ANNUAL"|"CUSTOM"|null;currency:string|null;baseAmountCents:number|null;includedFullUsers:number|null;additionalUserRateCents:number|null;storageAllowanceGb:number|null};
-type Subscription={id:string;customerAccountId:string;planVersionId:string;commercialProposalId:string|null;predecessorSubscriptionId:string|null;status:"PENDING"|"ACTIVE"|"SUSPENDED"|"CANCELLED"|"EXPIRED";startsAt:string;endsAt:string|null;lockVersion:number;customerCode:string;customerName:string;planCode:string;planName:string;planVersion:number;contractBillingCadence:"MONTHLY"|"ANNUAL"|"CUSTOM"|null;contractCurrency:string|null;contractBaseAmountCents:number|null;contractIncludedFullUsers:number|null;contractAdditionalUserRateCents:number|null;contractStorageAllowanceGb:number|null;contractTermsNote:string|null;effectiveBillingCadence:"MONTHLY"|"ANNUAL"|"CUSTOM"|null;effectiveCurrency:string|null;effectiveBaseAmountCents:number|null;effectiveIncludedFullUsers:number|null;effectiveAdditionalUserRateCents:number|null;effectiveStorageAllowanceGb:number|null};
+type Subscription={id:string;customerAccountId:string;planVersionId:string;commercialProposalId:string|null;predecessorSubscriptionId:string|null;contractedModules:Array<{key:string;name:string;status:string}>;status:"PENDING"|"ACTIVE"|"SUSPENDED"|"CANCELLED"|"EXPIRED";startsAt:string;endsAt:string|null;lockVersion:number;customerCode:string;customerName:string;planCode:string;planName:string;planVersion:number;contractBillingCadence:"MONTHLY"|"ANNUAL"|"CUSTOM"|null;contractCurrency:string|null;contractBaseAmountCents:number|null;contractIncludedFullUsers:number|null;contractAdditionalUserRateCents:number|null;contractStorageAllowanceGb:number|null;contractTermsNote:string|null;effectiveBillingCadence:"MONTHLY"|"ANNUAL"|"CUSTOM"|null;effectiveCurrency:string|null;effectiveBaseAmountCents:number|null;effectiveIncludedFullUsers:number|null;effectiveAdditionalUserRateCents:number|null;effectiveStorageAllowanceGb:number|null};
 type Override={id:string;customerAccountId:string;customerCode:string;customerName:string;featureKey:string;featureName:string;decision:"ENABLE"|"DISABLE";effectiveFrom:string;effectiveTo:string|null;reason:string;createdAt:string};
 type ActiveFeature={id:string;key:string;name:string;productId:string};
 type SubscriptionStatus = Subscription["status"];
@@ -366,9 +366,17 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
             <p>{new Date(item.startsAt).toLocaleDateString()} – {item.endsAt ? new Date(item.endsAt).toLocaleDateString() : "Open-ended"}</p>
             <p>{money(item.effectiveCurrency, item.effectiveBaseAmountCents)} · {item.effectiveBillingCadence ?? "Cadence not set"} · {item.effectiveIncludedFullUsers ?? "Not set"} included users</p>
             <p>Additional user rate: {money(item.effectiveCurrency, item.effectiveAdditionalUserRateCents)} · Storage: {item.effectiveStorageAllowanceGb === null ? "Not set" : item.effectiveStorageAllowanceGb + " GB"}</p>
+            <p>Contracted modules: {item.contractedModules?.length ? item.contractedModules.map(module => module.name + (module.status === "ACTIVE" ? "" : " (" + module.status.toLowerCase() + ")")).join(", ") : "None recorded"}</p>
             {item.commercialProposalId && <p>Approved proposal: {item.commercialProposalId}</p>}
             {item.predecessorSubscriptionId && <p>Predecessor: {item.predecessorSubscriptionId}</p>}
           </div>)}
+          <h4>Separate entitlement overrides</h4>
+          {overrides.filter(item => item.customerAccountId === customer.id).length === 0 && <p>No unrevoked overrides recorded.</p>}
+          {overrides.filter(item => item.customerAccountId === customer.id).map(item => <p key={item.id}>
+            {item.featureName} · {item.decision} · {new Date(item.effectiveFrom).toLocaleString()} – {item.effectiveTo ? new Date(item.effectiveTo).toLocaleString() : "Open-ended"}
+            {asOf !== null && (Date.parse(item.effectiveFrom) > asOf ? " · Scheduled" : item.effectiveTo && Date.parse(item.effectiveTo) <= asOf ? " · Ended" : " · Within effective window")}
+          </p>)}
+          <p>Contracted modules and override windows are not a determination of effective access or individual user permissions.</p>
           <button type="button" onClick={() => {
             setCustomerFilter(customer.id);
             setLifecycleFilter("ALL");
