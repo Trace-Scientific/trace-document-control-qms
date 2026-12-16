@@ -9,7 +9,7 @@ import { TraceQmsQuotePanel } from "./trace-qms-quote-panel";
 
 type Customer={id:string;accountCode:string;displayName:string;legalName:string;status:string;organizationId:string|null};
 type Plan={planVersionId:string;planId:string;planCode:string;planName:string;version:number;billingCadence:"MONTHLY"|"ANNUAL"|"CUSTOM"|null;currency:string|null;baseAmountCents:number|null;includedFullUsers:number|null;additionalUserRateCents:number|null;storageAllowanceGb:number|null};
-type Subscription={id:string;customerAccountId:string;planVersionId:string;status:"PENDING"|"ACTIVE"|"SUSPENDED"|"CANCELLED"|"EXPIRED";startsAt:string;endsAt:string|null;lockVersion:number;customerCode:string;customerName:string;planCode:string;planName:string;planVersion:number;contractBillingCadence:"MONTHLY"|"ANNUAL"|"CUSTOM"|null;contractCurrency:string|null;contractBaseAmountCents:number|null;contractIncludedFullUsers:number|null;contractAdditionalUserRateCents:number|null;contractStorageAllowanceGb:number|null;contractTermsNote:string|null;effectiveBillingCadence:"MONTHLY"|"ANNUAL"|"CUSTOM"|null;effectiveCurrency:string|null;effectiveBaseAmountCents:number|null;effectiveIncludedFullUsers:number|null;effectiveAdditionalUserRateCents:number|null;effectiveStorageAllowanceGb:number|null};
+type Subscription={id:string;customerAccountId:string;planVersionId:string;commercialProposalId:string|null;status:"PENDING"|"ACTIVE"|"SUSPENDED"|"CANCELLED"|"EXPIRED";startsAt:string;endsAt:string|null;lockVersion:number;customerCode:string;customerName:string;planCode:string;planName:string;planVersion:number;contractBillingCadence:"MONTHLY"|"ANNUAL"|"CUSTOM"|null;contractCurrency:string|null;contractBaseAmountCents:number|null;contractIncludedFullUsers:number|null;contractAdditionalUserRateCents:number|null;contractStorageAllowanceGb:number|null;contractTermsNote:string|null;effectiveBillingCadence:"MONTHLY"|"ANNUAL"|"CUSTOM"|null;effectiveCurrency:string|null;effectiveBaseAmountCents:number|null;effectiveIncludedFullUsers:number|null;effectiveAdditionalUserRateCents:number|null;effectiveStorageAllowanceGb:number|null};
 type Override={id:string;customerAccountId:string;customerCode:string;customerName:string;featureKey:string;featureName:string;decision:"ENABLE"|"DISABLE";effectiveFrom:string;effectiveTo:string|null;reason:string;createdAt:string};
 type ActiveFeature={id:string;key:string;name:string;productId:string};
 type SubscriptionStatus = Subscription["status"];
@@ -58,6 +58,8 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
   const [selectedCustomerId, setSelectedCustomerId] = useState("");
   const [selectedPlanVersionId, setSelectedPlanVersionId] = useState("");
   const [customTerms, setCustomTerms] = useState(false);
+  const [useApprovedProposal, setUseApprovedProposal] = useState(false);
+  const [approvedProposalId, setApprovedProposalId] = useState("");
   const [statusDraft, setStatusDraft] = useState<{
     id: string; lockVersion: number; toStatus: keyof typeof statusActions;
   } | null>(null);
@@ -118,13 +120,16 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
     const reason = data.get("reason")?.toString().trim();
     if (!reason) { setError("Enter a reason for creating the subscription."); return; }
     if (!selectedCustomer || !selectedPlan) return;
+    if (useApprovedProposal && !approvedProposalId.trim()) return;
     void saveSubscription({
       path: "/api/platform/subscriptions",
       method: "POST",
       input: {
         customerAccountId: selectedCustomer.id, planVersionId: selectedPlan.planVersionId,
         startsAt: new Date().toISOString(), reason,
-        ...(customTerms && contractedTerms(data)),
+        ...(useApprovedProposal
+          ? { commercialProposalId: approvedProposalId.trim() }
+          : customTerms && contractedTerms(data)),
       },
       confirmation: `Pending subscription created for ${selectedCustomer.displayName}.`,
       onSaved: () => {
@@ -132,6 +137,8 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
         setSelectedCustomerId("");
         setSelectedPlanVersionId("");
         setCustomTerms(false);
+        setUseApprovedProposal(false);
+        setApprovedProposalId("");
       },
     });
   }
@@ -196,7 +203,10 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
   return <div className={styles.grid}>
     <PlatformCatalogAdministrationPanel canManage={canManage} />
     <PlatformPricingAnalysisPanel canManage={canManage} />
-    <TraceQmsQuotePanel />
+    <TraceQmsQuotePanel onUseApprovedProposal={canManage ? (id) => {
+      setUseApprovedProposal(true);
+      setApprovedProposalId(id);
+    } : undefined} />
     <article className={styles.card}>
       <h3>Active plan versions</h3>
       <p>Pricing and allowances come from immutable activated plan versions. Existing subscriptions remain pinned to their contracted version.</p>
@@ -205,7 +215,7 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
         <p>{plan.billingCadence??"Cadence not set"} · {money(plan.currency,plan.baseAmountCents)} · {plan.includedFullUsers??0} included full users</p>
       </div>)}
       {canManage && (
-        <form onSubmit={(event) => { event.preventDefault(); createSubscription(event.currentTarget); }}>
+        <form id="pending-subscription" onSubmit={(event) => { event.preventDefault(); createSubscription(event.currentTarget); }}>
           <fieldset disabled={busy || refreshRequired || statusChange !== null || eligibleCustomers.length === 0 || plans.length === 0}
             style={{ display: "grid", gap: 12, border: 0, padding: 0 }}>
             <label>
@@ -232,11 +242,20 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
               </select>
             </label>
             <label>
+              <input type="checkbox" checked={useApprovedProposal} onChange={(event) => setUseApprovedProposal(event.target.checked)} />
+              Use an approved commercial proposal
+            </label>
+            {useApprovedProposal && <label>
+              Approved proposal ID
+              <input value={approvedProposalId} required onChange={(event) => setApprovedProposalId(event.target.value)} />
+            </label>}
+            {useApprovedProposal && <p>The proposal supplies the recurring price and a 12-month term. Select its customer and a plan with matching modules.</p>}
+            {!useApprovedProposal && <label>
               <input type="checkbox" checked={customTerms} disabled={!selectedPlan}
                 onChange={(event) => setCustomTerms(event.target.checked)} />
               Use customer-specific contract terms
-            </label>
-            {customTerms && selectedPlan && (
+            </label>}
+            {!useApprovedProposal && customTerms && selectedPlan && (
               <fieldset key={selectedPlan.planVersionId} style={{ display: "grid", gap: 12 }}>
                 <legend>Contract terms</legend>
                 <label>
@@ -301,6 +320,9 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
         <p>{item.status} · starts {new Date(item.startsAt).toLocaleDateString()}</p>
         <p>Effective terms: {item.effectiveBillingCadence??"Cadence not set"} · {money(item.effectiveCurrency,item.effectiveBaseAmountCents)} · {item.effectiveIncludedFullUsers??0} included full users</p>
         <p>{item.contractBaseAmountCents!==null||item.contractBillingCadence!==null||item.contractCurrency!==null?"Customer-specific contracted / grandfathered terms":"Inherits immutable plan-version terms"}{item.contractTermsNote?" · "+item.contractTermsNote:""}</p>
+        {item.commercialProposalId && <p>Approved proposal {item.commercialProposalId}
+          {item.endsAt && <> · Term ends {new Date(item.endsAt).toLocaleDateString()}</>}
+        </p>}
         {canManage && (statusChange?.id === item.id ? (
           <form onSubmit={(event) => { event.preventDefault(); transition(item, event.currentTarget); }}>
             <fieldset disabled={busy} style={{ display: "grid", gap: 12, border: 0, padding: 0 }}>

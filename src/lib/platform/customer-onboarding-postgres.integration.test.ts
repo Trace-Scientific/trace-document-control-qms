@@ -15,12 +15,14 @@ import { authenticatePlatformRequest } from "./authenticated-request";
 import { activateFeature } from "./catalog-lifecycle";
 import { redeemAdministratorEnrollment } from "./redeem-administrator-enrollment";
 import { SubscriptionCatalogService } from "./subscriptions";
+import { TraceQmsProposalStore } from "./trace-qms-proposal-store";
 
 const enabled = process.env.RUN_DEMO_FIXTURE_INTEGRATION === "1";
 const disposableUrl = "postgresql://trace_qms_test:local_integration_test_only@127.0.0.1:5433/trace_qms_integration_test?schema=public";
 const permissionKeys = [
   "platform.organization.manage",
   "platform.organization.read",
+  "platform.sales.manage",
   "platform.subscription.manage",
   "platform.subscription.read",
 ];
@@ -254,5 +256,45 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
       SELECT "planVersionId" FROM "Subscription" WHERE "id" = ${subscription.id}::uuid
     `;
     expect(legacy.planVersionId).toBe(version.id);
+
+    const proposals = new TraceQmsProposalStore();
+    const proposal = await proposals.create(context, {
+      customerName: prospect.displayName, package: "essential", users: 10, foundingDiscountPercent: 10,
+    });
+    const createFromProposal = (planVersionId = packageVersion.id) => createSubscription(request("/api/platform/subscriptions", session, {
+      customerAccountId: customer.id, planVersionId, commercialProposalId: proposal.id,
+      startsAt: "2028-02-29T12:00:00.000Z", reason,
+    }));
+    expect((await createFromProposal()).status).toBe(409);
+    const submitted = await proposals.transition(context, { proposalId: proposal.id, expectedRevision: 0, action: "SUBMIT", reason });
+    const approver = await db.user.create({ data: {
+      organizationId: organization.id, email: `approver-${suffix}@example.invalid`,
+      firstName: "Synthetic", lastName: "Approver", status: "ACTIVE",
+    } });
+    const [approverIdentity] = await db.$queryRaw<{ id: string }[]>`
+      INSERT INTO "PlatformIdentity" ("id", "sourceUserId", "status", "updatedAt")
+      VALUES (gen_random_uuid(), ${approver.id}::uuid, 'ACTIVE', CURRENT_TIMESTAMP) RETURNING "id"
+    `;
+    await proposals.transition({ ...context, platformIdentityId: approverIdentity.id }, {
+      proposalId: proposal.id, expectedRevision: submitted.revision, action: "APPROVE", reason,
+    });
+    const mismatchedPlan = await createFromProposal(customVersion.id);
+    expect(mismatchedPlan.status).toBe(409);
+    await expect(mismatchedPlan.json()).resolves.toEqual({
+      error: "The selected plan's active features must match the approved proposal modules",
+    });
+    const approved = await dataFrom<{ id: string }>(await createFromProposal(), 201);
+    expect(approved).toMatchObject({
+      commercialProposalId: proposal.id, status: "PENDING",
+      contractBaseAmountCents: 21510, contractBillingCadence: "MONTHLY", contractIncludedFullUsers: 10,
+      endsAt: "2029-02-28T12:00:00.000Z",
+    });
+    const duplicate = await createFromProposal();
+    expect(duplicate.status).toBe(409);
+    await expect(duplicate.json()).resolves.toEqual({ error: "This proposal already has a subscription" });
+    await expect(catalog.transitionSubscription(context, {
+      subscriptionId: approved.id, toStatus: "ACTIVE", expectedLockVersion: 0,
+      planVersionId: customVersion.id, reason,
+    })).rejects.toThrow("A subscription linked to an approved proposal keeps its original plan version");
   });
 });
