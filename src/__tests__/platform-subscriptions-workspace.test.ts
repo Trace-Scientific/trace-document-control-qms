@@ -22,9 +22,10 @@ describe("platform subscriptions administration workspace", () => {
   });
 
   it("uses existing governed mutation APIs rather than duplicating business logic", () => {
-    expect(panel).toContain('fetch("/api/platform/subscriptions"');
-    expect(panel).toContain('fetch("/api/platform/subscriptions/"+encodeURIComponent(subscription.id)');
-    expect(panel).toContain("expectedLockVersion:subscription.lockVersion");
+    expect(panel).toContain('path: "/api/platform/subscriptions"');
+    expect(panel).toContain('`/api/platform/subscriptions/${encodeURIComponent(subscription.id)}`');
+    expect(panel).toContain('method: "PATCH"');
+    expect(panel).toContain("expectedLockVersion: subscription.lockVersion");
   });
 
   it("keeps subscription management permission separate from visibility", () => {

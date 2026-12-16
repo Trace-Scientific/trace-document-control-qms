@@ -29,6 +29,17 @@ describe("Workspace submission", () => {
     });
   });
 
+  it("uses PATCH for a status update and requires the same save receipt", async () => {
+    const fetch = vi.fn().mockResolvedValue(Response.json({ data: { id: "test-status-record" } }));
+    vi.stubGlobal("fetch", fetch);
+
+    await expect(submitWorkspaceChange(path, input, fallback, "PATCH")).resolves.toEqual({ status: "saved" });
+    expect(fetch).toHaveBeenCalledWith(path, expect.objectContaining({
+      method: "PATCH",
+      body: JSON.stringify(input),
+    }));
+  });
+
   it("provides a fallback for a rejection without a readable error", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("Forbidden", { status: 403 })));
     await expect(submitWorkspaceChange(path, input, fallback)).resolves.toEqual({

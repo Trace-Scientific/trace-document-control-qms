@@ -30,6 +30,8 @@ Changing the customer plan uses the existing governed subscription-transition pa
 
 In Customers, a platform user with organization management permission can move a prospect to `ONBOARDING` by recording a reason. Once a laboratory organization is linked, a platform user with subscription management permission can select the customer and an active plan version in Subscriptions & entitlements. The new subscription starts in `PENDING`. Customer status, laboratory activation, and subscription activation have their own controls.
 
+The subscription setup form inherits the selected plan terms by default. The operator can opt into customer-specific terms and enter a reason before creating the pending subscription. The customer subscription record shows available status actions with an in-place reason field. A rejected save preserves form input. An uncertain save requires a refresh so the operator can check the subscription list before retrying.
+
 ## Boundaries
 
 Commercial terms do not alter tenant RBAC, signatures, regulated records, or historical QMS data. Feature entitlements remain a separate commercial layer resolved through plan features and effective-dated overrides.
