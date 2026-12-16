@@ -1,3 +1,5 @@
+import { Prisma } from "@prisma/client";
+import { classifyLoginContext } from "./login-context";
 import { db } from "../db";
 import { startMfaChallenge } from "./mfa-challenge-issuance";
 import { generateOpaqueToken, hashOpaqueToken, verifyPassword } from "./crypto";
@@ -23,8 +25,20 @@ export async function login(input: {
   now?: Date;
 }) {
   const now = input.now ?? new Date();
+  let context: ReturnType<typeof classifyLoginContext>;
+  try { context = classifyLoginContext(input.organizationCode); } catch { throw new LoginRejectedError(); }
+  const email = input.email.trim().toLowerCase();
+  const platformActors = context.scope === "PLATFORM" ? await db.$queryRaw<Array<{ userId: string; organizationId: string }>>(Prisma.sql`
+    SELECT u.id AS "userId", u."organizationId"
+    FROM "PlatformIdentity" pi
+    JOIN "PlatformMembership" pm ON pm."identityId" = pi.id
+    JOIN "User" u ON u.id = pi."sourceUserId"
+    WHERE u.email = ${email} AND pi.status = 'ACTIVE' AND pm.status = 'ACTIVE'
+    LIMIT 2
+  `) : [];
+  if (context.scope === "PLATFORM" && platformActors.length !== 1) throw new LoginRejectedError();
   const organization = await db.organization.findUnique({
-    where: { loginCode: input.organizationCode.toLowerCase() },
+    where: context.scope === "PLATFORM" ? { id: platformActors[0].organizationId } : { loginCode: context.loginCode },
   });
   if (!organization?.active) throw new LoginRejectedError();
 
@@ -37,6 +51,8 @@ export async function login(input: {
     },
     include: { credential: true },
   });
+
+  if (context.scope === "PLATFORM" && user?.id !== platformActors[0].userId) throw new LoginRejectedError();
 
   const commonEvent = {
     organizationId: organization.id,
@@ -83,7 +99,7 @@ export async function login(input: {
       throw new LoginRejectedError();
     }
     const challenge = await db.$transaction((transaction) => startMfaChallenge({
-      transaction, organizationId: organization.id, userId: user.id, now,
+      transaction, organizationId: organization.id, userId: user.id, now, scope: context.scope,
     }));
     return { mfaRequired: true as const, token: undefined, absoluteExpiresAt: undefined, ...challenge, user: { id: user.id, firstName: user.firstName, lastName: user.lastName } };
   }
@@ -104,6 +120,7 @@ export async function login(input: {
         lastSeenAt: now,
         idleExpiresAt: new Date(now.getTime() + IDLE_MS),
         absoluteExpiresAt,
+        scope: context.scope,
       },
     });
     await transaction.user.update({ where: { id: user.id }, data: { lastLoginAt: now } });

@@ -28,6 +28,7 @@ export async function GET(request: NextRequest) {
     const canLinkTrainingEmployees = ["training.manage", "personnel.read"].every((permission) =>
       evaluateAuthorization(context, { organizationId: context.organizationId, permission }).allowed
     );
+    const recoveryActions = (["verify", "revoke", "reset"] as const).filter(action => evaluateAuthorization(context, { organizationId: context.organizationId, permission: action === "reset" ? "security.password.reset" : `security.recovery.${action}` }).allowed);
     const [organization, sites, departments, users, roles, permissions, documentTypes, roleAssignments] = await Promise.all([
       db.organization.findUniqueOrThrow({ where: { id: context.organizationId }, select: { displayName: true, loginCode: true } }),
       db.site.findMany({ where: { organizationId: context.organizationId }, orderBy: { name: "asc" } }),
@@ -43,7 +44,7 @@ export async function GET(request: NextRequest) {
         ORDER BY "assignedAt" ASC
       `),
     ]);
-    return NextResponse.json({ data: { organization, sites, departments, users, roles, permissions, documentTypes, roleAssignments, canLinkTrainingEmployees } }, responseOptions);
+    return NextResponse.json({ data: { organization, sites, departments, users, roles, permissions, documentTypes, roleAssignments, canLinkTrainingEmployees, recoveryActions } }, responseOptions);
   } catch (error) {
     if (error instanceof AuthenticationRequiredError) return NextResponse.json({ error: "Authentication required" }, { status: 401, ...responseOptions });
     if (error instanceof Error && error.message === "Access denied") return NextResponse.json({ error: "Access denied" }, { status: 403, ...responseOptions });

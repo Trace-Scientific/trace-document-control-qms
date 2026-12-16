@@ -28,9 +28,9 @@ describe("platform security boundary", () => {
     expect(authorization).not.toContain("PlatformAuthorizationContext");
   });
 
-  it("uses tenant authentication only to establish the actor and never copies tenant grants", async () => {
+  it("requires platform-scoped authentication and never copies tenant grants", async () => {
     const source = await readFile("src/lib/platform/authenticated-request.ts", "utf8");
-    expect(source).toContain("authenticateRequest(request)");
+    expect(source).toContain('authenticateRequest(request, "PLATFORM")');
     expect(source).toContain("tenantActor.userId");
     expect(source).not.toContain("tenantActor.grants");
     expect(source).not.toContain("tenantActor.organizationId");

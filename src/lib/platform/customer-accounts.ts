@@ -274,6 +274,32 @@ export class CustomerAccountService {
     return mapRow(updated);
   }
 
+  async provisionInactiveOrganization(context: PlatformAuthorizationContext, input: {
+    customerAccountId:string; expectedLockVersion:number; loginCode:string; reason:string;
+  }): Promise<CustomerAccount> {
+    requirePlatformAuthorization(context,{permission:"platform.organization.manage"});
+    validateReason(input.reason);
+    if(!/^[a-z0-9][a-z0-9-]{2,62}$/.test(input.loginCode)||input.loginCode==="trace-qms") {
+      throw new CustomerAccountValidationError("Invalid or reserved organization login code");
+    }
+    return db.$transaction(async tx=>{
+      const existing=await lockAccount(tx,input.customerAccountId);
+      if(existing.lockVersion!==input.expectedLockVersion)throw new CustomerAccountConflictError();
+      if(existing.organizationId!==null||!["PROSPECT","ONBOARDING"].includes(existing.status))throw new CustomerAccountValidationError("Only unbound prospect or onboarding accounts can provision a tenant");
+      const organization=await tx.organization.create({data:{loginCode:input.loginCode,legalName:existing.legalName,displayName:existing.displayName,active:false},select:{id:true}});
+      const rows=await tx.$queryRaw<CustomerAccountRow[]>(Prisma.sql`
+        UPDATE "CustomerAccount" SET "organizationId"=${organization.id}::uuid,
+          "lockVersion"="lockVersion"+1,"updatedAt"=CURRENT_TIMESTAMP
+        WHERE "id"=${existing.id}::uuid AND "lockVersion"=${input.expectedLockVersion}
+        RETURNING "id","organizationId","accountCode","legalName","displayName","status"::text AS "status",
+          "commercialMetadata","leadSource","contractAt","renewalAt","onboardingAmountCents","discountBasisPoints","lockVersion","createdAt","updatedAt"
+      `);
+      if(rows.length!==1)throw new CustomerAccountConflictError();
+      await writePlatformAudit(tx,context,{action:"customer_account.organization_provisioned",entityId:existing.id,entityVersion:String(rows[0].lockVersion),reason:input.reason,metadata:{organizationId:organization.id,loginCode:input.loginCode,active:false}});
+      return mapRow(rows[0]);
+    });
+  }
+
   async transitionStatus(
     context: PlatformAuthorizationContext,
     input: TransitionCustomerAccountInput,
@@ -287,8 +313,17 @@ export class CustomerAccountService {
       if (!TRANSITIONS[existing.status].includes(input.toStatus)) {
         throw new CustomerAccountTransitionError(existing.status, input.toStatus);
       }
-      if (input.toStatus === "ACTIVE" && existing.organizationId === null) {
-        throw new CustomerAccountValidationError("An active customer account must be bound to a tenant organization");
+      if (input.toStatus === "ACTIVE") {
+        if (existing.organizationId === null) {
+          throw new CustomerAccountValidationError("An active customer account must be bound to a tenant organization");
+        }
+        const organizations = await tx.$queryRaw<{ active: boolean }[]>(Prisma.sql`
+          SELECT "active" FROM "Organization"
+          WHERE "id" = ${existing.organizationId}::uuid FOR UPDATE
+        `);
+        if (organizations.length !== 1 || !organizations[0].active) {
+          throw new CustomerAccountValidationError("Activate the laboratory organization before marking its customer account active");
+        }
       }
 
       const rows = await tx.$queryRaw<CustomerAccountRow[]>(Prisma.sql`
@@ -345,7 +380,7 @@ async function lockAccount(
   const rows = await tx.$queryRaw<CustomerAccountRow[]>(Prisma.sql`
     SELECT
       "id", "organizationId", "accountCode", "legalName", "displayName",
-      "status"::text AS "status", "commercialMetadata", "lockVersion", "createdAt", "updatedAt"
+      "status"::text AS "status", "commercialMetadata", "leadSource", "contractAt", "renewalAt", "onboardingAmountCents", "discountBasisPoints", "lockVersion", "createdAt", "updatedAt"
     FROM "CustomerAccount"
     WHERE "id" = ${customerAccountId}::uuid
     FOR UPDATE
@@ -365,10 +400,10 @@ async function ensureOrganizationAvailable(
       ca."id" AS "assignedCustomerAccountId"
     FROM "Organization" o
     LEFT JOIN "CustomerAccount" ca ON ca."organizationId" = o."id"
-    WHERE o."id" = ${organizationId}::uuid
+    WHERE o."id" = ${organizationId}::uuid AND o."active" = TRUE
     LIMIT 1
   `);
-  if (rows.length !== 1) throw new CustomerAccountValidationError("Tenant organization does not exist");
+  if (rows.length !== 1) throw new CustomerAccountValidationError("Tenant organization does not exist or is inactive");
   const assigned = rows[0].assignedCustomerAccountId;
   if (assigned !== null && assigned !== currentCustomerAccountId) {
     throw new CustomerAccountConflictError("Tenant organization is already bound to another customer account");

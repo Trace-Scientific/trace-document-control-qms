@@ -7,7 +7,7 @@ import type { AuthorizationContext, ScopeType } from "./authorization";
 
 const IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 
-export async function authenticateRequest(request: NextRequest): Promise<AuthorizationContext> {
+export async function authenticateRequest(request: NextRequest, expectedScope: "LABORATORY" | "PLATFORM" = "LABORATORY"): Promise<AuthorizationContext> {
   const token = request.cookies.get("qms_session")?.value;
   if (!token) throw new AuthenticationRequiredError();
 
@@ -29,12 +29,21 @@ export async function authenticateRequest(request: NextRequest): Promise<Authori
       },
     },
   });
-  if (!record) throw new AuthenticationRequiredError();
+  if (!record || record.scope !== expectedScope) throw new AuthenticationRequiredError();
 
   const now = new Date();
   const validation = validateSession(token, record, now);
   if (!validation.valid || record.user.status !== "ACTIVE") {
     throw new AuthenticationRequiredError();
+  }
+
+  if (expectedScope === "PLATFORM") {
+    const refreshed = await db.session.updateMany({
+      where: { id: record.id, organizationId: record.organizationId, revokedAt: null },
+      data: { lastSeenAt: now, idleExpiresAt: nextIdleExpiration(now, record.absoluteExpiresAt, IDLE_TIMEOUT_MS) },
+    });
+    if (refreshed.count !== 1) throw new AuthenticationRequiredError();
+    return { userId: record.userId, organizationId: record.organizationId, userState: "ACTIVE", grants: [] };
   }
 
   const scopedAssignments = await db.$queryRaw<Array<{ roleId: string; scopeType: ScopeType; scopeId: string | null }>>(Prisma.sql`
@@ -44,7 +53,7 @@ export async function authenticateRequest(request: NextRequest): Promise<Authori
   `);
   const scopeByRole = new Map(scopedAssignments.map((row) => [row.roleId, row]));
 
-  await db.session.updateMany({
+  const refreshed = await db.session.updateMany({
     where: { id: record.id, organizationId: record.organizationId, revokedAt: null },
     data: {
       lastSeenAt: now,
@@ -52,6 +61,7 @@ export async function authenticateRequest(request: NextRequest): Promise<Authori
     },
   });
 
+  if (refreshed.count !== 1) throw new AuthenticationRequiredError();
   return {
     userId: record.userId,
     organizationId: record.organizationId,

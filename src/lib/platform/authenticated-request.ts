@@ -22,7 +22,7 @@ export async function authenticatePlatformRequest(
   // Reuse tenant authentication only to establish the authenticated human actor.
   // Tenant organization and tenant grants are intentionally not copied into the
   // platform authorization context.
-  const tenantActor = await authenticateRequest(request);
+  const tenantActor = await authenticateRequest(request, "PLATFORM");
 
   const principals = await db.$queryRaw<PlatformPrincipalRow[]>(Prisma.sql`
     SELECT

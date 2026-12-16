@@ -1,9 +1,12 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { PlatformAuthorizationError } from "@/lib/platform/authorization";
-import { CustomerAccountService } from "@/lib/platform/customer-accounts";
+import { CustomerAccountService, CustomerAccountValidationError } from "@/lib/platform/customer-accounts";
 import type { PlatformAuthorizationContext } from "@/lib/platform/authorization";
+
+const transaction = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/db", () => ({ db: { $transaction: transaction } }));
 
 const root = process.cwd();
 const migration = readFileSync(
@@ -71,9 +74,38 @@ describe("customer account foundation", () => {
     })).rejects.toBeInstanceOf(PlatformAuthorizationError);
   });
 
-  it("requires a tenant binding before an account can become active", () => {
-    expect(serviceSource).toContain('input.toStatus === "ACTIVE" && existing.organizationId === null');
-    expect(serviceSource).toContain("An active customer account must be bound to a tenant organization");
+  it.each([
+    {
+      name: "an unbound customer",
+      organizationId: null,
+      organizations: [],
+      error: "An active customer account must be bound to a tenant organization",
+    },
+    {
+      name: "a customer bound to an inactive laboratory",
+      organizationId: "00000000-0000-4000-8000-000000000003",
+      organizations: [{ active: false }],
+      error: "Activate the laboratory organization before marking its customer account active",
+    },
+  ])("rejects activating $name before writing status or audit history", async ({
+    organizationId, organizations, error,
+  }) => {
+    const customerAccountId = "00000000-0000-4000-8000-000000000004";
+    const queryRaw = vi.fn()
+      .mockResolvedValueOnce([{ id: customerAccountId, organizationId, status: "ONBOARDING", lockVersion: 1 }])
+      .mockResolvedValueOnce(organizations);
+    const executeRaw = vi.fn();
+    transaction.mockImplementationOnce((work) => work({ $queryRaw: queryRaw, $executeRaw: executeRaw }));
+
+    const service = new CustomerAccountService();
+    await expect(service.transitionStatus(context(["platform.organization.manage"]), {
+      customerAccountId,
+      toStatus: "ACTIVE",
+      expectedLockVersion: 1,
+      reason: "Synthetic customer activation test",
+    })).rejects.toThrow(new CustomerAccountValidationError(error));
+    expect(queryRaw).toHaveBeenCalledTimes(organizationId === null ? 1 : 2);
+    expect(executeRaw).not.toHaveBeenCalled();
   });
 
   it("requires elevated suspension permission for suspension, restoration, and termination", () => {

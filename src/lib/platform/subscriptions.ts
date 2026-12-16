@@ -419,12 +419,12 @@ export class SubscriptionCatalogService {
         SELECT true AS "ok"
         FROM "CustomerAccount" ca, "PlanVersion" pv
         WHERE ca."id" = ${input.customerAccountId}::uuid
-          AND ca."status" = 'ACTIVE'
+          AND ca."status" IN ('ONBOARDING', 'ACTIVE')
           AND ca."organizationId" IS NOT NULL
           AND pv."id" = ${input.planVersionId}::uuid
           AND pv."status" = 'ACTIVE'
       `);
-      if (eligible.length !== 1) throw new SubscriptionValidationError("Customer and plan version must both be active");
+      if (eligible.length !== 1) throw new SubscriptionValidationError("Customer must be onboarding or active, bound to a laboratory, and use an active plan version");
 
       const rows = await tx.$queryRaw<SubscriptionRecord[]>(Prisma.sql`
         INSERT INTO "Subscription" (
