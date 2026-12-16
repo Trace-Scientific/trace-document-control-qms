@@ -1,6 +1,7 @@
 "use client";
 import {useEffect,useRef,useState} from "react";
 import {ClientSubscriptionPanel,ClientPaymentPanel} from "./client-billing-details";
+import { getStatementPeriodDates, statementPeriodOptions } from "@/lib/billing/client-statement-period";
 import { ClientStatementPanel } from "./client-statement-panel";
 import type { BillingSettlementTotals, ClientInvoiceHistoryTotals } from "@/lib/billing/client-history";
 import { formatReceivablesAmount } from "@/lib/platform/receivables-aging";
@@ -240,6 +241,19 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
      showSection("history");
    }
  }
+ function applyHistoryDates(next: HistoryDates) {
+   if (next.start && next.end && next.start > next.end) {
+     setDateError("Enter an end date on or after the start date.");
+     return;
+   }
+   const applied = next.start || next.end ? next : emptyDates;
+   setDateError("");
+   if (applied.basis === dates.basis && applied.start === dates.start && applied.end === dates.end && page === 1) return;
+   setHistory(null);
+   setHistoryError("");
+   setDates(applied);
+   setPage(1);
+ }
  function showUpcomingInvoices(currency?: string) {
    const now = balancesObservedAt ? new Date(balancesObservedAt) : new Date();
    setActivityOrigin(null);
@@ -460,16 +474,7 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
             </select></label>}
             <form onSubmit={event => {
               event.preventDefault();
-              if (draftDates.start && draftDates.end && draftDates.start > draftDates.end) {
-                setDateError("Enter an end date on or after the start date.");
-                return;
-              }
-              const appliedDates = draftDates.start || draftDates.end ? draftDates : emptyDates;
-              if (appliedDates.basis === dates.basis && appliedDates.start === dates.start && appliedDates.end === dates.end) return;
-              setHistory(null);
-              setHistoryError("");
-              setDates(appliedDates);
-              setPage(1);
+              applyHistoryDates(draftDates);
             }}>
               {isInvoiceHistory && <label>Filter dates by <select value={draftDates.basis} onChange={event => {
                 setDraftDates({ ...draftDates, basis: event.target.value === "due" ? "due" : "transaction" });
@@ -478,6 +483,17 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
                 <option value="transaction">Issue date</option>
                 <option value="due">Payment due date</option>
               </select></label>}
+              <label>Date preset (UTC) <select value="" onChange={event => {
+                const option = statementPeriodOptions.find(([value]) => value === event.target.value);
+                if (!option || option[0] === "custom") return;
+                const next = { ...draftDates, ...getStatementPeriodDates(option[0], new Date()) };
+                setDraftDates(next);
+                applyHistoryDates(next);
+              }}>
+                <option value="">Choose a period</option>
+                {statementPeriodOptions.filter(([value]) => value !== "custom").map(([value, label]) =>
+                  <option key={value} value={value}>{label}</option>)}
+              </select></label>
               <label>From date (UTC) <input type="date" max="9999-12-31" value={draftDates.start} onChange={event => {
                 setDraftDates({ ...draftDates, start: event.target.value });
                 setDateError("");
