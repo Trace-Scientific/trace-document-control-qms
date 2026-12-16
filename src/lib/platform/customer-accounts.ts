@@ -68,6 +68,7 @@ export interface TransitionCustomerAccountInput {
   toStatus: CustomerAccountStatus;
   expectedLockVersion: number;
   reason: string;
+  activateOrganization?: true;
 }
 
 interface CustomerAccountRow {
@@ -313,6 +314,10 @@ export class CustomerAccountService {
       if (!TRANSITIONS[existing.status].includes(input.toStatus)) {
         throw new CustomerAccountTransitionError(existing.status, input.toStatus);
       }
+      if (input.activateOrganization && !(existing.status === "ONBOARDING" && input.toStatus === "ACTIVE")) {
+        throw new CustomerAccountValidationError("Laboratory activation is only available during customer onboarding");
+      }
+      let activatedOrganizationId: string | null = null;
       if (input.toStatus === "ACTIVE") {
         if (existing.organizationId === null) {
           throw new CustomerAccountValidationError("An active customer account must be bound to a tenant organization");
@@ -321,8 +326,15 @@ export class CustomerAccountService {
           SELECT "active" FROM "Organization"
           WHERE "id" = ${existing.organizationId}::uuid FOR UPDATE
         `);
-        if (organizations.length !== 1 || !organizations[0].active) {
-          throw new CustomerAccountValidationError("Activate the laboratory organization before marking its customer account active");
+        if (organizations.length !== 1) {
+          throw new CustomerAccountValidationError("The linked laboratory organization could not be found");
+        }
+        if (!organizations[0].active) {
+          if (!input.activateOrganization) {
+            throw new CustomerAccountValidationError("Activate the laboratory organization before marking its customer account active");
+          }
+          await activateEnrolledLaboratory(tx, existing.id, existing.organizationId);
+          activatedOrganizationId = existing.organizationId;
         }
       }
 
@@ -353,13 +365,45 @@ export class CustomerAccountService {
         entityId: existing.id,
         entityVersion: String(rows[0].lockVersion),
         reason: input.reason,
-        metadata: { fromStatus: existing.status, toStatus: input.toStatus },
+        metadata: {
+          fromStatus: existing.status,
+          toStatus: input.toStatus,
+          ...(activatedOrganizationId && { activatedOrganizationId }),
+        },
       });
       return rows[0];
     });
 
     return mapRow(updated);
   }
+}
+
+async function activateEnrolledLaboratory(
+  tx: Prisma.TransactionClient,
+  customerAccountId: string,
+  organizationId: string,
+): Promise<void> {
+  const [administrator] = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+    SELECT u."id" FROM "AdministratorEnrollment" e
+    JOIN "User" u ON u."organizationId" = e."organizationId" AND u."email" = e."email"
+    JOIN "Credential" c ON c."organizationId" = u."organizationId" AND c."userId" = u."id"
+    JOIN "UserRole" ur ON ur."organizationId" = u."organizationId" AND ur."userId" = u."id"
+    JOIN "Role" r ON r."organizationId" = ur."organizationId" AND r."id" = ur."roleId"
+    WHERE e."customerAccountId" = ${customerAccountId}::uuid AND e."organizationId" = ${organizationId}::uuid
+      AND e."consumedAt" IS NOT NULL AND e."revokedAt" IS NULL
+      AND u."status" = 'ACTIVE' AND c."disabledAt" IS NULL
+      AND ur."scopeType" = 'ORGANIZATION' AND ur."scopeId" IS NULL
+      AND r."systemRole" AND r."name" = 'System Administrator'
+      AND EXISTS (
+        SELECT 1 FROM "RolePermission" rp JOIN "Permission" p ON p."id" = rp."permissionId"
+        WHERE rp."roleId" = r."id" AND p."key" = 'administration.manage'
+      )
+    LIMIT 1 FOR UPDATE OF u, c, ur
+  `);
+  if (!administrator) {
+    throw new CustomerAccountValidationError("Complete first administrator enrollment before activating the laboratory");
+  }
+  await tx.organization.update({ where: { id: organizationId }, data: { active: true } });
 }
 
 function requireTransitionAuthorization(

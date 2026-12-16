@@ -12,6 +12,7 @@ const statusSchema = z.object({
   toStatus: z.enum(CUSTOMER_ACCOUNT_STATUSES),
   expectedLockVersion: z.number().int().nonnegative(),
   reason: z.string().min(1).max(1000),
+  activateOrganization: z.literal(true).optional(),
 });
 
 export async function POST(

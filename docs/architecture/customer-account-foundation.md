@@ -26,6 +26,8 @@ A `PROSPECT` may exist before a QMS tenant is provisioned, so `organizationId` i
 
 Once a customer account has been linked to an organization, normal customer-account operations do not permit the tenant link to be reassigned or cleared. A customer account can enter `ACTIVE` status only when its linked laboratory organization is active. The service checks the organization inside the status transition transaction before updating the account or writing history.
 
+During onboarding, **Activate customer** can also activate a linked inactive laboratory after its first administrator has completed enrollment and has an active account, credential, and system administrator role. The platform operator records a reason. Laboratory activation, the customer status change, and the audit record commit in one transaction. Subscription status is managed through the subscription workflow.
+
 This preserves the distinction between commercial lifecycle management and regulated tenant identity.
 
 ## Lifecycle
