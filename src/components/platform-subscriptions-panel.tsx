@@ -50,6 +50,9 @@ function contractedTerms(form: FormData) {
 export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitlements}:{customers:Customer[];canManage:boolean;canManageEntitlements:boolean}){
   const [plans,setPlans]=useState<Plan[]>([]);
   const [subscriptions,setSubscriptions]=useState<Subscription[]>([]);
+  const [lifecycleFilter, setLifecycleFilter] = useState("ALL");
+  const [customerFilter, setCustomerFilter] = useState("");
+  const [asOf, setAsOf] = useState<number | null>(null);
   const [overrides,setOverrides]=useState<Override[]>([]);
   const [activeFeatures,setActiveFeatures]=useState<ActiveFeature[]>([]);
   const [error,setError]=useState<string|null>(null);
@@ -77,10 +80,34 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
     subscription.id === statusDraft?.id && subscription.lockVersion === statusDraft.lockVersion,
   ) ? statusDraft : null;
 
+  const successorByPredecessor = new Map(subscriptions.filter(item => item.predecessorSubscriptionId)
+    .map(item => [item.predecessorSubscriptionId, item]));
+  const lifecycle = (item: Subscription) => {
+    if (item.status === "PENDING") return "PENDING";
+    if (item.status === "CANCELLED") return "CANCELLED";
+    if (item.status === "SUSPENDED") return "SUSPENDED";
+    if (item.status === "EXPIRED" || (asOf !== null && item.endsAt && Date.parse(item.endsAt) <= asOf)) return "ENDED";
+    if (asOf !== null && Date.parse(item.startsAt) > asOf) return "SCHEDULED";
+    if (asOf !== null && item.endsAt && Date.parse(item.endsAt) <= asOf + 90 * 86400000) return "DUE";
+    return "ACTIVE";
+  };
+  const customerSubscriptions = subscriptions.filter(item => !customerFilter || item.customerAccountId === customerFilter);
+  const visibleSubscriptions = customerSubscriptions.filter(item =>
+    lifecycleFilter === "ALL" || (lifecycleFilter === "RENEWAL"
+      ? !!item.commercialProposalId && !!item.endsAt && ["DUE", "ENDED"].includes(lifecycle(item)) &&
+        !successorByPredecessor.has(item.id)
+      : lifecycle(item) === lifecycleFilter));
+  const lifecycleOptions = [
+    ["ALL", "All subscriptions"], ["ACTIVE", "Active"], ["DUE", "Ends within 90 days"],
+    ["ENDED", "Term ended / expired"], ["PENDING", "Pending"], ["SCHEDULED", "Scheduled"],
+    ["SUSPENDED", "Suspended"], ["CANCELLED", "Cancelled"], ["RENEWAL", "Renewal not prepared"],
+  ];
+
   async function load(){
     const r=await fetch("/api/platform/subscriptions/workspace",{cache:"no-store"});
     const p=await r.json().catch(()=>null);
     if(!r.ok) throw new Error(p?.error||"Subscriptions workspace could not be loaded.");
+    setAsOf(Date.now());
     setPlans(p.data.plans); setSubscriptions(p.data.subscriptions); setOverrides(p.data.overrides); setActiveFeatures(p.data.activeFeatures);
   }
 
@@ -324,9 +351,23 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
     <article className={styles.card}>
       <h3>Customer subscriptions</h3>
       <p>Commercial subscription state is separate from tenant QMS roles and does not rewrite governed historical records.</p>
-      {subscriptions.length===0?<p>No subscriptions are configured.</p>:subscriptions.map(item=><div key={item.id}>
+      <div style={{ display: "grid", gap: 12 }}>
+        <p>Lifecycle summary: {customerSubscriptions.filter(item => lifecycle(item) === "ACTIVE").length} active · {customerSubscriptions.filter(item => lifecycle(item) === "DUE").length} ending within 90 days · {customerSubscriptions.filter(item => lifecycle(item) === "ENDED").length} ended · {customerSubscriptions.filter(item => lifecycle(item) === "PENDING").length} pending.</p>
+        <label>Filter customer<select value={customerFilter} onChange={event => setCustomerFilter(event.target.value)}>
+          <option value="">All customers</option>
+          {customers.map(customer => <option key={customer.id} value={customer.id}>{customer.displayName} · {customer.accountCode}</option>)}
+        </select></label>
+        <label>Filter lifecycle<select value={lifecycleFilter} onChange={event => setLifecycleFilter(event.target.value)}>
+          {lifecycleOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select></label>
+        <p>{visibleSubscriptions.length} of {customerSubscriptions.length} subscriptions shown. Lifecycle indicators reflect the last workspace refresh and do not change stored status.</p>
+        <button type="button" disabled={busy} onClick={() => void refreshSubscriptions()}>Refresh lifecycle summary</button>
+      </div>
+      {visibleSubscriptions.length===0?<p>No subscriptions match the current filters.</p>:visibleSubscriptions.map(item=><div key={item.id}>
         <strong>{item.customerName} · {item.planName} v{item.planVersion}</strong>
-        <p>{item.status} · starts {new Date(item.startsAt).toLocaleDateString()}</p>
+        <p>Stored status: {item.status} · {lifecycleOptions.find(([value]) => value === lifecycle(item))?.[1]} · starts {new Date(item.startsAt).toLocaleDateString()}</p>
+        {item.endsAt && <p>Contract ends {new Date(item.endsAt).toLocaleString()}</p>}
+        {successorByPredecessor.has(item.id) && <p>Successor status: {successorByPredecessor.get(item.id)?.status}</p>}
         <p>Effective terms: {item.effectiveBillingCadence??"Cadence not set"} · {money(item.effectiveCurrency,item.effectiveBaseAmountCents)} · {item.effectiveIncludedFullUsers??0} included full users</p>
         <p>{item.contractBaseAmountCents!==null||item.contractBillingCadence!==null||item.contractCurrency!==null?"Customer-specific contracted / grandfathered terms":"Inherits immutable plan-version terms"}{item.contractTermsNote?" · "+item.contractTermsNote:""}</p>
         {item.commercialProposalId && <p>Approved proposal {item.commercialProposalId}
