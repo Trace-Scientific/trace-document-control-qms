@@ -6,6 +6,20 @@ import { TRACE_QMS_PRICE_VERSION } from "./trace-qms-pricing";
 
 /** Platform-only, immutable-at-creation proposal snapshots. No subscription or entitlement writes. */
 export class TraceQmsProposalStore {
+  async pipelineSummary(context: PlatformAuthorizationContext) {
+    requirePlatformAuthorization(context, { permission: "platform.sales.read" });
+    const rows = await db.$queryRaw<Array<{stage:string;proposalCount:number;annualRecurringCents:string;foundingDiscountMonthlyCents:string}>>(Prisma.sql`
+      SELECT CASE WHEN s."id" IS NOT NULL THEN 'CONVERTED' ELSE p."status" END AS "stage",
+        COUNT(*)::int AS "proposalCount",
+        COALESCE(SUM((p."calculationSnapshot"->>'annualRecurringCents')::numeric), 0)::text AS "annualRecurringCents",
+        COALESCE(SUM((p."calculationSnapshot"->>'foundingDiscountCents')::numeric), 0)::text AS "foundingDiscountMonthlyCents"
+      FROM "TraceQmsCommercialProposal" p
+      LEFT JOIN "Subscription" s ON s."commercialProposalId" = p."id"
+      GROUP BY 1 ORDER BY 1
+    `);
+    return { evaluatedAt: new Date(), currency: "USD", stages: rows };
+  }
+
   async create(context: PlatformAuthorizationContext, input: TraceQmsProposalInput) {
     requirePlatformAuthorization(context, { permission: "platform.sales.manage" });
     const calculation = calculateTraceQmsProposal(input);
