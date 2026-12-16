@@ -1,19 +1,35 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { traceQmsPackageTerms, type TraceQmsPackage } from "@/lib/platform/trace-qms-pricing";
+import {
+  TRACE_QMS_OPTIONAL_MODULES,
+  traceQmsDraftTerms,
+  type OptionalTraceQmsModule,
+  type TraceQmsDraftPricing,
+} from "@/lib/platform/trace-qms-pricing";
 import styles from "./platform-administration-shell.module.css";
 
 type Product={id:string;code:string;name:string;description:string|null;status:"DRAFT"|"ACTIVE"|"RETIRED"};
 type Feature={id:string;productId:string;key:string;name:string;description:string|null;status:"DRAFT"|"ACTIVE"|"RETIRED"};
 type Plan={id:string;productId:string;code:string;name:string;description:string|null;status:"DRAFT"|"ACTIVE"|"RETIRED"};
-type Version={id:string;planId:string;version:number;status:"DRAFT"|"ACTIVE"|"RETIRED";effectiveFrom:string|null;effectiveTo:string|null;activatedAt:string|null;billingCadence:"MONTHLY"|"ANNUAL"|"CUSTOM"|null;currency:string|null;baseAmountCents:number|null;includedFullUsers:number|null;additionalUserRateCents:number|null;storageAllowanceGb:number|null;businessApprovedAt:string|null;businessApprovedByIdentityId:string|null;businessApprovedByMembershipId:string|null;businessApprovalReason:string|null;commercialMetadata?:{traceQmsPricing?:{priceVersion:string;packageCode:TraceQmsPackage;moduleKeys:string[]}}};
+type PricingCode = TraceQmsDraftPricing["packageCode"];
+type Version={id:string;planId:string;version:number;status:"DRAFT"|"ACTIVE"|"RETIRED";effectiveFrom:string|null;effectiveTo:string|null;activatedAt:string|null;billingCadence:"MONTHLY"|"ANNUAL"|"CUSTOM"|null;currency:string|null;baseAmountCents:number|null;includedFullUsers:number|null;additionalUserRateCents:number|null;storageAllowanceGb:number|null;businessApprovedAt:string|null;businessApprovedByIdentityId:string|null;businessApprovedByMembershipId:string|null;businessApprovalReason:string|null;commercialMetadata?:{traceQmsPricing?:{priceVersion:string;packageCode:PricingCode;moduleKeys:string[];users?:number;additionalSites?:number}}};
 
-const packageNames: Record<TraceQmsPackage, string> = {
+const packageNames: Record<PricingCode, string> = {
   essential: "Essential",
   professional: "Professional",
   enterprise: "Enterprise",
+  custom: "Custom quote",
 };
+
+function previewPricing(input: TraceQmsDraftPricing | null) {
+  if (!input) return null;
+  try {
+    return { terms: traceQmsDraftTerms(input), error: null };
+  } catch (error) {
+    return { terms: null, error: error instanceof Error ? error.message : "Invalid pricing selection." };
+  }
+}
 
 export function PlatformCatalogAdministrationPanel({canManage}:{canManage:boolean}){
   const [products,setProducts]=useState<Product[]>([]);
@@ -24,11 +40,16 @@ export function PlatformCatalogAdministrationPanel({canManage}:{canManage:boolea
   const [notice,setNotice]=useState<string|null>(null);
   const [busy,setBusy]=useState(false);
   const [packageDraft, setPackageDraft] = useState<{
-    versionId: string; packageCode: TraceQmsPackage; cadence: "MONTHLY" | "ANNUAL";
+    versionId: string; packageCode: PricingCode; cadence: "MONTHLY" | "ANNUAL";
+    users: string; modules: OptionalTraceQmsModule[]; sites: string;
   } | null>(null);
   const [featureDraftId, setFeatureDraftId] = useState<string | null>(null);
   const [featureMatrixVersionId, setFeatureMatrixVersionId] = useState<string | null>(null);
-  const packagePreview = packageDraft && traceQmsPackageTerms(packageDraft.packageCode, packageDraft.cadence);
+  const pricingInput: TraceQmsDraftPricing | null = packageDraft && (packageDraft.packageCode === "custom" ? {
+    packageCode: "custom", billingCadence: packageDraft.cadence, users: Number(packageDraft.users),
+    modules: packageDraft.modules, additionalSites: Number(packageDraft.sites),
+  } : { packageCode: packageDraft.packageCode, billingCadence: packageDraft.cadence });
+  const packagePreview = previewPricing(pricingInput);
 
   async function load(){
     const r=await fetch("/api/platform/catalog/workspace",{cache:"no-store"});
@@ -95,19 +116,19 @@ export function PlatformCatalogAdministrationPanel({canManage}:{canManage:boolea
   }
 
   async function applyPackage(reason: string) {
-    if (!canManage || busy || !packageDraft || !reason.trim()) return;
+    if (!canManage || busy || !packageDraft || !pricingInput || !packagePreview?.terms || !reason.trim()) return;
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
       const response = await fetch(`/api/platform/catalog/plan-versions/${encodeURIComponent(packageDraft.versionId)}/commercial-terms`, {
         method: "PATCH", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ packageCode: packageDraft.packageCode, billingCadence: packageDraft.cadence, reason }),
+        body: JSON.stringify({ ...pricingInput, reason }),
       });
       const payload = await response.json().catch(() => null);
       if (!response.ok) throw new Error(payload?.error || "Package pricing could not be applied.");
       setPackageDraft(null);
-      setNotice("Approved package pricing saved to the draft plan version.");
+      setNotice("Pricing saved to the draft plan version.");
       await load();
     } catch (error) {
       setError(error instanceof Error ? error.message : "Package pricing could not be applied.");
@@ -197,13 +218,14 @@ export function PlatformCatalogAdministrationPanel({canManage}:{canManage:boolea
               void applyPackage(String(new FormData(event.currentTarget).get("reason") ?? ""));
             }}>
               <fieldset disabled={busy}>
-                <legend>Apply approved package pricing</legend>
+                <legend>Apply approved pricing</legend>
                 <label>Package <select value={packageDraft.packageCode} onChange={event => {
-                  setPackageDraft({ ...packageDraft, packageCode: event.target.value as TraceQmsPackage });
+                  setPackageDraft({ ...packageDraft, packageCode: event.target.value as PricingCode });
                 }}>
                   <option value="essential">Essential</option>
                   <option value="professional">Professional</option>
                   <option value="enterprise">Enterprise</option>
+                  <option value="custom">Custom quote</option>
                 </select></label>
                 <label>Billing cadence <select value={packageDraft.cadence} onChange={event => {
                   setPackageDraft({ ...packageDraft, cadence: event.target.value === "ANNUAL" ? "ANNUAL" : "MONTHLY" });
@@ -211,10 +233,29 @@ export function PlatformCatalogAdministrationPanel({canManage}:{canManage:boolea
                   <option value="MONTHLY">Monthly</option>
                   <option value="ANNUAL">Annual prepay</option>
                 </select></label>
-                <p>{new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" })
-                  .format(packagePreview.baseAmountCents / 100)} {packageDraft.cadence === "ANNUAL" ? "per year" : "per month"} · {packagePreview.includedFullUsers} named users</p>
+                {packageDraft.packageCode === "custom" && <>
+                  <label>Named users <input type="number" min={1} max={500} step={1} required value={packageDraft.users}
+                    onChange={event => setPackageDraft({ ...packageDraft, users: event.target.value })} /></label>
+                  <label>Additional laboratory sites <input type="number" min={0} step={1} required value={packageDraft.sites}
+                    onChange={event => setPackageDraft({ ...packageDraft, sites: event.target.value })} /></label>
+                  <fieldset>
+                    <legend>Optional modules</legend>
+                    {TRACE_QMS_OPTIONAL_MODULES.map(module => <label key={module} style={{ display: "block" }}>
+                      <input type="checkbox" checked={packageDraft.modules.includes(module)} onChange={event => {
+                        const modules = event.target.checked
+                          ? [...packageDraft.modules, module] : packageDraft.modules.filter(item => item !== module);
+                        setPackageDraft({ ...packageDraft, modules });
+                      }} />
+                      {features.find(feature => feature.productId === plan.productId && feature.key === module)?.name
+                        ?? module.replaceAll("_", " ")}
+                    </label>)}
+                  </fieldset>
+                </>}
+                {packagePreview.terms && <p>{new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" })
+                  .format(packagePreview.terms.baseAmountCents / 100)} {packageDraft.cadence === "ANNUAL" ? "per year" : "per month"} · {packagePreview.terms.includedFullUsers} named users</p>}
+                {packagePreview.error && <p role="alert">{packagePreview.error}</p>}
                 <label>Reason <textarea name="reason" required maxLength={1000} /></label>
-                <button type="submit">Save pricing to draft</button>
+                <button type="submit" disabled={!packagePreview.terms}>Save pricing to draft</button>
                 <button type="button" onClick={() => setPackageDraft(null)}>Cancel</button>
               </fieldset>
             </form>
@@ -223,7 +264,11 @@ export function PlatformCatalogAdministrationPanel({canManage}:{canManage:boolea
               versionId: version.id,
               packageCode: version.commercialMetadata?.traceQmsPricing?.packageCode ?? "essential",
               cadence: version.billingCadence === "ANNUAL" ? "ANNUAL" : "MONTHLY",
-            })}>Apply approved package pricing</button>
+              users: String(version.commercialMetadata?.traceQmsPricing?.users ?? 10),
+              sites: String(version.commercialMetadata?.traceQmsPricing?.additionalSites ?? 0),
+              modules: TRACE_QMS_OPTIONAL_MODULES.filter(module =>
+                version.commercialMetadata?.traceQmsPricing?.moduleKeys.includes(module)),
+            })}>Apply approved pricing</button>
           )}
           {featureMatrixVersionId === version.id ? (
             <form onSubmit={event => {

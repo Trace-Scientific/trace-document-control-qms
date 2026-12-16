@@ -4,7 +4,7 @@ import {
   requirePlatformAuthorization,
   type PlatformAuthorizationContext,
 } from "./authorization";
-import { traceQmsPackageTerms, type TraceQmsPackage } from "./trace-qms-pricing";
+import { traceQmsDraftTerms, type TraceQmsDraftPricing } from "./trace-qms-pricing";
 
 export type CatalogRecordStatus = "DRAFT" | "ACTIVE" | "RETIRED";
 export type SubscriptionStatus = "PENDING" | "ACTIVE" | "SUSPENDED" | "CANCELLED" | "EXPIRED";
@@ -212,16 +212,16 @@ export class SubscriptionCatalogService {
       additionalUserRateCents?: number | null;
       storageAllowanceGb?: number | null;
       commercialMetadata?: Record<string, unknown>;
-    } | { packageCode: TraceQmsPackage; billingCadence: "MONTHLY" | "ANNUAL" }),
+    } | TraceQmsDraftPricing),
   ): Promise<PlanVersionRecord> {
     requirePlatformAuthorization(context, { permission: "platform.subscription.manage" });
     validateReason(input.reason);
     const configuration = "packageCode" in input
-      ? { package: true, terms: traceQmsPackageTerms(input.packageCode, input.billingCadence) } as const
-      : { package: false, terms: input } as const;
+      ? { governed: true, terms: governedDraftTerms(input) } as const
+      : { governed: false, terms: input } as const;
     const { terms } = configuration;
     validateCommercialTerms(terms);
-    if (!configuration.package && Object.hasOwn(terms.commercialMetadata ?? {}, "traceQmsPricing")) {
+    if (!configuration.governed && Object.hasOwn(terms.commercialMetadata ?? {}, "traceQmsPricing")) {
       throw new SubscriptionValidationError("Apply the approved package to record Trace QMS pricing");
     }
 
@@ -233,12 +233,12 @@ export class SubscriptionCatalogService {
             "baseAmountCents"=${terms.baseAmountCents},
             "includedFullUsers"=${terms.includedFullUsers},
             "additionalUserRateCents"=${terms.additionalUserRateCents ?? null},
-            "storageAllowanceGb"=CASE WHEN ${configuration.package} THEN "storageAllowanceGb" ELSE ${terms.storageAllowanceGb ?? null}::integer END,
-            "commercialMetadata"=CASE WHEN ${configuration.package}
+            "storageAllowanceGb"=CASE WHEN ${configuration.governed} THEN "storageAllowanceGb" ELSE ${terms.storageAllowanceGb ?? null}::integer END,
+            "commercialMetadata"=CASE WHEN ${configuration.governed}
               THEN "commercialMetadata" || ${JSON.stringify(terms.commercialMetadata ?? {})}::jsonb
               ELSE ${JSON.stringify(terms.commercialMetadata ?? {})}::jsonb END
         WHERE "id"=${input.planVersionId}::uuid AND "status"='DRAFT'
-          AND (${configuration.package} OR NOT ("commercialMetadata" ? 'traceQmsPricing'))
+          AND (${configuration.governed} OR NOT ("commercialMetadata" ? 'traceQmsPricing'))
         RETURNING "id","planId","version","status"::text AS "status","effectiveFrom","effectiveTo","activatedAt",
           "billingCadence"::text AS "billingCadence","currency","baseAmountCents","includedFullUsers",
           "additionalUserRateCents","storageAllowanceGb","commercialMetadata"
@@ -253,7 +253,7 @@ export class SubscriptionCatalogService {
         includedFullUsers: rows[0].includedFullUsers,
         additionalUserRateCents: rows[0].additionalUserRateCents,
         storageAllowanceGb: rows[0].storageAllowanceGb,
-        ...(configuration.package && { traceQmsPricing: configuration.terms.commercialMetadata.traceQmsPricing }),
+        ...(configuration.governed && { traceQmsPricing: configuration.terms.commercialMetadata.traceQmsPricing }),
       });
       return rows[0];
     });
@@ -318,7 +318,7 @@ export class SubscriptionCatalogService {
         if (version.governedPackage && (!Array.isArray(moduleKeys) || moduleKeys.length === 0 ||
             features.length !== moduleKeys.length ||
             !features.every(({ key, active }) => active && moduleKeys.includes(key)))) {
-          throw new SubscriptionValidationError("Enable exactly the approved package modules using active catalog features before activation");
+          throw new SubscriptionValidationError("Enable exactly the selected modules using active catalog features before activation");
         }
       }
       const rows = await tx.$queryRaw<PlanVersionRecord[]>(Prisma.sql`
@@ -804,6 +804,15 @@ export class FeatureNotEntitledError extends Error {
     this.name = "FeatureNotEntitledError";
   }
 }
+function governedDraftTerms(input: TraceQmsDraftPricing) {
+  try {
+    return traceQmsDraftTerms(input);
+  } catch (error) {
+    if (error instanceof RangeError) throw new SubscriptionValidationError(error.message);
+    throw error;
+  }
+}
+
 function validateCommercialTerms(input: {
   billingCadence: BillingCadence;
   currency: string;
