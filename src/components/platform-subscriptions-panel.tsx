@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { downloadCommercialCsv } from "@/lib/platform/commercial-csv";
+import { billingSchedule } from "@/lib/platform/billing-schedule";
 import { submitWorkspaceChange } from "@/lib/workspace-submission";
 import styles from "./platform-administration-shell.module.css";
 import { PlatformCatalogAdministrationPanel } from "./platform-catalog-administration-panel";
@@ -373,6 +374,11 @@ export function PlatformSubscriptionsPanel({customers,canManage,canManageEntitle
 
     <article className={styles.card}>
       <h3>Customer commercial accounts</h3>
+      <details>
+        <summary>Preview contract billing schedules</summary>
+        <p>Planning only. Scheduled dates are not issued invoices or payment due dates. No taxes, usage charges or payments are included.</p>
+        {subscriptions.filter(item => item.status === "ACTIVE" || item.status === "PENDING").map(item => <BillingSchedulePreview key={item.id} item={item} />)}
+      </details>
       <button type="button" disabled={asOf === null || busy || refreshRequired} onClick={() => downloadCommercialCsv("trace-qms-subscriptions.csv", [
         ["Customer code","Customer name","Subscription ID","Plan","Version","Status","Starts","Ends","Currency","Cadence","Base amount cents","Included users","Additional user rate cents","Storage GB","Proposal ID","Predecessor ID","Snapshot UTC"],
         ...subscriptions.map(item => [item.customerCode,item.customerName,item.id,item.planName,item.planVersion,item.status,item.startsAt,item.endsAt,item.effectiveCurrency,item.effectiveBillingCadence,item.effectiveBaseAmountCents,item.effectiveIncludedFullUsers,item.effectiveAdditionalUserRateCents,item.effectiveStorageAllowanceGb,item.commercialProposalId,item.predecessorSubscriptionId,asOf === null ? "" : new Date(asOf).toISOString()])
@@ -628,4 +634,16 @@ function RenewalValueSummary({ subscriptions, customers, asOf }: {
     </div>)}
     <p>Annualized expiring value is not a renewal forecast or guaranteed revenue. Horizon uses elapsed 24-hour days from the workspace refresh.</p>
   </section>;
+}
+
+function BillingSchedulePreview({item}: {item: Subscription}) {
+  const schedule = billingSchedule({ startsAt: item.startsAt, endsAt: item.endsAt,
+    cadence: item.effectiveBillingCadence, currency: item.effectiveCurrency, baseAmountCents: item.effectiveBaseAmountCents });
+  return <details>
+    <summary>{item.customerName} · {item.planName} · {item.status} · {schedule.periods.length} periods</summary>
+    {schedule.reason && <p>{schedule.reason}</p>}
+    {schedule.periods.map(period => <p key={period.startsAt}>
+      {period.startsAt} – {period.endsAt} · Scheduled {period.scheduledAt} · {period.baseAmountCents === null ? "Requires review" : money(period.currency,period.baseAmountCents)}
+    </p>)}
+  </details>;
 }
