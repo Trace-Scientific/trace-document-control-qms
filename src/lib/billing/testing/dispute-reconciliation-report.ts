@@ -1,8 +1,25 @@
 import { z } from "zod";
+import { financialCsv } from "../financial-download";
+
+const agingBucket = z.enum(["DAYS_0_7", "DAYS_8_30", "DAYS_31_60", "DAYS_61_PLUS"]);
+type AgingBucket = z.infer<typeof agingBucket>;
+
+export function elapsedUtcDays(start: string, asOf: string) {
+  const startDay = Date.parse(start.slice(0, 10));
+  const endDay = Date.parse(asOf.slice(0, 10));
+  return Math.max(0, (endDay - startDay) / 86_400_000);
+}
+
+export function exceptionAge(start: string, asOf: string) {
+  const days = elapsedUtcDays(start, asOf);
+  const bucket: AgingBucket = days <= 7 ? "DAYS_0_7" : days <= 30 ? "DAYS_8_30" : days <= 60 ? "DAYS_31_60" : "DAYS_61_PLUS";
+  return { since: start, days, bucket };
+}
 
 export const reconciliationFilters = z.object({
   view: z.enum(["ALL", "EXCEPTIONS", "READY", "RECONCILED"]).default("ALL"),
   assignedToMe: z.boolean().default(false),
+  agingBucket: agingBucket.optional(),
 }).strict();
 
 type ReportRow = {
@@ -13,7 +30,10 @@ type ReportRow = {
   reconciledCents: number | null;
   status: string;
   exceptions: readonly string[];
-  followUps: readonly { assigneeId?: string; dueDate: string; status: string }[];
+  exceptionAge: ReturnType<typeof exceptionAge> | null;
+  followUps: readonly {
+    id: string; assigneeId?: string; dueDate: string; status: string; daysOverdue: number | null;
+  }[];
 };
 
 export function summarizeReconciliation<T extends ReportRow>(
@@ -22,6 +42,7 @@ export function summarizeReconciliation<T extends ReportRow>(
   reviewerId: string,
 ) {
   const rows = entries.filter(row => {
+    if (filters.agingBucket && row.exceptionAge?.bucket !== filters.agingBucket) return false;
     if (filters.assignedToMe && !row.followUps.some(task => task.assigneeId === reviewerId && task.status !== "COMPLETED")) {
       return false;
     }
@@ -34,12 +55,16 @@ export function summarizeReconciliation<T extends ReportRow>(
   });
   const countByStatus: Record<string, number> = {};
   const countByException: Record<string, number> = {};
+  const countByAging: Record<AgingBucket, number> = {
+    DAYS_0_7: 0, DAYS_8_30: 0, DAYS_31_60: 0, DAYS_61_PLUS: 0,
+  };
   const currencyTotals = new Map<string, { disputed: bigint; reconciled: bigint }>();
   let reconciledCount = 0;
   let overdueCount = 0;
 
   for (const row of rows) {
     countByStatus[row.status] = (countByStatus[row.status] ?? 0) + 1;
+    if (row.exceptionAge) countByAging[row.exceptionAge.bucket]++;
     for (const exception of row.exceptions) countByException[exception] = (countByException[exception] ?? 0) + 1;
     for (const task of row.followUps) if (task.status === "OVERDUE") overdueCount++;
     if (row.status === "RECONCILED") reconciledCount++;
@@ -53,10 +78,46 @@ export function summarizeReconciliation<T extends ReportRow>(
     rows,
     totals: {
       disputes: rows.length, reconciled: reconciledCount, overdueFollowUps: overdueCount,
-      byStatus: countByStatus, byException: countByException,
+      byStatus: countByStatus, byException: countByException, byExceptionAge: countByAging,
       byCurrency: [...currencyTotals].sort(([left], [right]) => left.localeCompare(right)).map(([currency, amounts]) => ({
         currency, disputedCents: amounts.disputed.toString(), reconciledCents: amounts.reconciled.toString(),
       })),
     },
+  };
+}
+
+export const exportKind = z.enum(["DISPUTES", "FOLLOW_UPS"]);
+
+export function renderReconciliationExport(kind: z.infer<typeof exportKind>, snapshot: {
+  asOf: string;
+  rows: readonly (ReportRow & {
+    outcome: string; postedChangeCents: number | null; submissionDisposition: string; nextFollowUpDueDate: string | null;
+  })[];
+}, assigneeId?: string) {
+  if (kind === "DISPUTES") {
+    const rows = snapshot.rows.map(row => [
+      snapshot.asOf, row.invoiceId, row.disputeId, row.outcome, row.status, row.exceptions.join("|"),
+      row.currency, row.disputedCents, row.postedChangeCents, row.reconciledCents, row.submissionDisposition,
+      row.exceptionAge?.since, row.exceptionAge?.days, row.exceptionAge?.bucket, row.nextFollowUpDueDate,
+    ]);
+    return {
+      rowCount: rows.length,
+      csv: financialCsv([[
+        "As of UTC", "Invoice ID", "Dispute ID", "Outcome", "Reconciliation status", "Exceptions",
+        "Currency", "Disputed cents", "Posted change cents", "Reconciled cents", "Submission",
+        "Exception since UTC", "Exception age days", "Exception age bucket", "Next follow-up due UTC",
+      ], ...rows]),
+    };
+  }
+
+  const rows = snapshot.rows.flatMap(row => row.followUps
+    .filter(task => !assigneeId || task.assigneeId === assigneeId)
+    .map(task => [
+      snapshot.asOf, row.invoiceId, row.disputeId, task.id, task.assigneeId,
+      task.dueDate, task.status, task.daysOverdue,
+    ]));
+  return {
+    rowCount: rows.length,
+    csv: financialCsv([["As of UTC", "Invoice ID", "Dispute ID", "Follow-up ID", "Assigned reviewer", "Due date UTC", "Status", "Days overdue"], ...rows]),
   };
 }

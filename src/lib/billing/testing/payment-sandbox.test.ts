@@ -1233,7 +1233,7 @@ describe("sandbox dispute closeout reconciliation", () => {
 });
 
 describe("sandbox reconciliation reporting and exception follow-up", () => {
-  function reportFixture() {
+  function reportFixture(usdDisputeId = "usd-dispute") {
     const { a, b, sandbox, moveTimeTo } = fixtures();
     const reviewer = sandbox.forReviewer("reviewer-a");
     const peer = sandbox.forReviewer("peer-reviewer-a").disputes;
@@ -1243,7 +1243,7 @@ describe("sandbox reconciliation reporting and exception follow-up", () => {
       amountCents: 14520, currency: "USD", requestId: firstKey,
     };
     const dispute = {
-      ...payment, providerDisputeId: "usd-dispute", providerEventId: "opened", status: "OPEN", amountCents: 4000,
+      ...payment, providerDisputeId: usdDisputeId, providerEventId: "opened", status: "OPEN", amountCents: 4000,
     };
     sandbox.receiveSettlement({ ...payment, providerEventId: "settled", status: "SETTLED" });
     expect(reviewer.resolve({
@@ -1362,4 +1362,79 @@ describe("sandbox reconciliation reporting and exception follow-up", () => {
     });
     expect(peer.read(invoiceA, "usd-dispute")?.history[0].closeout?.matchedChangeCents).toBe(4000);
   });
+  it("uses UTC calendar days and filters aging buckets without treating due today as overdue", () => {
+    const { reviewer, request, moveTimeTo } = reportFixture();
+    reviewer.disputes.record({ ...request, dueDate: "2026-12-27" });
+    moveTimeTo("2026-12-26T23:59:59.999Z");
+    expect(reviewer.disputes.report({ agingBucket: "DAYS_0_7" })).toMatchObject({
+      rows: [{ exceptionAge: { days: 7, bucket: "DAYS_0_7" } }, { exceptionAge: { days: 7 } }],
+      totals: { byExceptionAge: { DAYS_0_7: 2 } },
+    });
+    moveTimeTo("2026-12-27T00:00:00Z");
+    expect(reviewer.disputes.report({ agingBucket: "DAYS_0_7" })).toMatchObject({ rows: [] });
+    expect(reviewer.disputes.report({ agingBucket: "DAYS_8_30" })).toMatchObject({
+      rows: [{ exceptionAge: { days: 8 }, followUps: [{ status: "OPEN", daysOverdue: 0 }] }, {}],
+    });
+    moveTimeTo("2027-01-19T00:00:00Z");
+    expect(reviewer.disputes.report({ agingBucket: "DAYS_31_60" })).toMatchObject({
+      rows: [{ exceptionAge: { days: 31 }, followUps: [{ status: "OVERDUE", daysOverdue: 23 }] }, {}],
+    });
+    moveTimeTo("2027-02-18T00:00:00Z");
+    expect(reviewer.disputes.report({ agingBucket: "DAYS_61_PLUS" })).toMatchObject({
+      totals: { byExceptionAge: { DAYS_61_PLUS: 2 }, overdueFollowUps: 1 },
+    });
+  });
+
+  it("starts a new aging period for a reopened exception and keeps the older unresolved dispute age", () => {
+    const { reviewer, peer, request, close, resolveLoss, moveTimeTo } = reportFixture();
+    moveTimeTo("2027-01-19T10:00:00Z");
+    resolveLoss();
+    expect(peer.record(close).disposition).toBe("RECORDED");
+    expect(peer.report({ view: "RECONCILED" })).toMatchObject({ rows: [{ exceptionAge: null }] });
+    expect(reviewer.disputes.record({
+      ...request, expectedVersion: 1, dueDate: "2027-01-21",
+    }).disposition).toBe("RECORDED");
+    moveTimeTo("2027-01-20T01:00:00Z");
+    expect(peer.report({ view: "EXCEPTIONS" })).toMatchObject({
+      rows: [
+        { disputeId: "usd-dispute", exceptionAge: { since: "2027-01-19T10:00:00.000Z", days: 1 } },
+        { disputeId: "cad-dispute", exceptionAge: { since: firstTime, days: 32 } },
+      ],
+    });
+  });
+
+  it("exports the filtered account snapshot with safe CSV cells, and records only an account-scoped receipt", () => {
+    const formula = '=HYPERLINK("https://example.invalid")';
+    const { sandbox, reviewer, peer, moveTimeTo } = reportFixture(formula);
+    const assigned = {
+      invoiceId: invoiceA, disputeId: formula, expectedVersion: 0, idempotencyKey: thirdKey,
+      action: "REQUEST_FOLLOW_UP", dueDate: "2026-12-19", assigneeId: "reviewer-a", note: "Private sandbox follow-up note",
+    };
+    expect(reviewer.disputes.record(assigned).disposition).toBe("RECORDED");
+    expect(peer.record({
+      ...assigned, expectedVersion: 1, idempotencyKey: secondKey, assigneeId: "peer-reviewer-a",
+    }).disposition).toBe("RECORDED");
+    moveTimeTo("2026-12-20T00:00:00Z");
+    const filters = { view: "EXCEPTIONS", agingBucket: "DAYS_0_7", assignedToMe: true };
+    const exported = reviewer.disputes.exportReport("DISPUTES", filters);
+    if (exported.disposition !== "EXPORTED") throw new Error("Missing reconciliation export.");
+    expect(exported.filename).toBe("sandbox-reconciliation-disputes-2026-12-20.csv");
+    expect(exported.csv).toContain('"' + "'" + formula.replaceAll('"', '""') + '"');
+    expect(exported.csv).not.toContain("other-account");
+    expect(exported.csv).not.toContain("cad-dispute");
+    expect(exported.csv).not.toContain("Private sandbox follow-up note");
+    expect(exported.receipt).toMatchObject({ reviewerId: "reviewer-a", rowCount: 1, filters });
+
+    const tasks = reviewer.disputes.exportReport("FOLLOW_UPS", filters);
+    if (tasks.disposition !== "EXPORTED") throw new Error("Missing follow-up export.");
+    expect(tasks.receipt.rowCount).toBe(1);
+    expect(tasks.csv).toContain('"2026-12-19","OVERDUE","1"');
+    expect(tasks.csv).not.toContain("peer-reviewer-a");
+    expect(peer.exportHistory()).toEqual([exported.receipt, tasks.receipt]);
+    expect(sandbox.forReviewer("reviewer-b").disputes.exportHistory()).toEqual([]);
+    expect(peer.exportReport("UNKNOWN").disposition).toBe("INVALID_EXPORT");
+    expect(peer.exportReport("DISPUTES", { customerAccountId: "customer-b" }).disposition).toBe("INVALID_EXPORT");
+    expect(peer.exportHistory()).toHaveLength(2);
+  });
+
 });

@@ -85,8 +85,9 @@ export function createPaymentReviewSandbox(options: {
   const appliedPayments = new Map<string, { amountCents: number; restoredCents: number }>();
   const refundCases = new Map<string, ReviewCase & { kind: "REFUND" }>();
   const refundRecords = new Map<string, RefundEvent>();
-  const disputeCases = new Map<string, ReviewCase & { kind: "DISPUTE" }>();
-  const disputeRecords = new Map<string, ReviewCase & { kind: "DISPUTE" }>();
+  type DisputeCase = ReviewCase & { kind: "DISPUTE"; firstSeenAt: string; conflictSince?: string };
+  const disputeCases = new Map<string, DisputeCase>();
+  const disputeRecords = new Map<string, DisputeCase>();
   const resolvedDisputes = new Map<string, ReviewEvidence>();
   const disputeEvidence = createDisputeEvidenceSandbox({
     now: options.now,
@@ -108,6 +109,7 @@ export function createPaymentReviewSandbox(options: {
       const decision = resolvedDisputes.get(key);
       return {
         invoice, event: record.event, initiatorId: record.initiatorId, conflicting: open?.conflicting ?? false,
+        firstSeenAt: record.firstSeenAt, conflictSince: open?.conflictSince,
         relatedReviewsPending: listCases(invoiceId).some(entry => entry !== open &&
           entry.event.providerPaymentId === record.event.providerPaymentId),
         financialDecision: decision && {
@@ -145,8 +147,9 @@ export function createPaymentReviewSandbox(options: {
 
   function holdDispute(invoiceId: string, initiatorId: string | undefined, event: DisputeEvent) {
     const key = disputeKey(event);
-    const previous = disputeRecords.get(key)?.event;
-    if (previous) {
+    const prior = disputeRecords.get(key);
+    if (prior) {
+      const previous = prior.event;
       if (previous.providerPaymentId !== event.providerPaymentId || previous.requestId !== event.requestId ||
           previous.amountCents !== event.amountCents || previous.currency !== event.currency) {
         return "DISPUTE_ID_CONFLICT";
@@ -157,12 +160,16 @@ export function createPaymentReviewSandbox(options: {
         const pending = disputeCases.get(key);
         disputeCases.set(key, {
           kind: "DISPUTE", invoiceId, initiatorId, event: pending?.event ?? event, conflicting: true,
+          firstSeenAt: prior.firstSeenAt, conflictSince: pending?.conflictSince ?? options.now().toISOString(),
         });
         return "DISPUTE_STATUS_CONFLICT";
       }
     }
 
-    const record = { kind: "DISPUTE", invoiceId, initiatorId, event, conflicting: false } as const;
+    const record: DisputeCase = {
+      kind: "DISPUTE", invoiceId, initiatorId, event, conflicting: false,
+      firstSeenAt: prior?.firstSeenAt ?? options.now().toISOString(),
+    };
     disputeRecords.set(key, record);
     disputeCases.set(key, record);
     return "DISPUTE_REVIEW_REQUIRED";

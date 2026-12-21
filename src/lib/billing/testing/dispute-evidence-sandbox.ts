@@ -1,5 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { reconciliationFilters, summarizeReconciliation } from "./dispute-reconciliation-report";
+import { elapsedUtcDays, exceptionAge, exportKind, reconciliationFilters, renderReconciliationExport, summarizeReconciliation } from "./dispute-reconciliation-report";
 import { createDisputeSubmissionSandbox } from "./dispute-submission-sandbox";
 
 const referenceId = z.string().min(1).max(100);
@@ -82,6 +83,8 @@ type DisputeContext = {
   };
   financialDecision?: FinancialDecision;
   relatedReviewsPending: boolean;
+  firstSeenAt: string;
+  conflictSince?: string;
   initiatorId?: string;
   conflicting: boolean;
 };
@@ -112,7 +115,13 @@ type JournalEntry = {
   submissionId?: string;
   closeout?: Closeout;
 };
-type Workflow = { packet?: Packet; followUps: FollowUp[]; journal: JournalEntry[]; closeout?: Closeout };
+type Workflow = {
+  packet?: Packet; followUps: FollowUp[]; journal: JournalEntry[]; closeout?: Closeout; reopenedAt?: string;
+};
+type ExportReceipt = {
+  id: string; customerAccountId: string; reviewerId: string; asOf: string; rowCount: number;
+  kind: z.infer<typeof exportKind>; filters: z.infer<typeof reconciliationFilters>;
+};
 
 function packetStatus(context: DisputeContext, packet: Packet | undefined) {
   if (context.conflicting) return "ON_HOLD";
@@ -134,6 +143,7 @@ export function createDisputeEvidenceSandbox(options: {
   const references = new Map(options.references.map(reference => [reference.id, { ...reference }]));
   const workflows = new Map<string, Workflow>();
   const requests = new Map<string, JournalEntry>();
+  const exportReceipts: ExportReceipt[] = [];
   const submissions = createDisputeSubmissionSandbox<Packet>({
     now: options.now,
     isCurrent(scope, approvalVersion) {
@@ -191,7 +201,8 @@ export function createDisputeEvidenceSandbox(options: {
 
   function describeFollowUps(state: Workflow | undefined, today: string) {
     return (state?.followUps ?? []).map(item => ({
-      ...item, status: item.completedBy ? "COMPLETED" as const : item.dueDate < today ? "OVERDUE" as const : "OPEN" as const,
+      ...item, daysOverdue: item.completedBy ? null : elapsedUtcDays(item.dueDate, today),
+      status: item.completedBy ? "COMPLETED" as const : item.dueDate < today ? "OVERDUE" as const : "OPEN" as const,
     }));
   }
 
@@ -213,9 +224,7 @@ export function createDisputeEvidenceSandbox(options: {
       });
     }
 
-    function report(input: unknown = {}) {
-      const parsed = reconciliationFilters.safeParse(input);
-      if (!parsed.success) return { disposition: "INVALID_FILTER" } as const;
+    function buildReport(filters: z.infer<typeof reconciliationFilters>) {
       const asOf = options.now().toISOString();
       const today = asOf.slice(0, 10);
       const rows = options.listDisputes(reviewer.customerAccountId).flatMap(({ invoiceId, disputeId }) => {
@@ -231,8 +240,13 @@ export function createDisputeEvidenceSandbox(options: {
         if (followUps.some(task => task.status === "OVERDUE")) exceptions.push("OVERDUE_FOLLOW_UP");
         if (submission.disposition === "UNSUCCESSFUL" && closeout.status !== "RECONCILED") exceptions.push("SUBMISSION_UNSUCCESSFUL");
         const financialDecision = context.financialDecision;
+        let ageStart = state?.reopenedAt ?? context.firstSeenAt;
+        if (context.conflictSince && (state?.closeout || (state?.reopenedAt && context.conflictSince < ageStart))) {
+          ageStart = context.conflictSince;
+        }
         return [{
           invoiceId, disputeId, status: closeout.status, exceptions,
+          exceptionAge: exceptions.length ? exceptionAge(ageStart, asOf) : null,
           workflowVersion: state?.journal.length ?? 0,
           invoiceRevision: context.invoice.revision,
           providerEventId: context.event.providerEventId, outcome: context.event.status,
@@ -247,8 +261,36 @@ export function createDisputeEvidenceSandbox(options: {
 
       return structuredClone({
         disposition: "REPORT", asOf,
-        ...summarizeReconciliation(rows, parsed.data, reviewer.id),
+        ...summarizeReconciliation(rows, filters, reviewer.id),
       } as const);
+    }
+
+    function report(input: unknown = {}) {
+      const parsed = reconciliationFilters.safeParse(input);
+      return parsed.success ? buildReport(parsed.data) : { disposition: "INVALID_FILTER" } as const;
+    }
+
+    function exportReport(kind: unknown, input: unknown = {}) {
+      const parsedKind = exportKind.safeParse(kind);
+      const parsedFilters = reconciliationFilters.safeParse(input);
+      if (!parsedKind.success || !parsedFilters.success) return { disposition: "INVALID_EXPORT" } as const;
+      const snapshot = buildReport(parsedFilters.data);
+      const result = renderReconciliationExport(
+        parsedKind.data, snapshot, parsedFilters.data.assignedToMe ? reviewer.id : undefined,
+      );
+      const receipt: ExportReceipt = {
+        id: randomUUID(), kind: parsedKind.data, filters: parsedFilters.data, asOf: snapshot.asOf,
+        reviewerId: reviewer.id, customerAccountId: reviewer.customerAccountId, rowCount: result.rowCount,
+      };
+      exportReceipts.push(receipt);
+      return {
+        disposition: "EXPORTED", receipt: structuredClone(receipt), csv: result.csv,
+        filename: `sandbox-reconciliation-${parsedKind.data.toLowerCase()}-${snapshot.asOf.slice(0, 10)}.csv`,
+      } as const;
+    }
+
+    function exportHistory() {
+      return structuredClone(exportReceipts.filter(receipt => receipt.customerAccountId === reviewer.customerAccountId));
     }
 
     function apply(state: Workflow, context: DisputeContext, command: Exclude<Command, { action: "QUEUE_SUBMISSION" | "RECORD_CLOSEOUT" }>, recordedAt: string) {
@@ -280,6 +322,7 @@ export function createDisputeEvidenceSandbox(options: {
             delete state.packet.approvedBy;
             delete state.packet.approvalVersion;
           }
+          if (state.closeout) state.reopenedAt = recordedAt;
           delete state.closeout;
           state.followUps.push({
             id: command.idempotencyKey, requestedBy: reviewer.id, assigneeId: command.assigneeId,
@@ -367,6 +410,7 @@ export function createDisputeEvidenceSandbox(options: {
           submissionDisposition: reconciliation.submissionDisposition, submissionId: reconciliation.submissionId,
           completedFollowUpIds: state.followUps.map(item => item.id),
         };
+        delete state.reopenedAt;
         entry.closeout = structuredClone(state.closeout);
       } else {
         const disposition = apply(state, context, command, recordedAt);
@@ -379,7 +423,7 @@ export function createDisputeEvidenceSandbox(options: {
       return { disposition: "RECORDED", replayed: false, entry: structuredClone(entry) } as const;
     }
 
-    return { read, record, report };
+    return { read, record, report, exportReport, exportHistory };
   }
 
   return { forReviewer, dispatch: submissions.dispatch, receiveStatus: submissions.receiveStatus };

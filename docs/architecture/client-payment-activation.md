@@ -49,6 +49,12 @@ An authorized reviewer can read an account-scoped snapshot of all disputes, curr
 
 Follow-ups can be assigned to or transferred between reviewers with billing read and payment review access on the same account. The assigned reviewer completes the task with a note. An unassigned task keeps the existing shared-review workflow. The assigned-to-me view shows unfinished tasks, including those overdue by UTC date. Assignments and completions stay in the sandbox journal. Reporting and task assignment leave invoice balances unchanged.
 
+### Reconciliation exports and exception aging
+
+Reviewers can generate separate dispute and open-follow-up CSVs from the filtered account snapshot. The follow-up export honors the assigned-to-me filter. The exports omit follow-up notes and evidence contents, escape spreadsheet formulas, and record a sandbox receipt with reviewer, timestamp, filters and row count. Export history stays scoped to the account.
+
+Exception aging uses UTC calendar dates and the first accepted dispute event for a continuously open case. A new follow-up or conflict after closeout starts a new aging period. Cases without an active exception have no age. Reviewers can filter by 0–7, 8–30, 31–60, or 61-plus days. Follow-up lateness uses the task's own due date, so a task due today is still open. Reports and exports use synthetic data and leave invoice balances unchanged.
+
 Review evidence and balance updates are in memory. The rehearsal does not post to the commercial ledger, connect to QuickBooks, send notifications, or process payments.
 
 The test harness uses the payment and settlement input contracts and a synthetic checkout address. The test runner explicitly invokes the simulated job. The next integration milestone is an approved provider's hosted sandbox checkout, authenticated event handling, and test mandates.
