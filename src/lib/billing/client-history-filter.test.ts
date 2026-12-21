@@ -22,6 +22,12 @@ describe("customer history filters",()=>{
    expect(historyExportInput.parse({ kind, status: "REVERSED", currency: "USD" }))
      .toEqual({ kind, status: "REVERSED", currency: "USD" });
  });
+ it.each(["PAYMENTS", "CREDITS"])("scopes %s pages and CSV to the same invoice ID", kind => {
+   const filters = { kind, invoiceId: "b11d8713-5f75-4d98-a510-01b0d0547974", status: "REVERSED" };
+   expect(historyInput.parse({ ...filters, page: 2 })).toEqual({ ...filters, page: 2 });
+   expect(historyExportInput.parse(filters)).toEqual(filters);
+   expect(historyInput.safeParse({ ...filters, invoiceId: "invalid" }).success).toBe(false);
+ });
  it("uses the same due-date range for history and CSV", () => {
    const filters = { kind: "INVOICES", status: "OUTSTANDING", dueStart: "2026-12-31", dueEnd: "2027-01-01" };
    expect(historyInput.parse(filters)).toEqual({ ...filters, page: 1 });

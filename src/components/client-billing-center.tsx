@@ -37,9 +37,12 @@ type HistoryScope = { currency: string; agingBucket?: ClientAgingBucket };
 type HistoryDates = { basis: "transaction" | "due"; start: string; end: string };
 const emptyDates: HistoryDates = { basis: "transaction", start: "", end: "" };
 type InvoiceSort = "" | "DUE_ASC";
-type ActivityOrigin =
- | { section: "statements"; trigger: HTMLButtonElement }
- | { section: "history"; kind: Kind; page: number; number: string; status: string; dates: typeof emptyDates; sort: InvoiceSort; scope: HistoryScope | null };
+type HistoryInvoice = { id: string; number: string };
+type ActivityOrigin = {
+ kind: Kind; page: number; number: string; numberDraft: string; status: string;
+ dates: HistoryDates; draftDates: HistoryDates; dateError: string; sort: InvoiceSort;
+ scope: HistoryScope | null; invoice: HistoryInvoice | null;
+} & ({ section: "statements"; trigger: HTMLButtonElement } | { section: "history" });
 async function read<T>(url:string,signal:AbortSignal):Promise<T>{const response=await fetch(url,{cache:"no-store",signal});if(!response.ok)throw new Error(response.status===403?"Billing access denied":response.status===401?"Sign in to view billing":"Unable to load billing information");return (await response.json()).data as T;}
 export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
  permissions: readonly ClientBillingPermission[];
@@ -78,6 +81,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
  const [draftDates, setDraftDates] = useState(emptyDates);
  const [dateError, setDateError] = useState("");
  const [historyScope, setHistoryScope] = useState<HistoryScope | null>(null);
+ const [historyInvoice, setHistoryInvoice] = useState<HistoryInvoice | null>(null);
  const [history,setHistory]=useState<History|null>(null);
  const [exportingHistory, setExportingHistory] = useState<"details" | "totals" | null>(null);
  const [historyExportError, setHistoryExportError] = useState<{ query: string; message: string } | null>(null);
@@ -107,7 +111,9 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
      });
    return () => controller.abort();
  }, [loadOverview, overviewRefresh]);
- const params = new URLSearchParams({ kind, ...(number ? { number } : {}) });
+ const params = new URLSearchParams({ kind });
+ if (historyInvoice) params.set("invoiceId", historyInvoice.id);
+ else if (number) params.set("number", number);
  if (dates.start) params.set(dates.basis === "due" ? "dueStart" : "start", dates.start);
  if (dates.end) params.set(dates.basis === "due" ? "dueEnd" : "end", dates.end);
  if (historyScope) params.set("currency", historyScope.currency);
@@ -178,25 +184,26 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
  function returnFromActivity() {
    if (!activityOrigin) return;
    setActivityOrigin(null);
-   if (activityOrigin.section === "statements") {
-     returnFocus.current = activityOrigin.trigger;
-     showSection("statements");
-     return;
-   }
    setKind(activityOrigin.kind);
    setPage(activityOrigin.page);
    setNumber(activityOrigin.number);
-   setNumberDraft(activityOrigin.number);
+   setNumberDraft(activityOrigin.numberDraft);
    setStatus(activityOrigin.status);
    setInvoiceSort(activityOrigin.sort);
    setDates(activityOrigin.dates);
-   setDraftDates(activityOrigin.dates);
-   setDateError("");
+   setDraftDates(activityOrigin.draftDates);
+   setDateError(activityOrigin.dateError);
    setHistoryScope(activityOrigin.scope);
+   setHistoryInvoice(activityOrigin.invoice);
    setHistory(null);
    setHistoryError("");
    setHistoryRefresh(value => value + 1);
-   historyHeading.current?.focus();
+   if (activityOrigin.section === "statements") {
+     returnFocus.current = activityOrigin.trigger;
+     showSection("statements");
+   } else {
+     historyHeading.current?.focus();
+   }
  }
  function navigate(nextKind: Kind, nextPage: number) {
    if (nextKind === kind && nextPage === page) return;
@@ -217,18 +224,23 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
    setKind(nextKind);
    setPage(nextPage);
  }
- function showInvoiceActivity(
-   nextKind: Kind, nextNumber: string, nextStatus = "", nextScope: HistoryScope | null = null, nextDates = emptyDates, nextSort: InvoiceSort = "",
- ) {
+ function showInvoiceActivity(nextKind: Kind, {
+   status: nextStatus = "", scope: nextScope = null, dates: nextDates = emptyDates,
+   sort: nextSort = "", invoice: nextInvoice = null,
+ }: { status?: string; scope?: HistoryScope | null; dates?: HistoryDates; sort?: InvoiceSort; invoice?: HistoryInvoice | null } = {}) {
    const scopeChanged = nextScope?.currency !== historyScope?.currency || nextScope?.agingBucket !== historyScope?.agingBucket;
    const historyChanged = kind !== nextKind || status !== nextStatus || page !== 1
-     || number !== nextNumber || scopeChanged || invoiceSort !== nextSort
+     || Boolean(number) || historyInvoice?.id !== nextInvoice?.id || scopeChanged || invoiceSort !== nextSort
      || dates.basis !== nextDates.basis || dates.start !== nextDates.start || dates.end !== nextDates.end;
-   if (selectedInvoice && !activityOrigin) {
+   if (nextInvoice && !activityOrigin && historyChanged) {
+     const previous = {
+       kind, page, number, numberDraft, status, dates, draftDates, dateError,
+       sort: invoiceSort, scope: historyScope, invoice: historyInvoice,
+     };
      if (section === "statements" && invoiceOrigin.current) {
-       setActivityOrigin({ section: "statements", trigger: invoiceOrigin.current });
-     } else if (section === "history" && historyChanged) {
-       setActivityOrigin({ section: "history", kind, page, number, status, dates, sort: invoiceSort, scope: historyScope });
+       setActivityOrigin({ ...previous, section: "statements", trigger: invoiceOrigin.current });
+     } else {
+       setActivityOrigin({ ...previous, section: "history" });
      }
    }
    if (historyChanged) {
@@ -243,8 +255,9 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
    setInvoiceSort(nextSort);
    if (scopeChanged) setHistoryScope(nextScope);
    setPage(1);
-   setNumber(nextNumber);
-   setNumberDraft(nextNumber);
+   setNumber("");
+   setNumberDraft("");
+   setHistoryInvoice(nextInvoice);
    if (section === "history" && !selectedInvoice) {
      historyHeading.current?.focus();
    } else {
@@ -268,8 +281,10 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
  function showUpcomingInvoices(currency?: string) {
    const now = balancesObservedAt ? new Date(balancesObservedAt) : new Date();
    setActivityOrigin(null);
-   showInvoiceActivity("INVOICES", "", "OUTSTANDING", currency ? { currency } : null,
-     { basis: "due", ...upcomingInvoiceDates(now) }, "DUE_ASC");
+   showInvoiceActivity("INVOICES", {
+     status: "OUTSTANDING", scope: currency ? { currency } : null,
+     dates: { basis: "due", ...upcomingInvoiceDates(now) }, sort: "DUE_ASC",
+   });
  }
  const isInvoiceHistory = kind === "INVOICES";
  const isPaymentHistory = kind === "PAYMENTS";
@@ -278,7 +293,8 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
  const activeStatus = status === "OUTSTANDING" ? "Outstanding" : statusOptions.find(([value]) => value === status)?.[1];
  const transactionLabel = transactionTypes.find(([value]) => value === kind)![1].toLowerCase();
  const invoiceTotals = history?.invoiceTotals ?? [];
- const emptyHistory = number ? `No ${transactionLabel} found for invoice ${number}.`
+ const filteredInvoiceNumber = historyInvoice?.number ?? number;
+ const emptyHistory = filteredInvoiceNumber ? `No ${transactionLabel} found for invoice ${filteredInvoiceNumber}.`
    : historyScope?.agingBucket ? "No outstanding invoices match this aging range."
      : status === "OUTSTANDING" ? "No outstanding invoices match."
        : status === "OVERDUE" ? "No overdue invoices match."
@@ -289,7 +305,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
  const dateLabel = dates.start && dates.end ? `${dueDatesApplied ? "Due " : ""}${dates.start} to ${dates.end} (UTC)`
    : dates.start ? `${dueDatesApplied ? "Due from" : "From"} ${dates.start} (UTC)`
      : dates.end ? `${dueDatesApplied ? "Due through" : "Through"} ${dates.end} (UTC)` : "";
- const hasFilters = Boolean(number || status || historyScope || dateLabel || invoiceSort);
+ const hasFilters = Boolean(number || historyInvoice || status || historyScope || dateLabel || invoiceSort);
  const documentKind = isInvoiceHistory ? "invoice" : kind === "PAYMENTS" ? "receipt" : "credit";
  const documentLabel = isInvoiceHistory ? "Invoice file" : kind === "PAYMENTS" ? "Receipt" : "Credit memo";
  const availableSections = sections.filter(([value]) => value === "settings" ? canOpenSettings : canRead);
@@ -325,7 +341,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
      returnLabel={section === "statements" ? "Back to statement" : "Back to financial history"}
      onReturn={closeInvoice}
      onViewActivity={(nextKind, verifiedInvoiceNumber) => {
-       showInvoiceActivity(nextKind, verifiedInvoiceNumber);
+       showInvoiceActivity(nextKind, { invoice: { id: selectedInvoice.id, number: verifiedInvoiceNumber } });
        setSelectedInvoice(null);
        invoiceOrigin.current = null;
      }} />}
@@ -347,7 +363,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
                 aria-label={`View outstanding ${balance.currency} invoices`}
                 onClick={() => {
                   setActivityOrigin(null);
-                  showInvoiceActivity("INVOICES", "", "OUTSTANDING", { currency: balance.currency });
+                  showInvoiceActivity("INVOICES", { status: "OUTSTANDING", scope: { currency: balance.currency } });
                 }}>{money(balance.outstandingCents, balance.currency)}</button>
               : money(balance.outstandingCents, balance.currency)}</dd></div>
             <div><dt>Past due</dt><dd>{Number(balance.overdueCents) > 0
@@ -355,7 +371,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
                 aria-label={`View overdue ${balance.currency} invoices`}
                 onClick={() => {
                   setActivityOrigin(null);
-                  showInvoiceActivity("INVOICES", "", "OVERDUE", { currency: balance.currency });
+                  showInvoiceActivity("INVOICES", { status: "OVERDUE", scope: { currency: balance.currency } });
                 }}>{money(balance.overdueCents, balance.currency)}</button>
               : money(balance.overdueCents, balance.currency)}</dd></div>
             <div><dt>Current balance</dt><dd>{money(balance.currentCents, balance.currency)}</dd></div>
@@ -379,7 +395,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
                     aria-label={`View ${balance.currency} invoices, ${bucket.label}`}
                     onClick={() => {
                       setActivityOrigin(null);
-                      showInvoiceActivity("INVOICES", "", "", { currency: balance.currency, agingBucket: bucket.key });
+                      showInvoiceActivity("INVOICES", { scope: { currency: balance.currency, agingBucket: bucket.key } });
                     }}>{money(balance[bucket.amount], balance.currency)}</button>
                   : money(balance[bucket.amount], balance.currency)}</td>
               </tr>)}</tbody>
@@ -419,13 +435,24 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
           <button type="button" key={value} aria-pressed={kind === value} onClick={() => navigate(value, 1)}>{label}</button>
         )}</nav>
         {agingLabel && <p role="status">Invoice aging · {agingLabel}</p>}
+        {historyInvoice && <div>
+          <p role="status">Filtered to invoice {historyInvoice.number}</p>
+          <button type="button" onClick={() => {
+            setHistoryInvoice(null);
+            setHistory(null);
+            setHistoryError("");
+            setPage(1);
+            numberInput.current?.focus();
+          }}>Clear invoice filter</button>
+        </div>}
         <form onSubmit={event => {
           event.preventDefault();
           const next = numberDraft.trim();
-          if (next === number && page === 1) return;
+          if ((historyInvoice && !next) || (next === number && page === 1 && !historyInvoice)) return;
           setHistory(null);
           setHistoryError("");
           setNumber(next);
+          setHistoryInvoice(null);
           setPage(1);
         }}>
           <label>Invoice number <input ref={numberInput} value={numberDraft} onChange={event => setNumberDraft(event.target.value)}
@@ -439,6 +466,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
               setHistory(null);
               setHistoryError("");
               setNumber("");
+              setHistoryInvoice(null);
               setStatus("");
               setInvoiceSort("");
               setHistoryScope(null);
