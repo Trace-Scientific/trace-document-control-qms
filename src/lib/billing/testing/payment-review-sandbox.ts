@@ -284,5 +284,6 @@ export function createPaymentReviewSandbox(options: {
   return {
     hold, holdRefund, holdDispute, listCases, forReviewer,
     dispatchDisputeSubmission: disputeEvidence.dispatch, receiveDisputeSubmissionStatus: disputeEvidence.receiveStatus,
+    runDisputeReminders: disputeEvidence.runReminders,
   };
 }

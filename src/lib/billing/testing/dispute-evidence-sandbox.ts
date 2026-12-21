@@ -5,6 +5,7 @@ import {
   acknowledgeEscalation, applyEscalation, assignEscalation, describeEscalations, openEscalation, resolveEscalation,
   type Escalation,
 } from "./dispute-escalation-sandbox";
+import { createDisputeReminderSandbox, type ReminderTarget } from "./dispute-reminder-sandbox";
 import { createDisputeSubmissionSandbox } from "./dispute-submission-sandbox";
 
 const referenceId = z.string().min(1).max(100);
@@ -109,6 +110,7 @@ type Packet = {
 type FollowUp = {
   id: string;
   requestedBy: string;
+  assignmentKey: string;
   assigneeId?: string;
   dueDate: string;
   note: string;
@@ -162,6 +164,32 @@ export function createDisputeEvidenceSandbox(options: {
       const packet = workflows.get(JSON.stringify([scope.invoiceId, scope.disputeId]))?.packet;
       return !!context && context.event.providerAccountId === scope.providerAccountId &&
         packet?.approvalVersion === approvalVersion && packetStatus(context, packet) === "READY";
+    },
+  });
+
+  const reminders = createDisputeReminderSandbox({
+    now: options.now,
+    targets(accountId) {
+      const targets: ReminderTarget[] = [];
+      for (const scope of options.listDisputes(accountId)) {
+        const state = workflows.get(JSON.stringify([scope.invoiceId, scope.disputeId]));
+        if (!state) continue;
+        for (const item of state.escalations) {
+          if (item.resolvedAt || !options.canAssignReviewer(item.assigneeId, accountId)) continue;
+          targets.push({
+            ...scope, kind: "ESCALATION", id: item.id, assignmentKey: item.assignmentKey,
+            assigneeId: item.assigneeId, dueDate: item.dueDate, priority: item.priority,
+          });
+        }
+        for (const item of state.followUps) {
+          if (item.completedBy || !item.assigneeId || !options.canAssignReviewer(item.assigneeId, accountId)) continue;
+          targets.push({
+            ...scope, kind: "FOLLOW_UP", id: item.id, assignmentKey: item.assignmentKey,
+            assigneeId: item.assigneeId, dueDate: item.dueDate, priority: "STANDARD",
+          });
+        }
+      }
+      return targets;
     },
   });
 
@@ -347,6 +375,7 @@ export function createDisputeEvidenceSandbox(options: {
           delete state.closeout;
           state.followUps.push({
             id: command.idempotencyKey, requestedBy: reviewer.id, assigneeId: command.assigneeId,
+            assignmentKey: command.idempotencyKey,
             dueDate: command.dueDate, note: command.note,
           });
           return "RECORDED";
@@ -354,7 +383,10 @@ export function createDisputeEvidenceSandbox(options: {
           const followUp = state.followUps.find(item => item.id === command.followUpId.toLowerCase() && !item.completedBy);
           if (!followUp) return "FOLLOW_UP_UNAVAILABLE";
           if (!options.canAssignReviewer(command.assigneeId, reviewer.customerAccountId)) return "ASSIGNEE_UNAVAILABLE";
-          followUp.assigneeId = command.assigneeId;
+          if (followUp.assigneeId !== command.assigneeId) {
+            followUp.assigneeId = command.assigneeId;
+            followUp.assignmentKey = command.idempotencyKey;
+          }
           return "RECORDED";
         }
         case "COMPLETE_FOLLOW_UP": {
@@ -456,8 +488,8 @@ export function createDisputeEvidenceSandbox(options: {
       return { disposition: "RECORDED", replayed: false, entry: structuredClone(entry) } as const;
     }
 
-    return { read, record, report, exportReport, exportHistory };
+    return { read, record, report, exportReport, exportHistory, reminders: reminders.forReviewer(reviewer) };
   }
 
-  return { forReviewer, dispatch: submissions.dispatch, receiveStatus: submissions.receiveStatus };
+  return { forReviewer, dispatch: submissions.dispatch, receiveStatus: submissions.receiveStatus, runReminders: reminders.run };
 }

@@ -1590,3 +1590,114 @@ describe("sandbox exception escalation and resolution", () => {
     expect(read()).toMatchObject({ escalations: [{ status: "ACKNOWLEDGED" }], closeoutBlockedByEscalation: true });
   });
 });
+
+describe("sandbox escalation reminders and overdue follow-up", () => {
+  function fixture() {
+    const { a, sandbox, moveTimeTo } = fixtures();
+    const payment = {
+      providerAccountId: "synthetic:customer-a",
+      providerPaymentId: a.openCheckout({ invoiceId: invoiceA, idempotencyKey: firstKey }).providerSessionId,
+      requestId: firstKey, amountCents: 4000, currency: "USD",
+    };
+    const dispute = { ...payment, providerDisputeId: "reminder-dispute", providerEventId: "opened", status: "OPEN" };
+    sandbox.receiveDispute(dispute);
+    const reviewer = sandbox.forReviewer("reviewer-a").disputes;
+    const peer = sandbox.forReviewer("peer-reviewer-a").disputes;
+    const scope = { invoiceId: invoiceA, disputeId: dispute.providerDisputeId };
+    const escalate = {
+      ...scope, expectedVersion: 0, action: "ESCALATE_EXCEPTION", reason: "OUTCOME_PENDING", priority: "URGENT",
+      dueDate: "2026-12-21", assigneeId: "reviewer-a", idempotencyKey: firstKey, note: "Track final dispute outcome",
+    };
+    const followUp = {
+      ...scope, expectedVersion: 1, action: "REQUEST_FOLLOW_UP", dueDate: "2026-12-21",
+      assigneeId: "peer-reviewer-a", idempotencyKey: secondKey, note: "Check the synthetic evidence record",
+    };
+    return {
+      sandbox, reviewer, peer, dispute, scope, escalate, followUp, moveTimeTo,
+      run: () => sandbox.runDisputeReminders("customer-a"),
+    };
+  }
+
+  it("uses UTC lead windows and overdue cadence without double-creating reminders", () => {
+    const { reviewer, peer, escalate, followUp, run, moveTimeTo } = fixture();
+    expect(reviewer.record(escalate).disposition).toBe("RECORDED");
+    expect(reviewer.record(followUp).disposition).toBe("RECORDED");
+    expect(run()).toMatchObject({ checked: 2, created: [{ stage: "DUE_SOON", target: { kind: "ESCALATION" } }] });
+    expect(run().created).toHaveLength(0);
+    moveTimeTo("2026-12-20T00:00:00Z");
+    expect(run().created).toMatchObject([{ stage: "DUE_SOON", target: { kind: "FOLLOW_UP" } }]);
+    moveTimeTo("2026-12-21T23:59:59.999Z");
+    expect(run().created).toHaveLength(0);
+    moveTimeTo("2026-12-22T00:00:00Z");
+    expect(run().created).toMatchObject([{ stage: "OVERDUE", daysOverdue: 1 }, { stage: "OVERDUE", daysOverdue: 1 }]);
+    expect(run().created).toHaveLength(0);
+    moveTimeTo("2026-12-23T00:00:00Z");
+    expect(run().created).toMatchObject([{ target: { kind: "ESCALATION" }, daysOverdue: 2 }]);
+    expect(reviewer.reminders.inbox()).toMatchObject([{ status: "UNREAD", stage: "OVERDUE", daysOverdue: 2 }]);
+    expect(peer.reminders.inbox()).toMatchObject([{ status: "UNREAD", stage: "OVERDUE", daysOverdue: 1 }]);
+    moveTimeTo("2026-12-25T00:00:00Z");
+    expect(run().created).toMatchObject([{ target: { kind: "ESCALATION" } }, { target: { kind: "FOLLOW_UP" } }]);
+    expect(reviewer.reminders.inbox(true)).toHaveLength(4);
+  });
+
+  it("scopes acknowledgment to the recipient and leaves the work item open", () => {
+    const { sandbox, reviewer, peer, escalate, scope, run } = fixture();
+    reviewer.record(escalate);
+    const [reminder] = run().created;
+    expect(sandbox.runDisputeReminders("customer-b")).toMatchObject({ checked: 0, created: [] });
+    expect(sandbox.forReviewer("reviewer-b").disputes.reminders.inbox(true)).toEqual([]);
+    expect(sandbox.forReviewer("reviewer-b").disputes.reminders.acknowledge(reminder.id).disposition).toBe("REMINDER_UNAVAILABLE");
+    expect(peer.reminders.acknowledge(reminder.id).disposition).toBe("REMINDER_UNAVAILABLE");
+    expect(reviewer.reminders.acknowledge(reminder.id)).toMatchObject({ disposition: "ACKNOWLEDGED", replayed: false });
+    expect(reviewer.reminders.acknowledge(reminder.id)).toMatchObject({ disposition: "ACKNOWLEDGED", replayed: true });
+    expect(reviewer.reminders.inbox()).toMatchObject([{ status: "ACKNOWLEDGED" }]);
+    expect(reviewer.read(scope.invoiceId, scope.disputeId)).toMatchObject({ version: 1, escalations: [{ status: "OPEN" }] });
+  });
+
+  it("retires stale reminders at handoff and gives the returning owner a fresh assignment", () => {
+    const { reviewer, peer, escalate, scope, run } = fixture();
+    reviewer.record(escalate);
+    const [original] = run().created;
+    const handoff = {
+      ...scope, action: "ASSIGN_ESCALATION", escalationId: firstKey, assigneeId: "peer-reviewer-a",
+      idempotencyKey: secondKey, expectedVersion: 1, note: "Transferred the case",
+    };
+    expect(reviewer.record(handoff).disposition).toBe("RECORDED");
+    expect(reviewer.reminders.inbox()).toEqual([]);
+    expect(reviewer.reminders.acknowledge(original.id).disposition).toBe("REMINDER_INACTIVE");
+    expect(run().created).toMatchObject([{ target: { assigneeId: "peer-reviewer-a" } }]);
+    expect(peer.record({ ...handoff, assigneeId: "reviewer-a", expectedVersion: 2, idempotencyKey: thirdKey }).disposition).toBe("RECORDED");
+    const [returned] = run().created;
+    expect(returned.target.assigneeId).toBe("reviewer-a");
+    expect(returned.id).not.toBe(original.id);
+    expect(peer.reminders.inbox()).toEqual([]);
+    expect(reviewer.reminders.inbox()).toMatchObject([{ id: returned.id }]);
+  });
+
+  it("stops creating reminders for completed follow-ups and resolved escalations", () => {
+    const { sandbox, reviewer, peer, dispute, scope, escalate, followUp, run, moveTimeTo } = fixture();
+    reviewer.record(escalate);
+    reviewer.record(followUp);
+    moveTimeTo("2026-12-22T00:00:00Z");
+    expect(run().created).toHaveLength(2);
+    const complete = {
+      ...scope, action: "COMPLETE_FOLLOW_UP", followUpId: secondKey, expectedVersion: 2,
+      idempotencyKey: thirdKey, note: "Confirmed the fixture",
+    };
+    expect(peer.record(complete).disposition).toBe("RECORDED");
+    expect(peer.reminders.inbox()).toEqual([]);
+    expect(reviewer.record({
+      ...scope, action: "ACKNOWLEDGE_ESCALATION", escalationId: firstKey, expectedVersion: 3,
+      idempotencyKey: crypto.randomUUID(), note: "Investigated the case",
+    }).disposition).toBe("RECORDED");
+    sandbox.receiveDispute({ ...dispute, providerEventId: "win", status: "WON" });
+    expect(peer.record({
+      ...scope, action: "RESOLVE_ESCALATION", escalationId: firstKey, expectedVersion: 4,
+      idempotencyKey: crypto.randomUUID(), note: "Outcome confirmed",
+    }).disposition).toBe("RECORDED");
+    moveTimeTo("2026-12-26T00:00:00Z");
+    expect(run()).toMatchObject({ checked: 0, created: [] });
+    expect(reviewer.reminders.inbox()).toEqual([]);
+    expect(reviewer.reminders.inbox(true)).toMatchObject([{ status: "INACTIVE" }]);
+  });
+});

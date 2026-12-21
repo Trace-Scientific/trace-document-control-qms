@@ -61,6 +61,14 @@ A reviewer can escalate a current reconciliation exception with a priority, due 
 
 Another reviewer records resolution after the original exception clears. A rejected or otherwise unsuccessful submission can be explicitly accepted as an exception only once the final outcome is financially ready for closeout. The submission retains its recorded status. An open escalation blocks closeout, and its history preserves ownership changes, acknowledgment and resolution. Escalation actions do not change invoice balances.
 
+### Escalation reminders and overdue follow-up
+
+The sandbox runner can generate local reminders for assigned escalations and follow-up tasks in one account. Urgent escalations qualify two UTC calendar days before the due date and every UTC day after becoming overdue. Standard escalations and assigned follow-ups qualify one day before the due date and repeat at three-day intervals once overdue. Each assignment receives one due-soon reminder. An item becomes overdue the day after its due date, and a repeated run on the same day does not create another reminder.
+
+The reviewer inbox shows the latest active reminder for each assignment. A handoff retires the prior owner's reminder, and completion or resolution stops reminders. A newer reminder supersedes the previous one while retaining its history. Only the recipient can acknowledge an active reminder. That acknowledgment leaves the escalation and follow-up statuses unchanged. Unassigned tasks remain visible in reconciliation reporting and do not generate reminders.
+
+The runner uses the fixture clock and an in-memory inbox. There is no background job, email, SMS, or provider notification in the rehearsal.
+
 Review evidence and balance updates are in memory. The rehearsal does not post to the commercial ledger, connect to QuickBooks, send notifications, or process payments.
 
 The test harness uses the payment and settlement input contracts and a synthetic checkout address. The test runner explicitly invokes the simulated job. The next integration milestone is an approved provider's hosted sandbox checkout, authenticated event handling, and test mandates.

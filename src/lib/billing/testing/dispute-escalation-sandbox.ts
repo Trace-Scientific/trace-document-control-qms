@@ -32,6 +32,7 @@ export type Escalation = {
   reason: z.infer<typeof reason>;
   priority: z.infer<typeof priority>;
   assigneeId: string;
+  assignmentKey: string;
   dueDate: string;
   openedBy: string;
   openedAt: string;
@@ -70,6 +71,7 @@ export function applyEscalation(
     if (command.dueDate < options.recordedAt.slice(0, 10)) return { disposition: "DUE_DATE_PASSED" } as const;
     const escalation: Escalation = {
       id: command.idempotencyKey, reason: command.reason, priority: command.priority, assigneeId: command.assigneeId,
+      assignmentKey: command.idempotencyKey,
       dueDate: command.dueDate, openedBy: options.reviewerId, openedAt: options.recordedAt,
     };
     escalations.push(escalation);
@@ -84,6 +86,7 @@ export function applyEscalation(
       if (!options.canAssign(command.assigneeId)) return { disposition: "ASSIGNEE_UNAVAILABLE" } as const;
       if (escalation.assigneeId === command.assigneeId) return { disposition: "ASSIGNEE_UNCHANGED" } as const;
       escalation.assigneeId = command.assigneeId;
+      escalation.assignmentKey = command.idempotencyKey;
       delete escalation.acknowledgedAt;
       break;
     case "ACKNOWLEDGE_ESCALATION":

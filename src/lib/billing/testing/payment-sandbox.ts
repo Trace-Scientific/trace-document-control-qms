@@ -430,5 +430,6 @@ export function createPaymentSandbox(fixtures: {
     receiveMandate: mandates.receiveMandate,
     dispatchDisputeSubmission: paymentReview.dispatchDisputeSubmission,
     receiveDisputeSubmissionStatus: paymentReview.receiveDisputeSubmissionStatus,
+    runDisputeReminders: paymentReview.runDisputeReminders,
   };
 }
