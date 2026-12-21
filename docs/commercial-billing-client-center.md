@@ -53,6 +53,8 @@ Each successful export records the platform actor, scope, timestamp, row count, 
 
 ## Subscription setup
 
+If no active plan is available, open **Set up a commercial plan** from the customer workspace, or **Open plan catalog** from the all-customer workspace. Select an existing product or create one, then create a plan and a draft version. Enter commercial terms or apply an approved package and configure its features. Activation requires a business approval basis and an activation reason. After confirmation, the active plan is available in subscription setup. In the customer workspace, choose **Continue subscription setup** to return to the plan selector.
+
 When creating a manual pending subscription, expand **Contract dates** to set an optional start and end at midnight UTC. The end date is the first day outside the contract. Leaving the start blank uses the current time. Leaving the end blank creates an open-ended term. An approved proposal supplies the term length, and a renewal starts at the existing contract’s end. After a confirmed save, **Review saved subscription** selects the customer and takes you to that subscription in the history.
 
 ## Billing schedule and invoice register

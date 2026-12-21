@@ -77,6 +77,8 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
   onOpenBillingAudit?: (customerId: string, kind: BillingAuditKind) => void;
 }) {
   const [plans,setPlans]=useState<Plan[]>([]);
+  const [onboardingCatalogOpened, setOnboardingCatalogOpened] = useState(false);
+  const planSelector = useRef<HTMLSelectElement>(null);
   const [subscriptions,setSubscriptions]=useState<Subscription[]>([]);
   const [lifecycleFilter, setLifecycleFilter] = useState("ALL");
   const [customerFilter, setCustomerFilter] = useState(focusedCustomerId ?? "");
@@ -325,6 +327,11 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
     }
   }
 
+  async function planActivated(versionId: string) {
+    setSelectedPlanVersionId(current => current || versionId);
+    await refreshSubscriptions();
+  }
+
   async function createOverride(form: HTMLFormElement) {
     if (!canManageEntitlements) return;
     const data = new FormData(form);
@@ -356,7 +363,9 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
 
   return <div className={styles.grid}>
     {!focusedCustomerId && <>
-      <PlatformCatalogAdministrationPanel canManage={canManage} />
+      <div id="commercial-plan-catalog">
+        <PlatformCatalogAdministrationPanel canManage={canManage} onPlanActivated={planActivated} />
+      </div>
       <PlatformPricingAnalysisPanel canManage={canManage} />
       <TraceQmsQuotePanel onUseApprovedProposal={canManage ? (id) => {
         setUseApprovedProposal(true);
@@ -367,11 +376,17 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
       <h3>Active plan versions</h3>
       <p>Pricing and allowances come from immutable activated plan versions. Existing subscriptions remain pinned to their contracted version.</p>
       <details className="workspace-disclosure"><summary>Compare available plan versions ({plans.length})</summary><div className="workspace-disclosure-content">
-      {plans.length===0?<p>No active plan version is available.</p>:plans.map(plan=><div key={plan.planVersionId}>
+      {plans.length===0?<p>{asOf === null ? "Active plan versions are unavailable." : "No active plan version is available."}</p>:plans.map(plan=><div key={plan.planVersionId}>
         <strong>{plan.planName} · v{plan.version}</strong>
         <p>{plan.billingCadence??"Cadence not set"} · {money(plan.currency,plan.baseAmountCents)} · {plan.includedFullUsers??0} included full users</p>
       </div>)}
       </div></details>
+      {canManage && plans.length === 0 && <>
+        {asOf !== null && <p>Activate a plan version before creating a pending subscription.</p>}
+        <button type="button" disabled={busy} onClick={() => void refreshSubscriptions()}>Refresh active plans</button>
+      </>}
+      {canManage && !focusedCustomerId && asOf !== null && plans.length === 0 &&
+        <a href="#commercial-plan-catalog">Open plan catalog</a>}
       {notice?.createdSubscriptionId && <div className={styles.notice}>
         <p role="status">{notice.message}</p>
         <button type="button" disabled={busy || refreshRequired || !savedSubscription} onClick={reviewSavedSubscription}>
@@ -406,7 +421,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
             </label>}
             <label>
               Active plan version
-              <select required value={selectedPlan?.planVersionId ?? ""}
+              <select ref={planSelector} required value={selectedPlan?.planVersionId ?? ""}
                 onChange={(event) => setSelectedPlanVersionId(event.target.value)}>
                 <option value="">Select a plan version</option>
                 {plans.map((plan) => (
@@ -509,6 +524,17 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
       )}
     </article>
 
+    {focusedCustomerId && canManage && (onboardingCatalogOpened || (asOf !== null && plans.length === 0)) &&
+      <details className="workspace-disclosure" onToggle={event => {
+        if (event.currentTarget.open) setOnboardingCatalogOpened(true);
+      }}>
+        <summary>Set up a commercial plan</summary>
+        {onboardingCatalogOpened && <div className="workspace-disclosure-content">
+          <PlatformCatalogAdministrationPanel canManage={canManage} onPlanActivated={planActivated} />
+          {plans.length > 0 && <button type="button" disabled={busy || refreshRequired || !selectedCustomer}
+            onClick={() => planSelector.current?.focus()}>Continue subscription setup</button>}
+        </div>}
+      </details>}
     {focusedCustomerId && <article className={styles.card}>
       <h3>Customer billing</h3>
       <PlatformBillingContacts key={focusedCustomerId} customerAccountId={focusedCustomerId} />
