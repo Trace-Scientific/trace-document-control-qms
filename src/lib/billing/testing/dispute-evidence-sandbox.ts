@@ -607,9 +607,11 @@ export function createDisputeEvidenceSandbox(options: {
         if (hasCompletionFilter && !completedDate) return false;
         if (completedDate && ((filter.completedFrom && completedDate < filter.completedFrom) ||
             (filter.completedThrough && completedDate > filter.completedThrough))) return false;
+        const owner = filter.referralStatus === "PENDING" ? task.referralAssigneeId
+          : filter.referralStatus === "REVIEWED" ? task.referralReview?.reviewerId : task.assigneeId;
         return (!reassignmentId || task.reassignmentId === reassignmentId) &&
           (!filter.reason || task.conflict.reason === filter.reason) &&
-          (!filter.assignedToMe || task.assigneeId === reviewer.id) &&
+          (!filter.assignedToMe || owner === reviewer.id) &&
           (!filter.followUpStatus || task.status === filter.followUpStatus) &&
           (!filter.dueFrom || task.dueDate >= filter.dueFrom) &&
           (!filter.dueThrough || task.dueDate <= filter.dueThrough) &&
@@ -772,7 +774,7 @@ export function createDisputeEvidenceSandbox(options: {
           ? [...common, "Prior reviewer", "Assigned reviewer", "Current reviewer", "Eligible batch moves", "Open follow-ups"]
           : [...common, "Follow-up ID", "Follow-up owner", "Due date UTC", "Status", "Days overdue", "Completed UTC", "Outcome",
             "Original due date UTC", "Days past original deadline", "Days past current deadline",
-            "Referral status", "Referral reviewer", "Referral reviewed UTC", "Referral decision"];
+            "Referral status", "Referral reviewer", "Referral reviewed UTC", "Referral decision", "Referral assignee"];
         const rows = kind === "ROLLBACK_CONFLICTS" ? snapshot.rows.map(row => [
           asOf, row.reassignmentId, row.invoiceId, row.disputeId, row.itemId, row.reason,
           row.priorReviewerId, row.assignedReviewerId, row.currentReviewerId, row.eligibleMoveCount,
@@ -781,7 +783,7 @@ export function createDisputeEvidenceSandbox(options: {
           asOf, task.reassignmentId, task.conflict.invoiceId, task.conflict.disputeId, task.conflict.itemId, task.conflict.reason,
           task.id, task.assigneeId, task.dueDate, task.status, task.daysOverdue, task.completion?.completedAt, task.completion?.outcome,
           task.originalDueDate, task.daysPastOriginalDeadline, task.daysPastCurrentDeadline,
-          task.referralStatus, task.referralReview?.reviewerId, task.referralReview?.recordedAt, task.referralReview?.decision,
+          task.referralStatus, task.referralReview?.reviewerId, task.referralReview?.recordedAt, task.referralReview?.decision, task.referralAssigneeId,
         ]);
         return saveExport({ ...actor, kind, filters: parsed.data, asOf, rowCount: rows.length }, financialCsv([headers, ...rows]));
       }

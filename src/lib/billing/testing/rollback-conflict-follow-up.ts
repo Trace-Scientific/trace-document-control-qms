@@ -45,6 +45,10 @@ const commandInput = z.discriminatedUnion("action", [
     outcome,
   }).strict(),
   z.object({
+    ...fields, action: z.literal("ASSIGN_REFERRAL"), followUpId: z.string().uuid(),
+    assigneeId: z.string().min(1).max(100), expectedReferralAssignmentKey: z.string().uuid().nullable(),
+  }).strict(),
+  z.object({
     ...fields, action: z.literal("REVIEW_REFERRAL"), followUpId: z.string().uuid(),
     decision: reviewDecision,
   }).strict(),
@@ -86,6 +90,7 @@ type FollowUp = {
   openedAt: string;
   openedBy: string;
   note: string;
+  referralAssignments: { id: string; assigneeId: string; reviewerId: string; recordedAt: string; note: string }[];
   referralReview?: { reviewerId: string; recordedAt: string; decision: z.infer<typeof reviewDecision>; note: string };
   completion?: { completedAt: string; completedBy: string; note: string; outcome: z.infer<typeof outcome> };
 };
@@ -160,6 +165,7 @@ export function createRollbackConflictFollowUps(options: {
             status: task.completion ? "COMPLETED" as const
               : task.dueDate < asOf.slice(0, 10) ? "OVERDUE" as const : "OPEN" as const,
             daysOverdue: task.completion ? null : elapsedUtcDays(task.dueDate, asOf),
+            referralAssigneeId: task.referralAssignments.at(-1)?.assigneeId ?? null,
             originalDueDate,
             referralStatus: task.completion?.outcome === "REFER_FOR_MANUAL_REVIEW"
               ? task.referralReview ? "REVIEWED" as const : "PENDING" as const
@@ -204,17 +210,38 @@ export function createRollbackConflictFollowUps(options: {
             previousAssigneeId: null, assigneeId: command.assigneeId, reviewerId: reviewer.id, recordedAt: now, note: command.note,
           }],
           deadlineChanges: [],
+          referralAssignments: [],
           openedAt: now, openedBy: reviewer.id, note: command.note,
         };
         followUps.set(key, task);
       } else {
         const existing = followUps.get(scopedKey(command.followUpId.toLowerCase()));
         if (!existing) return { disposition: "FOLLOW_UP_UNAVAILABLE" } as const;
-        if (command.action === "REVIEW_REFERRAL") {
+        if (command.action === "REVIEW_REFERRAL" || command.action === "ASSIGN_REFERRAL") {
           if (existing.completion?.outcome !== "REFER_FOR_MANUAL_REVIEW") return { disposition: "REFERRAL_UNAVAILABLE" } as const;
           if (existing.referralReview) return { disposition: "REFERRAL_ALREADY_REVIEWED" } as const;
-          if (existing.completion.completedBy === reviewer.id) return { disposition: "INDEPENDENT_REVIEW_REQUIRED" } as const;
-          existing.referralReview = { reviewerId: reviewer.id, recordedAt: now, decision: command.decision, note: command.note };
+          const assignment = existing.referralAssignments.at(-1);
+          if (command.action === "ASSIGN_REFERRAL") {
+            if ((assignment?.id ?? null) !== (command.expectedReferralAssignmentKey?.toLowerCase() ?? null)) {
+              return { disposition: "REFERRAL_ASSIGNMENT_CHANGED" } as const;
+            }
+            if (existing.completion.completedBy === command.assigneeId) {
+              return { disposition: "INDEPENDENT_REVIEW_REQUIRED" } as const;
+            }
+            if (!options.canAssignReviewer(command.assigneeId, reviewer.customerAccountId)) {
+              return { disposition: "ASSIGNEE_UNAVAILABLE" } as const;
+            }
+            if (assignment?.assigneeId === command.assigneeId) return { disposition: "ASSIGNEE_UNCHANGED" } as const;
+            existing.referralAssignments.push({
+              id: command.idempotencyKey, assigneeId: command.assigneeId, reviewerId: reviewer.id, recordedAt: now, note: command.note,
+            });
+          } else {
+            if (existing.completion.completedBy === reviewer.id) return { disposition: "INDEPENDENT_REVIEW_REQUIRED" } as const;
+            if (assignment && assignment.assigneeId !== reviewer.id) {
+              return { disposition: "REFERRAL_ASSIGNED_TO_OTHER_REVIEWER" } as const;
+            }
+            existing.referralReview = { reviewerId: reviewer.id, recordedAt: now, decision: command.decision, note: command.note };
+          }
         } else {
           if (existing.completion) return { disposition: "FOLLOW_UP_UNAVAILABLE" } as const;
           if (command.expectedAssignmentKey && existing.assignmentKey !== command.expectedAssignmentKey.toLowerCase()) {
