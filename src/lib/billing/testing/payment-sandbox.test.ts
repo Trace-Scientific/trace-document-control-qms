@@ -2799,4 +2799,82 @@ describe("sandbox reassignment history and guarded rollback", () => {
     });
   });
 
+  it("records confirmed routing in account history and rolls it back once without losing the original assignments", () => {
+    const { reviewer, peer, sandbox, ids } = bulkReferralFixture();
+    const preview = reviewer.previewBulkReferralAssignment({ followUpIds: ids });
+    if (preview.disposition !== "PROPOSED") throw new Error("Missing referral batch.");
+    const batchId = preview.proposalId;
+    expect(reviewer.bulkReferralRoutingHistory()).toEqual([]);
+    const old = reviewer.previewBulkReferralAssignment({ followUpIds: ids });
+    if (old.disposition !== "PROPOSED") throw new Error("Missing concurrent preview.");
+    expect(reviewer.applyBulkReferralAssignment({
+      proposalId: batchId, idempotencyKey: crypto.randomUUID(), note: "Distribute the referral queue",
+    }).disposition).toBe("APPLIED");
+
+    const outsider = sandbox.forReviewer("reviewer-b").disputes;
+    expect(outsider.bulkReferralRoutingHistory()).toEqual([]);
+    expect(outsider.previewBulkReferralRollback(batchId).disposition).toBe("BATCH_UNAVAILABLE");
+    expect(peer.bulkReferralRoutingHistory()).toMatchObject([{ batchId, status: "APPLIED", moves: preview.moves }]);
+    expect(peer.previewBulkReferralRollback(batchId)).toMatchObject({ disposition: "READY", moves: preview.moves });
+    const rollback = { batchId, idempotencyKey: crypto.randomUUID(), note: "Return the batch to the routing queue" };
+    expect(outsider.applyBulkReferralRollback(rollback).disposition).toBe("BATCH_UNAVAILABLE");
+    expect(peer.applyBulkReferralRollback(rollback)).toEqual({ disposition: "ROLLED_BACK", replayed: false });
+    expect(peer.applyBulkReferralRollback(rollback)).toEqual({ disposition: "ROLLED_BACK", replayed: true });
+    expect(peer.previewBulkReferralRollback(batchId).disposition).toBe("ALREADY_ROLLED_BACK");
+    expect(peer.bulkReferralRoutingHistory()).toMatchObject([{
+      batchId, status: "ROLLED_BACK", confirmation: { receipts: [{ followUpId: ids[0] }, { followUpId: ids[1] }] },
+      rollback: { reviewerId: "peer-reviewer-a", receipts: [{ followUpId: ids[0] }, { followUpId: ids[1] }] },
+    }]);
+    expect(peer.rollbackConflicts({ referralStatus: "PENDING" })).toMatchObject({
+      followUps: [
+        { referralAssigneeId: null, referralAssignments: [{ assigneeId: "payer-a" }, { assigneeId: null, rollbackOf: batchId }] },
+        { referralAssigneeId: null, referralAssignments: [{ assigneeId: "peer-reviewer-a" }, { assigneeId: null, rollbackOf: batchId }] },
+      ],
+    });
+    expect(reviewer.applyBulkReferralAssignment({
+      proposalId: old.proposalId, idempotencyKey: crypto.randomUUID(), note: "Try an old preview",
+    }).disposition).toBe("WORKLOAD_CHANGED");
+    const reroute = reviewer.previewBulkReferralAssignment({ followUpIds: ids });
+    if (reroute.disposition !== "PROPOSED") throw new Error("Missing refreshed referral batch.");
+    expect(reviewer.applyBulkReferralAssignment({
+      proposalId: reroute.proposalId, idempotencyKey: crypto.randomUUID(), note: "Route again after review",
+    }).disposition).toBe("APPLIED");
+  });
+
+  it("reports every changed referral and blocks the entire rollback", () => {
+    const { reviewer, peer, sandbox, ids } = bulkReferralFixture();
+    const preview = reviewer.previewBulkReferralAssignment({ followUpIds: ids });
+    if (preview.disposition !== "PROPOSED") throw new Error("Missing referral batch.");
+    const batchId = preview.proposalId;
+    expect(reviewer.applyBulkReferralAssignment({
+      proposalId: batchId, idempotencyKey: crypto.randomUUID(), note: "Route the referrals",
+    }).disposition).toBe("APPLIED");
+    const report = reviewer.rollbackConflicts({ referralStatus: "PENDING" });
+    if (report.disposition !== "REPORT") throw new Error("Missing report.");
+    const assignmentKey = report.followUps.find(task => task.id === ids[0])?.referralAssignments.at(-1)?.id;
+    expect(reviewer.recordRollbackFollowUp({
+      action: "ASSIGN_REFERRAL", followUpId: ids[0], expectedReferralAssignmentKey: assignmentKey,
+      assigneeId: "peer-reviewer-a", idempotencyKey: crypto.randomUUID(), note: "Handoff before rollback",
+    }).disposition).toBe("RECORDED");
+    expect(peer.recordRollbackFollowUp({
+      action: "REVIEW_REFERRAL", followUpId: ids[1], decision: "RETAIN_ASSIGNMENT",
+      idempotencyKey: crypto.randomUUID(), note: "Review finished",
+    }).disposition).toBe("RECORDED");
+    const blocked = {
+      disposition: "ROLLBACK_BLOCKED",
+      conflicts: [
+        { followUpId: ids[0], reason: "REFERRAL_ASSIGNMENT_CHANGED" },
+        { followUpId: ids[1], reason: "REFERRAL_NOT_PENDING" },
+      ],
+    };
+    expect(peer.previewBulkReferralRollback(batchId)).toEqual(blocked);
+    expect(peer.applyBulkReferralRollback({
+      batchId, idempotencyKey: crypto.randomUUID(), note: "Try rollback after changes",
+    })).toEqual(blocked);
+    expect(peer.bulkReferralRoutingHistory()).toMatchObject([{ batchId, status: "APPLIED", rollback: null }]);
+    expect(sandbox.forReviewer("reviewer-a").disputes.rollbackConflicts()).toMatchObject({
+      followUps: [{ referralAssigneeId: "peer-reviewer-a" }, { referralStatus: "REVIEWED" }],
+    });
+  });
+
 });

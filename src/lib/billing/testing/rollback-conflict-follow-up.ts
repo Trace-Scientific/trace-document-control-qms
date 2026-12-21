@@ -46,7 +46,7 @@ const commandInput = z.discriminatedUnion("action", [
   }).strict(),
   z.object({
     ...fields, action: z.literal("ASSIGN_REFERRAL"), followUpId: z.string().uuid(),
-    assigneeId: z.string().min(1).max(100), expectedReferralAssignmentKey: z.string().uuid().nullable(),
+    assigneeId: z.string().min(1).max(100).nullable(), expectedReferralAssignmentKey: z.string().uuid().nullable(),
     dueDate: z.iso.date().optional(),
   }).strict(),
   z.object({
@@ -92,7 +92,7 @@ type FollowUp = {
   openedAt: string;
   openedBy: string;
   note: string;
-  referralAssignments: { id: string; assigneeId: string; reviewerId: string; recordedAt: string; note: string; dueDate?: string }[];
+  referralAssignments: { id: string; assigneeId: string | null; rollbackOf?: string; reviewerId: string; recordedAt: string; note: string; dueDate?: string }[];
   referralReview?: { reviewerId: string; recordedAt: string; decision: z.infer<typeof reviewDecision>; note: string };
   completion?: { completedAt: string; completedBy: string; note: string; outcome: z.infer<typeof outcome> };
 };
@@ -151,7 +151,7 @@ export function createRollbackConflictFollowUps(options: {
         });
       }
       const assignment = task.referralAssignments.at(-1);
-      if (assignment?.dueDate && !task.referralReview && options.canAssignReviewer(assignment.assigneeId, accountId)) {
+      if (assignment?.assigneeId && assignment.dueDate && !task.referralReview && options.canAssignReviewer(assignment.assigneeId, accountId)) {
         targets.push({
           ...scope, kind: "ROLLBACK_REFERRAL", assigneeId: assignment.assigneeId,
           assignmentKey: assignment.id, dueDate: assignment.dueDate, priority: "STANDARD",
@@ -196,10 +196,13 @@ export function createRollbackConflictFollowUps(options: {
       return recordCommand(input, followUps, requests);
     }
 
-    function recordCommand(input: unknown, tasks: typeof followUps, requestLog: typeof requests) {
+    function recordCommand(input: unknown, tasks: typeof followUps, requestLog: typeof requests, rollbackOf?: string) {
       const parsed = commandInput.safeParse(input);
       if (!parsed.success) return { disposition: "INVALID_COMMAND" } as const;
       const command: Command = { ...parsed.data, idempotencyKey: parsed.data.idempotencyKey.toLowerCase() };
+      if (command.action === "ASSIGN_REFERRAL" && command.assigneeId === null && !rollbackOf) {
+        return { disposition: "INVALID_COMMAND" } as const;
+      }
       const key = scopedKey(command.idempotencyKey);
       const prior = requestLog.get(key);
       if (prior) {
@@ -248,21 +251,21 @@ export function createRollbackConflictFollowUps(options: {
             if (existing.completion.completedBy === command.assigneeId) {
               return { disposition: "INDEPENDENT_REVIEW_REQUIRED" } as const;
             }
-            if (!options.canAssignReviewer(command.assigneeId, reviewer.customerAccountId)) {
+            if (command.assigneeId !== null && !options.canAssignReviewer(command.assigneeId, reviewer.customerAccountId)) {
               return { disposition: "ASSIGNEE_UNAVAILABLE" } as const;
             }
             if (command.dueDate && command.dueDate < now.slice(0, 10)) return { disposition: "DUE_DATE_PASSED" } as const;
-            const dueDate = command.dueDate ?? assignment?.dueDate;
+            const dueDate = command.assigneeId === null ? undefined : command.dueDate ?? assignment?.dueDate;
             if (assignment?.assigneeId === command.assigneeId && assignment.dueDate === dueDate) {
               return { disposition: "ASSIGNEE_UNCHANGED" } as const;
             }
             existing.referralAssignments.push({
               id: command.idempotencyKey, assigneeId: command.assigneeId, reviewerId: reviewer.id, recordedAt: now, note: command.note,
-              dueDate,
+              dueDate, ...(rollbackOf ? { rollbackOf } : {}),
             });
           } else {
             if (existing.completion.completedBy === reviewer.id) return { disposition: "INDEPENDENT_REVIEW_REQUIRED" } as const;
-            if (assignment && assignment.assigneeId !== reviewer.id) {
+            if (assignment?.assigneeId && assignment.assigneeId !== reviewer.id) {
               return { disposition: "REFERRAL_ASSIGNED_TO_OTHER_REVIEWER" } as const;
             }
             existing.referralReview = { reviewerId: reviewer.id, recordedAt: now, decision: command.decision, note: command.note };
@@ -308,10 +311,14 @@ export function createRollbackConflictFollowUps(options: {
       return { disposition: "RECORDED", replayed: false, followUp: structuredClone(result) } as const;
     }
 
-    function assignReferralBatch(moves: readonly { followUpId: string; assigneeId: string }[], note: string, makeKey: () => string) {
+    function assignReferralBatch(
+      moves: readonly { followUpId: string; assigneeId: string | null; expectedReferralAssignmentKey: string | null }[],
+      note: string, makeKey: () => string, rollbackOf?: string,
+    ) {
       const stagedTasks = new Map<string, FollowUp>();
       const stagedRequests = new Map(requests);
       const keys: string[] = [];
+      const receipts: { followUpId: string; assignmentId: string }[] = [];
       for (const move of moves) {
         const key = scopedKey(move.followUpId);
         const task = followUps.get(key);
@@ -319,18 +326,19 @@ export function createRollbackConflictFollowUps(options: {
         stagedTasks.set(key, structuredClone(task));
         const idempotencyKey = makeKey();
         const result = recordCommand({
-          action: "ASSIGN_REFERRAL", ...move, note, idempotencyKey, expectedReferralAssignmentKey: null,
-        }, stagedTasks, stagedRequests);
+          action: "ASSIGN_REFERRAL", ...move, note, idempotencyKey,
+        }, stagedTasks, stagedRequests, rollbackOf);
         if (result.disposition !== "RECORDED") return result;
         if (result.replayed) return { disposition: "KEY_CONFLICT" } as const;
         keys.push(scopedKey(idempotencyKey));
+        receipts.push({ followUpId: move.followUpId, assignmentId: idempotencyKey });
       }
       for (const [key, task] of stagedTasks) followUps.set(key, task);
       for (const key of keys) {
         const request = stagedRequests.get(key);
         if (request) requests.set(key, request);
       }
-      return { disposition: "APPLIED" } as const;
+      return { disposition: "APPLIED", receipts } as const;
     }
 
     return { list, record, assignReferralBatch };
