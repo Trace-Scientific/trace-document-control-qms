@@ -4,7 +4,11 @@ export const workloadFilters = z.object({
   scope: z.enum(["TEAM", "MINE"]).default("TEAM"),
   kind: z.enum(["ALL", "ESCALATION", "FOLLOW_UP", "ROLLBACK_FOLLOW_UP", "ROLLBACK_REFERRAL"]).default("ALL"),
   overdueOnly: z.boolean().default(false),
-}).strict();
+  assigneeId: z.string().min(1).max(100).nullable().optional(),
+  dueFrom: z.iso.date().optional(),
+  dueThrough: z.iso.date().optional(),
+  withoutDeadline: z.boolean().optional(),
+}).strict().refine(filter => !filter.dueFrom || !filter.dueThrough || filter.dueFrom <= filter.dueThrough);
 
 type WorkItem = {
   assigneeId?: string;
@@ -69,6 +73,10 @@ export function reviewerWorkload(
     if (filters.scope === "MINE" && item.assigneeId !== reviewerId) continue;
     if (filters.kind !== "ALL" && filters.kind !== item.kind) continue;
     if (filters.overdueOnly && !item.overdue) continue;
+    if (filters.assigneeId !== undefined && (item.assigneeId ?? null) !== filters.assigneeId) continue;
+    if (filters.withoutDeadline && item.dueDate !== null) continue;
+    if (filters.dueFrom && (item.dueDate === null || item.dueDate < filters.dueFrom)) continue;
+    if (filters.dueThrough && (item.dueDate === null || item.dueDate > filters.dueThrough)) continue;
     const assigned = groups.get(item.assigneeId) ?? [];
     assigned.push(item);
     groups.set(item.assigneeId, assigned);

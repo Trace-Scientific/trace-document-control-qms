@@ -2636,6 +2636,10 @@ describe("sandbox reassignment history and guarded rollback", () => {
     expect(reviewer.workload({ kind: "ROLLBACK_REFERRAL" })).toMatchObject({
       reviewers: [{ reviewerId: null, totals: { pendingRollbackReferrals: 1, overdue: 0 }, items: [{ dueDate: null }] }],
     });
+    expect(reviewer.workload({ assigneeId: null, withoutDeadline: true })).toMatchObject({
+      reviewers: [{ reviewerId: null, items: [{ kind: "ROLLBACK_REFERRAL", dueDate: null }] }],
+    });
+    expect(reviewer.workload({ assigneeId: null, dueThrough: "2026-12-20" })).toMatchObject({ reviewers: [] });
     expect(reviewer.previewBulkReassignment({ fromReviewerId: null })).toMatchObject({
       disposition: "NO_BALANCING_MOVE", workloads: expect.arrayContaining([{ reviewerId: null, openBefore: 1, openAfter: 1 }]),
     });
@@ -2678,7 +2682,10 @@ describe("sandbox reassignment history and guarded rollback", () => {
       }],
     });
     expect(sandbox.forReviewer("payer-a").disputes.workload({ scope: "MINE", kind: "ROLLBACK_REFERRAL" })).toMatchObject({ reviewers: [] });
-    const workloadFilters = { scope: "MINE", kind: "ROLLBACK_REFERRAL", overdueOnly: true };
+    const workloadFilters = {
+      scope: "MINE", kind: "ROLLBACK_REFERRAL", overdueOnly: true, assigneeId: "peer-reviewer-a",
+      dueFrom: "2026-12-19", dueThrough: "2026-12-19",
+    };
     const detail = peer.exportReport("REVIEWER_WORKLOAD", workloadFilters);
     const summary = peer.exportReport("REVIEWER_WORKLOAD_SUMMARY", workloadFilters);
     if (detail.disposition !== "EXPORTED" || summary.disposition !== "EXPORTED") throw new Error("Missing workload exports.");
@@ -2689,6 +2696,10 @@ describe("sandbox reassignment history and guarded rollback", () => {
     expect(summary.csv).toContain('"peer-reviewer-a","0","0","0","1","1","0","0","0","0"');
     expect(reviewer.exportReport("REVIEWER_WORKLOAD", workloadFilters)).toMatchObject({ receipt: { rowCount: 0 } });
     expect(sandbox.forReviewer("reviewer-b").disputes.exportReport("REVIEWER_WORKLOAD")).toMatchObject({ receipt: { rowCount: 0 } });
+    expect(peer.exportReport("REVIEWER_WORKLOAD_SUMMARY", { ...workloadFilters, dueFrom: "2026-12-18", dueThrough: "2026-12-18" }))
+      .toMatchObject({ receipt: { rowCount: 0 } });
+    expect(peer.workload({ ...workloadFilters, dueFrom: "2026-12-20" }).disposition).toBe("INVALID_FILTER");
+    expect(peer.workload({ assigneeId: "reviewer-b" })).toMatchObject({ reviewers: [] });
     expect(peer.exportReport("REVIEWER_WORKLOAD", { customerAccountId: "customer-b" }).disposition).toBe("INVALID_EXPORT");
     expect(peer.recordRollbackFollowUp(decision)).toMatchObject({ disposition: "RECORDED", replayed: false });
     expect(peer.workload({ kind: "ROLLBACK_REFERRAL" })).toMatchObject({ reviewers: [] });
