@@ -985,6 +985,10 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
   const [reason,setReason] = useState("");
   const [due,setDue] = useState("");
   const [notice,setNotice] = useState("");
+  const [issuedInvoiceId, setIssuedInvoiceId] = useState<string | null>(null);
+  const [reviewInvoiceId, setReviewInvoiceId] = useState<string | null>(null);
+  const openIssuedInvoiceButton = useRef<HTMLButtonElement>(null);
+  const restoreIssuedInvoiceFocus = useRef(false);
   const [unconfirmed,setUnconfirmed] = useState<{
     invoiceId: string; action: "ISSUE" | "VOID"; expectedStatus: "DRAFT" | "ISSUED"; reason: string; dueAt?: string;
   } | null>(null);
@@ -1071,7 +1075,20 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
     void Promise.resolve().then(() => load(initialFilters, 0));
   }, [aging, initialFilters, invoiceId, load, upcoming]);
 
+  useEffect(() => {
+    if (reviewInvoiceId || !restoreIssuedInvoiceFocus.current) return;
+    restoreIssuedInvoiceFocus.current = false;
+    openIssuedInvoiceButton.current?.focus();
+  }, [reviewInvoiceId]);
+
+  function closeIssuedInvoice() {
+    restoreIssuedInvoiceFocus.current = true;
+    setReviewInvoiceId(null);
+    void load(applied, offset, true);
+  }
+
   function onRecorded(invoiceNumber: string, message: string) {
+    setIssuedInvoiceId(null);
     setNotice(`Invoice ${invoiceNumber} · ${message}`);
     onLedgerChanged?.();
     return load(applied, offset, true);
@@ -1101,7 +1118,7 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
 
   const agingLabel = aging?.bucket === "OVERDUE" ? "Overdue balance"
     : aging && receivablesAgingColumns.find(([, , bucket]) => bucket === aging.bucket)?.[1];
-  return <details open={aging || invoiceId || upcoming ? true : undefined}>
+  const register = <details hidden={Boolean(reviewInvoiceId)} open={aging || invoiceId || upcoming ? true : undefined}>
     <summary ref={registerSummary} tabIndex={aging || invoiceId || upcoming ? -1 : undefined}>Invoice register</summary>
     {invoiceId ? onBackToInvoiceSource && <button type="button" onClick={onBackToInvoiceSource}>{backLabel}</button> : aging ? <div>
       <p><strong>{aging.customerName}</strong> · {aging.currency} · {agingLabel}</p>
@@ -1182,6 +1199,9 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
     {error && <p role="alert">{error}</p>}
     {exportError && <p role="alert">{exportError}</p>}
     {notice && <p role="status">{notice}</p>}
+    {issuedInvoiceId && <button type="button" ref={openIssuedInvoiceButton} aria-disabled={busy} onClick={() => {
+      if (!inFlight.current) setReviewInvoiceId(issuedInvoiceId);
+    }}>Open issued invoice</button>}
     {loaded && <div>
       {!busy && !error && totals.length > 0 && <div className="table-wrap">
         <table>
@@ -1246,12 +1266,13 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
             try {
               const result = await submitWorkspaceChange("/api/platform/invoices", submission, "Invoice transition rejected.", "PATCH");
               if (result.status === "rejected") {setNotice(result.message);return;}
-              if (result.status === "unconfirmed") {
+              if (result.status === "unconfirmed" || result.id !== submission.invoiceId) {
                 setUnconfirmed(submission);
                 setNotice("Invoice status is unconfirmed. Retry the same submission or refresh the register.");
                 return;
               }
               setNotice(`Invoice ${row.invoiceNumber} ${action.kind === "ISSUE" ? "issued" : "voided"}.`);
+              if (!invoiceId && action.kind === "ISSUE") setIssuedInvoiceId(result.id);
               onLedgerChanged?.();
               setAction(null);setReason("");setDue("");setUnconfirmed(null);
             } finally {inFlight.current=false;setBusy(false);}
@@ -1278,11 +1299,11 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
               <button type="button" onClick={() => { setAction(null); setUnconfirmed(null); }}>Cancel</button>
             </fieldset>
           </form> : <div>
-            {row.status === "DRAFT" && <button type="button" disabled={busy || action !== null || !!error} onClick={()=>{setAction({id:row.id,kind:"ISSUE"});setReason("");setDue("");setNotice("");}}>Issue invoice</button>}
+            {row.status === "DRAFT" && <button type="button" disabled={busy || action !== null || !!error} onClick={()=>{setAction({id:row.id,kind:"ISSUE"});setReason("");setDue("");setNotice("");setIssuedInvoiceId(null);}}>Issue invoice</button>}
             {voidBlocker
               ? <p>{voidBlocker}</p>
               : <button type="button" disabled={busy || action !== null || !!error} onClick={() => {
-                setAction({id:row.id,kind:"VOID"});setReason("");setDue("");setNotice("");
+                setAction({id:row.id,kind:"VOID"});setReason("");setDue("");setNotice("");setIssuedInvoiceId(null);
               }}>Void invoice</button>}
           </div>)}
       </div>;
@@ -1293,6 +1314,12 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
       </>}
     </div>}
   </details>;
+  return <>
+    {register}
+    {reviewInvoiceId && <CommercialInvoiceRegister canManage={canManage} invoiceId={reviewInvoiceId}
+      focusedCustomerId={focusedCustomerId ?? aging?.customerAccountId ?? upcoming?.customerAccountId}
+      backLabel="Back to invoice register" onBackToInvoiceSource={closeIssuedInvoice} onLedgerChanged={onLedgerChanged} />}
+  </>;
 }
 
 function PlatformInvoiceDownloads({ invoiceId, activity, label, accessibleLabel }: {

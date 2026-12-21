@@ -12,7 +12,7 @@ describe("Workspace submission", () => {
     const fetch = vi.fn().mockResolvedValue(Response.json({ data: { id: "test-assignment" } }, { status: 201 }));
     vi.stubGlobal("fetch", fetch);
 
-    await expect(submitWorkspaceChange(path, input, fallback)).resolves.toEqual({ status: "saved" });
+    await expect(submitWorkspaceChange(path, input, fallback)).resolves.toEqual({ status: "saved", id: "test-assignment" });
     expect(fetch).toHaveBeenCalledOnce();
     expect(fetch).toHaveBeenCalledWith(path, expect.objectContaining({
       method: "POST",
@@ -33,7 +33,7 @@ describe("Workspace submission", () => {
     const fetch = vi.fn().mockResolvedValue(Response.json({ data: { id: "test-status-record" } }));
     vi.stubGlobal("fetch", fetch);
 
-    await expect(submitWorkspaceChange(path, input, fallback, "PATCH")).resolves.toEqual({ status: "saved" });
+    await expect(submitWorkspaceChange(path, input, fallback, "PATCH")).resolves.toEqual({ status: "saved", id: "test-status-record" });
     expect(fetch).toHaveBeenCalledWith(path, expect.objectContaining({
       method: "PATCH",
       body: JSON.stringify(input),
