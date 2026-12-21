@@ -1,7 +1,7 @@
 "use client";
 
 import type { AccountingEvent, AccountingEventCursor } from "@/lib/platform/quickbooks-audit-events";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { downloadCommercialCsv, downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
 import { formatReceivablesAmount, receivablesAgingColumns, type ReceivablesAgingRow, type ReceivablesInvoiceFilter } from "@/lib/platform/receivables-aging";
 import type { InvoiceRegisterTotals } from "@/lib/platform/subscriptions";
@@ -132,7 +132,18 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
   const [overrides,setOverrides]=useState<Override[]>([]);
   const [activeFeatures,setActiveFeatures]=useState<ActiveFeature[]>([]);
   const [error,setError]=useState<string|null>(null);
-  const [notice,setNotice]=useState<string|null>(null);
+  const [notice, setNotice] = useState<{ message: string; scheduleId?: string } | null>(null);
+  const billingSchedulesId = useId();
+  function openBillingSchedule(subscriptionId: string) {
+    const group = document.getElementById(billingSchedulesId);
+    const schedule = document.getElementById(`${billingSchedulesId}-${subscriptionId}`);
+    if (!(group instanceof HTMLDetailsElement) || !(schedule instanceof HTMLDetailsElement)) return;
+    group.open = true;
+    schedule.open = true;
+    const summary = schedule.querySelector("summary");
+    summary?.focus();
+    summary?.scrollIntoView({ block: "nearest" });
+  }
   const [busy,setBusy]=useState(false);
   const [selectedCustomerId, setSelectedCustomerId] = useState(focusedCustomerId ?? "");
   const [selectedPlanVersionId, setSelectedPlanVersionId] = useState("");
@@ -191,7 +202,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
 
   async function saveSubscription(change: {
     path: string; method: "POST" | "PATCH"; input: object;
-    confirmation: string; onSaved: () => void;
+    confirmation: string; expectedId?: string; scheduleId?: string; onSaved: () => void;
   }, permitted = canManage) {
     if (!permitted || busy || refreshRequired || savingSubscription.current) return;
     savingSubscription.current = true;
@@ -202,12 +213,12 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
       const result = await submitWorkspaceChange(change.path, change.input, "Subscription could not be saved.", change.method);
       if (result.status === "rejected") {
         setError(result.message);
-      } else if (result.status === "unconfirmed") {
+      } else if (result.status === "unconfirmed" || (change.expectedId && result.id !== change.expectedId)) {
         setRefreshRequired(true);
         setError("The save could not be confirmed. Refresh subscriptions and check the list before retrying.");
       } else {
         change.onSaved();
-        setNotice(change.confirmation);
+        setNotice({ message: change.confirmation, scheduleId: change.scheduleId });
         try {
           await load();
         } catch {
@@ -260,6 +271,8 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
       path: `/api/platform/subscriptions/${encodeURIComponent(subscription.id)}`,
       method: "PATCH",
       input: { toStatus: statusChange.toStatus, expectedLockVersion: subscription.lockVersion, reason },
+      expectedId: subscription.id,
+      scheduleId: statusChange.toStatus === "ACTIVE" ? subscription.id : undefined,
       confirmation: `${subscription.customerName} subscription changed to ${statusChange.toStatus.toLowerCase()}.`,
       onSaved: () => setStatusDraft(null),
     });
@@ -474,7 +487,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
       <PlatformReceivablesWorkspace key={`receivables:${focusedCustomerId}`} canManage={canManage} customers={customers} focusedCustomerId={focusedCustomerId}
         openedInvoice={openedInvoice} onCloseBillingInvoice={closeBillingInvoice}
         ledgerRevision={ledgerRevision} onLedgerChanged={refreshLedgerViews} />
-      <BillingSchedules subscriptions={subscriptions.filter(item => item.customerAccountId === focusedCustomerId)}
+      <BillingSchedules id={billingSchedulesId} subscriptions={subscriptions.filter(item => item.customerAccountId === focusedCustomerId)}
         customers={customers} canManage={canManage && !busy && !refreshRequired} onOpenInvoice={openScheduleInvoice} />
     </article>}
     {!focusedCustomerId && <>
@@ -499,7 +512,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
           <QuickBooksConnectionPanel canManage={canManage} customers={customers} />
         </div>
       </details>
-      <BillingSchedules subscriptions={subscriptions} customers={customers}
+      <BillingSchedules id={billingSchedulesId} subscriptions={subscriptions} customers={customers}
         canManage={canManage && !busy && !refreshRequired} onOpenInvoice={openScheduleInvoice} />
       <button type="button" disabled={asOf === null || busy || refreshRequired} onClick={() => downloadCommercialCsv("trace-qms-subscriptions.csv", [
         ["Customer code","Customer name","Subscription ID","Plan","Version","Status","Starts","Ends","Currency","Cadence","Base amount cents","Included users","Additional user rate cents","Storage GB","Proposal ID","Predecessor ID","Snapshot UTC"],
@@ -544,6 +557,12 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
     </>}
     <article className={styles.card} id="customer-subscription-history">
       <h3>Customer subscriptions</h3>
+      {notice?.scheduleId && <div className={styles.notice}>
+        <p role="status">{notice.message}</p>
+        <button type="button" disabled={busy || refreshRequired} onClick={() => {
+          if (notice.scheduleId) openBillingSchedule(notice.scheduleId);
+        }}>Open billing schedule</button>
+      </div>}
       <p>Commercial subscription state is separate from tenant QMS roles and does not rewrite governed historical records.</p>
       <div style={{ display: "grid", gap: 12 }}>
         <p>Lifecycle summary: {customerSubscriptions.filter(item => lifecycle(item) === "ACTIVE").length} active · {customerSubscriptions.filter(item => lifecycle(item) === "DUE").length} ending within 90 days · {customerSubscriptions.filter(item => lifecycle(item) === "ENDED").length} ended · {customerSubscriptions.filter(item => lifecycle(item) === "PENDING").length} pending.</p>
@@ -561,6 +580,8 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
       {visibleSubscriptions.length===0?<p>No subscriptions match the current filters.</p>:visibleSubscriptions.map(item=><div key={item.id}><PlatformCapacityEditor subscriptionId={item.id} canManage={canManage} onSaved={refreshSubscriptions}/>
         <strong>{item.customerName} · {item.planName} v{item.planVersion}</strong>
         <p>Stored status: {item.status} · {lifecycleOptions.find(([value]) => value === lifecycle(item))?.[1]} · starts {new Date(item.startsAt).toLocaleDateString()}</p>
+        {(item.status === "ACTIVE" || item.status === "PENDING") && <button type="button"
+          onClick={() => openBillingSchedule(item.id)}>View billing schedule</button>}
         {item.endsAt && <p>Contract ends {new Date(item.endsAt).toLocaleString()}</p>}
         {successorByPredecessor.has(item.id) && <p>Successor status: {successorByPredecessor.get(item.id)?.status}</p>}
         <p>Effective terms: {item.effectiveBillingCadence??"Cadence not set"} · {money(item.effectiveCurrency,item.effectiveBaseAmountCents)} · {item.effectiveIncludedFullUsers??0} included full users</p>
@@ -675,7 +696,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
 
     </>
     {error?<div className={styles.error} role="alert">{error}</div>:null}
-    {notice?<div className={styles.notice} role="status">{notice}</div>:null}
+    {notice && !notice.scheduleId && <div className={styles.notice} role="status">{notice.message}</div>}
     {refreshRequired && <button type="button" disabled={busy} onClick={() => void refreshSubscriptions()}>
       Refresh subscriptions
     </button>}
@@ -764,7 +785,8 @@ function RenewalValueSummary({ subscriptions, customers, asOf }: {
   </section>;
 }
 
-function BillingSchedules({ subscriptions, customers, canManage, onOpenInvoice }: {
+function BillingSchedules({ id, subscriptions, customers, canManage, onOpenInvoice }: {
+  id: string;
   subscriptions: Subscription[];
   customers: Customer[];
   canManage: boolean;
@@ -773,15 +795,16 @@ function BillingSchedules({ subscriptions, customers, canManage, onOpenInvoice }
   const scheduled = subscriptions.filter(item => item.status === "ACTIVE" || item.status === "PENDING");
   if (!scheduled.length) return null;
   const linkedCustomers = new Set(customers.filter(customer => customer.status === "ACTIVE" && customer.organizationId).map(customer => customer.id));
-  return <details>
+  return <details id={id}>
     <summary>Preview contract billing schedules</summary>
     <p>Scheduled dates are for planning. Open an invoice to see its issued amount and due date.</p>
-    {scheduled.map(item => <BillingSchedulePreview key={item.id} item={item} onOpenInvoice={onOpenInvoice}
+    {scheduled.map(item => <BillingSchedulePreview key={item.id} id={`${id}-${item.id}`} item={item} onOpenInvoice={onOpenInvoice}
       canCreate={canManage && item.status === "ACTIVE" && linkedCustomers.has(item.customerAccountId)} />)}
   </details>;
 }
 
-function BillingSchedulePreview({ item, canCreate, onOpenInvoice }: {
+function BillingSchedulePreview({ id, item, canCreate, onOpenInvoice }: {
+  id: string;
   item: Subscription;
   canCreate: boolean;
   onOpenInvoice: (id: string, origin: HTMLButtonElement, refresh: () => void) => void;
@@ -790,25 +813,29 @@ function BillingSchedulePreview({ item, canCreate, onOpenInvoice }: {
   const [reason, setReason] = useState("");
   const [message, setMessage] = useState("");
   const [saving, setSaving] = useState(false);
+  const [savedDraftId, setSavedDraftId] = useState<string | null>(null);
   const [unconfirmed, setUnconfirmed] = useState<{
     subscriptionId: string; periodStartsAt: string; reason: string;
     expectedPrice: { currency: string; baseAmountCents: number };
     replacesInvoiceId?: string;
   } | null>(null);
   const [open, setOpen] = useState(false);
-  const [schedule, setSchedule] = useState<InvoiceBillingSchedule | null>(null);
-  const [checkingSchedule, setCheckingSchedule] = useState(true);
-  const [scheduleError, setScheduleError] = useState("");
+  const [snapshot, setSnapshot] = useState<{
+    lookupRevision: number;
+    status: SubscriptionStatus;
+  } & ({ schedule: InvoiceBillingSchedule; error?: never } | { error: string; schedule?: never })>();
   const [lookupRevision, setLookupRevision] = useState(0);
   const inFlight = useRef(false);
+  const current = snapshot?.lookupRevision === lookupRevision && snapshot.status === item.status ? snapshot : null;
+  const schedule = snapshot?.status === item.status ? snapshot.schedule : undefined;
+  const scheduleError = current?.error;
+  const checkingSchedule = !current;
   const periods = schedule?.periods ?? [];
   const draftablePeriods = periods.filter(period => period.baseAmountCents !== null && (!period.invoices.length || period.replacementFor));
   const selectedPeriod = draftablePeriods.find(period => period.startsAt === selected);
   const canSubmitDraft = Boolean(unconfirmed || (!checkingSchedule && !scheduleError && reason.trim() && selectedPeriod));
 
   function refreshSchedule() {
-    setScheduleError("");
-    setCheckingSchedule(true);
     setLookupRevision(version => version + 1);
   }
 
@@ -819,20 +846,18 @@ function BillingSchedulePreview({ item, canCreate, onOpenInvoice }: {
       .then(async response => {
         if (!response.ok) throw new Error("Billing schedule could not be loaded.");
         const { data } = await response.json() as { data: InvoiceBillingSchedule };
-        if (!controller.signal.aborted) setSchedule(data);
+        if (!controller.signal.aborted) setSnapshot({ lookupRevision, status: item.status, schedule: data });
       }).catch(error => {
-        if (!controller.signal.aborted) setScheduleError(error.message);
-      }).finally(() => {
-        if (!controller.signal.aborted) setCheckingSchedule(false);
+        if (!controller.signal.aborted) setSnapshot({ lookupRevision, status: item.status, error: error.message });
       });
     return () => controller.abort();
-  }, [open, item.id, lookupRevision]);
+  }, [open, item.id, item.status, lookupRevision]);
 
-  return <details onToggle={event => {
+  return <details id={id} onToggle={event => {
     if (event.currentTarget.open) refreshSchedule();
     setOpen(event.currentTarget.open);
   }}>
-    <summary>{item.customerName} · {item.planName} · {item.status}</summary>
+    <summary tabIndex={0}>{item.customerName} · {item.planName} · {item.status}</summary>
     {schedule?.reason && <p>{schedule.reason}</p>}
     {open && <button type="button" disabled={checkingSchedule || saving} onClick={refreshSchedule}>Refresh billing schedule</button>}
     {open && checkingSchedule && <p role="status">Checking billing schedule…</p>}
@@ -849,6 +874,7 @@ function BillingSchedulePreview({ item, canCreate, onOpenInvoice }: {
       inFlight.current = true;
       setSaving(true);
       setMessage("");
+      setSavedDraftId(null);
       try {
         const result = await submitWorkspaceChange("/api/platform/invoices", submission, "Draft invoice could not be created.");
         if (result.status === "rejected") {
@@ -858,6 +884,7 @@ function BillingSchedulePreview({ item, canCreate, onOpenInvoice }: {
           setMessage("Draft creation is unconfirmed. Retry the same submission or review the invoice register.");
         } else {
           setMessage(submission.replacesInvoiceId ? "Replacement draft saved." : "Draft invoice saved.");
+          setSavedDraftId(result.id);
           refreshSchedule();
           setSelected("");
           setReason("");
@@ -867,7 +894,7 @@ function BillingSchedulePreview({ item, canCreate, onOpenInvoice }: {
     }}>
       <fieldset disabled={saving}>
         <legend>Create draft invoice</legend>
-        <label>Billing period <select required disabled={Boolean(unconfirmed || checkingSchedule || scheduleError)} value={selected} onChange={event => {setSelected(event.target.value);setReason("");setMessage("");}}>
+        <label>Billing period <select required disabled={Boolean(unconfirmed || checkingSchedule || scheduleError)} value={selected} onChange={event => {setSelected(event.target.value);setReason("");setMessage("");setSavedDraftId(null);}}>
           <option value="">Select billing period</option>
           {draftablePeriods.map(period => <option key={period.startsAt} value={period.startsAt}>
             {period.startsAt.slice(0, 10)} – {period.endsAt.slice(0, 10)} · {money(period.currency, period.baseAmountCents)}
@@ -889,6 +916,9 @@ function BillingSchedulePreview({ item, canCreate, onOpenInvoice }: {
       </fieldset>
     </form>}
     {message && <p role="status">{message}</p>}
+    {savedDraftId && <button type="button" onClick={event => onOpenInvoice(savedDraftId, event.currentTarget, refreshSchedule)}>
+      Open saved draft
+    </button>}
     {periods.map(period => <p key={period.startsAt}>
       {period.startsAt.slice(0, 10)} to {period.endsAt.slice(0, 10)} (UTC)
       {(!period.invoices.length || period.replacementFor) && <>{" · "}{period.blockReason ?? money(period.currency, period.baseAmountCents)}</>}
