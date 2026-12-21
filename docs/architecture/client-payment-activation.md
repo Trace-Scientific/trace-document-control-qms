@@ -119,6 +119,8 @@ The account-scoped bulk referral history shows confirmed routing batches and the
 
 Blocked confirmations record the reviewer, time, and affected referrals in batch history. An account reviewer records a follow-up note to preserve the conflicted referrals as they are. A retry preview linked to that reviewed attempt shows which referrals can return to the queue and which are excluded. Confirmation uses a fresh idempotency key and checks every remaining referral again. New conflicts stop that attempt and require their own follow-up. If all referrals were excluded, the batch has no eligible moves. History distinguishes a partial rollback from a full rollback and retains the original routing and every blocked attempt.
 
+The bulk referral rollback conflict queue opens with conflicts awaiting follow-up. Reviewers can include reviewed conflicts and filter by batch or blocker reason. Each row links the affected referral, blocked attempt, and any earlier attempt it retried. Age is measured in UTC calendar days and stops accumulating when follow-up is recorded. The CSV uses the same filters, omits notes, and creates an account-scoped export receipt.
+
 Review evidence and balance updates are in memory. The rehearsal does not post to the commercial ledger, connect to QuickBooks, send notifications, or process payments.
 
 The test harness uses the payment and settlement input contracts and a synthetic checkout address. The test runner explicitly invokes the simulated job. The next integration milestone is an approved provider's hosted sandbox checkout, authenticated event handling, and test mandates.

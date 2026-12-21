@@ -2736,7 +2736,7 @@ describe("sandbox reassignment history and guarded rollback", () => {
   });
 
   function bulkReferralFixture() {
-    const { reviewer, peer, sandbox, usd, task, applyBulk } = fixture();
+    const { reviewer, peer, sandbox, usd, task, applyBulk, moveTimeTo } = fixture();
     const items = [task(usd, 0), task(usd, 1)];
     const { preview } = applyBulk();
     const ids = items.map((itemId, index) => {
@@ -2755,7 +2755,7 @@ describe("sandbox reassignment history and guarded rollback", () => {
       }).disposition).toBe("RECORDED");
       return followUpId;
     });
-    return { reviewer, peer, sandbox, ids };
+    return { reviewer, peer, sandbox, ids, moveTimeTo };
   }
 
   it("previews projected load and confirms an independent referral batch once", () => {
@@ -2937,7 +2937,7 @@ describe("sandbox reassignment history and guarded rollback", () => {
   });
 
   it("records fresh blockers at retry confirmation and rejects retries against a superseded attempt", () => {
-    const { reviewer, peer, sandbox, ids } = bulkReferralFixture();
+    const { reviewer, peer, sandbox, ids, moveTimeTo } = bulkReferralFixture();
     const preview = reviewer.previewBulkReferralAssignment({ followUpIds: ids });
     if (preview.disposition !== "PROPOSED") throw new Error("Missing referral batch.");
     const batchId = preview.proposalId;
@@ -2952,9 +2952,11 @@ describe("sandbox reassignment history and guarded rollback", () => {
       }).disposition).toBe("RECORDED");
     };
     reviewReferral(1);
+    moveTimeTo("2026-12-19T23:54:00Z");
     const firstAttemptId = crypto.randomUUID();
     expect(peer.applyBulkReferralRollback({ batchId, idempotencyKey: firstAttemptId, note: "Try rollback" }).disposition)
       .toBe("ROLLBACK_BLOCKED");
+    moveTimeTo("2026-12-20T00:03:00Z");
     expect(peer.recordBulkReferralRollbackFollowUp({ batchId, attemptId: firstAttemptId, note: "Preserve the completed review" })
       .disposition).toBe("RECORDED");
     const retry = { batchId, retryOf: firstAttemptId };
@@ -2973,6 +2975,29 @@ describe("sandbox reassignment history and guarded rollback", () => {
       status: "ROLLBACK_BLOCKED", rollback: null,
       blockedRollbacks: [{ attemptId: firstAttemptId }, { attemptId: secondAttemptId, retryOf: firstAttemptId }],
     }]);
+    moveTimeTo("2026-12-22T00:00:00Z");
+    expect(peer.bulkReferralRollbackConflicts()).toMatchObject({
+      rows: [{ attemptId: secondAttemptId, retryOf: firstAttemptId, status: "OPEN", elapsedDays: 2 }],
+      totals: { conflicts: 1, attempts: 1, openConflicts: 1 },
+    });
+    const filters = { batchId: batchId.toUpperCase(), status: "REVIEWED", reason: "REFERRAL_NOT_PENDING" };
+    expect(peer.bulkReferralRollbackConflicts(filters)).toMatchObject({
+      rows: [{ attemptId: firstAttemptId, followUpId: ids[1], status: "REVIEWED", elapsedDays: 1 }],
+      totals: { conflicts: 1, attempts: 1, openConflicts: 0 },
+    });
+    expect(peer.bulkReferralRollbackConflicts({ ...filters, reason: "REFERRAL_ASSIGNMENT_CHANGED" })).toMatchObject({ rows: [] });
+    expect(peer.bulkReferralRollbackConflicts({ customerAccountId: "customer-b" })).toEqual({ disposition: "INVALID_FILTER" });
+    const exported = peer.exportReport("REFERRAL_ROLLBACK_CONFLICTS", filters);
+    if (exported.disposition !== "EXPORTED") throw new Error("Missing conflict export.");
+    expect(exported.receipt).toMatchObject({ rowCount: 1, filters: { ...filters, batchId }, reviewerId: "peer-reviewer-a" });
+    expect(exported.csv).toContain(firstAttemptId);
+    expect(exported.csv).not.toContain(secondAttemptId);
+    expect(exported.csv).not.toContain("Preserve the completed review");
+    expect(peer.exportHistory()).toContainEqual(exported.receipt);
+    const outsider = sandbox.forReviewer("reviewer-b").disputes;
+    expect(outsider.bulkReferralRollbackConflicts(filters)).toMatchObject({ rows: [] });
+    expect(outsider.exportHistory()).not.toContainEqual(exported.receipt);
+    expect(outsider.exportReport("REFERRAL_ROLLBACK_CONFLICTS", filters)).toMatchObject({ receipt: { rowCount: 0 } });
     expect(peer.rollbackConflicts({ referralStatus: "REVIEWED" })).toMatchObject({ followUps: [
       { id: ids[0], referralAssignments: [{ assigneeId: "payer-a" }] },
       { id: ids[1], referralAssignments: [{ assigneeId: "peer-reviewer-a" }] },

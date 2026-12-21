@@ -164,9 +164,10 @@ type RollbackProposal = {
   confirmation?: { key: string; note: string; entries: JournalEntry[] };
 };
 type ReferralMove = { followUpId: string; assigneeId: string; openBefore: number; openAfter: number };
+const referralRollbackConflictReason = z.enum(["REFERRAL_NOT_PENDING", "REFERRAL_ASSIGNMENT_CHANGED"]);
 type ReferralRollbackConflict = {
   followUpId: string;
-  reason: "REFERRAL_NOT_PENDING" | "REFERRAL_ASSIGNMENT_CHANGED";
+  reason: z.infer<typeof referralRollbackConflictReason>;
 };
 type BlockedReferralRollback = {
   attemptId: string; reviewerId: string; recordedAt: string; note: string; retryOf?: string;
@@ -194,6 +195,11 @@ const referralRollbackConfirmation = reassignmentConfirmation.omit({ proposalId:
   batchId: z.uuid(), retryOf: z.uuid().optional(),
 });
 const referralRollbackFollowUp = z.object({ batchId: z.uuid(), attemptId: z.uuid(), note }).strict();
+const referralRollbackConflictFilters = z.object({
+  batchId: z.uuid().transform(id => id.toLowerCase()).optional(),
+  status: z.enum(["ALL", "OPEN", "REVIEWED"]).default("OPEN"),
+  reason: referralRollbackConflictReason.optional(),
+}).strict();
 
 type ExportReceipt = {
   id: string; customerAccountId: string; reviewerId: string; asOf: string; rowCount: number;
@@ -201,8 +207,16 @@ type ExportReceipt = {
   | { kind: z.infer<typeof exportKind>; filters: z.infer<typeof reconciliationFilters> }
   | { kind: "ROLLBACK_CONFLICTS" | "ROLLBACK_FOLLOW_UPS" | "ROLLBACK_TIMELINESS"; filters: z.infer<typeof rollbackConflictFilters> }
   | { kind: "ROLLBACK_DEADLINE_HISTORY"; filters: z.infer<typeof rollbackDeadlineFilters> }
+  | { kind: "REFERRAL_ROLLBACK_CONFLICTS"; filters: z.infer<typeof referralRollbackConflictFilters> }
   | { kind: "REVIEWER_WORKLOAD" | "REVIEWER_WORKLOAD_SUMMARY"; filters: z.infer<typeof workloadFilters> }
 );
+
+function referralBatchStatus(batch: ReferralBatch) {
+  if (batch.rollback) return batch.rollback.excludedFollowUpIds.length ? "PARTIALLY_ROLLED_BACK" : "ROLLED_BACK";
+  const latest = batch.blockedRollbacks.at(-1);
+  if (!latest) return "APPLIED";
+  return latest.followUp ? "CONFLICTS_REVIEWED" : "ROLLBACK_BLOCKED";
+}
 
 function packetStatus(context: DisputeContext, packet: Packet | undefined) {
   if (context.conflicting) return "ON_HOLD";
@@ -535,15 +549,43 @@ export function createDisputeEvidenceSandbox(options: {
     function bulkReferralRoutingHistory() {
       return structuredClone([...referralBatches.entries()].reverse().flatMap(([batchId, batch]) => {
         if (batch.customerAccountId !== reviewer.customerAccountId || !batch.confirmation) return [];
-        const latest = batch.blockedRollbacks.at(-1);
-        const status = batch.rollback
-          ? batch.rollback.excludedFollowUpIds.length ? "PARTIALLY_ROLLED_BACK" : "ROLLED_BACK"
-          : latest ? latest.followUp ? "CONFLICTS_REVIEWED" : "ROLLBACK_BLOCKED" : "APPLIED";
         return [{
           batchId, reviewerId: batch.reviewerId, moves: batch.moves, confirmation: batch.confirmation,
-          rollback: batch.rollback ?? null, blockedRollbacks: batch.blockedRollbacks, status,
+          rollback: batch.rollback ?? null, blockedRollbacks: batch.blockedRollbacks, status: referralBatchStatus(batch),
         }];
       }));
+    }
+
+    function buildReferralRollbackConflictReport(filters: z.infer<typeof referralRollbackConflictFilters>) {
+      const asOf = options.now().toISOString();
+      const rows = [...referralBatches.entries()].flatMap(([batchId, batch]) => {
+        if (batch.customerAccountId !== reviewer.customerAccountId || (filters.batchId && filters.batchId !== batchId)) return [];
+        const batchStatus = referralBatchStatus(batch);
+        return batch.blockedRollbacks.flatMap(attempt => {
+          const status = attempt.followUp ? "REVIEWED" : "OPEN";
+          if (filters.status !== "ALL" && filters.status !== status) return [];
+          const measuredAt = attempt.followUp?.recordedAt ?? asOf;
+          return attempt.conflicts.filter(conflict => !filters.reason || conflict.reason === filters.reason).map(conflict => ({
+            ...conflict, batchId, batchStatus, status, attemptId: attempt.attemptId, retryOf: attempt.retryOf ?? null,
+            blockedAt: attempt.recordedAt, attemptedBy: attempt.reviewerId,
+            reviewedAt: attempt.followUp?.recordedAt ?? null, reviewedBy: attempt.followUp?.reviewerId ?? null,
+            elapsedDays: elapsedUtcDays(attempt.recordedAt, measuredAt),
+          }));
+        });
+      }).sort((a, b) => a.blockedAt.localeCompare(b.blockedAt));
+      return {
+        asOf, rows, totals: {
+          conflicts: rows.length,
+          attempts: new Set(rows.map(row => row.attemptId)).size,
+          openConflicts: rows.filter(row => row.status === "OPEN").length,
+        },
+      };
+    }
+
+    function bulkReferralRollbackConflicts(input: unknown = {}) {
+      const parsed = referralRollbackConflictFilters.safeParse(input);
+      if (!parsed.success) return { disposition: "INVALID_FILTER" } as const;
+      return { disposition: "REPORT", ...buildReferralRollbackConflictReport(parsed.data) } as const;
     }
 
     function confirmedReferralBatch(batchId: string) {
@@ -1015,6 +1057,20 @@ export function createDisputeEvidenceSandbox(options: {
 
     function exportReport(kind: unknown, input: unknown = {}) {
       const actor = { id: randomUUID(), reviewerId: reviewer.id, customerAccountId: reviewer.customerAccountId };
+      if (kind === "REFERRAL_ROLLBACK_CONFLICTS") {
+        const parsed = referralRollbackConflictFilters.safeParse(input);
+        if (!parsed.success) return { disposition: "INVALID_EXPORT" } as const;
+        const { asOf, rows } = buildReferralRollbackConflictReport(parsed.data);
+        const headers = [
+          "As of UTC", "Batch ID", "Batch status", "Attempt ID", "Retried attempt ID", "Referral ID", "Conflict reason",
+          "Status", "Blocked UTC", "Attempted by", "Reviewed UTC", "Reviewed by", "UTC days open or to review",
+        ];
+        const csv = financialCsv([headers, ...rows.map(row => [
+          asOf, row.batchId, row.batchStatus, row.attemptId, row.retryOf, row.followUpId, row.reason,
+          row.status, row.blockedAt, row.attemptedBy, row.reviewedAt, row.reviewedBy, row.elapsedDays,
+        ])]);
+        return saveExport({ ...actor, kind, filters: parsed.data, asOf, rowCount: rows.length }, csv);
+      }
       if (kind === "REVIEWER_WORKLOAD" || kind === "REVIEWER_WORKLOAD_SUMMARY") {
         const parsed = workloadFilters.safeParse(input);
         if (!parsed.success) return { disposition: "INVALID_EXPORT" } as const;
@@ -1279,7 +1335,7 @@ export function createDisputeEvidenceSandbox(options: {
       previewBulkReassignment, applyBulkReassignment, reassignmentHistory, previewRollback, applyRollback,
       rollbackConflicts, rollbackDeadlineHistory, previewReferralAssignment, previewBulkReferralAssignment, applyBulkReferralAssignment,
       bulkReferralRoutingHistory, previewBulkReferralRollback, previewBulkReferralRollbackRetry, applyBulkReferralRollback,
-      recordBulkReferralRollbackFollowUp, recordRollbackFollowUp: conflictFollowUp.record,
+      recordBulkReferralRollbackFollowUp, bulkReferralRollbackConflicts, recordRollbackFollowUp: conflictFollowUp.record,
       exportReport, exportHistory, reminders: reminders.forReviewer(reviewer),
     };
   }
