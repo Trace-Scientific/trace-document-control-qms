@@ -37,6 +37,12 @@ A reviewer can queue a current, independently approved packet. The queue stores 
 
 Responses bind to the simulated receipt, account, dispute and submission. Exact repeats replay, and conflicting event IDs or terminal statuses do not replace a recorded outcome. A retryable failure permits a new attempt under the current approval. Rejection requires fresh approval. An accepted submission blocks further attempts for the dispute. Scheduled work, dispatch, and responses have a separate status history from the financial dispute outcome. A response for an already dispatched packet can still be recorded after the dispute closes. Submission status does not change the invoice balance.
 
+### Dispute closeout and reconciliation
+
+A second reviewer records closeout against the final provider event and current invoice revision. The sandbox compares the original financial review's balance change with the confirmed outcome. A win must have a zero adjustment. A loss must match the disputed amount after the financial review has checked prior refunds and losses. Later balance changes do not rewrite that original adjustment.
+
+Closeout waits for outstanding related financial review, follow-up tasks and queued or dispatched submissions. The reviewer records whether the simulated submission was accepted, absent, or unsuccessful and provides a rationale. Closeout records the matched amount, linked payment and event, submission reference, completed follow-ups and reviewer. It does not change the balance. A new follow-up reopens closeout, while a contradictory provider outcome flags the case for review. Both preserve the original closeout entry.
+
 Review evidence and balance updates are in memory. The rehearsal does not post to the commercial ledger, connect to QuickBooks, send notifications, or process payments.
 
 The test harness uses the payment and settlement input contracts and a synthetic checkout address. The test runner explicitly invokes the simulated job. The next integration milestone is an approved provider's hosted sandbox checkout, authenticated event handling, and test mandates.

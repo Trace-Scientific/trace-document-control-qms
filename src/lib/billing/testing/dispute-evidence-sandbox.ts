@@ -3,6 +3,9 @@ import { createDisputeSubmissionSandbox } from "./dispute-submission-sandbox";
 
 const referenceId = z.string().min(1).max(100);
 const note = z.string().trim().min(1).max(300);
+const submissionDisposition = z.enum(["ACCEPTED", "NO_SUBMISSION", "UNSUCCESSFUL"]);
+type SubmissionDisposition = z.infer<typeof submissionDisposition>;
+
 const commandFields = {
   invoiceId: z.string().uuid(),
   disputeId: z.string().min(1).max(200),
@@ -28,6 +31,12 @@ const commandInput = z.discriminatedUnion("action", [
   z.object({
     ...commandFields, action: z.literal("QUEUE_SUBMISSION"),
   }).strict(),
+  z.object({
+    ...commandFields, action: z.literal("RECORD_CLOSEOUT"), note,
+    providerEventId: z.string().min(1).max(200),
+    expectedInvoiceRevision: z.number().int().nonnegative(),
+    submissionDisposition,
+  }).strict(),
 ]);
 
 type Command = z.infer<typeof commandInput>;
@@ -39,9 +48,35 @@ export type FixtureEvidenceReference = {
   | { kind: "PAYMENT_RECORD"; requestId: string }
 );
 
+type FinancialDecision = {
+  reviewerId: string;
+  providerEventId: string;
+  balanceBeforeCents: number;
+  balanceAfterCents: number;
+  recordedAt: string;
+};
+type Reconciliation = { financialDecision: FinancialDecision; matchedChangeCents: number };
+type Closeout = Reconciliation & {
+  reviewerId: string;
+  recordedAt: string;
+  invoiceRevision: number;
+  providerEventId: string;
+  providerPaymentId: string;
+  outcome: "WON" | "LOST";
+  currency: string;
+  submissionDisposition: SubmissionDisposition;
+  submissionId?: string;
+  completedFollowUpIds: string[];
+};
+
 type DisputeContext = {
   invoice: { id: string; customerAccountId: string; revision: number };
-  event: { providerAccountId: string; providerEventId: string; providerPaymentId: string; requestId: string; status: "OPEN" | "WON" | "LOST" };
+  event: {
+    providerAccountId: string; providerEventId: string; providerPaymentId: string; requestId: string;
+    status: "OPEN" | "WON" | "LOST"; amountCents: number; currency: string;
+  };
+  financialDecision?: FinancialDecision;
+  relatedReviewsPending: boolean;
   initiatorId?: string;
   conflicting: boolean;
 };
@@ -69,8 +104,9 @@ type JournalEntry = {
   recordedAt: string;
   packet?: Packet;
   submissionId?: string;
+  closeout?: Closeout;
 };
-type Workflow = { packet?: Packet; followUps: FollowUp[]; journal: JournalEntry[] };
+type Workflow = { packet?: Packet; followUps: FollowUp[]; journal: JournalEntry[]; closeout?: Closeout };
 
 function packetStatus(context: DisputeContext, packet: Packet | undefined) {
   if (context.conflicting) return "ON_HOLD";
@@ -109,6 +145,42 @@ export function createDisputeEvidenceSandbox(options: {
     };
   }
 
+  function submissionSummary(context: DisputeContext, disputeId: string) {
+    const attempts = submissions.list(submissionScope(context, disputeId));
+    const accepted = attempts.find(item => item.status === "ACCEPTED");
+    if (accepted) return { disposition: "ACCEPTED", submissionId: accepted.id } as const;
+    const latest = attempts.at(-1);
+    if (!latest) return { disposition: "NO_SUBMISSION" } as const;
+    if (latest.status === "QUEUED" || latest.status === "SUBMITTED") {
+      return { disposition: "PENDING", submissionId: latest.id } as const;
+    }
+    return { disposition: "UNSUCCESSFUL", submissionId: latest.id } as const;
+  }
+
+  function closeoutStatus(context: DisputeContext, disputeId: string, state?: Workflow) {
+    if (context.conflicting) return { status: "OUTCOME_CONFLICT" } as const;
+    if (context.event.status === "OPEN") return { status: "OUTCOME_PENDING" } as const;
+    if (state?.closeout) return { status: "RECONCILED", record: state.closeout } as const;
+    const financialDecision = context.financialDecision;
+    if (!financialDecision || financialDecision.providerEventId !== context.event.providerEventId) {
+      return { status: "FINANCIAL_REVIEW_PENDING" } as const;
+    }
+    const expectedChange = context.event.status === "LOST" ? context.event.amountCents : 0;
+    const matchedChangeCents = financialDecision.balanceAfterCents - financialDecision.balanceBeforeCents;
+    if (!Number.isSafeInteger(matchedChangeCents) || matchedChangeCents !== expectedChange) {
+      return { status: "BALANCE_MISMATCH" } as const;
+    }
+    if (context.relatedReviewsPending) return { status: "RELATED_REVIEW_PENDING" } as const;
+    if (state?.followUps.some(item => !item.completedBy)) return { status: "FOLLOW_UP_PENDING" } as const;
+    const submission = submissionSummary(context, disputeId);
+    if (submission.disposition === "PENDING") return { status: "SUBMISSION_PENDING" } as const;
+    return {
+      status: "READY_FOR_CLOSEOUT", financialDecision, matchedChangeCents, outcome: context.event.status,
+      submissionDisposition: submission.disposition,
+      submissionId: "submissionId" in submission ? submission.submissionId : undefined,
+    } as const;
+  }
+
   function forReviewer(reviewer: { id: string; customerAccountId: string }) {
     function read(rawInvoiceId: string, disputeId: string) {
       const invoiceId = rawInvoiceId.toLowerCase();
@@ -125,10 +197,11 @@ export function createDisputeEvidenceSandbox(options: {
         })),
         history: state?.journal ?? [],
         submissions: submissions.list(submissionScope(context, disputeId)),
+        closeout: closeoutStatus(context, disputeId, state),
       });
     }
 
-    function apply(state: Workflow, context: DisputeContext, command: Exclude<Command, { action: "QUEUE_SUBMISSION" }>, recordedAt: string) {
+    function apply(state: Workflow, context: DisputeContext, command: Exclude<Command, { action: "QUEUE_SUBMISSION" | "RECORD_CLOSEOUT" }>, recordedAt: string) {
       switch (command.action) {
         case "PREPARE_PACKET": {
           if (context.event.status !== "OPEN" || context.conflicting) return "DISPUTE_NOT_OPEN";
@@ -154,6 +227,7 @@ export function createDisputeEvidenceSandbox(options: {
             delete state.packet.approvedBy;
             delete state.packet.approvalVersion;
           }
+          delete state.closeout;
           state.followUps.push({
             id: command.idempotencyKey, requestedBy: reviewer.id, dueDate: command.dueDate, note: command.note,
           });
@@ -212,6 +286,26 @@ export function createDisputeEvidenceSandbox(options: {
         const queued = submissions.queue(submissionScope(context, command.disputeId), packet, packet.approvalVersion, reviewer.id);
         if (queued.disposition !== "QUEUED") return queued;
         entry.submissionId = queued.submissionId;
+      } else if (command.action === "RECORD_CLOSEOUT") {
+        if (command.providerEventId !== context.event.providerEventId ||
+            command.expectedInvoiceRevision !== context.invoice.revision) return { disposition: "RECONCILIATION_CHANGED" } as const;
+        const reconciliation = closeoutStatus(context, command.disputeId, state);
+        if (reconciliation.status !== "READY_FOR_CLOSEOUT") return { disposition: reconciliation.status } as const;
+        if (reconciliation.financialDecision.reviewerId === reviewer.id || context.initiatorId === reviewer.id) {
+          return { disposition: "INDEPENDENT_REVIEW_REQUIRED" } as const;
+        }
+        if (reconciliation.submissionDisposition !== command.submissionDisposition) {
+          return { disposition: "SUBMISSION_DISPOSITION_CHANGED" } as const;
+        }
+        state.closeout = {
+          reviewerId: reviewer.id, recordedAt, providerEventId: command.providerEventId,
+          invoiceRevision: command.expectedInvoiceRevision, financialDecision: reconciliation.financialDecision,
+          providerPaymentId: context.event.providerPaymentId, outcome: reconciliation.outcome, currency: context.event.currency,
+          matchedChangeCents: reconciliation.matchedChangeCents,
+          submissionDisposition: reconciliation.submissionDisposition, submissionId: reconciliation.submissionId,
+          completedFollowUpIds: state.followUps.map(item => item.id),
+        };
+        entry.closeout = structuredClone(state.closeout);
       } else {
         const disposition = apply(state, context, command, recordedAt);
         if (disposition !== "RECORDED") return { disposition } as const;

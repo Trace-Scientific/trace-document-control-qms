@@ -1073,3 +1073,159 @@ describe("sandbox dispute submission tracking", () => {
     expect(read()).toMatchObject({ status: "CLOSED", submissions: [{ status: "ACCEPTED" }] });
   });
 });
+
+describe("sandbox dispute closeout reconciliation", () => {
+  function fixture() {
+    const { a, sandbox } = fixtures();
+    const checkout = a.openCheckout({ invoiceId: invoiceA, idempotencyKey: firstKey });
+    const payment = {
+      providerAccountId: "synthetic:customer-a", providerPaymentId: checkout.providerSessionId,
+      requestId: firstKey, amountCents: 14520, currency: "USD",
+    };
+    const dispute = {
+      ...payment, providerDisputeId: "closeout-dispute", providerEventId: "opened", amountCents: 4000, status: "OPEN",
+    };
+    const reviewer = sandbox.forReviewer("reviewer-a");
+    const peer = sandbox.forReviewer("peer-reviewer-a").disputes;
+    sandbox.receiveSettlement({ ...payment, providerEventId: "settled", status: "SETTLED" });
+    expect(reviewer.resolve({
+      invoiceId: invoiceA, providerPaymentId: payment.providerPaymentId, providerEventId: "settled",
+      expectedInvoiceRevision: 0, decision: "APPLY_SETTLEMENT", rationale: "Matched settlement", idempotencyKey: firstKey,
+    }).disposition).toBe("RECORDED");
+    sandbox.receiveDispute(dispute);
+    const workflow = { invoiceId: invoiceA, disputeId: dispute.providerDisputeId };
+    const close = {
+      ...workflow, action: "RECORD_CLOSEOUT", expectedVersion: 0, idempotencyKey: thirdKey,
+      providerEventId: "final", expectedInvoiceRevision: 1, submissionDisposition: "NO_SUBMISSION",
+      note: "Compared the reported outcome with the invoice adjustment",
+    };
+    function outcome(status: "WON" | "LOST") {
+      sandbox.receiveDispute({ ...dispute, status, providerEventId: "final" });
+    }
+    function recordFinancialOutcome() {
+      return reviewer.resolve({
+        invoiceId: invoiceA, providerPaymentId: payment.providerPaymentId, providerEventId: "final",
+        expectedInvoiceRevision: 1, decision: "RECORD_DISPUTE_OUTCOME", rationale: "Matched final dispute record",
+        idempotencyKey: secondKey,
+      });
+    }
+    function submit() {
+      expect(reviewer.disputes.record({
+        ...workflow, action: "PREPARE_PACKET", expectedVersion: 0, idempotencyKey: firstKey,
+        referenceIds: ["invoice-record", "payment-record"],
+      }).disposition).toBe("RECORDED");
+      expect(peer.record({
+        ...workflow, action: "MARK_READY", expectedVersion: 1, idempotencyKey: secondKey, note: "Checked packet",
+      }).disposition).toBe("RECORDED");
+      const queued = reviewer.disputes.record({
+        ...workflow, action: "QUEUE_SUBMISSION", expectedVersion: 2, idempotencyKey: thirdKey,
+      });
+      if (queued.disposition !== "RECORDED" || !queued.entry.submissionId) throw new Error("Missing submission.");
+      const submissionId = queued.entry.submissionId;
+      const sent = sandbox.dispatchDisputeSubmission(submissionId);
+      if (sent.disposition !== "SUBMITTED") throw new Error("Missing synthetic receipt.");
+      return {
+        submissionId, providerAccountId: dispute.providerAccountId, disputeId: dispute.providerDisputeId,
+        receiptId: sent.receiptId, eventId: "response",
+      };
+    }
+    return {
+      sandbox, reviewer, peer, payment, dispute, workflow, close, outcome, recordFinancialOutcome, submit,
+      read: () => peer.read(invoiceA, dispute.providerDisputeId),
+    };
+  }
+
+  it("requires the final outcome and matching financial review, records a loss once, and preserves the invoice balance", () => {
+    const { sandbox, reviewer, peer, close, outcome, recordFinancialOutcome, read } = fixture();
+    expect(read()?.closeout.status).toBe("OUTCOME_PENDING");
+    outcome("LOST");
+    expect(peer.record(close).disposition).toBe("FINANCIAL_REVIEW_PENDING");
+    expect(recordFinancialOutcome()).toMatchObject({ disposition: "RECORDED", record: { remainingBalanceCents: 4000 } });
+    const command = { ...close, expectedInvoiceRevision: 2 };
+    expect(peer.record(close).disposition).toBe("RECONCILIATION_CHANGED");
+    expect(sandbox.forReviewer("reviewer-b").disputes.record(command).disposition).toBe("DISPUTE_UNAVAILABLE");
+    expect(reviewer.disputes.record(command).disposition).toBe("INDEPENDENT_REVIEW_REQUIRED");
+    expect(sandbox.forReviewer("payer-a").disputes.record(command).disposition).toBe("INDEPENDENT_REVIEW_REQUIRED");
+    expect(peer.record(command)).toMatchObject({
+      disposition: "RECORDED", replayed: false,
+      entry: { closeout: { matchedChangeCents: 4000, submissionDisposition: "NO_SUBMISSION" } },
+    });
+    expect(peer.record(command)).toMatchObject({ disposition: "RECORDED", replayed: true });
+    expect(peer.record({ ...command, note: "Changed rationale" }).disposition).toBe("KEY_CONFLICT");
+    expect(read()).toMatchObject({ closeout: { status: "RECONCILED", record: { reviewerId: "peer-reviewer-a" } } });
+    expect(reviewer.queue(invoiceA)).toMatchObject({ invoice: { remainingCents: 4000 } });
+  });
+
+  it("waits for a dispatched packet and captures acceptance without changing the result of a win", () => {
+    const { sandbox, peer, close, outcome, recordFinancialOutcome, submit, read } = fixture();
+    const response = submit();
+    outcome("WON");
+    expect(recordFinancialOutcome()).toMatchObject({ disposition: "RECORDED", record: { remainingBalanceCents: 0 } });
+    const command = { ...close, expectedVersion: 3, idempotencyKey: crypto.randomUUID() };
+    expect(peer.record(command).disposition).toBe("SUBMISSION_PENDING");
+    expect(sandbox.receiveDisputeSubmissionStatus({ ...response, status: "ACCEPTED" }).disposition).toBe("RECORDED");
+    expect(peer.record(command).disposition).toBe("SUBMISSION_DISPOSITION_CHANGED");
+    expect(peer.record({ ...command, submissionDisposition: "ACCEPTED" })).toMatchObject({
+      disposition: "RECORDED", entry: { closeout: { matchedChangeCents: 0, submissionId: response.submissionId } },
+    });
+    expect(read()).toMatchObject({ closeout: { status: "RECONCILED" }, submissions: [{ status: "ACCEPTED" }] });
+  });
+
+  it("records a rejected submission as an explicit unsuccessful closeout disposition", () => {
+    const { sandbox, peer, close, outcome, recordFinancialOutcome, submit } = fixture();
+    const response = submit();
+    sandbox.receiveDisputeSubmissionStatus({ ...response, status: "REJECTED" });
+    outcome("WON");
+    recordFinancialOutcome();
+    expect(peer.record({
+      ...close, expectedVersion: 3, idempotencyKey: crypto.randomUUID(), submissionDisposition: "UNSUCCESSFUL",
+      note: "Recorded the rejection and reconciled the financial outcome using fixture evidence",
+    })).toMatchObject({
+      disposition: "RECORDED",
+      entry: { closeout: { submissionDisposition: "UNSUCCESSFUL", submissionId: response.submissionId } },
+    });
+  });
+
+  it("waits for a related refund and new follow-ups without changing the historical dispute adjustment", () => {
+    const { sandbox, reviewer, peer, payment, workflow, close, outcome, recordFinancialOutcome, read } = fixture();
+    outcome("LOST");
+    recordFinancialOutcome();
+    sandbox.receiveRefund({
+      ...payment, providerEventId: "refund", providerRefundId: "related-refund", amountCents: 1000, status: "REFUNDED",
+    });
+    expect(read()?.closeout.status).toBe("RELATED_REVIEW_PENDING");
+    expect(reviewer.resolve({
+      invoiceId: invoiceA, providerPaymentId: payment.providerPaymentId, providerEventId: "refund",
+      expectedInvoiceRevision: 2, decision: "RECORD_REFUND", rationale: "Confirmed subsequent refund", idempotencyKey: thirdKey,
+    }).disposition).toBe("RECORDED");
+    const command = { ...close, expectedInvoiceRevision: 3 };
+    expect(peer.record(command)).toMatchObject({ disposition: "RECORDED", entry: { closeout: { matchedChangeCents: 4000 } } });
+    const followUpId = crypto.randomUUID();
+    expect(peer.record({
+      ...workflow, action: "REQUEST_FOLLOW_UP", expectedVersion: 1, idempotencyKey: followUpId,
+      dueDate: "2026-12-20", note: "Confirm the final case reference",
+    }).disposition).toBe("RECORDED");
+    expect(read()?.closeout.status).toBe("FOLLOW_UP_PENDING");
+    expect(peer.record(command)).toMatchObject({ disposition: "RECORDED", replayed: true });
+    expect(peer.record({
+      ...workflow, action: "COMPLETE_FOLLOW_UP", expectedVersion: 2, idempotencyKey: crypto.randomUUID(),
+      followUpId, note: "Confirmed",
+    }).disposition).toBe("RECORDED");
+    expect(peer.record({ ...command, expectedVersion: 3, idempotencyKey: crypto.randomUUID() })).toMatchObject({
+      disposition: "RECORDED",
+      entry: { closeout: { matchedChangeCents: 4000, completedFollowUpIds: [followUpId] } },
+    });
+    expect(read()?.history.filter(entry => entry.closeout)).toHaveLength(2);
+    expect(reviewer.queue(invoiceA)).toMatchObject({ invoice: { remainingCents: 5000 } });
+  });
+
+  it("shows a late contradictory outcome without overwriting the prior closeout", () => {
+    const { sandbox, peer, dispute, close, outcome, recordFinancialOutcome, read } = fixture();
+    outcome("WON");
+    recordFinancialOutcome();
+    expect(peer.record(close).disposition).toBe("RECORDED");
+    sandbox.receiveDispute({ ...dispute, status: "LOST", providerEventId: "conflicting-outcome" });
+    expect(read()).toMatchObject({ closeout: { status: "OUTCOME_CONFLICT" }, history: [{ closeout: { matchedChangeCents: 0 } }] });
+    expect(peer.record({ ...close, expectedVersion: 1, idempotencyKey: crypto.randomUUID() }).disposition).toBe("OUTCOME_CONFLICT");
+  });
+});

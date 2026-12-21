@@ -86,6 +86,7 @@ export function createPaymentReviewSandbox(options: {
   const refundRecords = new Map<string, RefundEvent>();
   const disputeCases = new Map<string, ReviewCase & { kind: "DISPUTE" }>();
   const disputeRecords = new Map<string, ReviewCase & { kind: "DISPUTE" }>();
+  const resolvedDisputes = new Map<string, ReviewEvidence>();
   const disputeEvidence = createDisputeEvidenceSandbox({
     now: options.now,
     references: options.disputeEvidence,
@@ -95,8 +96,19 @@ export function createPaymentReviewSandbox(options: {
       const record = [...disputeRecords.values()].find(entry => entry.invoiceId === invoiceId &&
         entry.event.providerDisputeId === disputeId);
       if (!record) return undefined;
-      const open = disputeCases.get(disputeKey(record.event));
-      return { invoice, event: record.event, initiatorId: record.initiatorId, conflicting: open?.conflicting ?? false };
+      const key = disputeKey(record.event);
+      const open = disputeCases.get(key);
+      const decision = resolvedDisputes.get(key);
+      return {
+        invoice, event: record.event, initiatorId: record.initiatorId, conflicting: open?.conflicting ?? false,
+        relatedReviewsPending: listCases(invoiceId).some(entry => entry !== open &&
+          entry.event.providerPaymentId === record.event.providerPaymentId),
+        financialDecision: decision && {
+          reviewerId: decision.reviewerId, providerEventId: decision.event.providerEventId,
+          balanceBeforeCents: decision.previousBalanceCents, balanceAfterCents: decision.remainingBalanceCents,
+          recordedAt: decision.recordedAt,
+        },
+      };
     },
   });
 
@@ -238,7 +250,9 @@ export function createPaymentReviewSandbox(options: {
       } else if (review.kind === "DISPUTE") {
         const applied = appliedPayments.get(command.providerPaymentId);
         if (applied && review.event.status === "LOST") applied.restoredCents += review.event.amountCents;
-        disputeCases.delete(disputeKey(review.event));
+        const key = disputeKey(review.event);
+        disputeCases.delete(key);
+        resolvedDisputes.set(key, record);
       } else {
         if (command.decision === "APPLY_SETTLEMENT") {
           appliedPayments.set(command.providerPaymentId, { amountCents: review.event.amountCents, restoredCents: 0 });
