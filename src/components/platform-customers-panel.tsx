@@ -5,6 +5,8 @@ import { submitWorkspaceChange } from "@/lib/workspace-submission";
 import { PlatformCustomerOnboarding } from "./platform-customer-onboarding";
 import styles from "./platform-administration-shell.module.css";
 
+export type CustomerSubscriptionsOpener = (customerId: string, destination?: "contacts") => void;
+
 export type CommercialCustomerAccount = {
   id:string;
   accountCode:string;
@@ -66,11 +68,11 @@ export function PlatformCustomersPanel({
   customers: CommercialCustomerAccount[];
   canManage: boolean;
   onReload: () => Promise<void>;
-  onOpenSubscriptions?: (customerId: string) => void;
+  onOpenSubscriptions?: CustomerSubscriptionsOpener;
 }) {
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState<string|null>(null);
-  const [notice,setNotice]=useState<string|null>(null);
+  const [notice, setNotice] = useState<{ message: string; activatedCustomerId?: string } | null>(null);
   const [statusDraft, setStatusDraft] = useState<{ id: string; status: string; enrolled?: boolean } | null>(null);
   const [statusReason, setStatusReason] = useState("");
   const updatingStatus = useRef(false);
@@ -105,11 +107,14 @@ export function PlatformCustomersPanel({
       );
       if (result.status === "rejected") {
         setError(result.message);
-      } else if (result.status === "unconfirmed") {
+      } else if (result.status === "unconfirmed" || result.id !== customer.id) {
         setRefreshRequired(true);
         setError("The customer status could not be confirmed. Refresh customer accounts before trying again.");
       } else {
-        setNotice(action.confirmation);
+        setNotice({
+          message: action.confirmation,
+          activatedCustomerId: action.toStatus === "ACTIVE" ? customer.id : undefined,
+        });
         const showActivation = action.toStatus === "ONBOARDING" && statusDraft?.enrolled;
         setStatusDraft(showActivation ? { id: customer.id, status: "ONBOARDING" } : null);
         setStatusReason(showActivation ? reason : "");
@@ -156,7 +161,7 @@ export function PlatformCustomersPanel({
       const p=await r.json().catch(()=>null);
       if(!r.ok)throw new Error(p?.error||"Laboratory organization could not be created.");
       setProvisioning(null);setTenantCode("");setTenantReason("");setTenantConfirmed(false);
-      setNotice("Inactive laboratory created. Invite its first administrator to continue.");
+      setNotice({ message: "Inactive laboratory created. Invite its first administrator to continue." });
       try {
         await onReload();
         await loadEnrollment(p.data, { openInvite: true, reason });
@@ -189,7 +194,7 @@ export function PlatformCustomersPanel({
       const r=await fetch("/api/platform/customers/"+encodeURIComponent(linking.id),{method:"PATCH",headers:{"content-type":"application/json"},body:JSON.stringify({organizationId,expectedLockVersion:linking.lockVersion,reason:linkReason.trim()})});
       const p=await r.json().catch(()=>null);
       if(!r.ok)throw new Error(p?.error||"Organization could not be linked.");
-      setLinking(null);setNotice("Organization linked with platform audit evidence. No subscription or user access was activated.");
+      setLinking(null);setNotice({ message: "Organization linked with platform audit evidence. No subscription or user access was activated." });
       try{await onReload();}catch{setRefreshRequired(true);setError("Link saved, but the list could not refresh. Reload before further changes.");}
     }catch(e){setError(e instanceof Error?e.message:"Organization could not be linked.");}
     finally{setBusy(false);}
@@ -207,7 +212,7 @@ export function PlatformCustomersPanel({
       const p=await r.json().catch(()=>null);
       if(!r.ok)throw new Error(p?.error||"Customer account could not be created.");
       setCreating(false);setDraft({accountCode:"",legalName:"",displayName:"",reason:""});
-      setNotice("Customer prospect created. No tenant or user has been provisioned.");
+      setNotice({ message: "Customer prospect created. No tenant or user has been provisioned." });
       try{await onReload();}catch{setRefreshRequired(true);setError("Customer saved, but the list could not refresh. Reload before creating another account.");}
     }catch(e){setError(e instanceof Error?e.message:"Customer account could not be created.");}
     finally{setBusy(false);}
@@ -251,7 +256,7 @@ export function PlatformCustomersPanel({
       const p=await r.json().catch(()=>null);
       if(!r.ok) throw new Error(p?.error||"Customer commercial profile could not be updated.");
       setEditing(null);
-      setNotice("Customer commercial profile updated with platform audit evidence.");
+      setNotice({ message: "Customer commercial profile updated with platform audit evidence." });
       try{await onReload();}catch{setRefreshRequired(true);setError("Profile saved, but the customer list could not refresh. Reload before editing again.");}
     }catch(e){
       setError(e instanceof Error?e.message:"Customer commercial profile could not be updated.");
@@ -277,7 +282,7 @@ export function PlatformCustomersPanel({
       setEnrollments(items=>items.map(item=>item.id===revoking?{...item,status:"REVOKED"}:item));
       setRevoking(null);setRevokeReason("");setRevokeConfirmed(false);
       await loadEnrollment(customer);
-      setNotice("Administrator invitation revoked. The previous link is no longer valid.");
+      setNotice({ message: "Administrator invitation revoked. The previous link is no longer valid." });
     }catch(e){setError(e instanceof Error?e.message:"Invitation could not be revoked.");}
     finally{setBusy(false);}
   }
@@ -300,7 +305,7 @@ export function PlatformCustomersPanel({
       const payload=await response.json().catch(()=>null);
       await loadEnrollment(customer);
       if(!response.ok)throw new Error(typeof payload?.error==="string"?payload.error:"Invitation delivery could not be confirmed.");
-      setNotice("Invitation accepted by the email provider. Inbox delivery is not confirmed.");
+      setNotice({ message: "Invitation accepted by the email provider. Inbox delivery is not confirmed." });
     }catch(e){setSendingForm(false);setInvitationConfirmed(false);setError(e instanceof Error?e.message:"Invitation delivery could not be confirmed. Refresh history before retrying.");}
     finally{setBusy(false);}
   }
@@ -323,7 +328,13 @@ export function PlatformCustomersPanel({
   const visibleCustomers=customers.filter(customer=>customer.id===statusId||customer.id===enrollmentCustomerId||customer.id===provisioning?.id||customer.id===linking?.id||customer.id===editing?.id||(!customerStatusFilter||customer.status===customerStatusFilter)&&[customer.displayName,customer.legalName,customer.accountCode].some(value=>value.toLowerCase().includes(customerSearch.trim().toLowerCase())));
   return <div className={`${styles.grid} ${styles.customerGrid}`}>
     {error && <div className={styles.error} role="alert">{error}</div>}
-    {notice && <div className={styles.notice} role="status">{notice}</div>}
+    {notice && <div className={styles.notice}>
+      <p role="status">{notice.message}</p>
+      {notice.activatedCustomerId && onOpenSubscriptions && <button type="button" disabled={busy || refreshRequired}
+        onClick={() => {
+          if (notice.activatedCustomerId) onOpenSubscriptions(notice.activatedCustomerId);
+        }}>Continue to subscriptions and billing</button>}
+    </div>}
     {canManage&&!creating?<div className={styles.customerToolbar}><button className="primary-button" type="button" disabled={busy||refreshRequired||statusId!==null||provisioning!==null||linking!==null||editing!==null||enrollmentCustomer!==null} onClick={()=>{setDraft({accountCode:"",legalName:"",displayName:"",reason:""});setError(null);setNotice(null);setCreating(true);}}>Create customer prospect</button></div>:null}
     {creating&&canManage?<article className={styles.card}>
       <h3>Create customer prospect</h3>
@@ -344,7 +355,7 @@ export function PlatformCustomersPanel({
     {visibleCustomers.map(customer => {
       const action = customerStatusAction(customer);
       return <article className={styles.card} key={customer.id}>
-      <h3>{customer.displayName}</h3>
+      <h3 id={`commercial-customer-${customer.id}`} tabIndex={-1}>{customer.displayName}</h3>
       <p>{customer.accountCode} · {customer.status}</p>
       <p>{customer.organizationId?"Tenant organization linked":"Prospect / no tenant linked"}</p>
       <details><summary>Commercial details</summary><p>Lead/source: {customer.leadSource||"Not set"}</p>
@@ -354,6 +365,7 @@ export function PlatformCustomersPanel({
       </details>
       <PlatformCustomerOnboarding customerId={customer.id}
         onOpenSubscriptions={onOpenSubscriptions && (() => onOpenSubscriptions(customer.id))}
+        onViewBillingContacts={onOpenSubscriptions && (() => onOpenSubscriptions(customer.id, "contacts"))}
         actionsDisabled={busy||refreshRequired||statusId!==null||creating||editing!==null||linking!==null||provisioning!==null||enrollmentCustomer!==null}
         onEditProfile={canManage&&customer.status!=="TERMINATED"?()=>editProfile(customer):undefined}
         onProvision={canManage&&!customer.organizationId&&["PROSPECT","ONBOARDING"].includes(customer.status)?()=>openProvision(customer):undefined}

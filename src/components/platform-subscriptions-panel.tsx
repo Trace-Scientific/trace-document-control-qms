@@ -69,12 +69,13 @@ function contractedTerms(form: FormData) {
   };
 }
 
-export function PlatformSubscriptionsPanel({ customers, canManage, canManageEntitlements, focusedCustomerId, onOpenBillingAudit }: {
+export function PlatformSubscriptionsPanel({ customers, canManage, canManageEntitlements, focusedCustomerId, onOpenBillingAudit, showBillingContacts = false }: {
   customers: Customer[];
   canManage: boolean;
   canManageEntitlements: boolean;
   focusedCustomerId?: string;
   onOpenBillingAudit?: (customerId: string, kind: BillingAuditKind) => void;
+  showBillingContacts?: boolean;
 }) {
   const [plans,setPlans]=useState<Plan[]>([]);
   const [onboardingCatalogOpened, setOnboardingCatalogOpened] = useState(false);
@@ -537,7 +538,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
       </details>}
     {focusedCustomerId && <article className={styles.card}>
       <h3>Customer billing</h3>
-      <PlatformBillingContacts key={focusedCustomerId} customerAccountId={focusedCustomerId} />
+      <PlatformBillingContacts key={focusedCustomerId} customerAccountId={focusedCustomerId} initiallyOpen={showBillingContacts} />
       <details className="workspace-disclosure" ref={statementDisclosure} onToggle={event => {
         if (event.currentTarget.open) setStatementOpened(true);
       }}>

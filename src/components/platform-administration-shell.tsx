@@ -12,7 +12,7 @@ import { PlatformSupportIntakePanel } from "./platform-support-intake-panel";
 import { CommercialInvoiceRegister, PlatformSubscriptionsPanel } from "./platform-subscriptions-panel";
 import { PlatformSalesPanel } from "./platform-sales-panel";
 import { PlatformCommissionsPanel } from "./platform-commissions-panel";
-import { PlatformCustomersPanel, type CommercialCustomerAccount } from "./platform-customers-panel";
+import { PlatformCustomersPanel, type CommercialCustomerAccount, type CustomerSubscriptionsOpener } from "./platform-customers-panel";
 import { PlatformAuditPanel, type BillingAuditFocus, type BillingAuditKind } from "./platform-audit-panel";
 import { PlatformSecurityPanel } from "./platform-security-panel";
 import styles from "./platform-administration-shell.module.css";
@@ -62,6 +62,8 @@ export function PlatformAdministrationShell({ mfaEnrollmentEnabled }: { mfaEnrol
   const [contextError, setContextError] = useState<string | null>(null);
   const [activeSection, setActiveSection] = useState<SectionId>("overview");
   const [subscriptionCustomerId, setSubscriptionCustomerId] = useState<string | null>(null);
+  const [showBillingContacts, setShowBillingContacts] = useState(false);
+  const [returnCustomerId, setReturnCustomerId] = useState<string | null>(null);
   const [billingAuditRequest, setBillingAuditRequest] = useState<{ customerId: string; kind: BillingAuditKind } | null>(null);
   const [supportBilling, setSupportBilling] = useState<SupportBilling | null>(null);
   const [customers, setCustomers] = useState<CustomerAccount[] | null>(null);
@@ -99,7 +101,10 @@ export function PlatformAdministrationShell({ mfaEnrollmentEnabled }: { mfaEnrol
 
   useEffect(() => {
     if (activeSection === "subscriptions" && subscriptionCustomerId && !supportBilling?.showInvoice) {
-      document.getElementById("focused-subscription-customer")?.focus();
+      document.getElementById(showBillingContacts ? "focused-billing-contacts" : "focused-subscription-customer")?.focus();
+    }
+    if (activeSection === "customers" && returnCustomerId) {
+      document.getElementById(`commercial-customer-${returnCustomerId}`)?.focus();
     }
     if (activeSection === "audit" && billingAuditRequest) {
       document.getElementById("billing-export-audit-heading")?.focus();
@@ -107,7 +112,7 @@ export function PlatformAdministrationShell({ mfaEnrollmentEnabled }: { mfaEnrol
     if (activeSection === "support" && supportBilling) {
       document.getElementById(`support-billing-${supportBilling.requestId}`)?.focus();
     }
-  }, [activeSection, subscriptionCustomerId, billingAuditRequest, supportBilling]);
+  }, [activeSection, subscriptionCustomerId, showBillingContacts, returnCustomerId, billingAuditRequest, supportBilling]);
 
   if (contextError) return <main className={styles.main}><div className={styles.error} role="alert"><strong>Platform Administration unavailable.</strong><p>{contextError}</p><a className={styles.cardLink} href="/platform/login">Return to platform login</a></div></main>;
   if (!context) return <main className={styles.main}><div className={styles.notice}>Loading platform authorization…</div></main>;
@@ -123,11 +128,14 @@ export function PlatformAdministrationShell({ mfaEnrollmentEnabled }: { mfaEnrol
   const selectSection = (section: SectionId) => {
     setSupportBilling(null);
     setSubscriptionCustomerId(null);
+    setShowBillingContacts(false);
+    setReturnCustomerId(null);
     setBillingAuditRequest(null);
     setActiveSection(section);
   };
-  const openCustomerSubscriptions = context.permissions.includes("platform.subscription.read")
-    ? (customerId: string) => {
+  const openCustomerSubscriptions: CustomerSubscriptionsOpener | undefined = context.permissions.includes("platform.subscription.read")
+    ? (customerId, destination) => {
+      setShowBillingContacts(destination === "contacts");
       setBillingAuditRequest(null);
       setSubscriptionCustomerId(customerId);
       setActiveSection("subscriptions");
@@ -187,7 +195,10 @@ export function PlatformAdministrationShell({ mfaEnrollmentEnabled }: { mfaEnrol
             setBillingAuditRequest(null);
             setActiveSection("support");
           }}>Back to billing requests</button>
-            : <button type="button" onClick={() => selectSection("customers")}>Back to customers</button>}{" "}
+            : <button type="button" onClick={() => {
+              selectSection("customers");
+              setReturnCustomerId(subscriptionCustomer.id);
+            }}>Back to customers</button>}{" "}
           {supportBilling?.showInvoice
             ? <button type="button" onClick={() => setSupportBilling({ ...supportBilling, showInvoice: false })}>Open customer billing</button>
             : <button type="button" onClick={() => selectSection("subscriptions")}>All subscriptions</button>}
@@ -207,19 +218,20 @@ export function PlatformAdministrationShell({ mfaEnrollmentEnabled }: { mfaEnrol
           </article>
           : <SectionContent section={active} permissions={context.permissions} customers={customers} customerError={customerError}
           reloadCustomers={reloadCustomers} subscriptionCustomer={subscriptionCustomer} openCustomerSubscriptions={openCustomerSubscriptions}
-          billingAudit={billingAudit} openBillingAudit={openBillingAudit} />}</> : null}</main>
+          billingAudit={billingAudit} openBillingAudit={openBillingAudit} showBillingContacts={showBillingContacts} />}</> : null}</main>
     </div>
   </div>;
 }
 
-function SectionContent({ section, permissions, customers, customerError, reloadCustomers, subscriptionCustomer, openCustomerSubscriptions, billingAudit, openBillingAudit }: {
+function SectionContent({ section, permissions, customers, customerError, reloadCustomers, subscriptionCustomer, openCustomerSubscriptions, billingAudit, openBillingAudit, showBillingContacts }: {
   section: SectionDefinition;
   permissions: PlatformPermissionKey[];
   customers: CustomerAccount[] | null;
   customerError: string | null;
   reloadCustomers: () => Promise<void>;
   subscriptionCustomer?: BillingCustomer;
-  openCustomerSubscriptions?: (customerId: string) => void;
+  openCustomerSubscriptions?: CustomerSubscriptionsOpener;
+  showBillingContacts: boolean;
   billingAudit?: BillingAuditFocus | null;
   openBillingAudit?: (customerId: string, kind: BillingAuditKind) => void;
 }) {
@@ -228,7 +240,7 @@ function SectionContent({ section, permissions, customers, customerError, reload
   if (section.id === "subscriptions") return <PlatformSubscriptionsPanel key={subscriptionCustomer?.id ?? "all"}
     customers={subscriptionCustomer ? [subscriptionCustomer] : customers ?? []} focusedCustomerId={subscriptionCustomer?.id}
     canManage={permissions.includes("platform.subscription.manage")} canManageEntitlements={permissions.includes("platform.entitlement.manage")}
-    onOpenBillingAudit={openBillingAudit} />;
+    onOpenBillingAudit={openBillingAudit} showBillingContacts={showBillingContacts} />;
   if (section.id === "sales") return <PlatformSalesPanel customers={customers ?? []} canManage={permissions.includes("platform.sales.manage")} />;
   if (section.id === "commissions") return <PlatformCommissionsPanel canManage={permissions.includes("platform.commission.manage")} />;
   if (section.id === "help") return <><div className={styles.grid}><article className={styles.card}><h3>Help Center</h3><p>Published operational articles are searchable by authenticated QMS users. Draft and archived content remain unavailable from the user-facing read API.</p><a className={styles.cardLink} href="/help">Open Help Center</a></article><PlatformReviewedHelpBaselinePanel /></div><PlatformControlledUserManualPanel /></>;
