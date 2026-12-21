@@ -5,6 +5,7 @@ import { createPaymentSandbox } from "./payment-sandbox";
 
 const invoiceA = "b11d8713-5f75-4d98-a510-01b0d0547974";
 const invoiceB = "b11d8713-5f75-4d98-a510-01b0d0547975";
+const invoiceCadA = "b11d8713-5f75-4d98-a510-01b0d0547978";
 const draftInvoice = "b11d8713-5f75-4d98-a510-01b0d0547976";
 const settledInvoice = "b11d8713-5f75-4d98-a510-01b0d0547977";
 const firstKey = "32009dc3-8cab-47c0-b198-0842939772b9";
@@ -39,6 +40,7 @@ function fixtures() {
     invoices: [
       { id: invoiceA, customerAccountId: "customer-a", status: "ISSUED", remainingCents: 14520, currency: "USD" },
       { id: invoiceB, customerAccountId: "customer-b", status: "ISSUED", remainingCents: 3105, currency: "CAD" },
+      { id: invoiceCadA, customerAccountId: "customer-a", status: "ISSUED", remainingCents: 2500, currency: "CAD" },
       { id: draftInvoice, customerAccountId: "customer-a", status: "DRAFT", remainingCents: 1000, currency: "USD" },
       { id: settledInvoice, customerAccountId: "customer-a", status: "ISSUED", remainingCents: 0, currency: "USD" },
     ],
@@ -1227,5 +1229,137 @@ describe("sandbox dispute closeout reconciliation", () => {
     sandbox.receiveDispute({ ...dispute, status: "LOST", providerEventId: "conflicting-outcome" });
     expect(read()).toMatchObject({ closeout: { status: "OUTCOME_CONFLICT" }, history: [{ closeout: { matchedChangeCents: 0 } }] });
     expect(peer.record({ ...close, expectedVersion: 1, idempotencyKey: crypto.randomUUID() }).disposition).toBe("OUTCOME_CONFLICT");
+  });
+});
+
+describe("sandbox reconciliation reporting and exception follow-up", () => {
+  function reportFixture() {
+    const { a, b, sandbox, moveTimeTo } = fixtures();
+    const reviewer = sandbox.forReviewer("reviewer-a");
+    const peer = sandbox.forReviewer("peer-reviewer-a").disputes;
+    const payment = {
+      providerAccountId: "synthetic:customer-a",
+      providerPaymentId: a.openCheckout({ invoiceId: invoiceA, idempotencyKey: firstKey }).providerSessionId,
+      amountCents: 14520, currency: "USD", requestId: firstKey,
+    };
+    const dispute = {
+      ...payment, providerDisputeId: "usd-dispute", providerEventId: "opened", status: "OPEN", amountCents: 4000,
+    };
+    sandbox.receiveSettlement({ ...payment, providerEventId: "settled", status: "SETTLED" });
+    expect(reviewer.resolve({
+      invoiceId: invoiceA, providerPaymentId: payment.providerPaymentId, providerEventId: "settled",
+      expectedInvoiceRevision: 0, decision: "APPLY_SETTLEMENT", rationale: "Confirmed settlement", idempotencyKey: firstKey,
+    }).disposition).toBe("RECORDED");
+    sandbox.receiveDispute(dispute);
+    sandbox.receiveDispute({
+      ...dispute, providerPaymentId: a.openCheckout({ invoiceId: invoiceCadA, idempotencyKey: secondKey }).providerSessionId,
+      requestId: secondKey, currency: "CAD", amountCents: 750, providerDisputeId: "cad-dispute", providerEventId: "cad-opened",
+    });
+    sandbox.receiveDispute({
+      ...dispute, providerAccountId: "synthetic:customer-b",
+      providerPaymentId: b.openCheckout({ invoiceId: invoiceB, idempotencyKey: firstKey }).providerSessionId,
+      currency: "CAD", amountCents: 500, providerDisputeId: "other-account",
+    });
+    const workflow = { invoiceId: invoiceA, disputeId: dispute.providerDisputeId };
+    const request = {
+      ...workflow, action: "REQUEST_FOLLOW_UP", expectedVersion: 0, idempotencyKey: thirdKey,
+      dueDate: "2026-12-19", note: "Check the synthetic provider record",
+    };
+    const close = {
+      ...workflow, action: "RECORD_CLOSEOUT", expectedVersion: 0, idempotencyKey: secondKey,
+      providerEventId: "lost", expectedInvoiceRevision: 2, submissionDisposition: "NO_SUBMISSION",
+      note: "Matched amount and provider outcome",
+    };
+    function resolveLoss() {
+      sandbox.receiveDispute({ ...dispute, status: "LOST", providerEventId: "lost" });
+      return reviewer.resolve({
+        invoiceId: invoiceA, providerPaymentId: payment.providerPaymentId, providerEventId: "lost",
+        expectedInvoiceRevision: 1, decision: "RECORD_DISPUTE_OUTCOME", rationale: "Matched loss", idempotencyKey: secondKey,
+      });
+    }
+
+    return { sandbox, reviewer, peer, dispute, request, close, moveTimeTo, resolveLoss };
+  }
+
+  it("lists only account disputes and reports totals by currency and current reconciliation state", () => {
+    const { sandbox, reviewer, peer, close, resolveLoss } = reportFixture();
+    expect(() => sandbox.forReviewer("viewer")).toThrow("review required");
+    expect(reviewer.disputes.report({ customerAccountId: "customer-b" }).disposition).toBe("INVALID_FILTER");
+    expect(reviewer.disputes.report()).toMatchObject({
+      disposition: "REPORT", asOf: firstTime,
+      rows: [{ disputeId: "usd-dispute", status: "OUTCOME_PENDING" }, { disputeId: "cad-dispute", status: "OUTCOME_PENDING" }],
+      totals: {
+        disputes: 2, reconciled: 0, byStatus: { OUTCOME_PENDING: 2 },
+        byCurrency: [
+          { currency: "CAD", disputedCents: "750", reconciledCents: "0" },
+          { currency: "USD", disputedCents: "4000", reconciledCents: "0" },
+        ],
+      },
+    });
+    expect(sandbox.forReviewer("reviewer-b").disputes.report()).toMatchObject({
+      rows: [{ disputeId: "other-account" }], totals: { disputes: 1 },
+    });
+    expect(resolveLoss().disposition).toBe("RECORDED");
+    expect(reviewer.disputes.report({ view: "READY" })).toMatchObject({
+      rows: [{ disputeId: "usd-dispute", postedChangeCents: 4000, reconciledCents: null }],
+      totals: { disputes: 1, reconciled: 0 },
+    });
+    expect(peer.record(close).disposition).toBe("RECORDED");
+    expect(peer.report({ view: "RECONCILED" })).toMatchObject({
+      rows: [{ disputeId: "usd-dispute", postedChangeCents: 4000, reconciledCents: 4000 }],
+      totals: { reconciled: 1, byCurrency: [{ currency: "USD", disputedCents: "4000", reconciledCents: "4000" }] },
+    });
+    expect(peer.report({ view: "EXCEPTIONS" })).toMatchObject({ rows: [{ disputeId: "cad-dispute" }] });
+  });
+
+  it("assigns overdue follow-up within the account and updates the reviewer's queue after handoff", () => {
+    const { reviewer, peer, request, moveTimeTo } = reportFixture();
+    expect(reviewer.disputes.record({ ...request, assigneeId: "reviewer-b" }).disposition).toBe("ASSIGNEE_UNAVAILABLE");
+    expect(reviewer.disputes.record({ ...request, assigneeId: "viewer" }).disposition).toBe("ASSIGNEE_UNAVAILABLE");
+    expect(reviewer.disputes.record({ ...request, assigneeId: "reviewer-a" }).disposition).toBe("RECORDED");
+    moveTimeTo("2026-12-20T00:00:00.000Z");
+    expect(reviewer.disputes.report({ assignedToMe: true })).toMatchObject({
+      rows: [{
+        disputeId: "usd-dispute", workflowVersion: 1, nextFollowUpDueDate: "2026-12-19",
+        exceptions: ["OUTCOME_PENDING", "OVERDUE_FOLLOW_UP"],
+        followUps: [{ id: thirdKey, assigneeId: "reviewer-a", status: "OVERDUE" }],
+      }],
+      totals: { disputes: 1, overdueFollowUps: 1, byException: { OVERDUE_FOLLOW_UP: 1 } },
+    });
+    expect(peer.report({ assignedToMe: true })).toMatchObject({ rows: [] });
+    const assign = {
+      invoiceId: invoiceA, disputeId: "usd-dispute", action: "ASSIGN_FOLLOW_UP", expectedVersion: 1,
+      followUpId: thirdKey, assigneeId: "peer-reviewer-a", idempotencyKey: secondKey, note: "Transferred follow-up",
+    };
+    expect(reviewer.disputes.record(assign)).toMatchObject({ disposition: "RECORDED", replayed: false });
+    expect(reviewer.disputes.record(assign)).toMatchObject({ disposition: "RECORDED", replayed: true });
+    const complete = {
+      invoiceId: invoiceA, disputeId: "usd-dispute", action: "COMPLETE_FOLLOW_UP", expectedVersion: 2,
+      followUpId: thirdKey, idempotencyKey: firstKey, note: "Confirmed the fixture record",
+    };
+    expect(reviewer.disputes.record(complete).disposition).toBe("FOLLOW_UP_ASSIGNED_TO_OTHER_REVIEWER");
+    expect(reviewer.disputes.report({ assignedToMe: true })).toMatchObject({ rows: [] });
+    expect(peer.report({ assignedToMe: true })).toMatchObject({ rows: [{ disputeId: "usd-dispute", workflowVersion: 2 }] });
+    expect(peer.record(complete).disposition).toBe("RECORDED");
+    expect(peer.report({ assignedToMe: true })).toMatchObject({ rows: [], totals: { overdueFollowUps: 0 } });
+    expect(peer.read(invoiceA, "usd-dispute")).toMatchObject({
+      followUps: [{ status: "COMPLETED", completedBy: "peer-reviewer-a" }],
+      history: [{ command: { action: "REQUEST_FOLLOW_UP" } }, { command: { action: "ASSIGN_FOLLOW_UP" } }, { command: { action: "COMPLETE_FOLLOW_UP" } }],
+    });
+  });
+
+  it("reports a reopened exception without double-counting prior closeout snapshots", () => {
+    const { reviewer, peer, request, close, resolveLoss } = reportFixture();
+    resolveLoss();
+    expect(peer.record(close).disposition).toBe("RECORDED");
+    expect(reviewer.disputes.record({ ...request, expectedVersion: 1 }).disposition).toBe("RECORDED");
+    expect(peer.report({ view: "RECONCILED" })).toMatchObject({ rows: [] });
+    expect(peer.report({ view: "EXCEPTIONS" })).toMatchObject({
+      rows: [
+        { disputeId: "usd-dispute", status: "FOLLOW_UP_PENDING", postedChangeCents: 4000, reconciledCents: null },
+        { disputeId: "cad-dispute", status: "OUTCOME_PENDING" },
+      ],
+    });
+    expect(peer.read(invoiceA, "usd-dispute")?.history[0].closeout?.matchedChangeCents).toBe(4000);
   });
 });

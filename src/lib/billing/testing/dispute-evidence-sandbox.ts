@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { reconciliationFilters, summarizeReconciliation } from "./dispute-reconciliation-report";
 import { createDisputeSubmissionSandbox } from "./dispute-submission-sandbox";
 
 const referenceId = z.string().min(1).max(100);
@@ -19,7 +20,11 @@ const commandInput = z.discriminatedUnion("action", [
   }).strict(),
   z.object({
     ...commandFields, action: z.literal("REQUEST_FOLLOW_UP"),
-    dueDate: z.iso.date(), note,
+    dueDate: z.iso.date(), assigneeId: referenceId.optional(), note,
+  }).strict(),
+  z.object({
+    ...commandFields, action: z.literal("ASSIGN_FOLLOW_UP"),
+    followUpId: z.string().uuid(), assigneeId: referenceId, note,
   }).strict(),
   z.object({
     ...commandFields, action: z.literal("COMPLETE_FOLLOW_UP"),
@@ -92,6 +97,7 @@ type Packet = {
 type FollowUp = {
   id: string;
   requestedBy: string;
+  assigneeId?: string;
   dueDate: string;
   note: string;
   completedBy?: string;
@@ -120,6 +126,8 @@ function packetStatus(context: DisputeContext, packet: Packet | undefined) {
 
 export function createDisputeEvidenceSandbox(options: {
   readDispute: (invoiceId: string, disputeId: string, customerAccountId: string) => DisputeContext | undefined;
+  listDisputes: (customerAccountId: string) => { invoiceId: string; disputeId: string }[];
+  canAssignReviewer: (reviewerId: string, customerAccountId: string) => boolean;
   references: readonly FixtureEvidenceReference[];
   now: () => Date;
 }) {
@@ -181,6 +189,12 @@ export function createDisputeEvidenceSandbox(options: {
     } as const;
   }
 
+  function describeFollowUps(state: Workflow | undefined, today: string) {
+    return (state?.followUps ?? []).map(item => ({
+      ...item, status: item.completedBy ? "COMPLETED" as const : item.dueDate < today ? "OVERDUE" as const : "OPEN" as const,
+    }));
+  }
+
   function forReviewer(reviewer: { id: string; customerAccountId: string }) {
     function read(rawInvoiceId: string, disputeId: string) {
       const invoiceId = rawInvoiceId.toLowerCase();
@@ -192,13 +206,49 @@ export function createDisputeEvidenceSandbox(options: {
         version: state?.journal.length ?? 0,
         status: packetStatus(context, state?.packet),
         packet: state?.packet ?? null,
-        followUps: (state?.followUps ?? []).map(item => ({
-          ...item, status: item.completedBy ? "COMPLETED" : item.dueDate < today ? "OVERDUE" : "OPEN",
-        })),
+        followUps: describeFollowUps(state, today),
         history: state?.journal ?? [],
         submissions: submissions.list(submissionScope(context, disputeId)),
         closeout: closeoutStatus(context, disputeId, state),
       });
+    }
+
+    function report(input: unknown = {}) {
+      const parsed = reconciliationFilters.safeParse(input);
+      if (!parsed.success) return { disposition: "INVALID_FILTER" } as const;
+      const asOf = options.now().toISOString();
+      const today = asOf.slice(0, 10);
+      const rows = options.listDisputes(reviewer.customerAccountId).flatMap(({ invoiceId, disputeId }) => {
+        const context = options.readDispute(invoiceId, disputeId, reviewer.customerAccountId);
+        if (!context) return [];
+        const state = workflows.get(JSON.stringify([invoiceId, disputeId]));
+        const closeout = closeoutStatus(context, disputeId, state);
+        const submission = submissionSummary(context, disputeId);
+        const followUps = describeFollowUps(state, today).filter(task => task.status !== "COMPLETED")
+          .sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.id.localeCompare(b.id));
+        const exceptions: string[] = [];
+        if (closeout.status !== "RECONCILED" && closeout.status !== "READY_FOR_CLOSEOUT") exceptions.push(closeout.status);
+        if (followUps.some(task => task.status === "OVERDUE")) exceptions.push("OVERDUE_FOLLOW_UP");
+        if (submission.disposition === "UNSUCCESSFUL" && closeout.status !== "RECONCILED") exceptions.push("SUBMISSION_UNSUCCESSFUL");
+        const financialDecision = context.financialDecision;
+        return [{
+          invoiceId, disputeId, status: closeout.status, exceptions,
+          workflowVersion: state?.journal.length ?? 0,
+          invoiceRevision: context.invoice.revision,
+          providerEventId: context.event.providerEventId, outcome: context.event.status,
+          currency: context.event.currency, disputedCents: context.event.amountCents,
+          postedChangeCents: financialDecision?.providerEventId === context.event.providerEventId
+            ? financialDecision.balanceAfterCents - financialDecision.balanceBeforeCents : null,
+          reconciledCents: closeout.status === "RECONCILED" ? closeout.record.matchedChangeCents : null,
+          closedAt: closeout.status === "RECONCILED" ? closeout.record.recordedAt : null,
+          submissionDisposition: submission.disposition, nextFollowUpDueDate: followUps[0]?.dueDate ?? null, followUps,
+        }];
+      }).sort((a, b) => a.invoiceId.localeCompare(b.invoiceId) || a.disputeId.localeCompare(b.disputeId));
+
+      return structuredClone({
+        disposition: "REPORT", asOf,
+        ...summarizeReconciliation(rows, parsed.data, reviewer.id),
+      } as const);
     }
 
     function apply(state: Workflow, context: DisputeContext, command: Exclude<Command, { action: "QUEUE_SUBMISSION" | "RECORD_CLOSEOUT" }>, recordedAt: string) {
@@ -223,18 +273,30 @@ export function createDisputeEvidenceSandbox(options: {
         }
         case "REQUEST_FOLLOW_UP":
           if (command.dueDate < recordedAt.slice(0, 10)) return "DUE_DATE_PASSED";
+          if (command.assigneeId && !options.canAssignReviewer(command.assigneeId, reviewer.customerAccountId)) {
+            return "ASSIGNEE_UNAVAILABLE";
+          }
           if (state.packet) {
             delete state.packet.approvedBy;
             delete state.packet.approvalVersion;
           }
           delete state.closeout;
           state.followUps.push({
-            id: command.idempotencyKey, requestedBy: reviewer.id, dueDate: command.dueDate, note: command.note,
+            id: command.idempotencyKey, requestedBy: reviewer.id, assigneeId: command.assigneeId,
+            dueDate: command.dueDate, note: command.note,
           });
           return "RECORDED";
+        case "ASSIGN_FOLLOW_UP": {
+          const followUp = state.followUps.find(item => item.id === command.followUpId.toLowerCase() && !item.completedBy);
+          if (!followUp) return "FOLLOW_UP_UNAVAILABLE";
+          if (!options.canAssignReviewer(command.assigneeId, reviewer.customerAccountId)) return "ASSIGNEE_UNAVAILABLE";
+          followUp.assigneeId = command.assigneeId;
+          return "RECORDED";
+        }
         case "COMPLETE_FOLLOW_UP": {
           const followUp = state.followUps.find(item => item.id === command.followUpId.toLowerCase() && !item.completedBy);
           if (!followUp) return "FOLLOW_UP_UNAVAILABLE";
+          if (followUp.assigneeId && followUp.assigneeId !== reviewer.id) return "FOLLOW_UP_ASSIGNED_TO_OTHER_REVIEWER";
           followUp.completedBy = reviewer.id;
           followUp.completionNote = command.note;
           return "RECORDED";
@@ -317,7 +379,7 @@ export function createDisputeEvidenceSandbox(options: {
       return { disposition: "RECORDED", replayed: false, entry: structuredClone(entry) } as const;
     }
 
-    return { read, record };
+    return { read, record, report };
   }
 
   return { forReviewer, dispatch: submissions.dispatch, receiveStatus: submissions.receiveStatus };

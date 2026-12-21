@@ -78,6 +78,7 @@ export function createPaymentReviewSandbox(options: {
   updateBalance: (id: string, remainingCents: number) => void;
   now: () => Date;
   disputeEvidence: readonly FixtureEvidenceReference[];
+  canAssignReviewer: (reviewerId: string, customerAccountId: string) => boolean;
 }) {
   const openCases = new Map<string, ReviewCase>();
   const evidence = new Map<string, ReviewEvidence>();
@@ -90,6 +91,12 @@ export function createPaymentReviewSandbox(options: {
   const disputeEvidence = createDisputeEvidenceSandbox({
     now: options.now,
     references: options.disputeEvidence,
+    canAssignReviewer: options.canAssignReviewer,
+    listDisputes(customerAccountId) {
+      return [...disputeRecords.values()].flatMap(entry =>
+        options.readInvoice(entry.invoiceId)?.customerAccountId === customerAccountId
+          ? [{ invoiceId: entry.invoiceId, disputeId: entry.event.providerDisputeId }] : []);
+    },
     readDispute(invoiceId, disputeId, customerAccountId) {
       const invoice = options.readInvoice(invoiceId);
       if (invoice?.customerAccountId !== customerAccountId) return undefined;

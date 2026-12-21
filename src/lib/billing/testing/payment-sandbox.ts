@@ -96,6 +96,10 @@ export function createPaymentSandbox(fixtures: {
     updateBalance: (id, remainingCents) => updateInvoice(id, { remainingCents }),
     now: fixtures.now,
     disputeEvidence: fixtures.disputeEvidence ?? [],
+    canAssignReviewer(reviewerId, customerAccountId) {
+      const actor = actors.get(reviewerId);
+      return actor?.customerAccountId === customerAccountId && !!actor.canReviewPayments && actor.canReadBilling;
+    },
   });
   const outcomes = new Map<string, SettlementEvent["status"]>();
   const deliveries = new Map<string, { event: SettlementEvent; decision: ReviewDecision }>();

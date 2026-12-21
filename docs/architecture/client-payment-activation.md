@@ -43,6 +43,12 @@ A second reviewer records closeout against the final provider event and current 
 
 Closeout waits for outstanding related financial review, follow-up tasks and queued or dispatched submissions. The reviewer records whether the simulated submission was accepted, absent, or unsuccessful and provides a rationale. Closeout records the matched amount, linked payment and event, submission reference, completed follow-ups and reviewer. It does not change the balance. A new follow-up reopens closeout, while a contradictory provider outcome flags the case for review. Both preserve the original closeout entry.
 
+### Reconciliation reports and exception follow-up
+
+An authorized reviewer can read an account-scoped snapshot of all disputes, current exceptions, cases ready for closeout, or reconciled cases. Each row identifies the invoice and dispute, current status, posted balance change, reconciled amount, submission status, and the next open follow-up deadline. Totals follow the selected filters and keep currencies separate. Reopened cases keep their historical decisions but no longer count as reconciled.
+
+Follow-ups can be assigned to or transferred between reviewers with billing read and payment review access on the same account. The assigned reviewer completes the task with a note. An unassigned task keeps the existing shared-review workflow. The assigned-to-me view shows unfinished tasks, including those overdue by UTC date. Assignments and completions stay in the sandbox journal. Reporting and task assignment leave invoice balances unchanged.
+
 Review evidence and balance updates are in memory. The rehearsal does not post to the commercial ledger, connect to QuickBooks, send notifications, or process payments.
 
 The test harness uses the payment and settlement input contracts and a synthetic checkout address. The test runner explicitly invokes the simulated job. The next integration milestone is an approved provider's hosted sandbox checkout, authenticated event handling, and test mandates.
