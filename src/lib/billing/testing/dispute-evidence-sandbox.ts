@@ -11,7 +11,7 @@ import {
   suggestReassignment, workloadFilters,
 } from "./dispute-reviewer-workload";
 import { createDisputeReminderSandbox } from "./dispute-reminder-sandbox";
-import { createRollbackConflictFollowUps, rollbackConflictFilters, type RollbackConflict } from "./rollback-conflict-follow-up";
+import { createRollbackConflictFollowUps, rollbackConflictFilters, rollbackDeadlineFilters, type RollbackConflict } from "./rollback-conflict-follow-up";
 import { createDisputeSubmissionSandbox } from "./dispute-submission-sandbox";
 
 const referenceId = z.string().min(1).max(100);
@@ -167,7 +167,8 @@ type ExportReceipt = {
   id: string; customerAccountId: string; reviewerId: string; asOf: string; rowCount: number;
 } & (
   | { kind: z.infer<typeof exportKind>; filters: z.infer<typeof reconciliationFilters> }
-  | { kind: "ROLLBACK_CONFLICTS" | "ROLLBACK_FOLLOW_UPS" | "ROLLBACK_DEADLINE_HISTORY"; filters: z.infer<typeof rollbackConflictFilters> }
+  | { kind: "ROLLBACK_CONFLICTS" | "ROLLBACK_FOLLOW_UPS"; filters: z.infer<typeof rollbackConflictFilters> }
+  | { kind: "ROLLBACK_DEADLINE_HISTORY"; filters: z.infer<typeof rollbackDeadlineFilters> }
 );
 
 function packetStatus(context: DisputeContext, packet: Packet | undefined) {
@@ -639,6 +640,27 @@ export function createDisputeEvidenceSandbox(options: {
       return parsed.success ? buildRollbackConflictReport(parsed.data) : { disposition: "INVALID_FILTER" } as const;
     }
 
+    function buildDeadlineHistory(filters: z.infer<typeof rollbackDeadlineFilters>) {
+      const snapshot = buildRollbackConflictReport(filters);
+      const rows = snapshot.followUps.flatMap(task => task.deadlineChanges.flatMap(change => {
+        const date = change.recordedAt.slice(0, 10);
+        if ((filters.changedFrom && date < filters.changedFrom) ||
+            (filters.changedThrough && date > filters.changedThrough)) return [];
+        return [{
+          reassignmentId: task.reassignmentId, followUpId: task.id, itemId: task.conflict.itemId,
+          invoiceId: task.conflict.invoiceId, disputeId: task.conflict.disputeId, reason: task.conflict.reason,
+          previousDueDate: change.previousDueDate, dueDate: change.dueDate,
+          recordedAt: change.recordedAt, reviewerId: change.reviewerId,
+        }];
+      })).sort((a, b) => b.recordedAt.localeCompare(a.recordedAt) || a.followUpId.localeCompare(b.followUpId));
+      return { disposition: "REPORT", asOf: snapshot.asOf, rows } as const;
+    }
+
+    function rollbackDeadlineHistory(input: unknown = {}) {
+      const parsed = rollbackDeadlineFilters.safeParse(input);
+      return parsed.success ? buildDeadlineHistory(parsed.data) : { disposition: "INVALID_FILTER" } as const;
+    }
+
     function previewRollback(reassignmentId: string) {
       const original = confirmedReassignments.get(reassignmentId.toLowerCase());
       if (original?.customerAccountId !== reviewer.customerAccountId) return { disposition: "REASSIGNMENT_UNAVAILABLE" } as const;
@@ -701,21 +723,23 @@ export function createDisputeEvidenceSandbox(options: {
 
     function exportReport(kind: unknown, input: unknown = {}) {
       const actor = { id: randomUUID(), reviewerId: reviewer.id, customerAccountId: reviewer.customerAccountId };
-      if (kind === "ROLLBACK_CONFLICTS" || kind === "ROLLBACK_FOLLOW_UPS" || kind === "ROLLBACK_DEADLINE_HISTORY") {
+      const common = ["As of UTC", "Reassignment ID", "Invoice ID", "Dispute ID", "Work item ID", "Conflict reason"];
+      if (kind === "ROLLBACK_DEADLINE_HISTORY") {
+        const parsed = rollbackDeadlineFilters.safeParse(input);
+        if (!parsed.success) return { disposition: "INVALID_EXPORT" } as const;
+        const { asOf, rows } = buildDeadlineHistory(parsed.data);
+        const headers = [...common, "Follow-up ID", "Previous due date UTC", "New due date UTC", "Changed UTC", "Changed by"];
+        const csv = financialCsv([headers, ...rows.map(row => [
+          asOf, row.reassignmentId, row.invoiceId, row.disputeId, row.itemId, row.reason,
+          row.followUpId, row.previousDueDate, row.dueDate, row.recordedAt, row.reviewerId,
+        ])]);
+        return saveExport({ ...actor, kind, filters: parsed.data, asOf, rowCount: rows.length }, csv);
+      }
+      if (kind === "ROLLBACK_CONFLICTS" || kind === "ROLLBACK_FOLLOW_UPS") {
         const parsed = rollbackConflictFilters.safeParse(input);
         if (!parsed.success) return { disposition: "INVALID_EXPORT" } as const;
         const snapshot = buildRollbackConflictReport(parsed.data);
         const { asOf } = snapshot;
-        const common = ["As of UTC", "Reassignment ID", "Invoice ID", "Dispute ID", "Work item ID", "Conflict reason"];
-        if (kind === "ROLLBACK_DEADLINE_HISTORY") {
-          const headers = [...common, "Follow-up ID", "Previous due date UTC", "New due date UTC", "Changed UTC", "Changed by"];
-          const rows = snapshot.followUps.flatMap(task => task.deadlineChanges.map(change => [
-            asOf, task.reassignmentId, task.conflict.invoiceId, task.conflict.disputeId, task.conflict.itemId, task.conflict.reason,
-            task.id, change.previousDueDate, change.dueDate, change.recordedAt, change.reviewerId,
-          ]));
-          return saveExport({ ...actor, kind, filters: parsed.data, asOf, rowCount: rows.length }, financialCsv([headers, ...rows]));
-        }
-
         const headers = kind === "ROLLBACK_CONFLICTS"
           ? [...common, "Prior reviewer", "Assigned reviewer", "Current reviewer", "Eligible batch moves", "Open follow-ups"]
           : [...common, "Follow-up ID", "Follow-up owner", "Due date UTC", "Status", "Days overdue", "Completed UTC", "Outcome"];
@@ -919,7 +943,7 @@ export function createDisputeEvidenceSandbox(options: {
     return {
       read, record, report, overdueEscalations, workload, previewReassignment, applyReassignment,
       previewBulkReassignment, applyBulkReassignment, reassignmentHistory, previewRollback, applyRollback,
-      rollbackConflicts, recordRollbackFollowUp: conflictFollowUp.record,
+      rollbackConflicts, rollbackDeadlineHistory, recordRollbackFollowUp: conflictFollowUp.record,
       exportReport, exportHistory, reminders: reminders.forReviewer(reviewer),
     };
   }

@@ -2531,6 +2531,20 @@ describe("sandbox reassignment history and guarded rollback", () => {
     expect(sandbox.forReviewer("reviewer-b").disputes.exportReport("ROLLBACK_DEADLINE_HISTORY")).toMatchObject({
       receipt: { rowCount: 0 },
     });
+    const changePeriod = { ...filters, changedFrom: "2026-12-20", changedThrough: "2026-12-20" };
+    expect(reviewer.rollbackDeadlineHistory()).toMatchObject({
+      rows: [{ dueDate: "2026-12-24" }, { dueDate: "2026-12-23" }],
+    });
+    expect(reviewer.rollbackDeadlineHistory(changePeriod)).toMatchObject({
+      rows: [{ previousDueDate: "2026-12-19", dueDate: "2026-12-23", recordedAt: "2026-12-20T00:00:00.000Z" }],
+    });
+    const periodExport = reviewer.exportReport("ROLLBACK_DEADLINE_HISTORY", changePeriod);
+    expect(periodExport).toMatchObject({ receipt: { rowCount: 1, filters: changePeriod } });
+    if (periodExport.disposition !== "EXPORTED") throw new Error("Missing filtered export.");
+    expect(periodExport.csv).not.toContain("2026-12-22T00:00:00.000Z\",\"reviewer-a");
+    expect(reviewer.rollbackDeadlineHistory({ changedFrom: "2026-12-22", changedThrough: "2026-12-20" }).disposition)
+      .toBe("INVALID_FILTER");
+    expect(sandbox.forReviewer("reviewer-b").disputes.rollbackDeadlineHistory()).toMatchObject({ rows: [] });
     expect(reviewer.previewRollback(preview.id).disposition).toBe("ASSIGNMENT_CHANGED");
   });
 

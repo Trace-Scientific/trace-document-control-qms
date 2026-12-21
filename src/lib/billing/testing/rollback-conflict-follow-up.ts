@@ -51,6 +51,11 @@ export const rollbackConflictFilters = z.object({
   dueThrough: z.iso.date().optional(),
 }).strict().refine(filter => !filter.dueFrom || !filter.dueThrough || filter.dueFrom <= filter.dueThrough);
 
+export const rollbackDeadlineFilters = rollbackConflictFilters.safeExtend({
+  changedFrom: z.iso.date().optional(),
+  changedThrough: z.iso.date().optional(),
+}).refine(filter => !filter.changedFrom || !filter.changedThrough || filter.changedFrom <= filter.changedThrough);
+
 type Command = z.infer<typeof commandInput>;
 type FollowUp = {
   id: string;
