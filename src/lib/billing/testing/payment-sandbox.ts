@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import { createPaymentReviewSandbox } from "./payment-review-sandbox";
 import { createAutopayMandateSandbox, syntheticProviderAccount } from "./autopay-mandate-sandbox";
 import { autopayConsentInput, paymentIntentInput } from "../payment-intent-input";
 import type { HostedPaymentSession } from "../payment-provider";
@@ -32,7 +33,13 @@ type FixtureInvoice = {
   currency: string;
   dueDate?: string;
 };
-type FixtureActor = { id: string; customerAccountId: string; canManagePayments: boolean; canReadBilling: boolean };
+type FixtureActor = {
+  id: string;
+  customerAccountId: string;
+  canManagePayments: boolean;
+  canReadBilling: boolean;
+  canReviewPayments?: boolean;
+};
 type Attempt = {
   invoiceId: string;
   invoiceRevision: number;
@@ -76,7 +83,11 @@ export function createPaymentSandbox(fixtures: {
   const latestAttempt = new Map<string, Attempt>();
   const scheduledAttempts = new Map<string, AutopayAttempt>();
   const autopayLimits = structuredClone(fixtures.autopayLimits ?? {});
-  const invoiceReviewHolds = new Set<string>();
+  const paymentReview = createPaymentReviewSandbox({
+    readInvoice: id => invoices.get(id),
+    updateBalance: (id, remainingCents) => updateInvoice(id, { remainingCents }),
+    now: fixtures.now,
+  });
   const outcomes = new Map<string, SettlementEvent["status"]>();
   const deliveries = new Map<string, { event: SettlementEvent; decision: ReviewDecision }>();
   const evidence = new Map<string, ConsentEvidence[]>();
@@ -110,24 +121,29 @@ export function createPaymentSandbox(fixtures: {
 
     const paymentId = event.providerPaymentId;
     const transition = settlementTransition(outcomes.get(paymentId), event.status);
+    const invoiceId = attempt.invoiceId;
+    const initiatorId = attempt.kind === "CHECKOUT" ? attempt.actorId : undefined;
+    const existingCases = paymentReview.listCases(invoiceId);
     if (transition === "CONFLICT") {
       if (event.status === "SETTLED" || event.status === "REVERSED") {
-        invoiceReviewHolds.add(attempt.invoiceId);
+        paymentReview.hold(invoiceId, initiatorId, event, true);
       }
       return { disposition: "QUARANTINED", reason: "STATUS_CONFLICT" };
     }
     if (transition !== "ADVANCE") return { disposition: transition };
 
     outcomes.set(paymentId, event.status);
-    const invoiceId = attempt.invoiceId;
-    const alreadyHeld = invoiceReviewHolds.has(invoiceId);
-    if (event.status === "SETTLED" || event.status === "REVERSED") invoiceReviewHolds.add(invoiceId);
+    const alreadyHeld = existingCases.some(entry => entry.event.providerPaymentId !== paymentId);
+    if (event.status === "SETTLED" || event.status === "REVERSED" ||
+        existingCases.some(entry => entry.event.providerPaymentId === paymentId)) {
+      paymentReview.hold(invoiceId, initiatorId, event);
+    }
     if (event.status !== "FAILED" && invoices.get(invoiceId)?.revision !== attempt.invoiceRevision) {
-      invoiceReviewHolds.add(invoiceId);
+      paymentReview.hold(invoiceId, initiatorId, event);
       return { disposition: "REVIEW", reason: "INVOICE_CHANGED" };
     }
     if (event.status !== "FAILED" && latestAttempt.get(invoiceId) !== attempt) {
-      invoiceReviewHolds.add(invoiceId);
+      paymentReview.hold(invoiceId, initiatorId, event);
       return { disposition: "REVIEW", reason: "CHECKOUT_SUPERSEDED" };
     }
     if (event.status === "SETTLED" && alreadyHeld) {
@@ -185,7 +201,7 @@ export function createPaymentSandbox(fixtures: {
     const dueDate = invoiceDueDate.safeParse(invoice.dueDate);
     if (!dueDate.success) return { disposition: "DUE_DATE_REQUIRED" } as const;
     if (dueDate.data > fixtures.now().toISOString().slice(0, 10)) return { disposition: "NOT_DUE" } as const;
-    if (invoiceReviewHolds.has(invoiceId)) return { disposition: "INVOICE_IN_REVIEW" } as const;
+    if (paymentReview.listCases(invoiceId).length > 0) return { disposition: "INVOICE_IN_REVIEW" } as const;
     if (isInProgress(invoiceId)) return { disposition: "PAYMENT_IN_PROGRESS" } as const;
 
     const mandate = mandates.activeMandate(customerAccountId);
@@ -235,7 +251,7 @@ export function createPaymentSandbox(fixtures: {
         }
         const current = invoices.get(invoiceId);
         if (current?.revision !== prior.invoiceRevision || latestAttempt.get(invoiceId) !== prior ||
-            invoiceReviewHolds.has(invoiceId) || outcomes.has(prior.session.providerSessionId) || isExpired(prior)) {
+            paymentReview.listCases(invoiceId).length > 0 || outcomes.has(prior.session.providerSessionId) || isExpired(prior)) {
           throw new SandboxPaymentError("Checkout can no longer be opened. Refresh the invoice.");
         }
         return { ...prior.session, replayed: true };
@@ -249,7 +265,7 @@ export function createPaymentSandbox(fixtures: {
         throw new SandboxPaymentError("No supported invoice balance to collect.");
       }
 
-      if (invoiceReviewHolds.has(invoiceId)) throw new SandboxPaymentError("Invoice payment requires review.");
+      if (paymentReview.listCases(invoiceId).length > 0) throw new SandboxPaymentError("Invoice payment requires review.");
       if (isInProgress(invoiceId)) throw new SandboxPaymentError("Invoice already has a payment in progress.");
 
       const providerSessionId = randomUUID();
@@ -280,7 +296,7 @@ export function createPaymentSandbox(fixtures: {
       const previous = outcomes.get(sessionId);
       if (!previous && isExpired(checkout)) throw new SandboxPaymentError("Checkout session expired.");
       if (!previous && (invoices.get(checkout.invoiceId)?.revision !== checkout.invoiceRevision ||
-          invoiceReviewHolds.has(checkout.invoiceId))) {
+          paymentReview.listCases(checkout.invoiceId).length > 0)) {
         throw new SandboxPaymentError("Checkout can no longer be opened. Refresh the invoice.");
       }
 
@@ -339,5 +355,11 @@ export function createPaymentSandbox(fixtures: {
     };
   }
 
-  return { forActor, receiveSettlement, updateInvoice, runScheduledAutopay, receiveMandate: mandates.receiveMandate };
+  function forReviewer(actorId: string) {
+    const actor = actors.get(actorId);
+    if (!actor?.canReviewPayments || !actor.canReadBilling) throw new SandboxPaymentError("Payment review required.");
+    return paymentReview.forReviewer(actor);
+  }
+
+  return { forActor, forReviewer, receiveSettlement, updateInvoice, runScheduledAutopay, receiveMandate: mandates.receiveMandate };
 }

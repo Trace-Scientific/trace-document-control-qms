@@ -17,6 +17,12 @@ Run `npm run test:billing-sandbox` from the repository. The rehearsal runs in th
 - The runner can rehearse a scheduled attempt for an issued, payable invoice once its UTC due date arrives. The attempt requires a current active mandate and matches the configured sandbox currency and amount limit. It uses the current invoice balance.
 - Manual checkout and scheduled autopay share the same invoice reservation and settlement review. A scheduled attempt reserves the invoice while pending. A failed attempt allows manual checkout and does not trigger an automatic retry. A later job invocation returns the original attempt's status. Revocation prevents new attempts while previously initiated payments can still reach review.
 
+The sandbox review queue is scoped to the invoice account and requires the payment review grant and billing read access. The customer who initiated a manual checkout cannot resolve its case. The decision requires the exact provider event, current invoice revision, rationale and idempotency key. An exact retry returns the original decision and leaves the balance unchanged.
+
+The reviewer can apply a matching settlement against the remaining fixture balance, record a full reversal, or close a confirmed failed attempt with no balance change. A reversal restores only an amount the sandbox previously applied. A reversal before approval closes the case without creating a credit. Competing settlement cases, conflicting provider statuses and captured amounts above the remaining balance stay in review. Partial refunds and externally confirmed disputes require distinct workflows.
+
+Review evidence and balance updates are in memory. The rehearsal does not post to the commercial ledger, connect to QuickBooks, send notifications, or process payments.
+
 The test harness uses the payment and settlement input contracts and a synthetic checkout address. The test runner explicitly invokes the simulated job. The next integration milestone is an approved provider's hosted sandbox checkout, authenticated event handling, and test mandates.
 
 ## Required before activation

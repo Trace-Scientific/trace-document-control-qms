@@ -20,7 +20,9 @@ function fixtures() {
     consentVersion: policy,
     autopayLimits: { "customer-a": { currency: "USD", maxAmountCents: 15000 } },
     actors: [
-      { id: "payer-a", customerAccountId: "customer-a", canManagePayments: true, canReadBilling: true },
+      { id: "payer-a", customerAccountId: "customer-a", canManagePayments: true, canReadBilling: true, canReviewPayments: true },
+      { id: "reviewer-a", customerAccountId: "customer-a", canManagePayments: false, canReadBilling: true, canReviewPayments: true },
+      { id: "reviewer-b", customerAccountId: "customer-b", canManagePayments: false, canReadBilling: true, canReviewPayments: true },
       { id: "peer-a", customerAccountId: "customer-a", canManagePayments: true, canReadBilling: true },
       { id: "payer-b", customerAccountId: "customer-b", canManagePayments: true, canReadBilling: true },
       { id: "payment-only", customerAccountId: "customer-a", canManagePayments: true, canReadBilling: false },
@@ -361,6 +363,30 @@ describe("scheduled autopay rehearsal", () => {
     expect(sandbox.runScheduledAutopay(dueInvoice)).toMatchObject({ disposition: "ALREADY_ATTEMPTED", status: "SETTLED" });
   });
 
+  it("applies a scheduled settlement through the same review and keeps the one-attempt rule after reversal", () => {
+    const { sandbox, moveTimeTo, a } = enabledFixtures();
+    moveTimeTo("2026-12-20T00:00:00Z");
+    const scheduled = sandbox.runScheduledAutopay(dueInvoice);
+    if (scheduled.disposition !== "ATTEMPT_RECORDED") throw new Error("Missing scheduled attempt.");
+    const reviewer = sandbox.forReviewer("reviewer-a");
+    const event = { ...scheduled.expected, providerEventId: "autopay-settled", status: "SETTLED" };
+    sandbox.receiveSettlement(event);
+    const approval = {
+      invoiceId: invoiceA, providerPaymentId: event.providerPaymentId,
+      providerEventId: event.providerEventId, expectedInvoiceRevision: 1,
+      decision: "APPLY_SETTLEMENT", rationale: "Matched scheduled settlement", idempotencyKey: firstKey,
+    };
+    expect(reviewer.resolve(approval)).toMatchObject({ disposition: "RECORDED", record: { remainingBalanceCents: 0 } });
+
+    sandbox.receiveSettlement({ ...event, providerEventId: "autopay-reversal", status: "REVERSED" });
+    expect(reviewer.resolve({
+      ...approval, providerEventId: "autopay-reversal", expectedInvoiceRevision: 2,
+      decision: "RECORD_REVERSAL", rationale: "Matched scheduled reversal", idempotencyKey: secondKey,
+    })).toMatchObject({ disposition: "RECORDED", record: { remainingBalanceCents: 14520 } });
+    expect(sandbox.runScheduledAutopay(dueInvoice)).toMatchObject({ disposition: "ALREADY_ATTEMPTED", status: "REVERSED" });
+    expect(a.openCheckout({ invoiceId: invoiceA, idempotencyKey: thirdKey })).toMatchObject({ replayed: false });
+  });
+
   it("requires a scoped, payable invoice, a valid due date, and an active mandate", () => {
     const { a, sandbox } = fixtures();
     expect(sandbox.runScheduledAutopay({ ...dueInvoice, amountCents: 1 }).disposition).toBe("INVALID_REQUEST");
@@ -425,5 +451,126 @@ describe("scheduled autopay rehearsal", () => {
     const checkout = a.openCheckout({ invoiceId: invoiceA, idempotencyKey: firstKey });
     a.simulateCheckoutOutcome({ sessionId: checkout.providerSessionId, status: "SETTLED" });
     expect(sandbox.runScheduledAutopay(dueInvoice).disposition).toBe("INVOICE_IN_REVIEW");
+  });
+});
+
+describe("sandbox payment review and invoice balance", () => {
+  function reviewFixture() {
+    const { a, sandbox, moveTimeTo } = fixtures();
+    const checkout = a.openCheckout({ invoiceId: invoiceA, idempotencyKey: firstKey });
+    const providerPaymentId = checkout.providerSessionId;
+    const event = {
+      providerAccountId: "synthetic:customer-a", providerPaymentId, providerEventId: "settled",
+      requestId: firstKey, amountCents: 14520, currency: "USD", status: "SETTLED",
+    };
+    return {
+      a, sandbox, event, moveTimeTo, reviewer: sandbox.forReviewer("reviewer-a"),
+      approval: {
+        invoiceId: invoiceA, providerPaymentId, providerEventId: "settled", expectedInvoiceRevision: 0,
+        decision: "APPLY_SETTLEMENT", rationale: "Matched synthetic settlement", idempotencyKey: secondKey,
+      },
+    };
+  }
+
+  it("applies a settlement once, with account scope, independent review, and immutable evidence", () => {
+    const { a, sandbox, event, reviewer, approval } = reviewFixture();
+    sandbox.receiveSettlement(event);
+    expect(() => sandbox.forReviewer("peer-a")).toThrow("review required");
+    expect(sandbox.forReviewer("reviewer-b").queue(invoiceA)).toBeNull();
+    expect(sandbox.forReviewer("reviewer-b").resolve(approval).disposition).toBe("INVOICE_UNAVAILABLE");
+    expect(sandbox.forReviewer("payer-a").resolve(approval).disposition).toBe("INDEPENDENT_REVIEW_REQUIRED");
+    expect(reviewer.resolve({ ...approval, remainingBalanceCents: 1 }).disposition).toBe("INVALID_DECISION");
+    expect(reviewer.queue(invoiceA)).toMatchObject({
+      invoice: { remainingCents: 14520, revision: 0 },
+      open: [{ event: { status: "SETTLED" } }],
+      history: [],
+    });
+    expect(reviewer.resolve(approval)).toMatchObject({
+      disposition: "RECORDED", replayed: false,
+      record: { reviewerId: "reviewer-a", previousBalanceCents: 14520, remainingBalanceCents: 0 },
+    });
+    expect(reviewer.resolve(approval)).toMatchObject({ disposition: "RECORDED", replayed: true });
+    expect(reviewer.resolve({ ...approval, rationale: "Different rationale" }).disposition).toBe("KEY_CONFLICT");
+    expect(reviewer.resolve({ ...approval, idempotencyKey: thirdKey }).disposition).toBe("CASE_UNAVAILABLE");
+    const queue = reviewer.queue(invoiceA);
+    queue?.history.pop();
+    expect(reviewer.queue(invoiceA)).toMatchObject({
+      invoice: { remainingCents: 0, revision: 1 }, open: [], history: [{ reviewerId: "reviewer-a" }],
+    });
+    expect(() => a.openCheckout({ invoiceId: invoiceA, idempotencyKey: thirdKey })).toThrow("No supported invoice balance");
+  });
+
+  it("restores a posted payment on reversal and allows a fresh manual checkout", () => {
+    const { a, sandbox, event, reviewer, approval } = reviewFixture();
+    sandbox.receiveSettlement(event);
+    reviewer.resolve(approval);
+    const reversed = { ...event, providerEventId: "reversed", status: "REVERSED" };
+    expect(sandbox.receiveSettlement(reversed)).toMatchObject({ disposition: "REVIEW" });
+    const command = {
+      ...approval, decision: "RECORD_REVERSAL", idempotencyKey: thirdKey,
+      providerEventId: "reversed", expectedInvoiceRevision: 1, rationale: "Matched full reversal",
+    };
+    expect(reviewer.resolve(command)).toMatchObject({
+      disposition: "RECORDED",
+      record: { previousBalanceCents: 0, remainingBalanceCents: 14520 },
+    });
+    expect(reviewer.resolve(command)).toMatchObject({ disposition: "RECORDED", replayed: true });
+    expect(sandbox.receiveSettlement(reversed)).toMatchObject({ replayed: true });
+    expect(reviewer.queue(invoiceA)).toMatchObject({ invoice: { remainingCents: 14520 }, open: [] });
+    expect(a.openCheckout({ invoiceId: invoiceA, idempotencyKey: thirdKey })).toMatchObject({ replayed: false });
+  });
+
+  it("leaves the balance intact if the payment reverses before a reviewer applies it", () => {
+    const { sandbox, event, reviewer, approval } = reviewFixture();
+    sandbox.receiveSettlement(event);
+    sandbox.receiveSettlement({ ...event, providerEventId: "reversed", status: "REVERSED" });
+    expect(reviewer.resolve(approval).disposition).toBe("REVIEW_CHANGED");
+    expect(reviewer.resolve({ ...approval, decision: "RECORD_REVERSAL", providerEventId: "reversed" })).toMatchObject({
+      disposition: "RECORDED", record: { previousBalanceCents: 14520, remainingBalanceCents: 14520 },
+    });
+    expect(reviewer.queue(invoiceA)).toMatchObject({ invoice: { revision: 0 }, open: [] });
+  });
+
+  it("rejects a stale review and holds a captured amount that exceeds the adjusted balance", () => {
+    const { a, sandbox, event, reviewer, approval } = reviewFixture();
+    sandbox.receiveSettlement(event);
+    sandbox.updateInvoice(invoiceA, { remainingCents: 10000 });
+    expect(reviewer.resolve(approval).disposition).toBe("REVIEW_CHANGED");
+    expect(reviewer.resolve({ ...approval, expectedInvoiceRevision: 1 }).disposition).toBe("FOLLOW_UP_REQUIRED");
+    expect(reviewer.queue(invoiceA)).toMatchObject({ invoice: { remainingCents: 10000 }, history: [] });
+    expect(() => a.openCheckout({ invoiceId: invoiceA, idempotencyKey: thirdKey })).toThrow("requires review");
+  });
+
+  it("closes a failed attempt without a balance change when a superseded payment had entered review", () => {
+    const { sandbox, event, moveTimeTo, a, reviewer, approval } = reviewFixture();
+    moveTimeTo("2026-12-19T19:00:00Z");
+    a.openCheckout({ invoiceId: invoiceA, idempotencyKey: secondKey });
+    sandbox.receiveSettlement({ ...event, providerEventId: "pending", status: "PENDING" });
+    expect(reviewer.resolve({
+      ...approval, providerEventId: "pending", decision: "CLOSE_FAILED_ATTEMPT",
+    }).disposition).toBe("FOLLOW_UP_REQUIRED");
+    sandbox.receiveSettlement({ ...event, providerEventId: "failed", status: "FAILED" });
+    expect(reviewer.resolve({
+      ...approval, providerEventId: "failed", decision: "CLOSE_FAILED_ATTEMPT",
+    })).toMatchObject({ disposition: "RECORDED", record: { remainingBalanceCents: 14520 } });
+    expect(reviewer.queue(invoiceA)).toMatchObject({ open: [] });
+  });
+
+  it("does not clear competing settlement cases or apply a quarantined status conflict", () => {
+    const { sandbox, event, moveTimeTo, a, reviewer, approval } = reviewFixture();
+    moveTimeTo("2026-12-19T19:00:00Z");
+    const other = a.openCheckout({ invoiceId: invoiceA, idempotencyKey: secondKey });
+    sandbox.receiveSettlement(event);
+    sandbox.receiveSettlement({
+      ...event, providerPaymentId: other.providerSessionId, providerEventId: "other-settlement", requestId: secondKey,
+    });
+    expect(reviewer.resolve(approval).disposition).toBe("FOLLOW_UP_REQUIRED");
+    expect(reviewer.queue(invoiceA)?.open).toHaveLength(2);
+
+    const conflict = reviewFixture();
+    conflict.sandbox.receiveSettlement({ ...conflict.event, status: "FAILED", providerEventId: "failed" });
+    conflict.sandbox.receiveSettlement(conflict.event);
+    expect(conflict.reviewer.resolve(conflict.approval).disposition).toBe("FOLLOW_UP_REQUIRED");
+    expect(conflict.reviewer.queue(invoiceA)).toMatchObject({ open: [{ conflicting: true }], history: [] });
   });
 });
