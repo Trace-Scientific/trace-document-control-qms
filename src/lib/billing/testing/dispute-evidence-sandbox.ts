@@ -5,6 +5,7 @@ import {
   acknowledgeEscalation, applyEscalation, assignEscalation, describeEscalations, openEscalation, resolveEscalation,
   type Escalation,
 } from "./dispute-escalation-sandbox";
+import { reviewerWorkload, workloadFilters } from "./dispute-reviewer-workload";
 import { createDisputeReminderSandbox, type ReminderTarget } from "./dispute-reminder-sandbox";
 import { createDisputeSubmissionSandbox } from "./dispute-submission-sandbox";
 
@@ -30,7 +31,7 @@ const commandInput = z.discriminatedUnion("action", [
   }).strict(),
   z.object({
     ...commandFields, action: z.literal("REQUEST_FOLLOW_UP"),
-    dueDate: z.iso.date(), assigneeId: referenceId.optional(), note,
+    dueDate: z.iso.date(), assigneeId: referenceId.optional(), escalationId: z.string().uuid().optional(), note,
   }).strict(),
   z.object({
     ...commandFields, action: z.literal("ASSIGN_FOLLOW_UP"),
@@ -110,6 +111,7 @@ type Packet = {
 type FollowUp = {
   id: string;
   requestedBy: string;
+  escalationId?: string;
   assignmentKey: string;
   assigneeId?: string;
   dueDate: string;
@@ -336,6 +338,13 @@ export function createDisputeEvidenceSandbox(options: {
       } as const;
     }
 
+    function workload(input: unknown = {}) {
+      const parsed = workloadFilters.safeParse(input);
+      if (!parsed.success) return { disposition: "INVALID_FILTER" } as const;
+      const snapshot = buildReport({ view: "ALL", assignedToMe: false });
+      return { disposition: "REPORT", ...reviewerWorkload(snapshot.rows, snapshot.asOf, reviewer.id, parsed.data) } as const;
+    }
+
     function exportReport(kind: unknown, input: unknown = {}) {
       const parsedKind = exportKind.safeParse(kind);
       const parsedFilters = reconciliationFilters.safeParse(input);
@@ -379,9 +388,19 @@ export function createDisputeEvidenceSandbox(options: {
           };
           return "RECORDED";
         }
-        case "REQUEST_FOLLOW_UP":
-          if (command.dueDate < recordedAt.slice(0, 10)) return "DUE_DATE_PASSED";
-          if (command.assigneeId && !options.canAssignReviewer(command.assigneeId, reviewer.customerAccountId)) {
+        case "REQUEST_FOLLOW_UP": {
+          const today = recordedAt.slice(0, 10);
+          if (command.dueDate < today) return "DUE_DATE_PASSED";
+          const escalationId = command.escalationId?.toLowerCase();
+          const escalation = state.escalations.find(item => item.id === escalationId);
+          if (escalationId && (!escalation || escalation.resolvedAt || escalation.dueDate >= today)) {
+            return "OVERDUE_ESCALATION_UNAVAILABLE";
+          }
+          if (escalationId && state.followUps.some(task => task.escalationId === escalationId && !task.completedBy)) {
+            return "ESCALATION_FOLLOW_UP_ALREADY_OPEN";
+          }
+          const assigneeId = command.assigneeId ?? escalation?.assigneeId;
+          if (assigneeId && !options.canAssignReviewer(assigneeId, reviewer.customerAccountId)) {
             return "ASSIGNEE_UNAVAILABLE";
           }
           if (state.packet) {
@@ -391,11 +410,12 @@ export function createDisputeEvidenceSandbox(options: {
           if (state.closeout) state.reopenedAt = recordedAt;
           delete state.closeout;
           state.followUps.push({
-            id: command.idempotencyKey, requestedBy: reviewer.id, assigneeId: command.assigneeId,
+            id: command.idempotencyKey, requestedBy: reviewer.id, assigneeId, escalationId,
             assignmentKey: command.idempotencyKey,
             dueDate: command.dueDate, note: command.note,
           });
           return "RECORDED";
+        }
         case "ASSIGN_FOLLOW_UP": {
           const followUp = state.followUps.find(item => item.id === command.followUpId.toLowerCase() && !item.completedBy);
           if (!followUp) return "FOLLOW_UP_UNAVAILABLE";
@@ -485,6 +505,10 @@ export function createDisputeEvidenceSandbox(options: {
         entry.closeout = structuredClone(state.closeout);
       } else if (command.action === "ESCALATE_EXCEPTION" || command.action === "ASSIGN_ESCALATION" ||
                  command.action === "ACKNOWLEDGE_ESCALATION" || command.action === "RESOLVE_ESCALATION") {
+        if (command.action === "RESOLVE_ESCALATION" &&
+            state.followUps.some(task => task.escalationId === command.escalationId.toLowerCase() && !task.completedBy)) {
+          return { disposition: "ESCALATION_FOLLOW_UP_PENDING" } as const;
+        }
         const { closeout, submission, exceptions } = currentExceptions(context, command.disputeId, state, recordedAt.slice(0, 10));
         const result = applyEscalation(state.escalations, command, {
           currentExceptions: exceptions,
@@ -505,7 +529,7 @@ export function createDisputeEvidenceSandbox(options: {
       return { disposition: "RECORDED", replayed: false, entry: structuredClone(entry) } as const;
     }
 
-    return { read, record, report, overdueEscalations, exportReport, exportHistory, reminders: reminders.forReviewer(reviewer) };
+    return { read, record, report, overdueEscalations, workload, exportReport, exportHistory, reminders: reminders.forReviewer(reviewer) };
   }
 
   return { forReviewer, dispatch: submissions.dispatch, receiveStatus: submissions.receiveStatus, runReminders: reminders.run };

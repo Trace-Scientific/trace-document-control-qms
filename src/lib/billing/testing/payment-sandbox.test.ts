@@ -1791,3 +1791,117 @@ describe("sandbox escalation reminders and overdue follow-up", () => {
   });
 
 });
+
+describe("sandbox overdue follow-up and reviewer workload", () => {
+  function fixture() {
+    const { a, sandbox, moveTimeTo } = fixtures();
+    const payment = {
+      providerAccountId: "synthetic:customer-a", providerPaymentId: a.openCheckout({
+        invoiceId: invoiceA, idempotencyKey: firstKey,
+      }).providerSessionId, amountCents: 4000, currency: "USD", requestId: firstKey,
+    };
+    const dispute = { ...payment, providerDisputeId: "workload-dispute", providerEventId: "opened", status: "OPEN" };
+    sandbox.receiveDispute(dispute);
+    const reviewer = sandbox.forReviewer("reviewer-a").disputes;
+    const peer = sandbox.forReviewer("peer-reviewer-a").disputes;
+    const scope = { invoiceId: invoiceA, disputeId: dispute.providerDisputeId };
+    const escalation = {
+      ...scope, action: "ESCALATE_EXCEPTION", expectedVersion: 0, idempotencyKey: firstKey,
+      reason: "OUTCOME_PENDING", priority: "URGENT", assigneeId: "reviewer-a", dueDate: "2026-12-19",
+      note: "Confirm dispute outcome",
+    };
+    expect(reviewer.record(escalation).disposition).toBe("RECORDED");
+    const followUp = {
+      ...scope, action: "REQUEST_FOLLOW_UP", expectedVersion: 1, escalationId: firstKey,
+      idempotencyKey: secondKey, dueDate: "2026-12-20", note: "Check synthetic provider status",
+    };
+    return { sandbox, reviewer, peer, dispute, scope, followUp, moveTimeTo };
+  }
+
+  it("links one outstanding follow-up to an overdue escalation and shows it in the report and CSV", () => {
+    const { sandbox, reviewer, peer, followUp, moveTimeTo } = fixture();
+    expect(reviewer.record(followUp).disposition).toBe("OVERDUE_ESCALATION_UNAVAILABLE");
+    moveTimeTo("2026-12-20T00:00:00Z");
+    expect(reviewer.record({ ...followUp, escalationId: thirdKey }).disposition).toBe("OVERDUE_ESCALATION_UNAVAILABLE");
+    expect(reviewer.record({ ...followUp, assigneeId: "reviewer-b" }).disposition).toBe("ASSIGNEE_UNAVAILABLE");
+    expect(sandbox.forReviewer("reviewer-b").disputes.record(followUp).disposition).toBe("DISPUTE_UNAVAILABLE");
+    expect(reviewer.record(followUp)).toMatchObject({ disposition: "RECORDED", replayed: false });
+    expect(reviewer.record(followUp)).toMatchObject({ disposition: "RECORDED", replayed: true });
+    expect(peer.record({ ...followUp, expectedVersion: 2, idempotencyKey: thirdKey }).disposition)
+      .toBe("ESCALATION_FOLLOW_UP_ALREADY_OPEN");
+    expect(peer.overdueEscalations()).toMatchObject({
+      rows: [{ escalationId: firstKey, linkedFollowUps: [{ id: secondKey, assigneeId: "reviewer-a", dueDate: "2026-12-20" }] }],
+    });
+    const exported = reviewer.exportReport("OVERDUE_ESCALATIONS");
+    if (exported.disposition !== "EXPORTED") throw new Error("Missing escalation export.");
+    expect(exported.csv).toContain('"Open linked follow-ups"');
+    expect(exported.csv).not.toContain(followUp.note);
+  });
+
+  it("tracks actual owners, unassigned work, and overdue counts through a linked follow-up handoff", () => {
+    const { sandbox, reviewer, peer, scope, followUp, moveTimeTo } = fixture();
+    moveTimeTo("2026-12-20T00:00:00Z");
+    reviewer.record(followUp);
+    expect(peer.record({
+      ...scope, action: "REQUEST_FOLLOW_UP", expectedVersion: 2, idempotencyKey: thirdKey,
+      dueDate: "2026-12-21", note: "Unassigned fixture follow-up",
+    }).disposition).toBe("RECORDED");
+    expect(reviewer.workload({ scope: "MINE" })).toMatchObject({
+      reviewers: [{
+        reviewerId: "reviewer-a",
+        totals: { openEscalations: 1, openFollowUps: 1, overdue: 1, dueToday: 1, linkedFollowUps: 1 },
+      }],
+    });
+    expect(peer.workload({ scope: "MINE" })).toMatchObject({ reviewers: [] });
+
+    expect(reviewer.record({
+      ...scope, action: "ASSIGN_FOLLOW_UP", expectedVersion: 3, idempotencyKey: crypto.randomUUID(),
+      followUpId: secondKey, assigneeId: "peer-reviewer-a", note: "Transfer linked follow-up",
+    }).disposition).toBe("RECORDED");
+    moveTimeTo("2026-12-21T00:00:00Z");
+    expect(peer.workload({ scope: "MINE", kind: "FOLLOW_UP", overdueOnly: true })).toMatchObject({
+      reviewers: [{
+        reviewerId: "peer-reviewer-a", totals: { overdue: 1, linkedFollowUps: 1 },
+        items: [{ id: secondKey, escalationId: firstKey }],
+      }],
+    });
+    expect(peer.workload()).toMatchObject({
+      reviewers: [
+        { reviewerId: null, totals: { openFollowUps: 1, dueToday: 1 } },
+        { reviewerId: "peer-reviewer-a", totals: { openFollowUps: 1, openEscalations: 0 } },
+        { reviewerId: "reviewer-a", totals: { openFollowUps: 0, openEscalations: 1, overdue: 1 } },
+      ],
+    });
+    expect(sandbox.forReviewer("reviewer-b").disputes.workload()).toMatchObject({ reviewers: [] });
+    expect(peer.workload({ customerAccountId: "customer-b" }).disposition).toBe("INVALID_FILTER");
+    expect(reviewer.overdueEscalations()).toMatchObject({
+      rows: [{ assigneeId: "reviewer-a", linkedFollowUps: [{ assigneeId: "peer-reviewer-a", status: "OVERDUE" }] }],
+    });
+  });
+
+  it("requires linked work to be completed before resolving the escalation and removes completed work from workload", () => {
+    const { sandbox, reviewer, peer, dispute, scope, followUp, moveTimeTo } = fixture();
+    moveTimeTo("2026-12-20T00:00:00Z");
+    reviewer.record(followUp);
+    expect(reviewer.record({
+      ...scope, action: "ACKNOWLEDGE_ESCALATION", expectedVersion: 2, idempotencyKey: thirdKey,
+      escalationId: firstKey, note: "Acknowledged outcome delay",
+    }).disposition).toBe("RECORDED");
+    sandbox.receiveDispute({ ...dispute, providerEventId: "won", status: "WON" });
+    const resolve = {
+      ...scope, action: "RESOLVE_ESCALATION", expectedVersion: 3, idempotencyKey: crypto.randomUUID(),
+      escalationId: firstKey, note: "Confirmed the synthetic outcome and completed follow-up",
+    };
+    expect(peer.record(resolve).disposition).toBe("ESCALATION_FOLLOW_UP_PENDING");
+    expect(reviewer.record({
+      ...scope, action: "COMPLETE_FOLLOW_UP", expectedVersion: 3, idempotencyKey: crypto.randomUUID(),
+      followUpId: secondKey, note: "Verified the fixture",
+    }).disposition).toBe("RECORDED");
+    expect(peer.record({ ...resolve, expectedVersion: 4 }).disposition).toBe("RECORDED");
+    expect(reviewer.workload()).toMatchObject({ reviewers: [] });
+    expect(reviewer.read(invoiceA, scope.disputeId)).toMatchObject({
+      followUps: [{ escalationId: firstKey, status: "COMPLETED" }],
+      escalations: [{ status: "RESOLVED" }],
+    });
+  });
+});

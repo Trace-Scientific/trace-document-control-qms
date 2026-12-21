@@ -47,7 +47,7 @@ type ReportRow = {
   exceptionAge: ReturnType<typeof exceptionAge> | null;
   escalations: readonly ReportEscalation[];
   followUps: readonly {
-    id: string; assigneeId?: string; dueDate: string; status: string; daysOverdue: number | null;
+    id: string; assigneeId?: string; dueDate: string; status: string; daysOverdue: number | null; escalationId?: string;
   }[];
 };
 
@@ -118,6 +118,8 @@ export function overdueEscalationReport(snapshot: { asOf: string; rows: readonly
       invoiceId: row.invoiceId, disputeId: row.disputeId, escalationId: item.id,
       reason: item.reason, priority: item.priority, status: item.status, assigneeId: item.assigneeId,
       dueDate: item.dueDate, daysOverdue: elapsedUtcDays(item.dueDate, snapshot.asOf), reminder: item.reminder,
+      linkedFollowUps: row.followUps.filter(task => task.escalationId === item.id)
+        .map(task => ({ id: task.id, assigneeId: task.assigneeId, dueDate: task.dueDate, status: task.status })),
     }))).sort((a, b) => Number(b.priority === "URGENT") - Number(a.priority === "URGENT") ||
       b.daysOverdue - a.daysOverdue || a.invoiceId.localeCompare(b.invoiceId) || a.escalationId.localeCompare(b.escalationId));
 
@@ -163,14 +165,14 @@ export function renderReconciliationExport(kind: z.infer<typeof exportKind>, sna
     const rows = overdue.rows.map(row => [
       snapshot.asOf, row.invoiceId, row.disputeId, row.escalationId, row.reason, row.priority, row.status,
       row.assigneeId, row.dueDate, row.daysOverdue, row.reminder?.createdAt,
-      row.reminder?.stage, row.reminder?.acknowledgedAt, row.reminder?.count ?? 0,
+      row.reminder?.stage, row.reminder?.acknowledgedAt, row.reminder?.count ?? 0, row.linkedFollowUps.length,
     ]);
     return {
       rowCount: rows.length,
       csv: financialCsv([[
         "As of UTC", "Invoice ID", "Dispute ID", "Escalation ID", "Reason", "Priority", "Escalation status",
         "Assigned reviewer", "Due date UTC", "Days overdue", "Latest reminder UTC",
-        "Latest reminder stage", "Reminder acknowledged UTC", "Reminder count",
+        "Latest reminder stage", "Reminder acknowledged UTC", "Reminder count", "Open linked follow-ups",
       ], ...rows]),
     };
   }

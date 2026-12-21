@@ -75,6 +75,12 @@ Reviewers can page through their own reminder history and filter by invoice, dis
 
 A separate overdue escalation report lists one row per open overdue escalation. Urgent items appear first, followed by the longest overdue within each priority. The report shows the current owner, deadline, days overdue, escalation acknowledgment, and latest reminder for the current assignment. Counts distinguish escalations waiting for acknowledgment from unread or missing reminders. The overdue escalation CSV uses the same filters and records an account-scoped export receipt. All history and report data stays in the synthetic sandbox.
 
+### Linked follow-up and reviewer workload
+
+Reviewers can link one open follow-up to an active overdue escalation. The task defaults to the escalation owner and can be handed to another eligible reviewer on the same account. A handoff changes the task assignment without changing the escalation owner. The linked task appears in the overdue report, and the export includes its open count. A reviewer must complete the task before the escalation can be resolved. Completed entries remain in the dispute history.
+
+The account-scoped workload snapshot groups open escalations and follow-ups by current reviewer, with a separate unassigned group. Counts show work due today, overdue, urgent, awaiting escalation acknowledgment, and linked to an escalation. Reviewers can filter to their own work, one item type, or overdue items. Each task and escalation counts once as its own work item. The snapshot and linked follow-up actions leave invoice balances unchanged.
+
 Review evidence and balance updates are in memory. The rehearsal does not post to the commercial ledger, connect to QuickBooks, send notifications, or process payments.
 
 The test harness uses the payment and settlement input contracts and a synthetic checkout address. The test runner explicitly invokes the simulated job. The next integration milestone is an approved provider's hosted sandbox checkout, authenticated event handling, and test mandates.
