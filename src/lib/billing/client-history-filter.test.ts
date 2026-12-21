@@ -53,8 +53,13 @@ describe("customer history filters",()=>{
  it("accepts a currency and a supported invoice aging range", () =>
    expect(historyInput.parse({ currency: "EUR", agingBucket: "DAYS_31_60" }))
      .toEqual({ currency: "EUR", agingBucket: "DAYS_31_60", kind: "INVOICES", page: 1 }));
+ it("keeps the aging filter when no currency is selected, including for CSV exports", () => {
+   const filter = { kind: "INVOICES", agingBucket: "DAYS_31_60", sort: "DUE_ASC" };
+   expect(historyInput.parse(filter)).toEqual({ ...filter, page: 1 });
+   expect(historyExportInput.parse(filter)).toEqual(filter);
+ });
  it.each([
-   { agingBucket: "CURRENT" }, { currency: "usd", agingBucket: "CURRENT" },
+   { currency: "usd", agingBucket: "CURRENT" },
    { currency: "USD", agingBucket: "invalid" }, { kind: "CREDITS", currency: "USD", agingBucket: "CURRENT" },
  ])("rejects an invalid aging filter %o", input => expect(historyInput.safeParse(input).success).toBe(false));
  it.each([{status:"UNKNOWN"},{kind:"PAYMENTS",status:"PAID"},{number:"1 OR 1=1"},{customerAccountId:"other"}])("rejects invalid filters %o",input=>expect(historyInput.safeParse(input).success).toBe(false));
