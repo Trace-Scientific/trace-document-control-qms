@@ -2809,6 +2809,8 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(await invoiceRows("EUR", "DAYS_1_30")).toEqual([]);
     expect(await invoiceRows("USD", "DAYS_31_60")).toEqual([]);
     expect(await invoiceRows("EUR", "DAYS_31_60", other.customerAccountId)).toEqual([]);
+    expect(await historyRows("agingBucket=DAYS_31_60")).toMatchObject([{ id: eur, remainingCents: "20000" }]);
+    expect(await historyRows("agingBucket=DAYS_31_60", other.customerAccountId)).toEqual([]);
     expect(await historyRows("currency=EUR&status=OVERDUE")).toMatchObject([{ id: eur, remainingCents: "20000" }]);
     expect(await historyRows("currency=USD&status=OVERDUE")).toEqual([]);
     expect(await historyRows("currency=EUR&status=OVERDUE", other.customerAccountId)).toEqual([]);
@@ -2871,7 +2873,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(await historyRows("kind=PAYMENTS&status=RECORDED")).toEqual([]);
     expect(await historyRows("kind=CREDITS&status=RECORDED")).toEqual([]);
     expect(await historyRows("kind=PAYMENTS&status=REVERSED", other.customerAccountId)).toEqual([]);
-    const overdueCsv = await exportBillingHistory(req("/history/export?currency=EUR&status=OVERDUE&agingBucket=DAYS_31_60", customerAccountId));
+    const overdueCsv = await exportBillingHistory(req("/history/export?status=OVERDUE&agingBucket=DAYS_31_60", customerAccountId));
     expect(overdueCsv.status).toBe(200);
     const overdueExport = await overdueCsv.text();
     expect(overdueExport.trimEnd().split("\r\n")).toHaveLength(2);

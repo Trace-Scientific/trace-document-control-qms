@@ -39,7 +39,7 @@ const transactionTypes = [
 ] as const;
 type Kind = typeof transactionTypes[number][0];
 const activityStatuses = [["RECORDED", "Recorded"], ["REVERSED", "Reversed"]] as const;
-type HistoryScope = { currency: string; agingBucket?: ClientAgingBucket };
+type HistoryScope = { currency?: string; agingBucket?: ClientAgingBucket };
 type HistoryDates = { basis: "transaction" | "due"; start: string; end: string };
 const emptyDates: HistoryDates = { basis: "transaction", start: "", end: "" };
 type InvoiceSort = "" | "DUE_ASC";
@@ -71,7 +71,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
  const [opened, setOpened] = useState<BillingSection[]>(initialInvoice ? [] : [initialSection]);
  const [paymentSettingsOpened, setPaymentSettingsOpened] = useState(false);
  const historyOpened = canRead && opened.includes("history");
- const loadOverview = canRead && (!initialInvoice || opened.includes("overview"));
+ const loadOverview = canRead && (!initialInvoice || historyOpened || opened.includes("overview") || opened.includes("statements"));
 
  function showSection(next: BillingSection) {
    setSection(next);
@@ -80,6 +80,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
  const [balances,setBalances]=useState<Balance[]|null>(null);
  const [balancesObservedAt, setBalancesObservedAt] = useState("");
  const [agingReportCurrency, setAgingReportCurrency] = useState("");
+ const [overviewAgingBucket, setOverviewAgingBucket] = useState<ClientAgingBucket | "">("");
  const [historyCurrencies, setHistoryCurrencies] = useState<string[]>([]);
  const [overviewError,setOverviewError]=useState("");
  const [overviewRefresh,setOverviewRefresh]=useState(0);
@@ -131,7 +132,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
  else if (number) params.set("number", number);
  if (dates.start) params.set(dates.basis === "due" ? "dueStart" : "start", dates.start);
  if (dates.end) params.set(dates.basis === "due" ? "dueEnd" : "end", dates.end);
- if (historyScope) params.set("currency", historyScope.currency);
+ if (historyScope?.currency) params.set("currency", historyScope.currency);
  if (status) params.set("status", status);
  if (kind === "INVOICES") {
    if (invoiceSort) params.set("sort", invoiceSort);
@@ -228,7 +229,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
    setHistoryError("");
    if (nextKind !== kind) {
      if (kind === "INVOICES" || nextKind === "INVOICES") setStatus("");
-     if (historyScope?.agingBucket) setHistoryScope({ currency: historyScope.currency });
+     if (historyScope?.agingBucket) setHistoryScope(historyScope.currency ? { currency: historyScope.currency } : null);
      if (nextKind !== "INVOICES") {
        setInvoiceSort("");
        if (dates.basis === "due") {
@@ -312,6 +313,13 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
    }
    openOverviewInvoices(trigger, options);
  }
+ function updateHistoryScope(currency: string, agingBucket?: ClientAgingBucket) {
+   if (currency === (historyScope?.currency ?? "") && agingBucket === historyScope?.agingBucket) return;
+   setHistoryScope(currency || agingBucket ? { currency: currency || undefined, agingBucket } : null);
+   setHistory(null);
+   setHistoryError("");
+   setPage(1);
+ }
  function backToOverview() {
    returnFocus.current = overviewOrigin;
    setOverviewOrigin(null);
@@ -333,6 +341,9 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
          : activeStatus && !isInvoiceHistory ? `No ${activeStatus.toLowerCase()} ${transactionLabel} match.`
            : `No ${transactionLabel} on this page.`;
  const agingLabel = clientAgingBuckets.find(bucket => bucket.key === historyScope?.agingBucket)?.label;
+ const crossCurrencyAges = balances ? clientAgingBuckets.filter(({ amount }) =>
+   balances.filter(balance => Number(balance[amount]) > 0).length > 1) : [];
+ const selectedOverviewAge = crossCurrencyAges.find(bucket => bucket.key === overviewAgingBucket) ?? crossCurrencyAges[0];
  const dueDatesApplied = dates.basis === "due";
  const dateLabel = dates.start && dates.end ? `${dueDatesApplied ? "Due " : ""}${dates.start} to ${dates.end} (UTC)`
    : dates.start ? `${dueDatesApplied ? "Due from" : "From"} ${dates.start} (UTC)`
@@ -387,6 +398,20 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
       {balances && collectionShortcuts.filter(([amount]) => balances.filter(balance => Number(balance[amount]) > 0).length > 1)
         .map(([, label, shortcut]) => <button type="button" key={shortcut}
           onClick={event => showCollections(event.currentTarget, shortcut)}>{label}</button>)}
+      {selectedOverviewAge && <details className="workspace-disclosure">
+        <summary>Balance by age across currencies</summary>
+        <div className="workspace-disclosure-content">
+          <label>Age range <select value={selectedOverviewAge.key} onChange={event => {
+            const bucket = crossCurrencyAges.find(item => item.key === event.target.value);
+            setOverviewAgingBucket(bucket?.key ?? "");
+          }}>
+            {crossCurrencyAges.map(bucket => <option key={bucket.key} value={bucket.key}>{bucket.label}</option>)}
+          </select></label>
+          <button type="button" onClick={event => openOverviewInvoices(event.currentTarget, {
+            scope: { agingBucket: selectedOverviewAge.key }, sort: "DUE_ASC",
+          })}>View invoices across currencies</button>
+        </div>
+      </details>}
       {balances && balancesObservedAt && <p>Balances retrieved <time dateTime={balancesObservedAt}>
         {new Date(balancesObservedAt).toLocaleString(undefined, { timeZone: "UTC" })} UTC
       </time>.</p>}
@@ -507,20 +532,21 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
           }}>Clear filters</button>}
         </form>
         <details className="workspace-disclosure">
-          <summary>Filters{historyScope ? ` · ${historyScope.currency}` : overviewOrigin && " · All currencies"}{activeStatus && ` · ${activeStatus}`}{dateLabel && ` · ${dateLabel}`}{invoiceSort && " · Soonest due"}</summary>
+          <summary>Filters{historyScope?.currency ? ` · ${historyScope.currency}` : (overviewOrigin || agingLabel) && " · All currencies"}{agingLabel && ` · ${agingLabel}`}{activeStatus && ` · ${activeStatus}`}{dateLabel && ` · ${dateLabel}`}{invoiceSort && " · Soonest due"}</summary>
           <div className="workspace-disclosure-content">
-            {(historyCurrencies.length > 0 || historyScope) && <label>Currency <select value={historyScope?.currency ?? ""} onChange={event => {
-              const currency = event.target.value;
-              if (currency === (historyScope?.currency ?? "")) return;
-              setHistoryScope(currency ? { currency } : null);
-              setHistory(null);
-              setHistoryError("");
-              setPage(1);
-            }}>
+            {(historyCurrencies.length > 0 || historyScope?.currency) && <label>Currency <select value={historyScope?.currency ?? ""}
+              onChange={event => updateHistoryScope(event.target.value, historyScope?.agingBucket)}>
               <option value="">All currencies</option>
-              {historyScope && !historyCurrencies.includes(historyScope.currency) &&
+              {historyScope?.currency && !historyCurrencies.includes(historyScope.currency) &&
                 <option value={historyScope.currency}>{historyScope.currency}</option>}
               {historyCurrencies.map(currency => <option value={currency} key={currency}>{currency}</option>)}
+            </select></label>}
+            {isInvoiceHistory && <label>Outstanding invoice age <select value={historyScope?.agingBucket ?? ""} onChange={event => {
+              const bucket = clientAgingBuckets.find(item => item.key === event.target.value);
+              updateHistoryScope(historyScope?.currency ?? "", bucket?.key);
+            }}>
+              <option value="">All ages</option>
+              {clientAgingBuckets.map(bucket => <option key={bucket.key} value={bucket.key}>{bucket.label}</option>)}
             </select></label>}
             <label>{isInvoiceHistory ? "Invoice status" : "Transaction status"} <select value={status} onChange={event => {
               setHistory(null);
