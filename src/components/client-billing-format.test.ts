@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { invoicePaymentReference, type ClientInvoicePaymentSnapshot } from "./client-billing-format";
+import { billingSupportLink, billingSupportSubject, invoicePaymentReference, type ClientInvoicePaymentSnapshot } from "./client-billing-format";
 
 const invoice: ClientInvoicePaymentSnapshot = {
   invoiceNumber: "INV-001",
@@ -24,5 +24,21 @@ describe("invoice payment reference", () => {
 
   it("omits a payment reference for voided invoices", () => {
     expect(invoicePaymentReference({ ...invoice, status: "VOIDED" })).toBeNull();
+  });
+});
+
+describe("subscription support links", () => {
+  it.each([
+    ["subscription-capacity", "Question about subscription capacity"],
+    ["subscription-renewal", "Question about subscription renewal"],
+  ] as const)("opens a Billing request for %s without including account data", (topic, subject) => {
+    const url = new URL(billingSupportLink(topic), "https://trace.example");
+    expect(Object.fromEntries(url.searchParams)).toEqual({ context: "billing", tab: "support", topic });
+    expect(billingSupportSubject(topic, null)).toBe(subject);
+  });
+
+  it("ignores unknown topics and invoice questions without a reference", () => {
+    expect(billingSupportSubject("constructor", null)).toBe("");
+    expect(billingSupportSubject("invoice-question", null)).toBe("");
   });
 });

@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import type { NextRequest } from "next/server";
 import { withClientBillingScope } from "./client-authorization";
 import { readCustomerModuleEntitlements } from "../platform/customer-module-entitlements";
@@ -10,7 +11,13 @@ type SubscriptionView={
  contractedModules:Array<{key:string;name:string}>;
 };
 export async function getClientSubscription(request:NextRequest){
- return withClientBillingScope(request,"billing.read",async(tx,scope)=>{
+ return withClientBillingScope(request, "billing.read", readClientSubscription);
+}
+
+export async function readClientSubscription(tx: Prisma.TransactionClient, scope: {
+ customerAccountId: string;
+ organizationId: string;
+}) {
  const at=new Date();
  const subscriptions=await tx.$queryRaw<SubscriptionView[]>`
  SELECT s."id",p."name" AS "planName",s."status"::text AS status,s."startsAt",s."endsAt",
@@ -74,5 +81,4 @@ export async function getClientSubscription(request:NextRequest){
  renewalDate:successor.length===1?successor[0].startsAt:successor.length===0?account[0]?.renewalAt??null:null,
  renewalDateSource:successor.length===1?"SUCCESSOR_CONTRACT":successor.length===0&&account[0]?.renewalAt?"CUSTOMER_ACCOUNT":null,scheduleComplete:schedule.complete},
  usage,effectiveModules,amendments,availability:"CURRENT_CONTRACT",observedAt:at.toISOString()};
- });
 }

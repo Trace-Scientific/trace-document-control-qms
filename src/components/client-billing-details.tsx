@@ -42,6 +42,8 @@ export function ClientSubscriptionPanel() {
   const effectiveByKey = new Map(effectiveModules.map(module => [module.key, module]));
   const modulesByKey = new Map([...contractedByKey, ...effectiveByKey]);
   const modules = [...modulesByKey.values()].sort((first, second) => first.name.localeCompare(second.name));
+  const snapshotDownload = "/api/billing/download?kind=subscription";
+  const pendingAmendments = amendments.filter(amendment => !amendment.activatedAt && !amendment.cancelledAt).length;
   const renewal = renewalWarning(subscription?.renewalDate ?? null, data.observedAt);
   const capacity = [
     { label: "Full-user seats", used: usage.occupiedFullUsers, allowance: subscription?.includedFullUsers ?? null },
@@ -52,19 +54,20 @@ export function ClientSubscriptionPanel() {
   return <section>
     <h2>Subscription and capacity</h2>
     <button type="button" onClick={refresh}>Refresh subscription</button>
-    <p>Observed {new Date(data.observedAt).toLocaleString()}</p>
+    <p>Observed <time dateTime={data.observedAt}>{new Date(data.observedAt).toLocaleString(undefined, { timeZone: "UTC" })} UTC</time>.</p>
     {subscription ? <>
       <h3>{subscription.planName}</h3>
       <dl>
         <div><dt>Status</dt><dd>{subscription.status === "ACTIVE" ? "Active" : subscription.status === "SUSPENDED" ? "Suspended" : subscription.status}</dd></div>
-        <div><dt>Next scheduled billing</dt><dd>{date(subscription.nextScheduledBillingDate)}</dd></div>
-        <div><dt>Renewal date</dt><dd>{date(subscription.renewalDate)}
+        <div><dt>Next scheduled billing (UTC)</dt><dd>{date(subscription.nextScheduledBillingDate)}</dd></div>
+        <div><dt>Renewal date (UTC)</dt><dd>{date(subscription.renewalDate)}
           {subscription.renewalDateSource === "CUSTOMER_ACCOUNT" && " (account date)"}
           {subscription.renewalDateSource === "SUCCESSOR_CONTRACT" && " (successor contract)"}
         </dd></div>
       </dl>
       {renewal === "DUE_SOON" && <p role="status">Recorded renewal date is within 30 days.</p>}
       {renewal === "PAST" && <p role="status">Recorded renewal date has passed. Review contract status.</p>}
+      <p><a href={billingSupportLink("subscription-renewal")}>Ask about renewal</a></p>
     </> : <p>{data.availability === "AMBIGUOUS" ? "Contract information requires review." : "No current contract recorded."}</p>}
     <div className="table-wrap">
       <table>
@@ -82,6 +85,15 @@ export function ClientSubscriptionPanel() {
       </table>
     </div>
     {usage.unclassifiedUsers > 0 && <p role="status">Unclassified users count toward full-user capacity until classified.</p>}
+    <p><a href={billingSupportLink("subscription-capacity")}>Ask about capacity</a></p>
+    <details className="workspace-disclosure">
+      <summary>Download subscription and capacity snapshot</summary>
+      <div className="workspace-disclosure-content">
+        <p>Downloads use the contract and usage recorded at download time.</p>
+        <p><a href={snapshotDownload}>CSV</a> · <a href={snapshotDownload + "&format=print"}>Print</a> ·
+          {" "}<a href={snapshotDownload + "&format=pdf"}>PDF</a></p>
+      </div>
+    </details>
 
     {subscription && <details className="workspace-disclosure">
       <summary>Contract terms</summary>
@@ -133,7 +145,7 @@ export function ClientSubscriptionPanel() {
       </div>
     </details>
     {amendments.length > 0 && <details className="workspace-disclosure">
-      <summary>Approved amendments ({amendments.length})</summary>
+      <summary>Approved amendments ({amendments.length}){pendingAmendments > 0 && ` · ${pendingAmendments} awaiting activation`}</summary>
       <div className="workspace-disclosure-content">
         <p>Capacity and recurring charges change on activation.</p>
         <div className="table-wrap"><table>

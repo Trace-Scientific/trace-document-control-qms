@@ -2,6 +2,8 @@ import type { Prisma } from "@prisma/client";
 import { NextResponse, type NextRequest } from "next/server";
 import { z, ZodError } from "zod";
 import { documentInput, formatFinancialDocument, readClientFinancialDocument } from "@/lib/billing/client-financial-document";
+import { formatClientSubscriptionSnapshot } from "@/lib/billing/client-subscription-snapshot";
+import { readClientSubscription } from "@/lib/billing/client-subscription";
 import { readClientBillingOverview } from "@/lib/billing/client-overview";
 import { formatBillingStatement, readClientBillingStatement, statementInput, StatementExportLimitExceeded } from "@/lib/billing/client-statement";
 import { financialDownload } from "@/lib/billing/financial-download";
@@ -16,6 +18,7 @@ const inputSchema = z.discriminatedUnion("kind", [
   documentInput.extend({ kind: z.literal("invoice") }),
   documentInput.extend({ kind: z.literal("receipt") }),
   documentInput.extend({ kind: z.literal("credit") }),
+  z.object({ kind: z.literal("subscription") }).strict(),
   z.object({ kind: z.literal("aging"), currency: z.string().regex(/^[A-Z]{3}$/).optional() }).strict(),
   z.object({
     kind: z.literal("statement"), start: z.string(), end: z.string(),
@@ -68,6 +71,13 @@ export async function GET(request: NextRequest) {
             row.days91to120Cents, row.over120Cents, row.outstandingCents,
           ]),
         ], { observedAt: data.observedAt, ...(currency ? { currency } : {}) });
+      }
+
+      if (input.kind === "subscription") {
+        const snapshot = await readClientSubscription(tx, actor);
+        return exportDocument("trace-qms-subscription-capacity.csv", formatClientSubscriptionSnapshot(snapshot), {
+          observedAt: snapshot.observedAt,
+        });
       }
 
       const { start, end, scope } = input;

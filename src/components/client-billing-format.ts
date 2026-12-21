@@ -5,6 +5,8 @@ import { formatReceivablesAmount } from "@/lib/platform/receivables-aging";
 const billingSupportSubjects = {
   "invoice-question": "Question about an invoice",
   "payment-instructions": "Request for payment instructions",
+  "subscription-capacity": "Question about subscription capacity",
+  "subscription-renewal": "Question about subscription renewal",
 } as const;
 type BillingSupportTopic = keyof typeof billingSupportSubjects;
 
@@ -19,9 +21,8 @@ export function billingSupportLink(topic: BillingSupportTopic, invoiceId?: strin
 }
 
 export function billingSupportSubject(topic: string | null, invoiceId: string | null) {
-  if (topic === "invoice-question" && invoiceId) return billingSupportSubjects[topic];
-  if (topic === "payment-instructions") return billingSupportSubjects[topic];
-  return "";
+  if (!topic || !Object.hasOwn(billingSupportSubjects, topic) || (topic === "invoice-question" && !invoiceId)) return "";
+  return billingSupportSubjects[topic as BillingSupportTopic];
 }
 
 export type ClientInvoicePaymentSnapshot = Pick<ClientInvoiceHistoryRow, "invoiceNumber" | "currency" | "remainingCents" | "status"> & {
