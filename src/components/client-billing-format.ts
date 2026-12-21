@@ -1,4 +1,6 @@
 import { invoiceDueWindowDays } from "@/lib/billing/client-aging-buckets";
+import type { ClientInvoiceHistoryRow } from "@/lib/billing/client-history";
+import { formatReceivablesAmount } from "@/lib/platform/receivables-aging";
 
 const billingSupportSubjects = {
   "invoice-question": "Question about an invoice",
@@ -16,6 +18,21 @@ export function billingSupportSubject(topic: string | null, invoiceId: string | 
   if (topic === "invoice-question" && invoiceId) return billingSupportSubjects[topic];
   if (topic === "payment-instructions") return billingSupportSubjects[topic];
   return "";
+}
+
+export type ClientInvoicePaymentSnapshot = Pick<ClientInvoiceHistoryRow, "invoiceNumber" | "currency" | "remainingCents" | "status"> & {
+  dueAt: string;
+};
+
+export function invoicePaymentReference(invoice: ClientInvoicePaymentSnapshot) {
+  if (invoice.status !== "ISSUED" || !/^[0-9]+$/.test(invoice.remainingCents) || BigInt(invoice.remainingCents) === 0n) return null;
+  const balance = `${invoice.currency} ${formatReceivablesAmount(invoice.remainingCents)}`;
+  const due = date(invoice.dueAt);
+  return {
+    balance,
+    due,
+    text: `Invoice: ${invoice.invoiceNumber}\nBalance due: ${balance}\nDue date (UTC): ${due}`,
+  };
 }
 
 export const invoiceStatuses = [
