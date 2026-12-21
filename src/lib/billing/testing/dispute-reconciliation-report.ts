@@ -19,6 +19,7 @@ export function exceptionAge(start: string, asOf: string) {
 export const reconciliationFilters = z.object({
   view: z.enum(["ALL", "EXCEPTIONS", "READY", "RECONCILED"]).default("ALL"),
   assignedToMe: z.boolean().default(false),
+  escalatedOnly: z.boolean().optional(),
   agingBucket: agingBucket.optional(),
 }).strict();
 
@@ -31,6 +32,7 @@ type ReportRow = {
   status: string;
   exceptions: readonly string[];
   exceptionAge: ReturnType<typeof exceptionAge> | null;
+  escalations: readonly { assigneeId: string; priority: "STANDARD" | "URGENT"; overdue: boolean }[];
   followUps: readonly {
     id: string; assigneeId?: string; dueDate: string; status: string; daysOverdue: number | null;
   }[];
@@ -43,9 +45,10 @@ export function summarizeReconciliation<T extends ReportRow>(
 ) {
   const rows = entries.filter(row => {
     if (filters.agingBucket && row.exceptionAge?.bucket !== filters.agingBucket) return false;
-    if (filters.assignedToMe && !row.followUps.some(task => task.assigneeId === reviewerId && task.status !== "COMPLETED")) {
-      return false;
-    }
+    if (filters.escalatedOnly && !row.escalations.length) return false;
+    if (filters.assignedToMe &&
+        !row.followUps.some(task => task.assigneeId === reviewerId && task.status !== "COMPLETED") &&
+        !row.escalations.some(item => item.assigneeId === reviewerId)) return false;
     switch (filters.view) {
       case "EXCEPTIONS": return row.exceptions.length > 0;
       case "READY": return row.status === "READY_FOR_CLOSEOUT";
@@ -61,12 +64,20 @@ export function summarizeReconciliation<T extends ReportRow>(
   const currencyTotals = new Map<string, { disputed: bigint; reconciled: bigint }>();
   let reconciledCount = 0;
   let overdueCount = 0;
+  let openEscalations = 0;
+  let urgentEscalations = 0;
+  let overdueEscalations = 0;
 
   for (const row of rows) {
     countByStatus[row.status] = (countByStatus[row.status] ?? 0) + 1;
     if (row.exceptionAge) countByAging[row.exceptionAge.bucket]++;
     for (const exception of row.exceptions) countByException[exception] = (countByException[exception] ?? 0) + 1;
     for (const task of row.followUps) if (task.status === "OVERDUE") overdueCount++;
+    for (const escalation of row.escalations) {
+      openEscalations++;
+      if (escalation.priority === "URGENT") urgentEscalations++;
+      if (escalation.overdue) overdueEscalations++;
+    }
     if (row.status === "RECONCILED") reconciledCount++;
     const amounts = currencyTotals.get(row.currency) ?? { disputed: 0n, reconciled: 0n };
     amounts.disputed += BigInt(row.disputedCents);
@@ -78,6 +89,7 @@ export function summarizeReconciliation<T extends ReportRow>(
     rows,
     totals: {
       disputes: rows.length, reconciled: reconciledCount, overdueFollowUps: overdueCount,
+      openEscalations, urgentEscalations, overdueEscalations,
       byStatus: countByStatus, byException: countByException, byExceptionAge: countByAging,
       byCurrency: [...currencyTotals].sort(([left], [right]) => left.localeCompare(right)).map(([currency, amounts]) => ({
         currency, disputedCents: amounts.disputed.toString(), reconciledCents: amounts.reconciled.toString(),
@@ -98,14 +110,14 @@ export function renderReconciliationExport(kind: z.infer<typeof exportKind>, sna
     const rows = snapshot.rows.map(row => [
       snapshot.asOf, row.invoiceId, row.disputeId, row.outcome, row.status, row.exceptions.join("|"),
       row.currency, row.disputedCents, row.postedChangeCents, row.reconciledCents, row.submissionDisposition,
-      row.exceptionAge?.since, row.exceptionAge?.days, row.exceptionAge?.bucket, row.nextFollowUpDueDate,
+      row.exceptionAge?.since, row.exceptionAge?.days, row.exceptionAge?.bucket, row.nextFollowUpDueDate, row.escalations.length,
     ]);
     return {
       rowCount: rows.length,
       csv: financialCsv([[
         "As of UTC", "Invoice ID", "Dispute ID", "Outcome", "Reconciliation status", "Exceptions",
         "Currency", "Disputed cents", "Posted change cents", "Reconciled cents", "Submission",
-        "Exception since UTC", "Exception age days", "Exception age bucket", "Next follow-up due UTC",
+        "Exception since UTC", "Exception age days", "Exception age bucket", "Next follow-up due UTC", "Open escalations",
       ], ...rows]),
     };
   }

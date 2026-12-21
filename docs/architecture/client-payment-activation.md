@@ -55,6 +55,12 @@ Reviewers can generate separate dispute and open-follow-up CSVs from the filtere
 
 Exception aging uses UTC calendar dates and the first accepted dispute event for a continuously open case. A new follow-up or conflict after closeout starts a new aging period. Cases without an active exception have no age. Reviewers can filter by 0–7, 8–30, 31–60, or 61-plus days. Follow-up lateness uses the task's own due date, so a task due today is still open. Reports and exports use synthetic data and leave invoice balances unchanged.
 
+### Exception escalation and resolution
+
+A reviewer can escalate a current reconciliation exception with a priority, due date, note, and eligible reviewer from the same account. Only one escalation per exception reason can be active at a time. The owner acknowledges it and must acknowledge again after a handoff. Reports support an escalated-only view and show active, urgent and overdue counts. The assigned-to-me view includes open escalations.
+
+Another reviewer records resolution after the original exception clears. A rejected or otherwise unsuccessful submission can be explicitly accepted as an exception only once the final outcome is financially ready for closeout. The submission retains its recorded status. An open escalation blocks closeout, and its history preserves ownership changes, acknowledgment and resolution. Escalation actions do not change invoice balances.
+
 Review evidence and balance updates are in memory. The rehearsal does not post to the commercial ledger, connect to QuickBooks, send notifications, or process payments.
 
 The test harness uses the payment and settlement input contracts and a synthetic checkout address. The test runner explicitly invokes the simulated job. The next integration milestone is an approved provider's hosted sandbox checkout, authenticated event handling, and test mandates.

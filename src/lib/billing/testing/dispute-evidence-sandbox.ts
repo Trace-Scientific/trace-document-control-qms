@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { elapsedUtcDays, exceptionAge, exportKind, reconciliationFilters, renderReconciliationExport, summarizeReconciliation } from "./dispute-reconciliation-report";
+import {
+  acknowledgeEscalation, applyEscalation, assignEscalation, describeEscalations, openEscalation, resolveEscalation,
+  type Escalation,
+} from "./dispute-escalation-sandbox";
 import { createDisputeSubmissionSandbox } from "./dispute-submission-sandbox";
 
 const referenceId = z.string().min(1).max(100);
@@ -15,6 +19,10 @@ const commandFields = {
   idempotencyKey: z.string().uuid(),
 };
 const commandInput = z.discriminatedUnion("action", [
+  openEscalation.extend(commandFields).strict(),
+  assignEscalation.extend(commandFields).strict(),
+  acknowledgeEscalation.extend(commandFields).strict(),
+  resolveEscalation.extend(commandFields).strict(),
   z.object({
     ...commandFields, action: z.literal("PREPARE_PACKET"),
     referenceIds: z.array(referenceId).max(10),
@@ -46,6 +54,7 @@ const commandInput = z.discriminatedUnion("action", [
 ]);
 
 type Command = z.infer<typeof commandInput>;
+type EscalationAction = "ESCALATE_EXCEPTION" | "ASSIGN_ESCALATION" | "ACKNOWLEDGE_ESCALATION" | "RESOLVE_ESCALATION";
 export type FixtureEvidenceReference = {
   id: string;
   invoiceId: string;
@@ -114,9 +123,11 @@ type JournalEntry = {
   packet?: Packet;
   submissionId?: string;
   closeout?: Closeout;
+  escalation?: Escalation;
 };
 type Workflow = {
-  packet?: Packet; followUps: FollowUp[]; journal: JournalEntry[]; closeout?: Closeout; reopenedAt?: string;
+  packet?: Packet; followUps: FollowUp[]; journal: JournalEntry[];
+  escalations: Escalation[]; closeout?: Closeout; reopenedAt?: string;
 };
 type ExportReceipt = {
   id: string; customerAccountId: string; reviewerId: string; asOf: string; rowCount: number;
@@ -206,6 +217,16 @@ export function createDisputeEvidenceSandbox(options: {
     }));
   }
 
+  function currentExceptions(context: DisputeContext, disputeId: string, state: Workflow | undefined, today: string) {
+    const closeout = closeoutStatus(context, disputeId, state);
+    const submission = submissionSummary(context, disputeId);
+    const exceptions: string[] = [];
+    if (closeout.status !== "RECONCILED" && closeout.status !== "READY_FOR_CLOSEOUT") exceptions.push(closeout.status);
+    if (state?.followUps.some(task => !task.completedBy && task.dueDate < today)) exceptions.push("OVERDUE_FOLLOW_UP");
+    if (submission.disposition === "UNSUCCESSFUL" && closeout.status !== "RECONCILED") exceptions.push("SUBMISSION_UNSUCCESSFUL");
+    return { closeout, submission, exceptions };
+  }
+
   function forReviewer(reviewer: { id: string; customerAccountId: string }) {
     function read(rawInvoiceId: string, disputeId: string) {
       const invoiceId = rawInvoiceId.toLowerCase();
@@ -218,6 +239,8 @@ export function createDisputeEvidenceSandbox(options: {
         status: packetStatus(context, state?.packet),
         packet: state?.packet ?? null,
         followUps: describeFollowUps(state, today),
+        escalations: describeEscalations(state?.escalations ?? [], today),
+        closeoutBlockedByEscalation: state?.escalations.some(item => !item.resolvedAt) ?? false,
         history: state?.journal ?? [],
         submissions: submissions.list(submissionScope(context, disputeId)),
         closeout: closeoutStatus(context, disputeId, state),
@@ -231,21 +254,19 @@ export function createDisputeEvidenceSandbox(options: {
         const context = options.readDispute(invoiceId, disputeId, reviewer.customerAccountId);
         if (!context) return [];
         const state = workflows.get(JSON.stringify([invoiceId, disputeId]));
-        const closeout = closeoutStatus(context, disputeId, state);
-        const submission = submissionSummary(context, disputeId);
+        const { closeout, submission, exceptions } = currentExceptions(context, disputeId, state, today);
+        const escalations = describeEscalations(state?.escalations ?? [], asOf).filter(item => item.status !== "RESOLVED");
+        if (escalations.length > 0) exceptions.push("ESCALATION_PENDING");
         const followUps = describeFollowUps(state, today).filter(task => task.status !== "COMPLETED")
           .sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.id.localeCompare(b.id));
-        const exceptions: string[] = [];
-        if (closeout.status !== "RECONCILED" && closeout.status !== "READY_FOR_CLOSEOUT") exceptions.push(closeout.status);
-        if (followUps.some(task => task.status === "OVERDUE")) exceptions.push("OVERDUE_FOLLOW_UP");
-        if (submission.disposition === "UNSUCCESSFUL" && closeout.status !== "RECONCILED") exceptions.push("SUBMISSION_UNSUCCESSFUL");
         const financialDecision = context.financialDecision;
         let ageStart = state?.reopenedAt ?? context.firstSeenAt;
         if (context.conflictSince && (state?.closeout || (state?.reopenedAt && context.conflictSince < ageStart))) {
           ageStart = context.conflictSince;
         }
         return [{
-          invoiceId, disputeId, status: closeout.status, exceptions,
+          invoiceId, disputeId, exceptions, escalations,
+          status: closeout.status === "READY_FOR_CLOSEOUT" && escalations.length ? "ESCALATION_PENDING" : closeout.status,
           exceptionAge: exceptions.length ? exceptionAge(ageStart, asOf) : null,
           workflowVersion: state?.journal.length ?? 0,
           invoiceRevision: context.invoice.revision,
@@ -293,7 +314,7 @@ export function createDisputeEvidenceSandbox(options: {
       return structuredClone(exportReceipts.filter(receipt => receipt.customerAccountId === reviewer.customerAccountId));
     }
 
-    function apply(state: Workflow, context: DisputeContext, command: Exclude<Command, { action: "QUEUE_SUBMISSION" | "RECORD_CLOSEOUT" }>, recordedAt: string) {
+    function apply(state: Workflow, context: DisputeContext, command: Exclude<Command, { action: "QUEUE_SUBMISSION" | "RECORD_CLOSEOUT" | EscalationAction }>, recordedAt: string) {
       switch (command.action) {
         case "PREPARE_PACKET": {
           if (context.event.status !== "OPEN" || context.conflicting) return "DISPUTE_NOT_OPEN";
@@ -378,7 +399,7 @@ export function createDisputeEvidenceSandbox(options: {
       }
 
       const key = JSON.stringify([command.invoiceId, command.disputeId]);
-      const state = workflows.get(key) ?? { followUps: [], journal: [] };
+      const state = workflows.get(key) ?? { followUps: [], escalations: [], journal: [] };
       if (command.expectedVersion !== state.journal.length) return { disposition: "WORKFLOW_CHANGED" } as const;
 
       const recordedAt = options.now().toISOString();
@@ -396,6 +417,7 @@ export function createDisputeEvidenceSandbox(options: {
             command.expectedInvoiceRevision !== context.invoice.revision) return { disposition: "RECONCILIATION_CHANGED" } as const;
         const reconciliation = closeoutStatus(context, command.disputeId, state);
         if (reconciliation.status !== "READY_FOR_CLOSEOUT") return { disposition: reconciliation.status } as const;
+        if (state.escalations.some(item => !item.resolvedAt)) return { disposition: "ESCALATION_PENDING" } as const;
         if (reconciliation.financialDecision.reviewerId === reviewer.id || context.initiatorId === reviewer.id) {
           return { disposition: "INDEPENDENT_REVIEW_REQUIRED" } as const;
         }
@@ -412,6 +434,17 @@ export function createDisputeEvidenceSandbox(options: {
         };
         delete state.reopenedAt;
         entry.closeout = structuredClone(state.closeout);
+      } else if (command.action === "ESCALATE_EXCEPTION" || command.action === "ASSIGN_ESCALATION" ||
+                 command.action === "ACKNOWLEDGE_ESCALATION" || command.action === "RESOLVE_ESCALATION") {
+        const { closeout, submission, exceptions } = currentExceptions(context, command.disputeId, state, recordedAt.slice(0, 10));
+        const result = applyEscalation(state.escalations, command, {
+          currentExceptions: exceptions,
+          canAcceptUnsuccessfulSubmission: closeout.status === "READY_FOR_CLOSEOUT" && submission.disposition === "UNSUCCESSFUL",
+          reviewerId: reviewer.id, recordedAt,
+          canAssign: id => options.canAssignReviewer(id, reviewer.customerAccountId),
+        });
+        if (result.disposition !== "RECORDED") return result;
+        entry.escalation = structuredClone(result.escalation);
       } else {
         const disposition = apply(state, context, command, recordedAt);
         if (disposition !== "RECORDED") return { disposition } as const;

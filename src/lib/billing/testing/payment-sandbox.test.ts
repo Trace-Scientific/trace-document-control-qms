@@ -1438,3 +1438,155 @@ describe("sandbox reconciliation reporting and exception follow-up", () => {
   });
 
 });
+
+describe("sandbox exception escalation and resolution", () => {
+  function fixture() {
+    const { a, sandbox, moveTimeTo } = fixtures();
+    const payment = {
+      providerAccountId: "synthetic:customer-a", providerPaymentId: a.openCheckout({
+        invoiceId: invoiceA, idempotencyKey: firstKey,
+      }).providerSessionId, amountCents: 14520, currency: "USD", requestId: firstKey,
+    };
+    const reviewer = sandbox.forReviewer("reviewer-a");
+    const peer = sandbox.forReviewer("peer-reviewer-a").disputes;
+    sandbox.receiveSettlement({ ...payment, providerEventId: "settled", status: "SETTLED" });
+    expect(reviewer.resolve({
+      invoiceId: invoiceA, providerPaymentId: payment.providerPaymentId, providerEventId: "settled",
+      expectedInvoiceRevision: 0, decision: "APPLY_SETTLEMENT", rationale: "Matched settlement", idempotencyKey: firstKey,
+    }).disposition).toBe("RECORDED");
+    const dispute = {
+      ...payment, providerDisputeId: "escalation-dispute", providerEventId: "opened", status: "OPEN", amountCents: 4000,
+    };
+    sandbox.receiveDispute(dispute);
+    const workflow = { invoiceId: invoiceA, disputeId: dispute.providerDisputeId };
+    const open = {
+      ...workflow, action: "ESCALATE_EXCEPTION", reason: "OUTCOME_PENDING", priority: "URGENT",
+      assigneeId: "reviewer-a", dueDate: "2026-12-19", note: "Obtain confirmation of the final outcome",
+      idempotencyKey: firstKey, expectedVersion: 0,
+    };
+    const acknowledge = {
+      ...workflow, action: "ACKNOWLEDGE_ESCALATION", escalationId: firstKey,
+      note: "I will verify the outcome", idempotencyKey: secondKey, expectedVersion: 1,
+    };
+    const resolve = {
+      ...workflow, action: "RESOLVE_ESCALATION", escalationId: firstKey,
+      note: "Confirmed the current outcome", idempotencyKey: thirdKey, expectedVersion: 2,
+    };
+    function recordWin() {
+      sandbox.receiveDispute({ ...dispute, providerEventId: "won", status: "WON" });
+      expect(reviewer.resolve({
+        invoiceId: invoiceA, providerPaymentId: payment.providerPaymentId, providerEventId: "won",
+        expectedInvoiceRevision: 1, decision: "RECORD_DISPUTE_OUTCOME", rationale: "Confirmed win", idempotencyKey: secondKey,
+      }).disposition).toBe("RECORDED");
+    }
+    return {
+      sandbox, reviewer, peer, moveTimeTo, workflow, open, acknowledge, resolve, recordWin,
+      read: () => peer.read(invoiceA, dispute.providerDisputeId),
+    };
+  }
+
+  it("deduplicates active escalations, tracks overdue workload, and requires an independent resolution after the blocker clears", () => {
+    const { sandbox, reviewer, peer, moveTimeTo, open, acknowledge, resolve, recordWin, read, workflow } = fixture();
+    expect(sandbox.forReviewer("reviewer-b").disputes.record(open).disposition).toBe("DISPUTE_UNAVAILABLE");
+    expect(reviewer.disputes.record({ ...open, assigneeId: "reviewer-b" }).disposition).toBe("ASSIGNEE_UNAVAILABLE");
+    expect(reviewer.disputes.record({ ...open, reason: "OUTCOME_CONFLICT" }).disposition).toBe("EXCEPTION_UNAVAILABLE");
+    expect(reviewer.disputes.record(open)).toMatchObject({ disposition: "RECORDED", entry: { escalation: { id: firstKey } } });
+    expect(reviewer.disputes.record(open)).toMatchObject({ disposition: "RECORDED", replayed: true });
+    expect(reviewer.disputes.record({ ...open, expectedVersion: 1, idempotencyKey: crypto.randomUUID() }).disposition)
+      .toBe("ESCALATION_ALREADY_OPEN");
+    expect(peer.record({ ...resolve, expectedVersion: 1 }).disposition).toBe("ACKNOWLEDGMENT_REQUIRED");
+    expect(peer.record(acknowledge).disposition).toBe("ESCALATION_ASSIGNED_TO_OTHER_REVIEWER");
+    expect(reviewer.disputes.record(acknowledge).disposition).toBe("RECORDED");
+    expect(peer.record(resolve).disposition).toBe("EXCEPTION_STILL_ACTIVE");
+    moveTimeTo("2026-12-20T00:00:00Z");
+    expect(reviewer.disputes.report({ assignedToMe: true, escalatedOnly: true })).toMatchObject({
+      rows: [{ escalations: [{ status: "ACKNOWLEDGED", overdue: true, ageDays: 1 }] }],
+      totals: { openEscalations: 1, urgentEscalations: 1, overdueEscalations: 1 },
+    });
+    expect(peer.report({ assignedToMe: true })).toMatchObject({ rows: [] });
+
+    recordWin();
+    const close = {
+      ...workflow, action: "RECORD_CLOSEOUT", providerEventId: "won", expectedInvoiceRevision: 1,
+      submissionDisposition: "NO_SUBMISSION", note: "Reconciled zero adjustment",
+      expectedVersion: 2, idempotencyKey: crypto.randomUUID(),
+    };
+    expect(peer.record(close).disposition).toBe("ESCALATION_PENDING");
+    expect(reviewer.disputes.record(resolve).disposition).toBe("INDEPENDENT_REVIEW_REQUIRED");
+    expect(peer.record(resolve)).toMatchObject({
+      disposition: "RECORDED", entry: { escalation: { resolution: "CLEARED", resolvedBy: "peer-reviewer-a" } },
+    });
+    expect(peer.record(resolve)).toMatchObject({ disposition: "RECORDED", replayed: true });
+    expect(peer.record({ ...close, expectedVersion: 3 }).disposition).toBe("RECORDED");
+    expect(read()).toMatchObject({ closeout: { status: "RECONCILED" }, escalations: [{ status: "RESOLVED", ageDays: 1 }] });
+    expect(peer.report({ escalatedOnly: true })).toMatchObject({ rows: [], totals: { openEscalations: 0 } });
+    expect(reviewer.queue(invoiceA)).toMatchObject({ invoice: { remainingCents: 0 } });
+  });
+
+  it("requires renewed acknowledgment after handoff and keeps the assignment history", () => {
+    const { reviewer, peer, workflow, open, acknowledge, resolve, recordWin, read } = fixture();
+    reviewer.disputes.record(open);
+    reviewer.disputes.record(acknowledge);
+    const assign = {
+      ...workflow, action: "ASSIGN_ESCALATION", escalationId: firstKey, assigneeId: "peer-reviewer-a",
+      note: "Handed off the exception", expectedVersion: 2, idempotencyKey: thirdKey,
+    };
+    expect(reviewer.disputes.record({ ...assign, assigneeId: "viewer" }).disposition).toBe("ASSIGNEE_UNAVAILABLE");
+    expect(reviewer.disputes.record(assign)).toMatchObject({
+      disposition: "RECORDED", entry: { escalation: { assigneeId: "peer-reviewer-a" } },
+    });
+    expect(read()?.escalations[0]).toMatchObject({ status: "OPEN" });
+    expect(reviewer.disputes.report({ assignedToMe: true })).toMatchObject({ rows: [] });
+    expect(peer.report({ assignedToMe: true })).toMatchObject({ rows: [{ escalations: [{ assigneeId: "peer-reviewer-a" }] }] });
+    recordWin();
+    expect(reviewer.disputes.record({ ...resolve, expectedVersion: 3, idempotencyKey: crypto.randomUUID() }).disposition).toBe("ACKNOWLEDGMENT_REQUIRED");
+    expect(peer.record({ ...acknowledge, expectedVersion: 3, idempotencyKey: crypto.randomUUID() }).disposition).toBe("RECORDED");
+    expect(reviewer.disputes.record({ ...resolve, expectedVersion: 4, idempotencyKey: crypto.randomUUID() }).disposition).toBe("RECORDED");
+    expect(read()?.history.map(entry => entry.escalation?.assigneeId))
+      .toEqual(["reviewer-a", "reviewer-a", "peer-reviewer-a", "peer-reviewer-a", "peer-reviewer-a"]);
+  });
+
+  it("records a rejected submission exception independently after financial review is complete", () => {
+    const { sandbox, reviewer, peer, workflow, open, recordWin } = fixture();
+    reviewer.disputes.record({
+      ...workflow, action: "PREPARE_PACKET", expectedVersion: 0, idempotencyKey: crypto.randomUUID(),
+      referenceIds: ["invoice-record", "payment-record"],
+    });
+    peer.record({
+      ...workflow, action: "MARK_READY", expectedVersion: 1, idempotencyKey: crypto.randomUUID(), note: "Checked packet",
+    });
+    const queue = reviewer.disputes.record({
+      ...workflow, action: "QUEUE_SUBMISSION", expectedVersion: 2, idempotencyKey: crypto.randomUUID(),
+    });
+    if (queue.disposition !== "RECORDED" || !queue.entry.submissionId) throw new Error("Missing submission.");
+    const sent = sandbox.dispatchDisputeSubmission(queue.entry.submissionId);
+    if (sent.disposition !== "SUBMITTED") throw new Error("Missing receipt.");
+    sandbox.receiveDisputeSubmissionStatus({
+      submissionId: queue.entry.submissionId, receiptId: sent.receiptId, disputeId: workflow.disputeId,
+      providerAccountId: "synthetic:customer-a", eventId: "rejected", status: "REJECTED",
+    });
+    expect(reviewer.disputes.record({ ...open, expectedVersion: 3, reason: "SUBMISSION_UNSUCCESSFUL" }).disposition).toBe("RECORDED");
+    reviewer.disputes.record({
+      ...workflow, action: "ACKNOWLEDGE_ESCALATION", expectedVersion: 4,
+      escalationId: firstKey, idempotencyKey: secondKey, note: "Reviewed rejection",
+    });
+    const resolution = {
+      ...workflow, action: "RESOLVE_ESCALATION", expectedVersion: 5, escalationId: firstKey,
+      idempotencyKey: thirdKey, note: "Recorded rejection as a submission exception", acceptUnsuccessfulSubmission: true,
+    };
+    expect(peer.record(resolution).disposition).toBe("SUBMISSION_EXCEPTION_UNAVAILABLE");
+    recordWin();
+    expect(peer.record(resolution)).toMatchObject({
+      disposition: "RECORDED", entry: { escalation: { resolution: "SUBMISSION_EXCEPTION_ACCEPTED" } },
+    });
+    expect(peer.read(invoiceA, workflow.disputeId)).toMatchObject({ submissions: [{ status: "REJECTED" }] });
+  });
+
+  it("does not use the submission exception to bypass an unresolved financial blocker", () => {
+    const { reviewer, peer, open, acknowledge, resolve, read } = fixture();
+    reviewer.disputes.record(open);
+    reviewer.disputes.record(acknowledge);
+    expect(peer.record({ ...resolve, acceptUnsuccessfulSubmission: true }).disposition).toBe("SUBMISSION_EXCEPTION_UNAVAILABLE");
+    expect(read()).toMatchObject({ escalations: [{ status: "ACKNOWLEDGED" }], closeoutBlockedByEscalation: true });
+  });
+});
