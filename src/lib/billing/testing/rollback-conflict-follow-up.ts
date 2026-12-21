@@ -47,6 +47,7 @@ const commandInput = z.discriminatedUnion("action", [
   z.object({
     ...fields, action: z.literal("ASSIGN_REFERRAL"), followUpId: z.string().uuid(),
     assigneeId: z.string().min(1).max(100), expectedReferralAssignmentKey: z.string().uuid().nullable(),
+    dueDate: z.iso.date().optional(),
   }).strict(),
   z.object({
     ...fields, action: z.literal("REVIEW_REFERRAL"), followUpId: z.string().uuid(),
@@ -65,6 +66,7 @@ export const rollbackConflictFilters = z.object({
   completedThrough: z.iso.date().optional(),
   completionOutcome: outcome.optional(),
   referralStatus: z.enum(["PENDING", "REVIEWED"]).optional(),
+  overdueReferralsOnly: z.boolean().optional(),
 }).strict()
   .refine(filter => !filter.dueFrom || !filter.dueThrough || filter.dueFrom <= filter.dueThrough)
   .refine(filter => !filter.completedFrom || !filter.completedThrough || filter.completedFrom <= filter.completedThrough);
@@ -90,7 +92,7 @@ type FollowUp = {
   openedAt: string;
   openedBy: string;
   note: string;
-  referralAssignments: { id: string; assigneeId: string; reviewerId: string; recordedAt: string; note: string }[];
+  referralAssignments: { id: string; assigneeId: string; reviewerId: string; recordedAt: string; note: string; dueDate?: string }[];
   referralReview?: { reviewerId: string; recordedAt: string; decision: z.infer<typeof reviewDecision>; note: string };
   completion?: { completedAt: string; completedBy: string; note: string; outcome: z.infer<typeof outcome> };
 };
@@ -138,15 +140,25 @@ export function createRollbackConflictFollowUps(options: {
   const requests = new Map<string, { reviewerId: string; command: Command; result: FollowUp }>();
 
   function reminderTargets(accountId: string): ReminderTarget[] {
-    return [...followUps.values()].flatMap(task =>
-      task.customerAccountId === accountId && !task.completion && options.canAssignReviewer(task.assigneeId, accountId)
-        ? [{
-            kind: "ROLLBACK_FOLLOW_UP",
-            id: task.id, invoiceId: task.conflict.invoiceId, disputeId: task.conflict.disputeId,
-            assigneeId: task.assigneeId, assignmentKey: task.assignmentKey, dueDate: task.dueDate, priority: "STANDARD",
-          }]
-        : [],
-    );
+    const targets: ReminderTarget[] = [];
+    for (const task of followUps.values()) {
+      if (task.customerAccountId !== accountId) continue;
+      const scope = { id: task.id, invoiceId: task.conflict.invoiceId, disputeId: task.conflict.disputeId };
+      if (!task.completion && options.canAssignReviewer(task.assigneeId, accountId)) {
+        targets.push({
+          ...scope, kind: "ROLLBACK_FOLLOW_UP", assigneeId: task.assigneeId,
+          assignmentKey: task.assignmentKey, dueDate: task.dueDate, priority: "STANDARD",
+        });
+      }
+      const assignment = task.referralAssignments.at(-1);
+      if (assignment?.dueDate && !task.referralReview && options.canAssignReviewer(assignment.assigneeId, accountId)) {
+        targets.push({
+          ...scope, kind: "ROLLBACK_REFERRAL", assigneeId: assignment.assigneeId,
+          assignmentKey: assignment.id, dueDate: assignment.dueDate, priority: "STANDARD",
+        });
+      }
+    }
+    return targets;
   }
 
   function forReviewer(
@@ -160,12 +172,16 @@ export function createRollbackConflictFollowUps(options: {
         .map(task => {
           const originalDueDate = task.deadlineChanges[0]?.previousDueDate ?? task.dueDate;
           const measuredAt = task.completion?.completedAt ?? asOf;
+          const referralAssignment = task.referralAssignments.at(-1);
+          const referralDueDate = referralAssignment?.dueDate ?? null;
           return {
             ...task,
             status: task.completion ? "COMPLETED" as const
               : task.dueDate < asOf.slice(0, 10) ? "OVERDUE" as const : "OPEN" as const,
             daysOverdue: task.completion ? null : elapsedUtcDays(task.dueDate, asOf),
-            referralAssigneeId: task.referralAssignments.at(-1)?.assigneeId ?? null,
+            referralAssigneeId: referralAssignment?.assigneeId ?? null,
+            referralDueDate,
+            referralOverdue: !task.referralReview && referralDueDate !== null && referralDueDate < asOf.slice(0, 10),
             originalDueDate,
             referralStatus: task.completion?.outcome === "REFER_FOR_MANUAL_REVIEW"
               ? task.referralReview ? "REVIEWED" as const : "PENDING" as const
@@ -231,9 +247,14 @@ export function createRollbackConflictFollowUps(options: {
             if (!options.canAssignReviewer(command.assigneeId, reviewer.customerAccountId)) {
               return { disposition: "ASSIGNEE_UNAVAILABLE" } as const;
             }
-            if (assignment?.assigneeId === command.assigneeId) return { disposition: "ASSIGNEE_UNCHANGED" } as const;
+            if (command.dueDate && command.dueDate < now.slice(0, 10)) return { disposition: "DUE_DATE_PASSED" } as const;
+            const dueDate = command.dueDate ?? assignment?.dueDate;
+            if (assignment?.assigneeId === command.assigneeId && assignment.dueDate === dueDate) {
+              return { disposition: "ASSIGNEE_UNCHANGED" } as const;
+            }
             existing.referralAssignments.push({
               id: command.idempotencyKey, assigneeId: command.assigneeId, reviewerId: reviewer.id, recordedAt: now, note: command.note,
+              dueDate,
             });
           } else {
             if (existing.completion.completedBy === reviewer.id) return { disposition: "INDEPENDENT_REVIEW_REQUIRED" } as const;
