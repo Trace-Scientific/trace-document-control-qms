@@ -574,3 +574,111 @@ describe("sandbox payment review and invoice balance", () => {
     expect(conflict.reviewer.queue(invoiceA)).toMatchObject({ open: [{ conflicting: true }], history: [] });
   });
 });
+
+describe("sandbox partial refund review", () => {
+  function refundFixture() {
+    const { a, sandbox } = fixtures();
+    const checkout = a.openCheckout({ invoiceId: invoiceA, idempotencyKey: firstKey });
+    const reviewer = sandbox.forReviewer("reviewer-a");
+    const payment = {
+      providerAccountId: "synthetic:customer-a", providerPaymentId: checkout.providerSessionId,
+      requestId: firstKey, amountCents: 14520, currency: "USD",
+    };
+    const refund = { ...payment, providerEventId: "refund-event-1", providerRefundId: "refund-1", amountCents: 3000, status: "REFUNDED" };
+    const settle = () => {
+      sandbox.receiveSettlement({ ...payment, providerEventId: "settled", status: "SETTLED" });
+      return reviewer.resolve({
+        invoiceId: invoiceA, providerPaymentId: payment.providerPaymentId, providerEventId: "settled",
+        expectedInvoiceRevision: 0, decision: "APPLY_SETTLEMENT", rationale: "Matched settlement", idempotencyKey: firstKey,
+      });
+    };
+    const decision = {
+      invoiceId: invoiceA, providerPaymentId: payment.providerPaymentId, providerEventId: refund.providerEventId,
+      expectedInvoiceRevision: 1, decision: "RECORD_REFUND", rationale: "Matched confirmed refund", idempotencyKey: secondKey,
+    };
+    return { a, sandbox, reviewer, payment, refund, settle, decision };
+  }
+
+  it("matches a confirmed partial refund and changes the fixture balance once after independent review", () => {
+    const { a, sandbox, reviewer, refund, settle, decision } = refundFixture();
+    expect(settle().disposition).toBe("RECORDED");
+    expect(sandbox.receiveRefund(refund)).toEqual({ disposition: "REFUND_REVIEW_REQUIRED", replayed: false });
+    expect(sandbox.receiveRefund(refund)).toEqual({ disposition: "REFUND_REVIEW_REQUIRED", replayed: true });
+    expect(sandbox.receiveRefund({ ...refund, providerEventId: "redelivery" })).toMatchObject({ disposition: "ALREADY_RECEIVED" });
+    expect(sandbox.forReviewer("reviewer-b").resolve(decision).disposition).toBe("INVOICE_UNAVAILABLE");
+    expect(sandbox.forReviewer("payer-a").resolve(decision).disposition).toBe("INDEPENDENT_REVIEW_REQUIRED");
+    expect(() => a.openCheckout({ invoiceId: invoiceA, idempotencyKey: thirdKey })).toThrow("requires review");
+    expect(reviewer.resolve(decision)).toMatchObject({
+      disposition: "RECORDED", replayed: false,
+      record: { previousBalanceCents: 0, remainingBalanceCents: 3000, event: { providerRefundId: "refund-1" } },
+    });
+    expect(reviewer.resolve(decision)).toMatchObject({ disposition: "RECORDED", replayed: true });
+    expect(sandbox.receiveRefund({ ...refund, providerEventId: "another-redelivery" })).toMatchObject({ disposition: "ALREADY_RECEIVED" });
+    expect(reviewer.queue(invoiceA)).toMatchObject({ invoice: { remainingCents: 3000 }, open: [] });
+    const checkout = a.openCheckout({ invoiceId: invoiceA, idempotencyKey: thirdKey });
+    expect(a.simulateCheckoutOutcome({ sessionId: checkout.providerSessionId, status: "PENDING" })).toMatchObject({ amountCents: 3000 });
+  });
+
+  it("quarantines malformed, unbound and conflicting refund notifications", () => {
+    const { sandbox, reviewer, refund, settle } = refundFixture();
+    settle();
+    expect(sandbox.receiveRefund({ ...refund, amountCents: 0 })).toMatchObject({ reason: "MALFORMED_EVENT" });
+    expect(sandbox.receiveRefund({ ...refund, providerAccountId: "synthetic:customer-b" })).toMatchObject({ reason: "PAYMENT_MISMATCH" });
+    expect(sandbox.receiveRefund({ ...refund, providerEventId: "wrong-currency", currency: "CAD" })).toMatchObject({ reason: "PAYMENT_MISMATCH" });
+    expect(sandbox.receiveRefund({ ...refund, providerEventId: "too-big", amountCents: 14521 })).toMatchObject({ reason: "PAYMENT_MISMATCH" });
+    expect(sandbox.receiveRefund({ ...refund, providerEventId: "settled" })).toMatchObject({ reason: "EVENT_ID_CONFLICT" });
+    expect(reviewer.queue(invoiceA)?.open).toHaveLength(0);
+    sandbox.receiveRefund(refund);
+    expect(sandbox.receiveRefund({ ...refund, amountCents: 2000 })).toMatchObject({ reason: "EVENT_ID_CONFLICT" });
+    expect(sandbox.receiveRefund({ ...refund, providerEventId: "conflict", amountCents: 2000 })).toMatchObject({ reason: "REFUND_ID_CONFLICT" });
+    expect(reviewer.queue(invoiceA)).toMatchObject({ open: [{ event: { amountCents: 3000 } }] });
+  });
+
+  it("holds early refunds until the settlement is applied and requires a fresh invoice revision", () => {
+    const { sandbox, reviewer, refund, settle, decision } = refundFixture();
+    sandbox.receiveRefund(refund);
+    expect(reviewer.resolve({ ...decision, expectedInvoiceRevision: 0 }).disposition).toBe("FOLLOW_UP_REQUIRED");
+    expect(settle().disposition).toBe("RECORDED");
+    expect(reviewer.resolve({ ...decision, expectedInvoiceRevision: 0 }).disposition).toBe("REVIEW_CHANGED");
+    expect(reviewer.resolve(decision)).toMatchObject({ disposition: "RECORDED", record: { remainingBalanceCents: 3000 } });
+  });
+
+  it("applies multiple partial refunds and holds a refund above the remaining refundable amount", () => {
+    const { sandbox, reviewer, refund, settle, decision } = refundFixture();
+    settle();
+    sandbox.receiveRefund(refund);
+    reviewer.resolve(decision);
+    sandbox.receiveRefund({ ...refund, providerRefundId: "refund-2", providerEventId: "refund-event-2", amountCents: 10000 });
+    expect(reviewer.resolve({
+      ...decision, providerEventId: "refund-event-2", expectedInvoiceRevision: 2, idempotencyKey: thirdKey,
+    })).toMatchObject({ disposition: "RECORDED", record: { remainingBalanceCents: 13000 } });
+    sandbox.receiveRefund({ ...refund, providerRefundId: "refund-3", providerEventId: "refund-event-3", amountCents: 1521 });
+    expect(reviewer.resolve({
+      ...decision, providerEventId: "refund-event-3", expectedInvoiceRevision: 3, idempotencyKey: crypto.randomUUID(),
+    }).disposition).toBe("FOLLOW_UP_REQUIRED");
+    expect(reviewer.queue(invoiceA)).toMatchObject({
+      invoice: { remainingCents: 13000 }, open: [{ event: { providerRefundId: "refund-3" } }],
+    });
+  });
+
+  it("restores only the residual settlement when a full reversal follows a partial refund", () => {
+    const { sandbox, reviewer, payment, refund, settle, decision } = refundFixture();
+    settle();
+    sandbox.receiveRefund(refund);
+    sandbox.receiveSettlement({ ...payment, providerEventId: "reversal", status: "REVERSED" });
+    const reversal = {
+      ...decision, providerEventId: "reversal", decision: "RECORD_REVERSAL",
+      idempotencyKey: thirdKey, expectedInvoiceRevision: 2,
+    };
+    expect(reviewer.resolve({ ...reversal, expectedInvoiceRevision: 1 }).disposition).toBe("FOLLOW_UP_REQUIRED");
+    reviewer.resolve(decision);
+    expect(reviewer.resolve(reversal)).toMatchObject({
+      disposition: "RECORDED", record: { previousBalanceCents: 3000, remainingBalanceCents: 14520 },
+    });
+    sandbox.receiveRefund({ ...refund, providerRefundId: "post-reversal", providerEventId: "post-reversal" });
+    expect(reviewer.resolve({
+      ...decision, providerEventId: "post-reversal", expectedInvoiceRevision: 3, idempotencyKey: crypto.randomUUID(),
+    }).disposition).toBe("FOLLOW_UP_REQUIRED");
+    expect(reviewer.queue(invoiceA)?.invoice.remainingCents).toBe(14520);
+  });
+});

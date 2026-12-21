@@ -9,20 +9,38 @@ type ReviewInvoice = {
   remainingCents: number;
   revision: number;
 };
+export const refundEvent = z.object({
+  providerAccountId: z.string().min(1).max(200),
+  providerPaymentId: z.string().uuid(),
+  providerEventId: z.string().min(1).max(200),
+  providerRefundId: z.string().min(1).max(200),
+  requestId: z.string().uuid(),
+  amountCents: z.number().int().positive().max(2147483647),
+  currency: z.string().regex(/^[A-Z]{3}$/),
+  status: z.literal("REFUNDED"),
+}).strict();
+
+type RefundEvent = z.infer<typeof refundEvent>;
 type ReviewCase = {
   invoiceId: string;
   initiatorId?: string;
-  event: SettlementEvent;
   conflicting: boolean;
-};
-type Decision = "APPLY_SETTLEMENT" | "RECORD_REVERSAL" | "CLOSE_FAILED_ATTEMPT";
+} & (
+  | { kind: "PAYMENT"; event: SettlementEvent }
+  | { kind: "REFUND"; event: RefundEvent }
+);
+type Decision = "APPLY_SETTLEMENT" | "RECORD_REVERSAL" | "CLOSE_FAILED_ATTEMPT" | "RECORD_REFUND";
+
+function refundKey(event: RefundEvent) {
+  return JSON.stringify([event.providerAccountId, event.providerRefundId]);
+}
 
 const decisionInput = z.object({
   invoiceId: z.string().uuid(),
   providerPaymentId: z.string().uuid(),
   providerEventId: z.string().min(1).max(200),
   expectedInvoiceRevision: z.number().int().nonnegative(),
-  decision: z.enum(["APPLY_SETTLEMENT", "RECORD_REVERSAL", "CLOSE_FAILED_ATTEMPT"]),
+  decision: z.enum(["APPLY_SETTLEMENT", "RECORD_REVERSAL", "CLOSE_FAILED_ATTEMPT", "RECORD_REFUND"]),
   rationale: z.string().trim().min(1).max(300),
   idempotencyKey: z.string().uuid(),
 }).strict();
@@ -31,7 +49,7 @@ type ReviewEvidence = {
   reviewerId: string;
   customerAccountId: string;
   command: z.infer<typeof decisionInput>;
-  event: SettlementEvent;
+  event: SettlementEvent | RefundEvent;
   previousBalanceCents: number;
   remainingBalanceCents: number;
   recordedAt: string;
@@ -44,17 +62,32 @@ export function createPaymentReviewSandbox(options: {
 }) {
   const openCases = new Map<string, ReviewCase>();
   const evidence = new Map<string, ReviewEvidence>();
-  const appliedPayments = new Map<string, SettlementEvent>();
+  const appliedPayments = new Map<string, { amountCents: number; refundedCents: number }>();
+  const refundCases = new Map<string, ReviewCase & { kind: "REFUND" }>();
+  const refundRecords = new Map<string, RefundEvent>();
 
   function hold(invoiceId: string, initiatorId: string | undefined, event: SettlementEvent, conflicting = false) {
     const previous = openCases.get(event.providerPaymentId);
     openCases.set(event.providerPaymentId, {
-      invoiceId, initiatorId, event, conflicting: conflicting || previous?.conflicting === true,
+      kind: "PAYMENT", invoiceId, initiatorId, event, conflicting: conflicting || previous?.conflicting === true,
     });
   }
 
   function listCases(invoiceId: string) {
-    return [...openCases.values()].filter(entry => entry.invoiceId === invoiceId);
+    return [...openCases.values(), ...refundCases.values()].filter(entry => entry.invoiceId === invoiceId);
+  }
+
+  function holdRefund(invoiceId: string, initiatorId: string | undefined, event: RefundEvent) {
+    const key = refundKey(event);
+    const previous = refundRecords.get(key);
+    if (previous) {
+      const matches = previous.providerPaymentId === event.providerPaymentId && previous.requestId === event.requestId &&
+        previous.amountCents === event.amountCents && previous.currency === event.currency;
+      return matches ? "ALREADY_RECEIVED" : "REFUND_ID_CONFLICT";
+    }
+    refundRecords.set(key, event);
+    refundCases.set(key, { kind: "REFUND", invoiceId, initiatorId, event, conflicting: false });
+    return "REFUND_REVIEW_REQUIRED";
   }
 
   function resolveBalance(invoice: ReviewInvoice, review: ReviewCase, decision: Decision) {
@@ -65,12 +98,21 @@ export function createPaymentReviewSandbox(options: {
         !Number.isSafeInteger(invoice.remainingCents) || invoice.remainingCents < 0 || invoice.remainingCents > 2147483647) {
       return undefined;
     }
+    if (decision === "RECORD_REFUND" && event.status === "REFUNDED" && applied &&
+        event.amountCents <= applied.amountCents - applied.refundedCents) {
+      const restored = invoice.remainingCents + event.amountCents;
+      return restored <= 2147483647 ? restored : undefined;
+    }
     if (decision === "APPLY_SETTLEMENT" && event.status === "SETTLED" && !applied &&
-        event.amountCents <= invoice.remainingCents && listCases(invoice.id).length === 1) {
+        event.amountCents <= invoice.remainingCents &&
+        listCases(invoice.id).every(entry => entry.event.providerPaymentId === event.providerPaymentId)) {
       return invoice.remainingCents - event.amountCents;
     }
     if (decision === "RECORD_REVERSAL" && event.status === "REVERSED") {
-      const restored = invoice.remainingCents + (applied?.amountCents ?? 0);
+      if (listCases(invoice.id).some(entry => entry.kind === "REFUND" &&
+          entry.event.providerPaymentId === event.providerPaymentId)) return undefined;
+      const remainingAppliedCents = applied ? applied.amountCents - applied.refundedCents : 0;
+      const restored = invoice.remainingCents + remainingAppliedCents;
       if (restored <= 2147483647) return restored;
     }
     return undefined;
@@ -107,7 +149,10 @@ export function createPaymentReviewSandbox(options: {
         return { disposition: "RECORDED", replayed: true, record: structuredClone(prior) } as const;
       }
 
-      const review = openCases.get(command.providerPaymentId);
+      const review = command.decision === "RECORD_REFUND"
+        ? [...refundCases.values()].find(entry => entry.event.providerPaymentId === command.providerPaymentId &&
+            entry.event.providerEventId === command.providerEventId)
+        : openCases.get(command.providerPaymentId);
       if (review?.invoiceId !== invoice.id) return { disposition: "CASE_UNAVAILABLE" } as const;
       if (review.initiatorId === reviewer.id) return { disposition: "INDEPENDENT_REVIEW_REQUIRED" } as const;
       if (review.event.providerEventId !== command.providerEventId || invoice.revision !== command.expectedInvoiceRevision) {
@@ -122,9 +167,17 @@ export function createPaymentReviewSandbox(options: {
         previousBalanceCents: invoice.remainingCents, remainingBalanceCents, recordedAt: options.now().toISOString(),
       };
       options.updateBalance(invoice.id, remainingBalanceCents);
-      if (command.decision === "APPLY_SETTLEMENT") appliedPayments.set(command.providerPaymentId, review.event);
-      if (command.decision === "RECORD_REVERSAL") appliedPayments.delete(command.providerPaymentId);
-      openCases.delete(command.providerPaymentId);
+      if (review.kind === "REFUND") {
+        const applied = appliedPayments.get(command.providerPaymentId);
+        if (applied) applied.refundedCents += review.event.amountCents;
+        refundCases.delete(refundKey(review.event));
+      } else {
+        if (command.decision === "APPLY_SETTLEMENT") {
+          appliedPayments.set(command.providerPaymentId, { amountCents: review.event.amountCents, refundedCents: 0 });
+        }
+        if (command.decision === "RECORD_REVERSAL") appliedPayments.delete(command.providerPaymentId);
+        openCases.delete(command.providerPaymentId);
+      }
       evidence.set(key, record);
       return { disposition: "RECORDED", replayed: false, record: structuredClone(record) } as const;
     }
@@ -132,5 +185,5 @@ export function createPaymentReviewSandbox(options: {
     return { queue, resolve };
   }
 
-  return { hold, listCases, forReviewer };
+  return { hold, holdRefund, listCases, forReviewer };
 }

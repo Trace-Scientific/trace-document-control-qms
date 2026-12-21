@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { createPaymentReviewSandbox } from "./payment-review-sandbox";
+import { createPaymentReviewSandbox, refundEvent } from "./payment-review-sandbox";
 import { createAutopayMandateSandbox, syntheticProviderAccount } from "./autopay-mandate-sandbox";
 import { autopayConsentInput, paymentIntentInput } from "../payment-intent-input";
 import type { HostedPaymentSession } from "../payment-provider";
@@ -24,6 +24,11 @@ type ReviewDecision =
   | { disposition: "REVIEW"; reason: "INVOICE_CHANGED" | "CHECKOUT_SUPERSEDED" | "INVOICE_PAYMENT_IN_REVIEW" }
   | { disposition: "QUARANTINED"; reason: "PAYMENT_MISMATCH"; fields: ReturnType<typeof settlementMismatches> }
   | { disposition: "OUT_OF_ORDER" | "UNCHANGED" | "WAIT" | "MATCHED_FOR_REVIEW" | "REVIEW" };
+
+type RefundDecision = {
+  disposition: "QUARANTINED";
+  reason: "MALFORMED_EVENT" | "UNKNOWN_PAYMENT" | "PAYMENT_MISMATCH" | "EVENT_ID_CONFLICT" | "REFUND_ID_CONFLICT";
+} | { disposition: "REFUND_REVIEW_REQUIRED" | "ALREADY_RECEIVED" };
 
 type FixtureInvoice = {
   id: string;
@@ -90,6 +95,7 @@ export function createPaymentSandbox(fixtures: {
   });
   const outcomes = new Map<string, SettlementEvent["status"]>();
   const deliveries = new Map<string, { event: SettlementEvent; decision: ReviewDecision }>();
+  const refundDeliveries = new Map<string, { event: z.infer<typeof refundEvent>; decision: RefundDecision }>();
   const evidence = new Map<string, ConsentEvidence[]>();
   const mandates = createAutopayMandateSandbox(accountId => evidence.get(accountId)?.at(-1));
 
@@ -100,6 +106,7 @@ export function createPaymentSandbox(fixtures: {
 
     const event = parsed.data;
     const key = JSON.stringify([event.providerAccountId, event.providerEventId]);
+    if (refundDeliveries.has(key)) return { disposition: "QUARANTINED", reason: "EVENT_ID_CONFLICT", replayed: false };
     const prior = deliveries.get(key);
     if (prior) {
       if (prior.event.status === event.status && settlementMismatches(prior.event, event).length === 0) {
@@ -111,6 +118,39 @@ export function createPaymentSandbox(fixtures: {
     const decision = reviewDelivery(event);
     deliveries.set(key, { event, decision });
     return { ...structuredClone(decision), replayed: false };
+  }
+
+  // Confirmed synthetic refund evidence is delivered by the runner, never requested from a provider.
+  function receiveRefund(input: unknown): RefundDecision & { replayed: boolean } {
+    const parsed = refundEvent.safeParse(input);
+    if (!parsed.success) return { disposition: "QUARANTINED", reason: "MALFORMED_EVENT", replayed: false };
+    const event = parsed.data;
+    const key = JSON.stringify([event.providerAccountId, event.providerEventId]);
+    const prior = refundDeliveries.get(key);
+    if (prior) {
+      if (prior.event.providerRefundId === event.providerRefundId && settlementMismatches(prior.event, event).length === 0) {
+        return { ...prior.decision, replayed: true };
+      }
+      return { disposition: "QUARANTINED", reason: "EVENT_ID_CONFLICT", replayed: false };
+    }
+    if (deliveries.has(key)) return { disposition: "QUARANTINED", reason: "EVENT_ID_CONFLICT", replayed: false };
+
+    const decision = reviewRefund(event);
+    refundDeliveries.set(key, { event, decision });
+    return { ...decision, replayed: false };
+  }
+
+  function reviewRefund(event: z.infer<typeof refundEvent>): RefundDecision {
+    const attempt = byPaymentId.get(event.providerPaymentId);
+    if (!attempt) return { disposition: "QUARANTINED", reason: "UNKNOWN_PAYMENT" };
+    const { providerAccountId, requestId, currency, amountCents } = attempt.expected;
+    if (event.providerAccountId !== providerAccountId || event.requestId !== requestId || event.currency !== currency ||
+        event.amountCents > amountCents) {
+      return { disposition: "QUARANTINED", reason: "PAYMENT_MISMATCH" };
+    }
+    const initiatorId = attempt.kind === "CHECKOUT" ? attempt.actorId : undefined;
+    const result = paymentReview.holdRefund(attempt.invoiceId, initiatorId, event);
+    return result === "REFUND_ID_CONFLICT" ? { disposition: "QUARANTINED", reason: result } : { disposition: result };
   }
 
   function reviewDelivery(event: SettlementEvent): ReviewDecision {
@@ -135,7 +175,7 @@ export function createPaymentSandbox(fixtures: {
     outcomes.set(paymentId, event.status);
     const alreadyHeld = existingCases.some(entry => entry.event.providerPaymentId !== paymentId);
     if (event.status === "SETTLED" || event.status === "REVERSED" ||
-        existingCases.some(entry => entry.event.providerPaymentId === paymentId)) {
+        existingCases.some(entry => entry.kind === "PAYMENT" && entry.event.providerPaymentId === paymentId)) {
       paymentReview.hold(invoiceId, initiatorId, event);
     }
     if (event.status !== "FAILED" && invoices.get(invoiceId)?.revision !== attempt.invoiceRevision) {
@@ -261,11 +301,8 @@ export function createPaymentSandbox(fixtures: {
       if (!invoice || invoice.customerAccountId !== actor.customerAccountId || invoice.status !== "ISSUED") {
         throw new SandboxPaymentError("Invoice unavailable.");
       }
-      if (!hasCollectibleBalance(invoice)) {
-        throw new SandboxPaymentError("No supported invoice balance to collect.");
-      }
-
       if (paymentReview.listCases(invoiceId).length > 0) throw new SandboxPaymentError("Invoice payment requires review.");
+      if (!hasCollectibleBalance(invoice)) throw new SandboxPaymentError("No supported invoice balance to collect.");
       if (isInProgress(invoiceId)) throw new SandboxPaymentError("Invoice already has a payment in progress.");
 
       const providerSessionId = randomUUID();
@@ -361,5 +398,5 @@ export function createPaymentSandbox(fixtures: {
     return paymentReview.forReviewer(actor);
   }
 
-  return { forActor, forReviewer, receiveSettlement, updateInvoice, runScheduledAutopay, receiveMandate: mandates.receiveMandate };
+  return { forActor, forReviewer, receiveSettlement, receiveRefund, updateInvoice, runScheduledAutopay, receiveMandate: mandates.receiveMandate };
 }

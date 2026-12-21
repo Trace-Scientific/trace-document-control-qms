@@ -20,7 +20,7 @@ const bindingFields = [
   "providerAccountId", "providerPaymentId", "requestId", "amountCents", "currency",
 ] as const satisfies readonly (keyof ExpectedSettlement)[];
 
-export function settlementMismatches(expected: ExpectedSettlement, event: SettlementEvent) {
+export function settlementMismatches(expected: ExpectedSettlement, event: ExpectedSettlement) {
   return bindingFields.filter(field => event[field] !== expected[field]);
 }
 
