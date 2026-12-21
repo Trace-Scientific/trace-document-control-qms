@@ -10,6 +10,7 @@ import {
   suggestReassignment, workloadFilters,
 } from "./dispute-reviewer-workload";
 import { createDisputeReminderSandbox, type ReminderTarget } from "./dispute-reminder-sandbox";
+import { createRollbackConflictFollowUps, rollbackConflictFilters, type RollbackConflict } from "./rollback-conflict-follow-up";
 import { createDisputeSubmissionSandbox } from "./dispute-submission-sandbox";
 
 const referenceId = z.string().min(1).max(100);
@@ -191,6 +192,7 @@ export function createDisputeEvidenceSandbox(options: {
   const reassignmentProposals = new Map<string, ReassignmentProposal>();
   const bulkProposals = new Map<string, BulkProposal>();
   const bulkConfirmationKeys = new Map<string, string>();
+  const rollbackFollowUps = createRollbackConflictFollowUps({ now: options.now, canAssignReviewer: options.canAssignReviewer });
   const confirmedReassignments = new Map<string, ConfirmedReassignment>();
   const rollbackProposals = new Map<string, RollbackProposal>();
   const submissions = createDisputeSubmissionSandbox<Packet>({
@@ -549,32 +551,76 @@ export function createDisputeEvidenceSandbox(options: {
 
     function currentRollback(original: ConfirmedReassignment) {
       const moves: RollbackMove[] = [];
+      const conflicts: RollbackConflict[] = [];
       for (const move of original.moves) {
         const { item, fromReviewerId, toReviewerId, entry } = move;
         const context = options.readDispute(item.invoiceId, item.disputeId, reviewer.customerAccountId);
-        const state = workflows.get(JSON.stringify([item.invoiceId, item.disputeId]));
-        if (!context || !state) return { disposition: "WORK_ITEM_UNAVAILABLE" } as const;
-        if (fromReviewerId !== null && !options.canAssignReviewer(fromReviewerId, reviewer.customerAccountId)) {
-          return { disposition: "PRIOR_REVIEWER_UNAVAILABLE" } as const;
-        }
+        const state = context && workflows.get(JSON.stringify([item.invoiceId, item.disputeId]));
         const current = item.kind === "ESCALATION"
-          ? state.escalations.find(escalation => escalation.id === item.id)
-          : state.followUps.find(followUp => followUp.id === item.id);
-        if (!current || current.assigneeId !== toReviewerId || current.assignmentKey !== entry.command.idempotencyKey) {
-          return { disposition: "ASSIGNMENT_CHANGED" } as const;
-        }
-        if (("resolvedAt" in current && current.resolvedAt) || ("completedBy" in current && current.completedBy)) {
-          return { disposition: "WORK_ITEM_CLOSED" } as const;
-        }
-        if (item.kind === "ESCALATION" && (
+          ? state?.escalations.find(escalation => escalation.id === item.id)
+          : state?.followUps.find(followUp => followUp.id === item.id);
+        let reason: RollbackConflict["reason"] | undefined;
+        if (!state || !current) reason = "WORK_ITEM_UNAVAILABLE";
+        else if (fromReviewerId !== null && !options.canAssignReviewer(fromReviewerId, reviewer.customerAccountId)) {
+          reason = "PRIOR_REVIEWER_UNAVAILABLE";
+        } else if (current.assigneeId !== toReviewerId || current.assignmentKey !== entry.command.idempotencyKey) {
+          reason = "ASSIGNMENT_CHANGED";
+        } else if (("resolvedAt" in current && current.resolvedAt) || ("completedBy" in current && current.completedBy)) {
+          reason = "WORK_ITEM_CLOSED";
+        } else if (item.kind === "ESCALATION" && (
           ("acknowledgedAt" in current && current.acknowledgedAt) ||
           state.journal.some(later => later.version > entry.version && later.command.action === "REQUEST_FOLLOW_UP" &&
             later.command.escalationId?.toLowerCase() === item.id)
-        )) return { disposition: "DOWNSTREAM_WORK_RECORDED" } as const;
+        )) reason = "DOWNSTREAM_WORK_RECORDED";
 
-        moves.push({ item, assigneeId: fromReviewerId, workflowVersion: state.journal.length });
+        if (reason) {
+          conflicts.push({
+            reason, itemId: item.id, kind: item.kind, invoiceId: item.invoiceId, disputeId: item.disputeId,
+            priorReviewerId: fromReviewerId, assignedReviewerId: toReviewerId, currentReviewerId: current?.assigneeId ?? null,
+          });
+        } else if (state) {
+          moves.push({ item, assigneeId: fromReviewerId, workflowVersion: state.journal.length });
+        }
       }
+      if (conflicts.length) return { disposition: conflicts[0].reason, conflicts, eligibleMoveCount: moves.length } as const;
       return { disposition: "READY", moves } as const;
+    }
+
+    const conflictFollowUp = rollbackFollowUps.forReviewer(reviewer, (reassignmentId, itemId) => {
+      const original = confirmedReassignments.get(reassignmentId);
+      if (original?.customerAccountId !== reviewer.customerAccountId || original.rollback) return undefined;
+      const plan = currentRollback(original);
+      return plan.disposition === "READY" ? undefined : plan.conflicts.find(item => item.itemId === itemId);
+    });
+
+    function rollbackConflicts(input: unknown = {}) {
+      const parsed = rollbackConflictFilters.safeParse(input);
+      if (!parsed.success) return { disposition: "INVALID_FILTER" } as const;
+      const filter = parsed.data;
+      const reassignmentId = filter.reassignmentId?.toLowerCase();
+      const followUps = conflictFollowUp.list().filter(task =>
+        (!reassignmentId || task.reassignmentId === reassignmentId) && (!filter.reason || task.conflict.reason === filter.reason) &&
+        (!filter.assignedToMe || task.assigneeId === reviewer.id),
+      );
+      const rows = [...confirmedReassignments.values()].reverse().flatMap(original => {
+        if (original.customerAccountId !== reviewer.customerAccountId || original.rollback ||
+            (reassignmentId && original.id !== reassignmentId)) return [];
+        const plan = currentRollback(original);
+        if (plan.disposition === "READY") return [];
+        return plan.conflicts.flatMap(conflict => {
+          if (filter.reason && conflict.reason !== filter.reason) return [];
+          const tasks = followUps.filter(task => task.reassignmentId === original.id && task.conflict.itemId === conflict.itemId);
+          if (filter.assignedToMe && !tasks.some(task => !task.completion)) return [];
+          return [{ ...conflict, reassignmentId: original.id, eligibleMoveCount: plan.eligibleMoveCount, followUps: tasks }];
+        });
+      });
+      return {
+        disposition: "REPORT", asOf: options.now().toISOString(), rows, followUps,
+        totals: {
+          conflicts: rows.length, openFollowUps: followUps.filter(task => !task.completion).length,
+          overdueFollowUps: followUps.filter(task => task.status === "OVERDUE").length,
+        },
+      } as const;
     }
 
     function previewRollback(reassignmentId: string) {
@@ -612,7 +658,14 @@ export function createDisputeEvidenceSandbox(options: {
       if (bulkConfirmationKeys.has(confirmationKey)) return { disposition: "KEY_CONFLICT" } as const;
       const plan = currentRollback(original);
       if (plan.disposition !== "READY") return plan;
-      if (JSON.stringify(plan.moves) !== JSON.stringify(proposal.moves)) return { disposition: "WORKLOAD_CHANGED" } as const;
+      const changes = plan.moves.flatMap(move => {
+        const before = proposal.moves.find(item => item.item.id === move.item.id);
+        return before?.workflowVersion === move.workflowVersion ? [] : [{
+          itemId: move.item.id, invoiceId: move.item.invoiceId, disputeId: move.item.disputeId,
+          expectedVersion: before?.workflowVersion, currentVersion: move.workflowVersion,
+        }];
+      });
+      if (changes.length) return { disposition: "WORKLOAD_CHANGED", changes } as const;
 
       const result = stageAssignments(plan.moves, note, original.id);
       if (result.disposition !== "APPLIED") return result;
@@ -818,6 +871,7 @@ export function createDisputeEvidenceSandbox(options: {
     return {
       read, record, report, overdueEscalations, workload, previewReassignment, applyReassignment,
       previewBulkReassignment, applyBulkReassignment, reassignmentHistory, previewRollback, applyRollback,
+      rollbackConflicts, recordRollbackFollowUp: conflictFollowUp.record,
       exportReport, exportHistory, reminders: reminders.forReviewer(reviewer),
     };
   }

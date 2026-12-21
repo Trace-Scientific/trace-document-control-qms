@@ -99,6 +99,12 @@ The account-scoped history records confirmed single and bulk workload reassignme
 
 Rollback is blocked if an item closed, was handed off again, or an escalation owner acknowledged it or added linked follow-up after the move. Confirmation also rejects changes to the affected workflow versions after preview. A successful confirmation can be retried with the same key and rationale. Original assignment and reminder history is retained. Restored assignments start a new reminder cycle, and rollback leaves invoice balances unchanged.
 
+### Rollback conflict reporting and follow-up
+
+A blocked rollback reports the reason for each affected item and how many items would otherwise be eligible. The operation still makes no assignment changes. If an otherwise eligible case changes after preview, confirmation identifies the affected workflow versions and requires a fresh preview. The account-scoped conflict report can be filtered by reassignment, reason, or open follow-ups assigned to the reviewer.
+
+A reviewer can assign one open follow-up per conflicting item to an eligible reviewer in the same account. The task records the blocker, due date, owner and rationale. Overdue status uses UTC dates. The assigned reviewer records the outcome and a completion note. Completing a follow-up preserves the original assignments and does not clear the rollback guard. Follow-up history is retained separately from financial and dispute actions.
+
 Review evidence and balance updates are in memory. The rehearsal does not post to the commercial ledger, connect to QuickBooks, send notifications, or process payments.
 
 The test harness uses the payment and settlement input contracts and a synthetic checkout address. The test runner explicitly invokes the simulated job. The next integration milestone is an approved provider's hosted sandbox checkout, authenticated event handling, and test mandates.

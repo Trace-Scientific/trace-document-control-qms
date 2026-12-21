@@ -2300,4 +2300,86 @@ describe("sandbox reassignment history and guarded rollback", () => {
     }).disposition).toBe("RECORDED");
     expect(peer.previewRollback(preview.id).disposition).toBe("ASSIGNMENT_CHANGED");
   });
+  it("reports every blocked item in a batch and keeps the otherwise eligible move untouched", () => {
+    const { sandbox, reviewer, peer, usd, cad, task, applyBulk } = fixture();
+    const closed = task(usd, 0);
+    const changed = task(usd, 1);
+    const eligible = task(cad, 0);
+    const { preview } = applyBulk();
+    const rollback = peer.previewRollback(preview.id);
+    if (rollback.disposition !== "PROPOSED") throw new Error("Missing original rollback preview.");
+    const closedOwner = preview.plan.moves.find(move => move.item.id === closed)?.toReviewerId;
+    const changedOwner = preview.plan.moves.find(move => move.item.id === changed)?.toReviewerId;
+    if (!closedOwner || !changedOwner) throw new Error("Missing task owner.");
+    expect(sandbox.forReviewer(closedOwner).disputes.record({
+      ...usd, action: "COMPLETE_FOLLOW_UP", followUpId: closed, expectedVersion: 4,
+      idempotencyKey: firstKey, note: "Completed after reassignment",
+    }).disposition).toBe("RECORDED");
+    expect(reviewer.record({
+      ...usd, action: "ASSIGN_FOLLOW_UP", followUpId: changed, expectedVersion: 5,
+      idempotencyKey: secondKey, assigneeId: changedOwner === "reviewer-a" ? "peer-reviewer-a" : "reviewer-a",
+      note: "Handed off after reassignment",
+    }).disposition).toBe("RECORDED");
+    const failure = peer.applyRollback({
+      proposalId: rollback.proposal.id, idempotencyKey: thirdKey, note: "Attempt rollback",
+    });
+    expect(failure).toMatchObject({
+      eligibleMoveCount: 1,
+      conflicts: expect.arrayContaining([
+        expect.objectContaining({ itemId: closed, reason: "WORK_ITEM_CLOSED" }),
+        expect.objectContaining({ itemId: changed, reason: "ASSIGNMENT_CHANGED" }),
+      ]),
+    });
+    const report = peer.rollbackConflicts({ reassignmentId: preview.id });
+    expect(report).toMatchObject({ rows: expect.any(Array), totals: { conflicts: 2 } });
+    expect(peer.rollbackConflicts({ reassignmentId: preview.id, reason: "ASSIGNMENT_CHANGED" })).toMatchObject({
+      rows: [{ itemId: changed }], totals: { conflicts: 1 },
+    });
+    expect(reviewer.read(cad.invoiceId, cad.disputeId)).toMatchObject({ version: 2, followUps: [{ id: eligible, status: "OPEN" }] });
+    expect(sandbox.forReviewer("reviewer-b").disputes.rollbackConflicts()).toMatchObject({ rows: [], followUps: [] });
+  });
+
+  it("tracks overdue conflict follow-up and owner completion without changing the blocked assignment", () => {
+    const { sandbox, reviewer, peer, usd, task, applyBulk, moveTimeTo } = fixture();
+    const item = task(usd, 0);
+    const { preview } = applyBulk();
+    const originalOwner = preview.plan.moves[0].toReviewerId;
+    expect(reviewer.record({
+      ...usd, action: "ASSIGN_FOLLOW_UP", followUpId: item, expectedVersion: 2,
+      assigneeId: "reviewer-a", idempotencyKey: secondKey, note: "Former destination handed off",
+    }).disposition).toBe("RECORDED");
+    const open = {
+      action: "OPEN", reassignmentId: preview.id, itemId: item, assigneeId: "peer-reviewer-a",
+      idempotencyKey: firstKey, dueDate: "2026-12-19", note: "Confirm new ownership",
+    };
+    expect(originalOwner).not.toBe("reviewer-a");
+    expect(sandbox.forReviewer("reviewer-b").disputes.recordRollbackFollowUp(open).disposition).toBe("CONFLICT_UNAVAILABLE");
+    expect(reviewer.recordRollbackFollowUp({ ...open, assigneeId: "reviewer-b" }).disposition).toBe("ASSIGNEE_UNAVAILABLE");
+    expect(reviewer.recordRollbackFollowUp(open)).toMatchObject({ disposition: "RECORDED", replayed: false });
+    expect(reviewer.recordRollbackFollowUp(open)).toMatchObject({ disposition: "RECORDED", replayed: true });
+    expect(reviewer.recordRollbackFollowUp({ ...open, idempotencyKey: thirdKey }).disposition).toBe("FOLLOW_UP_ALREADY_OPEN");
+    moveTimeTo("2026-12-20T00:00:00Z");
+    expect(peer.rollbackConflicts({ assignedToMe: true })).toMatchObject({
+      rows: [{ reason: "ASSIGNMENT_CHANGED", followUps: [{ status: "OVERDUE", daysOverdue: 1 }] }],
+      totals: { conflicts: 1, openFollowUps: 1, overdueFollowUps: 1 },
+    });
+    expect(reviewer.rollbackConflicts({ assignedToMe: true })).toMatchObject({ rows: [] });
+    const complete = {
+      action: "COMPLETE", followUpId: firstKey, idempotencyKey: thirdKey,
+      outcome: "KEEP_CURRENT_ASSIGNMENT", note: "Confirmed the current owner should retain the task",
+    };
+    expect(reviewer.recordRollbackFollowUp(complete).disposition).toBe("FOLLOW_UP_ASSIGNED_TO_OTHER_REVIEWER");
+    expect(peer.recordRollbackFollowUp(complete)).toMatchObject({ disposition: "RECORDED", replayed: false });
+    expect(peer.recordRollbackFollowUp(complete)).toMatchObject({ disposition: "RECORDED", replayed: true });
+    expect(peer.rollbackConflicts()).toMatchObject({
+      rows: [{ followUps: [{ status: "COMPLETED", completion: { outcome: "KEEP_CURRENT_ASSIGNMENT" } }] }],
+      totals: { conflicts: 1, openFollowUps: 0, overdueFollowUps: 0 },
+    });
+    expect(peer.rollbackConflicts({ assignedToMe: true })).toMatchObject({ rows: [] });
+    expect(peer.previewRollback(preview.id).disposition).toBe("ASSIGNMENT_CHANGED");
+    expect(reviewer.read(usd.invoiceId, usd.disputeId)).toMatchObject({
+      version: 3, followUps: [{ id: item, assigneeId: "reviewer-a" }],
+    });
+  });
+
 });
