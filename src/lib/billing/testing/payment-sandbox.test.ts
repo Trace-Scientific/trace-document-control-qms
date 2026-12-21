@@ -2643,14 +2643,29 @@ describe("sandbox reassignment history and guarded rollback", () => {
     expect(reviewer.previewBulkReassignment({ fromReviewerId: null })).toMatchObject({
       disposition: "NO_BALANCING_MOVE", workloads: expect.arrayContaining([{ reviewerId: null, openBefore: 1, openAfter: 1 }]),
     });
+    expect(sandbox.forReviewer("reviewer-b").disputes.previewReferralAssignment(firstKey).disposition).toBe("REFERRAL_UNAVAILABLE");
+    expect(reviewer.previewReferralAssignment("invalid").disposition).toBe("INVALID_FOLLOW_UP_ID");
+    const routing = reviewer.previewReferralAssignment(firstKey);
+    expect(routing).toMatchObject({
+      disposition: "PROPOSED",
+      assignment: { action: "ASSIGN_REFERRAL", followUpId: firstKey, assigneeId: "payer-a", expectedReferralAssignmentKey: null },
+      candidates: [
+        { reviewerId: "payer-a", openBefore: 0, openAfter: 1 },
+        { reviewerId: "peer-reviewer-a", openBefore: 0, openAfter: 1 },
+      ],
+    });
+    if (routing.disposition !== "PROPOSED") throw new Error("Missing referral assignment preview.");
+    expect(reviewer.rollbackConflicts({ referralStatus: "PENDING" })).toMatchObject({
+      rows: [{ followUps: [{ referralAssigneeId: null }] }],
+    });
     const assignment = {
-      action: "ASSIGN_REFERRAL", followUpId: firstKey, assigneeId: "payer-a",
-      expectedReferralAssignmentKey: null, dueDate: "2026-12-19", idempotencyKey: crypto.randomUUID(), note: "Route independent review",
+      ...routing.assignment, dueDate: "2026-12-19", idempotencyKey: crypto.randomUUID(), note: "Route independent review",
     };
     expect(reviewer.recordRollbackFollowUp({ ...assignment, assigneeId: "reviewer-a" }).disposition).toBe("INDEPENDENT_REVIEW_REQUIRED");
     expect(reviewer.recordRollbackFollowUp({ ...assignment, assigneeId: "reviewer-b" }).disposition).toBe("ASSIGNEE_UNAVAILABLE");
     expect(reviewer.recordRollbackFollowUp(assignment)).toMatchObject({ disposition: "RECORDED", replayed: false });
     expect(reviewer.recordRollbackFollowUp(assignment)).toMatchObject({ disposition: "RECORDED", replayed: true });
+    expect(reviewer.previewReferralAssignment(firstKey).disposition).toBe("REFERRAL_ALREADY_ASSIGNED");
     expect(peer.recordRollbackFollowUp(decision).disposition).toBe("REFERRAL_ASSIGNED_TO_OTHER_REVIEWER");
     expect(reviewer.rollbackConflicts({ overdueReferralsOnly: true })).toMatchObject({ rows: [] });
     moveTimeTo("2026-12-20T00:00:00Z");

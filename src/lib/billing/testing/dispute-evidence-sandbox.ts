@@ -398,6 +398,36 @@ export function createDisputeEvidenceSandbox(options: {
       return { disposition: "REPORT", ...buildWorkload(parsed.data) } as const;
     }
 
+    function previewReferralAssignment(input: unknown) {
+      const parsed = z.uuid().safeParse(input);
+      if (!parsed.success) return { disposition: "INVALID_FOLLOW_UP_ID" } as const;
+      const followUpId = parsed.data.toLowerCase();
+      const task = conflictFollowUp.list().find(item => item.id === followUpId);
+      if (!task || task.referralStatus !== "PENDING" || !task.completion) {
+        return { disposition: "REFERRAL_UNAVAILABLE" } as const;
+      }
+      if (task.referralAssigneeId !== null) return { disposition: "REFERRAL_ALREADY_ASSIGNED" } as const;
+
+      const workload = buildWorkload({ scope: "TEAM", kind: "ALL", overdueOnly: false });
+      const loads = new Map(workload.reviewers.map(group => [group.reviewerId, group.items.length]));
+      const candidates = options.listEligibleReviewers(reviewer.customerAccountId)
+        .filter(id => id !== task.completion?.completedBy)
+        .map(reviewerId => {
+          const openBefore = loads.get(reviewerId) ?? 0;
+          return { reviewerId, openBefore, openAfter: openBefore + 1 };
+        })
+        .sort((a, b) => a.openBefore - b.openBefore || a.reviewerId.localeCompare(b.reviewerId));
+      const suggested = candidates[0];
+      if (!suggested) return { disposition: "NO_ELIGIBLE_REVIEWER" } as const;
+      return {
+        disposition: "PROPOSED", asOf: workload.asOf, candidates,
+        assignment: {
+          action: "ASSIGN_REFERRAL", followUpId, assigneeId: suggested.reviewerId,
+          expectedReferralAssignmentKey: null,
+        },
+      } as const;
+    }
+
     function currentMove(filters: z.infer<typeof balancingFilters>) {
       const workload = buildWorkload({ scope: "TEAM", kind: "ALL", overdueOnly: false });
       const move = suggestReassignment(workload, options.listEligibleReviewers(reviewer.customerAccountId), filters);
@@ -1009,7 +1039,7 @@ export function createDisputeEvidenceSandbox(options: {
     return {
       read, record, report, overdueEscalations, workload, previewReassignment, applyReassignment,
       previewBulkReassignment, applyBulkReassignment, reassignmentHistory, previewRollback, applyRollback,
-      rollbackConflicts, rollbackDeadlineHistory, recordRollbackFollowUp: conflictFollowUp.record,
+      rollbackConflicts, rollbackDeadlineHistory, previewReferralAssignment, recordRollbackFollowUp: conflictFollowUp.record,
       exportReport, exportHistory, reminders: reminders.forReviewer(reviewer),
     };
   }
