@@ -2,7 +2,7 @@
 import {useEffect,useRef,useState} from "react";
 import {ClientSubscriptionPanel,ClientPaymentPanel} from "./client-billing-details";
 import { BillingDatePreset } from "./billing-date-preset";
-import { ClientStatementPanel } from "./client-statement-panel";
+import { ClientStatementPanel, type StatementPeriodScope } from "./client-statement-panel";
 import type { BillingSettlementTotals, ClientInvoiceHistoryTotals } from "@/lib/billing/client-history";
 import { formatReceivablesAmount } from "@/lib/platform/receivables-aging";
 import { BillingSettlementTotalsTable } from "./billing-settlement-totals-table";
@@ -50,6 +50,7 @@ type HistoryOptions = {
  dates?: HistoryDates;
  sort?: InvoiceSort;
  invoice?: HistoryInvoice | null;
+ statementTrigger?: HTMLButtonElement;
 };
 type ActivityOrigin = {
  kind: Kind; page: number; number: string; numberDraft: string; status: string;
@@ -244,19 +245,20 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
  }
  function showInvoiceActivity(nextKind: Kind, {
    status: nextStatus = "", scope: nextScope = null, dates: nextDates = emptyDates,
-   sort: nextSort = "", invoice: nextInvoice = null,
+   sort: nextSort = "", invoice: nextInvoice = null, statementTrigger,
  }: HistoryOptions = {}) {
    const scopeChanged = nextScope?.currency !== historyScope?.currency || nextScope?.agingBucket !== historyScope?.agingBucket;
    const historyChanged = kind !== nextKind || status !== nextStatus || page !== 1
      || Boolean(number) || historyInvoice?.id !== nextInvoice?.id || scopeChanged || invoiceSort !== nextSort
      || dates.basis !== nextDates.basis || dates.start !== nextDates.start || dates.end !== nextDates.end;
-   if (nextInvoice && !activityOrigin && historyChanged) {
+   if (!activityOrigin && (statementTrigger || (nextInvoice && historyChanged))) {
      const previous = {
        kind, page, number, numberDraft, status, dates, draftDates, dateError,
        sort: invoiceSort, scope: historyScope, invoice: historyInvoice,
      };
-     if (section === "statements" && invoiceOrigin.current) {
-       setActivityOrigin({ ...previous, section: "statements", trigger: invoiceOrigin.current });
+     const trigger = statementTrigger ?? invoiceOrigin.current;
+     if (section === "statements" && trigger) {
+       setActivityOrigin({ ...previous, section: "statements", trigger });
      } else {
        setActivityOrigin({ ...previous, section: "history" });
      }
@@ -282,6 +284,13 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
      focusHistory.current = true;
      showSection("history");
    }
+ }
+ function openStatementPeriodInvoices(scope: StatementPeriodScope, statementTrigger: HTMLButtonElement) {
+   showInvoiceActivity("INVOICES", {
+     scope: scope.currency ? { currency: scope.currency } : null,
+     dates: { basis: "transaction", start: scope.start, end: scope.end },
+     statementTrigger,
+   });
  }
  function applyHistoryDates(next: HistoryDates) {
    if (next.start && next.end && next.start > next.end) {
@@ -673,7 +682,8 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
        </>}
      </div>
      <div id="billing-panel-statements" hidden={section !== "statements" || selectedInvoice !== null}>
-       {opened.includes("statements") && <ClientStatementPanel currencies={historyCurrencies} onOpenInvoice={openInvoice} />}
+       {opened.includes("statements") && <ClientStatementPanel currencies={historyCurrencies} onOpenInvoice={openInvoice}
+         onOpenPeriodInvoices={openStatementPeriodInvoices} />}
      </div>
      <div id="billing-panel-subscription" hidden={section !== "subscription"}>
        {opened.includes("subscription") && <ClientSubscriptionPanel />}
