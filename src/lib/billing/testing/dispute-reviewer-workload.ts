@@ -2,7 +2,7 @@ import { z } from "zod";
 
 export const workloadFilters = z.object({
   scope: z.enum(["TEAM", "MINE"]).default("TEAM"),
-  kind: z.enum(["ALL", "ESCALATION", "FOLLOW_UP", "ROLLBACK_FOLLOW_UP"]).default("ALL"),
+  kind: z.enum(["ALL", "ESCALATION", "FOLLOW_UP", "ROLLBACK_FOLLOW_UP", "ROLLBACK_REFERRAL"]).default("ALL"),
   overdueOnly: z.boolean().default(false),
 }).strict();
 
@@ -11,8 +11,8 @@ type WorkItem = {
   id: string;
   invoiceId: string;
   disputeId: string;
-  kind: "ESCALATION" | "FOLLOW_UP" | "ROLLBACK_FOLLOW_UP";
-  dueDate: string;
+  kind: "ESCALATION" | "FOLLOW_UP" | "ROLLBACK_FOLLOW_UP" | "ROLLBACK_REFERRAL";
+  dueDate: string | null;
   overdue: boolean;
   urgent: boolean;
   awaitingAcknowledgment: boolean;
@@ -31,17 +31,18 @@ type WorkloadRow = {
   }[];
 };
 
-type RollbackTask = {
+export type RollbackWorkloadTask = {
+  kind: "ROLLBACK_FOLLOW_UP" | "ROLLBACK_REFERRAL";
   id: string;
-  assigneeId: string;
-  dueDate: string;
+  assigneeId?: string;
+  dueDate: string | null;
   reassignmentId: string;
   conflict: { invoiceId: string; disputeId: string };
 };
 
 export function reviewerWorkload(
   rows: readonly WorkloadRow[], asOf: string, reviewerId: string,
-  filters: z.infer<typeof workloadFilters>, rollbackTasks: readonly RollbackTask[] = [],
+  filters: z.infer<typeof workloadFilters>, rollbackTasks: readonly RollbackWorkloadTask[] = [],
 ) {
   const groups = new Map<string | undefined, WorkItem[]>();
   const today = asOf.slice(0, 10);
@@ -59,9 +60,9 @@ export function reviewerWorkload(
   ]);
   for (const task of rollbackTasks) {
     items.push({
-      kind: "ROLLBACK_FOLLOW_UP", id: task.id, invoiceId: task.conflict.invoiceId, disputeId: task.conflict.disputeId,
+      kind: task.kind, id: task.id, invoiceId: task.conflict.invoiceId, disputeId: task.conflict.disputeId,
       assigneeId: task.assigneeId, dueDate: task.dueDate, reassignmentId: task.reassignmentId,
-      overdue: task.dueDate < today, urgent: false, awaitingAcknowledgment: false,
+      overdue: task.dueDate !== null && task.dueDate < today, urgent: false, awaitingAcknowledgment: false,
     });
   }
   for (const item of items) {
@@ -81,6 +82,7 @@ export function reviewerWorkload(
         openEscalations: items.filter(item => item.kind === "ESCALATION").length,
         openFollowUps: items.filter(item => item.kind === "FOLLOW_UP").length,
         openRollbackFollowUps: items.filter(item => item.kind === "ROLLBACK_FOLLOW_UP").length,
+        pendingRollbackReferrals: items.filter(item => item.kind === "ROLLBACK_REFERRAL").length,
         overdue: items.filter(item => item.overdue).length,
         dueToday: items.filter(item => item.dueDate === today).length,
         urgentEscalations: items.filter(item => item.urgent).length,
@@ -88,7 +90,8 @@ export function reviewerWorkload(
         linkedFollowUps: items.filter(item => item.escalationId !== undefined).length,
       },
       items: items.sort((a, b) => Number(b.urgent) - Number(a.urgent) ||
-        a.dueDate.localeCompare(b.dueDate) || a.id.localeCompare(b.id)),
+        Number(a.dueDate === null) - Number(b.dueDate === null) ||
+        (a.dueDate ?? "").localeCompare(b.dueDate ?? "") || a.id.localeCompare(b.id)),
     })),
   };
 }
@@ -104,7 +107,7 @@ export const reassignmentConfirmation = z.object({
   note: z.string().trim().min(1).max(300),
 }).strict();
 
-type MovableWorkItem = WorkItem & { kind: "ESCALATION" | "FOLLOW_UP" };
+type MovableWorkItem = WorkItem & { kind: "ESCALATION" | "FOLLOW_UP"; dueDate: string };
 
 type WorkloadGroups = { reviewers: readonly { reviewerId: string | null; items: readonly WorkItem[] }[] };
 
@@ -124,7 +127,8 @@ export function suggestReassignment(
     b.items.length - a.items.length || (a.reviewerId ?? "").localeCompare(b.reviewerId ?? ""));
 
   for (const source of sources) {
-    const item = source.items.filter((candidate): candidate is MovableWorkItem => candidate.kind !== "ROLLBACK_FOLLOW_UP" &&
+    const item = source.items.filter((candidate): candidate is MovableWorkItem =>
+      (candidate.kind === "ESCALATION" || candidate.kind === "FOLLOW_UP") && candidate.dueDate !== null &&
       !alreadyMoved.has(candidate.id) && (filters.kind === "ALL" || candidate.kind === filters.kind))
       .sort((a, b) => Number(b.urgent) - Number(a.urgent) || Number(b.overdue) - Number(a.overdue) ||
         a.dueDate.localeCompare(b.dueDate) || a.id.localeCompare(b.id))[0];

@@ -2633,6 +2633,12 @@ describe("sandbox reassignment history and guarded rollback", () => {
     });
     expect(sandbox.forReviewer("reviewer-b").disputes.recordRollbackFollowUp(decision).disposition).toBe("FOLLOW_UP_UNAVAILABLE");
     expect(reviewer.recordRollbackFollowUp(decision).disposition).toBe("INDEPENDENT_REVIEW_REQUIRED");
+    expect(reviewer.workload({ kind: "ROLLBACK_REFERRAL" })).toMatchObject({
+      reviewers: [{ reviewerId: null, totals: { pendingRollbackReferrals: 1, overdue: 0 }, items: [{ dueDate: null }] }],
+    });
+    expect(reviewer.previewBulkReassignment({ fromReviewerId: null })).toMatchObject({
+      disposition: "NO_BALANCING_MOVE", workloads: expect.arrayContaining([{ reviewerId: null, openBefore: 1, openAfter: 1 }]),
+    });
     const assignment = {
       action: "ASSIGN_REFERRAL", followUpId: firstKey, assigneeId: "payer-a",
       expectedReferralAssignmentKey: null, dueDate: "2026-12-19", idempotencyKey: crypto.randomUUID(), note: "Route independent review",
@@ -2665,7 +2671,15 @@ describe("sandbox reassignment history and guarded rollback", () => {
     expect(sandbox.runDisputeReminders("customer-a").created.filter(row => row.target.kind === "ROLLBACK_REFERRAL")).toMatchObject([
       { stage: "OVERDUE", target: { kind: "ROLLBACK_REFERRAL", assigneeId: "peer-reviewer-a" } },
     ]);
+    expect(peer.workload({ scope: "MINE", kind: "ROLLBACK_REFERRAL", overdueOnly: true })).toMatchObject({
+      reviewers: [{
+        reviewerId: "peer-reviewer-a", totals: { pendingRollbackReferrals: 1, overdue: 1, openRollbackFollowUps: 0 },
+        items: [{ id: firstKey, dueDate: "2026-12-19", reassignmentId: preview.id }],
+      }],
+    });
+    expect(sandbox.forReviewer("payer-a").disputes.workload({ scope: "MINE", kind: "ROLLBACK_REFERRAL" })).toMatchObject({ reviewers: [] });
     expect(peer.recordRollbackFollowUp(decision)).toMatchObject({ disposition: "RECORDED", replayed: false });
+    expect(peer.workload({ kind: "ROLLBACK_REFERRAL" })).toMatchObject({ reviewers: [] });
     expect(peer.reminders.inbox()).toEqual([]);
     expect(peer.rollbackConflicts({ overdueReferralsOnly: true })).toMatchObject({ rows: [], totals: { overdueReferrals: 0 } });
     expect(peer.recordRollbackFollowUp(decision)).toMatchObject({ disposition: "RECORDED", replayed: true });

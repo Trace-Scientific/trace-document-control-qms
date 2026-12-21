@@ -8,7 +8,7 @@ import {
 } from "./dispute-escalation-sandbox";
 import {
   balancingFilters, bulkBalancingFilters, reassignmentConfirmation, reviewerWorkload, suggestBulkReassignment,
-  suggestReassignment, workloadFilters,
+  suggestReassignment, workloadFilters, type RollbackWorkloadTask,
 } from "./dispute-reviewer-workload";
 import { createDisputeReminderSandbox } from "./dispute-reminder-sandbox";
 import { createRollbackConflictFollowUps, rollbackConflictFilters, rollbackDeadlineFilters, rollbackTimelinessByReviewer, summarizeRollbackTimeliness, type RollbackConflict } from "./rollback-conflict-follow-up";
@@ -380,7 +380,14 @@ export function createDisputeEvidenceSandbox(options: {
 
     function buildWorkload(filters: z.infer<typeof workloadFilters>) {
       const snapshot = buildReport({ view: "ALL", assignedToMe: false });
-      const rollbackTasks = conflictFollowUp.list().filter(task => !task.completion);
+      const rollbackTasks = conflictFollowUp.list(snapshot.asOf).flatMap<RollbackWorkloadTask>(task => {
+        if (!task.completion) return [{ ...task, kind: "ROLLBACK_FOLLOW_UP" as const }];
+        if (task.referralStatus !== "PENDING") return [];
+        return [{
+          ...task, kind: "ROLLBACK_REFERRAL" as const,
+          assigneeId: task.referralAssigneeId ?? undefined, dueDate: task.referralDueDate,
+        }];
+      });
       return reviewerWorkload(snapshot.rows, snapshot.asOf, reviewer.id, filters, rollbackTasks);
     }
 
