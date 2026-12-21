@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { ClientPaymentPanel } from "./client-billing-details";
 import type { ClientInvoiceHistoryRow } from "@/lib/billing/client-history";
 import { billingInvoiceLink, billingSupportLink, date, invoicePaymentReference, invoiceStatuses, money } from "./client-billing-format";
 
@@ -10,15 +11,17 @@ type InvoiceDetail = {
       : ClientInvoiceHistoryRow[Key];
 };
 
-export function ClientInvoiceDetail({ invoiceId, invoiceNumber, returnLabel, onReturn, onViewActivity, showSupportActions = true }: {
+export function ClientInvoiceDetail({ invoiceId, invoiceNumber, returnLabel, onReturn, onViewActivity, showSupportActions = true, canReviewPayments = false }: {
   invoiceId: string;
   invoiceNumber?: string;
   returnLabel: string;
   onReturn: () => void;
   onViewActivity?: (kind: "PAYMENTS" | "CREDITS", invoiceNumber: string) => void;
   showSupportActions?: boolean;
+  canReviewPayments?: boolean;
 }) {
   const [invoice, setInvoice] = useState<InvoiceDetail | null>(null);
+  const [paymentOptionsOpened, setPaymentOptionsOpened] = useState(false);
   const [error, setError] = useState("");
   const [refresh, setRefresh] = useState(0);
   const [copyFeedback, setCopyFeedback] = useState<{
@@ -103,6 +106,12 @@ export function ClientInvoiceDetail({ invoiceId, invoiceNumber, returnLabel, onR
         <button type="button" onClick={() => onViewActivity("PAYMENTS", invoice.invoiceNumber)}>View payments</button>
         <button type="button" onClick={() => onViewActivity("CREDITS", invoice.invoiceNumber)}>View credits</button>
       </nav>}
+      {payment && canReviewPayments && <details className="workspace-disclosure" onToggle={event => {
+        if (event.currentTarget.open) setPaymentOptionsOpened(true);
+      }}>
+        <summary>Review payment options</summary>
+        {paymentOptionsOpened && <div className="workspace-disclosure-content"><ClientPaymentPanel embedded invoiceId={invoice.id} /></div>}
+      </details>}
       {payment && <div>
         {showSupportActions && <a href={billingSupportLink("payment-instructions", invoice.id)}>Ask for payment instructions</a>}
         <button type="button" onClick={() => void copyInvoiceInformation("payment", payment.text)}>Copy payment details</button>

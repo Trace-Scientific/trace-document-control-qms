@@ -400,7 +400,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
      </div>
    </details>}
    {canRead && selectedInvoice && <ClientInvoiceDetail key={selectedInvoice.id}
-     invoiceId={selectedInvoice.id} invoiceNumber={selectedInvoice.number}
+     invoiceId={selectedInvoice.id} invoiceNumber={selectedInvoice.number} canReviewPayments={canManagePayment}
      returnLabel={section === "statements" ? "Back to statement" : "Back to financial history"}
      onReturn={closeInvoice}
      onViewActivity={(nextKind, verifiedInvoiceNumber) => {

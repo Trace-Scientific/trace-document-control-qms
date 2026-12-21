@@ -1,12 +1,17 @@
 "use client";
 import {useEffect,useState} from "react";
+import type { getClientPaymentAvailability } from "@/lib/billing/client-payment";
+import { formatReceivablesAmount } from "@/lib/platform/receivables-aging";
 import { billingSupportLink } from "./client-billing-format";
 import type { EffectiveCustomerModule } from "@/lib/platform/customer-module-entitlements";
 import {capacityWarning,renewalWarning} from "@/lib/billing/capacity-warning";
 type Subscription={planName:string;status:string;startsAt:string;endsAt:string|null;cadence:string|null;currency:string|null;baseAmountCents:number|null;includedFullUsers:number|null;includedLimitedUsers:number|null;storageAllowanceGb:number|null;nextScheduledBillingDate:string|null;renewalDate:string|null;renewalDateSource:string|null;contractedModules:{key:string;name:string}[]};
 type Amendment={id:string;currentAllowance:number;requestedAllowance:number;currentRecurringCents:number;revisedRecurringCents:number;currency:string;cadence:string;effectiveAt:string;activatedAt:string|null;cancelledAt:string|null};
 type SubscriptionView={amendments:Amendment[];subscription:Subscription|null;usage:{recordedStorageBytes:string;activeUsers:number;occupiedFullUsers:number;occupiedLimitedUsers:number;fullUsers:number;limitedUsers:number;nonBillableUsers:number;unclassifiedUsers:number;activeSites:number;siteCapacity:number|null};effectiveModules:Pick<EffectiveCustomerModule,"key"|"name"|"entitled"|"source">[];availability:string;observedAt:string};
-type PaymentView={onlinePaymentsAvailable:boolean;autopayAvailable:boolean;autopayEnabled:boolean};
+type PaymentSnapshot = Awaited<ReturnType<typeof getClientPaymentAvailability>>;
+type PaymentView = Omit<PaymentSnapshot, "invoice"> & {
+  invoice: (Omit<NonNullable<PaymentSnapshot["invoice"]>, "dueAt"> & { dueAt: string }) | null;
+};
 function useBillingData<T>(path:string){
  const [data,setData]=useState<T|null>(null);const [error,setError]=useState("");
  const [revision,setRevision]=useState(0);
@@ -164,18 +169,31 @@ export function ClientSubscriptionPanel() {
   </section>;
 }
 
-export function ClientPaymentPanel({ embedded = false, onViewOutstanding }: {
+export function ClientPaymentPanel({ embedded = false, invoiceId, onViewOutstanding }: {
   embedded?: boolean;
+  invoiceId?: string;
   onViewOutstanding?: (origin: HTMLButtonElement) => void;
 }) {
-  const { data, error, refresh } = useBillingData<PaymentView>("/api/billing/payment");
+  const endpoint = "/api/billing/payment" + (invoiceId ? "?" + new URLSearchParams({ invoiceId }) : "");
+  const { data, error, refresh } = useBillingData<PaymentView>(endpoint);
+  const invoice = data?.invoice;
   const content = error ? <p role="alert">{error}</p> : !data ? <p role="status">Loading payment settings…</p> : <>
+    {invoice && <dl>
+      <div><dt>Invoice</dt><dd>{invoice.invoiceNumber}</dd></div>
+      <div><dt>Current balance due</dt><dd>{invoice.currency} {formatReceivablesAmount(invoice.remainingCents)}</dd></div>
+      <div><dt>Due date (UTC)</dt><dd>{date(invoice.dueAt)}</dd></div>
+    </dl>}
+    {invoice?.state === "VOIDED" && <p role="status">This invoice was voided.</p>}
+    {invoice?.state === "NO_BALANCE" && <p role="status">This invoice has no balance due.</p>}
     <dl>
       <div><dt>Online payments</dt><dd>{data.onlinePaymentsAvailable ? "Available" : "Unavailable"}</dd></div>
       <div><dt>Automatic payments</dt><dd>{data.autopayEnabled ? "Enabled" :
         data.autopayAvailable ? "Not enrolled" : "Unavailable"}</dd></div>
+      <div><dt>Saved payment methods</dt><dd>{data.paymentMethods.length || "None"}</dd></div>
     </dl>
-    {!data.onlinePaymentsAvailable && <p><a href={billingSupportLink("payment-instructions")}>Ask for payment instructions</a></p>}
+    {data.reason === "PAYMENT_PROVIDER_NOT_ACTIVATED" && <p>Online checkout and automatic payment enrollment are unavailable until a payment provider is activated.</p>}
+    {!data.onlinePaymentsAvailable && (!invoiceId || invoice?.state === "BALANCE_DUE") &&
+      <p><a href={billingSupportLink("payment-instructions", invoice?.id)}>Ask for payment instructions</a></p>}
     <p><a href={billingSupportLink("automatic-payments")}>Ask about automatic payments</a></p>
   </>;
   const settings = <>
