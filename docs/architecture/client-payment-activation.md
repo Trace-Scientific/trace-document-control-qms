@@ -93,6 +93,12 @@ The sandbox can preview up to 20 moves, with a default limit of 10. Each propose
 
 A single confirmation rechecks the complete proposal against current workload and case versions. If any move changes, the reviewer must request a fresh preview. The sandbox stages all assignment actions before applying any of them, including when several moves belong to the same dispute. Each move keeps the normal handoff behavior and its own journal entry. Retrying a successful batch with the same confirmation key returns those entries without applying them again.
 
+### Reassignment history and rollback
+
+The account-scoped history records confirmed single and bulk workload reassignments with original owners, destinations, actor, and journal entries. A reviewer can preview a rollback and then confirm it with a rationale. The rollback stages all moves before applying any of them and appends new journal entries linked to the original reassignment. It restores the prior eligible reviewer or returns an originally unassigned follow-up to the unassigned queue.
+
+Rollback is blocked if an item closed, was handed off again, or an escalation owner acknowledged it or added linked follow-up after the move. Confirmation also rejects changes to the affected workflow versions after preview. A successful confirmation can be retried with the same key and rationale. Original assignment and reminder history is retained. Restored assignments start a new reminder cycle, and rollback leaves invoice balances unchanged.
+
 Review evidence and balance updates are in memory. The rehearsal does not post to the commercial ledger, connect to QuickBooks, send notifications, or process payments.
 
 The test harness uses the payment and settlement input contracts and a synthetic checkout address. The test runner explicitly invokes the simulated job. The next integration milestone is an approved provider's hosted sandbox checkout, authenticated event handling, and test mandates.

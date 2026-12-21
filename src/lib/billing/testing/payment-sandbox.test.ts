@@ -2153,3 +2153,151 @@ describe("sandbox bulk reviewer reassignment", () => {
     expect(reviewer.previewBulkReassignment({ fromReviewerId: "reviewer-b" }).disposition).toBe("REVIEWER_UNAVAILABLE");
   });
 });
+
+describe("sandbox reassignment history and guarded rollback", () => {
+  function fixture() {
+    const { a, sandbox, moveTimeTo } = fixtures();
+    const reviewer = sandbox.forReviewer("reviewer-a").disputes;
+    const peer = sandbox.forReviewer("peer-reviewer-a").disputes;
+    function open(invoiceId: string, requestId: string, disputeId: string, currency: string) {
+      const checkout = a.openCheckout({ invoiceId, idempotencyKey: requestId });
+      sandbox.receiveDispute({
+        providerAccountId: "synthetic:customer-a", providerPaymentId: checkout.providerSessionId,
+        requestId, currency, amountCents: 1000, providerDisputeId: disputeId, providerEventId: disputeId, status: "OPEN",
+      });
+      return { invoiceId, disputeId };
+    }
+    const usd = open(invoiceA, firstKey, "rollback-usd", "USD");
+    const cad = open(invoiceCadA, secondKey, "rollback-cad", "CAD");
+    function task(scope: typeof usd, expectedVersion: number, assigneeId?: string) {
+      const idempotencyKey = crypto.randomUUID();
+      expect(reviewer.record({
+        ...scope, action: "REQUEST_FOLLOW_UP", expectedVersion, idempotencyKey,
+        assigneeId, note: "Check the synthetic invoice", dueDate: "2026-12-19",
+      }).disposition).toBe("RECORDED");
+      return idempotencyKey;
+    }
+
+    function applyBulk() {
+      const preview = reviewer.previewBulkReassignment();
+      if (preview.disposition !== "PROPOSED") throw new Error("Missing bulk proposal.");
+      const confirmed = reviewer.applyBulkReassignment({
+        proposalId: preview.proposal.id, idempotencyKey: crypto.randomUUID(), note: "Balance open work",
+      });
+      if (confirmed.disposition !== "APPLIED") throw new Error("Missing applied batch.");
+      return { preview: preview.proposal, entries: confirmed.entries };
+    }
+
+    return { sandbox, reviewer, peer, usd, cad, task, applyBulk, moveTimeTo };
+  }
+
+  it("preserves original entries and rolls back a complete batch to unassigned through new journal commands", () => {
+    const { sandbox, reviewer, peer, usd, cad, task, applyBulk, moveTimeTo } = fixture();
+    task(usd, 0);
+    task(usd, 1);
+    task(cad, 0);
+    const { preview, entries } = applyBulk();
+    expect(peer.reassignmentHistory()).toMatchObject([{ id: preview.id, kind: "BULK", status: "APPLIED", moves: entries.map(entry => ({ entry })) }]);
+    expect(sandbox.forReviewer("reviewer-b").disputes.reassignmentHistory()).toEqual([]);
+    expect(sandbox.forReviewer("reviewer-b").disputes.previewRollback(preview.id).disposition).toBe("REASSIGNMENT_UNAVAILABLE");
+    moveTimeTo("2026-12-20T00:00:00Z");
+    expect(sandbox.runDisputeReminders("customer-a").created).toHaveLength(3);
+    const rollback = peer.previewRollback(preview.id);
+    if (rollback.disposition !== "PROPOSED") throw new Error("Missing rollback preview.");
+    expect(rollback.proposal.moves).toHaveLength(3);
+    const command = { proposalId: rollback.proposal.id, idempotencyKey: firstKey, note: "Return batch to the unassigned queue" };
+    expect(reviewer.applyRollback(command).disposition).toBe("PROPOSAL_UNAVAILABLE");
+    const result = peer.applyRollback(command);
+    if (result.disposition !== "ROLLED_BACK") throw new Error("Missing confirmed rollback.");
+    expect(result.entries).toHaveLength(3);
+    expect(result.entries.every(entry => entry.rollbackOf === preview.id)).toBe(true);
+    expect(peer.applyRollback(command)).toEqual({ ...result, replayed: true });
+    expect(peer.applyRollback({ ...command, note: "Changed note" }).disposition).toBe("PROPOSAL_ALREADY_APPLIED");
+    expect(peer.previewRollback(preview.id).disposition).toBe("ALREADY_ROLLED_BACK");
+    expect(peer.reassignmentHistory()).toMatchObject([{ id: preview.id, status: "ROLLED_BACK", rollback: { entries: result.entries } }]);
+    expect(peer.workload()).toMatchObject({ reviewers: [{ reviewerId: null, totals: { openFollowUps: 3 } }] });
+    expect(sandbox.runDisputeReminders("customer-a")).toMatchObject({ checked: 0, created: [] });
+  });
+
+  it("rejects the whole rollback when a later completion arrives after preview", () => {
+    const { sandbox, reviewer, peer, usd, cad, task, applyBulk } = fixture();
+    const first = task(usd, 0);
+    const second = task(cad, 0);
+    const applied = applyBulk();
+    const rollback = peer.previewRollback(applied.preview.id);
+    if (rollback.disposition !== "PROPOSED") throw new Error("Missing rollback preview.");
+    const destination = applied.preview.plan.moves.find(move => move.item.id === second)?.toReviewerId;
+    if (!destination) throw new Error("Missing follow-up owner.");
+    expect(sandbox.forReviewer(destination).disputes.record({
+      ...cad, action: "COMPLETE_FOLLOW_UP", followUpId: second, expectedVersion: 2,
+      idempotencyKey: crypto.randomUUID(), note: "Completed before rollback confirmation",
+    }).disposition).toBe("RECORDED");
+    expect(peer.applyRollback({
+      proposalId: rollback.proposal.id, idempotencyKey: crypto.randomUUID(), note: "Return original tasks",
+    }).disposition).toBe("WORK_ITEM_CLOSED");
+    expect(peer.previewRollback(applied.preview.id).disposition).toBe("WORK_ITEM_CLOSED");
+    expect(reviewer.read(usd.invoiceId, usd.disputeId)).toMatchObject({ version: 2, followUps: [{ id: first, status: "OPEN" }] });
+    expect(peer.reassignmentHistory()).toMatchObject([{ status: "APPLIED" }]);
+  });
+
+  it("restores the prior reviewer after a single move and requires a new preview if the workflow changes", () => {
+    const { reviewer, peer, usd, cad, task } = fixture();
+    task(usd, 0, "reviewer-a");
+    task(cad, 0, "reviewer-a");
+    const preview = reviewer.previewReassignment({ fromReviewerId: "reviewer-a" });
+    if (preview.disposition !== "PROPOSED") throw new Error("Missing single proposal.");
+    expect(reviewer.applyReassignment({
+      proposalId: preview.proposal.id, idempotencyKey: crypto.randomUUID(), note: "Balance assigned work",
+    }).disposition).toBe("APPLIED");
+    const firstPreview = peer.previewRollback(preview.proposal.id);
+    if (firstPreview.disposition !== "PROPOSED") throw new Error("Missing rollback preview.");
+    const item = preview.proposal.move.item;
+    task({ invoiceId: item.invoiceId, disputeId: item.disputeId }, 2, "reviewer-a");
+    expect(peer.applyRollback({
+      proposalId: firstPreview.proposal.id, idempotencyKey: crypto.randomUUID(), note: "Restore prior owner",
+    }).disposition).toBe("WORKLOAD_CHANGED");
+    const fresh = peer.previewRollback(preview.proposal.id);
+    if (fresh.disposition !== "PROPOSED") throw new Error("Missing refreshed preview.");
+    expect(peer.applyRollback({
+      proposalId: fresh.proposal.id, idempotencyKey: crypto.randomUUID(), note: "Restore prior owner",
+    })).toMatchObject({
+      disposition: "ROLLED_BACK", entries: [{ rollbackOf: preview.proposal.id, command: { assigneeId: "reviewer-a" } }],
+    });
+    expect(peer.reassignmentHistory()).toMatchObject([{ kind: "SINGLE", status: "ROLLED_BACK" }]);
+  });
+
+  it("blocks rollback when the current escalation owner has already acknowledged the handoff", () => {
+    const { sandbox, reviewer, peer, usd, task, applyBulk } = fixture();
+    expect(reviewer.record({
+      ...usd, action: "ESCALATE_EXCEPTION", expectedVersion: 0, idempotencyKey: firstKey,
+      reason: "OUTCOME_PENDING", priority: "URGENT", assigneeId: "reviewer-a",
+      note: "Confirm outcome", dueDate: "2026-12-19",
+    }).disposition).toBe("RECORDED");
+    task(usd, 1, "reviewer-a");
+    const { preview } = applyBulk();
+    const assigned = preview.plan.moves.find(move => move.item.kind === "ESCALATION");
+    if (!assigned) throw new Error("Missing escalation move.");
+    expect(sandbox.forReviewer(assigned.toReviewerId).disputes.record({
+      ...usd, action: "ACKNOWLEDGE_ESCALATION", escalationId: firstKey,
+      expectedVersion: 3, idempotencyKey: secondKey, note: "I accepted the escalation",
+    }).disposition).toBe("RECORDED");
+    expect(peer.previewRollback(preview.id).disposition).toBe("DOWNSTREAM_WORK_RECORDED");
+    expect(peer.reassignmentHistory()).toMatchObject([{ status: "APPLIED" }]);
+  });
+
+  it("blocks rollback after a second handoff even if the item is returned to the same reviewer", () => {
+    const { reviewer, peer, usd, task, applyBulk } = fixture();
+    const item = task(usd, 0);
+    const { preview } = applyBulk();
+    const destination = preview.plan.moves[0].toReviewerId;
+    const handoff = {
+      ...usd, action: "ASSIGN_FOLLOW_UP", followUpId: item, note: "Hand off the task",
+      assigneeId: "peer-reviewer-a", expectedVersion: 2, idempotencyKey: secondKey,
+    };
+    expect(reviewer.record(handoff).disposition).toBe("RECORDED");
+    expect(reviewer.record({
+      ...handoff, assigneeId: destination, expectedVersion: 3, idempotencyKey: thirdKey,
+    }).disposition).toBe("RECORDED");
+    expect(peer.previewRollback(preview.id).disposition).toBe("ASSIGNMENT_CHANGED");
+  });
+});
