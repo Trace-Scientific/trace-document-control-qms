@@ -5,6 +5,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { downloadCommercialCsv, downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
 import { formatReceivablesAmount, receivablesAgingColumns, type ReceivablesAgingRow, type ReceivablesInvoiceFilter } from "@/lib/platform/receivables-aging";
 import type { InvoiceRegisterTotals } from "@/lib/platform/subscriptions";
+import { manualSubscriptionWindow } from "@/lib/platform/manual-subscription-window";
 import { invoiceVoidBlockers, type InvoiceVoidDisposition } from "@/lib/platform/invoice-void-disposition";
 import type { InvoiceBillingSchedule } from "@/lib/platform/invoice-billing-schedule";
 import { invoiceDueDateAfter, invoiceDueDatePresets, invoiceDueTimestamp } from "@/lib/billing/invoice-due-date";
@@ -30,6 +31,10 @@ type Subscription={id:string;customerAccountId:string;planVersionId:string;comme
 type Override={id:string;customerAccountId:string;customerCode:string;customerName:string;featureKey:string;featureName:string;decision:"ENABLE"|"DISABLE";effectiveFrom:string;effectiveTo:string|null;reason:string;createdAt:string};
 type ActiveFeature={id:string;key:string;name:string;productId:string};
 type SubscriptionStatus = Subscription["status"];
+
+const contractBoundaryFormat = new Intl.DateTimeFormat("en", {
+  dateStyle: "medium", timeStyle: "short", timeZone: "UTC",
+});
 
 const statusActions = {
   ACTIVE: "Activate",
@@ -132,7 +137,23 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
   const [overrides,setOverrides]=useState<Override[]>([]);
   const [activeFeatures,setActiveFeatures]=useState<ActiveFeature[]>([]);
   const [error,setError]=useState<string|null>(null);
-  const [notice, setNotice] = useState<{ message: string; scheduleId?: string } | null>(null);
+  const [notice, setNotice] = useState<{ message: string; scheduleId?: string; createdSubscriptionId?: string } | null>(null);
+  const [contractDateError, setContractDateError] = useState("");
+  const [subscriptionToReview, setSubscriptionToReview] = useState<{ id: string } | null>(null);
+  const subscriptionHistoryId = useId();
+  useEffect(() => {
+    if (!subscriptionToReview) return;
+    const heading = document.getElementById(`${subscriptionHistoryId}-${subscriptionToReview.id}`);
+    heading?.focus();
+    heading?.scrollIntoView({ block: "nearest" });
+  }, [subscriptionHistoryId, subscriptionToReview]);
+  const savedSubscription = subscriptions.find(item => item.id === notice?.createdSubscriptionId);
+  function reviewSavedSubscription() {
+    if (!savedSubscription) return;
+    setCustomerFilter(savedSubscription.customerAccountId);
+    setLifecycleFilter("ALL");
+    setSubscriptionToReview({ id: savedSubscription.id });
+  }
   const billingSchedulesId = useId();
   function openBillingSchedule(subscriptionId: string) {
     const group = document.getElementById(billingSchedulesId);
@@ -202,7 +223,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
 
   async function saveSubscription(change: {
     path: string; method: "POST" | "PATCH"; input: object;
-    confirmation: string; expectedId?: string; scheduleId?: string; onSaved: () => void;
+    confirmation: string; expectedId?: string; scheduleId?: string; reviewCreated?: boolean; onSaved: () => void;
   }, permitted = canManage) {
     if (!permitted || busy || refreshRequired || savingSubscription.current) return;
     savingSubscription.current = true;
@@ -218,7 +239,11 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
         setError("The save could not be confirmed. Refresh subscriptions and check the list before retrying.");
       } else {
         change.onSaved();
-        setNotice({ message: change.confirmation, scheduleId: change.scheduleId });
+        setNotice({
+          message: change.confirmation,
+          scheduleId: change.scheduleId,
+          createdSubscriptionId: change.reviewCreated ? result.id : undefined,
+        });
         try {
           await load();
         } catch {
@@ -239,18 +264,27 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
     if (!selectedCustomer || !selectedPlan) return;
     if (useApprovedProposal && !approvedProposalId.trim()) return;
     if (renewalId && (!renewal?.endsAt || renewal.customerAccountId !== selectedCustomer.id || !useApprovedProposal)) return;
+    const term = useApprovedProposal
+      ? { startsAt: renewal?.endsAt ?? new Date().toISOString() }
+      : manualSubscriptionWindow(String(data.get("contractStartDate") ?? ""), String(data.get("contractEndDate") ?? ""));
+    if ("error" in term && term.error) {
+      setContractDateError(term.error);
+      return;
+    }
+    setContractDateError("");
     void saveSubscription({
       path: "/api/platform/subscriptions",
       method: "POST",
       input: {
         customerAccountId: selectedCustomer.id, planVersionId: selectedPlan.planVersionId,
-        startsAt: renewal?.endsAt ?? new Date().toISOString(), reason,
+        ...term, reason,
         ...(renewal && { predecessorSubscriptionId: renewal.id }),
         ...(useApprovedProposal
           ? { commercialProposalId: approvedProposalId.trim() }
           : customTerms && contractedTerms(data)),
       },
       confirmation: `Pending subscription created for ${selectedCustomer.displayName}.`,
+      reviewCreated: true,
       onSaved: () => {
         form.reset();
         setSelectedCustomerId(focusedCustomerId ?? "");
@@ -338,6 +372,12 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
         <p>{plan.billingCadence??"Cadence not set"} · {money(plan.currency,plan.baseAmountCents)} · {plan.includedFullUsers??0} included full users</p>
       </div>)}
       </div></details>
+      {notice?.createdSubscriptionId && <div className={styles.notice}>
+        <p role="status">{notice.message}</p>
+        <button type="button" disabled={busy || refreshRequired || !savedSubscription} onClick={reviewSavedSubscription}>
+          Review saved subscription
+        </button>
+      </div>}
       {canManage && (
         <form id="pending-subscription" onSubmit={(event) => { event.preventDefault(); createSubscription(event.currentTarget); }}>
           <fieldset disabled={busy || refreshRequired || statusChange !== null || eligibleCustomers.length === 0 || plans.length === 0}
@@ -387,7 +427,10 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
               {(customTerms || useApprovedProposal) && <p>Standard plan reference only. The approved proposal or customer-specific terms determine the contracted amounts.</p>}
             </section>}
             <label>
-              <input type="checkbox" checked={useApprovedProposal} disabled={!!renewalId} onChange={(event) => setUseApprovedProposal(event.target.checked)} />
+              <input type="checkbox" checked={useApprovedProposal} disabled={!!renewalId} onChange={(event) => {
+                setUseApprovedProposal(event.target.checked);
+                setContractDateError("");
+              }} />
               Use an approved commercial proposal
             </label>
             {useApprovedProposal && <label>
@@ -395,6 +438,15 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
               <input value={approvedProposalId} required onChange={(event) => setApprovedProposalId(event.target.value)} />
             </label>}
             {useApprovedProposal && <p>The proposal supplies the recurring price and a 12-month term. Select its customer and a plan with matching modules.</p>}
+            {!useApprovedProposal && <details className="workspace-disclosure">
+              <summary>Contract dates (optional)</summary>
+              <div className="workspace-disclosure-content" onChange={() => setContractDateError("")}>
+                <label>Contract start date (UTC) <input type="date" name="contractStartDate" min="0001-01-01" max="9999-12-31" /></label>
+                <label>Contract end date (UTC) <input type="date" name="contractEndDate" min="0001-01-01" max="9999-12-31" /></label>
+                <p>Dates take effect at midnight UTC. The end date is the first day outside the contract. Leave the start blank to use the current time, or the end blank for an open-ended term.</p>
+                {contractDateError && <p role="alert">{contractDateError}</p>}
+              </div>
+            </details>}
             {!useApprovedProposal && <label>
               <input type="checkbox" checked={customTerms} disabled={!selectedPlan}
                 onChange={(event) => setCustomTerms(event.target.checked)} />
@@ -578,17 +630,16 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
       </div>
       <PlatformLicenseEditor customers={customers} canManage={canManage} focusedCustomerId={focusedCustomerId} />
       {visibleSubscriptions.length===0?<p>No subscriptions match the current filters.</p>:visibleSubscriptions.map(item=><div key={item.id}><PlatformCapacityEditor subscriptionId={item.id} canManage={canManage} onSaved={refreshSubscriptions}/>
-        <strong>{item.customerName} · {item.planName} v{item.planVersion}</strong>
-        <p>Stored status: {item.status} · {lifecycleOptions.find(([value]) => value === lifecycle(item))?.[1]} · starts {new Date(item.startsAt).toLocaleDateString()}</p>
+        <strong id={`${subscriptionHistoryId}-${item.id}`} tabIndex={-1}>{item.customerName} · {item.planName} v{item.planVersion}</strong>
+        <p>Stored status: {item.status} · {lifecycleOptions.find(([value]) => value === lifecycle(item))?.[1]}</p>
+        <p>Contract starts <time dateTime={item.startsAt}>{contractBoundaryFormat.format(new Date(item.startsAt))} UTC</time></p>
         {(item.status === "ACTIVE" || item.status === "PENDING") && <button type="button"
           onClick={() => openBillingSchedule(item.id)}>View billing schedule</button>}
-        {item.endsAt && <p>Contract ends {new Date(item.endsAt).toLocaleString()}</p>}
+        {item.endsAt && <p>Contract ends <time dateTime={item.endsAt}>{contractBoundaryFormat.format(new Date(item.endsAt))} UTC</time></p>}
         {successorByPredecessor.has(item.id) && <p>Successor status: {successorByPredecessor.get(item.id)?.status}</p>}
         <p>Effective terms: {item.effectiveBillingCadence??"Cadence not set"} · {money(item.effectiveCurrency,item.effectiveBaseAmountCents)} · {item.effectiveIncludedFullUsers??0} included full users</p>
         <p>{item.contractBaseAmountCents!==null||item.contractBillingCadence!==null||item.contractCurrency!==null?"Customer-specific contracted / grandfathered terms":"Inherits immutable plan-version terms"}{item.contractTermsNote?" · "+item.contractTermsNote:""}</p>
-        {item.commercialProposalId && <p>Approved proposal {item.commercialProposalId}
-          {item.endsAt && <> · Term ends {new Date(item.endsAt).toLocaleDateString()}</>}
-        </p>}
+        {item.commercialProposalId && <p>Approved proposal {item.commercialProposalId}</p>}
         {item.predecessorSubscriptionId && <p>Renews subscription {item.predecessorSubscriptionId}</p>}
         {subscriptions.some(other => other.predecessorSubscriptionId === item.id) && <p>Successor subscription already prepared.</p>}
         {canManage && item.commercialProposalId && item.endsAt &&
@@ -696,7 +747,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
 
     </>
     {error?<div className={styles.error} role="alert">{error}</div>:null}
-    {notice && !notice.scheduleId && <div className={styles.notice} role="status">{notice.message}</div>}
+    {notice && !notice.scheduleId && !notice.createdSubscriptionId && <div className={styles.notice} role="status">{notice.message}</div>}
     {refreshRequired && <button type="button" disabled={busy} onClick={() => void refreshSubscriptions()}>
       Refresh subscriptions
     </button>}

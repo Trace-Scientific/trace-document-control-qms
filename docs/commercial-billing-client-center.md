@@ -51,6 +51,10 @@ Select a positive customer balance under an age bucket or **Total outstanding** 
 
 Each successful export records the platform actor, scope, timestamp, row count, and SHA-256 digest. The audit event excludes the search text and balances. Previewing, permission denial, and rejected requests create no completed-export event.
 
+## Subscription setup
+
+When creating a manual pending subscription, expand **Contract dates** to set an optional start and end at midnight UTC. The end date is the first day outside the contract. Leaving the start blank uses the current time. Leaving the end blank creates an open-ended term. An approved proposal supplies the term length, and a renewal starts at the existing contract’s end. After a confirmed save, **Review saved subscription** selects the customer and takes you to that subscription in the history.
+
 ## Billing schedule and invoice register
 
 After activating a subscription, select **Open billing schedule** in the confirmation to go directly to its billing periods. You can also select **View billing schedule** on an active or pending subscription. From the period list, **Open saved draft** opens the exact invoice immediately after a confirmed draft save. **Preview contract billing schedules** still lists the schedules for the selected customer or all commercial accounts. Open periods use the same pricing as draft creation, including activated seat amendments. A period on hold shows why it cannot be drafted. If the price changes before submission, refresh the schedule and review the new amount. Periods already covered by an invoice show its stored number, status and amount. The draft picker offers a replacement only when the latest invoice for that exact period was voided before issuance. The replacement receives its own invoice number and links back to the voided draft. A newly saved draft appears against its period after the schedule refreshes. Select the invoice number to open that exact record in the register, then use **Back to billing schedule** to return and refresh its status.
