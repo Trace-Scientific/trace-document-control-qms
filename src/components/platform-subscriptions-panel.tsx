@@ -7,6 +7,7 @@ import { formatReceivablesAmount, receivablesAgingColumns, type ReceivablesAging
 import type { InvoiceRegisterTotals } from "@/lib/platform/subscriptions";
 import { invoiceVoidBlockers, type InvoiceVoidDisposition } from "@/lib/platform/invoice-void-disposition";
 import type { InvoiceBillingSchedule } from "@/lib/platform/invoice-billing-schedule";
+import { invoiceDueDateAfter, invoiceDueDatePresets, invoiceDueTimestamp } from "@/lib/billing/invoice-due-date";
 import { submitWorkspaceChange } from "@/lib/workspace-submission";
 import styles from "./platform-administration-shell.module.css";
 import { PlatformCatalogAdministrationPanel } from "./platform-catalog-administration-panel";
@@ -1231,14 +1232,15 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
             event.preventDefault();
             if (!canManage || inFlight.current || !reason.trim() || !action ||
                 (row.status !== "DRAFT" && row.status !== "ISSUED") || (action.kind === "VOID" && Boolean(voidBlocker))) return;
-            const dueDate = !unconfirmed && action.kind === "ISSUE" ? new Date(due) : null;
-            if (dueDate && (!Number.isFinite(dueDate.getTime()) || dueDate.getTime() <= Date.now())) {
-              setNotice("Select a future payment due date.");
+            const choosingDueDate = !unconfirmed && action.kind === "ISSUE";
+            const dueAt = choosingDueDate ? invoiceDueTimestamp(due) : null;
+            if (choosingDueDate && !dueAt) {
+              setNotice("Select today or a later payment due date (UTC).");
               return;
             }
             const submission = unconfirmed ?? {
               invoiceId: row.id, action: action.kind, expectedStatus: row.status, reason: reason.trim(),
-              ...(dueDate ? { dueAt: dueDate.toISOString() } : {}),
+              ...(dueAt ? { dueAt } : {}),
             };
             inFlight.current = true;setBusy(true);setNotice("");
             try {
@@ -1257,7 +1259,17 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
           }}>
             <fieldset disabled={busy}>
               <legend>{action.kind === "ISSUE" ? "Issue invoice" : "Void invoice"} {row.invoiceNumber}</legend>
-              {action.kind === "ISSUE" && <label>Payment due (local time) <input type="datetime-local" required readOnly={Boolean(unconfirmed)} value={due} onChange={event=>setDue(event.target.value)} /></label>}
+              {action.kind === "ISSUE" && <>
+                <label>Payment due date (UTC)
+                  <input type="date" min={invoiceDueDateAfter(0)} max="9999-12-31" required readOnly={Boolean(unconfirmed)}
+                    value={due} onChange={event => setDue(event.target.value)} />
+                </label>
+                <div role="group" aria-label="Payment due date presets (UTC)">
+                  {invoiceDueDatePresets.map(days => <button key={days} type="button" disabled={Boolean(unconfirmed)}
+                    onClick={() => setDue(invoiceDueDateAfter(days))}>{days} days</button>)}
+                </div>
+                <p>Payment is due by the end of the selected UTC date.</p>
+              </>}
               <label>Reason <textarea required maxLength={1000} readOnly={Boolean(unconfirmed)} value={reason} onChange={event=>setReason(event.target.value)} /></label>
               <p>{action.kind === "ISSUE" ? "Issuance records a financial obligation; no email or payment is processed." : "Voiding is permanent and preserves the invoice record."}</p>
               {action.kind === "VOID" && row.voidDisposition === "CANCEL_UNATTEMPTED_EXPORT" &&
