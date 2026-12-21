@@ -74,3 +74,45 @@ export function reviewerWorkload(rows: readonly WorkloadRow[], asOf: string, rev
     })),
   };
 }
+
+export const balancingFilters = z.object({
+  fromReviewerId: z.string().min(1).max(100).nullable().optional(),
+  kind: z.enum(["ALL", "ESCALATION", "FOLLOW_UP"]).default("ALL"),
+}).strict();
+
+export const reassignmentConfirmation = z.object({
+  proposalId: z.string().uuid(),
+  idempotencyKey: z.string().uuid(),
+  note: z.string().trim().min(1).max(300),
+}).strict();
+
+export function suggestReassignment(
+  workload: ReturnType<typeof reviewerWorkload>,
+  eligibleReviewerIds: readonly string[],
+  filters: z.infer<typeof balancingFilters>,
+) {
+  const groupByReviewer = new Map(workload.reviewers.map(group => [group.reviewerId, group.items]));
+  const loads = eligibleReviewerIds.map(reviewerId => ({
+    reviewerId, open: groupByReviewer.get(reviewerId)?.length ?? 0,
+  })).sort((a, b) => a.open - b.open || a.reviewerId.localeCompare(b.reviewerId));
+  const sources = workload.reviewers.filter(group =>
+    filters.fromReviewerId === undefined || group.reviewerId === filters.fromReviewerId,
+  ).sort((a, b) => Number(a.reviewerId !== null) - Number(b.reviewerId !== null) ||
+    b.items.length - a.items.length || (a.reviewerId ?? "").localeCompare(b.reviewerId ?? ""));
+
+  for (const source of sources) {
+    const item = source.items.filter(candidate => filters.kind === "ALL" || candidate.kind === filters.kind)
+      .sort((a, b) => Number(b.urgent) - Number(a.urgent) || Number(b.overdue) - Number(a.overdue) ||
+        a.dueDate.localeCompare(b.dueDate) || a.id.localeCompare(b.id))[0];
+    const destination = loads.find(candidate => candidate.reviewerId !== source.reviewerId);
+    if (!item || !destination) continue;
+    if (source.reviewerId !== null && source.items.length - destination.open < 2) continue;
+
+    return {
+      item, fromReviewerId: source.reviewerId, toReviewerId: destination.reviewerId,
+      sourceOpenBefore: source.items.length, sourceOpenAfter: source.items.length - 1,
+      destinationOpenBefore: destination.open, destinationOpenAfter: destination.open + 1,
+    };
+  }
+  return null;
+}

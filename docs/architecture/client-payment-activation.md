@@ -81,6 +81,12 @@ Reviewers can link one open follow-up to an active overdue escalation. The task 
 
 The account-scoped workload snapshot groups open escalations and follow-ups by current reviewer, with a separate unassigned group. Counts show work due today, overdue, urgent, awaiting escalation acknowledgment, and linked to an escalation. Reviewers can filter to their own work, one item type, or overdue items. Each task and escalation counts once as its own work item. The snapshot and linked follow-up actions leave invoice balances unchanged.
 
+### Workload balancing and reviewer reassignment
+
+A reviewer can preview one reassignment at a time for the account, optionally narrowing the source reviewer or work item type. The preview considers unassigned work first, includes eligible reviewers with zero open work, and proposes an eligible destination with the fewest open items. It prioritizes urgent and overdue work from the selected source. An assigned item is recommended only when the source has at least two more open items than the destination. The preview shows both reviewers' projected counts.
+
+Confirmation is scoped to the reviewer who requested the preview. It rechecks the recommendation, current work item, and workflow version. A changed recommendation requires a fresh preview. Confirmation uses the existing assignment action, records the rationale in the dispute journal, and returns the original result on an exact retry. Escalation handoffs reset acknowledgment, and work item handoffs retire prior reminder ownership. Balancing does not execute assignments automatically or change invoice balances.
+
 Review evidence and balance updates are in memory. The rehearsal does not post to the commercial ledger, connect to QuickBooks, send notifications, or process payments.
 
 The test harness uses the payment and settlement input contracts and a synthetic checkout address. The test runner explicitly invokes the simulated job. The next integration milestone is an approved provider's hosted sandbox checkout, authenticated event handling, and test mandates.

@@ -1905,3 +1905,113 @@ describe("sandbox overdue follow-up and reviewer workload", () => {
     });
   });
 });
+
+describe("sandbox workload balancing and confirmed reassignment", () => {
+  function fixture() {
+    const { a, sandbox, moveTimeTo } = fixtures();
+    const checkout = a.openCheckout({ invoiceId: invoiceA, idempotencyKey: firstKey });
+    const event = {
+      providerAccountId: "synthetic:customer-a", providerPaymentId: checkout.providerSessionId,
+      requestId: firstKey, amountCents: 4000, currency: "USD", providerDisputeId: "balancing",
+      providerEventId: "opened", status: "OPEN",
+    };
+    sandbox.receiveDispute(event);
+    const reviewer = sandbox.forReviewer("reviewer-a").disputes;
+    const scope = { invoiceId: invoiceA, disputeId: event.providerDisputeId };
+    const followUp = {
+      ...scope, action: "REQUEST_FOLLOW_UP", expectedVersion: 0, idempotencyKey: firstKey,
+      dueDate: "2026-12-19", note: "Check fixture evidence",
+    };
+    const escalation = {
+      ...scope, action: "ESCALATE_EXCEPTION", expectedVersion: 0, idempotencyKey: firstKey,
+      assigneeId: "reviewer-a", dueDate: "2026-12-19", reason: "OUTCOME_PENDING", priority: "URGENT",
+      note: "Confirm disputed outcome",
+    };
+    return { a, sandbox, reviewer, scope, followUp, escalation, moveTimeTo };
+  }
+
+  it("previews allocation of unassigned work to an eligible idle reviewer and applies it once", () => {
+    const { sandbox, reviewer, scope, followUp } = fixture();
+    reviewer.record(followUp);
+    const preview = reviewer.previewReassignment({ fromReviewerId: null });
+    if (preview.disposition !== "PROPOSED") throw new Error("Missing reassignment proposal.");
+    expect(preview.proposal.move).toMatchObject({
+      fromReviewerId: null, toReviewerId: "payer-a", workflowVersion: 1,
+      sourceOpenBefore: 1, sourceOpenAfter: 0, destinationOpenBefore: 0, destinationOpenAfter: 1,
+      item: { kind: "FOLLOW_UP", id: firstKey },
+    });
+    expect(reviewer.read(invoiceA, scope.disputeId)).toMatchObject({ version: 1, followUps: [{ status: "OPEN" }] });
+    expect(reviewer.workload()).toMatchObject({ reviewers: [{ reviewerId: null }] });
+    const confirmation = { proposalId: preview.proposal.id, idempotencyKey: secondKey, note: "Assign previously unowned task" };
+    expect(sandbox.forReviewer("peer-reviewer-a").disputes.applyReassignment(confirmation).disposition).toBe("PROPOSAL_UNAVAILABLE");
+    expect(sandbox.forReviewer("reviewer-b").disputes.applyReassignment(confirmation).disposition).toBe("PROPOSAL_UNAVAILABLE");
+    expect(reviewer.applyReassignment(confirmation)).toMatchObject({
+      disposition: "APPLIED", replayed: false, entry: { command: { action: "ASSIGN_FOLLOW_UP", assigneeId: "payer-a" } },
+    });
+    expect(reviewer.applyReassignment(confirmation)).toMatchObject({ disposition: "APPLIED", replayed: true });
+    expect(reviewer.applyReassignment({ ...confirmation, idempotencyKey: thirdKey }).disposition).toBe("PROPOSAL_ALREADY_APPLIED");
+    expect(reviewer.workload()).toMatchObject({ reviewers: [{ reviewerId: "payer-a", totals: { openFollowUps: 1 } }] });
+  });
+
+  it("rebalances an urgent overdue escalation and resets acknowledgment and reminder ownership through the normal handoff", () => {
+    const { sandbox, reviewer, scope, escalation, followUp, moveTimeTo } = fixture();
+    reviewer.record(escalation);
+    reviewer.record({
+      ...scope, action: "ACKNOWLEDGE_ESCALATION", expectedVersion: 1, escalationId: firstKey,
+      idempotencyKey: secondKey, note: "I own this escalation",
+    });
+    reviewer.record({ ...followUp, expectedVersion: 2, idempotencyKey: thirdKey, assigneeId: "reviewer-a" });
+    moveTimeTo("2026-12-20T00:00:00Z");
+    sandbox.runDisputeReminders("customer-a");
+    const preview = reviewer.previewReassignment({ fromReviewerId: "reviewer-a" });
+    if (preview.disposition !== "PROPOSED") throw new Error("Missing reassignment proposal.");
+    expect(preview.proposal.move).toMatchObject({
+      toReviewerId: "payer-a", sourceOpenBefore: 2, destinationOpenBefore: 0,
+      item: { kind: "ESCALATION", urgent: true, overdue: true },
+    });
+    expect(reviewer.applyReassignment({
+      proposalId: preview.proposal.id, idempotencyKey: crypto.randomUUID(), note: "Rebalance overdue queue",
+    })).toMatchObject({
+      disposition: "APPLIED", entry: { escalation: { assigneeId: "payer-a" } },
+    });
+    expect(reviewer.read(invoiceA, scope.disputeId)).toMatchObject({
+      escalations: [{ status: "OPEN", assigneeId: "payer-a" }], followUps: [{ assigneeId: "reviewer-a" }],
+    });
+    expect(reviewer.reminders.history({ kind: "ESCALATION" })).toMatchObject({
+      rows: [{ inactiveReason: "ASSIGNMENT_ENDED" }],
+    });
+    expect(sandbox.forReviewer("payer-a").disputes.overdueEscalations({ assignedToMe: true })).toMatchObject({
+      rows: [{ reminder: null, status: "OPEN" }],
+    });
+    expect(reviewer.previewReassignment({ fromReviewerId: "reviewer-a" }).disposition).toBe("NO_BALANCING_MOVE");
+  });
+
+  it("requires a fresh preview if the proposed destination's workload changes on another invoice", () => {
+    const { a, sandbox, reviewer, followUp } = fixture();
+    reviewer.record(followUp);
+    const preview = reviewer.previewReassignment();
+    if (preview.disposition !== "PROPOSED") throw new Error("Missing reassignment proposal.");
+    const session = a.openCheckout({ invoiceId: invoiceCadA, idempotencyKey: secondKey });
+    sandbox.receiveDispute({
+      providerAccountId: "synthetic:customer-a", providerPaymentId: session.providerSessionId, requestId: secondKey,
+      amountCents: 1000, currency: "CAD", providerDisputeId: "other-workload", providerEventId: "other-opened", status: "OPEN",
+    });
+    reviewer.record({
+      ...followUp, invoiceId: invoiceCadA, disputeId: "other-workload", idempotencyKey: secondKey, assigneeId: "payer-a",
+    });
+    expect(reviewer.applyReassignment({
+      proposalId: preview.proposal.id, idempotencyKey: thirdKey, note: "Prior allocation",
+    }).disposition).toBe("WORKLOAD_CHANGED");
+    expect(reviewer.previewReassignment()).toMatchObject({
+      disposition: "PROPOSED", proposal: { move: { toReviewerId: "peer-reviewer-a" } },
+    });
+  });
+
+  it("leaves a balanced workload in place and rejects a reviewer outside the account", () => {
+    const { reviewer, escalation } = fixture();
+    reviewer.record(escalation);
+    expect(reviewer.previewReassignment().disposition).toBe("NO_BALANCING_MOVE");
+    expect(reviewer.previewReassignment({ fromReviewerId: "reviewer-b" }).disposition).toBe("REVIEWER_UNAVAILABLE");
+    expect(reviewer.previewReassignment({ toReviewerId: "reviewer-b" }).disposition).toBe("INVALID_FILTER");
+  });
+});

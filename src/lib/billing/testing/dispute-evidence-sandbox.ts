@@ -5,7 +5,7 @@ import {
   acknowledgeEscalation, applyEscalation, assignEscalation, describeEscalations, openEscalation, resolveEscalation,
   type Escalation,
 } from "./dispute-escalation-sandbox";
-import { reviewerWorkload, workloadFilters } from "./dispute-reviewer-workload";
+import { balancingFilters, reassignmentConfirmation, reviewerWorkload, suggestReassignment, workloadFilters } from "./dispute-reviewer-workload";
 import { createDisputeReminderSandbox, type ReminderTarget } from "./dispute-reminder-sandbox";
 import { createDisputeSubmissionSandbox } from "./dispute-submission-sandbox";
 
@@ -133,6 +133,12 @@ type Workflow = {
   packet?: Packet; followUps: FollowUp[]; journal: JournalEntry[];
   escalations: Escalation[]; closeout?: Closeout; reopenedAt?: string;
 };
+type Move = NonNullable<ReturnType<typeof suggestReassignment>> & { workflowVersion: number };
+type ReassignmentProposal = {
+  id: string; reviewerId: string; customerAccountId: string; proposedAt: string;
+  filters: z.infer<typeof balancingFilters>; move: Move;
+  confirmation?: { idempotencyKey: string; note: string; entry: JournalEntry };
+};
 type ExportReceipt = {
   id: string; customerAccountId: string; reviewerId: string; asOf: string; rowCount: number;
   kind: z.infer<typeof exportKind>; filters: z.infer<typeof reconciliationFilters>;
@@ -152,6 +158,7 @@ export function createDisputeEvidenceSandbox(options: {
   readDispute: (invoiceId: string, disputeId: string, customerAccountId: string) => DisputeContext | undefined;
   listDisputes: (customerAccountId: string) => { invoiceId: string; disputeId: string }[];
   canAssignReviewer: (reviewerId: string, customerAccountId: string) => boolean;
+  listEligibleReviewers: (customerAccountId: string) => string[];
   references: readonly FixtureEvidenceReference[];
   now: () => Date;
 }) {
@@ -159,6 +166,7 @@ export function createDisputeEvidenceSandbox(options: {
   const workflows = new Map<string, Workflow>();
   const requests = new Map<string, JournalEntry>();
   const exportReceipts: ExportReceipt[] = [];
+  const reassignmentProposals = new Map<string, ReassignmentProposal>();
   const submissions = createDisputeSubmissionSandbox<Packet>({
     now: options.now,
     isCurrent(scope, approvalVersion) {
@@ -345,6 +353,68 @@ export function createDisputeEvidenceSandbox(options: {
       return { disposition: "REPORT", ...reviewerWorkload(snapshot.rows, snapshot.asOf, reviewer.id, parsed.data) } as const;
     }
 
+    function currentMove(filters: z.infer<typeof balancingFilters>) {
+      const snapshot = buildReport({ view: "ALL", assignedToMe: false });
+      const workload = reviewerWorkload(snapshot.rows, snapshot.asOf, reviewer.id, {
+        scope: "TEAM", kind: "ALL", overdueOnly: false,
+      });
+      const move = suggestReassignment(workload, options.listEligibleReviewers(reviewer.customerAccountId), filters);
+      if (!move) return null;
+      const workflowVersion = workflows.get(JSON.stringify([move.item.invoiceId, move.item.disputeId]))?.journal.length;
+      if (workflowVersion === undefined) return null;
+      return { ...move, workflowVersion };
+    }
+
+    function previewReassignment(input: unknown = {}) {
+      const parsed = balancingFilters.safeParse(input);
+      if (!parsed.success) return { disposition: "INVALID_FILTER" } as const;
+      if (parsed.data.fromReviewerId && !options.canAssignReviewer(parsed.data.fromReviewerId, reviewer.customerAccountId)) {
+        return { disposition: "REVIEWER_UNAVAILABLE" } as const;
+      }
+      const move = currentMove(parsed.data);
+      if (!move) return { disposition: "NO_BALANCING_MOVE" } as const;
+
+      const proposal: ReassignmentProposal = {
+        id: randomUUID(), reviewerId: reviewer.id, customerAccountId: reviewer.customerAccountId,
+        proposedAt: options.now().toISOString(), filters: parsed.data, move,
+      };
+      reassignmentProposals.set(proposal.id, proposal);
+      return { disposition: "PROPOSED", proposal: structuredClone(proposal) } as const;
+    }
+
+    function applyReassignment(input: unknown) {
+      const parsed = reassignmentConfirmation.safeParse(input);
+      if (!parsed.success) return { disposition: "INVALID_CONFIRMATION" } as const;
+      const { note } = parsed.data;
+      const idempotencyKey = parsed.data.idempotencyKey.toLowerCase();
+      const proposal = reassignmentProposals.get(parsed.data.proposalId.toLowerCase());
+      if (proposal?.reviewerId !== reviewer.id || proposal.customerAccountId !== reviewer.customerAccountId) {
+        return { disposition: "PROPOSAL_UNAVAILABLE" } as const;
+      }
+      if (proposal.confirmation) {
+        if (proposal.confirmation.idempotencyKey !== idempotencyKey || proposal.confirmation.note !== note) {
+          return { disposition: "PROPOSAL_ALREADY_APPLIED" } as const;
+        }
+        return { disposition: "APPLIED", replayed: true, entry: structuredClone(proposal.confirmation.entry) } as const;
+      }
+
+      const move = currentMove(proposal.filters);
+      if (!move || JSON.stringify(move) !== JSON.stringify(proposal.move)) {
+        return { disposition: "WORKLOAD_CHANGED" } as const;
+      }
+      const commandFields = {
+        invoiceId: move.item.invoiceId, disputeId: move.item.disputeId, expectedVersion: move.workflowVersion,
+        assigneeId: move.toReviewerId, note, idempotencyKey,
+      };
+      const command = move.item.kind === "ESCALATION"
+        ? { ...commandFields, action: "ASSIGN_ESCALATION", escalationId: move.item.id }
+        : { ...commandFields, action: "ASSIGN_FOLLOW_UP", followUpId: move.item.id };
+      const result = record(command);
+      if (result.disposition !== "RECORDED") return result;
+      proposal.confirmation = { idempotencyKey, note, entry: result.entry };
+      return { disposition: "APPLIED", replayed: false, entry: structuredClone(result.entry) } as const;
+    }
+
     function exportReport(kind: unknown, input: unknown = {}) {
       const parsedKind = exportKind.safeParse(kind);
       const parsedFilters = reconciliationFilters.safeParse(input);
@@ -529,7 +599,10 @@ export function createDisputeEvidenceSandbox(options: {
       return { disposition: "RECORDED", replayed: false, entry: structuredClone(entry) } as const;
     }
 
-    return { read, record, report, overdueEscalations, workload, exportReport, exportHistory, reminders: reminders.forReviewer(reviewer) };
+    return {
+      read, record, report, overdueEscalations, workload, previewReassignment, applyReassignment,
+      exportReport, exportHistory, reminders: reminders.forReviewer(reviewer),
+    };
   }
 
   return { forReviewer, dispatch: submissions.dispatch, receiveStatus: submissions.receiveStatus, runReminders: reminders.run };

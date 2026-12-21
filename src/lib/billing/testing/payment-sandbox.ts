@@ -96,6 +96,11 @@ export function createPaymentSandbox(fixtures: {
     updateBalance: (id, remainingCents) => updateInvoice(id, { remainingCents }),
     now: fixtures.now,
     disputeEvidence: fixtures.disputeEvidence ?? [],
+    listEligibleReviewers(customerAccountId) {
+      return [...actors.values()].filter(actor =>
+        actor.customerAccountId === customerAccountId && actor.canReviewPayments && actor.canReadBilling,
+      ).map(actor => actor.id);
+    },
     canAssignReviewer(reviewerId, customerAccountId) {
       const actor = actors.get(reviewerId);
       return actor?.customerAccountId === customerAccountId && !!actor.canReviewPayments && actor.canReadBilling;
