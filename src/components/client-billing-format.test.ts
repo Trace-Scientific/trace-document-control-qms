@@ -31,6 +31,7 @@ describe("subscription support links", () => {
   it.each([
     ["subscription-capacity", "Question about subscription capacity"],
     ["subscription-renewal", "Question about subscription renewal"],
+    ["automatic-payments", "Question about automatic payments"],
   ] as const)("opens a Billing request for %s without including account data", (topic, subject) => {
     const url = new URL(billingSupportLink(topic), "https://trace.example");
     expect(Object.fromEntries(url.searchParams)).toEqual({ context: "billing", tab: "support", topic });

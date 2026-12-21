@@ -5,6 +5,7 @@ import { formatReceivablesAmount } from "@/lib/platform/receivables-aging";
 const billingSupportSubjects = {
   "invoice-question": "Question about an invoice",
   "payment-instructions": "Request for payment instructions",
+  "automatic-payments": "Question about automatic payments",
   "subscription-capacity": "Question about subscription capacity",
   "subscription-renewal": "Question about subscription renewal",
 } as const;
