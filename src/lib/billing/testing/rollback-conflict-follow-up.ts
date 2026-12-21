@@ -193,11 +193,15 @@ export function createRollbackConflictFollowUps(options: {
     }
 
     function record(input: unknown) {
+      return recordCommand(input, followUps, requests);
+    }
+
+    function recordCommand(input: unknown, tasks: typeof followUps, requestLog: typeof requests) {
       const parsed = commandInput.safeParse(input);
       if (!parsed.success) return { disposition: "INVALID_COMMAND" } as const;
       const command: Command = { ...parsed.data, idempotencyKey: parsed.data.idempotencyKey.toLowerCase() };
       const key = scopedKey(command.idempotencyKey);
-      const prior = requests.get(key);
+      const prior = requestLog.get(key);
       if (prior) {
         if (prior.reviewerId !== reviewer.id || JSON.stringify(prior.command) !== JSON.stringify(command)) {
           return { disposition: "KEY_CONFLICT" } as const;
@@ -214,7 +218,7 @@ export function createRollbackConflictFollowUps(options: {
           return { disposition: "ASSIGNEE_UNAVAILABLE" } as const;
         }
         if (command.dueDate < now.slice(0, 10)) return { disposition: "DUE_DATE_PASSED" } as const;
-        if ([...followUps.values()].some(existing => existing.customerAccountId === reviewer.customerAccountId &&
+        if ([...tasks.values()].some(existing => existing.customerAccountId === reviewer.customerAccountId &&
             existing.reassignmentId === reassignmentId && existing.conflict.itemId === conflict.itemId && !existing.completion)) {
           return { disposition: "FOLLOW_UP_ALREADY_OPEN" } as const;
         }
@@ -229,9 +233,9 @@ export function createRollbackConflictFollowUps(options: {
           referralAssignments: [],
           openedAt: now, openedBy: reviewer.id, note: command.note,
         };
-        followUps.set(key, task);
+        tasks.set(key, task);
       } else {
-        const existing = followUps.get(scopedKey(command.followUpId.toLowerCase()));
+        const existing = tasks.get(scopedKey(command.followUpId.toLowerCase()));
         if (!existing) return { disposition: "FOLLOW_UP_UNAVAILABLE" } as const;
         if (command.action === "REVIEW_REFERRAL" || command.action === "ASSIGN_REFERRAL") {
           if (existing.completion?.outcome !== "REFER_FOR_MANUAL_REVIEW") return { disposition: "REFERRAL_UNAVAILABLE" } as const;
@@ -300,11 +304,36 @@ export function createRollbackConflictFollowUps(options: {
       }
 
       const result = structuredClone(task);
-      requests.set(key, { reviewerId: reviewer.id, command, result });
+      requestLog.set(key, { reviewerId: reviewer.id, command, result });
       return { disposition: "RECORDED", replayed: false, followUp: structuredClone(result) } as const;
     }
 
-    return { list, record };
+    function assignReferralBatch(moves: readonly { followUpId: string; assigneeId: string }[], note: string, makeKey: () => string) {
+      const stagedTasks = new Map<string, FollowUp>();
+      const stagedRequests = new Map(requests);
+      const keys: string[] = [];
+      for (const move of moves) {
+        const key = scopedKey(move.followUpId);
+        const task = followUps.get(key);
+        if (!task) return { disposition: "FOLLOW_UP_UNAVAILABLE" } as const;
+        stagedTasks.set(key, structuredClone(task));
+        const idempotencyKey = makeKey();
+        const result = recordCommand({
+          action: "ASSIGN_REFERRAL", ...move, note, idempotencyKey, expectedReferralAssignmentKey: null,
+        }, stagedTasks, stagedRequests);
+        if (result.disposition !== "RECORDED") return result;
+        if (result.replayed) return { disposition: "KEY_CONFLICT" } as const;
+        keys.push(scopedKey(idempotencyKey));
+      }
+      for (const [key, task] of stagedTasks) followUps.set(key, task);
+      for (const key of keys) {
+        const request = stagedRequests.get(key);
+        if (request) requests.set(key, request);
+      }
+      return { disposition: "APPLIED" } as const;
+    }
+
+    return { list, record, assignReferralBatch };
   }
 
   return { forReviewer, reminderTargets };

@@ -2735,4 +2735,68 @@ describe("sandbox reassignment history and guarded rollback", () => {
     expect(reviewer.read(usd.invoiceId, usd.disputeId)).toMatchObject({ version: 3 });
   });
 
+  function bulkReferralFixture() {
+    const { reviewer, peer, sandbox, usd, task, applyBulk } = fixture();
+    const items = [task(usd, 0), task(usd, 1)];
+    const { preview } = applyBulk();
+    const ids = items.map((itemId, index) => {
+      expect(reviewer.record({
+        ...usd, action: "ASSIGN_FOLLOW_UP", followUpId: itemId, expectedVersion: 4 + index,
+        assigneeId: "reviewer-a", idempotencyKey: crypto.randomUUID(), note: "Return original task to reviewer",
+      }).disposition).toBe("RECORDED");
+      const followUpId = crypto.randomUUID();
+      expect(reviewer.recordRollbackFollowUp({
+        action: "OPEN", reassignmentId: preview.id, itemId, assigneeId: "reviewer-a",
+        idempotencyKey: followUpId, dueDate: "2026-12-19", note: "Review rollback conflict",
+      }).disposition).toBe("RECORDED");
+      expect(reviewer.recordRollbackFollowUp({
+        action: "COMPLETE", followUpId, idempotencyKey: crypto.randomUUID(),
+        outcome: "REFER_FOR_MANUAL_REVIEW", note: "Independent review requested",
+      }).disposition).toBe("RECORDED");
+      return followUpId;
+    });
+    return { reviewer, peer, sandbox, ids };
+  }
+
+  it("previews projected load and confirms an independent referral batch once", () => {
+    const { reviewer, peer, sandbox, ids } = bulkReferralFixture();
+    const queue = { referralStatus: "PENDING" };
+    expect(reviewer.previewBulkReferralAssignment({ followUpIds: [ids[0], ids[0].toUpperCase()] }).disposition).toBe("INVALID_BATCH");
+    expect(sandbox.forReviewer("reviewer-b").disputes.previewBulkReferralAssignment({ followUpIds: ids }).disposition)
+      .toBe("REFERRAL_UNAVAILABLE");
+    const preview = reviewer.previewBulkReferralAssignment({ followUpIds: ids });
+    if (preview.disposition !== "PROPOSED") throw new Error("Missing referral batch.");
+    expect(preview.moves).toEqual([
+      { followUpId: ids[0], assigneeId: "payer-a", openBefore: 0, openAfter: 1 },
+      { followUpId: ids[1], assigneeId: "peer-reviewer-a", openBefore: 0, openAfter: 1 },
+    ]);
+    expect(reviewer.rollbackConflicts(queue)).toMatchObject({ followUps: [{ referralAssigneeId: null }, { referralAssigneeId: null }] });
+    const confirmation = { proposalId: preview.proposalId, idempotencyKey: crypto.randomUUID(), note: "Distribute independent review" };
+    expect(peer.applyBulkReferralAssignment(confirmation).disposition).toBe("PROPOSAL_UNAVAILABLE");
+    expect(reviewer.applyBulkReferralAssignment(confirmation)).toMatchObject({ disposition: "APPLIED", replayed: false, moves: preview.moves });
+    expect(reviewer.applyBulkReferralAssignment(confirmation)).toMatchObject({ disposition: "APPLIED", replayed: true });
+    expect(reviewer.rollbackConflicts(queue)).toMatchObject({
+      followUps: [
+        { referralAssigneeId: "payer-a", referralAssignments: [{ note: confirmation.note }] },
+        { referralAssigneeId: "peer-reviewer-a", referralAssignments: [{ note: confirmation.note }] },
+      ],
+    });
+  });
+
+  it("leaves the whole referral batch alone when one assignment changes before confirmation", () => {
+    const { reviewer, ids } = bulkReferralFixture();
+    const preview = reviewer.previewBulkReferralAssignment({ followUpIds: ids });
+    if (preview.disposition !== "PROPOSED") throw new Error("Missing referral batch.");
+    expect(reviewer.recordRollbackFollowUp({
+      action: "ASSIGN_REFERRAL", followUpId: ids[1], assigneeId: "peer-reviewer-a",
+      expectedReferralAssignmentKey: null, idempotencyKey: crypto.randomUUID(), note: "Route separately",
+    }).disposition).toBe("RECORDED");
+    expect(reviewer.applyBulkReferralAssignment({
+      proposalId: preview.proposalId, idempotencyKey: crypto.randomUUID(), note: "Try stale preview",
+    }).disposition).toBe("WORKLOAD_CHANGED");
+    expect(reviewer.rollbackConflicts({ referralStatus: "PENDING" })).toMatchObject({
+      followUps: [{ id: ids[0], referralAssigneeId: null }, { id: ids[1], referralAssigneeId: "peer-reviewer-a" }],
+    });
+  });
+
 });

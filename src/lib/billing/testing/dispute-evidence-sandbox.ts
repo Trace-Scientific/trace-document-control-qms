@@ -163,6 +163,17 @@ type RollbackProposal = {
   id: string; reassignmentId: string; reviewerId: string; customerAccountId: string; moves: RollbackMove[];
   confirmation?: { key: string; note: string; entries: JournalEntry[] };
 };
+type ReferralMove = { followUpId: string; assigneeId: string; openBefore: number; openAfter: number };
+type ReferralBatch = {
+  reviewerId: string;
+  customerAccountId: string;
+  moves: ReferralMove[];
+  confirmation?: { key: string; note: string };
+};
+const bulkReferralInput = z.object({
+  followUpIds: z.array(z.uuid().transform(id => id.toLowerCase())).min(1).max(20),
+}).strict().refine(input => new Set(input.followUpIds).size === input.followUpIds.length);
+
 type ExportReceipt = {
   id: string; customerAccountId: string; reviewerId: string; asOf: string; rowCount: number;
 } & (
@@ -197,6 +208,7 @@ export function createDisputeEvidenceSandbox(options: {
   const reassignmentProposals = new Map<string, ReassignmentProposal>();
   const bulkProposals = new Map<string, BulkProposal>();
   const bulkConfirmationKeys = new Map<string, string>();
+  const referralBatches = new Map<string, ReferralBatch>();
   const rollbackFollowUps = createRollbackConflictFollowUps({ now: options.now, canAssignReviewer: options.canAssignReviewer });
   const confirmedReassignments = new Map<string, ConfirmedReassignment>();
   const rollbackProposals = new Map<string, RollbackProposal>();
@@ -426,6 +438,69 @@ export function createDisputeEvidenceSandbox(options: {
           expectedReferralAssignmentKey: null,
         },
       } as const;
+    }
+
+    function planReferralBatch(followUpIds: readonly string[]) {
+      const tasks = new Map(conflictFollowUp.list().map(task => [task.id, task]));
+      const workload = buildWorkload({ scope: "TEAM", kind: "ALL", overdueOnly: false });
+      const loads = new Map(workload.reviewers.map(group => [group.reviewerId, group.items.length]));
+      const eligible = options.listEligibleReviewers(reviewer.customerAccountId);
+      const moves: ReferralMove[] = [];
+      for (const followUpId of followUpIds) {
+        const task = tasks.get(followUpId);
+        if (!task || task.referralStatus !== "PENDING" || !task.completion) {
+          return { disposition: "REFERRAL_UNAVAILABLE" } as const;
+        }
+        if (task.referralAssigneeId !== null) return { disposition: "REFERRAL_ALREADY_ASSIGNED" } as const;
+        const completer = task.completion.completedBy;
+        const assigneeId = eligible.filter(id => id !== completer)
+          .sort((a, b) => (loads.get(a) ?? 0) - (loads.get(b) ?? 0) || a.localeCompare(b))[0];
+        if (!assigneeId) return { disposition: "NO_ELIGIBLE_REVIEWER" } as const;
+        const openBefore = loads.get(assigneeId) ?? 0;
+        moves.push({ followUpId, assigneeId, openBefore, openAfter: openBefore + 1 });
+        loads.set(assigneeId, openBefore + 1);
+      }
+      return { disposition: "READY", asOf: workload.asOf, moves } as const;
+    }
+
+    function previewBulkReferralAssignment(input: unknown) {
+      const parsed = bulkReferralInput.safeParse(input);
+      if (!parsed.success) return { disposition: "INVALID_BATCH" } as const;
+      const plan = planReferralBatch(parsed.data.followUpIds);
+      if (plan.disposition !== "READY") return plan;
+      const proposalId = randomUUID();
+      referralBatches.set(proposalId, { reviewerId: reviewer.id, customerAccountId: reviewer.customerAccountId, moves: plan.moves });
+      return { disposition: "PROPOSED", proposalId, asOf: plan.asOf, moves: structuredClone(plan.moves) } as const;
+    }
+
+    function applyBulkReferralAssignment(input: unknown) {
+      const parsed = reassignmentConfirmation.safeParse(input);
+      if (!parsed.success) return { disposition: "INVALID_CONFIRMATION" } as const;
+      const { note } = parsed.data;
+      const key = parsed.data.idempotencyKey.toLowerCase();
+      const proposalId = parsed.data.proposalId.toLowerCase();
+      const batch = referralBatches.get(proposalId);
+      if (batch?.reviewerId !== reviewer.id || batch.customerAccountId !== reviewer.customerAccountId) {
+        return { disposition: "PROPOSAL_UNAVAILABLE" } as const;
+      }
+      if (batch.confirmation) {
+        if (batch.confirmation.key !== key || batch.confirmation.note !== note) {
+          return { disposition: "PROPOSAL_ALREADY_APPLIED" } as const;
+        }
+        return { disposition: "APPLIED", replayed: true, moves: structuredClone(batch.moves) } as const;
+      }
+      const confirmationKey = JSON.stringify([reviewer.customerAccountId, key]);
+      if (bulkConfirmationKeys.has(confirmationKey)) return { disposition: "KEY_CONFLICT" } as const;
+      const plan = planReferralBatch(batch.moves.map(move => move.followUpId));
+      if (plan.disposition !== "READY" || JSON.stringify(plan.moves) !== JSON.stringify(batch.moves)) {
+        return { disposition: "WORKLOAD_CHANGED" } as const;
+      }
+      const moves = plan.moves.map(({ followUpId, assigneeId }) => ({ followUpId, assigneeId }));
+      const result = conflictFollowUp.assignReferralBatch(moves, note, randomUUID);
+      if (result.disposition !== "APPLIED") return result;
+      batch.confirmation = { key, note };
+      bulkConfirmationKeys.set(confirmationKey, proposalId);
+      return { disposition: "APPLIED", replayed: false, moves: structuredClone(batch.moves) } as const;
     }
 
     function currentMove(filters: z.infer<typeof balancingFilters>) {
@@ -1039,7 +1114,7 @@ export function createDisputeEvidenceSandbox(options: {
     return {
       read, record, report, overdueEscalations, workload, previewReassignment, applyReassignment,
       previewBulkReassignment, applyBulkReassignment, reassignmentHistory, previewRollback, applyRollback,
-      rollbackConflicts, rollbackDeadlineHistory, previewReferralAssignment, recordRollbackFollowUp: conflictFollowUp.record,
+      rollbackConflicts, rollbackDeadlineHistory, previewReferralAssignment, previewBulkReferralAssignment, applyBulkReferralAssignment, recordRollbackFollowUp: conflictFollowUp.record,
       exportReport, exportHistory, reminders: reminders.forReviewer(reviewer),
     };
   }
