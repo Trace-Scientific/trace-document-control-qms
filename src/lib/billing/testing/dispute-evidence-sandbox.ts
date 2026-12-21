@@ -169,6 +169,7 @@ type ExportReceipt = {
   | { kind: z.infer<typeof exportKind>; filters: z.infer<typeof reconciliationFilters> }
   | { kind: "ROLLBACK_CONFLICTS" | "ROLLBACK_FOLLOW_UPS" | "ROLLBACK_TIMELINESS"; filters: z.infer<typeof rollbackConflictFilters> }
   | { kind: "ROLLBACK_DEADLINE_HISTORY"; filters: z.infer<typeof rollbackDeadlineFilters> }
+  | { kind: "REVIEWER_WORKLOAD" | "REVIEWER_WORKLOAD_SUMMARY"; filters: z.infer<typeof workloadFilters> }
 );
 
 function packetStatus(context: DisputeContext, packet: Packet | undefined) {
@@ -746,6 +747,27 @@ export function createDisputeEvidenceSandbox(options: {
 
     function exportReport(kind: unknown, input: unknown = {}) {
       const actor = { id: randomUUID(), reviewerId: reviewer.id, customerAccountId: reviewer.customerAccountId };
+      if (kind === "REVIEWER_WORKLOAD" || kind === "REVIEWER_WORKLOAD_SUMMARY") {
+        const parsed = workloadFilters.safeParse(input);
+        if (!parsed.success) return { disposition: "INVALID_EXPORT" } as const;
+        const { asOf, reviewers } = buildWorkload(parsed.data);
+        const common = ["As of UTC", "Reviewer"];
+        const headers = kind === "REVIEWER_WORKLOAD"
+          ? [...common, "Work type", "Work item ID", "Invoice ID", "Dispute ID", "Reassignment ID", "Escalation ID",
+            "Due date UTC", "Overdue", "Urgent", "Awaiting acknowledgment"]
+          : [...common, "Open escalations", "Open follow-ups", "Open rollback follow-ups", "Pending referrals",
+            "Overdue", "Due today", "Urgent escalations", "Awaiting acknowledgment", "Linked follow-ups"];
+        const rows = kind === "REVIEWER_WORKLOAD" ? reviewers.flatMap(group => group.items.map(item => [
+          asOf, group.reviewerId, item.kind, item.id, item.invoiceId, item.disputeId, item.reassignmentId, item.escalationId,
+          item.dueDate, item.overdue ? "YES" : "NO", item.urgent ? "YES" : "NO", item.awaitingAcknowledgment ? "YES" : "NO",
+        ])) : reviewers.map(({ reviewerId, totals }) => [
+          asOf, reviewerId, totals.openEscalations, totals.openFollowUps, totals.openRollbackFollowUps,
+          totals.pendingRollbackReferrals, totals.overdue, totals.dueToday, totals.urgentEscalations,
+          totals.awaitingAcknowledgment, totals.linkedFollowUps,
+        ]);
+        return saveExport({ ...actor, kind, filters: parsed.data, asOf, rowCount: rows.length }, financialCsv([headers, ...rows]));
+      }
+
       const common = ["As of UTC", "Reassignment ID", "Invoice ID", "Dispute ID", "Work item ID", "Conflict reason"];
       if (kind === "ROLLBACK_DEADLINE_HISTORY") {
         const parsed = rollbackDeadlineFilters.safeParse(input);

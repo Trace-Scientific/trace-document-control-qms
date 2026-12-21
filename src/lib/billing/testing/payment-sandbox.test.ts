@@ -2678,6 +2678,18 @@ describe("sandbox reassignment history and guarded rollback", () => {
       }],
     });
     expect(sandbox.forReviewer("payer-a").disputes.workload({ scope: "MINE", kind: "ROLLBACK_REFERRAL" })).toMatchObject({ reviewers: [] });
+    const workloadFilters = { scope: "MINE", kind: "ROLLBACK_REFERRAL", overdueOnly: true };
+    const detail = peer.exportReport("REVIEWER_WORKLOAD", workloadFilters);
+    const summary = peer.exportReport("REVIEWER_WORKLOAD_SUMMARY", workloadFilters);
+    if (detail.disposition !== "EXPORTED" || summary.disposition !== "EXPORTED") throw new Error("Missing workload exports.");
+    expect(detail.receipt).toMatchObject({ rowCount: 1, reviewerId: "peer-reviewer-a", filters: workloadFilters });
+    expect(detail.csv).toContain('"peer-reviewer-a","ROLLBACK_REFERRAL","' + firstKey + '"');
+    expect(detail.csv).not.toContain(handoff.note);
+    expect(summary.receipt.rowCount).toBe(1);
+    expect(summary.csv).toContain('"peer-reviewer-a","0","0","0","1","1","0","0","0","0"');
+    expect(reviewer.exportReport("REVIEWER_WORKLOAD", workloadFilters)).toMatchObject({ receipt: { rowCount: 0 } });
+    expect(sandbox.forReviewer("reviewer-b").disputes.exportReport("REVIEWER_WORKLOAD")).toMatchObject({ receipt: { rowCount: 0 } });
+    expect(peer.exportReport("REVIEWER_WORKLOAD", { customerAccountId: "customer-b" }).disposition).toBe("INVALID_EXPORT");
     expect(peer.recordRollbackFollowUp(decision)).toMatchObject({ disposition: "RECORDED", replayed: false });
     expect(peer.workload({ kind: "ROLLBACK_REFERRAL" })).toMatchObject({ reviewers: [] });
     expect(peer.reminders.inbox()).toEqual([]);
