@@ -2364,7 +2364,13 @@ describe("sandbox reassignment history and guarded rollback", () => {
       totals: { conflicts: 1, openFollowUps: 1, overdueFollowUps: 1 },
     });
     expect(reviewer.rollbackConflicts({ assignedToMe: true })).toMatchObject({ rows: [] });
-    const filters = { reassignmentId: preview.id, assignedToMe: true };
+    expect(peer.rollbackConflicts({ followUpStatus: "OPEN" })).toMatchObject({ rows: [], followUps: [] });
+    expect(peer.rollbackConflicts({ dueFrom: "2026-12-20" })).toMatchObject({ rows: [], followUps: [] });
+    expect(peer.rollbackConflicts({ dueFrom: "2026-12-20", dueThrough: "2026-12-19" }).disposition).toBe("INVALID_FILTER");
+    const filters = {
+      reassignmentId: preview.id, assignedToMe: true, followUpStatus: "OVERDUE",
+      dueFrom: "2026-12-19", dueThrough: "2026-12-19",
+    };
     const conflicts = peer.exportReport("ROLLBACK_CONFLICTS", filters);
     const followUps = peer.exportReport("ROLLBACK_FOLLOW_UPS", filters);
     if (conflicts.disposition !== "EXPORTED" || followUps.disposition !== "EXPORTED") {
@@ -2392,6 +2398,11 @@ describe("sandbox reassignment history and guarded rollback", () => {
       totals: { conflicts: 1, openFollowUps: 0, overdueFollowUps: 0 },
     });
     expect(peer.rollbackConflicts({ assignedToMe: true })).toMatchObject({ rows: [] });
+    expect(peer.exportReport("ROLLBACK_FOLLOW_UPS", filters)).toMatchObject({ receipt: { rowCount: 0 } });
+    expect(peer.rollbackConflicts({ assignedToMe: true, followUpStatus: "COMPLETED" })).toMatchObject({
+      totals: { conflicts: 1, openFollowUps: 0 },
+      rows: [{ followUps: [{ status: "COMPLETED" }] }],
+    });
     expect(peer.previewRollback(preview.id).disposition).toBe("ASSIGNMENT_CHANGED");
     expect(reviewer.read(usd.invoiceId, usd.disputeId)).toMatchObject({
       version: 3, followUps: [{ id: item, assigneeId: "reviewer-a" }],

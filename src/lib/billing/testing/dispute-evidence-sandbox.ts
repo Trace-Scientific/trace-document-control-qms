@@ -597,9 +597,14 @@ export function createDisputeEvidenceSandbox(options: {
 
     function buildRollbackConflictReport(filter: z.infer<typeof rollbackConflictFilters>) {
       const reassignmentId = filter.reassignmentId?.toLowerCase();
-      const followUps = conflictFollowUp.list().filter(task =>
+      const asOf = options.now().toISOString();
+      const hasTaskFilter = Boolean(filter.followUpStatus || filter.dueFrom || filter.dueThrough);
+      const followUps = conflictFollowUp.list(asOf).filter(task =>
         (!reassignmentId || task.reassignmentId === reassignmentId) && (!filter.reason || task.conflict.reason === filter.reason) &&
-        (!filter.assignedToMe || task.assigneeId === reviewer.id),
+        (!filter.assignedToMe || task.assigneeId === reviewer.id) &&
+        (!filter.followUpStatus || task.status === filter.followUpStatus) &&
+        (!filter.dueFrom || task.dueDate >= filter.dueFrom) &&
+        (!filter.dueThrough || task.dueDate <= filter.dueThrough),
       ).map(task => ({
         ...task,
         reminder: task.completion ? null : reminders.summarizeAssignment(reviewer.customerAccountId, {
@@ -615,12 +620,13 @@ export function createDisputeEvidenceSandbox(options: {
         return plan.conflicts.flatMap(conflict => {
           if (filter.reason && conflict.reason !== filter.reason) return [];
           const tasks = followUps.filter(task => task.reassignmentId === original.id && task.conflict.itemId === conflict.itemId);
-          if (filter.assignedToMe && !tasks.some(task => !task.completion)) return [];
+          if (hasTaskFilter && !tasks.length) return [];
+          if (filter.assignedToMe && filter.followUpStatus !== "COMPLETED" && !tasks.some(task => !task.completion)) return [];
           return [{ ...conflict, reassignmentId: original.id, eligibleMoveCount: plan.eligibleMoveCount, followUps: tasks }];
         });
       });
       return {
-        disposition: "REPORT", asOf: options.now().toISOString(), rows, followUps,
+        disposition: "REPORT", asOf, rows, followUps,
         totals: {
           conflicts: rows.length, openFollowUps: followUps.filter(task => !task.completion).length,
           overdueFollowUps: followUps.filter(task => task.status === "OVERDUE").length,

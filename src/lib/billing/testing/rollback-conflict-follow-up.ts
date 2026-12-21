@@ -42,7 +42,10 @@ export const rollbackConflictFilters = z.object({
   reassignmentId: z.string().uuid().optional(),
   reason: reason.optional(),
   assignedToMe: z.boolean().default(false),
-}).strict();
+  followUpStatus: z.enum(["OPEN", "OVERDUE", "COMPLETED"]).optional(),
+  dueFrom: z.iso.date().optional(),
+  dueThrough: z.iso.date().optional(),
+}).strict().refine(filter => !filter.dueFrom || !filter.dueThrough || filter.dueFrom <= filter.dueThrough);
 
 type Command = z.infer<typeof commandInput>;
 type FollowUp = {
@@ -87,8 +90,7 @@ export function createRollbackConflictFollowUps(options: {
   ) {
     const scopedKey = (id: string) => JSON.stringify([reviewer.customerAccountId, id]);
 
-    function list() {
-      const asOf = options.now().toISOString();
+    function list(asOf = options.now().toISOString()) {
       return structuredClone([...followUps.values()].filter(task => task.customerAccountId === reviewer.customerAccountId)
         .map(task => ({
           ...task, status: task.completion ? "COMPLETED" as const
