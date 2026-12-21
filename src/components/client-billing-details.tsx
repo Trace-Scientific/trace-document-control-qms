@@ -164,19 +164,24 @@ export function ClientSubscriptionPanel() {
   </section>;
 }
 
-export function ClientPaymentPanel({ embedded = false }: { embedded?: boolean }) {
+export function ClientPaymentPanel({ embedded = false, onViewOutstanding }: {
+  embedded?: boolean;
+  onViewOutstanding?: (origin: HTMLButtonElement) => void;
+}) {
   const { data, error, refresh } = useBillingData<PaymentView>("/api/billing/payment");
-  const content = error ? <p role="alert">{error}</p> : !data ? <p role="status">Loading payment settings…</p> :
-    !data.onlinePaymentsAvailable && !data.autopayAvailable && !data.autopayEnabled
-      ? <>
-        <p>Online payments and automatic payments are currently unavailable.</p>
-        <p><a href={billingSupportLink("payment-instructions")}>Ask for payment instructions</a></p>
-      </>
-      : <dl>
-        <div><dt>Online payments</dt><dd>{data.onlinePaymentsAvailable ? "Available" : "Unavailable"}</dd></div>
-        <div><dt>Automatic payments</dt><dd>{data.autopayEnabled ? "Enabled" :
-          data.autopayAvailable ? "Not enrolled" : "Unavailable"}</dd></div>
-      </dl>;
-  const settings = <>{content}<button type="button" disabled={!data&&!error} onClick={refresh}>Refresh payment settings</button></>;
+  const content = error ? <p role="alert">{error}</p> : !data ? <p role="status">Loading payment settings…</p> : <>
+    <dl>
+      <div><dt>Online payments</dt><dd>{data.onlinePaymentsAvailable ? "Available" : "Unavailable"}</dd></div>
+      <div><dt>Automatic payments</dt><dd>{data.autopayEnabled ? "Enabled" :
+        data.autopayAvailable ? "Not enrolled" : "Unavailable"}</dd></div>
+    </dl>
+    {!data.onlinePaymentsAvailable && <p><a href={billingSupportLink("payment-instructions")}>Ask for payment instructions</a></p>}
+    <p><a href={billingSupportLink("automatic-payments")}>Ask about automatic payments</a></p>
+  </>;
+  const settings = <>
+    {content}
+    {onViewOutstanding && <button type="button" onClick={event => onViewOutstanding(event.currentTarget)}>View outstanding invoices</button>}
+    <button type="button" disabled={!data && !error} onClick={refresh}>{error ? "Retry payment settings" : "Refresh payment settings"}</button>
+  </>;
   return embedded ? settings : <section><h2>Payment settings</h2>{settings}</section>;
 }

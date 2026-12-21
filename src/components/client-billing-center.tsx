@@ -107,7 +107,9 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
  const invoiceOrigin = useRef<HTMLButtonElement | null>(null);
  const invoiceReturnFocus = useRef<HTMLButtonElement | null>(null);
  const [activityOrigin, setActivityOrigin] = useState<ActivityOrigin | null>(null);
- const [overviewOrigin, setOverviewOrigin] = useState<HTMLButtonElement | null>(null);
+ const [collectionOrigin, setCollectionOrigin] = useState<{
+   section: "overview" | "settings"; trigger: HTMLButtonElement;
+ } | null>(null);
  const overviewHeading = useRef<HTMLHeadingElement>(null);
  const historyHeading = useRef<HTMLHeadingElement>(null);
  const numberInput = useRef<HTMLInputElement>(null);
@@ -154,7 +156,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
      focusHistory.current = false;
      historyHeading.current?.focus();
    }
-   if ((section === "statements" || section === "overview") && returnFocus.current) {
+   if (section !== "history" && returnFocus.current) {
      const trigger = returnFocus.current;
      returnFocus.current = null;
      if (trigger.isConnected) trigger.focus();
@@ -306,7 +308,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
    setPage(1);
  }
  function openOverviewInvoices(trigger: HTMLButtonElement, options: HistoryOptions) {
-   setOverviewOrigin(trigger);
+   setCollectionOrigin({ section: "overview", trigger });
    setActivityOrigin(null);
    showInvoiceActivity("INVOICES", options);
  }
@@ -329,11 +331,17 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
    setHistoryError("");
    setPage(1);
  }
- function backToOverview() {
-   returnFocus.current = overviewOrigin;
-   setOverviewOrigin(null);
+ function openPaymentSettingsInvoices(trigger: HTMLButtonElement) {
+   setCollectionOrigin({ section: "settings", trigger });
    setActivityOrigin(null);
-   showSection("overview");
+   showInvoiceActivity("INVOICES", { status: "OUTSTANDING", sort: "DUE_ASC" });
+ }
+ function backToCollectionSource() {
+   if (!collectionOrigin) return;
+   returnFocus.current = collectionOrigin.trigger;
+   setCollectionOrigin(null);
+   setActivityOrigin(null);
+   showSection(collectionOrigin.section);
  }
  const isInvoiceHistory = kind === "INVOICES";
  const isPaymentHistory = kind === "PAYMENTS";
@@ -377,7 +385,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
          invoiceOrigin.current = null;
          if (value !== "history") {
            setActivityOrigin(null);
-           setOverviewOrigin(null);
+           setCollectionOrigin(null);
          }
          showSection(value);
        }}>{value === "settings" ? settingsLabel : label}</button>)}
@@ -481,7 +489,9 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
      <div id="billing-panel-history" hidden={section !== "history" || selectedInvoice !== null}>
        {historyOpened && <>
         <h2 ref={historyHeading} tabIndex={-1}>Financial history</h2>
-        {overviewOrigin && <button type="button" onClick={backToOverview}>Back to account overview</button>}
+        {collectionOrigin && <button type="button" onClick={backToCollectionSource}>
+          {collectionOrigin.section === "overview" ? "Back to account overview" : "Back to payment settings"}
+        </button>}
         <button type="button" disabled={history===null&&!historyError} onClick={()=>{setHistory(null);setHistoryError("");setHistoryRefresh(value=>value+1);}}>Refresh history</button>
         <button type="button" disabled={!history || Boolean(exportingHistory)} onClick={() => void exportHistory("details")}>
           {exportingHistory === "details" ? "Exporting…" : `Export ${transactionLabel} CSV`}
@@ -541,7 +551,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
           }}>Clear filters</button>}
         </form>
         <details className="workspace-disclosure">
-          <summary>Filters{historyScope?.currency ? ` · ${historyScope.currency}` : (overviewOrigin || agingLabel) && " · All currencies"}{agingLabel && ` · ${agingLabel}`}{activeStatus && ` · ${activeStatus}`}{dateLabel && ` · ${dateLabel}`}{invoiceSort && " · Soonest due"}</summary>
+          <summary>Filters{historyScope?.currency ? ` · ${historyScope.currency}` : (collectionOrigin || agingLabel) && " · All currencies"}{agingLabel && ` · ${agingLabel}`}{activeStatus && ` · ${activeStatus}`}{dateLabel && ` · ${dateLabel}`}{invoiceSort && " · Soonest due"}</summary>
           <div className="workspace-disclosure-content">
             {(historyCurrencies.length > 0 || historyScope?.currency) && <label>Currency <select value={historyScope?.currency ?? ""}
               onChange={event => updateHistoryScope(event.target.value, historyScope?.agingBucket)}>
@@ -696,8 +706,8 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
          if (event.currentTarget.open) setPaymentSettingsOpened(true);
        }}>
          <summary>Payment settings</summary>
-         {paymentSettingsOpened && <div className="workspace-disclosure-content"><ClientPaymentPanel embedded /></div>}
-       </details> : <ClientPaymentPanel />)}
+         {paymentSettingsOpened && <div className="workspace-disclosure-content"><ClientPaymentPanel embedded onViewOutstanding={canRead ? openPaymentSettingsInvoices : undefined} /></div>}
+       </details> : <ClientPaymentPanel onViewOutstanding={canRead ? openPaymentSettingsInvoices : undefined} />)}
      </>}
    </div>}
  </section>;
