@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import { financialCsv } from "../financial-download";
 import { elapsedUtcDays, exceptionAge, exportKind, overdueEscalationReport, reconciliationFilters, renderReconciliationExport, summarizeReconciliation } from "./dispute-reconciliation-report";
 import {
   acknowledgeEscalation, applyEscalation, assignEscalation, describeEscalations, openEscalation, resolveEscalation,
@@ -164,8 +165,10 @@ type RollbackProposal = {
 };
 type ExportReceipt = {
   id: string; customerAccountId: string; reviewerId: string; asOf: string; rowCount: number;
-  kind: z.infer<typeof exportKind>; filters: z.infer<typeof reconciliationFilters>;
-};
+} & (
+  | { kind: z.infer<typeof exportKind>; filters: z.infer<typeof reconciliationFilters> }
+  | { kind: "ROLLBACK_CONFLICTS" | "ROLLBACK_FOLLOW_UPS"; filters: z.infer<typeof rollbackConflictFilters> }
+);
 
 function packetStatus(context: DisputeContext, packet: Packet | undefined) {
   if (context.conflicting) return "ON_HOLD";
@@ -592,10 +595,7 @@ export function createDisputeEvidenceSandbox(options: {
       return plan.disposition === "READY" ? undefined : plan.conflicts.find(item => item.itemId === itemId);
     });
 
-    function rollbackConflicts(input: unknown = {}) {
-      const parsed = rollbackConflictFilters.safeParse(input);
-      if (!parsed.success) return { disposition: "INVALID_FILTER" } as const;
-      const filter = parsed.data;
+    function buildRollbackConflictReport(filter: z.infer<typeof rollbackConflictFilters>) {
       const reassignmentId = filter.reassignmentId?.toLowerCase();
       const followUps = conflictFollowUp.list().filter(task =>
         (!reassignmentId || task.reassignmentId === reassignmentId) && (!filter.reason || task.conflict.reason === filter.reason) &&
@@ -626,6 +626,11 @@ export function createDisputeEvidenceSandbox(options: {
           overdueFollowUps: followUps.filter(task => task.status === "OVERDUE").length,
         },
       } as const;
+    }
+
+    function rollbackConflicts(input: unknown = {}) {
+      const parsed = rollbackConflictFilters.safeParse(input);
+      return parsed.success ? buildRollbackConflictReport(parsed.data) : { disposition: "INVALID_FILTER" } as const;
     }
 
     function previewRollback(reassignmentId: string) {
@@ -680,7 +685,36 @@ export function createDisputeEvidenceSandbox(options: {
       return { disposition: "ROLLED_BACK", replayed: false, entries: structuredClone(result.entries) } as const;
     }
 
+    function saveExport(receipt: ExportReceipt, csv: string) {
+      exportReceipts.push(receipt);
+      return {
+        disposition: "EXPORTED", receipt: structuredClone(receipt), csv,
+        filename: `sandbox-reconciliation-${receipt.kind.toLowerCase()}-${receipt.asOf.slice(0, 10)}.csv`,
+      } as const;
+    }
+
     function exportReport(kind: unknown, input: unknown = {}) {
+      const actor = { id: randomUUID(), reviewerId: reviewer.id, customerAccountId: reviewer.customerAccountId };
+      if (kind === "ROLLBACK_CONFLICTS" || kind === "ROLLBACK_FOLLOW_UPS") {
+        const parsed = rollbackConflictFilters.safeParse(input);
+        if (!parsed.success) return { disposition: "INVALID_EXPORT" } as const;
+        const snapshot = buildRollbackConflictReport(parsed.data);
+        const { asOf } = snapshot;
+        const common = ["As of UTC", "Reassignment ID", "Invoice ID", "Dispute ID", "Work item ID", "Conflict reason"];
+        const headers = kind === "ROLLBACK_CONFLICTS"
+          ? [...common, "Prior reviewer", "Assigned reviewer", "Current reviewer", "Eligible batch moves", "Open follow-ups"]
+          : [...common, "Follow-up ID", "Follow-up owner", "Due date UTC", "Status", "Days overdue", "Completed UTC", "Outcome"];
+        const rows = kind === "ROLLBACK_CONFLICTS" ? snapshot.rows.map(row => [
+          asOf, row.reassignmentId, row.invoiceId, row.disputeId, row.itemId, row.reason,
+          row.priorReviewerId, row.assignedReviewerId, row.currentReviewerId, row.eligibleMoveCount,
+          row.followUps.filter(task => !task.completion).length,
+        ]) : snapshot.followUps.map(task => [
+          asOf, task.reassignmentId, task.conflict.invoiceId, task.conflict.disputeId, task.conflict.itemId, task.conflict.reason,
+          task.id, task.assigneeId, task.dueDate, task.status, task.daysOverdue, task.completion?.completedAt, task.completion?.outcome,
+        ]);
+        return saveExport({ ...actor, kind, filters: parsed.data, asOf, rowCount: rows.length }, financialCsv([headers, ...rows]));
+      }
+
       const parsedKind = exportKind.safeParse(kind);
       const parsedFilters = reconciliationFilters.safeParse(input);
       if (!parsedKind.success || !parsedFilters.success) return { disposition: "INVALID_EXPORT" } as const;
@@ -688,15 +722,9 @@ export function createDisputeEvidenceSandbox(options: {
       const result = renderReconciliationExport(
         parsedKind.data, snapshot, parsedFilters.data.assignedToMe ? reviewer.id : undefined,
       );
-      const receipt: ExportReceipt = {
-        id: randomUUID(), kind: parsedKind.data, filters: parsedFilters.data, asOf: snapshot.asOf,
-        reviewerId: reviewer.id, customerAccountId: reviewer.customerAccountId, rowCount: result.rowCount,
-      };
-      exportReceipts.push(receipt);
-      return {
-        disposition: "EXPORTED", receipt: structuredClone(receipt), csv: result.csv,
-        filename: `sandbox-reconciliation-${parsedKind.data.toLowerCase()}-${snapshot.asOf.slice(0, 10)}.csv`,
-      } as const;
+      return saveExport({
+        ...actor, kind: parsedKind.data, filters: parsedFilters.data, asOf: snapshot.asOf, rowCount: result.rowCount,
+      }, result.csv);
     }
 
     function exportHistory() {

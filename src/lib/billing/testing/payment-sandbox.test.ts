@@ -2364,6 +2364,22 @@ describe("sandbox reassignment history and guarded rollback", () => {
       totals: { conflicts: 1, openFollowUps: 1, overdueFollowUps: 1 },
     });
     expect(reviewer.rollbackConflicts({ assignedToMe: true })).toMatchObject({ rows: [] });
+    const filters = { reassignmentId: preview.id, assignedToMe: true };
+    const conflicts = peer.exportReport("ROLLBACK_CONFLICTS", filters);
+    const followUps = peer.exportReport("ROLLBACK_FOLLOW_UPS", filters);
+    if (conflicts.disposition !== "EXPORTED" || followUps.disposition !== "EXPORTED") {
+      throw new Error("Missing rollback exports.");
+    }
+    expect(conflicts.receipt).toMatchObject({ kind: "ROLLBACK_CONFLICTS", reviewerId: "peer-reviewer-a", rowCount: 1, filters });
+    expect(conflicts.csv).toContain('"ASSIGNMENT_CHANGED"');
+    expect(followUps.receipt.rowCount).toBe(1);
+    expect(followUps.csv).toContain('"peer-reviewer-a","2026-12-19","OVERDUE","1"');
+    expect(followUps.csv).not.toContain(open.note);
+    expect(reviewer.exportReport("ROLLBACK_CONFLICTS", filters)).toMatchObject({ receipt: { rowCount: 0 } });
+    const outsider = sandbox.forReviewer("reviewer-b").disputes;
+    expect(outsider.exportReport("ROLLBACK_FOLLOW_UPS", filters)).toMatchObject({ receipt: { rowCount: 0 } });
+    expect(outsider.exportHistory()).toMatchObject([{ rowCount: 0, customerAccountId: "customer-b" }]);
+    expect(peer.exportReport("ROLLBACK_CONFLICTS", { customerAccountId: "customer-b" }).disposition).toBe("INVALID_EXPORT");
     const complete = {
       action: "COMPLETE", followUpId: firstKey, idempotencyKey: thirdKey,
       outcome: "KEEP_CURRENT_ASSIGNMENT", note: "Confirmed the current owner should retain the task",
