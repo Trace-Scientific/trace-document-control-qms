@@ -4,6 +4,16 @@ Status: disabled. The Billing Center exposes read-only account payment settings 
 
 The provider gate keeps checkout, saved methods, and autopay enrollment disabled. The preview reads the ledger and preference version only. The disabled provider adapter and database constraints remain in force.
 
+## Local checkout and autopay rehearsal
+
+Run `npm run test:billing-sandbox` from the repository. The rehearsal runs in the test process with synthetic tenants, invoices, actors, and consent terms. It keeps checkout sessions and consent evidence in memory and resets them on each run.
+
+- Checkout derives the balance and currency from the synthetic invoice. Exact retries return the same session. Reusing the key for a different actor or invoice fails.
+- The test runner simulates pending, failed, and settled outcomes. Duplicate outcomes replay. A settlement match is passed to review.
+- Autopay rehearses explicit acceptance and revocation with versioned terms and append-only evidence. Exact retries preserve the original evidence. Enrollment stays disabled.
+
+The test harness uses the payment and settlement input contracts and a synthetic checkout address. The next integration milestone is an approved provider's hosted sandbox checkout, authenticated event handling, and test mandates.
+
 ## Required before activation
 - Approve provider, merchant account, currencies, fees and sandbox credentials.
 - Use hosted checkout; never accept raw card or bank credentials in QMS.
