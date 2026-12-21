@@ -8,6 +8,7 @@ const invoiceB = "b11d8713-5f75-4d98-a510-01b0d0547975";
 const draftInvoice = "b11d8713-5f75-4d98-a510-01b0d0547976";
 const settledInvoice = "b11d8713-5f75-4d98-a510-01b0d0547977";
 const firstKey = "32009dc3-8cab-47c0-b198-0842939772b9";
+const thirdKey = "32009dc3-8cab-47c0-b198-0842939772b7";
 const secondKey = "32009dc3-8cab-47c0-b198-0842939772b8";
 const policy = "synthetic-consent-v1";
 const firstTime = "2026-12-19T18:00:00.000Z";
@@ -74,10 +75,24 @@ describe("synthetic hosted checkout", () => {
     const { a, moveTimeTo } = fixtures();
     const failed = a.openCheckout({ invoiceId: invoiceA, idempotencyKey: firstKey });
     expect(a.simulateCheckoutOutcome({ sessionId: failed.providerSessionId, status: "FAILED" })).toMatchObject({ review: "REVIEW" });
-    expect(a.simulateCheckoutOutcome({ sessionId: failed.providerSessionId, status: "SETTLED" })).toMatchObject({ review: "QUARANTINED" });
     const unused = a.openCheckout({ invoiceId: invoiceA, idempotencyKey: secondKey });
     moveTimeTo("2026-12-19T18:30:00Z");
     expect(() => a.simulateCheckoutOutcome({ sessionId: unused.providerSessionId, status: "SETTLED" })).toThrow("session expired");
+    expect(() => a.openCheckout({ invoiceId: invoiceA, idempotencyKey: secondKey })).toThrow("can no longer be opened");
+    expect(a.openCheckout({ invoiceId: invoiceA, idempotencyKey: thirdKey }).providerSessionId).not.toBe(unused.providerSessionId);
+  });
+
+  it("blocks parallel checkouts and keeps a pending invoice reserved after checkout expiry", () => {
+    const { a, sandbox, moveTimeTo } = fixtures();
+    const checkout = a.openCheckout({ invoiceId: invoiceA, idempotencyKey: firstKey });
+    const peer = sandbox.forActor("peer-a");
+    const retry = { invoiceId: invoiceA, idempotencyKey: secondKey };
+    expect(() => peer.openCheckout(retry)).toThrow("already has a checkout");
+    a.simulateCheckoutOutcome({ sessionId: checkout.providerSessionId, status: "PENDING" });
+    moveTimeTo("2026-12-19T19:00:00Z");
+    expect(() => peer.openCheckout(retry)).toThrow("already has a checkout");
+    a.simulateCheckoutOutcome({ sessionId: checkout.providerSessionId, status: "FAILED" });
+    expect(peer.openCheckout(retry).providerSessionId).not.toBe(checkout.providerSessionId);
   });
 
   it("rejects unscoped invoices, unpaid balance overrides and unauthorized actors", () => {
@@ -93,10 +108,10 @@ describe("synthetic hosted checkout", () => {
 
 describe("synthetic payment event review", () => {
   function checkout() {
-    const { a, sandbox } = fixtures();
+    const { a, sandbox, moveTimeTo } = fixtures();
     const session = a.openCheckout({ invoiceId: invoiceA, idempotencyKey: firstKey });
     return {
-      sandbox,
+      a, sandbox, moveTimeTo,
       event: {
         providerAccountId: "synthetic:customer-a",
         providerPaymentId: session.providerSessionId,
@@ -138,6 +153,51 @@ describe("synthetic payment event review", () => {
     expect(sandbox.receiveSettlement({ ...event, providerEventId: "delivery-2" })).toMatchObject({
       disposition: "MATCHED_FOR_REVIEW",
     });
+  });
+
+  it("invalidates the old invoice snapshot even if later adjustments restore its original balance", () => {
+    const { a, sandbox, event } = checkout();
+    sandbox.updateInvoice(invoiceA, { remainingCents: 12000 });
+    sandbox.updateInvoice(invoiceA, { remainingCents: 14520 });
+    expect(() => a.openCheckout({ invoiceId: invoiceA, idempotencyKey: firstKey })).toThrow("Refresh the invoice");
+    expect(() => a.simulateCheckoutOutcome({ sessionId: event.providerPaymentId, status: "SETTLED" })).toThrow("Refresh the invoice");
+    expect(sandbox.receiveSettlement(event)).toEqual({
+      disposition: "REVIEW", reason: "INVOICE_CHANGED", replayed: false,
+    });
+    expect(() => a.openCheckout({ invoiceId: invoiceA, idempotencyKey: secondKey })).toThrow("requires review");
+  });
+
+  it("uses the current balance for a fresh checkout and holds a late settlement from the expired session", () => {
+    const { a, sandbox, event, moveTimeTo } = checkout();
+    moveTimeTo("2026-12-19T19:00:00Z");
+    sandbox.updateInvoice(invoiceA, { remainingCents: 12000 });
+    const next = a.openCheckout({ invoiceId: invoiceA, idempotencyKey: secondKey });
+    expect(a.simulateCheckoutOutcome({ sessionId: next.providerSessionId, status: "PENDING" })).toMatchObject({
+      amountCents: 12000, review: "WAIT",
+    });
+    expect(sandbox.receiveSettlement(event)).toMatchObject({ disposition: "REVIEW", reason: "INVOICE_CHANGED" });
+    expect(sandbox.receiveSettlement({
+      ...event, providerPaymentId: next.providerSessionId, providerEventId: "delivery-2",
+      requestId: secondKey, amountCents: 12000,
+    })).toMatchObject({ disposition: "REVIEW", reason: "INVOICE_PAYMENT_IN_REVIEW" });
+  });
+
+  it("holds a late payment from a superseded checkout and blocks further handoffs", () => {
+    const { a, sandbox, event, moveTimeTo } = checkout();
+    moveTimeTo("2026-12-19T19:00:00Z");
+    const next = a.openCheckout({ invoiceId: invoiceA, idempotencyKey: secondKey });
+    expect(sandbox.receiveSettlement(event)).toMatchObject({ disposition: "REVIEW", reason: "CHECKOUT_SUPERSEDED" });
+    expect(() => a.simulateCheckoutOutcome({ sessionId: next.providerSessionId, status: "SETTLED" })).toThrow("Refresh the invoice");
+    expect(() => a.openCheckout({ invoiceId: invoiceA, idempotencyKey: thirdKey })).toThrow("requires review");
+  });
+
+  it("quarantines settlement after a reported failure and holds the invoice", () => {
+    const { a, sandbox, event } = checkout();
+    sandbox.receiveSettlement({ ...event, status: "FAILED" });
+    expect(sandbox.receiveSettlement({ ...event, providerEventId: "delivery-2" })).toMatchObject({
+      disposition: "QUARANTINED", reason: "STATUS_CONFLICT",
+    });
+    expect(() => a.openCheckout({ invoiceId: invoiceA, idempotencyKey: secondKey })).toThrow("requires review");
   });
 
   it("holds a reversal received before settlement for manual review and discards later stale statuses", () => {
@@ -209,5 +269,56 @@ describe("synthetic automatic payment consent", () => {
     expect(a.readConsent().autopayEnabled).toBe(false);
     expect(paymentActivation).toEqual({ onlinePaymentsAvailable: false, autopayAvailable: false });
     expect(() => getPaymentProvider()).toThrow(PaymentProviderDisabled);
+  });
+});
+
+describe("synthetic autopay mandate", () => {
+  const consent = { expectedVersion: 0, consentVersion: policy, accepted: true, idempotencyKey: firstKey };
+  const mandate = {
+    customerAccountId: "customer-a",
+    providerAccountId: "synthetic:customer-a",
+    providerMandateId: "mandate-a",
+    acceptanceVersion: 1,
+    status: "ACTIVE",
+  };
+
+  it("requires explicit consent and binds the mandate to its account and acceptance version", () => {
+    const { a, b, sandbox } = fixtures();
+    expect(sandbox.receiveMandate(mandate).disposition).toBe("CONSENT_REQUIRED");
+    a.acceptAutopayConsent(consent);
+    expect(a.readAutopayMandate()).toEqual({ status: "AWAITING_MANDATE", acceptanceVersion: 1 });
+    expect(sandbox.receiveMandate({ ...mandate, customerAccountId: "customer-b" }).disposition).toBe("ACCOUNT_MISMATCH");
+    expect(sandbox.receiveMandate({ ...mandate, acceptanceVersion: 2 }).disposition).toBe("CONSENT_REQUIRED");
+    expect(sandbox.receiveMandate({ ...mandate, paymentDetails: "unexpected" }).disposition).toBe("MALFORMED_EVENT");
+    expect(sandbox.receiveMandate(mandate).disposition).toBe("ACTIVE");
+    expect(sandbox.receiveMandate(mandate).disposition).toBe("UNCHANGED");
+    expect(sandbox.receiveMandate({ ...mandate, providerMandateId: "other" }).disposition).toBe("MANDATE_CONFLICT");
+    expect(a.readAutopayMandate()).toEqual({ status: "ACTIVE", acceptanceVersion: 1 });
+    expect(b.readAutopayMandate().status).toBe("CONSENT_REQUIRED");
+    expect(a.readConsent().autopayEnabled).toBe(false);
+  });
+
+  it("requires a fresh mandate after customer revocation and reacceptance", () => {
+    const { a, sandbox } = fixtures();
+    a.acceptAutopayConsent(consent);
+    sandbox.receiveMandate(mandate);
+    a.revokeAutopayConsent({ expectedVersion: 1, idempotencyKey: secondKey });
+    expect(a.readAutopayMandate().status).toBe("CONSENT_REQUIRED");
+    expect(sandbox.receiveMandate({ ...mandate, status: "REVOKED" }).disposition).toBe("REVOKED");
+    a.acceptAutopayConsent({ ...consent, expectedVersion: 2, idempotencyKey: thirdKey });
+    expect(a.readAutopayMandate()).toEqual({ status: "AWAITING_MANDATE", acceptanceVersion: 3 });
+    expect(sandbox.receiveMandate({ ...mandate, acceptanceVersion: 3 }).disposition).toBe("MANDATE_CONFLICT");
+    expect(sandbox.receiveMandate({ ...mandate, providerMandateId: "new-mandate", acceptanceVersion: 3 }).disposition).toBe("ACTIVE");
+  });
+
+  it("keeps a provider revocation in effect when the activation arrives late", () => {
+    const { a, sandbox } = fixtures();
+    a.acceptAutopayConsent(consent);
+    const revocation = { ...mandate, status: "REVOKED" };
+    expect(sandbox.receiveMandate(revocation).disposition).toBe("REVOKED");
+    expect(sandbox.receiveMandate(revocation).disposition).toBe("UNCHANGED");
+    expect(sandbox.receiveMandate(mandate).disposition).toBe("MANDATE_REVOKED");
+    expect(a.readAutopayMandate()).toEqual({ status: "REVOKED", acceptanceVersion: 1 });
+    expect(a.readConsent().history).toMatchObject([{ action: "ACCEPTED", version: 1 }]);
   });
 });

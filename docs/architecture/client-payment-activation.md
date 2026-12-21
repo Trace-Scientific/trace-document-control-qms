@@ -8,10 +8,12 @@ The provider gate keeps checkout, saved methods, and autopay enrollment disabled
 
 Run `npm run test:billing-sandbox` from the repository. The rehearsal runs in the test process with synthetic tenants, invoices, actors, and consent terms. It keeps checkout sessions and consent evidence in memory and resets them on each run.
 
-- Checkout derives the balance and currency from the synthetic invoice. Exact retries return the same session. Reusing the key for a different actor or invoice fails.
+- Checkout derives the balance and currency from the synthetic invoice. Exact retries return the same session while it is usable. Reusing the key for a different actor or invoice fails.
+- An invoice can have one checkout in progress. An unused expired session or a failed attempt permits a fresh handoff. Pending payments keep the invoice reserved even after the session expires.
+- The rehearsal tracks a synthetic revision of the invoice status, amount and currency. A change invalidates the original handoff. Provider events from stale or superseded attempts can still arrive and put the invoice on hold. Further checkouts stop while review is pending.
 - The test runner simulates pending, failed, settled, and reversed outcomes. In the rehearsal, exact retries return the original decision with a replay flag. A new event ID for the current status leaves the payment state unchanged.
 - The review rejects malformed events, unknown payment IDs, mismatched payment details, reused event IDs with changed payloads, and conflicting terminal outcomes. Event IDs are scoped to the provider account. A reversal stays in review even if the settlement arrives later. Settlement matches are flagged for review only. Review state and event replay records exist in memory for the duration of the rehearsal.
-- Autopay rehearses explicit acceptance and revocation with versioned terms and append-only evidence. Exact retries preserve the original evidence. Enrollment stays disabled.
+- Autopay rehearses explicit acceptance and revocation with versioned terms and append-only evidence. Exact retries preserve the original evidence. An active synthetic mandate must bind to the same account and current acceptance version. A provider revocation takes precedence over a delayed activation. Customer revocation blocks use of the mandate immediately, and reacceptance requires a fresh mandate. Enrollment and scheduled charges stay disabled.
 
 The test harness uses the payment and settlement input contracts and a synthetic checkout address. The next integration milestone is an approved provider's hosted sandbox checkout, authenticated event handling, and test mandates.
 
