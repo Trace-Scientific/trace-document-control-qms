@@ -75,6 +75,41 @@ type FollowUp = {
   completion?: { completedAt: string; completedBy: string; note: string; outcome: "KEEP_CURRENT_ASSIGNMENT" | "REFER_FOR_MANUAL_REVIEW" };
 };
 
+type TimelinessTask = Pick<FollowUp, "assigneeId" | "completion" | "deadlineChanges"> & {
+  status: string;
+  daysPastOriginalDeadline: number;
+  daysPastCurrentDeadline: number;
+};
+
+export function summarizeRollbackTimeliness(tasks: readonly TimelinessTask[]) {
+  const completed = tasks.filter(task => task.completion);
+  return {
+    rescheduled: tasks.filter(task => task.deadlineChanges.length > 0).length,
+    openPastOriginalDeadline: tasks.filter(task => !task.completion && task.daysPastOriginalDeadline > 0).length,
+    completedOnTimeAgainstOriginalDeadline: completed.filter(task => task.daysPastOriginalDeadline === 0).length,
+    completedLateAgainstOriginalDeadline: completed.filter(task => task.daysPastOriginalDeadline > 0).length,
+    completedOnTimeAgainstCurrentDeadline: completed.filter(task => task.daysPastCurrentDeadline === 0).length,
+    completedLateAgainstCurrentDeadline: completed.filter(task => task.daysPastCurrentDeadline > 0).length,
+  };
+}
+
+export function rollbackTimelinessByReviewer(tasks: readonly TimelinessTask[]) {
+  const byReviewer = new Map<string, TimelinessTask[]>();
+  for (const task of tasks) {
+    const id = task.assigneeId;
+    const group = byReviewer.get(id) ?? [];
+    group.push(task);
+    byReviewer.set(id, group);
+  }
+  return [...byReviewer].sort(([a], [b]) => a.localeCompare(b)).map(([reviewerId, group]) => ({
+    reviewerId,
+    followUps: group.length,
+    openFollowUps: group.filter(task => !task.completion).length,
+    overdueFollowUps: group.filter(task => task.status === "OVERDUE").length,
+    ...summarizeRollbackTimeliness(group),
+  }));
+}
+
 export function createRollbackConflictFollowUps(options: {
   now: () => Date;
   canAssignReviewer: (reviewerId: string, customerAccountId: string) => boolean;

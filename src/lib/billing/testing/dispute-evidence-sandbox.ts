@@ -11,7 +11,7 @@ import {
   suggestReassignment, workloadFilters,
 } from "./dispute-reviewer-workload";
 import { createDisputeReminderSandbox } from "./dispute-reminder-sandbox";
-import { createRollbackConflictFollowUps, rollbackConflictFilters, rollbackDeadlineFilters, type RollbackConflict } from "./rollback-conflict-follow-up";
+import { createRollbackConflictFollowUps, rollbackConflictFilters, rollbackDeadlineFilters, rollbackTimelinessByReviewer, summarizeRollbackTimeliness, type RollbackConflict } from "./rollback-conflict-follow-up";
 import { createDisputeSubmissionSandbox } from "./dispute-submission-sandbox";
 
 const referenceId = z.string().min(1).max(100);
@@ -167,7 +167,7 @@ type ExportReceipt = {
   id: string; customerAccountId: string; reviewerId: string; asOf: string; rowCount: number;
 } & (
   | { kind: z.infer<typeof exportKind>; filters: z.infer<typeof reconciliationFilters> }
-  | { kind: "ROLLBACK_CONFLICTS" | "ROLLBACK_FOLLOW_UPS"; filters: z.infer<typeof rollbackConflictFilters> }
+  | { kind: "ROLLBACK_CONFLICTS" | "ROLLBACK_FOLLOW_UPS" | "ROLLBACK_TIMELINESS"; filters: z.infer<typeof rollbackConflictFilters> }
   | { kind: "ROLLBACK_DEADLINE_HISTORY"; filters: z.infer<typeof rollbackDeadlineFilters> }
 );
 
@@ -626,20 +626,13 @@ export function createDisputeEvidenceSandbox(options: {
           return [{ ...conflict, reassignmentId: original.id, eligibleMoveCount: plan.eligibleMoveCount, followUps: tasks }];
         });
       });
-      const completed = followUps.filter(task => task.completion);
       return {
         disposition: "REPORT", asOf, rows, followUps,
+        timelinessByReviewer: rollbackTimelinessByReviewer(followUps),
         totals: {
           conflicts: rows.length, openFollowUps: followUps.filter(task => !task.completion).length,
           overdueFollowUps: followUps.filter(task => task.status === "OVERDUE").length,
-          timeliness: {
-            rescheduled: followUps.filter(task => task.deadlineChanges.length > 0).length,
-            openPastOriginalDeadline: followUps.filter(task => !task.completion && task.daysPastOriginalDeadline > 0).length,
-            completedOnTimeAgainstOriginalDeadline: completed.filter(task => task.daysPastOriginalDeadline === 0).length,
-            completedLateAgainstOriginalDeadline: completed.filter(task => task.daysPastOriginalDeadline > 0).length,
-            completedOnTimeAgainstCurrentDeadline: completed.filter(task => task.daysPastCurrentDeadline === 0).length,
-            completedLateAgainstCurrentDeadline: completed.filter(task => task.daysPastCurrentDeadline > 0).length,
-          },
+          timeliness: summarizeRollbackTimeliness(followUps),
         },
       } as const;
     }
@@ -743,6 +736,22 @@ export function createDisputeEvidenceSandbox(options: {
           row.followUpId, row.previousDueDate, row.dueDate, row.recordedAt, row.reviewerId,
         ])]);
         return saveExport({ ...actor, kind, filters: parsed.data, asOf, rowCount: rows.length }, csv);
+      }
+      if (kind === "ROLLBACK_TIMELINESS") {
+        const parsed = rollbackConflictFilters.safeParse(input);
+        if (!parsed.success) return { disposition: "INVALID_EXPORT" } as const;
+        const { asOf, timelinessByReviewer } = buildRollbackConflictReport(parsed.data);
+        const headers = [
+          "As of UTC", "Reviewer", "Follow-ups", "Open follow-ups", "Overdue follow-ups", "Rescheduled",
+          "Open past original deadline", "Completed on time against original deadline", "Completed late against original deadline",
+          "Completed on time against current deadline", "Completed late against current deadline",
+        ];
+        const rows = timelinessByReviewer.map(row => [
+          asOf, row.reviewerId, row.followUps, row.openFollowUps, row.overdueFollowUps, row.rescheduled,
+          row.openPastOriginalDeadline, row.completedOnTimeAgainstOriginalDeadline, row.completedLateAgainstOriginalDeadline,
+          row.completedOnTimeAgainstCurrentDeadline, row.completedLateAgainstCurrentDeadline,
+        ]);
+        return saveExport({ ...actor, kind, filters: parsed.data, asOf, rowCount: rows.length }, financialCsv([headers, ...rows]));
       }
       if (kind === "ROLLBACK_CONFLICTS" || kind === "ROLLBACK_FOLLOW_UPS") {
         const parsed = rollbackConflictFilters.safeParse(input);

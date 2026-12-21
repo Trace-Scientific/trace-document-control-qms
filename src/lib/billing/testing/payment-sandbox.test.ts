@@ -2569,6 +2569,23 @@ describe("sandbox reassignment history and guarded rollback", () => {
       receipt: { rowCount: 1 },
       csv: expect.stringContaining('"2026-12-19","5","0"'),
     });
+    expect(reviewer.recordRollbackFollowUp({
+      action: "OPEN", reassignmentId: preview.id, itemId, assigneeId: "peer-reviewer-a",
+      idempotencyKey: crypto.randomUUID(), dueDate: "2026-12-26", note: "Independent review requested",
+    }).disposition).toBe("RECORDED");
+    moveTimeTo("2026-12-27T00:00:00Z");
+    expect(reviewer.rollbackConflicts({ reassignmentId: preview.id })).toMatchObject({
+      timelinessByReviewer: [
+        { reviewerId: "peer-reviewer-a", openFollowUps: 1, overdueFollowUps: 1, openPastOriginalDeadline: 1 },
+        { reviewerId: "reviewer-a", openFollowUps: 0, completedLateAgainstOriginalDeadline: 1, completedOnTimeAgainstCurrentDeadline: 1 },
+      ],
+    });
+    const summary = reviewer.exportReport("ROLLBACK_TIMELINESS", { reassignmentId: preview.id, assignedToMe: true });
+    if (summary.disposition !== "EXPORTED") throw new Error("Missing reviewer timeliness summary.");
+    expect(summary.receipt).toMatchObject({ kind: "ROLLBACK_TIMELINESS", rowCount: 1 });
+    expect(summary.csv).toContain('"reviewer-a","1","0","0","1","0","0","1","1","0"');
+    expect(summary.csv).not.toContain("peer-reviewer-a");
+    expect(sandbox.forReviewer("reviewer-b").disputes.rollbackConflicts()).toMatchObject({ timelinessByReviewer: [] });
     expect(reviewer.previewRollback(preview.id).disposition).toBe("ASSIGNMENT_CHANGED");
   });
 
