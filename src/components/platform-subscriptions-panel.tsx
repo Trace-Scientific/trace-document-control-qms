@@ -968,6 +968,12 @@ function PlatformReceivablesWorkspace({ canManage, customers, focusedCustomerId,
 
 const emptyRegisterFilters = { search: "", status: "", issuedStart: "", issuedEnd: "", dueStart: "", dueEnd: "", sort: "" };
 type RegisterFilters = typeof emptyRegisterFilters;
+type InvoiceActivityDocument = { kind: "receipt" | "credit"; documentId: string };
+type InvoiceRegisterNotice = {
+  message: string;
+  issuedInvoiceId?: string;
+  activity?: InvoiceActivityDocument & { invoiceId: string; invoiceNumber: string };
+};
 
 export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging, upcoming, invoiceId, backLabel, onBackToInvoiceSource, onClearAging, onBackToSummary, onLedgerChanged }: {
   canManage: boolean;
@@ -984,8 +990,7 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
   const [action,setAction] = useState<{id:string;kind:"ISSUE"|"VOID"}|null>(null);
   const [reason,setReason] = useState("");
   const [due,setDue] = useState("");
-  const [notice,setNotice] = useState("");
-  const [issuedInvoiceId, setIssuedInvoiceId] = useState<string | null>(null);
+  const [notice, setNotice] = useState<InvoiceRegisterNotice | null>(null);
   const [reviewInvoiceId, setReviewInvoiceId] = useState<string | null>(null);
   const openIssuedInvoiceButton = useRef<HTMLButtonElement>(null);
   const restoreIssuedInvoiceFocus = useRef(false);
@@ -1087,9 +1092,11 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
     void load(applied, offset, true);
   }
 
-  function onRecorded(invoiceNumber: string, message: string) {
-    setIssuedInvoiceId(null);
-    setNotice(`Invoice ${invoiceNumber} · ${message}`);
+  function onRecorded(row: InvoiceRegisterRow, message: string, activity: InvoiceActivityDocument) {
+    setNotice({
+      message: `Invoice ${row.invoiceNumber} · ${message}`,
+      activity: { ...activity, invoiceId: row.id, invoiceNumber: row.invoiceNumber },
+    });
     onLedgerChanged?.();
     return load(applied, offset, true);
   }
@@ -1118,6 +1125,11 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
 
   const agingLabel = aging?.bucket === "OVERDUE" ? "Overdue balance"
     : aging && receivablesAgingColumns.find(([, , bucket]) => bucket === aging.bucket)?.[1];
+  const savedActivity = notice?.activity;
+  const savedActivityLabel = savedActivity
+    ? `${savedActivity.kind === "receipt" ? "Payment receipt" : "Credit memo"} for invoice ${savedActivity.invoiceNumber}`
+    : "";
+  const issuedInvoiceId = notice?.issuedInvoiceId;
   const register = <details hidden={Boolean(reviewInvoiceId)} open={aging || invoiceId || upcoming ? true : undefined}>
     <summary ref={registerSummary} tabIndex={aging || invoiceId || upcoming ? -1 : undefined}>Invoice register</summary>
     {invoiceId ? onBackToInvoiceSource && <button type="button" onClick={onBackToInvoiceSource}>{backLabel}</button> : aging ? <div>
@@ -1198,7 +1210,9 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
     </button>}
     {error && <p role="alert">{error}</p>}
     {exportError && <p role="alert">{exportError}</p>}
-    {notice && <p role="status">{notice}</p>}
+    {notice && <p role="status">{notice.message}</p>}
+    {savedActivity && <PlatformInvoiceDownloads key={`${savedActivity.kind}:${savedActivity.documentId}`}
+      invoiceId={savedActivity.invoiceId} activity={savedActivity} label={savedActivityLabel} accessibleLabel={savedActivityLabel} />}
     {issuedInvoiceId && <button type="button" ref={openIssuedInvoiceButton} aria-disabled={busy} onClick={() => {
       if (!inFlight.current) setReviewInvoiceId(issuedInvoiceId);
     }}>Open issued invoice</button>}
@@ -1238,9 +1252,9 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
         <p>Subscription: {row.subscriptionId}</p>
         {row.status === "ISSUED" && <p>Received: {money(row.currency,row.paidCents)} · Credits: {money(row.currency,row.creditCents)} · Remaining: {money(row.currency,row.baseAmountCents-row.paidCents-row.creditCents)} · {row.paidCents >= row.baseAmountCents ? "Paid in full" : row.paidCents + row.creditCents >= row.baseAmountCents ? "Settled with credits" : row.paidCents > 0 ? "Partially paid" : "Unpaid"}</p>}
         <InvoicePaymentPanel row={row} canManage={canManage && !busy && !error && action === null}
-          onRecorded={(message) => onRecorded(row.invoiceNumber, message)} />
+          onRecorded={(message, activity) => onRecorded(row, message, activity)} />
         <InvoiceCreditPanel row={row} canManage={canManage && !busy && !error && action === null}
-          onRecorded={(message) => onRecorded(row.invoiceNumber, message)} />
+          onRecorded={(message, activity) => onRecorded(row, message, activity)} />
         {row.issuedAt && <p>Issued: {row.issuedAt}</p>}
         {row.dueAt && <p>Payment due {row.dueAt.slice(0, 10)} UTC{row.isOverdue ? " · Overdue" : ""}</p>}
         {row.voidedAt && <p>Voided: {row.voidedAt}</p>}
@@ -1255,24 +1269,26 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
             const choosingDueDate = !unconfirmed && action.kind === "ISSUE";
             const dueAt = choosingDueDate ? invoiceDueTimestamp(due) : null;
             if (choosingDueDate && !dueAt) {
-              setNotice("Select today or a later payment due date (UTC).");
+              setNotice({ message: "Select today or a later payment due date (UTC)." });
               return;
             }
             const submission = unconfirmed ?? {
               invoiceId: row.id, action: action.kind, expectedStatus: row.status, reason: reason.trim(),
               ...(dueAt ? { dueAt } : {}),
             };
-            inFlight.current = true;setBusy(true);setNotice("");
+            inFlight.current = true;setBusy(true);setNotice(null);
             try {
               const result = await submitWorkspaceChange("/api/platform/invoices", submission, "Invoice transition rejected.", "PATCH");
-              if (result.status === "rejected") {setNotice(result.message);return;}
+              if (result.status === "rejected") {setNotice({ message: result.message });return;}
               if (result.status === "unconfirmed" || result.id !== submission.invoiceId) {
                 setUnconfirmed(submission);
-                setNotice("Invoice status is unconfirmed. Retry the same submission or refresh the register.");
+                setNotice({ message: "Invoice status is unconfirmed. Retry the same submission or refresh the register." });
                 return;
               }
-              setNotice(`Invoice ${row.invoiceNumber} ${action.kind === "ISSUE" ? "issued" : "voided"}.`);
-              if (!invoiceId && action.kind === "ISSUE") setIssuedInvoiceId(result.id);
+              setNotice({
+                message: `Invoice ${row.invoiceNumber} ${action.kind === "ISSUE" ? "issued" : "voided"}.`,
+                issuedInvoiceId: !invoiceId && action.kind === "ISSUE" ? result.id : undefined,
+              });
               onLedgerChanged?.();
               setAction(null);setReason("");setDue("");setUnconfirmed(null);
             } finally {inFlight.current=false;setBusy(false);}
@@ -1299,11 +1315,11 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
               <button type="button" onClick={() => { setAction(null); setUnconfirmed(null); }}>Cancel</button>
             </fieldset>
           </form> : <div>
-            {row.status === "DRAFT" && <button type="button" disabled={busy || action !== null || !!error} onClick={()=>{setAction({id:row.id,kind:"ISSUE"});setReason("");setDue("");setNotice("");setIssuedInvoiceId(null);}}>Issue invoice</button>}
+            {row.status === "DRAFT" && <button type="button" disabled={busy || action !== null || !!error} onClick={()=>{setAction({id:row.id,kind:"ISSUE"});setReason("");setDue("");setNotice(null);}}>Issue invoice</button>}
             {voidBlocker
               ? <p>{voidBlocker}</p>
               : <button type="button" disabled={busy || action !== null || !!error} onClick={() => {
-                setAction({id:row.id,kind:"VOID"});setReason("");setDue("");setNotice("");setIssuedInvoiceId(null);
+                setAction({id:row.id,kind:"VOID"});setReason("");setDue("");setNotice(null);
               }}>Void invoice</button>}
           </div>)}
       </div>;
@@ -1324,12 +1340,12 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
 
 function PlatformInvoiceDownloads({ invoiceId, activity, label, accessibleLabel }: {
   invoiceId: string;
-  activity?: { kind: "receipt" | "credit"; documentId: string };
+  activity?: InvoiceActivityDocument;
   label: string;
   accessibleLabel: string;
 }) {
   function href(format: "csv" | "print" | "pdf") {
-    const params = new URLSearchParams(activity);
+    const params = new URLSearchParams(activity ? { kind: activity.kind, documentId: activity.documentId } : undefined);
     if (format !== "csv") params.set("format", format);
     return `/api/platform/invoices/${invoiceId}/document${params.size ? "?" + params : ""}`;
   }
@@ -1339,7 +1355,7 @@ function PlatformInvoiceDownloads({ invoiceId, activity, label, accessibleLabel 
   </details>;
 }
 
-function InvoicePaymentPanel({row,canManage,onRecorded}:{row:InvoiceRegisterRow;canManage:boolean;onRecorded:(message:string)=>Promise<boolean>}) {
+function InvoicePaymentPanel({row,canManage,onRecorded}:{row:InvoiceRegisterRow;canManage:boolean;onRecorded: (message: string, activity: InvoiceActivityDocument) => Promise<boolean>}) {
   const [message,setMessage] = useState("");
   const [reverseId,setReverseId] = useState<string|null>(null);
   const [reverseReason,setReverseReason] = useState("");
@@ -1380,7 +1396,7 @@ function InvoicePaymentPanel({row,canManage,onRecorded}:{row:InvoiceRegisterRow;
               return;
             }
             setBlocked(true);setReverseId(null);setReverseReason("");history.reset();
-            setBlocked(!(await onRecorded("Payment reversal recorded.")));
+            setBlocked(!(await onRecorded("Payment reversal recorded.", { kind: "receipt", documentId: payment.id })));
           } finally {inFlight.current=false;setBusy(false);}
         }}>
           <fieldset disabled={working||blocked}>
@@ -1411,7 +1427,7 @@ function InvoicePaymentPanel({row,canManage,onRecorded}:{row:InvoiceRegisterRow;
           return;
         }
         setBlocked(true);form.reset();history.reset();
-        setBlocked(!(await onRecorded("Payment recorded.")));
+        setBlocked(!(await onRecorded("Payment recorded.", { kind: "receipt", documentId: result.id })));
       } finally {inFlight.current=false;setBusy(false);}
     }}>
       <fieldset disabled={working||blocked}>
@@ -1428,7 +1444,7 @@ function InvoicePaymentPanel({row,canManage,onRecorded}:{row:InvoiceRegisterRow;
   </details>;
 }
 
-function InvoiceCreditPanel({row,canManage,onRecorded}:{row:InvoiceRegisterRow;canManage:boolean;onRecorded:(message:string)=>Promise<boolean>}) {
+function InvoiceCreditPanel({row,canManage,onRecorded}:{row:InvoiceRegisterRow;canManage:boolean;onRecorded: (message: string, activity: InvoiceActivityDocument) => Promise<boolean>}) {
   const [message,setMessage]=useState("");
   const [reverseId,setReverseId]=useState<string|null>(null);
   const [reverseReason,setReverseReason]=useState("");
@@ -1469,7 +1485,7 @@ function InvoiceCreditPanel({row,canManage,onRecorded}:{row:InvoiceRegisterRow;c
               return;
             }
             setBlocked(true);setReverseId(null);setReverseReason("");history.reset();
-            setBlocked(!(await onRecorded("Credit reversal recorded.")));
+            setBlocked(!(await onRecorded("Credit reversal recorded.", { kind: "credit", documentId: credit.id })));
           }finally{inFlight.current=false;setBusy(false);}
         }}>
           <fieldset disabled={working||blocked}>
@@ -1499,7 +1515,7 @@ function InvoiceCreditPanel({row,canManage,onRecorded}:{row:InvoiceRegisterRow;c
           return;
         }
         setBlocked(true);form.reset();history.reset();
-        setBlocked(!(await onRecorded("Credit recorded.")));
+        setBlocked(!(await onRecorded("Credit recorded.", { kind: "credit", documentId: result.id })));
       }finally{inFlight.current=false;setBusy(false);}
     }}>
       <fieldset disabled={working||blocked}>
