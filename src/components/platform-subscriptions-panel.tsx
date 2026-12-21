@@ -91,6 +91,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
     } finally { setInspecting(false); }
   }
   const [statementOpened, setStatementOpened] = useState(false);
+  const [ledgerRevision, setLedgerRevision] = useState(0);
   const [activityOpened, setActivityOpened] = useState(false);
   const activityDisclosure = useRef<HTMLDetailsElement>(null);
   const statementDisclosure = useRef<HTMLDetailsElement>(null);
@@ -446,7 +447,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
       }}>
         <summary ref={statementSummary}>Account statements</summary>
         {statementOpened && <div className="workspace-disclosure-content">
-          <ClientStatementPanel key={focusedCustomerId} customerAccountId={focusedCustomerId}
+          <ClientStatementPanel key={focusedCustomerId} customerAccountId={focusedCustomerId} ledgerRevision={ledgerRevision}
             onOpenInvoice={(id, _number, trigger) => openBillingInvoice(id, "statement", trigger)} />
           {onOpenBillingAudit && <button type="button" onClick={() => onOpenBillingAudit(focusedCustomerId, "statements")}>
             View statement download history
@@ -466,7 +467,8 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
         </div>}
       </details>
       <PlatformReceivablesWorkspace key={`receivables:${focusedCustomerId}`} canManage={canManage} customers={customers} focusedCustomerId={focusedCustomerId}
-        openedInvoice={openedInvoice} onCloseBillingInvoice={closeBillingInvoice} />
+        openedInvoice={openedInvoice} onCloseBillingInvoice={closeBillingInvoice}
+        onLedgerChanged={() => setLedgerRevision(revision => revision + 1)} />
       <BillingSchedules subscriptions={subscriptions.filter(item => item.customerAccountId === focusedCustomerId)}
         customers={customers} canManage={canManage && !busy && !refreshRequired} onOpenInvoice={openScheduleInvoice} />
     </article>}
@@ -909,12 +911,13 @@ type UpcomingSelection = {
 
 type OpenedBillingInvoice = { id: string; visit: number; source: "schedule" | "statement" | "activity" };
 
-function PlatformReceivablesWorkspace({ canManage, customers, focusedCustomerId, openedInvoice, onCloseBillingInvoice }: {
+function PlatformReceivablesWorkspace({ canManage, customers, focusedCustomerId, openedInvoice, onCloseBillingInvoice, onLedgerChanged }: {
   canManage: boolean;
   focusedCustomerId?: string;
   customers: Array<{ id: string; displayName: string; accountCode: string }>;
   openedInvoice: OpenedBillingInvoice | null;
   onCloseBillingInvoice: (restoreFocus: boolean) => void;
+  onLedgerChanged?: () => void;
 }) {
   const [selection, setSelection] = useState<{
     visit: number;
@@ -950,6 +953,7 @@ function PlatformReceivablesWorkspace({ canManage, customers, focusedCustomerId,
         setSelection(null);
         onCloseBillingInvoice(true);
       }}
+      onLedgerChanged={onLedgerChanged}
       onClearAging={clearSelection}
       onBackToSummary={clearSelection}
     />
@@ -959,7 +963,7 @@ function PlatformReceivablesWorkspace({ canManage, customers, focusedCustomerId,
 const emptyRegisterFilters = { search: "", status: "", issuedStart: "", issuedEnd: "", dueStart: "", dueEnd: "", sort: "" };
 type RegisterFilters = typeof emptyRegisterFilters;
 
-export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging, upcoming, invoiceId, backLabel, onBackToInvoiceSource, onClearAging, onBackToSummary }: {
+export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging, upcoming, invoiceId, backLabel, onBackToInvoiceSource, onClearAging, onBackToSummary, onLedgerChanged }: {
   canManage: boolean;
   focusedCustomerId?: string;
   aging?: AgingSelection;
@@ -969,6 +973,7 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
   backLabel?: string;
   onBackToInvoiceSource?: () => void;
   onClearAging?: () => void;
+  onLedgerChanged?: () => void;
 }) {
   const [action,setAction] = useState<{id:string;kind:"ISSUE"|"VOID"}|null>(null);
   const [reason,setReason] = useState("");
@@ -1062,6 +1067,7 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
 
   function onRecorded(invoiceNumber: string, message: string) {
     setNotice(`Invoice ${invoiceNumber} · ${message}`);
+    onLedgerChanged?.();
     return load(applied, offset, true);
   }
 
@@ -1239,6 +1245,7 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
                 return;
               }
               setNotice(`Invoice ${row.invoiceNumber} ${action.kind === "ISSUE" ? "issued" : "voided"}.`);
+              onLedgerChanged?.();
               setAction(null);setReason("");setDue("");setUnconfirmed(null);
             } finally {inFlight.current=false;setBusy(false);}
             await load(applied,offset,true);
