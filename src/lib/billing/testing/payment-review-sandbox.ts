@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { createDisputeEvidenceSandbox, type FixtureEvidenceReference } from "./dispute-evidence-sandbox";
 import type { SettlementEvent } from "../payment-reconciliation";
 
 type ReviewInvoice = {
@@ -76,6 +77,7 @@ export function createPaymentReviewSandbox(options: {
   readInvoice: (id: string) => ReviewInvoice | undefined;
   updateBalance: (id: string, remainingCents: number) => void;
   now: () => Date;
+  disputeEvidence: readonly FixtureEvidenceReference[];
 }) {
   const openCases = new Map<string, ReviewCase>();
   const evidence = new Map<string, ReviewEvidence>();
@@ -83,7 +85,20 @@ export function createPaymentReviewSandbox(options: {
   const refundCases = new Map<string, ReviewCase & { kind: "REFUND" }>();
   const refundRecords = new Map<string, RefundEvent>();
   const disputeCases = new Map<string, ReviewCase & { kind: "DISPUTE" }>();
-  const disputeRecords = new Map<string, DisputeEvent>();
+  const disputeRecords = new Map<string, ReviewCase & { kind: "DISPUTE" }>();
+  const disputeEvidence = createDisputeEvidenceSandbox({
+    now: options.now,
+    references: options.disputeEvidence,
+    readDispute(invoiceId, disputeId, customerAccountId) {
+      const invoice = options.readInvoice(invoiceId);
+      if (invoice?.customerAccountId !== customerAccountId) return undefined;
+      const record = [...disputeRecords.values()].find(entry => entry.invoiceId === invoiceId &&
+        entry.event.providerDisputeId === disputeId);
+      if (!record) return undefined;
+      const open = disputeCases.get(disputeKey(record.event));
+      return { invoice, event: record.event, initiatorId: record.initiatorId, conflicting: open?.conflicting ?? false };
+    },
+  });
 
   function hold(invoiceId: string, initiatorId: string | undefined, event: SettlementEvent, conflicting = false) {
     const previous = openCases.get(event.providerPaymentId);
@@ -111,7 +126,7 @@ export function createPaymentReviewSandbox(options: {
 
   function holdDispute(invoiceId: string, initiatorId: string | undefined, event: DisputeEvent) {
     const key = disputeKey(event);
-    const previous = disputeRecords.get(key);
+    const previous = disputeRecords.get(key)?.event;
     if (previous) {
       if (previous.providerPaymentId !== event.providerPaymentId || previous.requestId !== event.requestId ||
           previous.amountCents !== event.amountCents || previous.currency !== event.currency) {
@@ -128,8 +143,9 @@ export function createPaymentReviewSandbox(options: {
       }
     }
 
-    disputeRecords.set(key, event);
-    disputeCases.set(key, { kind: "DISPUTE", invoiceId, initiatorId, event, conflicting: false });
+    const record = { kind: "DISPUTE", invoiceId, initiatorId, event, conflicting: false } as const;
+    disputeRecords.set(key, record);
+    disputeCases.set(key, record);
     return "DISPUTE_REVIEW_REQUIRED";
   }
 
@@ -234,7 +250,7 @@ export function createPaymentReviewSandbox(options: {
       return { disposition: "RECORDED", replayed: false, record: structuredClone(record) } as const;
     }
 
-    return { queue, resolve };
+    return { queue, resolve, disputes: disputeEvidence.forReviewer(reviewer) };
   }
 
   return { hold, holdRefund, holdDispute, listCases, forReviewer };

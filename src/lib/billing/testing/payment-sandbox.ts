@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import type { FixtureEvidenceReference } from "./dispute-evidence-sandbox";
 import { createPaymentReviewSandbox, disputeEvent, refundEvent, type AdjustmentEvent } from "./payment-review-sandbox";
 import { createAutopayMandateSandbox, syntheticProviderAccount } from "./autopay-mandate-sandbox";
 import { autopayConsentInput, paymentIntentInput } from "../payment-intent-input";
@@ -81,6 +82,7 @@ export function createPaymentSandbox(fixtures: {
   consentVersion: string;
   autopayLimits?: Readonly<Record<string, Readonly<{ currency: string; maxAmountCents: number }>>>;
   now: () => Date;
+  disputeEvidence?: readonly FixtureEvidenceReference[];
 }) {
   const actors = new Map(fixtures.actors.map(actor => [actor.id, { ...actor }]));
   const invoices = new Map(fixtures.invoices.map(invoice => [invoice.id, { ...invoice, revision: 0 }]));
@@ -93,6 +95,7 @@ export function createPaymentSandbox(fixtures: {
     readInvoice: id => invoices.get(id),
     updateBalance: (id, remainingCents) => updateInvoice(id, { remainingCents }),
     now: fixtures.now,
+    disputeEvidence: fixtures.disputeEvidence ?? [],
   });
   const outcomes = new Map<string, SettlementEvent["status"]>();
   const deliveries = new Map<string, { event: SettlementEvent; decision: ReviewDecision }>();

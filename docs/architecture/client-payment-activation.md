@@ -25,6 +25,12 @@ The sandbox accepts synthetic dispute events for an opened, won or lost dispute.
 
 An authorized reviewer can record a win without changing the invoice balance. Recording a loss restores the disputed amount only up to the amount originally applied, less approved refunds and dispute losses on that payment. A full reversal waits for open refund and dispute reviews and restores the remaining applied amount. Unresolved conflicts and losses exceeding that shared limit stay in review. The rehearsal does not submit evidence or communicate with a provider.
 
+### Dispute evidence and follow-up
+
+Reviewers can assemble a synthetic packet from predefined evidence references scoped to the invoice. A payment record must match the payment request for the dispute. A packet needs both an invoice record and a payment record before a different reviewer can mark it ready. The manual checkout initiator cannot mark the packet ready. Packets contain references only, with no attachment contents or external submission.
+
+Readiness binds to the invoice revision and the current dispute event. A changed invoice makes the packet stale. A closed dispute preserves the packet and its history, while conflicting outcomes keep the case on hold. Follow-up requests use UTC due dates, show whether a task is overdue, and require a recorded completion note. New follow-up invalidates readiness and must be completed before a fresh review. The workflow records the actor, command, version, time and relevant packet snapshot in an append-only sandbox journal. Exact retries return the original journal entry.
+
 Review evidence and balance updates are in memory. The rehearsal does not post to the commercial ledger, connect to QuickBooks, send notifications, or process payments.
 
 The test harness uses the payment and settlement input contracts and a synthetic checkout address. The test runner explicitly invokes the simulated job. The next integration milestone is an approved provider's hosted sandbox checkout, authenticated event handling, and test mandates.

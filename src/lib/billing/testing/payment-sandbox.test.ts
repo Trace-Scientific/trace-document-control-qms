@@ -19,9 +19,17 @@ function fixtures() {
     now: () => time,
     consentVersion: policy,
     autopayLimits: { "customer-a": { currency: "USD", maxAmountCents: 15000 } },
+    disputeEvidence: [
+      { id: "invoice-record", invoiceId: invoiceA, kind: "INVOICE_RECORD" },
+      { id: "payment-record", invoiceId: invoiceA, kind: "PAYMENT_RECORD", requestId: firstKey },
+      { id: "different-payment", invoiceId: invoiceA, kind: "PAYMENT_RECORD", requestId: secondKey },
+      { id: "service-record", invoiceId: invoiceA, kind: "SERVICE_RECORD" },
+      { id: "other-invoice", invoiceId: invoiceB, kind: "INVOICE_RECORD" },
+    ],
     actors: [
       { id: "payer-a", customerAccountId: "customer-a", canManagePayments: true, canReadBilling: true, canReviewPayments: true },
       { id: "reviewer-a", customerAccountId: "customer-a", canManagePayments: false, canReadBilling: true, canReviewPayments: true },
+      { id: "peer-reviewer-a", customerAccountId: "customer-a", canManagePayments: false, canReadBilling: true, canReviewPayments: true },
       { id: "reviewer-b", customerAccountId: "customer-b", canManagePayments: false, canReadBilling: true, canReviewPayments: true },
       { id: "peer-a", customerAccountId: "customer-a", canManagePayments: true, canReadBilling: true },
       { id: "payer-b", customerAccountId: "customer-b", canManagePayments: true, canReadBilling: true },
@@ -814,5 +822,122 @@ describe("sandbox payment disputes", () => {
     expect(reviewer.resolve({ ...decision, expectedInvoiceRevision: 3, idempotencyKey: thirdKey }).disposition).toBe("FOLLOW_UP_REQUIRED");
     expect(reviewer.queue(invoiceA)?.invoice.remainingCents).toBe(12000);
     expect(sandbox.runScheduledAutopay({ invoiceId: invoiceA, customerAccountId: "customer-a" }).disposition).toBe("INVOICE_IN_REVIEW");
+  });
+});
+
+describe("sandbox dispute evidence and follow-up", () => {
+  function evidenceFixture() {
+    const { a, sandbox, moveTimeTo } = fixtures();
+    const checkout = a.openCheckout({ invoiceId: invoiceA, idempotencyKey: firstKey });
+    const event = {
+      providerAccountId: "synthetic:customer-a", providerPaymentId: checkout.providerSessionId,
+      requestId: firstKey, amountCents: 4000, currency: "USD", providerDisputeId: "dispute-evidence",
+      providerEventId: "dispute-open", status: "OPEN",
+    };
+    sandbox.receiveDispute(event);
+    const reviewer = sandbox.forReviewer("reviewer-a").disputes;
+    const peer = sandbox.forReviewer("peer-reviewer-a").disputes;
+    const prepare = {
+      invoiceId: invoiceA, disputeId: event.providerDisputeId, expectedVersion: 0,
+      idempotencyKey: firstKey, action: "PREPARE_PACKET", referenceIds: ["invoice-record", "payment-record"],
+    };
+    const markReady = {
+      invoiceId: invoiceA, disputeId: event.providerDisputeId, expectedVersion: 1,
+      idempotencyKey: secondKey, action: "MARK_READY", note: "Checked source references",
+    };
+    const read = () => reviewer.read(invoiceA, event.providerDisputeId);
+    return { a, sandbox, reviewer, peer, event, prepare, markReady, read, moveTimeTo };
+  }
+
+  it("prepares and independently reviews a versioned packet without a provider submission or balance change", () => {
+    const { sandbox, reviewer, peer, event, prepare, markReady, read } = evidenceFixture();
+    expect(read()).toMatchObject({ version: 0, status: "UNPREPARED" });
+    expect(reviewer.record(prepare)).toMatchObject({ disposition: "RECORDED", replayed: false, entry: { version: 1 } });
+    expect(reviewer.record(prepare)).toMatchObject({ disposition: "RECORDED", replayed: true });
+    expect(reviewer.record({ ...prepare, referenceIds: [] }).disposition).toBe("KEY_CONFLICT");
+    expect(reviewer.record(markReady).disposition).toBe("INDEPENDENT_REVIEW_REQUIRED");
+    expect(sandbox.forReviewer("payer-a").disputes.record(markReady).disposition).toBe("INDEPENDENT_REVIEW_REQUIRED");
+    expect(peer.record(markReady)).toMatchObject({ disposition: "RECORDED", entry: { version: 2 } });
+    expect(read()).toMatchObject({
+      status: "READY",
+      packet: { preparedBy: "reviewer-a", approvedBy: "peer-reviewer-a", providerPaymentId: event.providerPaymentId },
+      history: [{ version: 1, packet: { invoiceRevision: 0 } }, { version: 2, packet: { approvedBy: "peer-reviewer-a" } }],
+    });
+    const snapshot = read();
+    snapshot?.packet?.references.pop();
+    expect(read()?.packet?.references).toHaveLength(2);
+    expect(sandbox.forReviewer("reviewer-a").queue(invoiceA)).toMatchObject({
+      invoice: { remainingCents: 14520 }, open: [{ event: { status: "OPEN" } }], history: [],
+    });
+  });
+
+  it("validates reference scope and the underlying payment and requires both core evidence records", () => {
+    const { sandbox, reviewer, peer, prepare, markReady, event, read } = evidenceFixture();
+    expect(sandbox.forReviewer("reviewer-b").disputes.read(invoiceA, event.providerDisputeId)).toBeNull();
+    expect(sandbox.forReviewer("reviewer-b").disputes.record(prepare).disposition).toBe("DISPUTE_UNAVAILABLE");
+    expect(reviewer.record({ ...prepare, referenceIds: ["invoice-record", "other-invoice"] }).disposition).toBe("REFERENCE_UNAVAILABLE");
+    expect(reviewer.record({ ...prepare, referenceIds: ["invoice-record", "different-payment"] }).disposition).toBe("REFERENCE_UNAVAILABLE");
+    expect(reviewer.record({ ...prepare, attachments: ["https://example.invalid"] }).disposition).toBe("INVALID_COMMAND");
+    expect(reviewer.record({ ...prepare, referenceIds: ["invoice-record", "invoice-record"] }).disposition).toBe("RECORDED");
+    expect(peer.record(markReady).disposition).toBe("EVIDENCE_REQUIRED");
+    expect(read()?.packet?.references).toHaveLength(1);
+  });
+
+  it("tracks overdue follow-up and requires a new readiness review after a follow-up request", () => {
+    const { reviewer, peer, prepare, markReady, moveTimeTo, read } = evidenceFixture();
+    reviewer.record(prepare);
+    peer.record(markReady);
+    const followUp = {
+      ...markReady, action: "REQUEST_FOLLOW_UP", dueDate: "2026-12-20", note: "Confirm the service record",
+      expectedVersion: 2, idempotencyKey: thirdKey,
+    };
+    expect(reviewer.record({ ...followUp, dueDate: "2026-12-18" }).disposition).toBe("DUE_DATE_PASSED");
+    expect(reviewer.record(followUp).disposition).toBe("RECORDED");
+    expect(reviewer.record(followUp)).toMatchObject({ disposition: "RECORDED", replayed: true });
+    expect(read()).toMatchObject({ status: "DRAFT", followUps: [{ status: "OPEN" }] });
+    const reviewAgain = { ...markReady, expectedVersion: 3, idempotencyKey: crypto.randomUUID() };
+    expect(peer.record(reviewAgain).disposition).toBe("FOLLOW_UP_REQUIRED");
+    moveTimeTo("2026-12-21T00:00:00.000Z");
+    expect(read()).toMatchObject({ followUps: [{ status: "OVERDUE" }] });
+    const finish = {
+      ...markReady, action: "COMPLETE_FOLLOW_UP", expectedVersion: 3, followUpId: thirdKey,
+      idempotencyKey: crypto.randomUUID(), note: "Confirmed the synthetic service record",
+    };
+    expect(peer.record(finish).disposition).toBe("RECORDED");
+    expect(peer.record(reviewAgain).disposition).toBe("WORKFLOW_CHANGED");
+    expect(peer.record({ ...reviewAgain, expectedVersion: 4 }).disposition).toBe("RECORDED");
+    expect(read()).toMatchObject({ status: "READY", followUps: [{ status: "COMPLETED" }] });
+  });
+
+  it("makes a packet stale after the invoice changes and preserves historical evidence after the dispute closes", () => {
+    const { sandbox, reviewer, peer, event, prepare, markReady, read } = evidenceFixture();
+    reviewer.record(prepare);
+    sandbox.updateInvoice(invoiceA, { remainingCents: 14000 });
+    expect(read()?.status).toBe("STALE");
+    expect(peer.record(markReady).disposition).toBe("PACKET_NOT_CURRENT");
+    expect(reviewer.record({
+      ...prepare, expectedVersion: 1, idempotencyKey: thirdKey, referenceIds: ["invoice-record", "payment-record", "service-record"],
+    }).disposition).toBe("RECORDED");
+    expect(peer.record({ ...markReady, expectedVersion: 2 }).disposition).toBe("RECORDED");
+    sandbox.receiveDispute({ ...event, providerEventId: "won", status: "WON" });
+    expect(read()).toMatchObject({ status: "CLOSED", history: [{ packet: { invoiceRevision: 0 } }, { packet: { invoiceRevision: 1 } }, {}] });
+    expect(reviewer.record({ ...prepare, expectedVersion: 3, idempotencyKey: crypto.randomUUID() }).disposition).toBe("DISPUTE_NOT_OPEN");
+    expect(reviewer.record({
+      ...markReady, action: "REQUEST_FOLLOW_UP", dueDate: "2026-12-21", expectedVersion: 3,
+      idempotencyKey: crypto.randomUUID(), note: "Confirm the archived outcome",
+    }).disposition).toBe("RECORDED");
+  });
+
+  it("keeps evidence available for follow-up when provider outcomes conflict", () => {
+    const { sandbox, reviewer, event, prepare, markReady, read } = evidenceFixture();
+    reviewer.record(prepare);
+    sandbox.receiveDispute({ ...event, providerEventId: "won", status: "WON" });
+    sandbox.receiveDispute({ ...event, providerEventId: "lost", status: "LOST" });
+    expect(read()).toMatchObject({ status: "ON_HOLD", version: 1 });
+    expect(reviewer.record(markReady).disposition).toBe("PACKET_NOT_CURRENT");
+    expect(reviewer.record({
+      ...markReady, action: "REQUEST_FOLLOW_UP", dueDate: "2026-12-21", note: "Confirm the provider outcome",
+    }).disposition).toBe("RECORDED");
+    expect(read()).toMatchObject({ status: "ON_HOLD", followUps: [{ status: "OPEN" }] });
   });
 });
