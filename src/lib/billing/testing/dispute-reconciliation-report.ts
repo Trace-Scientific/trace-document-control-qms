@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { Escalation } from "./dispute-escalation-sandbox";
 import { financialCsv } from "../financial-download";
 
 const agingBucket = z.enum(["DAYS_0_7", "DAYS_8_30", "DAYS_31_60", "DAYS_61_PLUS"]);
@@ -23,6 +24,18 @@ export const reconciliationFilters = z.object({
   agingBucket: agingBucket.optional(),
 }).strict();
 
+type CurrentReminder = {
+  stage: "DUE_SOON" | "OVERDUE";
+  createdAt: string;
+  acknowledgedAt: string | null;
+  count: number;
+};
+type ReportEscalation = Escalation & {
+  status: "OPEN" | "ACKNOWLEDGED" | "RESOLVED";
+  overdue: boolean;
+  reminder: CurrentReminder | null;
+};
+
 type ReportRow = {
   invoiceId: string;
   disputeId: string;
@@ -32,7 +45,7 @@ type ReportRow = {
   status: string;
   exceptions: readonly string[];
   exceptionAge: ReturnType<typeof exceptionAge> | null;
-  escalations: readonly { assigneeId: string; priority: "STANDARD" | "URGENT"; overdue: boolean }[];
+  escalations: readonly ReportEscalation[];
   followUps: readonly {
     id: string; assigneeId?: string; dueDate: string; status: string; daysOverdue: number | null;
   }[];
@@ -98,7 +111,30 @@ export function summarizeReconciliation<T extends ReportRow>(
   };
 }
 
-export const exportKind = z.enum(["DISPUTES", "FOLLOW_UPS"]);
+export function overdueEscalationReport(snapshot: { asOf: string; rows: readonly ReportRow[] }, assigneeId?: string) {
+  const rows = snapshot.rows.flatMap(row => row.escalations
+    .filter(item => item.overdue && (!assigneeId || item.assigneeId === assigneeId))
+    .map(item => ({
+      invoiceId: row.invoiceId, disputeId: row.disputeId, escalationId: item.id,
+      reason: item.reason, priority: item.priority, status: item.status, assigneeId: item.assigneeId,
+      dueDate: item.dueDate, daysOverdue: elapsedUtcDays(item.dueDate, snapshot.asOf), reminder: item.reminder,
+    }))).sort((a, b) => Number(b.priority === "URGENT") - Number(a.priority === "URGENT") ||
+      b.daysOverdue - a.daysOverdue || a.invoiceId.localeCompare(b.invoiceId) || a.escalationId.localeCompare(b.escalationId));
+
+  return {
+    asOf: snapshot.asOf,
+    rows,
+    totals: {
+      overdue: rows.length,
+      urgent: rows.filter(row => row.priority === "URGENT").length,
+      awaitingEscalationAcknowledgment: rows.filter(row => row.status === "OPEN").length,
+      noReminder: rows.filter(row => !row.reminder).length,
+      unreadReminder: rows.filter(row => row.reminder && !row.reminder.acknowledgedAt).length,
+    },
+  };
+}
+
+export const exportKind = z.enum(["DISPUTES", "FOLLOW_UPS", "OVERDUE_ESCALATIONS"]);
 
 export function renderReconciliationExport(kind: z.infer<typeof exportKind>, snapshot: {
   asOf: string;
@@ -118,6 +154,23 @@ export function renderReconciliationExport(kind: z.infer<typeof exportKind>, sna
         "As of UTC", "Invoice ID", "Dispute ID", "Outcome", "Reconciliation status", "Exceptions",
         "Currency", "Disputed cents", "Posted change cents", "Reconciled cents", "Submission",
         "Exception since UTC", "Exception age days", "Exception age bucket", "Next follow-up due UTC", "Open escalations",
+      ], ...rows]),
+    };
+  }
+
+  if (kind === "OVERDUE_ESCALATIONS") {
+    const overdue = overdueEscalationReport(snapshot, assigneeId);
+    const rows = overdue.rows.map(row => [
+      snapshot.asOf, row.invoiceId, row.disputeId, row.escalationId, row.reason, row.priority, row.status,
+      row.assigneeId, row.dueDate, row.daysOverdue, row.reminder?.createdAt,
+      row.reminder?.stage, row.reminder?.acknowledgedAt, row.reminder?.count ?? 0,
+    ]);
+    return {
+      rowCount: rows.length,
+      csv: financialCsv([[
+        "As of UTC", "Invoice ID", "Dispute ID", "Escalation ID", "Reason", "Priority", "Escalation status",
+        "Assigned reviewer", "Due date UTC", "Days overdue", "Latest reminder UTC",
+        "Latest reminder stage", "Reminder acknowledged UTC", "Reminder count",
       ], ...rows]),
     };
   }

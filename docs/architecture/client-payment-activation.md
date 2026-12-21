@@ -69,6 +69,12 @@ The reviewer inbox shows the latest active reminder for each assignment. A hando
 
 The runner uses the fixture clock and an in-memory inbox. There is no background job, email, SMS, or provider notification in the rehearsal.
 
+### Reminder history and overdue escalation reports
+
+Reviewers can page through their own reminder history and filter by invoice, dispute, work item kind, reminder stage, acknowledgment, and UTC creation date. The archive distinguishes superseded reminders from reminders whose assignment ended. It preserves the original recipient and acknowledgment time through a handoff.
+
+A separate overdue escalation report lists one row per open overdue escalation. Urgent items appear first, followed by the longest overdue within each priority. The report shows the current owner, deadline, days overdue, escalation acknowledgment, and latest reminder for the current assignment. Counts distinguish escalations waiting for acknowledgment from unread or missing reminders. The overdue escalation CSV uses the same filters and records an account-scoped export receipt. All history and report data stays in the synthetic sandbox.
+
 Review evidence and balance updates are in memory. The rehearsal does not post to the commercial ledger, connect to QuickBooks, send notifications, or process payments.
 
 The test harness uses the payment and settlement input contracts and a synthetic checkout address. The test runner explicitly invokes the simulated job. The next integration milestone is an approved provider's hosted sandbox checkout, authenticated event handling, and test mandates.

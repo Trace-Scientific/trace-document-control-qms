@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { z } from "zod";
 import { elapsedUtcDays } from "./dispute-reconciliation-report";
 
 export type ReminderTarget = {
@@ -22,6 +23,18 @@ type Reminder = {
   acknowledgedAt?: string;
 };
 
+const historyFilters = z.object({
+  invoiceId: z.string().uuid().optional(),
+  disputeId: z.string().min(1).max(200).optional(),
+  kind: z.enum(["ESCALATION", "FOLLOW_UP"]).optional(),
+  stage: z.enum(["DUE_SOON", "OVERDUE"]).optional(),
+  acknowledgment: z.enum(["ACKNOWLEDGED", "UNACKNOWLEDGED"]).optional(),
+  from: z.iso.date().optional(),
+  through: z.iso.date().optional(),
+  page: z.number().int().min(1).max(100000).default(1),
+  pageSize: z.number().int().min(1).max(100).default(25),
+}).strict().refine(filter => !filter.from || !filter.through || filter.from <= filter.through);
+
 function assignmentKey(accountId: string, target: ReminderTarget) {
   return JSON.stringify([accountId, target.invoiceId, target.disputeId, target.kind, target.id, target.assignmentKey]);
 }
@@ -32,6 +45,7 @@ export function createDisputeReminderSandbox(options: {
 }) {
   const reminders = new Map<string, Reminder>();
   const latest = new Map<string, Reminder>();
+  const countByAssignment = new Map<string, number>();
 
   // Called explicitly by the rehearsal runner. Reminders stay in the sandbox inbox.
   function run(accountId: string) {
@@ -59,9 +73,22 @@ export function createDisputeReminderSandbox(options: {
       };
       reminders.set(reminder.id, reminder);
       latest.set(key, reminder);
+      countByAssignment.set(key, (countByAssignment.get(key) ?? 0) + 1);
       created.push(reminder);
     }
     return structuredClone({ asOf, checked: targets.length, created });
+  }
+
+  function summarizeAssignment(accountId: string, target: ReminderTarget) {
+    const key = assignmentKey(accountId, target);
+    const reminder = latest.get(key);
+    if (!reminder) return null;
+    return {
+      stage: reminder.stage,
+      createdAt: reminder.createdAt,
+      acknowledgedAt: reminder.acknowledgedAt ?? null,
+      count: countByAssignment.get(key) ?? 0,
+    };
   }
 
   function forReviewer(reviewer: { id: string; customerAccountId: string }) {
@@ -83,6 +110,36 @@ export function createDisputeReminderSandbox(options: {
       return structuredClone(includeInactive ? rows : rows.filter(row => row.status !== "INACTIVE"));
     }
 
+    function history(input: unknown = {}) {
+      const parsed = historyFilters.safeParse(input);
+      if (!parsed.success) return { disposition: "INVALID_FILTER" } as const;
+      const filter = parsed.data;
+      const invoiceId = filter.invoiceId?.toLowerCase();
+      const active = activeAssignments();
+      const matched = [...reminders.values()].reverse().filter(reminder => {
+        const date = reminder.createdAt.slice(0, 10);
+        return reminder.accountId === reviewer.customerAccountId && reminder.target.assigneeId === reviewer.id &&
+          (!invoiceId || reminder.target.invoiceId === invoiceId) &&
+          (!filter.disputeId || reminder.target.disputeId === filter.disputeId) &&
+          (!filter.kind || reminder.target.kind === filter.kind) &&
+          (!filter.stage || reminder.stage === filter.stage) &&
+          (!filter.from || date >= filter.from) && (!filter.through || date <= filter.through) &&
+          (!filter.acknowledgment || Boolean(reminder.acknowledgedAt) === (filter.acknowledgment === "ACKNOWLEDGED"));
+      });
+      const start = (filter.page - 1) * filter.pageSize;
+      const rows = matched.slice(start, start + filter.pageSize).map(reminder => {
+        const key = assignmentKey(reminder.accountId, reminder.target);
+        const inactiveReason = latest.get(key)?.id !== reminder.id ? "SUPERSEDED"
+          : !active.has(key) ? "ASSIGNMENT_ENDED" : null;
+        return { ...reminder, status: status(reminder, active), inactiveReason };
+      });
+
+      return structuredClone({
+        disposition: "HISTORY", rows, total: matched.length,
+        page: filter.page, pageSize: filter.pageSize,
+      } as const);
+    }
+
     function acknowledge(reminderId: string) {
       const reminder = reminders.get(reminderId.toLowerCase());
       if (reminder?.accountId !== reviewer.customerAccountId || reminder.target.assigneeId !== reviewer.id) {
@@ -94,8 +151,8 @@ export function createDisputeReminderSandbox(options: {
       return { disposition: "ACKNOWLEDGED", replayed, reminder: structuredClone(reminder) } as const;
     }
 
-    return { inbox, acknowledge };
+    return { inbox, acknowledge, history };
   }
 
-  return { run, forReviewer };
+  return { run, forReviewer, summarizeAssignment };
 }

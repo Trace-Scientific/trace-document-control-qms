@@ -1700,4 +1700,94 @@ describe("sandbox escalation reminders and overdue follow-up", () => {
     expect(reviewer.reminders.inbox()).toEqual([]);
     expect(reviewer.reminders.inbox(true)).toMatchObject([{ status: "INACTIVE" }]);
   });
+  it("pages and filters personal reminder history while retaining acknowledgment after a reminder is superseded", () => {
+    const { sandbox, reviewer, peer, scope, escalate, followUp, run, moveTimeTo } = fixture();
+    reviewer.record(escalate);
+    reviewer.record(followUp);
+    const [first] = run().created;
+    expect(reviewer.reminders.acknowledge(first.id).disposition).toBe("ACKNOWLEDGED");
+    moveTimeTo("2026-12-22T00:00:00Z");
+    const [overdue] = run().created;
+    moveTimeTo("2026-12-23T00:00:00Z");
+    const [successor] = run().created;
+
+    expect(reviewer.reminders.history({ invoiceId: invoiceA.toUpperCase(), pageSize: 1, page: 2 })).toMatchObject({
+      disposition: "HISTORY", page: 2, pageSize: 1, total: 3,
+      rows: [{ id: overdue.id, status: "INACTIVE", inactiveReason: "SUPERSEDED" }],
+    });
+    expect(reviewer.reminders.history({
+      disputeId: scope.disputeId, kind: "ESCALATION", acknowledgment: "ACKNOWLEDGED", through: "2026-12-19",
+    })).toMatchObject({
+      total: 1, rows: [{ id: first.id, status: "INACTIVE", inactiveReason: "SUPERSEDED", acknowledgedAt: firstTime }],
+    });
+    expect(reviewer.reminders.history({
+      stage: "OVERDUE", acknowledgment: "UNACKNOWLEDGED", from: "2026-12-23", through: "2026-12-23",
+    })).toMatchObject({ total: 1, rows: [{ id: successor.id, status: "UNREAD", inactiveReason: null }] });
+    expect(peer.reminders.history()).toMatchObject({ total: 1, rows: [{ target: { kind: "FOLLOW_UP" } }] });
+    expect(sandbox.forReviewer("reviewer-b").disputes.reminders.history()).toMatchObject({ total: 0, rows: [] });
+    expect(reviewer.reminders.history({ from: "2026-12-24", through: "2026-12-23" }).disposition).toBe("INVALID_FILTER");
+    expect(reviewer.reminders.history({ reviewerId: "peer-reviewer-a" }).disposition).toBe("INVALID_FILTER");
+  });
+
+  it("reports overdue escalations with their current owner's reminder status and exports the same filtered rows", () => {
+    const { sandbox, reviewer, peer, scope, escalate, run, moveTimeTo } = fixture();
+    reviewer.record(escalate);
+    const otherPayment = sandbox.forActor("payer-a").openCheckout({ invoiceId: invoiceCadA, idempotencyKey: secondKey });
+    sandbox.receiveDispute({
+      providerAccountId: "synthetic:customer-a", providerPaymentId: otherPayment.providerSessionId,
+      requestId: secondKey, amountCents: 1000, currency: "CAD", providerDisputeId: "other-reminder-dispute",
+      providerEventId: "other-opened", status: "OPEN",
+    });
+    peer.record({
+      ...escalate, invoiceId: invoiceCadA, disputeId: "other-reminder-dispute", priority: "STANDARD",
+      dueDate: "2026-12-20", assigneeId: "peer-reviewer-a", idempotencyKey: thirdKey,
+    });
+    moveTimeTo("2026-12-21T23:59:59.999Z");
+    expect(reviewer.overdueEscalations()).toMatchObject({ rows: [{ invoiceId: invoiceCadA, daysOverdue: 1, reminder: null }] });
+    moveTimeTo("2026-12-22T00:00:00Z");
+    expect(reviewer.overdueEscalations()).toMatchObject({ totals: { overdue: 2, noReminder: 2 } });
+    const [urgent] = run().created;
+    expect(reviewer.reminders.acknowledge(urgent.id).disposition).toBe("ACKNOWLEDGED");
+    expect(reviewer.overdueEscalations()).toMatchObject({
+      rows: [
+        {
+          invoiceId: invoiceA, disputeId: scope.disputeId, priority: "URGENT", daysOverdue: 1,
+          reminder: { stage: "OVERDUE", acknowledgedAt: "2026-12-22T00:00:00.000Z", count: 1 },
+        },
+        { invoiceId: invoiceCadA, priority: "STANDARD", daysOverdue: 2, reminder: { acknowledgedAt: null } },
+      ],
+      totals: { overdue: 2, urgent: 1, awaitingEscalationAcknowledgment: 2, noReminder: 0, unreadReminder: 1 },
+    });
+    expect(peer.overdueEscalations({ assignedToMe: true })).toMatchObject({ rows: [{ invoiceId: invoiceCadA }] });
+    expect(sandbox.forReviewer("reviewer-b").disputes.overdueEscalations()).toMatchObject({ rows: [] });
+    const result = reviewer.exportReport("OVERDUE_ESCALATIONS", { assignedToMe: true });
+    if (result.disposition !== "EXPORTED") throw new Error("Missing overdue escalation export.");
+    expect(result.receipt).toMatchObject({ rowCount: 1, kind: "OVERDUE_ESCALATIONS" });
+    expect(result.csv).toContain('"Latest reminder UTC","Latest reminder stage","Reminder acknowledged UTC","Reminder count"');
+    expect(result.csv).toContain('"OVERDUE","2026-12-22T00:00:00.000Z","1"');
+    expect(result.csv).not.toContain("other-reminder-dispute");
+  });
+
+  it("keeps prior ownership in the reminder archive but removes it from the current overdue row on handoff", () => {
+    const { reviewer, peer, scope, escalate, run, moveTimeTo } = fixture();
+    reviewer.record(escalate);
+    moveTimeTo("2026-12-22T00:00:00Z");
+    const [previous] = run().created;
+    expect(reviewer.reminders.acknowledge(previous.id).disposition).toBe("ACKNOWLEDGED");
+    expect(reviewer.record({
+      ...scope, action: "ASSIGN_ESCALATION", escalationId: firstKey, assigneeId: "peer-reviewer-a",
+      expectedVersion: 1, idempotencyKey: secondKey, note: "Transfer the overdue escalation",
+    }).disposition).toBe("RECORDED");
+    expect(reviewer.reminders.history()).toMatchObject({
+      rows: [{ id: previous.id, inactiveReason: "ASSIGNMENT_ENDED", acknowledgedAt: "2026-12-22T00:00:00.000Z" }],
+    });
+    expect(peer.overdueEscalations({ assignedToMe: true })).toMatchObject({
+      rows: [{ assigneeId: "peer-reviewer-a", reminder: null }], totals: { noReminder: 1 },
+    });
+    run();
+    expect(peer.overdueEscalations({ assignedToMe: true })).toMatchObject({
+      rows: [{ assigneeId: "peer-reviewer-a", reminder: { count: 1, acknowledgedAt: null } }],
+    });
+  });
+
 });

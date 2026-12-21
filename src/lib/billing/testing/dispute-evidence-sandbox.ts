@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { elapsedUtcDays, exceptionAge, exportKind, reconciliationFilters, renderReconciliationExport, summarizeReconciliation } from "./dispute-reconciliation-report";
+import { elapsedUtcDays, exceptionAge, exportKind, overdueEscalationReport, reconciliationFilters, renderReconciliationExport, summarizeReconciliation } from "./dispute-reconciliation-report";
 import {
   acknowledgeEscalation, applyEscalation, assignEscalation, describeEscalations, openEscalation, resolveEscalation,
   type Escalation,
@@ -283,7 +283,14 @@ export function createDisputeEvidenceSandbox(options: {
         if (!context) return [];
         const state = workflows.get(JSON.stringify([invoiceId, disputeId]));
         const { closeout, submission, exceptions } = currentExceptions(context, disputeId, state, today);
-        const escalations = describeEscalations(state?.escalations ?? [], asOf).filter(item => item.status !== "RESOLVED");
+        const escalations = describeEscalations(state?.escalations ?? [], asOf).filter(item => item.status !== "RESOLVED")
+          .map(item => ({
+            ...item,
+            reminder: reminders.summarizeAssignment(reviewer.customerAccountId, {
+              invoiceId, disputeId, kind: "ESCALATION", id: item.id, assignmentKey: item.assignmentKey,
+              assigneeId: item.assigneeId, dueDate: item.dueDate, priority: item.priority,
+            }),
+          }));
         if (escalations.length > 0) exceptions.push("ESCALATION_PENDING");
         const followUps = describeFollowUps(state, today).filter(task => task.status !== "COMPLETED")
           .sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.id.localeCompare(b.id));
@@ -317,6 +324,16 @@ export function createDisputeEvidenceSandbox(options: {
     function report(input: unknown = {}) {
       const parsed = reconciliationFilters.safeParse(input);
       return parsed.success ? buildReport(parsed.data) : { disposition: "INVALID_FILTER" } as const;
+    }
+
+    function overdueEscalations(input: unknown = {}) {
+      const parsed = reconciliationFilters.safeParse(input);
+      if (!parsed.success) return { disposition: "INVALID_FILTER" } as const;
+      const snapshot = buildReport(parsed.data);
+      return {
+        disposition: "REPORT",
+        ...overdueEscalationReport(snapshot, parsed.data.assignedToMe ? reviewer.id : undefined),
+      } as const;
     }
 
     function exportReport(kind: unknown, input: unknown = {}) {
@@ -488,7 +505,7 @@ export function createDisputeEvidenceSandbox(options: {
       return { disposition: "RECORDED", replayed: false, entry: structuredClone(entry) } as const;
     }
 
-    return { read, record, report, exportReport, exportHistory, reminders: reminders.forReviewer(reviewer) };
+    return { read, record, report, overdueEscalations, exportReport, exportHistory, reminders: reminders.forReviewer(reviewer) };
   }
 
   return { forReviewer, dispatch: submissions.dispatch, receiveStatus: submissions.receiveStatus, runReminders: reminders.run };
