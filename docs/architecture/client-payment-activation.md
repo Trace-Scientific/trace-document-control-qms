@@ -87,6 +87,12 @@ A reviewer can preview one reassignment at a time for the account, optionally na
 
 Confirmation is scoped to the reviewer who requested the preview. It rechecks the recommendation, current work item, and workflow version. A changed recommendation requires a fresh preview. Confirmation uses the existing assignment action, records the rationale in the dispute journal, and returns the original result on an exact retry. Escalation handoffs reset acknowledgment, and work item handoffs retire prior reminder ownership. Balancing does not execute assignments automatically or change invoice balances.
 
+### Bulk reviewer reassignment
+
+The sandbox can preview up to 20 moves, with a default limit of 10. Each proposed move updates the projected loads before choosing the next one. A work item moves at most once per batch. The preview shows the proposed source and destination for each item and the full before-and-after workload for eligible reviewers and unassigned work.
+
+A single confirmation rechecks the complete proposal against current workload and case versions. If any move changes, the reviewer must request a fresh preview. The sandbox stages all assignment actions before applying any of them, including when several moves belong to the same dispute. Each move keeps the normal handoff behavior and its own journal entry. Retrying a successful batch with the same confirmation key returns those entries without applying them again.
+
 Review evidence and balance updates are in memory. The rehearsal does not post to the commercial ledger, connect to QuickBooks, send notifications, or process payments.
 
 The test harness uses the payment and settlement input contracts and a synthetic checkout address. The test runner explicitly invokes the simulated job. The next integration milestone is an approved provider's hosted sandbox checkout, authenticated event handling, and test mandates.

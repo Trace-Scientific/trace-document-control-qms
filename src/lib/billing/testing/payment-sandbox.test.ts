@@ -2015,3 +2015,141 @@ describe("sandbox workload balancing and confirmed reassignment", () => {
     expect(reviewer.previewReassignment({ toReviewerId: "reviewer-b" }).disposition).toBe("INVALID_FILTER");
   });
 });
+
+describe("sandbox bulk reviewer reassignment", () => {
+  function fixture() {
+    const { a, sandbox, moveTimeTo } = fixtures();
+    const reviewer = sandbox.forReviewer("reviewer-a").disputes;
+    function open(invoiceId: string, requestId: string, disputeId: string, currency: string) {
+      const checkout = a.openCheckout({ invoiceId, idempotencyKey: requestId });
+      sandbox.receiveDispute({
+        providerAccountId: "synthetic:customer-a", providerPaymentId: checkout.providerSessionId,
+        requestId, currency, amountCents: 1000, providerDisputeId: disputeId, providerEventId: disputeId,
+        status: "OPEN",
+      });
+      return { invoiceId, disputeId };
+    }
+    const usd = open(invoiceA, firstKey, "bulk-usd", "USD");
+    const cad = open(invoiceCadA, secondKey, "bulk-cad", "CAD");
+    function task(scope: typeof usd, expectedVersion: number, assigneeId?: string) {
+      const idempotencyKey = crypto.randomUUID();
+      const result = reviewer.record({
+        ...scope, action: "REQUEST_FOLLOW_UP", expectedVersion, idempotencyKey,
+        assigneeId, note: "Check synthetic evidence", dueDate: "2026-12-19",
+      });
+      if (result.disposition !== "RECORDED") throw new Error("Missing follow-up.");
+      return idempotencyKey;
+    }
+    function preview(input: unknown = {}) {
+      const result = reviewer.previewBulkReassignment(input);
+      if (result.disposition !== "PROPOSED") throw new Error("Missing bulk proposal.");
+      return result.proposal;
+    }
+    return { sandbox, reviewer, usd, cad, task, preview, moveTimeTo };
+  }
+
+  it("previews projected loads and applies several moves across and within disputes through one confirmation", () => {
+    const { reviewer, sandbox, usd, cad, task, preview, moveTimeTo } = fixture();
+    const first = task(usd, 0);
+    const second = task(usd, 1);
+    const third = task(cad, 0);
+    moveTimeTo("2026-12-20T00:00:00Z");
+    const proposal = preview({ maxMoves: 3 });
+    expect(proposal.plan.moves.map(move => move.item.id).sort()).toEqual([first, second, third].sort());
+    expect(proposal.plan.workloads).toMatchObject([
+      { reviewerId: null, openBefore: 3, openAfter: 0 },
+      { reviewerId: "payer-a", openBefore: 0, openAfter: 1 },
+      { reviewerId: "peer-reviewer-a", openBefore: 0, openAfter: 1 },
+      { reviewerId: "reviewer-a", openBefore: 0, openAfter: 1 },
+    ]);
+    expect(reviewer.workload()).toMatchObject({ reviewers: [{ reviewerId: null, totals: { openFollowUps: 3 } }] });
+    const confirmation = { proposalId: proposal.id, idempotencyKey: crypto.randomUUID(), note: "Distribute the unassigned queue" };
+    expect(sandbox.forReviewer("reviewer-b").disputes.applyBulkReassignment(confirmation).disposition).toBe("PROPOSAL_UNAVAILABLE");
+    expect(sandbox.forReviewer("peer-reviewer-a").disputes.applyBulkReassignment(confirmation).disposition).toBe("PROPOSAL_UNAVAILABLE");
+    const applied = reviewer.applyBulkReassignment(confirmation);
+    if (applied.disposition !== "APPLIED") throw new Error("Missing confirmed batch.");
+    expect(applied.replayed).toBe(false);
+    expect(applied.entries).toHaveLength(3);
+    expect(applied.entries.filter(entry => entry.command.invoiceId === usd.invoiceId).map(entry => entry.version)).toEqual([3, 4]);
+    expect(applied.entries.filter(entry => entry.command.invoiceId === cad.invoiceId).map(entry => entry.version)).toEqual([2]);
+    expect(reviewer.applyBulkReassignment(confirmation)).toEqual({ ...applied, replayed: true });
+    expect(reviewer.applyBulkReassignment({ ...confirmation, note: "Different reason" }).disposition).toBe("PROPOSAL_ALREADY_APPLIED");
+    expect(reviewer.workload()).toMatchObject({
+      reviewers: [
+        { reviewerId: "payer-a", totals: { openFollowUps: 1 } },
+        { reviewerId: "peer-reviewer-a", totals: { openFollowUps: 1 } },
+        { reviewerId: "reviewer-a", totals: { openFollowUps: 1 } },
+      ],
+    });
+    expect(sandbox.runDisputeReminders("customer-a").created).toHaveLength(3);
+  });
+
+  it("rejects the entire stale batch if one planned item is completed, then accepts a fresh preview", () => {
+    const { reviewer, usd, cad, task, preview } = fixture();
+    const available = task(usd, 0);
+    const completed = task(cad, 0);
+    const proposal = preview();
+    expect(proposal.plan.moves).toHaveLength(2);
+    expect(reviewer.record({
+      ...cad, action: "COMPLETE_FOLLOW_UP", expectedVersion: 1, idempotencyKey: crypto.randomUUID(),
+      followUpId: completed, note: "Completed before confirmation",
+    }).disposition).toBe("RECORDED");
+    const confirmation = { proposalId: proposal.id, idempotencyKey: crypto.randomUUID(), note: "Distribute workload" };
+    expect(reviewer.applyBulkReassignment(confirmation).disposition).toBe("WORKLOAD_CHANGED");
+    expect(reviewer.read(usd.invoiceId, usd.disputeId)).toMatchObject({
+      version: 1, followUps: [{ id: available, status: "OPEN", assigneeId: undefined }],
+    });
+    const updated = preview();
+    expect(updated.plan.moves.map(move => move.item.id)).toEqual([available]);
+    expect(reviewer.applyBulkReassignment({ ...confirmation, proposalId: updated.id })).toMatchObject({
+      disposition: "APPLIED", entries: [{ command: { followUpId: available } }],
+    });
+  });
+
+  it("projects each move once, prioritizes urgent escalations, and hands them off through the usual workflow", () => {
+    const { reviewer, sandbox, usd, cad, task, preview, moveTimeTo } = fixture();
+    expect(reviewer.record({
+      ...usd, action: "ESCALATE_EXCEPTION", expectedVersion: 0, idempotencyKey: firstKey, note: "Track outcome",
+      dueDate: "2026-12-19", reason: "OUTCOME_PENDING", priority: "URGENT", assigneeId: "reviewer-a",
+    }).disposition).toBe("RECORDED");
+    reviewer.record({
+      ...usd, action: "ACKNOWLEDGE_ESCALATION", expectedVersion: 1, idempotencyKey: secondKey, escalationId: firstKey, note: "Accepted work",
+    });
+    task(usd, 2, "reviewer-a");
+    task(cad, 0, "reviewer-a");
+    task(cad, 1, "reviewer-a");
+    moveTimeTo("2026-12-20T00:00:00Z");
+    sandbox.runDisputeReminders("customer-a");
+    const proposal = preview({ fromReviewerId: "reviewer-a", maxMoves: 2 });
+    expect(proposal.plan.moves).toMatchObject([
+      { item: { kind: "ESCALATION", urgent: true }, toReviewerId: "payer-a" },
+      { item: { kind: "FOLLOW_UP" }, toReviewerId: "peer-reviewer-a" },
+    ]);
+    expect(new Set(proposal.plan.moves.map(move => move.item.id)).size).toBe(2);
+    expect(proposal.plan.workloads).toMatchObject([
+      { reviewerId: "payer-a", openBefore: 0, openAfter: 1 },
+      { reviewerId: "peer-reviewer-a", openBefore: 0, openAfter: 1 },
+      { reviewerId: "reviewer-a", openBefore: 4, openAfter: 2 },
+    ]);
+    const confirmation = { proposalId: proposal.id, idempotencyKey: crypto.randomUUID(), note: "Balance the urgent queue" };
+    expect(reviewer.applyBulkReassignment(confirmation).disposition).toBe("APPLIED");
+    expect(reviewer.read(usd.invoiceId, usd.disputeId)).toMatchObject({ escalations: [{ assigneeId: "payer-a", status: "OPEN" }] });
+    expect(reviewer.reminders.history({ kind: "ESCALATION" })).toMatchObject({
+      rows: [{ inactiveReason: "ASSIGNMENT_ENDED" }],
+    });
+    expect(reviewer.previewBulkReassignment().disposition).toBe("NO_BALANCING_MOVE");
+  });
+
+  it("keeps successful confirmation keys scoped to one bulk proposal and rejects invalid caps or reviewers", () => {
+    const { reviewer, usd, task, preview } = fixture();
+    task(usd, 0);
+    task(usd, 1);
+    const first = preview({ maxMoves: 1 });
+    const confirmation = { proposalId: first.id, idempotencyKey: crypto.randomUUID(), note: "Assign one follow-up" };
+    expect(reviewer.applyBulkReassignment(confirmation).disposition).toBe("APPLIED");
+    const second = preview({ maxMoves: 1 });
+    expect(reviewer.applyBulkReassignment({ ...confirmation, proposalId: second.id }).disposition).toBe("KEY_CONFLICT");
+    expect(reviewer.previewBulkReassignment({ maxMoves: 21 }).disposition).toBe("INVALID_FILTER");
+    expect(reviewer.previewBulkReassignment({ fromReviewerId: "reviewer-b" }).disposition).toBe("REVIEWER_UNAVAILABLE");
+  });
+});

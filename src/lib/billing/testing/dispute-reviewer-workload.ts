@@ -86,10 +86,13 @@ export const reassignmentConfirmation = z.object({
   note: z.string().trim().min(1).max(300),
 }).strict();
 
+type WorkloadGroups = { reviewers: readonly { reviewerId: string | null; items: readonly WorkItem[] }[] };
+
 export function suggestReassignment(
-  workload: ReturnType<typeof reviewerWorkload>,
+  workload: WorkloadGroups,
   eligibleReviewerIds: readonly string[],
   filters: z.infer<typeof balancingFilters>,
+  alreadyMoved: ReadonlySet<string> = new Set(),
 ) {
   const groupByReviewer = new Map(workload.reviewers.map(group => [group.reviewerId, group.items]));
   const loads = eligibleReviewerIds.map(reviewerId => ({
@@ -101,7 +104,8 @@ export function suggestReassignment(
     b.items.length - a.items.length || (a.reviewerId ?? "").localeCompare(b.reviewerId ?? ""));
 
   for (const source of sources) {
-    const item = source.items.filter(candidate => filters.kind === "ALL" || candidate.kind === filters.kind)
+    const item = source.items.filter(candidate => !alreadyMoved.has(candidate.id) &&
+      (filters.kind === "ALL" || candidate.kind === filters.kind))
       .sort((a, b) => Number(b.urgent) - Number(a.urgent) || Number(b.overdue) - Number(a.overdue) ||
         a.dueDate.localeCompare(b.dueDate) || a.id.localeCompare(b.id))[0];
     const destination = loads.find(candidate => candidate.reviewerId !== source.reviewerId);
@@ -115,4 +119,35 @@ export function suggestReassignment(
     };
   }
   return null;
+}
+
+export const bulkBalancingFilters = balancingFilters.extend({
+  maxMoves: z.number().int().min(1).max(20).default(10),
+});
+
+export function suggestBulkReassignment(
+  workload: WorkloadGroups,
+  eligibleReviewerIds: readonly string[],
+  filters: z.infer<typeof bulkBalancingFilters>,
+) {
+  const projected = new Map(workload.reviewers.map(group => [group.reviewerId, [...group.items]]));
+  for (const id of eligibleReviewerIds) if (!projected.has(id)) projected.set(id, []);
+  const before = new Map([...projected].map(([id, items]) => [id, items.length]));
+  const moved = new Set<string>();
+  const moves: NonNullable<ReturnType<typeof suggestReassignment>>[] = [];
+  for (let index = 0; index < filters.maxMoves; index++) {
+    const reviewers = [...projected].map(([reviewerId, items]) => ({ reviewerId, items }));
+    const move = suggestReassignment({ reviewers }, eligibleReviewerIds, filters, moved);
+    if (!move) break;
+    moves.push(move);
+    moved.add(move.item.id);
+    projected.set(move.fromReviewerId, (projected.get(move.fromReviewerId) ?? []).filter(item => item.id !== move.item.id));
+    projected.get(move.toReviewerId)?.push({ ...move.item, assigneeId: move.toReviewerId });
+  }
+  return {
+    moves,
+    workloads: [...projected].map(([reviewerId, items]) => ({
+      reviewerId, openBefore: before.get(reviewerId) ?? 0, openAfter: items.length,
+    })).sort((a, b) => (a.reviewerId ?? "").localeCompare(b.reviewerId ?? "")),
+  };
 }
