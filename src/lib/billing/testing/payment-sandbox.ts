@@ -2,12 +2,20 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { autopayConsentInput, paymentIntentInput } from "../payment-intent-input";
 import type { HostedPaymentInput, HostedPaymentSession } from "../payment-provider";
-import { assessSettlement, type ExpectedSettlement } from "../payment-reconciliation";
+import {
+  assessSettlement, settlementEvent, settlementMismatches, settlementTransition,
+  type ExpectedSettlement, type SettlementEvent,
+} from "../payment-reconciliation";
 
 const idempotencyKey = z.string().uuid();
 const acceptConsent = autopayConsentInput.extend({ accepted: z.literal(true), idempotencyKey });
 const revokeConsent = z.object({ expectedVersion: z.number().int().nonnegative(), idempotencyKey }).strict();
-const checkoutOutcome = z.object({ sessionId: z.string().uuid(), status: z.enum(["PENDING", "SETTLED", "FAILED"]) }).strict();
+const checkoutOutcome = z.object({ sessionId: z.string().uuid(), status: settlementEvent.shape.status }).strict();
+
+type ReviewDecision =
+  | { disposition: "QUARANTINED"; reason: "MALFORMED_EVENT" | "EVENT_ID_CONFLICT" | "UNKNOWN_PAYMENT" | "STATUS_CONFLICT" }
+  | { disposition: "QUARANTINED"; reason: "PAYMENT_MISMATCH"; fields: ReturnType<typeof settlementMismatches> }
+  | { disposition: "OUT_OF_ORDER" | "UNCHANGED" | "WAIT" | "MATCHED_FOR_REVIEW" | "REVIEW" };
 
 type FixtureInvoice = {
   id: string;
@@ -47,8 +55,44 @@ export function createPaymentSandbox(fixtures: {
   const invoices = new Map(fixtures.invoices.map(invoice => [invoice.id, { ...invoice }]));
   const byRequest = new Map<string, Checkout>();
   const bySession = new Map<string, Checkout>();
-  const outcomes = new Map<string, z.infer<typeof checkoutOutcome>["status"]>();
+  const outcomes = new Map<string, SettlementEvent["status"]>();
+  const deliveries = new Map<string, { event: SettlementEvent; decision: ReviewDecision }>();
   const evidence = new Map<string, ConsentEvidence[]>();
+
+  // Test-runner entry point, with synthetic events supplied after the simulated provider handoff.
+  function receiveSettlement(input: unknown): ReviewDecision & { replayed: boolean } {
+    const parsed = settlementEvent.safeParse(input);
+    if (!parsed.success) return { disposition: "QUARANTINED", reason: "MALFORMED_EVENT", replayed: false };
+
+    const event = parsed.data;
+    const key = JSON.stringify([event.providerAccountId, event.providerEventId]);
+    const prior = deliveries.get(key);
+    if (prior) {
+      if (prior.event.status === event.status && settlementMismatches(prior.event, event).length === 0) {
+        return { ...structuredClone(prior.decision), replayed: true };
+      }
+      return { disposition: "QUARANTINED", reason: "EVENT_ID_CONFLICT", replayed: false };
+    }
+
+    const decision = reviewDelivery(event);
+    deliveries.set(key, { event, decision });
+    return { ...structuredClone(decision), replayed: false };
+  }
+
+  function reviewDelivery(event: SettlementEvent): ReviewDecision {
+    const checkout = bySession.get(event.providerPaymentId);
+    if (!checkout) return { disposition: "QUARANTINED", reason: "UNKNOWN_PAYMENT" };
+    const fields = settlementMismatches(checkout.expected, event);
+    if (fields.length) return { disposition: "QUARANTINED", reason: "PAYMENT_MISMATCH", fields };
+
+    const paymentId = event.providerPaymentId;
+    const transition = settlementTransition(outcomes.get(paymentId), event.status);
+    if (transition === "CONFLICT") return { disposition: "QUARANTINED", reason: "STATUS_CONFLICT" };
+    if (transition !== "ADVANCE") return { disposition: transition };
+
+    outcomes.set(paymentId, event.status);
+    return { disposition: assessSettlement(checkout.expected, event) };
+  }
 
   function forActor(actorId: string) {
     const candidate = actors.get(actorId);
@@ -109,19 +153,15 @@ export function createPaymentSandbox(fixtures: {
       const checkout = bySession.get(sessionId);
       if (!checkout || checkout.actorId !== actor.id) throw new SandboxPaymentError("Checkout session unavailable.");
       const previous = outcomes.get(sessionId);
-      if (previous && previous !== "PENDING" && previous !== status) {
-        throw new SandboxPaymentError("Checkout already has a terminal outcome.");
-      }
       if (!previous && fixtures.now().getTime() >= Date.parse(checkout.session.expiresAt)) {
         throw new SandboxPaymentError("Checkout session expired.");
       }
 
-      const review = assessSettlement(checkout.expected, {
+      const result = receiveSettlement({
         ...checkout.expected, providerEventId: sessionId + ":" + status, status,
       });
-      outcomes.set(sessionId, status);
       return {
-        status, review, replayed: previous === status,
+        status, review: result.disposition, replayed: result.replayed,
         amountCents: checkout.request.amountCents, currency: checkout.request.currency,
       };
     }
@@ -171,5 +211,5 @@ export function createPaymentSandbox(fixtures: {
     };
   }
 
-  return { forActor };
+  return { forActor, receiveSettlement };
 }

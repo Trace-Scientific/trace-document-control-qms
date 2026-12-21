@@ -52,7 +52,7 @@ describe("synthetic hosted checkout", () => {
       status: "SETTLED", review: "MATCHED_FOR_REVIEW", replayed: false, amountCents: 14520, currency: "USD",
     });
     expect(a.simulateCheckoutOutcome(settled)).toMatchObject({ replayed: true });
-    expect(() => a.simulateCheckoutOutcome(pending)).toThrow("terminal outcome");
+    expect(a.simulateCheckoutOutcome(pending)).toMatchObject({ review: "WAIT", replayed: true });
   });
 
   it("reuses one session for an exact retried request and binds the key to its account, actor and invoice", async () => {
@@ -74,7 +74,7 @@ describe("synthetic hosted checkout", () => {
     const { a, moveTimeTo } = fixtures();
     const failed = a.openCheckout({ invoiceId: invoiceA, idempotencyKey: firstKey });
     expect(a.simulateCheckoutOutcome({ sessionId: failed.providerSessionId, status: "FAILED" })).toMatchObject({ review: "REVIEW" });
-    expect(() => a.simulateCheckoutOutcome({ sessionId: failed.providerSessionId, status: "SETTLED" })).toThrow("terminal outcome");
+    expect(a.simulateCheckoutOutcome({ sessionId: failed.providerSessionId, status: "SETTLED" })).toMatchObject({ review: "QUARANTINED" });
     const unused = a.openCheckout({ invoiceId: invoiceA, idempotencyKey: secondKey });
     moveTimeTo("2026-12-19T18:30:00Z");
     expect(() => a.simulateCheckoutOutcome({ sessionId: unused.providerSessionId, status: "SETTLED" })).toThrow("session expired");
@@ -88,6 +88,79 @@ describe("synthetic hosted checkout", () => {
     expect(() => a.openCheckout({ invoiceId: invoiceA, idempotencyKey: firstKey, amountCents: 1 })).toThrow();
     expect(() => sandbox.forActor("payment-only").openCheckout({ invoiceId: invoiceA, idempotencyKey: firstKey })).toThrow("Billing read required");
     expect(() => sandbox.forActor("viewer")).toThrow("Payment management required");
+  });
+});
+
+describe("synthetic payment event review", () => {
+  function checkout() {
+    const { a, sandbox } = fixtures();
+    const session = a.openCheckout({ invoiceId: invoiceA, idempotencyKey: firstKey });
+    return {
+      sandbox,
+      event: {
+        providerAccountId: "synthetic:customer-a",
+        providerPaymentId: session.providerSessionId,
+        providerEventId: "delivery-1",
+        requestId: firstKey,
+        amountCents: 14520,
+        currency: "USD",
+        status: "SETTLED",
+      },
+    };
+  }
+
+  it("matches provider events once and quarantines conflicting use of an event ID", () => {
+    const { sandbox, event } = checkout();
+    expect(sandbox.receiveSettlement(event)).toEqual({ disposition: "MATCHED_FOR_REVIEW", replayed: false });
+    expect(sandbox.receiveSettlement(event)).toEqual({ disposition: "MATCHED_FOR_REVIEW", replayed: true });
+    expect(sandbox.receiveSettlement({ ...event, amountCents: 1 })).toEqual({
+      disposition: "QUARANTINED", reason: "EVENT_ID_CONFLICT", replayed: false,
+    });
+    expect(sandbox.receiveSettlement({ ...event, providerEventId: "delivery-2" })).toEqual({
+      disposition: "UNCHANGED", replayed: false,
+    });
+  });
+
+  it("quarantines malformed, unbound and mismatched payloads before they affect the payment", () => {
+    const { sandbox, event } = checkout();
+    expect(sandbox.receiveSettlement({ ...event, status: "PAID" })).toMatchObject({ reason: "MALFORMED_EVENT" });
+    expect(sandbox.receiveSettlement({ ...event, providerPaymentId: "unknown" })).toMatchObject({ reason: "UNKNOWN_PAYMENT" });
+    const mismatch = { ...event, providerAccountId: "synthetic:customer-b", amountCents: 14521, currency: "CAD" };
+    const result = sandbox.receiveSettlement(mismatch);
+    expect(result).toEqual({
+      disposition: "QUARANTINED", reason: "PAYMENT_MISMATCH",
+      fields: ["providerAccountId", "amountCents", "currency"], replayed: false,
+    });
+    if ("fields" in result) result.fields.pop();
+    expect(sandbox.receiveSettlement(mismatch)).toMatchObject({
+      fields: ["providerAccountId", "amountCents", "currency"], replayed: true,
+    });
+    expect(sandbox.receiveSettlement({ ...event, providerEventId: "delivery-2" })).toMatchObject({
+      disposition: "MATCHED_FOR_REVIEW",
+    });
+  });
+
+  it("holds a reversal received before settlement for manual review and discards later stale statuses", () => {
+    const { sandbox, event } = checkout();
+    expect(sandbox.receiveSettlement({ ...event, status: "REVERSED" })).toMatchObject({ disposition: "REVIEW" });
+    expect(sandbox.receiveSettlement({ ...event, providerEventId: "delivery-2" })).toMatchObject({
+      disposition: "OUT_OF_ORDER",
+    });
+    expect(sandbox.receiveSettlement({ ...event, providerEventId: "delivery-3", status: "PENDING" })).toMatchObject({
+      disposition: "OUT_OF_ORDER",
+    });
+  });
+
+  it("reviews reversals after settlement and preserves historical retry decisions", () => {
+    const { sandbox, event } = checkout();
+    sandbox.receiveSettlement(event);
+    expect(sandbox.receiveSettlement({ ...event, providerEventId: "delivery-2", status: "REVERSED" })).toMatchObject({
+      disposition: "REVIEW",
+    });
+    expect(sandbox.receiveSettlement(event)).toMatchObject({ disposition: "MATCHED_FOR_REVIEW", replayed: true });
+    expect(sandbox.receiveSettlement({ ...event, providerEventId: "delivery-3" })).toMatchObject({
+      disposition: "OUT_OF_ORDER",
+    });
   });
 });
 
