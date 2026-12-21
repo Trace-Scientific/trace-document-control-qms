@@ -111,6 +111,8 @@ The current owner can reschedule an open rollback follow-up with a reason and it
 
 Rollback follow-up timeliness compares both the original and current UTC deadlines. Open tasks are measured as of the report date, while completed tasks are measured on their completion date. Completion on the due date counts as on time. Reports summarize these measures for the filtered tasks and group them by assigned reviewer. A separate timeliness CSV exports one row per reviewer in the filtered report. Completion outcome and inclusive UTC completion dates can narrow the report and its exports to completed work. These filters are independent of due dates and deadline-change dates. The follow-up detail CSV shows the original deadline and days past both deadlines.
 
+A rollback follow-up completed with a manual referral remains visible in the pending referral queue. A different reviewer in the same account records a disposition and rationale. The disposition can retain the current assignment or flag escalation as required. It does not execute changes or clear the rollback blocker. The queue and follow-up CSV can filter pending and reviewed referrals, and CSVs omit review notes.
+
 Review evidence and balance updates are in memory. The rehearsal does not post to the commercial ledger, connect to QuickBooks, send notifications, or process payments.
 
 The test harness uses the payment and settlement input contracts and a synthetic checkout address. The test runner explicitly invokes the simulated job. The next integration milestone is an approved provider's hosted sandbox checkout, authenticated event handling, and test mandates.

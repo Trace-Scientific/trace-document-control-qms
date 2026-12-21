@@ -599,7 +599,7 @@ export function createDisputeEvidenceSandbox(options: {
     function buildRollbackConflictReport(filter: z.infer<typeof rollbackConflictFilters>) {
       const reassignmentId = filter.reassignmentId?.toLowerCase();
       const asOf = options.now().toISOString();
-      const hasCompletionFilter = Boolean(filter.completedFrom || filter.completedThrough || filter.completionOutcome);
+      const hasCompletionFilter = Boolean(filter.completedFrom || filter.completedThrough || filter.completionOutcome || filter.referralStatus);
       const hasTaskFilter = hasCompletionFilter || Boolean(filter.followUpStatus || filter.dueFrom || filter.dueThrough);
       const includesCompletedAssignments = hasCompletionFilter || filter.followUpStatus === "COMPLETED";
       const followUps = conflictFollowUp.list(asOf).filter(task => {
@@ -613,7 +613,8 @@ export function createDisputeEvidenceSandbox(options: {
           (!filter.followUpStatus || task.status === filter.followUpStatus) &&
           (!filter.dueFrom || task.dueDate >= filter.dueFrom) &&
           (!filter.dueThrough || task.dueDate <= filter.dueThrough) &&
-          (!filter.completionOutcome || task.completion?.outcome === filter.completionOutcome);
+          (!filter.completionOutcome || task.completion?.outcome === filter.completionOutcome) &&
+          (!filter.referralStatus || task.referralStatus === filter.referralStatus);
       }).map(task => ({
         ...task,
         reminder: task.completion ? null : reminders.summarizeAssignment(reviewer.customerAccountId, {
@@ -640,6 +641,7 @@ export function createDisputeEvidenceSandbox(options: {
         totals: {
           conflicts: rows.length, openFollowUps: followUps.filter(task => !task.completion).length,
           overdueFollowUps: followUps.filter(task => task.status === "OVERDUE").length,
+          pendingReferrals: followUps.filter(task => task.referralStatus === "PENDING").length,
           timeliness: summarizeRollbackTimeliness(followUps),
         },
       } as const;
@@ -769,7 +771,8 @@ export function createDisputeEvidenceSandbox(options: {
         const headers = kind === "ROLLBACK_CONFLICTS"
           ? [...common, "Prior reviewer", "Assigned reviewer", "Current reviewer", "Eligible batch moves", "Open follow-ups"]
           : [...common, "Follow-up ID", "Follow-up owner", "Due date UTC", "Status", "Days overdue", "Completed UTC", "Outcome",
-            "Original due date UTC", "Days past original deadline", "Days past current deadline"];
+            "Original due date UTC", "Days past original deadline", "Days past current deadline",
+            "Referral status", "Referral reviewer", "Referral reviewed UTC", "Referral decision"];
         const rows = kind === "ROLLBACK_CONFLICTS" ? snapshot.rows.map(row => [
           asOf, row.reassignmentId, row.invoiceId, row.disputeId, row.itemId, row.reason,
           row.priorReviewerId, row.assignedReviewerId, row.currentReviewerId, row.eligibleMoveCount,
@@ -778,6 +781,7 @@ export function createDisputeEvidenceSandbox(options: {
           asOf, task.reassignmentId, task.conflict.invoiceId, task.conflict.disputeId, task.conflict.itemId, task.conflict.reason,
           task.id, task.assigneeId, task.dueDate, task.status, task.daysOverdue, task.completion?.completedAt, task.completion?.outcome,
           task.originalDueDate, task.daysPastOriginalDeadline, task.daysPastCurrentDeadline,
+          task.referralStatus, task.referralReview?.reviewerId, task.referralReview?.recordedAt, task.referralReview?.decision,
         ]);
         return saveExport({ ...actor, kind, filters: parsed.data, asOf, rowCount: rows.length }, financialCsv([headers, ...rows]));
       }

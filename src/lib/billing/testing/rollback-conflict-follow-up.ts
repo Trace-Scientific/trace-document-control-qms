@@ -20,6 +20,8 @@ export type RollbackConflict = {
 
 const outcome = z.enum(["KEEP_CURRENT_ASSIGNMENT", "REFER_FOR_MANUAL_REVIEW"]);
 
+const reviewDecision = z.enum(["RETAIN_ASSIGNMENT", "ESCALATION_REQUIRED"]);
+
 const fields = {
   idempotencyKey: z.string().uuid(),
   note: z.string().trim().min(1).max(300),
@@ -42,6 +44,10 @@ const commandInput = z.discriminatedUnion("action", [
     expectedAssignmentKey: z.string().uuid().optional(),
     outcome,
   }).strict(),
+  z.object({
+    ...fields, action: z.literal("REVIEW_REFERRAL"), followUpId: z.string().uuid(),
+    decision: reviewDecision,
+  }).strict(),
 ]);
 
 export const rollbackConflictFilters = z.object({
@@ -54,6 +60,7 @@ export const rollbackConflictFilters = z.object({
   completedFrom: z.iso.date().optional(),
   completedThrough: z.iso.date().optional(),
   completionOutcome: outcome.optional(),
+  referralStatus: z.enum(["PENDING", "REVIEWED"]).optional(),
 }).strict()
   .refine(filter => !filter.dueFrom || !filter.dueThrough || filter.dueFrom <= filter.dueThrough)
   .refine(filter => !filter.completedFrom || !filter.completedThrough || filter.completedFrom <= filter.completedThrough);
@@ -79,6 +86,7 @@ type FollowUp = {
   openedAt: string;
   openedBy: string;
   note: string;
+  referralReview?: { reviewerId: string; recordedAt: string; decision: z.infer<typeof reviewDecision>; note: string };
   completion?: { completedAt: string; completedBy: string; note: string; outcome: z.infer<typeof outcome> };
 };
 
@@ -153,6 +161,9 @@ export function createRollbackConflictFollowUps(options: {
               : task.dueDate < asOf.slice(0, 10) ? "OVERDUE" as const : "OPEN" as const,
             daysOverdue: task.completion ? null : elapsedUtcDays(task.dueDate, asOf),
             originalDueDate,
+            referralStatus: task.completion?.outcome === "REFER_FOR_MANUAL_REVIEW"
+              ? task.referralReview ? "REVIEWED" as const : "PENDING" as const
+              : "NOT_REFERRED" as const,
             daysPastOriginalDeadline: elapsedUtcDays(originalDueDate, measuredAt),
             daysPastCurrentDeadline: elapsedUtcDays(task.dueDate, measuredAt),
           };
@@ -198,35 +209,43 @@ export function createRollbackConflictFollowUps(options: {
         followUps.set(key, task);
       } else {
         const existing = followUps.get(scopedKey(command.followUpId.toLowerCase()));
-        if (!existing || existing.completion) return { disposition: "FOLLOW_UP_UNAVAILABLE" } as const;
-        if (command.expectedAssignmentKey && existing.assignmentKey !== command.expectedAssignmentKey.toLowerCase()) {
-          return { disposition: "ASSIGNMENT_CHANGED" } as const;
-        }
-        if (command.action === "ASSIGN") {
-          if (!options.canAssignReviewer(command.assigneeId, reviewer.customerAccountId)) {
-            return { disposition: "ASSIGNEE_UNAVAILABLE" } as const;
-          }
-          if (existing.assigneeId === command.assigneeId) return { disposition: "ASSIGNEE_UNCHANGED" } as const;
-          existing.assignments.push({
-            previousAssigneeId: existing.assigneeId, assigneeId: command.assigneeId,
-            reviewerId: reviewer.id, recordedAt: now, note: command.note,
-          });
-          existing.assigneeId = command.assigneeId;
-          existing.assignmentKey = command.idempotencyKey;
+        if (!existing) return { disposition: "FOLLOW_UP_UNAVAILABLE" } as const;
+        if (command.action === "REVIEW_REFERRAL") {
+          if (existing.completion?.outcome !== "REFER_FOR_MANUAL_REVIEW") return { disposition: "REFERRAL_UNAVAILABLE" } as const;
+          if (existing.referralReview) return { disposition: "REFERRAL_ALREADY_REVIEWED" } as const;
+          if (existing.completion.completedBy === reviewer.id) return { disposition: "INDEPENDENT_REVIEW_REQUIRED" } as const;
+          existing.referralReview = { reviewerId: reviewer.id, recordedAt: now, decision: command.decision, note: command.note };
         } else {
-          if (existing.assigneeId !== reviewer.id) return { disposition: "FOLLOW_UP_ASSIGNED_TO_OTHER_REVIEWER" } as const;
-          if (command.action === "RESCHEDULE") {
-            if (command.dueDate < now.slice(0, 10)) return { disposition: "DUE_DATE_PASSED" } as const;
-            if (command.dueDate === existing.dueDate) return { disposition: "DUE_DATE_UNCHANGED" } as const;
-            existing.deadlineChanges.push({
-              previousDueDate: existing.dueDate, dueDate: command.dueDate,
+          if (existing.completion) return { disposition: "FOLLOW_UP_UNAVAILABLE" } as const;
+          if (command.expectedAssignmentKey && existing.assignmentKey !== command.expectedAssignmentKey.toLowerCase()) {
+            return { disposition: "ASSIGNMENT_CHANGED" } as const;
+          }
+          if (command.action === "ASSIGN") {
+            if (!options.canAssignReviewer(command.assigneeId, reviewer.customerAccountId)) {
+              return { disposition: "ASSIGNEE_UNAVAILABLE" } as const;
+            }
+            if (existing.assigneeId === command.assigneeId) return { disposition: "ASSIGNEE_UNCHANGED" } as const;
+            existing.assignments.push({
+              previousAssigneeId: existing.assigneeId, assigneeId: command.assigneeId,
               reviewerId: reviewer.id, recordedAt: now, note: command.note,
             });
-            existing.dueDate = command.dueDate;
-            // Start a fresh reminder cycle and invalidate commands based on the old deadline.
+            existing.assigneeId = command.assigneeId;
             existing.assignmentKey = command.idempotencyKey;
           } else {
-            existing.completion = { completedAt: now, completedBy: reviewer.id, outcome: command.outcome, note: command.note };
+            if (existing.assigneeId !== reviewer.id) return { disposition: "FOLLOW_UP_ASSIGNED_TO_OTHER_REVIEWER" } as const;
+            if (command.action === "RESCHEDULE") {
+              if (command.dueDate < now.slice(0, 10)) return { disposition: "DUE_DATE_PASSED" } as const;
+              if (command.dueDate === existing.dueDate) return { disposition: "DUE_DATE_UNCHANGED" } as const;
+              existing.deadlineChanges.push({
+                previousDueDate: existing.dueDate, dueDate: command.dueDate,
+                reviewerId: reviewer.id, recordedAt: now, note: command.note,
+              });
+              existing.dueDate = command.dueDate;
+              // Start a fresh reminder cycle and invalidate commands based on the old deadline.
+              existing.assignmentKey = command.idempotencyKey;
+            } else {
+              existing.completion = { completedAt: now, completedBy: reviewer.id, outcome: command.outcome, note: command.note };
+            }
           }
         }
         task = existing;

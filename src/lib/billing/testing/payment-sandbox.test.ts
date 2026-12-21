@@ -2606,4 +2606,47 @@ describe("sandbox reassignment history and guarded rollback", () => {
     expect(reviewer.previewRollback(preview.id).disposition).toBe("ASSIGNMENT_CHANGED");
   });
 
+  it("keeps referred rollback follow-ups in a separate queue until independent review", () => {
+    const { sandbox, reviewer, peer, usd, task, applyBulk } = fixture();
+    const itemId = task(usd, 0);
+    const { preview } = applyBulk();
+    expect(reviewer.record({
+      ...usd, action: "ASSIGN_FOLLOW_UP", followUpId: itemId, expectedVersion: 2,
+      assigneeId: "reviewer-a", idempotencyKey: secondKey, note: "Change the original assignment",
+    }).disposition).toBe("RECORDED");
+    expect(reviewer.recordRollbackFollowUp({
+      action: "OPEN", reassignmentId: preview.id, itemId, assigneeId: "reviewer-a",
+      idempotencyKey: firstKey, dueDate: "2026-12-19", note: "Check blocked rollback",
+    }).disposition).toBe("RECORDED");
+    const decision = {
+      action: "REVIEW_REFERRAL", followUpId: firstKey, idempotencyKey: crypto.randomUUID(),
+      decision: "RETAIN_ASSIGNMENT", note: "Reviewed evidence for the current assignment",
+    };
+    expect(peer.recordRollbackFollowUp(decision).disposition).toBe("REFERRAL_UNAVAILABLE");
+    expect(reviewer.recordRollbackFollowUp({
+      action: "COMPLETE", followUpId: firstKey, idempotencyKey: thirdKey,
+      outcome: "REFER_FOR_MANUAL_REVIEW", note: "Request independent review",
+    }).disposition).toBe("RECORDED");
+    expect(reviewer.rollbackConflicts({ assignedToMe: true, referralStatus: "PENDING" })).toMatchObject({
+      rows: [{ followUps: [{ status: "COMPLETED", referralStatus: "PENDING" }] }],
+      totals: { pendingReferrals: 1, openFollowUps: 0 },
+    });
+    expect(sandbox.forReviewer("reviewer-b").disputes.recordRollbackFollowUp(decision).disposition).toBe("FOLLOW_UP_UNAVAILABLE");
+    expect(reviewer.recordRollbackFollowUp(decision).disposition).toBe("INDEPENDENT_REVIEW_REQUIRED");
+    expect(peer.recordRollbackFollowUp(decision)).toMatchObject({ disposition: "RECORDED", replayed: false });
+    expect(peer.recordRollbackFollowUp(decision)).toMatchObject({ disposition: "RECORDED", replayed: true });
+    expect(peer.recordRollbackFollowUp({ ...decision, idempotencyKey: crypto.randomUUID() }).disposition).toBe("REFERRAL_ALREADY_REVIEWED");
+    expect(peer.rollbackConflicts({ referralStatus: "PENDING" })).toMatchObject({ rows: [], totals: { pendingReferrals: 0 } });
+    expect(peer.rollbackConflicts({ referralStatus: "REVIEWED" })).toMatchObject({
+      rows: [{ followUps: [{ completion: { completedBy: "reviewer-a" }, referralReview: { reviewerId: "peer-reviewer-a" } }] }],
+    });
+    const exported = peer.exportReport("ROLLBACK_FOLLOW_UPS", { referralStatus: "REVIEWED" });
+    if (exported.disposition !== "EXPORTED") throw new Error("Missing reviewed referral export.");
+    expect(exported.receipt.rowCount).toBe(1);
+    expect(exported.csv).toContain('"REVIEWED","peer-reviewer-a","2026-12-19T18:00:00.000Z","RETAIN_ASSIGNMENT"');
+    expect(exported.csv).not.toContain(decision.note);
+    expect(peer.previewRollback(preview.id).disposition).toBe("ASSIGNMENT_CHANGED");
+    expect(reviewer.read(usd.invoiceId, usd.disputeId)).toMatchObject({ version: 3 });
+  });
+
 });
