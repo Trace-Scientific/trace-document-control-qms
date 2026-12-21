@@ -20,6 +20,7 @@ import { PlatformBillingActivity } from "./platform-billing-activity";
 import { PlatformBillingContacts } from "./platform-billing-contacts";
 import { PlatformCapacityEditor } from "./platform-capacity-editor";
 import { InvoiceLedgerHistorySearch, useInvoiceLedgerHistory } from "./platform-invoice-ledger-history";
+import { usePlatformReceivablesReport } from "./use-platform-receivables-report";
 import { TraceQmsQuotePanel } from "./trace-qms-quote-panel";
 
 type Customer={id:string;accountCode:string;displayName:string;legalName:string;status:string;organizationId:string|null};
@@ -92,6 +93,9 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
   }
   const [statementOpened, setStatementOpened] = useState(false);
   const [ledgerRevision, setLedgerRevision] = useState(0);
+  function refreshLedgerViews() {
+    setLedgerRevision(revision => revision + 1);
+  }
   const [activityOpened, setActivityOpened] = useState(false);
   const activityDisclosure = useRef<HTMLDetailsElement>(null);
   const statementDisclosure = useRef<HTMLDetailsElement>(null);
@@ -468,7 +472,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
       </details>
       <PlatformReceivablesWorkspace key={`receivables:${focusedCustomerId}`} canManage={canManage} customers={customers} focusedCustomerId={focusedCustomerId}
         openedInvoice={openedInvoice} onCloseBillingInvoice={closeBillingInvoice}
-        onLedgerChanged={() => setLedgerRevision(revision => revision + 1)} />
+        ledgerRevision={ledgerRevision} onLedgerChanged={refreshLedgerViews} />
       <BillingSchedules subscriptions={subscriptions.filter(item => item.customerAccountId === focusedCustomerId)}
         customers={customers} canManage={canManage && !busy && !refreshRequired} onOpenInvoice={openScheduleInvoice} />
     </article>}
@@ -485,7 +489,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
         <summary>Billing dashboard and accounts receivable</summary>
         <div className="workspace-disclosure-content">
           <PlatformReceivablesWorkspace canManage={canManage} customers={customers} openedInvoice={openedInvoice}
-            onCloseBillingInvoice={closeBillingInvoice} />
+            onCloseBillingInvoice={closeBillingInvoice} ledgerRevision={ledgerRevision} onLedgerChanged={refreshLedgerViews} />
         </div>
       </details>
       <details className="workspace-disclosure">
@@ -911,13 +915,14 @@ type UpcomingSelection = {
 
 type OpenedBillingInvoice = { id: string; visit: number; source: "schedule" | "statement" | "activity" };
 
-function PlatformReceivablesWorkspace({ canManage, customers, focusedCustomerId, openedInvoice, onCloseBillingInvoice, onLedgerChanged }: {
+function PlatformReceivablesWorkspace({ canManage, customers, focusedCustomerId, openedInvoice, onCloseBillingInvoice, ledgerRevision, onLedgerChanged }: {
   canManage: boolean;
   focusedCustomerId?: string;
   customers: Array<{ id: string; displayName: string; accountCode: string }>;
   openedInvoice: OpenedBillingInvoice | null;
   onCloseBillingInvoice: (restoreFocus: boolean) => void;
-  onLedgerChanged?: () => void;
+  ledgerRevision: number;
+  onLedgerChanged: () => void;
 }) {
   const [selection, setSelection] = useState<{
     visit: number;
@@ -935,9 +940,9 @@ function PlatformReceivablesWorkspace({ canManage, customers, focusedCustomerId,
   }
   const current = openedInvoice ? undefined : selection?.filter;
   return <>
-    <CustomerBillingDashboard customers={customers} focusedCustomerId={focusedCustomerId}
+    <CustomerBillingDashboard customers={customers} focusedCustomerId={focusedCustomerId} ledgerRevision={ledgerRevision}
       onSelect={openRegister} />
-    <AccountsReceivableAgingReport focusedCustomerId={focusedCustomerId}
+    <AccountsReceivableAgingReport focusedCustomerId={focusedCustomerId} ledgerRevision={ledgerRevision}
       onSelect={(aging, button) => openRegister({ aging }, button)} />
     <CommercialInvoiceRegister
       key={openedInvoice ? `invoice:${openedInvoice.visit}` : selection?.visit ?? 0}
@@ -1473,27 +1478,14 @@ function InvoiceCreditPanel({row,canManage,onRecorded}:{row:InvoiceRegisterRow;c
 
 type CustomerBillingTotal = {currency:string;invoiceCount:string;invoicedCents:string;paidCents:string;creditCents:string;outstandingCents:string;overdueCents:string;overdueCount:string;dueSoonCents:string};
 
-function CustomerBillingDashboard({ customers, focusedCustomerId, onSelect }: {
+function CustomerBillingDashboard({ customers, focusedCustomerId, ledgerRevision, onSelect }: {
   customers: Array<{ id: string; displayName: string; accountCode: string }>;
   focusedCustomerId?: string;
+  ledgerRevision: number;
   onSelect: (selection: BillingSummarySelection, button: HTMLButtonElement) => void;
 }) {
   const [selected,setSelected]=useState(focusedCustomerId ?? "");
-  const [summary,setSummary]=useState<{customerId:string;rows:CustomerBillingTotal[];asOf:string}|null>(null);
-  const [busy,setBusy]=useState(false);
-  const [error,setError]=useState("");
-  const inFlight=useRef(false);
-  async function refresh(){
-    if(!selected||inFlight.current)return;
-    inFlight.current=true;setBusy(true);setError("");setSummary(null);
-    try{
-      const response=await fetch("/api/platform/invoices/customer-summary?customerAccountId="+encodeURIComponent(selected),{credentials:"same-origin",cache:"no-store"});
-      const body=await response.json();
-      if(!response.ok||!Array.isArray(body.data)||typeof body.asOf!=="string")throw new Error("Unavailable");
-      setSummary({customerId:selected,rows:body.data,asOf:body.asOf});
-    }catch{setError("Customer billing summary unavailable.");}
-    finally{inFlight.current=false;setBusy(false);}
-  }
+  const { report: summary, busy, failed, refresh, reset } = usePlatformReceivablesReport<CustomerBillingTotal>(ledgerRevision);
   function formatTotal(currency:string,cents:string){
     const amount=BigInt(cents);
     const absolute=amount<BigInt(0)?-amount:amount;
@@ -1502,26 +1494,30 @@ function CustomerBillingDashboard({ customers, focusedCustomerId, onSelect }: {
   return <section>
     <h4>Customer billing dashboard</h4>
     <p>Issued invoices only. Payments and credits are net of reversals. Totals are separated by currency and do not represent recognized revenue.</p>
-    <form onSubmit={event=>{event.preventDefault();void refresh();}}>
-      {!focusedCustomerId && <label>Customer <select value={selected} disabled={busy || !!focusedCustomerId} onChange={event=>{setSelected(event.target.value);setSummary(null);setError("");}}>
+    <form onSubmit={event => {
+      event.preventDefault();
+      if (selected && !busy) refresh("/api/platform/invoices/customer-summary?customerAccountId=" + encodeURIComponent(selected));
+    }}>
+      {!focusedCustomerId && <label>Customer <select value={selected} onChange={event => { setSelected(event.target.value); reset(); }}>
         <option value="">Select customer</option>
         {customers.map(customer=><option key={customer.id} value={customer.id}>{customer.displayName} · {customer.accountCode}</option>)}
       </select></label>}
       <button type="submit" disabled={busy||!selected}>{busy?"Loading…":"Refresh billing summary"}</button>
     </form>
-    {error&&<p role="alert">{error}</p>}
-    {summary&&summary.customerId===selected&&<div>
-      <p>Retrieved {new Date(summary.asOf).toLocaleString()}. Refresh after recording billing changes.</p>
+    {failed && <p role="alert">Customer billing summary unavailable. Refresh to retry.</p>}
+    {summary && <div>
+      <p>Retrieved {new Date(summary.asOf).toLocaleString()}.</p>
+      {busy && <p role="status">Refreshing billing summary…</p>}
       {summary.rows.length===0&&<p>No issued invoices for this customer.</p>}
       {summary.rows.map(total => {
         const account = {
-          customerAccountId: summary.customerId,
-          customerName: customers.find(customer => customer.id === summary.customerId)?.displayName ?? "Selected customer",
+          customerAccountId: selected,
+          customerName: customers.find(customer => customer.id === selected)?.displayName ?? "Selected customer",
           currency: total.currency,
         };
         function balanceLink(cents: string, label: string, selection: BillingSummarySelection) {
           const amount = formatTotal(total.currency, cents);
-          return BigInt(cents) > 0n ? <button type="button" aria-label={`${label} for ${amount}`}
+          return BigInt(cents) > 0n ? <button type="button" disabled={busy} aria-label={`${label} for ${amount}`}
             onClick={event => onSelect(selection, event.currentTarget)}>{amount}</button> : amount;
         }
         return <div key={total.currency}>
@@ -1551,29 +1547,16 @@ function CustomerBillingDashboard({ customers, focusedCustomerId, onSelect }: {
   </section>;
 }
 
-function AccountsReceivableAgingReport({ focusedCustomerId, onSelect }: {
+function AccountsReceivableAgingReport({ focusedCustomerId, ledgerRevision, onSelect }: {
   focusedCustomerId?: string;
+  ledgerRevision: number;
   onSelect: (filter: AgingSelection, button: HTMLButtonElement) => void;
 }) {
-  const [report,setReport]=useState<{rows:ReceivablesAgingRow[];asOf:string}|null>(null);
-  const [busy,setBusy]=useState(false);
-  const [error,setError]=useState("");
+  const { report, busy, failed, refresh } = usePlatformReceivablesReport<ReceivablesAgingRow>(ledgerRevision);
   const [search,setSearch]=useState("");
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState("");
   const exportInFlight = useRef(false);
-  const inFlight=useRef(false);
-  async function refresh(){
-    if(inFlight.current)return;
-    inFlight.current=true;setBusy(true);setReport(null);setError("");setExportError("");
-    try{
-      const response=await fetch("/api/platform/invoices/aging"+(focusedCustomerId?"?customerAccountId="+encodeURIComponent(focusedCustomerId):""),{credentials:"same-origin",cache:"no-store"});
-      const body=await response.json();
-      if(!response.ok||!Array.isArray(body.data)||typeof body.asOf!=="string")throw new Error("Unavailable");
-      setReport({rows:body.data,asOf:body.asOf});
-    }catch{setError("Accounts receivable report unavailable.");}
-    finally{inFlight.current=false;setBusy(false);}
-  }
   async function exportCsv() {
     if (exportInFlight.current) return;
     exportInFlight.current = true;
@@ -1607,10 +1590,14 @@ function AccountsReceivableAgingReport({ focusedCustomerId, onSelect }: {
   return <section>
     <h4>Accounts receivable aging</h4>
     <p>Issued invoices with positive unpaid balances, net of payment and credit reversals. Aging uses UTC calendar dates; invoices due today are current. Currency totals are separate.</p>
-    <button type="button" disabled={busy || exporting} onClick={()=>void refresh()}>{busy?"Loading…":"Refresh aging report"}</button>
-    {error&&<p role="alert">{error}</p>}
+    <button type="button" disabled={busy || exporting} onClick={() => {
+      setExportError("");
+      refresh("/api/platform/invoices/aging" + (focusedCustomerId ? "?customerAccountId=" + encodeURIComponent(focusedCustomerId) : ""));
+    }}>{busy ? "Loading…" : "Refresh aging report"}</button>
+    {failed && <p role="alert">Accounts receivable report unavailable. Refresh to retry.</p>}
     {report&&<div>
       <p>Retrieved {new Date(report.asOf).toLocaleString()}. Downloads use balances at the time of export.</p>
+      {busy && <p role="status">Refreshing aging balances…</p>}
       <label>{focusedCustomerId ? "Filter currency" : "Filter customer or currency"}
         <input value={search} maxLength={120} onChange={event => setSearch(event.target.value)} />
       </label>
@@ -1632,7 +1619,7 @@ function AccountsReceivableAgingReport({ focusedCustomerId, onSelect }: {
               {receivablesAgingColumns.map(([key, label, bucket]) => {
                 const amount = formatReceivablesAmount(row[key]);
                 return <td key={key}>{BigInt(row[key]) > 0n ? (
-                  <button type="button" className={styles.receivablesBalance}
+                  <button type="button" className={styles.receivablesBalance} disabled={busy}
                     aria-label={`View invoices for ${row.customerName}, ${row.currency}, ${label}, ${amount}`}
                     onClick={(event) => onSelect({
                       customerName: row.customerName, customerAccountId: row.customerAccountId,
