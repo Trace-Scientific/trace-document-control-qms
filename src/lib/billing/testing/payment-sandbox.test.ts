@@ -2868,13 +2868,115 @@ describe("sandbox reassignment history and guarded rollback", () => {
       ],
     };
     expect(peer.previewBulkReferralRollback(batchId)).toEqual(blocked);
+    const attemptId = crypto.randomUUID();
     expect(peer.applyBulkReferralRollback({
-      batchId, idempotencyKey: crypto.randomUUID(), note: "Try rollback after changes",
-    })).toEqual(blocked);
-    expect(peer.bulkReferralRoutingHistory()).toMatchObject([{ batchId, status: "APPLIED", rollback: null }]);
+      batchId, idempotencyKey: attemptId, note: "Try rollback after changes",
+    })).toEqual({ ...blocked, attemptId });
+    expect(peer.bulkReferralRoutingHistory()).toMatchObject([{ batchId, status: "ROLLBACK_BLOCKED", rollback: null }]);
+    expect(peer.recordBulkReferralRollbackFollowUp({ batchId, attemptId, note: "Keep both referrals in their current state" }))
+      .toEqual({ disposition: "RECORDED", replayed: false });
+    const retry = { batchId, retryOf: attemptId };
+    const noMoves = { disposition: "NO_ELIGIBLE_REFERRALS", excludedFollowUpIds: ids };
+    expect(peer.previewBulkReferralRollbackRetry(retry)).toEqual(noMoves);
+    expect(peer.applyBulkReferralRollback({ ...retry, idempotencyKey: crypto.randomUUID(), note: "Retry safe items" })).toEqual(noMoves);
     expect(sandbox.forReviewer("reviewer-a").disputes.rollbackConflicts()).toMatchObject({
       followUps: [{ referralAssigneeId: "peer-reviewer-a" }, { referralStatus: "REVIEWED" }],
     });
+  });
+
+  it("records follow-up and retries only referrals that still have their original batch assignment", () => {
+    const { reviewer, peer, sandbox, ids } = bulkReferralFixture();
+    const preview = reviewer.previewBulkReferralAssignment({ followUpIds: ids });
+    if (preview.disposition !== "PROPOSED") throw new Error("Missing referral batch.");
+    const batchId = preview.proposalId;
+    expect(reviewer.applyBulkReferralAssignment({
+      proposalId: batchId, idempotencyKey: crypto.randomUUID(), note: "Route the referrals",
+    }).disposition).toBe("APPLIED");
+    expect(peer.previewBulkReferralRollback(batchId).disposition).toBe("READY");
+    expect(peer.recordRollbackFollowUp({
+      action: "REVIEW_REFERRAL", followUpId: ids[1], decision: "RETAIN_ASSIGNMENT",
+      idempotencyKey: crypto.randomUUID(), note: "Review completed after the rollback preview",
+    }).disposition).toBe("RECORDED");
+
+    const attemptId = crypto.randomUUID();
+    const attempt = { batchId, idempotencyKey: attemptId, note: "Try the original rollback" };
+    const blocked = { disposition: "ROLLBACK_BLOCKED", attemptId, conflicts: [{ followUpId: ids[1], reason: "REFERRAL_NOT_PENDING" }] };
+    expect(peer.applyBulkReferralRollback(attempt)).toEqual(blocked);
+    expect(peer.applyBulkReferralRollback({ ...attempt, note: "Different reason" }).disposition).toBe("KEY_CONFLICT");
+    expect(reviewer.applyBulkReferralRollback(attempt).disposition).toBe("KEY_CONFLICT");
+    expect(peer.applyBulkReferralRollback({ ...attempt, idempotencyKey: crypto.randomUUID() }))
+      .toEqual({ disposition: "RETRY_REQUIRED", attemptId });
+    const retry = { batchId, retryOf: attemptId };
+    expect(peer.previewBulkReferralRollbackRetry(retry)).toEqual({ disposition: "FOLLOW_UP_REQUIRED", attemptId });
+    expect(reviewer.rollbackConflicts({ referralStatus: "PENDING" })).toMatchObject({
+      followUps: [{ id: ids[0], referralAssigneeId: "payer-a" }],
+    });
+    const followUp = { batchId, attemptId, note: "Preserve the reviewed referral" };
+    const outsider = sandbox.forReviewer("reviewer-b").disputes;
+    expect(outsider.recordBulkReferralRollbackFollowUp(followUp).disposition).toBe("BATCH_UNAVAILABLE");
+    expect(outsider.previewBulkReferralRollbackRetry(retry).disposition).toBe("BATCH_UNAVAILABLE");
+    expect(reviewer.recordBulkReferralRollbackFollowUp(followUp)).toEqual({ disposition: "RECORDED", replayed: false });
+    expect(reviewer.recordBulkReferralRollbackFollowUp(followUp)).toEqual({ disposition: "RECORDED", replayed: true });
+    expect(peer.recordBulkReferralRollbackFollowUp(followUp).disposition).toBe("FOLLOW_UP_ALREADY_RECORDED");
+    expect(peer.previewBulkReferralRollbackRetry(retry)).toEqual({
+      disposition: "READY", batchId, moves: [preview.moves[0]], excludedFollowUpIds: [ids[1]],
+    });
+    const confirmation = { ...retry, idempotencyKey: crypto.randomUUID(), note: "Return the remaining eligible referral" };
+    expect(peer.applyBulkReferralRollback(confirmation)).toEqual({ disposition: "PARTIALLY_ROLLED_BACK", replayed: false });
+    expect(peer.applyBulkReferralRollback(confirmation)).toEqual({ disposition: "PARTIALLY_ROLLED_BACK", replayed: true });
+    expect(peer.applyBulkReferralRollback(attempt)).toEqual(blocked);
+    expect(peer.bulkReferralRoutingHistory()).toMatchObject([{
+      batchId, status: "PARTIALLY_ROLLED_BACK",
+      blockedRollbacks: [{ attemptId, reviewerId: "peer-reviewer-a", followUp: { reviewerId: "reviewer-a", note: followUp.note } }],
+      rollback: { retryOf: attemptId, excludedFollowUpIds: [ids[1]], receipts: [{ followUpId: ids[0] }] },
+    }]);
+    expect(peer.rollbackConflicts()).toMatchObject({ followUps: [
+      { id: ids[0], referralAssigneeId: null, referralAssignments: [{ assigneeId: "payer-a" }, { rollbackOf: batchId }] },
+      { id: ids[1], referralStatus: "REVIEWED", referralAssignments: [{ assigneeId: "peer-reviewer-a" }] },
+    ] });
+  });
+
+  it("records fresh blockers at retry confirmation and rejects retries against a superseded attempt", () => {
+    const { reviewer, peer, sandbox, ids } = bulkReferralFixture();
+    const preview = reviewer.previewBulkReferralAssignment({ followUpIds: ids });
+    if (preview.disposition !== "PROPOSED") throw new Error("Missing referral batch.");
+    const batchId = preview.proposalId;
+    expect(reviewer.applyBulkReferralAssignment({
+      proposalId: batchId, idempotencyKey: crypto.randomUUID(), note: "Route the referrals",
+    }).disposition).toBe("APPLIED");
+    const reviewReferral = (index: number) => {
+      const move = preview.moves[index];
+      expect(sandbox.forReviewer(move.assigneeId).disputes.recordRollbackFollowUp({
+        action: "REVIEW_REFERRAL", followUpId: move.followUpId, decision: "RETAIN_ASSIGNMENT",
+        idempotencyKey: crypto.randomUUID(), note: "Keep the current assignment",
+      }).disposition).toBe("RECORDED");
+    };
+    reviewReferral(1);
+    const firstAttemptId = crypto.randomUUID();
+    expect(peer.applyBulkReferralRollback({ batchId, idempotencyKey: firstAttemptId, note: "Try rollback" }).disposition)
+      .toBe("ROLLBACK_BLOCKED");
+    expect(peer.recordBulkReferralRollbackFollowUp({ batchId, attemptId: firstAttemptId, note: "Preserve the completed review" })
+      .disposition).toBe("RECORDED");
+    const retry = { batchId, retryOf: firstAttemptId };
+    expect(peer.previewBulkReferralRollbackRetry(retry)).toMatchObject({ disposition: "READY", moves: [preview.moves[0]] });
+    reviewReferral(0);
+    const secondAttemptId = crypto.randomUUID();
+    expect(peer.applyBulkReferralRollback({ ...retry, idempotencyKey: secondAttemptId, note: "Try current subset" })).toEqual({
+      disposition: "ROLLBACK_BLOCKED", attemptId: secondAttemptId,
+      conflicts: [{ followUpId: ids[0], reason: "REFERRAL_NOT_PENDING" }],
+    });
+    expect(peer.previewBulkReferralRollbackRetry(retry).disposition).toBe("RETRY_UNAVAILABLE");
+    expect(peer.previewBulkReferralRollbackRetry({ batchId, retryOf: secondAttemptId })).toEqual({
+      disposition: "FOLLOW_UP_REQUIRED", attemptId: secondAttemptId,
+    });
+    expect(peer.bulkReferralRoutingHistory()).toMatchObject([{
+      status: "ROLLBACK_BLOCKED", rollback: null,
+      blockedRollbacks: [{ attemptId: firstAttemptId }, { attemptId: secondAttemptId, retryOf: firstAttemptId }],
+    }]);
+    expect(peer.rollbackConflicts({ referralStatus: "REVIEWED" })).toMatchObject({ followUps: [
+      { id: ids[0], referralAssignments: [{ assigneeId: "payer-a" }] },
+      { id: ids[1], referralAssignments: [{ assigneeId: "peer-reviewer-a" }] },
+    ] });
   });
 
 });

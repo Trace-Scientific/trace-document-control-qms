@@ -117,6 +117,8 @@ Bulk routing previews accept up to 20 distinct unassigned referral IDs. They pro
 
 The account-scoped bulk referral history shows confirmed routing batches and their rollback records. A rollback preview lists every referral that is no longer pending or whose assignment changed after confirmation. Any blocker stops the whole rollback. A successful rollback appends a linked assignment event that returns each referral to the unassigned queue and preserves the original history. Confirmation rechecks each assignment and supports exact retries.
 
+Blocked confirmations record the reviewer, time, and affected referrals in batch history. An account reviewer records a follow-up note to preserve the conflicted referrals as they are. A retry preview linked to that reviewed attempt shows which referrals can return to the queue and which are excluded. Confirmation uses a fresh idempotency key and checks every remaining referral again. New conflicts stop that attempt and require their own follow-up. If all referrals were excluded, the batch has no eligible moves. History distinguishes a partial rollback from a full rollback and retains the original routing and every blocked attempt.
+
 Review evidence and balance updates are in memory. The rehearsal does not post to the commercial ledger, connect to QuickBooks, send notifications, or process payments.
 
 The test harness uses the payment and settlement input contracts and a synthetic checkout address. The test runner explicitly invokes the simulated job. The next integration milestone is an approved provider's hosted sandbox checkout, authenticated event handling, and test mandates.
