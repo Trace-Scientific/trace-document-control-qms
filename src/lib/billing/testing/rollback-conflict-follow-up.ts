@@ -102,11 +102,19 @@ export function createRollbackConflictFollowUps(options: {
 
     function list(asOf = options.now().toISOString()) {
       return structuredClone([...followUps.values()].filter(task => task.customerAccountId === reviewer.customerAccountId)
-        .map(task => ({
-          ...task, status: task.completion ? "COMPLETED" as const
-            : task.dueDate < asOf.slice(0, 10) ? "OVERDUE" as const : "OPEN" as const,
-          daysOverdue: task.completion ? null : elapsedUtcDays(task.dueDate, asOf),
-        })));
+        .map(task => {
+          const originalDueDate = task.deadlineChanges[0]?.previousDueDate ?? task.dueDate;
+          const measuredAt = task.completion?.completedAt ?? asOf;
+          return {
+            ...task,
+            status: task.completion ? "COMPLETED" as const
+              : task.dueDate < asOf.slice(0, 10) ? "OVERDUE" as const : "OPEN" as const,
+            daysOverdue: task.completion ? null : elapsedUtcDays(task.dueDate, asOf),
+            originalDueDate,
+            daysPastOriginalDeadline: elapsedUtcDays(originalDueDate, measuredAt),
+            daysPastCurrentDeadline: elapsedUtcDays(task.dueDate, measuredAt),
+          };
+        }));
     }
 
     function record(input: unknown) {

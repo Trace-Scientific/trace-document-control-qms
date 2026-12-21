@@ -2545,6 +2545,30 @@ describe("sandbox reassignment history and guarded rollback", () => {
     expect(reviewer.rollbackDeadlineHistory({ changedFrom: "2026-12-22", changedThrough: "2026-12-20" }).disposition)
       .toBe("INVALID_FILTER");
     expect(sandbox.forReviewer("reviewer-b").disputes.rollbackDeadlineHistory()).toMatchObject({ rows: [] });
+    expect(reviewer.rollbackConflicts(filters)).toMatchObject({
+      followUps: [{ originalDueDate: "2026-12-19", daysPastOriginalDeadline: 3, daysPastCurrentDeadline: 0 }],
+      totals: { timeliness: { rescheduled: 1, openPastOriginalDeadline: 1 } },
+    });
+    moveTimeTo("2026-12-24T23:59:59Z");
+    expect(reviewer.recordRollbackFollowUp({
+      action: "COMPLETE", followUpId: firstKey, expectedAssignmentKey: thirdKey,
+      idempotencyKey: crypto.randomUUID(), outcome: "KEEP_CURRENT_ASSIGNMENT", note: "Checked before the revised deadline",
+    }).disposition).toBe("RECORDED");
+    moveTimeTo("2026-12-26T00:00:00Z");
+    const completedFilters = { ...filters, followUpStatus: "COMPLETED" };
+    expect(reviewer.rollbackConflicts(completedFilters)).toMatchObject({
+      followUps: [{ status: "COMPLETED", daysPastOriginalDeadline: 5, daysPastCurrentDeadline: 0 }],
+      totals: { timeliness: {
+        openPastOriginalDeadline: 0,
+        completedLateAgainstOriginalDeadline: 1,
+        completedOnTimeAgainstCurrentDeadline: 1,
+        completedLateAgainstCurrentDeadline: 0,
+      } },
+    });
+    expect(reviewer.exportReport("ROLLBACK_FOLLOW_UPS", completedFilters)).toMatchObject({
+      receipt: { rowCount: 1 },
+      csv: expect.stringContaining('"2026-12-19","5","0"'),
+    });
     expect(reviewer.previewRollback(preview.id).disposition).toBe("ASSIGNMENT_CHANGED");
   });
 

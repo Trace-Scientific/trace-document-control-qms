@@ -626,11 +626,20 @@ export function createDisputeEvidenceSandbox(options: {
           return [{ ...conflict, reassignmentId: original.id, eligibleMoveCount: plan.eligibleMoveCount, followUps: tasks }];
         });
       });
+      const completed = followUps.filter(task => task.completion);
       return {
         disposition: "REPORT", asOf, rows, followUps,
         totals: {
           conflicts: rows.length, openFollowUps: followUps.filter(task => !task.completion).length,
           overdueFollowUps: followUps.filter(task => task.status === "OVERDUE").length,
+          timeliness: {
+            rescheduled: followUps.filter(task => task.deadlineChanges.length > 0).length,
+            openPastOriginalDeadline: followUps.filter(task => !task.completion && task.daysPastOriginalDeadline > 0).length,
+            completedOnTimeAgainstOriginalDeadline: completed.filter(task => task.daysPastOriginalDeadline === 0).length,
+            completedLateAgainstOriginalDeadline: completed.filter(task => task.daysPastOriginalDeadline > 0).length,
+            completedOnTimeAgainstCurrentDeadline: completed.filter(task => task.daysPastCurrentDeadline === 0).length,
+            completedLateAgainstCurrentDeadline: completed.filter(task => task.daysPastCurrentDeadline > 0).length,
+          },
         },
       } as const;
     }
@@ -742,7 +751,8 @@ export function createDisputeEvidenceSandbox(options: {
         const { asOf } = snapshot;
         const headers = kind === "ROLLBACK_CONFLICTS"
           ? [...common, "Prior reviewer", "Assigned reviewer", "Current reviewer", "Eligible batch moves", "Open follow-ups"]
-          : [...common, "Follow-up ID", "Follow-up owner", "Due date UTC", "Status", "Days overdue", "Completed UTC", "Outcome"];
+          : [...common, "Follow-up ID", "Follow-up owner", "Due date UTC", "Status", "Days overdue", "Completed UTC", "Outcome",
+            "Original due date UTC", "Days past original deadline", "Days past current deadline"];
         const rows = kind === "ROLLBACK_CONFLICTS" ? snapshot.rows.map(row => [
           asOf, row.reassignmentId, row.invoiceId, row.disputeId, row.itemId, row.reason,
           row.priorReviewerId, row.assignedReviewerId, row.currentReviewerId, row.eligibleMoveCount,
@@ -750,6 +760,7 @@ export function createDisputeEvidenceSandbox(options: {
         ]) : snapshot.followUps.map(task => [
           asOf, task.reassignmentId, task.conflict.invoiceId, task.conflict.disputeId, task.conflict.itemId, task.conflict.reason,
           task.id, task.assigneeId, task.dueDate, task.status, task.daysOverdue, task.completion?.completedAt, task.completion?.outcome,
+          task.originalDueDate, task.daysPastOriginalDeadline, task.daysPastCurrentDeadline,
         ]);
         return saveExport({ ...actor, kind, filters: parsed.data, asOf, rowCount: rows.length }, financialCsv([headers, ...rows]));
       }
