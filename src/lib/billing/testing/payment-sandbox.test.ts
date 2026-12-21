@@ -2418,12 +2418,27 @@ describe("sandbox reassignment history and guarded rollback", () => {
         assignments: [{ assigneeId: "reviewer-a" }, { previousAssigneeId: "reviewer-a", assigneeId: "peer-reviewer-a" }],
       }] }],
     });
+    expect(peer.workload({ scope: "MINE", kind: "ROLLBACK_FOLLOW_UP", overdueOnly: true })).toMatchObject({
+      reviewers: [{
+        reviewerId: "peer-reviewer-a",
+        totals: { openRollbackFollowUps: 1, openFollowUps: 0, overdue: 1 },
+        items: [{ id: firstKey, kind: "ROLLBACK_FOLLOW_UP", reassignmentId: preview.id }],
+      }],
+    });
+    expect(reviewer.workload({ scope: "MINE", kind: "ROLLBACK_FOLLOW_UP" })).toMatchObject({ reviewers: [] });
+    expect(sandbox.forReviewer("reviewer-b").disputes.workload()).toMatchObject({ reviewers: [] });
+    const projected = peer.previewBulkReassignment();
+    expect(projected).toMatchObject({
+      disposition: "NO_BALANCING_MOVE",
+      workloads: expect.arrayContaining([{ reviewerId: "peer-reviewer-a", openBefore: 1, openAfter: 1 }]),
+    });
     const complete = {
       action: "COMPLETE", followUpId: firstKey, expectedAssignmentKey: secondKey, idempotencyKey: thirdKey,
       outcome: "KEEP_CURRENT_ASSIGNMENT", note: "Confirmed the outcome",
     };
     expect(reviewer.recordRollbackFollowUp(complete).disposition).toBe("FOLLOW_UP_ASSIGNED_TO_OTHER_REVIEWER");
     expect(peer.recordRollbackFollowUp(complete).disposition).toBe("RECORDED");
+    expect(peer.workload({ kind: "ROLLBACK_FOLLOW_UP" })).toMatchObject({ reviewers: [] });
     expect(peer.reminders.inbox()).toEqual([]);
     moveTimeTo("2026-12-23T00:00:00Z");
     expect(sandbox.runDisputeReminders("customer-a").created.every(item => item.target.kind !== "ROLLBACK_FOLLOW_UP")).toBe(true);

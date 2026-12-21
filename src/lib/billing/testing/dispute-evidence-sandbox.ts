@@ -374,18 +374,20 @@ export function createDisputeEvidenceSandbox(options: {
       } as const;
     }
 
+    function buildWorkload(filters: z.infer<typeof workloadFilters>) {
+      const snapshot = buildReport({ view: "ALL", assignedToMe: false });
+      const rollbackTasks = conflictFollowUp.list().filter(task => !task.completion);
+      return reviewerWorkload(snapshot.rows, snapshot.asOf, reviewer.id, filters, rollbackTasks);
+    }
+
     function workload(input: unknown = {}) {
       const parsed = workloadFilters.safeParse(input);
       if (!parsed.success) return { disposition: "INVALID_FILTER" } as const;
-      const snapshot = buildReport({ view: "ALL", assignedToMe: false });
-      return { disposition: "REPORT", ...reviewerWorkload(snapshot.rows, snapshot.asOf, reviewer.id, parsed.data) } as const;
+      return { disposition: "REPORT", ...buildWorkload(parsed.data) } as const;
     }
 
     function currentMove(filters: z.infer<typeof balancingFilters>) {
-      const snapshot = buildReport({ view: "ALL", assignedToMe: false });
-      const workload = reviewerWorkload(snapshot.rows, snapshot.asOf, reviewer.id, {
-        scope: "TEAM", kind: "ALL", overdueOnly: false,
-      });
+      const workload = buildWorkload({ scope: "TEAM", kind: "ALL", overdueOnly: false });
       const move = suggestReassignment(workload, options.listEligibleReviewers(reviewer.customerAccountId), filters);
       if (!move) return null;
       const workflowVersion = workflows.get(JSON.stringify([move.item.invoiceId, move.item.disputeId]))?.journal.length;
@@ -457,10 +459,7 @@ export function createDisputeEvidenceSandbox(options: {
     }
 
     function currentBulkPlan(filters: z.infer<typeof bulkBalancingFilters>): BulkPlan {
-      const snapshot = buildReport({ view: "ALL", assignedToMe: false });
-      const workload = reviewerWorkload(snapshot.rows, snapshot.asOf, reviewer.id, {
-        scope: "TEAM", kind: "ALL", overdueOnly: false,
-      });
+      const workload = buildWorkload({ scope: "TEAM", kind: "ALL", overdueOnly: false });
       const plan = suggestBulkReassignment(workload, options.listEligibleReviewers(reviewer.customerAccountId), filters);
       return {
         workloads: plan.workloads,
