@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { ReminderTarget } from "./dispute-reminder-sandbox";
 import { elapsedUtcDays } from "./dispute-reconciliation-report";
 
 const reason = z.enum([
@@ -27,7 +28,12 @@ const commandInput = z.discriminatedUnion("action", [
     assigneeId: z.string().min(1).max(100), dueDate: z.iso.date(),
   }).strict(),
   z.object({
+    ...fields, action: z.literal("ASSIGN"), followUpId: z.string().uuid(),
+    expectedAssignmentKey: z.string().uuid(), assigneeId: z.string().min(1).max(100),
+  }).strict(),
+  z.object({
     ...fields, action: z.literal("COMPLETE"), followUpId: z.string().uuid(),
+    expectedAssignmentKey: z.string().uuid().optional(),
     outcome: z.enum(["KEEP_CURRENT_ASSIGNMENT", "REFER_FOR_MANUAL_REVIEW"]),
   }).strict(),
 ]);
@@ -46,6 +52,10 @@ type FollowUp = {
   conflict: RollbackConflict;
   assigneeId: string;
   dueDate: string;
+  assignmentKey: string;
+  assignments: {
+    previousAssigneeId: string | null; assigneeId: string; reviewerId: string; recordedAt: string; note: string;
+  }[];
   openedAt: string;
   openedBy: string;
   note: string;
@@ -58,6 +68,18 @@ export function createRollbackConflictFollowUps(options: {
 }) {
   const followUps = new Map<string, FollowUp>();
   const requests = new Map<string, { reviewerId: string; command: Command; result: FollowUp }>();
+
+  function reminderTargets(accountId: string): ReminderTarget[] {
+    return [...followUps.values()].flatMap(task =>
+      task.customerAccountId === accountId && !task.completion && options.canAssignReviewer(task.assigneeId, accountId)
+        ? [{
+            kind: "ROLLBACK_FOLLOW_UP",
+            id: task.id, invoiceId: task.conflict.invoiceId, disputeId: task.conflict.disputeId,
+            assigneeId: task.assigneeId, assignmentKey: task.assignmentKey, dueDate: task.dueDate, priority: "STANDARD",
+          }]
+        : [],
+    );
+  }
 
   function forReviewer(
     reviewer: { id: string; customerAccountId: string },
@@ -104,14 +126,34 @@ export function createRollbackConflictFollowUps(options: {
         task = {
           id: command.idempotencyKey, customerAccountId: reviewer.customerAccountId, reassignmentId,
           conflict, assigneeId: command.assigneeId, dueDate: command.dueDate,
+          assignmentKey: command.idempotencyKey,
+          assignments: [{
+            previousAssigneeId: null, assigneeId: command.assigneeId, reviewerId: reviewer.id, recordedAt: now, note: command.note,
+          }],
           openedAt: now, openedBy: reviewer.id, note: command.note,
         };
         followUps.set(key, task);
       } else {
         const existing = followUps.get(scopedKey(command.followUpId.toLowerCase()));
         if (!existing || existing.completion) return { disposition: "FOLLOW_UP_UNAVAILABLE" } as const;
-        if (existing.assigneeId !== reviewer.id) return { disposition: "FOLLOW_UP_ASSIGNED_TO_OTHER_REVIEWER" } as const;
-        existing.completion = { completedAt: now, completedBy: reviewer.id, outcome: command.outcome, note: command.note };
+        if (command.expectedAssignmentKey && existing.assignmentKey !== command.expectedAssignmentKey.toLowerCase()) {
+          return { disposition: "ASSIGNMENT_CHANGED" } as const;
+        }
+        if (command.action === "ASSIGN") {
+          if (!options.canAssignReviewer(command.assigneeId, reviewer.customerAccountId)) {
+            return { disposition: "ASSIGNEE_UNAVAILABLE" } as const;
+          }
+          if (existing.assigneeId === command.assigneeId) return { disposition: "ASSIGNEE_UNCHANGED" } as const;
+          existing.assignments.push({
+            previousAssigneeId: existing.assigneeId, assigneeId: command.assigneeId,
+            reviewerId: reviewer.id, recordedAt: now, note: command.note,
+          });
+          existing.assigneeId = command.assigneeId;
+          existing.assignmentKey = command.idempotencyKey;
+        } else {
+          if (existing.assigneeId !== reviewer.id) return { disposition: "FOLLOW_UP_ASSIGNED_TO_OTHER_REVIEWER" } as const;
+          existing.completion = { completedAt: now, completedBy: reviewer.id, outcome: command.outcome, note: command.note };
+        }
         task = existing;
       }
 
@@ -123,5 +165,5 @@ export function createRollbackConflictFollowUps(options: {
     return { list, record };
   }
 
-  return { forReviewer };
+  return { forReviewer, reminderTargets };
 }

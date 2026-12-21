@@ -3,7 +3,7 @@ import { z } from "zod";
 import { elapsedUtcDays } from "./dispute-reconciliation-report";
 
 export type ReminderTarget = {
-  kind: "ESCALATION" | "FOLLOW_UP";
+  kind: "ESCALATION" | "FOLLOW_UP" | "ROLLBACK_FOLLOW_UP";
   id: string;
   invoiceId: string;
   disputeId: string;
@@ -26,7 +26,7 @@ type Reminder = {
 const historyFilters = z.object({
   invoiceId: z.string().uuid().optional(),
   disputeId: z.string().min(1).max(200).optional(),
-  kind: z.enum(["ESCALATION", "FOLLOW_UP"]).optional(),
+  kind: z.enum(["ESCALATION", "FOLLOW_UP", "ROLLBACK_FOLLOW_UP"]).optional(),
   stage: z.enum(["DUE_SOON", "OVERDUE"]).optional(),
   acknowledgment: z.enum(["ACKNOWLEDGED", "UNACKNOWLEDGED"]).optional(),
   from: z.iso.date().optional(),

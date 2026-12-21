@@ -9,7 +9,7 @@ import {
   balancingFilters, bulkBalancingFilters, reassignmentConfirmation, reviewerWorkload, suggestBulkReassignment,
   suggestReassignment, workloadFilters,
 } from "./dispute-reviewer-workload";
-import { createDisputeReminderSandbox, type ReminderTarget } from "./dispute-reminder-sandbox";
+import { createDisputeReminderSandbox } from "./dispute-reminder-sandbox";
 import { createRollbackConflictFollowUps, rollbackConflictFilters, type RollbackConflict } from "./rollback-conflict-follow-up";
 import { createDisputeSubmissionSandbox } from "./dispute-submission-sandbox";
 
@@ -208,7 +208,7 @@ export function createDisputeEvidenceSandbox(options: {
   const reminders = createDisputeReminderSandbox({
     now: options.now,
     targets(accountId) {
-      const targets: ReminderTarget[] = [];
+      const targets = rollbackFollowUps.reminderTargets(accountId);
       for (const scope of options.listDisputes(accountId)) {
         const state = workflows.get(JSON.stringify([scope.invoiceId, scope.disputeId]));
         if (!state) continue;
@@ -601,7 +601,13 @@ export function createDisputeEvidenceSandbox(options: {
       const followUps = conflictFollowUp.list().filter(task =>
         (!reassignmentId || task.reassignmentId === reassignmentId) && (!filter.reason || task.conflict.reason === filter.reason) &&
         (!filter.assignedToMe || task.assigneeId === reviewer.id),
-      );
+      ).map(task => ({
+        ...task,
+        reminder: task.completion ? null : reminders.summarizeAssignment(reviewer.customerAccountId, {
+          kind: "ROLLBACK_FOLLOW_UP", id: task.id, invoiceId: task.conflict.invoiceId, disputeId: task.conflict.disputeId,
+          assigneeId: task.assigneeId, assignmentKey: task.assignmentKey, dueDate: task.dueDate, priority: "STANDARD",
+        }),
+      }));
       const rows = [...confirmedReassignments.values()].reverse().flatMap(original => {
         if (original.customerAccountId !== reviewer.customerAccountId || original.rollback ||
             (reassignmentId && original.id !== reassignmentId)) return [];
