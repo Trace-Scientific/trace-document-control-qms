@@ -18,6 +18,12 @@ const sections = [
   ["subscription", "Subscription"], ["settings", "Settings"],
 ] as const;
 type BillingSection = typeof sections[number][0];
+const collectionShortcuts = [
+ ["outstandingCents", "Outstanding invoices across all currencies", "OUTSTANDING"],
+ ["overdueCents", "Past-due invoices across all currencies", "OVERDUE"],
+ ["dueSoonCents", "Invoices due in the next 30 days", "UPCOMING"],
+] as const;
+type CollectionShortcut = typeof collectionShortcuts[number][2];
 const billingHelp: Record<BillingSection, string> = {
  overview: "Select an outstanding balance, past-due amount, or aging range to see the matching invoices.",
  history: "Select an invoice number to see its balance and documents. The CSV includes every row matching the applied filters.",
@@ -38,6 +44,13 @@ type HistoryDates = { basis: "transaction" | "due"; start: string; end: string }
 const emptyDates: HistoryDates = { basis: "transaction", start: "", end: "" };
 type InvoiceSort = "" | "DUE_ASC";
 type HistoryInvoice = { id: string; number: string };
+type HistoryOptions = {
+ status?: string;
+ scope?: HistoryScope | null;
+ dates?: HistoryDates;
+ sort?: InvoiceSort;
+ invoice?: HistoryInvoice | null;
+};
 type ActivityOrigin = {
  kind: Kind; page: number; number: string; numberDraft: string; status: string;
  dates: HistoryDates; draftDates: HistoryDates; dateError: string; sort: InvoiceSort;
@@ -92,6 +105,8 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
  const invoiceOrigin = useRef<HTMLButtonElement | null>(null);
  const invoiceReturnFocus = useRef<HTMLButtonElement | null>(null);
  const [activityOrigin, setActivityOrigin] = useState<ActivityOrigin | null>(null);
+ const [overviewOrigin, setOverviewOrigin] = useState<HTMLButtonElement | null>(null);
+ const overviewHeading = useRef<HTMLHeadingElement>(null);
  const historyHeading = useRef<HTMLHeadingElement>(null);
  const numberInput = useRef<HTMLInputElement>(null);
  const focusHistory = useRef(false);
@@ -137,9 +152,11 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
      focusHistory.current = false;
      historyHeading.current?.focus();
    }
-   if (section === "statements" && returnFocus.current) {
-     returnFocus.current.focus();
+   if ((section === "statements" || section === "overview") && returnFocus.current) {
+     const trigger = returnFocus.current;
      returnFocus.current = null;
+     if (trigger.isConnected) trigger.focus();
+     else if (section === "overview") overviewHeading.current?.focus();
    }
  }, [section, selectedInvoice]);
  useEffect(() => {
@@ -227,7 +244,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
  function showInvoiceActivity(nextKind: Kind, {
    status: nextStatus = "", scope: nextScope = null, dates: nextDates = emptyDates,
    sort: nextSort = "", invoice: nextInvoice = null,
- }: { status?: string; scope?: HistoryScope | null; dates?: HistoryDates; sort?: InvoiceSort; invoice?: HistoryInvoice | null } = {}) {
+ }: HistoryOptions = {}) {
    const scopeChanged = nextScope?.currency !== historyScope?.currency || nextScope?.agingBucket !== historyScope?.agingBucket;
    const historyChanged = kind !== nextKind || status !== nextStatus || page !== 1
      || Boolean(number) || historyInvoice?.id !== nextInvoice?.id || scopeChanged || invoiceSort !== nextSort
@@ -278,13 +295,28 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
    setDates(applied);
    setPage(1);
  }
- function showUpcomingInvoices(currency?: string) {
-   const now = balancesObservedAt ? new Date(balancesObservedAt) : new Date();
+ function openOverviewInvoices(trigger: HTMLButtonElement, options: HistoryOptions) {
+   setOverviewOrigin(trigger);
    setActivityOrigin(null);
-   showInvoiceActivity("INVOICES", {
-     status: "OUTSTANDING", scope: currency ? { currency } : null,
-     dates: { basis: "due", ...upcomingInvoiceDates(now) }, sort: "DUE_ASC",
-   });
+   showInvoiceActivity("INVOICES", options);
+ }
+ function showCollections(trigger: HTMLButtonElement, shortcut: CollectionShortcut, currency?: string) {
+   const options: HistoryOptions = {
+     status: shortcut === "OVERDUE" ? "OVERDUE" : "OUTSTANDING",
+     scope: currency ? { currency } : null,
+     sort: "DUE_ASC",
+   };
+   if (shortcut === "UPCOMING") {
+     const now = balancesObservedAt ? new Date(balancesObservedAt) : new Date();
+     options.dates = { basis: "due", ...upcomingInvoiceDates(now) };
+   }
+   openOverviewInvoices(trigger, options);
+ }
+ function backToOverview() {
+   returnFocus.current = overviewOrigin;
+   setOverviewOrigin(null);
+   setActivityOrigin(null);
+   showSection("overview");
  }
  const isInvoiceHistory = kind === "INVOICES";
  const isPaymentHistory = kind === "PAYMENTS";
@@ -323,7 +355,10 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
        onClick={() => {
          setSelectedInvoice(null);
          invoiceOrigin.current = null;
-         if (value !== "history") setActivityOrigin(null);
+         if (value !== "history") {
+           setActivityOrigin(null);
+           setOverviewOrigin(null);
+         }
          showSection(value);
        }}>{value === "settings" ? settingsLabel : label}</button>)}
    </nav>}
@@ -347,10 +382,11 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
      }} />}
    {canRead && <>
      <div id="billing-panel-overview" hidden={section !== "overview"}>
-      <h2>Account overview</h2>
+      <h2 ref={overviewHeading} tabIndex={-1}>Account overview</h2>
       <button type="button" disabled={balances===null&&!overviewError} onClick={()=>{setBalances(null);setOverviewError("");setOverviewRefresh(value=>value+1);}}>Refresh balances</button>
-      {balances && balances.filter(balance => Number(balance.dueSoonCents) > 0).length > 1 &&
-        <button type="button" onClick={() => showUpcomingInvoices()}>Invoices due in the next 30 days</button>}
+      {balances && collectionShortcuts.filter(([amount]) => balances.filter(balance => Number(balance[amount]) > 0).length > 1)
+        .map(([, label, shortcut]) => <button type="button" key={shortcut}
+          onClick={event => showCollections(event.currentTarget, shortcut)}>{label}</button>)}
       {balances && balancesObservedAt && <p>Balances retrieved <time dateTime={balancesObservedAt}>
         {new Date(balancesObservedAt).toLocaleString(undefined, { timeZone: "UTC" })} UTC
       </time>.</p>}
@@ -361,24 +397,18 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
             <div><dt>Outstanding balance</dt><dd>{Number(balance.outstandingCents) > 0
               ? <button type="button" className="billing-inline-action"
                 aria-label={`View outstanding ${balance.currency} invoices`}
-                onClick={() => {
-                  setActivityOrigin(null);
-                  showInvoiceActivity("INVOICES", { status: "OUTSTANDING", scope: { currency: balance.currency } });
-                }}>{money(balance.outstandingCents, balance.currency)}</button>
+                onClick={event => showCollections(event.currentTarget, "OUTSTANDING", balance.currency)}>{money(balance.outstandingCents, balance.currency)}</button>
               : money(balance.outstandingCents, balance.currency)}</dd></div>
             <div><dt>Past due</dt><dd>{Number(balance.overdueCents) > 0
               ? <button type="button" className="billing-inline-action"
                 aria-label={`View overdue ${balance.currency} invoices`}
-                onClick={() => {
-                  setActivityOrigin(null);
-                  showInvoiceActivity("INVOICES", { status: "OVERDUE", scope: { currency: balance.currency } });
-                }}>{money(balance.overdueCents, balance.currency)}</button>
+                onClick={event => showCollections(event.currentTarget, "OVERDUE", balance.currency)}>{money(balance.overdueCents, balance.currency)}</button>
               : money(balance.overdueCents, balance.currency)}</dd></div>
             <div><dt>Current balance</dt><dd>{money(balance.currentCents, balance.currency)}</dd></div>
             <div><dt>Due in the next 30 days (UTC)</dt><dd>{Number(balance.dueSoonCents) > 0
               ? <button type="button" className="billing-inline-action"
                 aria-label={`View ${balance.currency} invoices due in the next 30 days`}
-                onClick={() => showUpcomingInvoices(balance.currency)}>{money(balance.dueSoonCents, balance.currency)}</button>
+                onClick={event => showCollections(event.currentTarget, "UPCOMING", balance.currency)}>{money(balance.dueSoonCents, balance.currency)}</button>
               : money(balance.dueSoonCents, balance.currency)}</dd></div>
             <div><dt>Payments received (net)</dt><dd>{money(balance.netPaidCents, balance.currency)}</dd></div>
             <div><dt>Year-to-date payments (net, UTC)</dt><dd>{money(balance.ytdNetPaidCents, balance.currency)}</dd></div>
@@ -393,10 +423,9 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
                 <td>{Number(balance[bucket.amount]) > 0
                   ? <button type="button" className="billing-inline-action"
                     aria-label={`View ${balance.currency} invoices, ${bucket.label}`}
-                    onClick={() => {
-                      setActivityOrigin(null);
-                      showInvoiceActivity("INVOICES", { scope: { currency: balance.currency, agingBucket: bucket.key } });
-                    }}>{money(balance[bucket.amount], balance.currency)}</button>
+                    onClick={event => openOverviewInvoices(event.currentTarget, {
+                      scope: { currency: balance.currency, agingBucket: bucket.key },
+                    })}>{money(balance[bucket.amount], balance.currency)}</button>
                   : money(balance[bucket.amount], balance.currency)}</td>
               </tr>)}</tbody>
             </table></div>
@@ -418,6 +447,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
      <div id="billing-panel-history" hidden={section !== "history" || selectedInvoice !== null}>
        {historyOpened && <>
         <h2 ref={historyHeading} tabIndex={-1}>Financial history</h2>
+        {overviewOrigin && <button type="button" onClick={backToOverview}>Back to account overview</button>}
         <button type="button" disabled={history===null&&!historyError} onClick={()=>{setHistory(null);setHistoryError("");setHistoryRefresh(value=>value+1);}}>Refresh history</button>
         <button type="button" disabled={!history || Boolean(exportingHistory)} onClick={() => void exportHistory("details")}>
           {exportingHistory === "details" ? "Exporting…" : `Export ${transactionLabel} CSV`}
@@ -477,7 +507,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
           }}>Clear filters</button>}
         </form>
         <details className="workspace-disclosure">
-          <summary>Filters{historyScope && ` · ${historyScope.currency}`}{activeStatus && ` · ${activeStatus}`}{dateLabel && ` · ${dateLabel}`}{invoiceSort && " · Soonest due"}</summary>
+          <summary>Filters{historyScope ? ` · ${historyScope.currency}` : overviewOrigin && " · All currencies"}{activeStatus && ` · ${activeStatus}`}{dateLabel && ` · ${dateLabel}`}{invoiceSort && " · Soonest due"}</summary>
           <div className="workspace-disclosure-content">
             {(historyCurrencies.length > 0 || historyScope) && <label>Currency <select value={historyScope?.currency ?? ""} onChange={event => {
               const currency = event.target.value;
