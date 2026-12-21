@@ -10,7 +10,7 @@ import {
   balancingFilters, bulkBalancingFilters, reassignmentConfirmation, reviewerWorkload, suggestBulkReassignment,
   suggestReassignment, workloadFilters, type RollbackWorkloadTask,
 } from "./dispute-reviewer-workload";
-import { createDisputeReminderSandbox } from "./dispute-reminder-sandbox";
+import { createDisputeReminderSandbox, type ReminderTarget } from "./dispute-reminder-sandbox";
 import { createRollbackConflictFollowUps, rollbackConflictFilters, rollbackDeadlineFilters, rollbackTimelinessByReviewer, summarizeRollbackTimeliness, type RollbackConflict } from "./rollback-conflict-follow-up";
 import { createDisputeSubmissionSandbox } from "./dispute-submission-sandbox";
 
@@ -210,6 +210,7 @@ const referralRollbackConflictFilters = z.object({
   reason: referralRollbackConflictReason.optional(),
   ownership: z.enum(["ALL", "MINE", "UNASSIGNED"]).default("ALL"),
   overdueOnly: z.boolean().default(false),
+  reminderStatus: z.enum(["NOT_SENT", "UNACKNOWLEDGED", "ACKNOWLEDGED"]).optional(),
 }).strict();
 
 type ExportReceipt = {
@@ -268,10 +269,26 @@ export function createDisputeEvidenceSandbox(options: {
     },
   });
 
+  function referralRollbackReminderTarget(accountId: string, batchId: string, attempt: BlockedReferralRollback): ReminderTarget | null {
+    const assignment = attempt.followUpAssignments.at(-1);
+    if (attempt.followUp || !assignment || !options.canAssignReviewer(assignment.assigneeId, accountId)) return null;
+    return {
+      kind: "REFERRAL_ROLLBACK_CONFLICT", batchId, id: attempt.attemptId, assignmentKey: assignment.id,
+      assigneeId: assignment.assigneeId, dueDate: assignment.dueDate, priority: "STANDARD",
+    };
+  }
+
   const reminders = createDisputeReminderSandbox({
     now: options.now,
     targets(accountId) {
       const targets = rollbackFollowUps.reminderTargets(accountId);
+      for (const [batchId, batch] of referralBatches) {
+        if (batch.customerAccountId !== accountId) continue;
+        const attempt = batch.blockedRollbacks.at(-1);
+        if (!attempt) continue;
+        const target = referralRollbackReminderTarget(accountId, batchId, attempt);
+        if (target) targets.push(target);
+      }
       for (const scope of options.listDisputes(accountId)) {
         const state = workflows.get(JSON.stringify([scope.invoiceId, scope.disputeId]));
         if (!state) continue;
@@ -581,6 +598,10 @@ export function createDisputeEvidenceSandbox(options: {
           if (filters.ownership === "UNASSIGNED" && assignment) return [];
           if (filters.overdueOnly && !overdue) return [];
           const measuredAt = attempt.followUp?.recordedAt ?? asOf;
+          const target = referralRollbackReminderTarget(reviewer.customerAccountId, batchId, attempt);
+          const reminder = target ? reminders.summarizeAssignment(reviewer.customerAccountId, target) : null;
+          const reminderStatus = reminder ? reminder.acknowledgedAt ? "ACKNOWLEDGED" : "UNACKNOWLEDGED" : target ? "NOT_SENT" : null;
+          if (filters.reminderStatus && filters.reminderStatus !== reminderStatus) return [];
           return attempt.conflicts.filter(conflict => !filters.reason || conflict.reason === filters.reason).map(conflict => ({
             ...conflict, batchId, batchStatus, status, attemptId: attempt.attemptId, retryOf: attempt.retryOf ?? null,
             blockedAt: attempt.recordedAt, attemptedBy: attempt.reviewerId,
@@ -588,9 +609,11 @@ export function createDisputeEvidenceSandbox(options: {
             elapsedDays: elapsedUtcDays(attempt.recordedAt, measuredAt),
             assignmentId: assignment?.id ?? null, assigneeId: assignment?.assigneeId ?? null,
             dueDate: assignment?.dueDate ?? null, overdue,
+            daysPastDue: assignment ? elapsedUtcDays(assignment.dueDate, measuredAt) : null,
+            reminder, reminderStatus,
           }));
         });
-      }).sort((a, b) => a.blockedAt.localeCompare(b.blockedAt));
+      }).sort((a, b) => (filters.overdueOnly ? (b.daysPastDue ?? 0) - (a.daysPastDue ?? 0) : 0) || a.blockedAt.localeCompare(b.blockedAt));
       return {
         asOf, rows, totals: {
           conflicts: rows.length,
@@ -1121,12 +1144,14 @@ export function createDisputeEvidenceSandbox(options: {
         const headers = [
           "As of UTC", "Batch ID", "Batch status", "Attempt ID", "Retried attempt ID", "Referral ID", "Conflict reason",
           "Status", "Blocked UTC", "Attempted by", "Reviewed UTC", "Reviewed by", "UTC days open or to review",
-          "Follow-up owner", "Follow-up due UTC", "Follow-up overdue",
+          "Follow-up owner", "Follow-up due UTC", "Follow-up overdue", "UTC days past due",
+          "Reminder status", "Latest reminder stage", "Latest reminder UTC", "Reminder acknowledged UTC", "Assignment reminders",
         ];
         const csv = financialCsv([headers, ...rows.map(row => [
           asOf, row.batchId, row.batchStatus, row.attemptId, row.retryOf, row.followUpId, row.reason,
           row.status, row.blockedAt, row.attemptedBy, row.reviewedAt, row.reviewedBy, row.elapsedDays,
-          row.assigneeId, row.dueDate, row.overdue ? "YES" : "NO",
+          row.assigneeId, row.dueDate, row.overdue ? "YES" : "NO", row.daysPastDue, row.reminderStatus,
+          row.reminder?.stage, row.reminder?.createdAt, row.reminder?.acknowledgedAt, row.reminder?.count,
         ])]);
         return saveExport({ ...actor, kind, filters: parsed.data, asOf, rowCount: rows.length }, csv);
       }

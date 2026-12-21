@@ -3084,4 +3084,85 @@ describe("sandbox reassignment history and guarded rollback", () => {
     expect(reviewer.previewBulkReferralRollbackRetry(retry)).toMatchObject({ disposition: "READY", moves: [preview.moves[0]] });
   });
 
+  it("reminds the current rollback conflict owner on the sandbox cadence and keeps reminder history", () => {
+    const { reviewer, peer, sandbox, ids, moveTimeTo } = bulkReferralFixture();
+    const preview = reviewer.previewBulkReferralAssignment({ followUpIds: ids });
+    if (preview.disposition !== "PROPOSED") throw new Error("Missing referral batch.");
+    const batchId = preview.proposalId;
+    expect(reviewer.applyBulkReferralAssignment({
+      proposalId: batchId, idempotencyKey: crypto.randomUUID(), note: "Route referrals",
+    }).disposition).toBe("APPLIED");
+    expect(peer.recordRollbackFollowUp({
+      action: "REVIEW_REFERRAL", followUpId: ids[1], decision: "RETAIN_ASSIGNMENT",
+      idempotencyKey: crypto.randomUUID(), note: "Preserve the referral assignment",
+    }).disposition).toBe("RECORDED");
+    const attemptId = crypto.randomUUID();
+    expect(reviewer.applyBulkReferralRollback({ batchId, idempotencyKey: attemptId, note: "Check rollback" }).disposition)
+      .toBe("ROLLBACK_BLOCKED");
+    const kind = "REFERRAL_ROLLBACK_CONFLICT";
+    const run = (accountId = "customer-a") => sandbox.runDisputeReminders(accountId).created.filter(row => row.target.kind === kind);
+    moveTimeTo("2026-12-19T00:00:00Z");
+    expect(run()).toEqual([]);
+    const assignment = {
+      batchId, attemptId, assigneeId: "peer-reviewer-a", dueDate: "2026-12-21",
+      expectedAssignmentId: null, idempotencyKey: crypto.randomUUID(), note: "Investigate conflict",
+    };
+    expect(reviewer.assignBulkReferralRollbackFollowUp(assignment).disposition).toBe("ASSIGNED");
+    expect(peer.bulkReferralRollbackConflicts({ ownership: "MINE", reminderStatus: "NOT_SENT" })).toMatchObject({ rows: [{ attemptId }] });
+    expect(run()).toEqual([]);
+    moveTimeTo("2026-12-20T00:00:00Z");
+    expect(run("customer-b")).toEqual([]);
+    const [dueSoon] = run();
+    expect(dueSoon).toMatchObject({ stage: "DUE_SOON", target: { kind, batchId, id: attemptId, assigneeId: "peer-reviewer-a" } });
+    expect(run()).toEqual([]);
+    expect(reviewer.reminders.acknowledge(dueSoon.id).disposition).toBe("REMINDER_UNAVAILABLE");
+    expect(peer.reminders.acknowledge(dueSoon.id).disposition).toBe("ACKNOWLEDGED");
+    expect(peer.bulkReferralRollbackConflicts({ reminderStatus: "ACKNOWLEDGED" })).toMatchObject({
+      rows: [{ attemptId, reminder: { stage: "DUE_SOON", count: 1 } }],
+    });
+    expect(peer.previewBulkReferralRollbackRetry({ batchId, retryOf: attemptId }).disposition).toBe("FOLLOW_UP_REQUIRED");
+
+    moveTimeTo("2026-12-22T00:00:00Z");
+    expect(run()).toMatchObject([{ stage: "OVERDUE", daysOverdue: 1 }]);
+    expect(peer.bulkReferralRollbackConflicts({ overdueOnly: true, reminderStatus: "UNACKNOWLEDGED" })).toMatchObject({
+      rows: [{ attemptId, daysPastDue: 1, reminder: { stage: "OVERDUE", count: 2 } }],
+    });
+    const overdueCsv = peer.exportReport("REFERRAL_ROLLBACK_CONFLICTS", { overdueOnly: true, reminderStatus: "UNACKNOWLEDGED" });
+    if (overdueCsv.disposition !== "EXPORTED") throw new Error("Missing overdue report export.");
+    expect(overdueCsv.csv).toContain('"YES","1","UNACKNOWLEDGED","OVERDUE"');
+    moveTimeTo("2026-12-24T23:59:59Z");
+    expect(run()).toEqual([]);
+    moveTimeTo("2026-12-25T00:00:00Z");
+    const [repeated] = run();
+    expect(repeated).toMatchObject({ stage: "OVERDUE", daysOverdue: 4 });
+    expect(peer.reminders.history({ kind, batchId: batchId.toUpperCase() })).toMatchObject({ total: 3 });
+    expect(sandbox.forReviewer("reviewer-b").disputes.reminders.history({ kind, batchId })).toMatchObject({ total: 0 });
+
+    const handoff = {
+      ...assignment, assigneeId: "reviewer-a", expectedAssignmentId: assignment.idempotencyKey,
+      idempotencyKey: crypto.randomUUID(), note: "Hand off overdue work",
+    };
+    expect(peer.assignBulkReferralRollbackFollowUp(handoff).disposition).toBe("ASSIGNED");
+    expect(peer.reminders.acknowledge(repeated.id).disposition).toBe("REMINDER_INACTIVE");
+    expect(peer.reminders.history({ batchId })).toMatchObject({ rows: [{ inactiveReason: "ASSIGNMENT_ENDED" }, {}, {}] });
+    const [handedOff] = run();
+    expect(handedOff).toMatchObject({ stage: "OVERDUE", target: { assigneeId: "reviewer-a" } });
+    const reschedule = {
+      ...handoff, expectedAssignmentId: handoff.idempotencyKey, idempotencyKey: crypto.randomUUID(),
+      dueDate: "2026-12-27", note: "Reset deadline for new review",
+    };
+    expect(reviewer.assignBulkReferralRollbackFollowUp(reschedule).disposition).toBe("ASSIGNED");
+    expect(reviewer.reminders.acknowledge(handedOff.id).disposition).toBe("REMINDER_INACTIVE");
+    expect(run()).toEqual([]);
+    moveTimeTo("2026-12-26T00:00:00Z");
+    expect(run()).toMatchObject([{ stage: "DUE_SOON", target: { assigneeId: "reviewer-a", dueDate: "2026-12-27" } }]);
+    expect(reviewer.recordBulkReferralRollbackFollowUp({
+      batchId, attemptId, expectedAssignmentId: reschedule.idempotencyKey, note: "Keep the reviewed referral",
+    }).disposition).toBe("RECORDED");
+    moveTimeTo("2026-12-28T00:00:00Z");
+    expect(run()).toEqual([]);
+    expect(reviewer.reminders.history({ batchId })).toMatchObject({ rows: [{ status: "INACTIVE" }, { status: "INACTIVE" }] });
+    expect(reviewer.bulkReferralRollbackConflicts({ status: "REVIEWED" })).toMatchObject({ rows: [{ attemptId, daysPastDue: 0, reminder: null }] });
+  });
+
 });

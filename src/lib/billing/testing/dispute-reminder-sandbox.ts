@@ -2,11 +2,14 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { elapsedUtcDays } from "./dispute-reconciliation-report";
 
-export type ReminderTarget = {
+type ReminderScope = {
   kind: "ESCALATION" | "FOLLOW_UP" | "ROLLBACK_FOLLOW_UP" | "ROLLBACK_REFERRAL";
-  id: string;
   invoiceId: string;
   disputeId: string;
+} | { kind: "REFERRAL_ROLLBACK_CONFLICT"; batchId: string };
+
+export type ReminderTarget = ReminderScope & {
+  id: string;
   assigneeId: string;
   assignmentKey: string;
   dueDate: string;
@@ -26,7 +29,8 @@ type Reminder = {
 const historyFilters = z.object({
   invoiceId: z.string().uuid().optional(),
   disputeId: z.string().min(1).max(200).optional(),
-  kind: z.enum(["ESCALATION", "FOLLOW_UP", "ROLLBACK_FOLLOW_UP", "ROLLBACK_REFERRAL"]).optional(),
+  batchId: z.uuid().transform(id => id.toLowerCase()).optional(),
+  kind: z.enum(["ESCALATION", "FOLLOW_UP", "ROLLBACK_FOLLOW_UP", "ROLLBACK_REFERRAL", "REFERRAL_ROLLBACK_CONFLICT"]).optional(),
   stage: z.enum(["DUE_SOON", "OVERDUE"]).optional(),
   acknowledgment: z.enum(["ACKNOWLEDGED", "UNACKNOWLEDGED"]).optional(),
   from: z.iso.date().optional(),
@@ -36,7 +40,8 @@ const historyFilters = z.object({
 }).strict().refine(filter => !filter.from || !filter.through || filter.from <= filter.through);
 
 function assignmentKey(accountId: string, target: ReminderTarget) {
-  return JSON.stringify([accountId, target.invoiceId, target.disputeId, target.kind, target.id, target.assignmentKey]);
+  const scope = target.kind === "REFERRAL_ROLLBACK_CONFLICT" ? [target.batchId] : [target.invoiceId, target.disputeId];
+  return JSON.stringify([accountId, target.kind, ...scope, target.id, target.assignmentKey]);
 }
 
 export function createDisputeReminderSandbox(options: {
@@ -118,10 +123,12 @@ export function createDisputeReminderSandbox(options: {
       const active = activeAssignments();
       const matched = [...reminders.values()].reverse().filter(reminder => {
         const date = reminder.createdAt.slice(0, 10);
-        return reminder.accountId === reviewer.customerAccountId && reminder.target.assigneeId === reviewer.id &&
-          (!invoiceId || reminder.target.invoiceId === invoiceId) &&
-          (!filter.disputeId || reminder.target.disputeId === filter.disputeId) &&
-          (!filter.kind || reminder.target.kind === filter.kind) &&
+        const { target } = reminder;
+        const scopeMatches = target.kind === "REFERRAL_ROLLBACK_CONFLICT"
+          ? !invoiceId && !filter.disputeId && (!filter.batchId || target.batchId === filter.batchId)
+          : !filter.batchId && (!invoiceId || target.invoiceId === invoiceId) && (!filter.disputeId || target.disputeId === filter.disputeId);
+        return reminder.accountId === reviewer.customerAccountId && target.assigneeId === reviewer.id && scopeMatches &&
+          (!filter.kind || target.kind === filter.kind) &&
           (!filter.stage || reminder.stage === filter.stage) &&
           (!filter.from || date >= filter.from) && (!filter.through || date <= filter.through) &&
           (!filter.acknowledgment || Boolean(reminder.acknowledgedAt) === (filter.acknowledgment === "ACKNOWLEDGED"));
