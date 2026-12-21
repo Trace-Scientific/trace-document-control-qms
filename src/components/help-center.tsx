@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import styles from "./help-center.module.css";
-import { billingSupportSubject, invoicePaymentReference, type ClientInvoicePaymentSnapshot } from "./client-billing-format";
+import { billingInvoiceLink, billingSupportSubject, invoicePaymentReference, type ClientInvoicePaymentSnapshot } from "./client-billing-format";
 import { ClientInvoiceDetail } from "./client-invoice-detail";
 import type { HelpSupportBillingInvoice } from "@/lib/platform/help-support-request";
 
@@ -360,7 +360,9 @@ export function HelpCenter() {
           {pageContext === "billing" && <p className={styles.muted}>Keep card and bank details out of the request.</p>}
           {supportInvoiceId !== null && <div className={styles.notice}>
             {supportInvoice ? <>
-              <p>Invoice {supportInvoice.invoiceNumber} will be included.</p>
+              <p>Invoice {supportInvoice.invoiceNumber} will be included.
+                {" "}<a href={billingInvoiceLink(supportInvoice.id)} target="_blank" rel="noopener">Open invoice in Billing Center (new tab)</a>
+              </p>
               {supportPayment && <p>Balance due {supportPayment.balance} · Due {supportPayment.due} UTC</p>}
             </>
               : supportInvoiceError ? <p role="alert">This invoice reference is unavailable.</p> : <p role="status">Checking invoice reference…</p>}

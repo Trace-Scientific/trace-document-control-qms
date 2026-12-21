@@ -8,6 +8,10 @@ const billingSupportSubjects = {
 } as const;
 type BillingSupportTopic = keyof typeof billingSupportSubjects;
 
+export function billingInvoiceLink(invoiceId: string) {
+  return "/billing?" + new URLSearchParams({ invoice: invoiceId });
+}
+
 export function billingSupportLink(topic: BillingSupportTopic, invoiceId?: string) {
   return "/help?" + new URLSearchParams({
     context: "billing", tab: "support", topic, ...(invoiceId ? { invoice: invoiceId } : {}),
