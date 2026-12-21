@@ -169,10 +169,15 @@ type ReferralRollbackConflict = {
   followUpId: string;
   reason: z.infer<typeof referralRollbackConflictReason>;
 };
+type ReferralRollbackFollowUpAssignment = {
+  id: string; reviewerId: string; assigneeId: string; dueDate: string; note: string; recordedAt: string;
+  previousAssignmentId: string | null;
+};
 type BlockedReferralRollback = {
   attemptId: string; reviewerId: string; recordedAt: string; note: string; retryOf?: string;
   conflicts: ReferralRollbackConflict[];
-  followUp?: { reviewerId: string; recordedAt: string; note: string };
+  followUpAssignments: ReferralRollbackFollowUpAssignment[];
+  followUp?: { reviewerId: string; recordedAt: string; note: string; assignmentId: string | null };
 };
 type ReferralBatch = {
   reviewerId: string;
@@ -194,11 +199,17 @@ const referralRollbackRetry = z.object({ batchId: z.uuid(), retryOf: z.uuid() })
 const referralRollbackConfirmation = reassignmentConfirmation.omit({ proposalId: true }).extend({
   batchId: z.uuid(), retryOf: z.uuid().optional(),
 });
-const referralRollbackFollowUp = z.object({ batchId: z.uuid(), attemptId: z.uuid(), note }).strict();
+const referralRollbackAttempt = z.object({ batchId: z.uuid(), attemptId: z.uuid() }).strict();
+const referralRollbackFollowUp = referralRollbackAttempt.extend({ note, expectedAssignmentId: z.uuid().optional() });
+const referralRollbackFollowUpAssignment = referralRollbackAttempt.extend({
+  assigneeId: referenceId, dueDate: z.iso.date(), note, idempotencyKey: z.uuid(), expectedAssignmentId: z.uuid().nullable(),
+});
 const referralRollbackConflictFilters = z.object({
   batchId: z.uuid().transform(id => id.toLowerCase()).optional(),
   status: z.enum(["ALL", "OPEN", "REVIEWED"]).default("OPEN"),
   reason: referralRollbackConflictReason.optional(),
+  ownership: z.enum(["ALL", "MINE", "UNASSIGNED"]).default("ALL"),
+  overdueOnly: z.boolean().default(false),
 }).strict();
 
 type ExportReceipt = {
@@ -564,12 +575,19 @@ export function createDisputeEvidenceSandbox(options: {
         return batch.blockedRollbacks.flatMap(attempt => {
           const status = attempt.followUp ? "REVIEWED" : "OPEN";
           if (filters.status !== "ALL" && filters.status !== status) return [];
+          const assignment = attempt.followUpAssignments.at(-1);
+          const overdue = !attempt.followUp && !!assignment && assignment.dueDate < asOf.slice(0, 10);
+          if (filters.ownership === "MINE" && assignment?.assigneeId !== reviewer.id) return [];
+          if (filters.ownership === "UNASSIGNED" && assignment) return [];
+          if (filters.overdueOnly && !overdue) return [];
           const measuredAt = attempt.followUp?.recordedAt ?? asOf;
           return attempt.conflicts.filter(conflict => !filters.reason || conflict.reason === filters.reason).map(conflict => ({
             ...conflict, batchId, batchStatus, status, attemptId: attempt.attemptId, retryOf: attempt.retryOf ?? null,
             blockedAt: attempt.recordedAt, attemptedBy: attempt.reviewerId,
             reviewedAt: attempt.followUp?.recordedAt ?? null, reviewedBy: attempt.followUp?.reviewerId ?? null,
             elapsedDays: elapsedUtcDays(attempt.recordedAt, measuredAt),
+            assignmentId: assignment?.id ?? null, assigneeId: assignment?.assigneeId ?? null,
+            dueDate: assignment?.dueDate ?? null, overdue,
           }));
         });
       }).sort((a, b) => a.blockedAt.localeCompare(b.blockedAt));
@@ -578,6 +596,7 @@ export function createDisputeEvidenceSandbox(options: {
           conflicts: rows.length,
           attempts: new Set(rows.map(row => row.attemptId)).size,
           openConflicts: rows.filter(row => row.status === "OPEN").length,
+          overdueAttempts: new Set(rows.filter(row => row.overdue).map(row => row.attemptId)).size,
         },
       };
     }
@@ -636,23 +655,61 @@ export function createDisputeEvidenceSandbox(options: {
       return planReferralRollback(parsed.data.batchId.toLowerCase(), parsed.data.retryOf.toLowerCase());
     }
 
+    function lookupBlockedReferralRollback(batchId: string, attemptId: string) {
+      const record = confirmedReferralBatch(batchId.toLowerCase());
+      if (!record) return { disposition: "BATCH_UNAVAILABLE" } as const;
+      const attempt = record.batch.blockedRollbacks.find(item => item.attemptId === attemptId.toLowerCase());
+      if (!attempt) return { disposition: "ATTEMPT_UNAVAILABLE" } as const;
+      return { disposition: "FOUND", attempt } as const;
+    }
+
+    function assignBulkReferralRollbackFollowUp(input: unknown) {
+      const parsed = referralRollbackFollowUpAssignment.safeParse(input);
+      if (!parsed.success) return { disposition: "INVALID_ASSIGNMENT" } as const;
+      const { batchId, attemptId, assigneeId, dueDate, note } = parsed.data;
+      const result = lookupBlockedReferralRollback(batchId, attemptId);
+      if (result.disposition !== "FOUND") return result;
+      const { attempt } = result;
+      const id = parsed.data.idempotencyKey.toLowerCase();
+      const previousAssignmentId = parsed.data.expectedAssignmentId?.toLowerCase() ?? null;
+      const existing = attempt.followUpAssignments.find(assignment => assignment.id === id);
+      if (existing) {
+        if (existing.reviewerId !== reviewer.id || existing.assigneeId !== assigneeId || existing.dueDate !== dueDate ||
+            existing.note !== note || existing.previousAssignmentId !== previousAssignmentId) return { disposition: "KEY_CONFLICT" } as const;
+        return { disposition: "ASSIGNED", replayed: true, assignmentId: id } as const;
+      }
+      const key = JSON.stringify([reviewer.customerAccountId, id]);
+      if (bulkConfirmationKeys.has(key)) return { disposition: "KEY_CONFLICT" } as const;
+      if (attempt.followUp) return { disposition: "FOLLOW_UP_ALREADY_RECORDED" } as const;
+      const current = attempt.followUpAssignments.at(-1);
+      if ((current?.id ?? null) !== previousAssignmentId) return { disposition: "ASSIGNMENT_CHANGED" } as const;
+      if (!options.canAssignReviewer(assigneeId, reviewer.customerAccountId)) return { disposition: "ASSIGNEE_UNAVAILABLE" } as const;
+      const recordedAt = options.now().toISOString();
+      if (dueDate !== current?.dueDate && dueDate < recordedAt.slice(0, 10)) return { disposition: "DUE_DATE_PASSED" } as const;
+      if (assigneeId === current?.assigneeId && dueDate === current.dueDate) return { disposition: "ASSIGNMENT_UNCHANGED" } as const;
+      attempt.followUpAssignments.push({ id, previousAssignmentId, assigneeId, dueDate, note, reviewerId: reviewer.id, recordedAt });
+      bulkConfirmationKeys.set(key, attempt.attemptId);
+      return { disposition: "ASSIGNED", replayed: false, assignmentId: id } as const;
+    }
+
     function recordBulkReferralRollbackFollowUp(input: unknown) {
       const parsed = referralRollbackFollowUp.safeParse(input);
       if (!parsed.success) return { disposition: "INVALID_FOLLOW_UP" } as const;
-      const batchId = parsed.data.batchId.toLowerCase();
-      const attemptId = parsed.data.attemptId.toLowerCase();
-      const { note } = parsed.data;
-      const record = confirmedReferralBatch(batchId);
-      if (!record) return { disposition: "BATCH_UNAVAILABLE" } as const;
-      const attempt = record.batch.blockedRollbacks.find(item => item.attemptId === attemptId);
-      if (!attempt) return { disposition: "ATTEMPT_UNAVAILABLE" } as const;
+      const { batchId, attemptId, note } = parsed.data;
+      const result = lookupBlockedReferralRollback(batchId, attemptId);
+      if (result.disposition !== "FOUND") return result;
+      const { attempt } = result;
+      const assignmentId = parsed.data.expectedAssignmentId?.toLowerCase() ?? null;
       if (attempt.followUp) {
-        if (attempt.followUp.reviewerId === reviewer.id && attempt.followUp.note === note) {
+        if (attempt.followUp.reviewerId === reviewer.id && attempt.followUp.note === note && attempt.followUp.assignmentId === assignmentId) {
           return { disposition: "RECORDED", replayed: true } as const;
         }
         return { disposition: "FOLLOW_UP_ALREADY_RECORDED" } as const;
       }
-      attempt.followUp = { reviewerId: reviewer.id, note, recordedAt: options.now().toISOString() };
+      const current = attempt.followUpAssignments.at(-1);
+      if ((current?.id ?? null) !== assignmentId) return { disposition: "ASSIGNMENT_CHANGED" } as const;
+      if (current && current.assigneeId !== reviewer.id) return { disposition: "FOLLOW_UP_ASSIGNED_TO_OTHER_REVIEWER" } as const;
+      attempt.followUp = { assignmentId, reviewerId: reviewer.id, note, recordedAt: options.now().toISOString() };
       return { disposition: "RECORDED", replayed: false } as const;
     }
 
@@ -689,7 +746,7 @@ export function createDisputeEvidenceSandbox(options: {
       if (preview.disposition === "ROLLBACK_BLOCKED") {
         batch.blockedRollbacks.push({
           attemptId: key, reviewerId: reviewer.id, recordedAt: options.now().toISOString(), note,
-          retryOf, conflicts: preview.conflicts,
+          retryOf, conflicts: preview.conflicts, followUpAssignments: [],
         });
         bulkConfirmationKeys.set(confirmationKey, batchId);
         return { ...preview, attemptId: key, conflicts: structuredClone(preview.conflicts) };
@@ -1064,10 +1121,12 @@ export function createDisputeEvidenceSandbox(options: {
         const headers = [
           "As of UTC", "Batch ID", "Batch status", "Attempt ID", "Retried attempt ID", "Referral ID", "Conflict reason",
           "Status", "Blocked UTC", "Attempted by", "Reviewed UTC", "Reviewed by", "UTC days open or to review",
+          "Follow-up owner", "Follow-up due UTC", "Follow-up overdue",
         ];
         const csv = financialCsv([headers, ...rows.map(row => [
           asOf, row.batchId, row.batchStatus, row.attemptId, row.retryOf, row.followUpId, row.reason,
           row.status, row.blockedAt, row.attemptedBy, row.reviewedAt, row.reviewedBy, row.elapsedDays,
+          row.assigneeId, row.dueDate, row.overdue ? "YES" : "NO",
         ])]);
         return saveExport({ ...actor, kind, filters: parsed.data, asOf, rowCount: rows.length }, csv);
       }
@@ -1335,7 +1394,8 @@ export function createDisputeEvidenceSandbox(options: {
       previewBulkReassignment, applyBulkReassignment, reassignmentHistory, previewRollback, applyRollback,
       rollbackConflicts, rollbackDeadlineHistory, previewReferralAssignment, previewBulkReferralAssignment, applyBulkReferralAssignment,
       bulkReferralRoutingHistory, previewBulkReferralRollback, previewBulkReferralRollbackRetry, applyBulkReferralRollback,
-      recordBulkReferralRollbackFollowUp, bulkReferralRollbackConflicts, recordRollbackFollowUp: conflictFollowUp.record,
+      assignBulkReferralRollbackFollowUp, recordBulkReferralRollbackFollowUp, bulkReferralRollbackConflicts,
+      recordRollbackFollowUp: conflictFollowUp.record,
       exportReport, exportHistory, reminders: reminders.forReviewer(reviewer),
     };
   }

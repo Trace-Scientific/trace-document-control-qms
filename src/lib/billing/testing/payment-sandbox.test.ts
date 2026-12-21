@@ -3004,4 +3004,84 @@ describe("sandbox reassignment history and guarded rollback", () => {
     ] });
   });
 
+  it("tracks ownership, deadlines and safe completion for a blocked bulk referral rollback", () => {
+    const { reviewer, peer, sandbox, ids, moveTimeTo } = bulkReferralFixture();
+    const preview = reviewer.previewBulkReferralAssignment({ followUpIds: ids });
+    if (preview.disposition !== "PROPOSED") throw new Error("Missing referral batch.");
+    const batchId = preview.proposalId;
+    expect(reviewer.applyBulkReferralAssignment({
+      proposalId: batchId, idempotencyKey: crypto.randomUUID(), note: "Route referrals",
+    }).disposition).toBe("APPLIED");
+    expect(peer.recordRollbackFollowUp({
+      action: "REVIEW_REFERRAL", followUpId: ids[1], decision: "RETAIN_ASSIGNMENT",
+      idempotencyKey: crypto.randomUUID(), note: "Retain current referral assignment",
+    }).disposition).toBe("RECORDED");
+    const attemptId = crypto.randomUUID();
+    moveTimeTo("2026-12-19T23:59:00Z");
+    expect(reviewer.applyBulkReferralRollback({ batchId, idempotencyKey: attemptId, note: "Try rollback" }).disposition)
+      .toBe("ROLLBACK_BLOCKED");
+    const retry = { batchId, retryOf: attemptId };
+    const assignment = {
+      batchId, attemptId, assigneeId: "peer-reviewer-a", dueDate: "2026-12-19",
+      expectedAssignmentId: null, idempotencyKey: crypto.randomUUID(), note: "Investigate the blocker",
+    };
+    const outsider = sandbox.forReviewer("reviewer-b").disputes;
+    expect(outsider.assignBulkReferralRollbackFollowUp(assignment).disposition).toBe("BATCH_UNAVAILABLE");
+    expect(reviewer.assignBulkReferralRollbackFollowUp({ ...assignment, assigneeId: "reviewer-b" }).disposition).toBe("ASSIGNEE_UNAVAILABLE");
+    expect(reviewer.assignBulkReferralRollbackFollowUp({ ...assignment, dueDate: "2026-12-18" }).disposition).toBe("DUE_DATE_PASSED");
+    expect(reviewer.bulkReferralRollbackConflicts({ ownership: "UNASSIGNED" })).toMatchObject({ rows: [{ attemptId }] });
+    expect(reviewer.assignBulkReferralRollbackFollowUp(assignment)).toEqual({
+      disposition: "ASSIGNED", replayed: false, assignmentId: assignment.idempotencyKey,
+    });
+    expect(reviewer.assignBulkReferralRollbackFollowUp(assignment)).toMatchObject({ disposition: "ASSIGNED", replayed: true });
+    expect(reviewer.assignBulkReferralRollbackFollowUp({ ...assignment, note: "Different request" }).disposition).toBe("KEY_CONFLICT");
+    expect(peer.bulkReferralRollbackConflicts({ ownership: "MINE", overdueOnly: true })).toMatchObject({ rows: [] });
+    moveTimeTo("2026-12-20T00:00:00Z");
+    expect(peer.bulkReferralRollbackConflicts({ ownership: "MINE", overdueOnly: true })).toMatchObject({
+      rows: [{ attemptId, assigneeId: "peer-reviewer-a", dueDate: "2026-12-19", overdue: true }],
+      totals: { overdueAttempts: 1 },
+    });
+    const exported = peer.exportReport("REFERRAL_ROLLBACK_CONFLICTS", { ownership: "MINE", overdueOnly: true });
+    if (exported.disposition !== "EXPORTED") throw new Error("Missing conflict export.");
+    expect(exported.receipt.rowCount).toBe(1);
+    expect(exported.csv).toContain('"peer-reviewer-a","2026-12-19","YES"');
+    expect(exported.csv).not.toContain(assignment.note);
+
+    const handoff = { ...assignment, assigneeId: "reviewer-a", idempotencyKey: crypto.randomUUID(), note: "Take over the review" };
+    expect(peer.assignBulkReferralRollbackFollowUp(handoff).disposition).toBe("ASSIGNMENT_CHANGED");
+    expect(peer.assignBulkReferralRollbackFollowUp({ ...handoff, expectedAssignmentId: assignment.idempotencyKey }))
+      .toMatchObject({ disposition: "ASSIGNED", replayed: false });
+    expect(peer.bulkReferralRollbackConflicts({ ownership: "MINE" })).toMatchObject({ rows: [] });
+    const completion = { batchId, attemptId, expectedAssignmentId: handoff.idempotencyKey, note: "Preserve the reviewed referral" };
+    expect(peer.recordBulkReferralRollbackFollowUp({ ...completion, expectedAssignmentId: assignment.idempotencyKey }).disposition)
+      .toBe("ASSIGNMENT_CHANGED");
+    expect(peer.recordBulkReferralRollbackFollowUp(completion).disposition).toBe("FOLLOW_UP_ASSIGNED_TO_OTHER_REVIEWER");
+    expect(reviewer.bulkReferralRollbackConflicts({ ownership: "MINE", overdueOnly: true })).toMatchObject({ rows: [{ attemptId }] });
+    const reschedule = {
+      ...handoff, expectedAssignmentId: handoff.idempotencyKey, idempotencyKey: crypto.randomUUID(),
+      dueDate: "2026-12-21", note: "Allow an extra day for review",
+    };
+    expect(reviewer.assignBulkReferralRollbackFollowUp(reschedule)).toMatchObject({ disposition: "ASSIGNED", replayed: false });
+    expect(reviewer.bulkReferralRollbackConflicts({ ownership: "MINE", overdueOnly: true })).toMatchObject({ rows: [] });
+    expect(reviewer.previewBulkReferralRollbackRetry(retry).disposition).toBe("FOLLOW_UP_REQUIRED");
+    expect(reviewer.recordBulkReferralRollbackFollowUp(completion).disposition).toBe("ASSIGNMENT_CHANGED");
+    const currentCompletion = { ...completion, expectedAssignmentId: reschedule.idempotencyKey };
+    expect(reviewer.recordBulkReferralRollbackFollowUp(currentCompletion)).toEqual({ disposition: "RECORDED", replayed: false });
+    expect(reviewer.recordBulkReferralRollbackFollowUp(currentCompletion)).toEqual({ disposition: "RECORDED", replayed: true });
+    expect(reviewer.assignBulkReferralRollbackFollowUp({ ...handoff, idempotencyKey: crypto.randomUUID() }).disposition)
+      .toBe("FOLLOW_UP_ALREADY_RECORDED");
+    expect(reviewer.bulkReferralRollbackConflicts({ status: "REVIEWED", ownership: "MINE" })).toMatchObject({
+      rows: [{ attemptId, assigneeId: "reviewer-a", reviewedBy: "reviewer-a", overdue: false }],
+    });
+    expect(reviewer.bulkReferralRoutingHistory()).toMatchObject([{ blockedRollbacks: [{
+      followUpAssignments: [
+        { id: assignment.idempotencyKey, previousAssignmentId: null, assigneeId: "peer-reviewer-a" },
+        { id: handoff.idempotencyKey, previousAssignmentId: assignment.idempotencyKey, assigneeId: "reviewer-a" },
+        { id: reschedule.idempotencyKey, previousAssignmentId: handoff.idempotencyKey, dueDate: "2026-12-21" },
+      ],
+      followUp: { assignmentId: reschedule.idempotencyKey, reviewerId: "reviewer-a" },
+    }] }]);
+    expect(reviewer.previewBulkReferralRollbackRetry(retry)).toMatchObject({ disposition: "READY", moves: [preview.moves[0]] });
+  });
+
 });

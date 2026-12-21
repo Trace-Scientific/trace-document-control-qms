@@ -121,6 +121,8 @@ Blocked confirmations record the reviewer, time, and affected referrals in batch
 
 The bulk referral rollback conflict queue opens with conflicts awaiting follow-up. Reviewers can include reviewed conflicts and filter by batch or blocker reason. Each row links the affected referral, blocked attempt, and any earlier attempt it retried. Age is measured in UTC calendar days and stops accumulating when follow-up is recorded. The CSV uses the same filters, omits notes, and creates an account-scoped export receipt.
 
+Reviewers can assign an open blocked attempt, including all its conflicts, to an eligible reviewer in the same sandbox account. An assignment includes a UTC due date. Handoffs and due-date changes append a dated history entry and require the current assignment ID. Exact resubmissions return the saved assignment. Once an owner is assigned, that reviewer must supply the current assignment ID to record follow-up. Unassigned attempts can still be reviewed directly by an account reviewer. The queue and its CSV show the owner and deadline and can narrow to the viewer's own, unassigned, or overdue work. A follow-up is overdue starting the UTC day after its due date. Completing follow-up closes the work item and leaves the existing rollback retry checks in force.
+
 Review evidence and balance updates are in memory. The rehearsal does not post to the commercial ledger, connect to QuickBooks, send notifications, or process payments.
 
 The test harness uses the payment and settlement input contracts and a synthetic checkout address. The test runner explicitly invokes the simulated job. The next integration milestone is an approved provider's hosted sandbox checkout, authenticated event handling, and test mandates.
