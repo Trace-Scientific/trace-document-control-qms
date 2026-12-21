@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { billingContactPurposeLabels, billingContactsInput, type BillingContact } from "@/lib/billing/client-contact-input";
+import { billingContactPurposeLabels, billingContactsInput, transferPrimaryBillingContact, type BillingContact } from "@/lib/billing/client-contact-input";
 
 type Data = { contacts: BillingContact[]; version: number };
 type ContactSubmission = { body: string; expectedVersion: number };
@@ -22,6 +22,8 @@ export function ClientBillingContacts() {
   const [savingContacts, setSavingContacts] = useState(false);
   const [reloading, setReloading] = useState(false);
   const [reload, setReload] = useState(0);
+  const [confirmReload, setConfirmReload] = useState(false);
+  const reloadPrompt = useRef<HTMLButtonElement>(null);
   const nextKey = useRef(0);
   const focusContact = useRef<string | null>(null);
   const saving = useRef(false);
@@ -40,6 +42,7 @@ export function ClientBillingContacts() {
       setDraft(savedDraft(value));
       setConflict(false);
       setPending(null);
+      setConfirmReload(false);
     }).catch(problem => { if (!controller.signal.aborted) setError(problem.message); })
       .finally(() => { if (!controller.signal.aborted) setReloading(false); });
     return () => controller.abort();
@@ -55,23 +58,48 @@ export function ClientBillingContacts() {
     focusContact.current = null;
   }, [draft]);
 
+  useEffect(() => {
+    if (confirmReload) reloadPrompt.current?.focus();
+  }, [confirmReload]);
+
   const contacts = draft.map(row => row.contact);
   const dirty = Boolean(data && JSON.stringify(data.contacts) !== JSON.stringify(contacts));
+  const primary = contacts.find(contact => contact.purpose === "PRIMARY");
+  const editingDisabled = editsLocked || confirmReload;
 
   function change(key: string, patch: Partial<BillingContact>) {
     setDraft(current => current.map(row => row.key === key ? { ...row, contact: { ...row.contact, ...patch } } : row));
     setNotice("");
+    setError("");
   }
 
   function addContact() {
     const key = "draft-" + nextKey.current++;
     focusContact.current = key;
-    setDraft(current => [...current, { key, contact: { name: "", email: "", phone: null, purpose: "INVOICE_COPY" } }]);
+    setDraft(current => [...current, { key, contact: { name: "", email: "", phone: null, purpose: current.length ? "INVOICE_COPY" : "PRIMARY" } }]);
     setNotice("");
   }
 
+  function makePrimary(index: number) {
+    const revised = transferPrimaryBillingContact(contacts, index);
+    if (!revised) {
+      setError("Switching the primary contact would duplicate an email and purpose. Review the recipients first.");
+      return;
+    }
+    setDraft(current => current.map((row, position) => ({ ...row, contact: revised[position] })));
+    setNotice("");
+    setError("");
+  }
+
+  function reloadContacts() {
+    setReloading(true);
+    setError("");
+    setNotice("");
+    setReload(value => value + 1);
+  }
+
   async function save() {
-    if (!data || busy || saving.current || pending || !dirty || conflict) return;
+    if (!data || editingDisabled || saving.current || pending || !dirty || conflict) return;
     const input = billingContactsInput.safeParse({ contacts, expectedVersion: data.version });
     if (!input.success) {
       const issue = input.error.issues[0];
@@ -134,19 +162,21 @@ export function ClientBillingContacts() {
     {pending && <p role="alert">The save could not be confirmed. Retry the same submission or reload contacts to check the saved version.</p>}
     {error && <p role="alert">{error}</p>}
     {notice && <p role="status">{notice}</p>}
+    {dirty && <p role="status">You have unsaved contact changes.</p>}
     {data ? <>
       {draft.length === 0 && <p>No billing contacts.</p>}
-      {draft.map(({ key, contact }) => <details key={key} id={`billing-contact-${key}`}
+      {draft.map(({ key, contact }, index) => <details key={key} id={`billing-contact-${key}`}
         name="billing-contact-editor" className="workspace-disclosure">
         <summary>{contact.name.trim() || "New contact"} · {billingContactPurposeLabels[contact.purpose]}{contact.email && <> · {contact.email}</>}</summary>
         <div className="workspace-disclosure-content">
-          <fieldset disabled={editsLocked} aria-label="Contact details">
+          <fieldset disabled={editingDisabled} aria-label="Contact details">
             <label>Name <input name="name" value={contact.name} maxLength={200} onChange={event => change(key, { name: event.target.value })} /></label>
             <label>Email <input name="email" type="email" value={contact.email} maxLength={254} onChange={event => change(key, { email: event.target.value })} /></label>
             <label>Phone <input name="phone" value={contact.phone ?? ""} maxLength={60} onChange={event => change(key, { phone: event.target.value || null })} /></label>
             <label>Purpose <select value={contact.purpose} onChange={event => change(key, { purpose: event.target.value as BillingContact["purpose"] })}>
-              {Object.entries(billingContactPurposeLabels).map(([purpose, label]) => <option key={purpose} value={purpose}>{label}</option>)}
+              {Object.entries(billingContactPurposeLabels).map(([purpose, label]) => <option key={purpose} value={purpose} disabled={purpose === "PRIMARY" && primary !== undefined && contact !== primary}>{label}</option>)}
             </select></label>
+            {primary && contact !== primary && <button type="button" onClick={() => makePrimary(index)}>Make primary</button>}
             <button type="button" onClick={() => {
               setDraft(current => current.filter(row => row.key !== key));
               setNotice("");
@@ -155,20 +185,23 @@ export function ClientBillingContacts() {
           </fieldset>
         </div>
       </details>)}
-      <button type="button" ref={addButton} disabled={editsLocked || draft.length >= 20} onClick={addContact}>Add contact</button>
+      <button type="button" ref={addButton} disabled={editingDisabled || draft.length >= 20} onClick={addContact}>Add contact</button>
       {pending
-        ? <button type="button" disabled={busy} onClick={() => void submit(pending)}>{savingContacts ? "Saving…" : "Retry same submission"}</button>
-        : <button type="button" disabled={busy || !dirty || conflict} onClick={() => void save()}>{savingContacts ? "Saving…" : "Save contacts"}</button>}
-      {dirty && !pending && <button type="button" disabled={busy} onClick={() => {
+        ? <button type="button" disabled={busy || confirmReload} onClick={() => void submit(pending)}>{savingContacts ? "Saving…" : "Retry same submission"}</button>
+        : <button type="button" disabled={editingDisabled || !dirty || conflict} onClick={() => void save()}>{savingContacts ? "Saving…" : "Save contacts"}</button>}
+      {dirty && !pending && <button type="button" disabled={editingDisabled} onClick={() => {
         setDraft(savedDraft(data)); setError(""); setNotice("");
       }}>Discard changes</button>}
     </> : !error && <p role="status">Loading contacts…</p>}
-    {(pending || conflict || (!data && (error || reloading))) && <button type="button" disabled={busy} onClick={() => {
-      if (dirty && !window.confirm("Replace the draft with the latest saved contacts?")) return;
-      setReloading(true);
-      setError("");
-      setNotice("");
-      setReload(value => value + 1);
+    {confirmReload ? <div>
+      <p>Replace your draft when the latest saved contacts load?</p>
+      <button type="button" ref={reloadPrompt} disabled={busy} onClick={reloadContacts}>
+        {reloading ? "Reloading…" : "Replace with saved contacts"}
+      </button>
+      <button type="button" disabled={busy} onClick={() => setConfirmReload(false)}>Keep current draft</button>
+    </div> : (data || error || reloading) && <button type="button" disabled={busy} onClick={() => {
+      if (dirty || pending) setConfirmReload(true);
+      else reloadContacts();
     }}>{reloading ? "Reloading…" : "Reload contacts"}</button>}
   </section>;
 }

@@ -18,9 +18,10 @@ const subscriptionLabels = {
   NONE: "Choose a plan in Subscriptions & entitlements",
 };
 
-export function PlatformCustomerOnboarding({ customerId, onOpenSubscriptions, actionsDisabled, onEditProfile, onProvision, onEnrollment, onActivate, activationLabel }: {
+export function PlatformCustomerOnboarding({ customerId, onOpenSubscriptions, onViewBillingContacts, actionsDisabled, onEditProfile, onProvision, onEnrollment, onActivate, activationLabel }: {
   customerId: string;
   onOpenSubscriptions?: () => void;
+  onViewBillingContacts?: () => void;
   actionsDisabled?: boolean;
   onEditProfile?: () => void;
   onProvision?: () => void;
@@ -86,7 +87,9 @@ export function PlatformCustomerOnboarding({ customerId, onOpenSubscriptions, ac
       <li><strong>Customer status</strong> · {progress.customerStatus.replaceAll("_", " ").toLowerCase()} {progress.administratorEnrollment==="COMPLETED"&&onActivate&&<button type="button" disabled={actionsDisabled} onClick={onActivate}>{activationLabel}</button>}</li>
       <li><strong>Laboratory sign-in</strong> · {progress.laboratorySignInRecorded ? "Recorded" : "Awaiting first sign-in"}</li>
       {progress.billingContactsRecorded !== null && <li><strong>Billing contacts</strong> · {progress.billingContactsRecorded
-        ? "Recorded" : "Add contacts in the customer Billing Center"}</li>}
+        ? "Recorded" : "Add contacts in the customer Billing Center"}
+        {onViewBillingContacts && <button type="button" disabled={actionsDisabled} onClick={onViewBillingContacts}>View billing contacts</button>}
+      </li>}
       <li><strong>Sites and departments</strong> · {progress.laboratoryActive === null
         ? "Link a laboratory to see its setup" : `${progress.activeSites} active sites, ${progress.activeDepartments} active departments`}</li>
     </ol>}

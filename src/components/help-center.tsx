@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import styles from "./help-center.module.css";
-import { billingSupportSubject } from "./client-billing-format";
+import { billingInvoiceLink, billingSupportSubject, invoicePaymentReference, type ClientInvoicePaymentSnapshot } from "./client-billing-format";
 import { ClientInvoiceDetail } from "./client-invoice-detail";
 import type { HelpSupportBillingInvoice } from "@/lib/platform/help-support-request";
 
@@ -43,7 +43,7 @@ export function HelpCenter() {
   const [submittedRequestId, setSubmittedRequestId] = useState<string | null>(null);
   const [supportSubject, setSupportSubject] = useState("");
   const [supportInvoiceId, setSupportInvoiceId] = useState<string | null>(null);
-  const [supportInvoice, setSupportInvoice] = useState<{ id: string; number: string } | null>(null);
+  const [supportInvoice, setSupportInvoice] = useState<(ClientInvoicePaymentSnapshot & { id: string }) | null>(null);
   const [supportInvoiceError, setSupportInvoiceError] = useState(false);
   const [supportSubmitting, setSupportSubmitting] = useState(false);
   const [pendingSubmission, setPendingSubmission] = useState<string | null>(null);
@@ -166,9 +166,9 @@ export function HelpCenter() {
     void fetch("/api/billing/invoices/" + encodeURIComponent(supportInvoiceId), { cache: "no-store", signal: controller.signal })
       .then(async response => {
         if (!response.ok) throw new Error("Invoice unavailable");
-        const payload = await response.json() as { data?: { id: string; invoiceNumber: string } };
+        const payload = await response.json() as { data?: ClientInvoicePaymentSnapshot & { id: string } };
         if (payload.data?.id !== supportInvoiceId || !payload.data.invoiceNumber) throw new Error("Invoice unavailable");
-        if (!controller.signal.aborted) setSupportInvoice({ id: payload.data.id, number: payload.data.invoiceNumber });
+        if (!controller.signal.aborted) setSupportInvoice(payload.data);
       })
       .catch(() => { if (!controller.signal.aborted) setSupportInvoiceError(true); });
     return () => controller.abort();
@@ -259,6 +259,7 @@ export function HelpCenter() {
     setManual(payload.data);
   }
 
+  const supportPayment = supportInvoice ? invoicePaymentReference(supportInvoice) : null;
   return (
     <main className={styles.shell}>
       <header className={styles.header}>
@@ -358,7 +359,12 @@ export function HelpCenter() {
           <p className={styles.muted}>Describe the problem without including passwords, credentials, patient information, controlled document content, or other regulated record data.</p>
           {pageContext === "billing" && <p className={styles.muted}>Keep card and bank details out of the request.</p>}
           {supportInvoiceId !== null && <div className={styles.notice}>
-            {supportInvoice ? <p>Invoice {supportInvoice.number} will be included.</p>
+            {supportInvoice ? <>
+              <p>Invoice {supportInvoice.invoiceNumber} will be included.
+                {" "}<a href={billingInvoiceLink(supportInvoice.id)} target="_blank" rel="noopener">Open invoice in Billing Center (new tab)</a>
+              </p>
+              {supportPayment && <p>Balance due {supportPayment.balance} · Due {supportPayment.due} UTC</p>}
+            </>
               : supportInvoiceError ? <p role="alert">This invoice reference is unavailable.</p> : <p role="status">Checking invoice reference…</p>}
             <button className={styles.tab} type="button" disabled={supportSubmitting || pendingSubmission !== null} onClick={() => {
               clearBillingSupportContext();

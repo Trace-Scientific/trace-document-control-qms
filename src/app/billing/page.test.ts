@@ -1,0 +1,56 @@
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import BillingPage from "./page";
+
+const { getCookie, getPermissions } = vi.hoisted(() => ({
+  getCookie: vi.fn(),
+  getPermissions: vi.fn(),
+}));
+vi.mock("next/headers", () => ({ cookies: async () => ({ get: getCookie }) }));
+vi.mock("next/navigation", () => ({
+  redirect: (path: string) => { throw new Error(`Redirect to ${path}`); },
+}));
+vi.mock("@/lib/billing/client-authorization", () => ({
+  getClientBillingPermissions: getPermissions,
+  ClientBillingAccessDenied: class extends Error {},
+}));
+vi.mock("@/components/client-billing-center", () => ({
+  ClientBillingCenter: ({ linkedInvoiceId }: { linkedInvoiceId?: string }) =>
+    React.createElement("section", { "data-linked-invoice": linkedInvoiceId }),
+}));
+
+const invoiceId = "b11d8713-5f75-4d98-a510-01b0d0547974";
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  vi.stubGlobal("React", React);
+  getCookie.mockReturnValue({ value: "test-billing-session" });
+  getPermissions.mockResolvedValue(["billing.read"]);
+});
+afterEach(() => vi.unstubAllGlobals());
+
+async function renderInvoiceLink(invoice: string | string[]) {
+  return renderToStaticMarkup(await BillingPage({ searchParams: Promise.resolve({ invoice }) }));
+}
+
+it("passes a validated and normalized invoice ID to Billing Center", async () => {
+  expect(await renderInvoiceLink(invoiceId.toUpperCase())).toContain(`data-linked-invoice="${invoiceId}"`);
+});
+
+it.each([["invalid"], [[invoiceId, invoiceId]]])("rejects an ambiguous or malformed invoice link", async (invoice) => {
+  const markup = await renderInvoiceLink(invoice);
+  expect(markup).toContain("This invoice link is invalid.");
+  expect(markup).not.toContain("data-linked-invoice");
+});
+
+it("does not pass invoice navigation to a contact-only session", async () => {
+  getPermissions.mockResolvedValue(["billing.contacts.manage"]);
+  expect(await renderInvoiceLink(invoiceId)).not.toContain("data-linked-invoice");
+});
+
+it("requires sign-in to open a billing invoice link", async () => {
+  getCookie.mockReturnValue(undefined);
+  await expect(renderInvoiceLink(invoiceId)).rejects.toThrow("Redirect to /login");
+  expect(getPermissions).not.toHaveBeenCalled();
+});

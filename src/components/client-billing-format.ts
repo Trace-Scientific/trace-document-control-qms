@@ -1,10 +1,19 @@
 import { invoiceDueWindowDays } from "@/lib/billing/client-aging-buckets";
+import type { ClientInvoiceHistoryRow } from "@/lib/billing/client-history";
+import { formatReceivablesAmount } from "@/lib/platform/receivables-aging";
 
 const billingSupportSubjects = {
   "invoice-question": "Question about an invoice",
   "payment-instructions": "Request for payment instructions",
+  "automatic-payments": "Question about automatic payments",
+  "subscription-capacity": "Question about subscription capacity",
+  "subscription-renewal": "Question about subscription renewal",
 } as const;
 type BillingSupportTopic = keyof typeof billingSupportSubjects;
+
+export function billingInvoiceLink(invoiceId: string) {
+  return "/billing?" + new URLSearchParams({ invoice: invoiceId });
+}
 
 export function billingSupportLink(topic: BillingSupportTopic, invoiceId?: string) {
   return "/help?" + new URLSearchParams({
@@ -13,9 +22,23 @@ export function billingSupportLink(topic: BillingSupportTopic, invoiceId?: strin
 }
 
 export function billingSupportSubject(topic: string | null, invoiceId: string | null) {
-  if (topic === "invoice-question" && invoiceId) return billingSupportSubjects[topic];
-  if (topic === "payment-instructions") return billingSupportSubjects[topic];
-  return "";
+  if (!topic || !Object.hasOwn(billingSupportSubjects, topic) || (topic === "invoice-question" && !invoiceId)) return "";
+  return billingSupportSubjects[topic as BillingSupportTopic];
+}
+
+export type ClientInvoicePaymentSnapshot = Pick<ClientInvoiceHistoryRow, "invoiceNumber" | "currency" | "remainingCents" | "status"> & {
+  dueAt: string;
+};
+
+export function invoicePaymentReference(invoice: ClientInvoicePaymentSnapshot) {
+  if (invoice.status !== "ISSUED" || !/^[0-9]+$/.test(invoice.remainingCents) || BigInt(invoice.remainingCents) === 0n) return null;
+  const balance = `${invoice.currency} ${formatReceivablesAmount(invoice.remainingCents)}`;
+  const due = date(invoice.dueAt);
+  return {
+    balance,
+    due,
+    text: `Invoice: ${invoice.invoiceNumber}\nBalance due: ${balance}\nDue date (UTC): ${due}`,
+  };
 }
 
 export const invoiceStatuses = [

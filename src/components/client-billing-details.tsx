@@ -1,12 +1,17 @@
 "use client";
 import {useEffect,useState} from "react";
+import type { getClientPaymentAvailability } from "@/lib/billing/client-payment";
+import { formatReceivablesAmount } from "@/lib/platform/receivables-aging";
 import { billingSupportLink } from "./client-billing-format";
 import type { EffectiveCustomerModule } from "@/lib/platform/customer-module-entitlements";
 import {capacityWarning,renewalWarning} from "@/lib/billing/capacity-warning";
 type Subscription={planName:string;status:string;startsAt:string;endsAt:string|null;cadence:string|null;currency:string|null;baseAmountCents:number|null;includedFullUsers:number|null;includedLimitedUsers:number|null;storageAllowanceGb:number|null;nextScheduledBillingDate:string|null;renewalDate:string|null;renewalDateSource:string|null;contractedModules:{key:string;name:string}[]};
 type Amendment={id:string;currentAllowance:number;requestedAllowance:number;currentRecurringCents:number;revisedRecurringCents:number;currency:string;cadence:string;effectiveAt:string;activatedAt:string|null;cancelledAt:string|null};
 type SubscriptionView={amendments:Amendment[];subscription:Subscription|null;usage:{recordedStorageBytes:string;activeUsers:number;occupiedFullUsers:number;occupiedLimitedUsers:number;fullUsers:number;limitedUsers:number;nonBillableUsers:number;unclassifiedUsers:number;activeSites:number;siteCapacity:number|null};effectiveModules:Pick<EffectiveCustomerModule,"key"|"name"|"entitled"|"source">[];availability:string;observedAt:string};
-type PaymentView={onlinePaymentsAvailable:boolean;autopayAvailable:boolean;autopayEnabled:boolean};
+type PaymentSnapshot = Awaited<ReturnType<typeof getClientPaymentAvailability>>;
+type PaymentView = Omit<PaymentSnapshot, "invoice"> & {
+  invoice: (Omit<NonNullable<PaymentSnapshot["invoice"]>, "dueAt"> & { dueAt: string }) | null;
+};
 function useBillingData<T>(path:string){
  const [data,setData]=useState<T|null>(null);const [error,setError]=useState("");
  const [revision,setRevision]=useState(0);
@@ -42,6 +47,8 @@ export function ClientSubscriptionPanel() {
   const effectiveByKey = new Map(effectiveModules.map(module => [module.key, module]));
   const modulesByKey = new Map([...contractedByKey, ...effectiveByKey]);
   const modules = [...modulesByKey.values()].sort((first, second) => first.name.localeCompare(second.name));
+  const snapshotDownload = "/api/billing/download?kind=subscription";
+  const pendingAmendments = amendments.filter(amendment => !amendment.activatedAt && !amendment.cancelledAt).length;
   const renewal = renewalWarning(subscription?.renewalDate ?? null, data.observedAt);
   const capacity = [
     { label: "Full-user seats", used: usage.occupiedFullUsers, allowance: subscription?.includedFullUsers ?? null },
@@ -52,19 +59,20 @@ export function ClientSubscriptionPanel() {
   return <section>
     <h2>Subscription and capacity</h2>
     <button type="button" onClick={refresh}>Refresh subscription</button>
-    <p>Observed {new Date(data.observedAt).toLocaleString()}</p>
+    <p>Observed <time dateTime={data.observedAt}>{new Date(data.observedAt).toLocaleString(undefined, { timeZone: "UTC" })} UTC</time>.</p>
     {subscription ? <>
       <h3>{subscription.planName}</h3>
       <dl>
         <div><dt>Status</dt><dd>{subscription.status === "ACTIVE" ? "Active" : subscription.status === "SUSPENDED" ? "Suspended" : subscription.status}</dd></div>
-        <div><dt>Next scheduled billing</dt><dd>{date(subscription.nextScheduledBillingDate)}</dd></div>
-        <div><dt>Renewal date</dt><dd>{date(subscription.renewalDate)}
+        <div><dt>Next scheduled billing (UTC)</dt><dd>{date(subscription.nextScheduledBillingDate)}</dd></div>
+        <div><dt>Renewal date (UTC)</dt><dd>{date(subscription.renewalDate)}
           {subscription.renewalDateSource === "CUSTOMER_ACCOUNT" && " (account date)"}
           {subscription.renewalDateSource === "SUCCESSOR_CONTRACT" && " (successor contract)"}
         </dd></div>
       </dl>
       {renewal === "DUE_SOON" && <p role="status">Recorded renewal date is within 30 days.</p>}
       {renewal === "PAST" && <p role="status">Recorded renewal date has passed. Review contract status.</p>}
+      <p><a href={billingSupportLink("subscription-renewal")}>Ask about renewal</a></p>
     </> : <p>{data.availability === "AMBIGUOUS" ? "Contract information requires review." : "No current contract recorded."}</p>}
     <div className="table-wrap">
       <table>
@@ -82,6 +90,15 @@ export function ClientSubscriptionPanel() {
       </table>
     </div>
     {usage.unclassifiedUsers > 0 && <p role="status">Unclassified users count toward full-user capacity until classified.</p>}
+    <p><a href={billingSupportLink("subscription-capacity")}>Ask about capacity</a></p>
+    <details className="workspace-disclosure">
+      <summary>Download subscription and capacity snapshot</summary>
+      <div className="workspace-disclosure-content">
+        <p>Downloads use the contract and usage recorded at download time.</p>
+        <p><a href={snapshotDownload}>CSV</a> · <a href={snapshotDownload + "&format=print"}>Print</a> ·
+          {" "}<a href={snapshotDownload + "&format=pdf"}>PDF</a></p>
+      </div>
+    </details>
 
     {subscription && <details className="workspace-disclosure">
       <summary>Contract terms</summary>
@@ -133,7 +150,7 @@ export function ClientSubscriptionPanel() {
       </div>
     </details>
     {amendments.length > 0 && <details className="workspace-disclosure">
-      <summary>Approved amendments ({amendments.length})</summary>
+      <summary>Approved amendments ({amendments.length}){pendingAmendments > 0 && ` · ${pendingAmendments} awaiting activation`}</summary>
       <div className="workspace-disclosure-content">
         <p>Capacity and recurring charges change on activation.</p>
         <div className="table-wrap"><table>
@@ -152,19 +169,37 @@ export function ClientSubscriptionPanel() {
   </section>;
 }
 
-export function ClientPaymentPanel({ embedded = false }: { embedded?: boolean }) {
-  const { data, error, refresh } = useBillingData<PaymentView>("/api/billing/payment");
-  const content = error ? <p role="alert">{error}</p> : !data ? <p role="status">Loading payment settings…</p> :
-    !data.onlinePaymentsAvailable && !data.autopayAvailable && !data.autopayEnabled
-      ? <>
-        <p>Online payments and automatic payments are currently unavailable.</p>
-        <p><a href={billingSupportLink("payment-instructions")}>Ask for payment instructions</a></p>
-      </>
-      : <dl>
-        <div><dt>Online payments</dt><dd>{data.onlinePaymentsAvailable ? "Available" : "Unavailable"}</dd></div>
-        <div><dt>Automatic payments</dt><dd>{data.autopayEnabled ? "Enabled" :
-          data.autopayAvailable ? "Not enrolled" : "Unavailable"}</dd></div>
-      </dl>;
-  const settings = <>{content}<button type="button" disabled={!data&&!error} onClick={refresh}>Refresh payment settings</button></>;
+export function ClientPaymentPanel({ embedded = false, invoiceId, onViewOutstanding }: {
+  embedded?: boolean;
+  invoiceId?: string;
+  onViewOutstanding?: (origin: HTMLButtonElement) => void;
+}) {
+  const endpoint = "/api/billing/payment" + (invoiceId ? "?" + new URLSearchParams({ invoiceId }) : "");
+  const { data, error, refresh } = useBillingData<PaymentView>(endpoint);
+  const invoice = data?.invoice;
+  const content = error ? <p role="alert">{error}</p> : !data ? <p role="status">Loading payment settings…</p> : <>
+    {invoice && <dl>
+      <div><dt>Invoice</dt><dd>{invoice.invoiceNumber}</dd></div>
+      <div><dt>Current balance due</dt><dd>{invoice.currency} {formatReceivablesAmount(invoice.remainingCents)}</dd></div>
+      <div><dt>Due date (UTC)</dt><dd>{date(invoice.dueAt)}</dd></div>
+    </dl>}
+    {invoice?.state === "VOIDED" && <p role="status">This invoice was voided.</p>}
+    {invoice?.state === "NO_BALANCE" && <p role="status">This invoice has no balance due.</p>}
+    <dl>
+      <div><dt>Online payments</dt><dd>{data.onlinePaymentsAvailable ? "Available" : "Unavailable"}</dd></div>
+      <div><dt>Automatic payments</dt><dd>{data.autopayEnabled ? "Enabled" :
+        data.autopayAvailable ? "Not enrolled" : "Unavailable"}</dd></div>
+      <div><dt>Saved payment methods</dt><dd>{data.paymentMethods.length || "None"}</dd></div>
+    </dl>
+    {data.reason === "PAYMENT_PROVIDER_NOT_ACTIVATED" && <p>Online checkout and automatic payment enrollment are unavailable until a payment provider is activated.</p>}
+    {!data.onlinePaymentsAvailable && (!invoiceId || invoice?.state === "BALANCE_DUE") &&
+      <p><a href={billingSupportLink("payment-instructions", invoice?.id)}>Ask for payment instructions</a></p>}
+    <p><a href={billingSupportLink("automatic-payments")}>Ask about automatic payments</a></p>
+  </>;
+  const settings = <>
+    {content}
+    {onViewOutstanding && <button type="button" onClick={event => onViewOutstanding(event.currentTarget)}>View outstanding invoices</button>}
+    <button type="button" disabled={!data && !error} onClick={refresh}>{error ? "Retry payment settings" : "Refresh payment settings"}</button>
+  </>;
   return embedded ? settings : <section><h2>Payment settings</h2>{settings}</section>;
 }
