@@ -682,3 +682,137 @@ describe("sandbox partial refund review", () => {
     expect(reviewer.queue(invoiceA)?.invoice.remainingCents).toBe(14520);
   });
 });
+
+describe("sandbox payment disputes", () => {
+  function disputeFixture() {
+    const { a, sandbox, moveTimeTo } = fixtures();
+    const checkout = a.openCheckout({ invoiceId: invoiceA, idempotencyKey: firstKey });
+    const reviewer = sandbox.forReviewer("reviewer-a");
+    const payment = {
+      providerAccountId: "synthetic:customer-a", providerPaymentId: checkout.providerSessionId,
+      requestId: firstKey, amountCents: 14520, currency: "USD",
+    };
+    const dispute = {
+      ...payment, providerDisputeId: "dispute-1", providerEventId: "dispute-open", amountCents: 4000, status: "OPEN",
+    };
+    const settle = () => {
+      sandbox.receiveSettlement({ ...payment, providerEventId: "settled", status: "SETTLED" });
+      return reviewer.resolve({
+        invoiceId: invoiceA, providerPaymentId: payment.providerPaymentId, providerEventId: "settled",
+        expectedInvoiceRevision: 0, decision: "APPLY_SETTLEMENT", rationale: "Matched settlement", idempotencyKey: firstKey,
+      });
+    };
+    const decision = {
+      invoiceId: invoiceA, providerPaymentId: payment.providerPaymentId, providerEventId: "dispute-closed",
+      expectedInvoiceRevision: 1, decision: "RECORD_DISPUTE_OUTCOME", rationale: "Matched dispute outcome", idempotencyKey: secondKey,
+    };
+    return { a, sandbox, reviewer, payment, dispute, settle, decision, moveTimeTo };
+  }
+
+  it("holds collection while open and requires scoped, independent review to close a win", () => {
+    const { a, sandbox, reviewer, dispute, settle, decision } = disputeFixture();
+    settle();
+    expect(sandbox.receiveDispute(dispute)).toEqual({ disposition: "DISPUTE_REVIEW_REQUIRED", replayed: false });
+    expect(sandbox.receiveDispute(dispute)).toEqual({ disposition: "DISPUTE_REVIEW_REQUIRED", replayed: true });
+    expect(reviewer.resolve({ ...decision, providerEventId: dispute.providerEventId }).disposition).toBe("FOLLOW_UP_REQUIRED");
+    expect(() => a.openCheckout({ invoiceId: invoiceA, idempotencyKey: thirdKey })).toThrow("requires review");
+    const won = { ...dispute, status: "WON", providerEventId: decision.providerEventId };
+    expect(sandbox.receiveDispute(won)).toMatchObject({ disposition: "DISPUTE_REVIEW_REQUIRED" });
+    expect(() => sandbox.forReviewer("peer-a")).toThrow("review required");
+    expect(sandbox.forReviewer("reviewer-b").resolve(decision).disposition).toBe("INVOICE_UNAVAILABLE");
+    expect(sandbox.forReviewer("payer-a").resolve(decision).disposition).toBe("INDEPENDENT_REVIEW_REQUIRED");
+    expect(reviewer.resolve(decision)).toMatchObject({
+      disposition: "RECORDED", record: { previousBalanceCents: 0, remainingBalanceCents: 0, event: { status: "WON" } },
+    });
+    expect(sandbox.receiveDispute({ ...won, providerEventId: "won-retry" })).toMatchObject({ disposition: "ALREADY_RECEIVED" });
+    expect(reviewer.queue(invoiceA)).toMatchObject({ invoice: { remainingCents: 0, revision: 1 }, open: [] });
+  });
+
+  it("restores a lost dispute amount once and uses the restored balance for a fresh checkout", () => {
+    const { a, sandbox, reviewer, dispute, settle, decision } = disputeFixture();
+    settle();
+    const lost = { ...dispute, status: "LOST", providerEventId: decision.providerEventId };
+    expect(sandbox.receiveDispute(lost).disposition).toBe("DISPUTE_REVIEW_REQUIRED");
+    expect(sandbox.receiveDispute(dispute).disposition).toBe("OUT_OF_ORDER");
+    expect(reviewer.resolve({ ...decision, expectedInvoiceRevision: 0 }).disposition).toBe("REVIEW_CHANGED");
+    expect(reviewer.resolve(decision)).toMatchObject({
+      disposition: "RECORDED", replayed: false, record: { remainingBalanceCents: 4000 },
+    });
+    expect(reviewer.resolve(decision)).toMatchObject({ disposition: "RECORDED", replayed: true });
+    expect(sandbox.receiveDispute(lost)).toMatchObject({ replayed: true });
+    expect(reviewer.queue(invoiceA)).toMatchObject({ invoice: { remainingCents: 4000 }, open: [] });
+    const checkout = a.openCheckout({ invoiceId: invoiceA, idempotencyKey: thirdKey });
+    expect(a.simulateCheckoutOutcome({ sessionId: checkout.providerSessionId, status: "PENDING" })).toMatchObject({ amountCents: 4000 });
+  });
+
+  it("links dispute evidence to the original payment and quarantines conflicting identifiers and outcomes", () => {
+    const { sandbox, reviewer, dispute, settle, decision } = disputeFixture();
+    settle();
+    expect(sandbox.receiveDispute({ ...dispute, status: "PENDING" })).toMatchObject({ reason: "MALFORMED_EVENT" });
+    expect(sandbox.receiveDispute({ ...dispute, providerAccountId: "synthetic:customer-b" })).toMatchObject({ reason: "PAYMENT_MISMATCH" });
+    expect(sandbox.receiveDispute({ ...dispute, providerEventId: "wrong-request", requestId: thirdKey })).toMatchObject({ reason: "PAYMENT_MISMATCH" });
+    expect(sandbox.receiveDispute({ ...dispute, providerEventId: "wrong-currency", currency: "CAD" })).toMatchObject({ reason: "PAYMENT_MISMATCH" });
+    expect(sandbox.receiveDispute({ ...dispute, providerEventId: "settled" })).toMatchObject({ reason: "EVENT_ID_CONFLICT" });
+    sandbox.receiveDispute(dispute);
+    expect(sandbox.receiveDispute({ ...dispute, amountCents: 50 })).toMatchObject({ reason: "EVENT_ID_CONFLICT" });
+    expect(sandbox.receiveDispute({ ...dispute, providerEventId: "different-amount", amountCents: 50 })).toMatchObject({ reason: "DISPUTE_ID_CONFLICT" });
+    sandbox.receiveDispute({ ...dispute, providerEventId: decision.providerEventId, status: "LOST" });
+    expect(sandbox.receiveDispute({ ...dispute, providerEventId: "contradiction", status: "WON" })).toMatchObject({ reason: "DISPUTE_STATUS_CONFLICT" });
+    expect(reviewer.resolve(decision).disposition).toBe("FOLLOW_UP_REQUIRED");
+    expect(reviewer.queue(invoiceA)).toMatchObject({ invoice: { remainingCents: 0 }, open: [{ conflicting: true }] });
+  });
+
+  it("keeps an already recorded balance and opens a new hold for a contradictory late outcome", () => {
+    const { a, sandbox, reviewer, dispute, settle, decision } = disputeFixture();
+    settle();
+    sandbox.receiveDispute({ ...dispute, status: "LOST", providerEventId: decision.providerEventId });
+    expect(reviewer.resolve(decision).disposition).toBe("RECORDED");
+    expect(sandbox.receiveDispute({ ...dispute, status: "WON", providerEventId: "late-win" }))
+      .toMatchObject({ reason: "DISPUTE_STATUS_CONFLICT" });
+    expect(reviewer.queue(invoiceA)).toMatchObject({ invoice: { remainingCents: 4000 }, open: [{ conflicting: true }] });
+    expect(() => a.openCheckout({ invoiceId: invoiceA, idempotencyKey: thirdKey })).toThrow("requires review");
+  });
+
+  it("shares the restoration cap with refunds and restores only the residual on full reversal", () => {
+    const { sandbox, reviewer, payment, dispute, settle, decision } = disputeFixture();
+    settle();
+    sandbox.receiveRefund({
+      ...payment, providerEventId: "refund", providerRefundId: "refund-1", amountCents: 3000, status: "REFUNDED",
+    });
+    expect(reviewer.resolve({
+      ...decision, decision: "RECORD_REFUND", providerEventId: "refund",
+    })).toMatchObject({ disposition: "RECORDED", record: { remainingBalanceCents: 3000 } });
+    sandbox.receiveDispute({ ...dispute, status: "LOST", providerEventId: decision.providerEventId });
+    sandbox.receiveSettlement({ ...payment, providerEventId: "reversed", status: "REVERSED" });
+    const reversal = {
+      ...decision, decision: "RECORD_REVERSAL", providerEventId: "reversed", expectedInvoiceRevision: 2, idempotencyKey: crypto.randomUUID(),
+    };
+    expect(reviewer.resolve(reversal).disposition).toBe("FOLLOW_UP_REQUIRED");
+    expect(reviewer.resolve({ ...decision, expectedInvoiceRevision: 2, idempotencyKey: thirdKey })).toMatchObject({
+      disposition: "RECORDED", record: { remainingBalanceCents: 7000 },
+    });
+    expect(reviewer.resolve({ ...reversal, expectedInvoiceRevision: 3 })).toMatchObject({
+      disposition: "RECORDED", record: { previousBalanceCents: 7000, remainingBalanceCents: 14520 },
+    });
+  });
+
+  it("holds losses above the net amount applied after a refund and blocks scheduled collection", () => {
+    const { a, sandbox, reviewer, payment, dispute, settle, decision, moveTimeTo } = disputeFixture();
+    settle();
+    a.acceptAutopayConsent({ expectedVersion: 0, consentVersion: policy, accepted: true, idempotencyKey: firstKey });
+    sandbox.receiveMandate({
+      customerAccountId: "customer-a", providerAccountId: "synthetic:customer-a", providerMandateId: "dispute-mandate",
+      acceptanceVersion: 1, status: "ACTIVE",
+    });
+    sandbox.updateInvoice(invoiceA, { dueDate: "2026-12-20" });
+    moveTimeTo("2026-12-20T00:00:00Z");
+    sandbox.receiveRefund({ ...payment, providerEventId: "refund", providerRefundId: "refund-1", amountCents: 12000, status: "REFUNDED" });
+    expect(reviewer.resolve({
+      ...decision, decision: "RECORD_REFUND", providerEventId: "refund", expectedInvoiceRevision: 2,
+    })).toMatchObject({ disposition: "RECORDED", record: { remainingBalanceCents: 12000 } });
+    sandbox.receiveDispute({ ...dispute, status: "LOST", providerEventId: decision.providerEventId });
+    expect(reviewer.resolve({ ...decision, expectedInvoiceRevision: 3, idempotencyKey: thirdKey }).disposition).toBe("FOLLOW_UP_REQUIRED");
+    expect(reviewer.queue(invoiceA)?.invoice.remainingCents).toBe(12000);
+    expect(sandbox.runScheduledAutopay({ invoiceId: invoiceA, customerAccountId: "customer-a" }).disposition).toBe("INVOICE_IN_REVIEW");
+  });
+});
