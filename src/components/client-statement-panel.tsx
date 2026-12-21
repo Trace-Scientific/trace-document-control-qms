@@ -10,6 +10,10 @@ type Statement = Omit<StatementResult, "transactions"> & {
   transactions: (Omit<Transaction, "effectiveAt" | "recordedAt"> & { effectiveAt: string; recordedAt: string })[];
 };
 type StatementRequest = { start: string; end: string; currency: string | null; page: number };
+type StatementResponse = {
+  request: StatementRequest;
+  revision: number;
+} & ({ statement: Statement; error?: never } | { statement?: never; error: string });
 const transactionLabels: Record<string, string> = {
   INVOICE_ISSUED: "Invoice issued", INVOICE_VOIDED: "Invoice voided", PAYMENT: "Payment",
   PAYMENT_REVERSAL: "Payment reversal", CREDIT: "Credit", CREDIT_REVERSAL: "Credit reversal",
@@ -26,10 +30,10 @@ function decimal(cents: string) {
 
 type InvoiceOpener = (invoiceId: string, invoiceNumber: string, origin: HTMLButtonElement) => void;
 type StatementPanelProps =
-  | { currencies: readonly string[]; onOpenInvoice: InvoiceOpener; customerAccountId?: never }
-  | { customerAccountId: string; currencies?: never; onOpenInvoice?: InvoiceOpener };
+  | { currencies: readonly string[]; onOpenInvoice: InvoiceOpener; customerAccountId?: never; ledgerRevision?: never }
+  | { customerAccountId: string; currencies?: never; onOpenInvoice?: InvoiceOpener; ledgerRevision?: number };
 
-export function ClientStatementPanel({ currencies, onOpenInvoice, customerAccountId }: StatementPanelProps) {
+export function ClientStatementPanel({ currencies, onOpenInvoice, customerAccountId, ledgerRevision = 0 }: StatementPanelProps) {
   const platformEndpoint = customerAccountId
     ? "/api/platform/customers/" + encodeURIComponent(customerAccountId) + "/billing-statement" : "";
   const [platformCurrencies, setPlatformCurrencies] = useState<string[]>([]);
@@ -39,12 +43,15 @@ export function ClientStatementPanel({ currencies, onOpenInvoice, customerAccoun
   const [customStart, setCustomStart] = useState("");
   const [customEnd, setCustomEnd] = useState("");
   const [request, setRequest] = useState<StatementRequest | null>(null);
-  const [statement, setStatement] = useState<Statement | null>(null);
-  const [error, setError] = useState("");
+  const [response, setResponse] = useState<StatementResponse | null>(null);
   const [dateError, setDateError] = useState("");
   const resultHeading = useRef<HTMLHeadingElement>(null);
   const focusResult = useRef(false);
-  const pending = Boolean(request && !statement && !error);
+  const currentResponse = response?.request === request ? response : null;
+  const statement = currentResponse?.statement;
+  const settled = currentResponse?.revision === ledgerRevision;
+  const error = settled ? currentResponse?.error : undefined;
+  const pending = Boolean(request && !settled);
   const now = new Date();
   const today = now.toISOString().slice(0, 10);
   const { start, end } = period === "custom"
@@ -66,13 +73,17 @@ export function ClientStatementPanel({ currencies, onOpenInvoice, customerAccoun
               response.status === 404 ? "Customer account not found." : "Unable to load the statement.");
         const { data, currencies } = await response.json() as { data: Statement; currencies?: string[] };
         if (!controller.signal.aborted) {
-          setStatement(data);
+          setResponse({ request, revision: ledgerRevision, statement: data });
           if (currencies) setPlatformCurrencies(currencies);
         }
       })
-      .catch(problem => { if (!controller.signal.aborted) setError(problem.message); });
+      .catch(problem => {
+        if (!controller.signal.aborted) {
+          setResponse({ request, revision: ledgerRevision, error: problem.message });
+        }
+      });
     return () => controller.abort();
-  }, [request, platformEndpoint]);
+  }, [request, platformEndpoint, ledgerRevision]);
 
   useEffect(() => {
     if (!statement || !focusResult.current) return;
@@ -81,14 +92,13 @@ export function ClientStatementPanel({ currencies, onOpenInvoice, customerAccoun
   }, [statement]);
 
   function load(next: StatementRequest) {
-    setStatement(null);
-    setError("");
     setRequest(next);
   }
 
   function preview(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (pending) return;
+    if (pending && !statement) return;
+    focusResult.current = false;
     if (!validRange) {
       setDateError("Select a date range of up to 366 days, ending today or earlier.");
       return;
@@ -129,13 +139,17 @@ export function ClientStatementPanel({ currencies, onOpenInvoice, customerAccoun
         {currency && !availableCurrencies.includes(currency) && <option value={currency}>{currency}</option>}
         {availableCurrencies.map(code => <option key={code} value={code}>{code}</option>)}
       </select></label>}
-      <button type="submit" disabled={pending}>View statement</button>
+      <button type="submit" disabled={pending && !statement}>View statement</button>
     </form>
     {dateError && <p role="alert">{dateError}</p>}
-    {pending && <p role="status">Loading statement…</p>}
+    {pending && <p role="status">{statement ? "Refreshing statement balances…" : "Loading statement…"}</p>}
     {error && <p role="alert">{error}</p>}
     {error && request && <button type="button" onClick={() => load({ ...request })}>Retry statement</button>}
     {statement && <>
+      {platformEndpoint && <button type="button" disabled={pending} onClick={() => {
+        focusResult.current = true;
+        load({ start: statement.start, end: statement.end, currency: statement.currency, page: statement.page });
+      }}>Refresh statement</button>}
       <h3 tabIndex={-1} ref={resultHeading}>Statement for {statement.start} to {statement.end} (UTC){statement.currency && ` · ${statement.currency}`}</h3>
       {statement.currencyTotals.length > 0 && <div className="table-wrap">
         <table>
@@ -182,13 +196,13 @@ export function ClientStatementPanel({ currencies, onOpenInvoice, customerAccoun
           })}</tbody>
         </table></div>}
       {(statement.page > 1 || statement.hasMore) && <nav aria-label="Statement pages">
-        <button type="button" disabled={statement.page === 1}
+        <button type="button" disabled={pending || statement.page === 1}
           onClick={() => {
             focusResult.current = true;
             load({ start: statement.start, end: statement.end, currency: statement.currency, page: statement.page - 1 });
           }}>Previous</button>
         <p>Page {statement.page}</p>
-        <button type="button" disabled={!statement.hasMore || statement.page >= 100}
+        <button type="button" disabled={pending || !statement.hasMore || statement.page >= 100}
           onClick={() => {
             focusResult.current = true;
             load({ start: statement.start, end: statement.end, currency: statement.currency, page: statement.page + 1 });
