@@ -1,0 +1,88 @@
+import { NextRequest } from "next/server";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ClientBillingAccessDenied } from "@/lib/billing/client-authorization";
+import { GET } from "./route";
+
+const { scope, readSnapshot, audit } = vi.hoisted(() => ({
+  scope: vi.fn(),
+  readSnapshot: vi.fn(),
+  audit: vi.fn(),
+}));
+vi.mock("@/lib/billing/client-authorization", () => ({
+  withClientBillingScope: scope,
+  ClientBillingAccessDenied: class extends Error {},
+}));
+vi.mock("@/lib/billing/client-subscription", () => ({ readClientSubscription: readSnapshot }));
+
+const actor = { customerAccountId: "customer", organizationId: "organization", userId: "billing-user" };
+const tx = { auditEvent: { create: audit } };
+const observedAt = "2026-12-19T18:00:00.000Z";
+const snapshot = {
+  observedAt, availability: "CURRENT_CONTRACT",
+  subscription: {
+    planName: "Professional", status: "ACTIVE", includedFullUsers: 12, includedLimitedUsers: 0,
+    storageAllowanceGb: 0, baseAmountCents: 45000, currency: "USD", cadence: "MONTHLY",
+    renewalDate: new Date("2027-01-01T00:00:00Z"), renewalDateSource: "SUCCESSOR_CONTRACT",
+    contractedModules: [{ key: "TRAINING", name: "Training" }],
+  },
+  usage: { occupiedFullUsers: 11, occupiedLimitedUsers: 0, activeSites: 1, siteCapacity: null, recordedStorageBytes: "500", unclassifiedUsers: 2 },
+  effectiveModules: [{ key: "TRAINING", name: "Training", entitled: false, source: "OVERRIDE_DISABLE" }],
+  amendments: [{
+    effectiveAt: new Date("2027-02-01T00:00:00Z"), currentAllowance: 12, requestedAllowance: 15, currency: "USD",
+    currentRecurringCents: 45000, revisedRecurringCents: 50000, cadence: "MONTHLY", cancelledAt: null, activatedAt: null,
+  }],
+};
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  scope.mockImplementation((_request, _permission, read) => read(tx, actor));
+  readSnapshot.mockResolvedValue(snapshot);
+});
+
+function request(query = "") {
+  return new NextRequest("http://localhost/api/billing/download?kind=subscription" + query);
+}
+
+describe("client subscription snapshot download", () => {
+  it("uses billing read scope, records the export, and keeps allowance and access states distinct", async () => {
+    const response = await GET(request());
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(scope).toHaveBeenCalledWith(expect.any(NextRequest), "billing.read", expect.any(Function));
+    expect(readSnapshot).toHaveBeenCalledWith(tx, actor);
+    expect(audit).toHaveBeenCalledWith({ data: {
+      organizationId: actor.organizationId, actorUserId: actor.userId, action: "BILLING_DOCUMENT_EXPORTED",
+      entityType: "CustomerAccount", entityId: actor.customerAccountId,
+      metadata: { kind: "subscription", format: "csv", observedAt },
+    } });
+    const csv = await response.text();
+    expect(csv).toContain('"Limited-user seats","0","0"');
+    expect(csv).toContain('"Laboratory sites","1",""');
+    expect(csv).toContain('"TRAINING","Training","Yes","Disabled","OVERRIDE_DISABLE"');
+    expect(csv).toContain('"Awaiting activation"');
+  });
+
+  it.each([["print", "text/html"], ["pdf", "application/pdf"]])("supports %s", async (format, contentType) => {
+    const response = await GET(request("&format=" + format));
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toContain(contentType);
+    expect(audit).toHaveBeenCalledOnce();
+  });
+
+  it("exports aggregate usage for accounts with no current contract", async () => {
+    readSnapshot.mockResolvedValue({ ...snapshot, subscription: null, availability: "NO_CURRENT_CONTRACT" });
+    const response = await GET(request());
+    const csv = await response.text();
+    expect(csv).toContain('"Contract availability","NO_CURRENT_CONTRACT"');
+    expect(csv).toContain('"Full-user seats","11",""');
+    expect(csv).not.toContain('"Plan","Professional"');
+  });
+
+  it("rejects supplied customer IDs and denies sessions without billing read access", async () => {
+    expect((await GET(request("&customerAccountId=another-account"))).status).toBe(400);
+    scope.mockRejectedValue(new ClientBillingAccessDenied());
+    expect((await GET(request())).status).toBe(403);
+    expect(readSnapshot).not.toHaveBeenCalled();
+    expect(audit).not.toHaveBeenCalled();
+  });
+});

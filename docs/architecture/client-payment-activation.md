@@ -1,6 +1,8 @@
 # Client payment activation gate
 
-Status: disabled. No provider is registered. No customer payment or autopay mutation is exposed.
+Status: disabled. The Billing Center exposes read-only account payment settings and an optional exact-invoice preview. The account view requires organization-wide payment management. The invoice preview also requires organization-wide billing read access and uses the current tenant ledger to resolve the invoice, currency, balance, and UTC due date. Only an invoice identifier is accepted. The preview provides invoice-scoped support when a balance is due.
+
+The provider gate keeps checkout, saved methods, and autopay enrollment disabled. The preview reads the ledger and preference version only. The disabled provider adapter and database constraints remain in force.
 
 ## Required before activation
 - Approve provider, merchant account, currencies, fees and sandbox credentials.

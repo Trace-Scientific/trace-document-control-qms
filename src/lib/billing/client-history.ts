@@ -23,7 +23,6 @@ export const historyExportInput = z.object({
    const activityStatus = v.status === "RECORDED" || v.status === "REVERSED";
    return v.kind === "INVOICES" ? !activityStatus : !v.agingBucket && !v.dueStart && !v.dueEnd && !v.sort && (!v.status || activityStatus);
  }, { message: "A status, due date, aging filter, or sort is unavailable for this transaction type" })
- .refine(v => !v.agingBucket || Boolean(v.currency), { message: "Aging filter requires a currency" })
  .refine(v => !v.start || !v.end || v.start <= v.end, { message: "End date must be on or after start date" })
  .refine(v => !v.dueStart || !v.dueEnd || v.dueStart <= v.dueEnd, { message: "Due end date must be on or after due start date" });
 
