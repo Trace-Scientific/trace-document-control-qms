@@ -599,14 +599,22 @@ export function createDisputeEvidenceSandbox(options: {
     function buildRollbackConflictReport(filter: z.infer<typeof rollbackConflictFilters>) {
       const reassignmentId = filter.reassignmentId?.toLowerCase();
       const asOf = options.now().toISOString();
-      const hasTaskFilter = Boolean(filter.followUpStatus || filter.dueFrom || filter.dueThrough);
-      const followUps = conflictFollowUp.list(asOf).filter(task =>
-        (!reassignmentId || task.reassignmentId === reassignmentId) && (!filter.reason || task.conflict.reason === filter.reason) &&
-        (!filter.assignedToMe || task.assigneeId === reviewer.id) &&
-        (!filter.followUpStatus || task.status === filter.followUpStatus) &&
-        (!filter.dueFrom || task.dueDate >= filter.dueFrom) &&
-        (!filter.dueThrough || task.dueDate <= filter.dueThrough),
-      ).map(task => ({
+      const hasCompletionFilter = Boolean(filter.completedFrom || filter.completedThrough || filter.completionOutcome);
+      const hasTaskFilter = hasCompletionFilter || Boolean(filter.followUpStatus || filter.dueFrom || filter.dueThrough);
+      const includesCompletedAssignments = hasCompletionFilter || filter.followUpStatus === "COMPLETED";
+      const followUps = conflictFollowUp.list(asOf).filter(task => {
+        const completedDate = task.completion?.completedAt.slice(0, 10);
+        if (hasCompletionFilter && !completedDate) return false;
+        if (completedDate && ((filter.completedFrom && completedDate < filter.completedFrom) ||
+            (filter.completedThrough && completedDate > filter.completedThrough))) return false;
+        return (!reassignmentId || task.reassignmentId === reassignmentId) &&
+          (!filter.reason || task.conflict.reason === filter.reason) &&
+          (!filter.assignedToMe || task.assigneeId === reviewer.id) &&
+          (!filter.followUpStatus || task.status === filter.followUpStatus) &&
+          (!filter.dueFrom || task.dueDate >= filter.dueFrom) &&
+          (!filter.dueThrough || task.dueDate <= filter.dueThrough) &&
+          (!filter.completionOutcome || task.completion?.outcome === filter.completionOutcome);
+      }).map(task => ({
         ...task,
         reminder: task.completion ? null : reminders.summarizeAssignment(reviewer.customerAccountId, {
           kind: "ROLLBACK_FOLLOW_UP", id: task.id, invoiceId: task.conflict.invoiceId, disputeId: task.conflict.disputeId,
@@ -622,7 +630,7 @@ export function createDisputeEvidenceSandbox(options: {
           if (filter.reason && conflict.reason !== filter.reason) return [];
           const tasks = followUps.filter(task => task.reassignmentId === original.id && task.conflict.itemId === conflict.itemId);
           if (hasTaskFilter && !tasks.length) return [];
-          if (filter.assignedToMe && filter.followUpStatus !== "COMPLETED" && !tasks.some(task => !task.completion)) return [];
+          if (filter.assignedToMe && !includesCompletedAssignments && !tasks.some(task => !task.completion)) return [];
           return [{ ...conflict, reassignmentId: original.id, eligibleMoveCount: plan.eligibleMoveCount, followUps: tasks }];
         });
       });

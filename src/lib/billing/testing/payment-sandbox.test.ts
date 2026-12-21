@@ -2586,6 +2586,23 @@ describe("sandbox reassignment history and guarded rollback", () => {
     expect(summary.csv).toContain('"reviewer-a","1","0","0","1","0","0","1","1","0"');
     expect(summary.csv).not.toContain("peer-reviewer-a");
     expect(sandbox.forReviewer("reviewer-b").disputes.rollbackConflicts()).toMatchObject({ timelinessByReviewer: [] });
+    const period = {
+      reassignmentId: preview.id, assignedToMe: true, completedFrom: "2026-12-24", completedThrough: "2026-12-24",
+      completionOutcome: "KEEP_CURRENT_ASSIGNMENT",
+    };
+    expect(reviewer.rollbackConflicts(period)).toMatchObject({
+      rows: [{ followUps: [{ id: firstKey, status: "COMPLETED" }] }],
+      totals: { openFollowUps: 0, overdueFollowUps: 0 },
+      timelinessByReviewer: [{ reviewerId: "reviewer-a", completedOnTimeAgainstCurrentDeadline: 1 }],
+    });
+    expect(reviewer.exportReport("ROLLBACK_TIMELINESS", period)).toMatchObject({ receipt: { rowCount: 1, filters: period } });
+    expect(reviewer.exportReport("ROLLBACK_DEADLINE_HISTORY", { ...period, changedFrom: "2026-12-22" })).toMatchObject({
+      receipt: { rowCount: 1 },
+    });
+    expect(reviewer.rollbackConflicts({ completedFrom: "2026-12-25" })).toMatchObject({ followUps: [], rows: [] });
+    expect(reviewer.rollbackConflicts({ ...period, completionOutcome: "REFER_FOR_MANUAL_REVIEW" })).toMatchObject({ followUps: [] });
+    expect(reviewer.rollbackConflicts({ completedFrom: "2026-12-25", completedThrough: "2026-12-24" }).disposition)
+      .toBe("INVALID_FILTER");
     expect(reviewer.previewRollback(preview.id).disposition).toBe("ASSIGNMENT_CHANGED");
   });
 

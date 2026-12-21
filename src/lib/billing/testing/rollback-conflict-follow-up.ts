@@ -18,6 +18,8 @@ export type RollbackConflict = {
   currentReviewerId: string | null;
 };
 
+const outcome = z.enum(["KEEP_CURRENT_ASSIGNMENT", "REFER_FOR_MANUAL_REVIEW"]);
+
 const fields = {
   idempotencyKey: z.string().uuid(),
   note: z.string().trim().min(1).max(300),
@@ -38,7 +40,7 @@ const commandInput = z.discriminatedUnion("action", [
   z.object({
     ...fields, action: z.literal("COMPLETE"), followUpId: z.string().uuid(),
     expectedAssignmentKey: z.string().uuid().optional(),
-    outcome: z.enum(["KEEP_CURRENT_ASSIGNMENT", "REFER_FOR_MANUAL_REVIEW"]),
+    outcome,
   }).strict(),
 ]);
 
@@ -49,7 +51,12 @@ export const rollbackConflictFilters = z.object({
   followUpStatus: z.enum(["OPEN", "OVERDUE", "COMPLETED"]).optional(),
   dueFrom: z.iso.date().optional(),
   dueThrough: z.iso.date().optional(),
-}).strict().refine(filter => !filter.dueFrom || !filter.dueThrough || filter.dueFrom <= filter.dueThrough);
+  completedFrom: z.iso.date().optional(),
+  completedThrough: z.iso.date().optional(),
+  completionOutcome: outcome.optional(),
+}).strict()
+  .refine(filter => !filter.dueFrom || !filter.dueThrough || filter.dueFrom <= filter.dueThrough)
+  .refine(filter => !filter.completedFrom || !filter.completedThrough || filter.completedFrom <= filter.completedThrough);
 
 export const rollbackDeadlineFilters = rollbackConflictFilters.safeExtend({
   changedFrom: z.iso.date().optional(),
@@ -72,7 +79,7 @@ type FollowUp = {
   openedAt: string;
   openedBy: string;
   note: string;
-  completion?: { completedAt: string; completedBy: string; note: string; outcome: "KEEP_CURRENT_ASSIGNMENT" | "REFER_FOR_MANUAL_REVIEW" };
+  completion?: { completedAt: string; completedBy: string; note: string; outcome: z.infer<typeof outcome> };
 };
 
 type TimelinessTask = Pick<FollowUp, "assigneeId" | "completion" | "deadlineChanges"> & {
