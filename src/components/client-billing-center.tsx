@@ -41,16 +41,21 @@ type ActivityOrigin =
  | { section: "statements"; trigger: HTMLButtonElement }
  | { section: "history"; kind: Kind; page: number; number: string; status: string; dates: typeof emptyDates; sort: InvoiceSort; scope: HistoryScope | null };
 async function read<T>(url:string,signal:AbortSignal):Promise<T>{const response=await fetch(url,{cache:"no-store",signal});if(!response.ok)throw new Error(response.status===403?"Billing access denied":response.status===401?"Sign in to view billing":"Unable to load billing information");return (await response.json()).data as T;}
-export function ClientBillingCenter({ permissions }: { permissions: readonly ClientBillingPermission[] }) {
+export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
+ permissions: readonly ClientBillingPermission[];
+ linkedInvoiceId?: string;
+}) {
  const canRead = permissions.includes("billing.read");
  const canEditContacts = permissions.includes("billing.contacts.manage");
  const canManagePayment = permissions.includes("billing.payment.manage");
  const canOpenSettings = canEditContacts || canManagePayment;
- const initialSection = canRead ? "overview" : "settings";
+ const initialInvoice = canRead ? linkedInvoiceId : undefined;
+ const initialSection = canRead ? initialInvoice ? "history" : "overview" : "settings";
  const [section, setSection] = useState<BillingSection>(initialSection);
- const [opened, setOpened] = useState<BillingSection[]>([initialSection]);
+ const [opened, setOpened] = useState<BillingSection[]>(initialInvoice ? [] : [initialSection]);
  const [paymentSettingsOpened, setPaymentSettingsOpened] = useState(false);
  const historyOpened = canRead && opened.includes("history");
+ const loadOverview = canRead && (!initialInvoice || opened.includes("overview"));
 
  function showSection(next: BillingSection) {
    setSection(next);
@@ -77,7 +82,9 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
  const [exportingHistory, setExportingHistory] = useState<"details" | "totals" | null>(null);
  const [historyExportError, setHistoryExportError] = useState<{ query: string; message: string } | null>(null);
  const [historyError,setHistoryError]=useState("");
- const [selectedInvoice, setSelectedInvoice] = useState<{ id: string; number: string } | null>(null);
+ const [selectedInvoice, setSelectedInvoice] = useState<{ id: string; number?: string } | null>(
+   initialInvoice ? { id: initialInvoice } : null,
+ );
  const invoiceOrigin = useRef<HTMLButtonElement | null>(null);
  const invoiceReturnFocus = useRef<HTMLButtonElement | null>(null);
  const [activityOrigin, setActivityOrigin] = useState<ActivityOrigin | null>(null);
@@ -86,7 +93,7 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
  const focusHistory = useRef(false);
  const returnFocus = useRef<HTMLButtonElement | null>(null);
  useEffect(() => {
-   if (!canRead) return;
+   if (!loadOverview) return;
    const controller = new AbortController();
    read<{ balances: Balance[]; historyCurrencies: string[]; observedAt: string }>("/api/billing/overview", controller.signal)
      .then(result => {
@@ -99,7 +106,7 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
        if (!controller.signal.aborted) setOverviewError(error.message);
      });
    return () => controller.abort();
- }, [canRead, overviewRefresh]);
+ }, [loadOverview, overviewRefresh]);
  const params = new URLSearchParams({ kind, ...(number ? { number } : {}) });
  if (dates.start) params.set(dates.basis === "due" ? "dueStart" : "start", dates.start);
  if (dates.end) params.set(dates.basis === "due" ? "dueEnd" : "end", dates.end);
@@ -160,6 +167,10 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
    setSelectedInvoice({ id, number: invoiceNumber });
  }
  function closeInvoice() {
+   if (selectedInvoice && !invoiceOrigin.current) {
+     focusHistory.current = true;
+     showSection("history");
+   }
    invoiceReturnFocus.current = invoiceOrigin.current;
    invoiceOrigin.current = null;
    setSelectedInvoice(null);
@@ -313,8 +324,8 @@ export function ClientBillingCenter({ permissions }: { permissions: readonly Cli
      invoiceId={selectedInvoice.id} invoiceNumber={selectedInvoice.number}
      returnLabel={section === "statements" ? "Back to statement" : "Back to financial history"}
      onReturn={closeInvoice}
-     onViewActivity={nextKind => {
-       showInvoiceActivity(nextKind, selectedInvoice.number);
+     onViewActivity={(nextKind, verifiedInvoiceNumber) => {
+       showInvoiceActivity(nextKind, verifiedInvoiceNumber);
        setSelectedInvoice(null);
        invoiceOrigin.current = null;
      }} />}

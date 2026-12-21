@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { ClientInvoiceHistoryRow } from "@/lib/billing/client-history";
-import { billingSupportLink, date, invoicePaymentReference, invoiceStatuses, money } from "./client-billing-format";
+import { billingInvoiceLink, billingSupportLink, date, invoicePaymentReference, invoiceStatuses, money } from "./client-billing-format";
 
 type InvoiceDetail = {
   [Key in keyof ClientInvoiceHistoryRow]: ClientInvoiceHistoryRow[Key] extends Date ? string
@@ -12,24 +12,29 @@ type InvoiceDetail = {
 
 export function ClientInvoiceDetail({ invoiceId, invoiceNumber, returnLabel, onReturn, onViewActivity, showSupportActions = true }: {
   invoiceId: string;
-  invoiceNumber: string;
+  invoiceNumber?: string;
   returnLabel: string;
   onReturn: () => void;
-  onViewActivity?: (kind: "PAYMENTS" | "CREDITS") => void;
+  onViewActivity?: (kind: "PAYMENTS" | "CREDITS", invoiceNumber: string) => void;
   showSupportActions?: boolean;
 }) {
   const [invoice, setInvoice] = useState<InvoiceDetail | null>(null);
   const [error, setError] = useState("");
   const [refresh, setRefresh] = useState(0);
-  const [copyFeedback, setCopyFeedback] = useState<{ revision: number; state: "copied" | "manual" }>();
-  const copyState = copyFeedback?.revision === refresh ? copyFeedback.state : null;
+  const [copyFeedback, setCopyFeedback] = useState<{
+    revision: number;
+    kind: "payment" | "link";
+    text?: string;
+  }>();
+  const copyResult = copyFeedback?.revision === refresh ? copyFeedback : undefined;
+  const copyLabel = copyResult?.kind === "link" ? "Invoice link" : "Payment details";
   const manualCopy = useRef<HTMLTextAreaElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => { heading.current?.focus(); }, []);
   useEffect(() => {
-    if (copyState === "manual") manualCopy.current?.select();
-  }, [copyState]);
+    if (copyResult?.text) manualCopy.current?.select();
+  }, [copyResult]);
   useEffect(() => {
     const controller = new AbortController();
     fetch("/api/billing/invoices/" + encodeURIComponent(invoiceId), { cache: "no-store", signal: controller.signal })
@@ -38,7 +43,8 @@ export function ClientInvoiceDetail({ invoiceId, invoiceNumber, returnLabel, onR
         if (response.status === 401) throw new Error("Sign in to view this invoice.");
         if (response.status === 403) throw new Error("Billing access denied.");
         if (!response.ok) throw new Error("Unable to load the invoice.");
-        const { data } = await response.json();
+        const { data } = await response.json() as { data?: InvoiceDetail };
+        if (data?.id !== invoiceId || !data.invoiceNumber) throw new Error("Invoice not found.");
         if (!controller.signal.aborted) setInvoice(data);
       })
       .catch(cause => { if (!controller.signal.aborted) setError(cause.message); });
@@ -52,12 +58,16 @@ export function ClientInvoiceDetail({ invoiceId, invoiceNumber, returnLabel, onR
     heading.current?.focus();
   }
 
-  async function copyPaymentReference(text: string) {
+  async function copyInvoiceInformation(kind: "payment" | "link", text: string) {
+    if (copyResult?.kind === kind && copyResult.text) {
+      manualCopy.current?.select();
+      return;
+    }
     try {
       await navigator.clipboard.writeText(text);
-      setCopyFeedback({ revision: refresh, state: "copied" });
+      setCopyFeedback({ revision: refresh, kind });
     } catch {
-      setCopyFeedback({ revision: refresh, state: "manual" });
+      setCopyFeedback({ revision: refresh, kind, text });
     }
   }
 
@@ -66,7 +76,9 @@ export function ClientInvoiceDetail({ invoiceId, invoiceNumber, returnLabel, onR
   const status = invoiceStatuses.find(([key]) => key === invoice?.settlementStatus)?.[1];
 
   return <section aria-labelledby="billing-invoice-heading">
-    <h2 ref={heading} id="billing-invoice-heading" tabIndex={-1}>Invoice {invoiceNumber}</h2>
+    <h2 ref={heading} id="billing-invoice-heading" tabIndex={-1}>
+      {invoice?.invoiceNumber || invoiceNumber ? `Invoice ${invoice?.invoiceNumber ?? invoiceNumber}` : "Invoice details"}
+    </h2>
     <button type="button" onClick={onReturn}>{returnLabel}</button>
     {error ? <>
       <p role="alert">{error}</p>
@@ -84,21 +96,20 @@ export function ClientInvoiceDetail({ invoiceId, invoiceNumber, returnLabel, onR
         {invoice.voidedAt && <div><dt>Voided (UTC)</dt><dd>{date(invoice.voidedAt)}</dd></div>}
       </dl>
       <button type="button" onClick={refreshInvoice}>Refresh invoice</button>
+      <button type="button" onClick={() =>
+        void copyInvoiceInformation("link", new URL(billingInvoiceLink(invoice.id), window.location.origin).href)
+      }>Copy invoice link</button>
       {onViewActivity && <nav aria-label="Invoice activity">
-        <button type="button" onClick={() => onViewActivity("PAYMENTS")}>View payments</button>
-        <button type="button" onClick={() => onViewActivity("CREDITS")}>View credits</button>
+        <button type="button" onClick={() => onViewActivity("PAYMENTS", invoice.invoiceNumber)}>View payments</button>
+        <button type="button" onClick={() => onViewActivity("CREDITS", invoice.invoiceNumber)}>View credits</button>
       </nav>}
       {payment && <div>
         {showSupportActions && <a href={billingSupportLink("payment-instructions", invoice.id)}>Ask for payment instructions</a>}
-        <button type="button" onClick={() => {
-          if (copyState === "manual") manualCopy.current?.select();
-          else void copyPaymentReference(payment.text);
-        }}>Copy payment details</button>
-        {copyState === "copied" && <p role="status">Payment details copied.</p>}
-        {copyState === "manual" && <label>Copy these payment details
-          <textarea ref={manualCopy} rows={3} readOnly value={payment.text} />
-        </label>}
+        <button type="button" onClick={() => void copyInvoiceInformation("payment", payment.text)}>Copy payment details</button>
       </div>}
+      {copyResult && (copyResult.text ? <label>{copyResult.kind === "link" ? "Copy this invoice link" : "Copy these payment details"}
+        <textarea ref={manualCopy} rows={copyResult.kind === "link" ? 2 : 3} readOnly value={copyResult.text} />
+      </label> : <p role="status">{copyLabel} copied.</p>)}
       {showSupportActions && <p><a href={billingSupportLink("invoice-question", invoice.id)}>Ask about this invoice</a></p>}
       <p><a href={download}>Invoice CSV</a> · <a href={download + "&format=print"}>Print invoice</a> · <a href={download + "&format=pdf"}>Invoice PDF</a></p>
     </> : <p role="status">Loading invoice…</p>}
