@@ -941,3 +941,135 @@ describe("sandbox dispute evidence and follow-up", () => {
     expect(read()).toMatchObject({ status: "ON_HOLD", followUps: [{ status: "OPEN" }] });
   });
 });
+
+describe("sandbox dispute submission tracking", () => {
+  function fixture() {
+    const { a, sandbox, moveTimeTo } = fixtures();
+    const checkout = a.openCheckout({ invoiceId: invoiceA, idempotencyKey: firstKey });
+    const event = {
+      providerAccountId: "synthetic:customer-a", providerPaymentId: checkout.providerSessionId,
+      requestId: firstKey, amountCents: 4000, currency: "USD", providerDisputeId: "submission-dispute",
+      providerEventId: "opened", status: "OPEN",
+    };
+    sandbox.receiveDispute(event);
+    const reviewer = sandbox.forReviewer("reviewer-a").disputes;
+    const peer = sandbox.forReviewer("peer-reviewer-a").disputes;
+    const setup = { invoiceId: invoiceA, disputeId: event.providerDisputeId };
+    const prepare = {
+      ...setup, expectedVersion: 0, idempotencyKey: firstKey, action: "PREPARE_PACKET",
+      referenceIds: ["invoice-record", "payment-record"],
+    };
+    const approve = {
+      ...setup, expectedVersion: 1, idempotencyKey: secondKey, action: "MARK_READY", note: "Checked the evidence",
+    };
+    const queue = { ...setup, expectedVersion: 2, idempotencyKey: thirdKey, action: "QUEUE_SUBMISSION" };
+    function ready() {
+      expect(reviewer.record(prepare).disposition).toBe("RECORDED");
+      expect(peer.record(approve).disposition).toBe("RECORDED");
+    }
+    function enqueue(command = queue) {
+      const result = reviewer.record(command);
+      if (result.disposition !== "RECORDED" || !result.entry.submissionId) throw new Error("Missing queued submission.");
+      return result.entry.submissionId;
+    }
+    function dispatch(submissionId: string, status: string, eventId: string) {
+      const sent = sandbox.dispatchDisputeSubmission(submissionId);
+      if (sent.disposition !== "SUBMITTED") throw new Error("Missing synthetic receipt.");
+      return {
+        disputeId: setup.disputeId, providerAccountId: event.providerAccountId, submissionId,
+        receiptId: sent.receiptId, eventId, status,
+      };
+    }
+    return {
+      sandbox, reviewer, peer, event, prepare, approve, queue, ready, enqueue, dispatch, moveTimeTo,
+      read: () => reviewer.read(invoiceA, event.providerDisputeId),
+    };
+  }
+
+  it("queues only approved packets and tracks one simulated dispatch and acceptance", () => {
+    const { sandbox, reviewer, ready, enqueue, dispatch, queue, read } = fixture();
+    expect(reviewer.record({ ...queue, expectedVersion: 0 }).disposition).toBe("PACKET_NOT_CURRENT");
+    ready();
+    expect(sandbox.forReviewer("reviewer-b").disputes.record(queue).disposition).toBe("DISPUTE_UNAVAILABLE");
+    const id = enqueue();
+    expect(enqueue()).toBe(id);
+    expect(reviewer.record({
+      ...queue, expectedVersion: 3, idempotencyKey: crypto.randomUUID(),
+    }).disposition).toBe("SUBMISSION_IN_PROGRESS");
+    expect(read()).toMatchObject({ submissions: [{ id, status: "QUEUED", approvalVersion: 2 }] });
+    const event = dispatch(id, "ACCEPTED", "accepted");
+    expect(sandbox.dispatchDisputeSubmission(id)).toEqual({
+      disposition: "ALREADY_DISPATCHED", status: "SUBMITTED", receiptId: event.receiptId,
+    });
+    expect(sandbox.receiveDisputeSubmissionStatus(event)).toEqual({ disposition: "RECORDED", status: "ACCEPTED", replayed: false });
+    expect(sandbox.receiveDisputeSubmissionStatus(event)).toEqual({ disposition: "RECORDED", status: "ACCEPTED", replayed: true });
+    expect(sandbox.receiveDisputeSubmissionStatus({ ...event, eventId: "redelivery" })).toMatchObject({ disposition: "UNCHANGED" });
+    expect(sandbox.receiveDisputeSubmissionStatus({ ...event, eventId: "redelivery", status: "REJECTED" })).toMatchObject({ disposition: "EVENT_ID_CONFLICT" });
+    expect(reviewer.record({
+      ...queue, expectedVersion: 3, idempotencyKey: crypto.randomUUID(),
+    }).disposition).toBe("ALREADY_ACCEPTED");
+    expect(read()).toMatchObject({
+      submissions: [{ status: "ACCEPTED", history: [{ status: "QUEUED" }, { status: "SUBMITTED" }, { status: "ACCEPTED" }] }],
+    });
+    expect(sandbox.forReviewer("reviewer-a").queue(invoiceA)).toMatchObject({ invoice: { remainingCents: 14520 } });
+  });
+
+  it("checks receipt, account, dispute and terminal status before applying a response", () => {
+    const { sandbox, ready, enqueue, dispatch, read } = fixture();
+    ready();
+    const id = enqueue();
+    const event = dispatch(id, "ACCEPTED", "accepted");
+    expect(sandbox.receiveDisputeSubmissionStatus({ ...event, receiptId: crypto.randomUUID() }).disposition).toBe("RECEIPT_MISMATCH");
+    expect(sandbox.receiveDisputeSubmissionStatus({ ...event, providerAccountId: "synthetic:customer-b" }).disposition).toBe("RECEIPT_MISMATCH");
+    expect(sandbox.receiveDisputeSubmissionStatus({ ...event, disputeId: "another-dispute" }).disposition).toBe("RECEIPT_MISMATCH");
+    expect(sandbox.receiveDisputeSubmissionStatus({ ...event, extra: true }).disposition).toBe("MALFORMED_STATUS");
+    expect(read()).toMatchObject({ submissions: [{ status: "SUBMITTED" }] });
+    expect(sandbox.receiveDisputeSubmissionStatus(event).disposition).toBe("RECORDED");
+    expect(sandbox.receiveDisputeSubmissionStatus({ ...event, status: "REJECTED", eventId: "contradiction" }).disposition).toBe("STATUS_CONFLICT");
+    expect(read()).toMatchObject({ submissions: [{ status: "ACCEPTED" }] });
+  });
+
+  it("cancels queued work if the approved invoice changes before dispatch, then allows a freshly approved packet", () => {
+    const { sandbox, reviewer, peer, ready, enqueue, prepare, approve, queue, read } = fixture();
+    ready();
+    const id = enqueue();
+    sandbox.updateInvoice(invoiceA, { remainingCents: 13000 });
+    expect(read()?.status).toBe("STALE");
+    expect(sandbox.dispatchDisputeSubmission(id)).toEqual({ disposition: "CANCELLED" });
+    expect(sandbox.dispatchDisputeSubmission(id)).toEqual({ disposition: "CANCELLED" });
+    expect(reviewer.record({ ...prepare, expectedVersion: 3, idempotencyKey: crypto.randomUUID() }).disposition).toBe("RECORDED");
+    expect(peer.record({ ...approve, expectedVersion: 4, idempotencyKey: crypto.randomUUID() }).disposition).toBe("RECORDED");
+    const fresh = enqueue({ ...queue, expectedVersion: 5, idempotencyKey: crypto.randomUUID() });
+    expect(fresh).not.toBe(id);
+    expect(read()).toMatchObject({
+      submissions: [{ status: "CANCELLED", packet: { invoiceRevision: 0 } }, { status: "QUEUED", packet: { invoiceRevision: 1 } }],
+    });
+  });
+
+  it("allows a retry after a transient failure and requires fresh approval after rejection", () => {
+    const { sandbox, reviewer, peer, ready, enqueue, dispatch, prepare, approve, queue, read } = fixture();
+    ready();
+    const original = enqueue();
+    expect(sandbox.receiveDisputeSubmissionStatus(dispatch(original, "RETRYABLE_FAILURE", "retry-later")).disposition).toBe("RECORDED");
+    const retry = enqueue({ ...queue, expectedVersion: 3, idempotencyKey: crypto.randomUUID() });
+    expect(retry).not.toBe(original);
+    expect(sandbox.receiveDisputeSubmissionStatus(dispatch(retry, "REJECTED", "rejected")).disposition).toBe("RECORDED");
+    expect(reviewer.record({ ...queue, expectedVersion: 4, idempotencyKey: crypto.randomUUID() }).disposition).toBe("FRESH_APPROVAL_REQUIRED");
+    expect(reviewer.record({ ...prepare, expectedVersion: 4, idempotencyKey: crypto.randomUUID() }).disposition).toBe("RECORDED");
+    expect(peer.record({ ...approve, expectedVersion: 5, idempotencyKey: crypto.randomUUID() }).disposition).toBe("RECORDED");
+    enqueue({ ...queue, expectedVersion: 6, idempotencyKey: crypto.randomUUID() });
+    expect(read()).toMatchObject({
+      submissions: [{ status: "RETRYABLE_FAILURE" }, { status: "REJECTED" }, { status: "QUEUED", approvalVersion: 6 }],
+    });
+  });
+
+  it("preserves the receipt and records status after the dispute closes if dispatch has already occurred", () => {
+    const { sandbox, event, ready, enqueue, dispatch, read } = fixture();
+    ready();
+    const id = enqueue();
+    const response = dispatch(id, "ACCEPTED", "accepted");
+    sandbox.receiveDispute({ ...event, status: "WON", providerEventId: "won" });
+    expect(sandbox.receiveDisputeSubmissionStatus(response).disposition).toBe("RECORDED");
+    expect(read()).toMatchObject({ status: "CLOSED", submissions: [{ status: "ACCEPTED" }] });
+  });
+});

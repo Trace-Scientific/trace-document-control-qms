@@ -27,9 +27,15 @@ An authorized reviewer can record a win without changing the invoice balance. Re
 
 ### Dispute evidence and follow-up
 
-Reviewers can assemble a synthetic packet from predefined evidence references scoped to the invoice. A payment record must match the payment request for the dispute. A packet needs both an invoice record and a payment record before a different reviewer can mark it ready. The manual checkout initiator cannot mark the packet ready. Packets contain references only, with no attachment contents or external submission.
+Reviewers can assemble a synthetic packet from predefined evidence references scoped to the invoice. A payment record must match the payment request for the dispute. A packet needs both an invoice record and a payment record before a different reviewer can mark it ready. The manual checkout initiator cannot mark the packet ready. Packets contain synthetic references only, with no attachment contents.
 
 Readiness binds to the invoice revision and the current dispute event. A changed invoice makes the packet stale. A closed dispute preserves the packet and its history, while conflicting outcomes keep the case on hold. Follow-up requests use UTC due dates, show whether a task is overdue, and require a recorded completion note. New follow-up invalidates readiness and must be completed before a fresh review. The workflow records the actor, command, version, time and relevant packet snapshot in an append-only sandbox journal. Exact retries return the original journal entry.
+
+### Simulated evidence submission
+
+A reviewer can queue a current, independently approved packet. The queue stores a snapshot and its approval version. The sandbox runner rechecks that approval before simulated dispatch and cancels work if the invoice, packet, follow-up, or dispute has made the approval stale. A successful dispatch issues a synthetic receipt. No external provider or network call is involved.
+
+Responses bind to the simulated receipt, account, dispute and submission. Exact repeats replay, and conflicting event IDs or terminal statuses do not replace a recorded outcome. A retryable failure permits a new attempt under the current approval. Rejection requires fresh approval. An accepted submission blocks further attempts for the dispute. Scheduled work, dispatch, and responses have a separate status history from the financial dispute outcome. A response for an already dispatched packet can still be recorded after the dispute closes. Submission status does not change the invoice balance.
 
 Review evidence and balance updates are in memory. The rehearsal does not post to the commercial ledger, connect to QuickBooks, send notifications, or process payments.
 

@@ -421,5 +421,10 @@ export function createPaymentSandbox(fixtures: {
     return paymentReview.forReviewer(actor);
   }
 
-  return { forActor, forReviewer, receiveSettlement, receiveRefund, receiveDispute, updateInvoice, runScheduledAutopay, receiveMandate: mandates.receiveMandate };
+  return {
+    forActor, forReviewer, receiveSettlement, receiveRefund, receiveDispute, updateInvoice, runScheduledAutopay,
+    receiveMandate: mandates.receiveMandate,
+    dispatchDisputeSubmission: paymentReview.dispatchDisputeSubmission,
+    receiveDisputeSubmissionStatus: paymentReview.receiveDisputeSubmissionStatus,
+  };
 }

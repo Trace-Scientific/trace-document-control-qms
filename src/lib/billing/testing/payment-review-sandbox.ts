@@ -253,5 +253,8 @@ export function createPaymentReviewSandbox(options: {
     return { queue, resolve, disputes: disputeEvidence.forReviewer(reviewer) };
   }
 
-  return { hold, holdRefund, holdDispute, listCases, forReviewer };
+  return {
+    hold, holdRefund, holdDispute, listCases, forReviewer,
+    dispatchDisputeSubmission: disputeEvidence.dispatch, receiveDisputeSubmissionStatus: disputeEvidence.receiveStatus,
+  };
 }

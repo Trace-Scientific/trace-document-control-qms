@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { createDisputeSubmissionSandbox } from "./dispute-submission-sandbox";
 
 const referenceId = z.string().min(1).max(100);
 const note = z.string().trim().min(1).max(300);
@@ -24,6 +25,9 @@ const commandInput = z.discriminatedUnion("action", [
   z.object({
     ...commandFields, action: z.literal("MARK_READY"), note,
   }).strict(),
+  z.object({
+    ...commandFields, action: z.literal("QUEUE_SUBMISSION"),
+  }).strict(),
 ]);
 
 type Command = z.infer<typeof commandInput>;
@@ -37,7 +41,7 @@ export type FixtureEvidenceReference = {
 
 type DisputeContext = {
   invoice: { id: string; customerAccountId: string; revision: number };
-  event: { providerEventId: string; providerPaymentId: string; requestId: string; status: "OPEN" | "WON" | "LOST" };
+  event: { providerAccountId: string; providerEventId: string; providerPaymentId: string; requestId: string; status: "OPEN" | "WON" | "LOST" };
   initiatorId?: string;
   conflicting: boolean;
 };
@@ -48,6 +52,7 @@ type Packet = {
   providerPaymentId: string;
   references: FixtureEvidenceReference[];
   approvedBy?: string;
+  approvalVersion?: number;
 };
 type FollowUp = {
   id: string;
@@ -63,6 +68,7 @@ type JournalEntry = {
   version: number;
   recordedAt: string;
   packet?: Packet;
+  submissionId?: string;
 };
 type Workflow = { packet?: Packet; followUps: FollowUp[]; journal: JournalEntry[] };
 
@@ -84,6 +90,24 @@ export function createDisputeEvidenceSandbox(options: {
   const references = new Map(options.references.map(reference => [reference.id, { ...reference }]));
   const workflows = new Map<string, Workflow>();
   const requests = new Map<string, JournalEntry>();
+  const submissions = createDisputeSubmissionSandbox<Packet>({
+    now: options.now,
+    isCurrent(scope, approvalVersion) {
+      const context = options.readDispute(scope.invoiceId, scope.disputeId, scope.customerAccountId);
+      const packet = workflows.get(JSON.stringify([scope.invoiceId, scope.disputeId]))?.packet;
+      return !!context && context.event.providerAccountId === scope.providerAccountId &&
+        packet?.approvalVersion === approvalVersion && packetStatus(context, packet) === "READY";
+    },
+  });
+
+  function submissionScope(context: DisputeContext, disputeId: string) {
+    return {
+      customerAccountId: context.invoice.customerAccountId,
+      providerAccountId: context.event.providerAccountId,
+      invoiceId: context.invoice.id,
+      disputeId,
+    };
+  }
 
   function forReviewer(reviewer: { id: string; customerAccountId: string }) {
     function read(rawInvoiceId: string, disputeId: string) {
@@ -100,10 +124,11 @@ export function createDisputeEvidenceSandbox(options: {
           ...item, status: item.completedBy ? "COMPLETED" : item.dueDate < today ? "OVERDUE" : "OPEN",
         })),
         history: state?.journal ?? [],
+        submissions: submissions.list(submissionScope(context, disputeId)),
       });
     }
 
-    function apply(state: Workflow, context: DisputeContext, command: Command, recordedAt: string) {
+    function apply(state: Workflow, context: DisputeContext, command: Exclude<Command, { action: "QUEUE_SUBMISSION" }>, recordedAt: string) {
       switch (command.action) {
         case "PREPARE_PACKET": {
           if (context.event.status !== "OPEN" || context.conflicting) return "DISPUTE_NOT_OPEN";
@@ -125,7 +150,10 @@ export function createDisputeEvidenceSandbox(options: {
         }
         case "REQUEST_FOLLOW_UP":
           if (command.dueDate < recordedAt.slice(0, 10)) return "DUE_DATE_PASSED";
-          if (state.packet) delete state.packet.approvedBy;
+          if (state.packet) {
+            delete state.packet.approvedBy;
+            delete state.packet.approvalVersion;
+          }
           state.followUps.push({
             id: command.idempotencyKey, requestedBy: reviewer.id, dueDate: command.dueDate, note: command.note,
           });
@@ -145,6 +173,7 @@ export function createDisputeEvidenceSandbox(options: {
           if (!packet.references.some(item => item.kind === "INVOICE_RECORD") ||
               !packet.references.some(item => item.kind === "PAYMENT_RECORD")) return "EVIDENCE_REQUIRED";
           packet.approvedBy = reviewer.id;
+          packet.approvalVersion = state.journal.length + 1;
           return "RECORDED";
         }
       }
@@ -174,18 +203,28 @@ export function createDisputeEvidenceSandbox(options: {
       if (command.expectedVersion !== state.journal.length) return { disposition: "WORKFLOW_CHANGED" } as const;
 
       const recordedAt = options.now().toISOString();
-      const disposition = apply(state, context, command, recordedAt);
-      if (disposition !== "RECORDED") return { disposition } as const;
       const entry: JournalEntry = { reviewerId: reviewer.id, command, version: state.journal.length + 1, recordedAt };
-      if (command.action === "PREPARE_PACKET" || command.action === "MARK_READY") entry.packet = structuredClone(state.packet);
+      if (command.action === "QUEUE_SUBMISSION") {
+        const packet = state.packet;
+        if (packetStatus(context, packet) !== "READY" || !packet?.approvalVersion) {
+          return { disposition: "PACKET_NOT_CURRENT" } as const;
+        }
+        const queued = submissions.queue(submissionScope(context, command.disputeId), packet, packet.approvalVersion, reviewer.id);
+        if (queued.disposition !== "QUEUED") return queued;
+        entry.submissionId = queued.submissionId;
+      } else {
+        const disposition = apply(state, context, command, recordedAt);
+        if (disposition !== "RECORDED") return { disposition } as const;
+        if (command.action === "PREPARE_PACKET" || command.action === "MARK_READY") entry.packet = structuredClone(state.packet);
+      }
       state.journal.push(entry);
       workflows.set(key, state);
       requests.set(requestKey, entry);
-      return { disposition, replayed: false, entry: structuredClone(entry) } as const;
+      return { disposition: "RECORDED", replayed: false, entry: structuredClone(entry) } as const;
     }
 
     return { read, record };
   }
 
-  return { forReviewer };
+  return { forReviewer, dispatch: submissions.dispatch, receiveStatus: submissions.receiveStatus };
 }
