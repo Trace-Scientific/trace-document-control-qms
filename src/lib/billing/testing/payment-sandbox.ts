@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { createAutopayMandateSandbox, syntheticProviderAccount } from "./autopay-mandate-sandbox";
 import { autopayConsentInput, paymentIntentInput } from "../payment-intent-input";
-import type { HostedPaymentInput, HostedPaymentSession } from "../payment-provider";
+import type { HostedPaymentSession } from "../payment-provider";
 import {
   assessSettlement, settlementEvent, settlementMismatches, settlementTransition,
   type ExpectedSettlement, type SettlementEvent,
@@ -11,6 +11,11 @@ import {
 const idempotencyKey = z.string().uuid();
 const acceptConsent = autopayConsentInput.extend({ accepted: z.literal(true), idempotencyKey });
 const revokeConsent = z.object({ expectedVersion: z.number().int().nonnegative(), idempotencyKey }).strict();
+const invoiceDueDate = z.iso.date();
+const scheduledInvoice = z.object({
+  customerAccountId: z.string().min(1).max(200),
+  invoiceId: z.string().uuid(),
+}).strict();
 const checkoutOutcome = z.object({ sessionId: z.string().uuid(), status: settlementEvent.shape.status }).strict();
 
 type ReviewDecision =
@@ -25,15 +30,24 @@ type FixtureInvoice = {
   status: "DRAFT" | "ISSUED" | "VOIDED";
   remainingCents: number;
   currency: string;
+  dueDate?: string;
 };
 type FixtureActor = { id: string; customerAccountId: string; canManagePayments: boolean; canReadBilling: boolean };
-type Checkout = {
-  actorId: string;
+type Attempt = {
+  invoiceId: string;
   invoiceRevision: number;
-  request: HostedPaymentInput;
-  session: HostedPaymentSession;
   expected: ExpectedSettlement;
-};
+} & (
+  | { kind: "CHECKOUT"; actorId: string; session: HostedPaymentSession }
+  | { kind: "AUTOPAY"; acceptanceVersion: number; providerMandateId: string }
+);
+type Checkout = Extract<Attempt, { kind: "CHECKOUT" }>;
+type AutopayAttempt = Extract<Attempt, { kind: "AUTOPAY" }>;
+
+function hasCollectibleBalance(invoice: FixtureInvoice) {
+  return Number.isSafeInteger(invoice.remainingCents) && invoice.remainingCents > 0 &&
+    invoice.remainingCents <= 2147483647 && /^[A-Z]{3}$/.test(invoice.currency);
+}
 type ConsentEvidence = {
   actorId: string;
   customerAccountId: string;
@@ -52,13 +66,16 @@ export function createPaymentSandbox(fixtures: {
   actors: readonly FixtureActor[];
   invoices: readonly FixtureInvoice[];
   consentVersion: string;
+  autopayLimits?: Readonly<Record<string, Readonly<{ currency: string; maxAmountCents: number }>>>;
   now: () => Date;
 }) {
   const actors = new Map(fixtures.actors.map(actor => [actor.id, { ...actor }]));
   const invoices = new Map(fixtures.invoices.map(invoice => [invoice.id, { ...invoice, revision: 0 }]));
   const byRequest = new Map<string, Checkout>();
-  const bySession = new Map<string, Checkout>();
-  const latestCheckout = new Map<string, Checkout>();
+  const byPaymentId = new Map<string, Attempt>();
+  const latestAttempt = new Map<string, Attempt>();
+  const scheduledAttempts = new Map<string, AutopayAttempt>();
+  const autopayLimits = structuredClone(fixtures.autopayLimits ?? {});
   const invoiceReviewHolds = new Set<string>();
   const outcomes = new Map<string, SettlementEvent["status"]>();
   const deliveries = new Map<string, { event: SettlementEvent; decision: ReviewDecision }>();
@@ -86,51 +103,116 @@ export function createPaymentSandbox(fixtures: {
   }
 
   function reviewDelivery(event: SettlementEvent): ReviewDecision {
-    const checkout = bySession.get(event.providerPaymentId);
-    if (!checkout) return { disposition: "QUARANTINED", reason: "UNKNOWN_PAYMENT" };
-    const fields = settlementMismatches(checkout.expected, event);
+    const attempt = byPaymentId.get(event.providerPaymentId);
+    if (!attempt) return { disposition: "QUARANTINED", reason: "UNKNOWN_PAYMENT" };
+    const fields = settlementMismatches(attempt.expected, event);
     if (fields.length) return { disposition: "QUARANTINED", reason: "PAYMENT_MISMATCH", fields };
 
     const paymentId = event.providerPaymentId;
     const transition = settlementTransition(outcomes.get(paymentId), event.status);
     if (transition === "CONFLICT") {
       if (event.status === "SETTLED" || event.status === "REVERSED") {
-        invoiceReviewHolds.add(checkout.request.invoiceId);
+        invoiceReviewHolds.add(attempt.invoiceId);
       }
       return { disposition: "QUARANTINED", reason: "STATUS_CONFLICT" };
     }
     if (transition !== "ADVANCE") return { disposition: transition };
 
     outcomes.set(paymentId, event.status);
-    const invoiceId = checkout.request.invoiceId;
+    const invoiceId = attempt.invoiceId;
     const alreadyHeld = invoiceReviewHolds.has(invoiceId);
     if (event.status === "SETTLED" || event.status === "REVERSED") invoiceReviewHolds.add(invoiceId);
-    if (event.status !== "FAILED" && invoices.get(invoiceId)?.revision !== checkout.invoiceRevision) {
+    if (event.status !== "FAILED" && invoices.get(invoiceId)?.revision !== attempt.invoiceRevision) {
       invoiceReviewHolds.add(invoiceId);
       return { disposition: "REVIEW", reason: "INVOICE_CHANGED" };
     }
-    if (event.status !== "FAILED" && latestCheckout.get(invoiceId) !== checkout) {
+    if (event.status !== "FAILED" && latestAttempt.get(invoiceId) !== attempt) {
       invoiceReviewHolds.add(invoiceId);
       return { disposition: "REVIEW", reason: "CHECKOUT_SUPERSEDED" };
     }
     if (event.status === "SETTLED" && alreadyHeld) {
       return { disposition: "REVIEW", reason: "INVOICE_PAYMENT_IN_REVIEW" };
     }
-    return { disposition: assessSettlement(checkout.expected, event) };
+    return { disposition: assessSettlement(attempt.expected, event) };
   }
 
   // The runner can simulate subsequent invoices being paid, credited, or voided.
-  function updateInvoice(invoiceId: string, changes: Partial<Pick<FixtureInvoice, "status" | "remainingCents" | "currency">>) {
+  function updateInvoice(invoiceId: string, changes: Partial<Pick<FixtureInvoice, "status" | "remainingCents" | "currency" | "dueDate">>) {
     const invoice = invoices.get(invoiceId);
     if (!invoice) throw new SandboxPaymentError("Invoice unavailable.");
     const next = { ...invoice, ...changes };
-    if (next.remainingCents !== invoice.remainingCents || next.status !== invoice.status || next.currency !== invoice.currency) {
+    if (next.remainingCents !== invoice.remainingCents || next.status !== invoice.status ||
+        next.currency !== invoice.currency || next.dueDate !== invoice.dueDate) {
       invoices.set(invoiceId, { ...next, revision: invoice.revision + 1 });
     }
   }
 
   function isExpired(checkout: Checkout) {
     return fixtures.now().getTime() >= Date.parse(checkout.session.expiresAt);
+  }
+
+  function isInProgress(invoiceId: string) {
+    const latest = latestAttempt.get(invoiceId);
+    if (!latest) return false;
+    const status = outcomes.get(latest.expected.providerPaymentId);
+    return status === "PENDING" || (!status && latest.kind === "CHECKOUT" && !isExpired(latest));
+  }
+
+  function registerAttempt(attempt: Attempt) {
+    byPaymentId.set(attempt.expected.providerPaymentId, attempt);
+    latestAttempt.set(attempt.invoiceId, attempt);
+  }
+
+  // Test-runner entry point. A single scheduled attempt per invoice is allowed in this rehearsal.
+  function runScheduledAutopay(input: unknown) {
+    const parsed = scheduledInvoice.safeParse(input);
+    if (!parsed.success) return { disposition: "INVALID_REQUEST" } as const;
+    const { customerAccountId } = parsed.data;
+    const invoiceId = parsed.data.invoiceId.toLowerCase();
+    const invoice = invoices.get(invoiceId);
+    if (!invoice || invoice.customerAccountId !== customerAccountId) return { disposition: "INVOICE_UNAVAILABLE" } as const;
+
+    const prior = scheduledAttempts.get(invoiceId);
+    if (prior) {
+      return {
+        disposition: "ALREADY_ATTEMPTED",
+        status: outcomes.get(prior.expected.providerPaymentId),
+        expected: { ...prior.expected },
+      } as const;
+    }
+
+    if (invoice.status !== "ISSUED" || !hasCollectibleBalance(invoice)) return { disposition: "INVOICE_UNAVAILABLE" } as const;
+    const dueDate = invoiceDueDate.safeParse(invoice.dueDate);
+    if (!dueDate.success) return { disposition: "DUE_DATE_REQUIRED" } as const;
+    if (dueDate.data > fixtures.now().toISOString().slice(0, 10)) return { disposition: "NOT_DUE" } as const;
+    if (invoiceReviewHolds.has(invoiceId)) return { disposition: "INVOICE_IN_REVIEW" } as const;
+    if (isInProgress(invoiceId)) return { disposition: "PAYMENT_IN_PROGRESS" } as const;
+
+    const mandate = mandates.activeMandate(customerAccountId);
+    if (!mandate) return { disposition: "ACTIVE_MANDATE_REQUIRED" } as const;
+    const limit = Object.hasOwn(autopayLimits, customerAccountId) ? autopayLimits[customerAccountId] : undefined;
+    if (!limit || limit.currency !== invoice.currency || !Number.isSafeInteger(limit.maxAmountCents) ||
+        invoice.remainingCents > limit.maxAmountCents) {
+      return { disposition: "OUTSIDE_AUTOPAY_LIMITS" } as const;
+    }
+
+    const attempt: AutopayAttempt = {
+      kind: "AUTOPAY",
+      invoiceId, invoiceRevision: invoice.revision,
+      acceptanceVersion: mandate.acceptanceVersion, providerMandateId: mandate.providerMandateId,
+      expected: {
+        providerAccountId: mandate.providerAccountId,
+        providerPaymentId: randomUUID(), requestId: randomUUID(),
+        amountCents: invoice.remainingCents, currency: invoice.currency,
+      },
+    };
+    registerAttempt(attempt);
+    scheduledAttempts.set(invoiceId, attempt);
+    outcomes.set(attempt.expected.providerPaymentId, "PENDING");
+    return {
+      disposition: "ATTEMPT_RECORDED", expected: { ...attempt.expected },
+      acceptanceVersion: attempt.acceptanceVersion, providerMandateId: attempt.providerMandateId,
+    } as const;
   }
 
   function forActor(actorId: string) {
@@ -148,11 +230,11 @@ export function createPaymentSandbox(fixtures: {
       const key = keyFor(requestId);
       const prior = byRequest.get(key);
       if (prior) {
-        if (prior.actorId !== actor.id || prior.request.invoiceId !== invoiceId) {
+        if (prior.actorId !== actor.id || prior.invoiceId !== invoiceId) {
           throw new SandboxPaymentError("Checkout key already used for a different request.");
         }
         const current = invoices.get(invoiceId);
-        if (current?.revision !== prior.invoiceRevision || latestCheckout.get(invoiceId) !== prior ||
+        if (current?.revision !== prior.invoiceRevision || latestAttempt.get(invoiceId) !== prior ||
             invoiceReviewHolds.has(invoiceId) || outcomes.has(prior.session.providerSessionId) || isExpired(prior)) {
           throw new SandboxPaymentError("Checkout can no longer be opened. Refresh the invoice.");
         }
@@ -163,39 +245,28 @@ export function createPaymentSandbox(fixtures: {
       if (!invoice || invoice.customerAccountId !== actor.customerAccountId || invoice.status !== "ISSUED") {
         throw new SandboxPaymentError("Invoice unavailable.");
       }
-      if (!Number.isSafeInteger(invoice.remainingCents) || invoice.remainingCents <= 0 ||
-          invoice.remainingCents > 2147483647 || !/^[A-Z]{3}$/.test(invoice.currency)) {
+      if (!hasCollectibleBalance(invoice)) {
         throw new SandboxPaymentError("No supported invoice balance to collect.");
       }
 
       if (invoiceReviewHolds.has(invoiceId)) throw new SandboxPaymentError("Invoice payment requires review.");
-      const latest = latestCheckout.get(invoiceId);
-      if (latest) {
-        const status = outcomes.get(latest.session.providerSessionId);
-        if (status === "PENDING" || (!status && !isExpired(latest))) {
-          throw new SandboxPaymentError("Invoice already has a checkout in progress.");
-        }
-      }
+      if (isInProgress(invoiceId)) throw new SandboxPaymentError("Invoice already has a payment in progress.");
 
-      const request = {
-        invoiceId, idempotencyKey: requestId, customerAccountId: actor.customerAccountId,
-        amountCents: invoice.remainingCents, currency: invoice.currency,
-      };
       const providerSessionId = randomUUID();
       const session = {
         providerSessionId, checkoutUrl: `https://checkout.trace-qms.invalid/${providerSessionId}`,
         expiresAt: new Date(fixtures.now().getTime() + 30 * 60 * 1000).toISOString(),
       };
-      const checkout = {
-        actorId: actor.id, invoiceRevision: invoice.revision, request, session,
+      const checkout: Checkout = {
+        kind: "CHECKOUT",
+        actorId: actor.id, invoiceId, invoiceRevision: invoice.revision, session,
         expected: {
           providerAccountId: syntheticProviderAccount(actor.customerAccountId), providerPaymentId: providerSessionId,
-          requestId, amountCents: request.amountCents, currency: request.currency,
+          requestId, amountCents: invoice.remainingCents, currency: invoice.currency,
         },
       };
       byRequest.set(key, checkout);
-      bySession.set(providerSessionId, checkout);
-      latestCheckout.set(invoiceId, checkout);
+      registerAttempt(checkout);
       return { ...session, replayed: false };
     }
 
@@ -204,12 +275,12 @@ export function createPaymentSandbox(fixtures: {
       const outcome = checkoutOutcome.parse(input);
       const sessionId = outcome.sessionId.toLowerCase();
       const { status } = outcome;
-      const checkout = bySession.get(sessionId);
-      if (!checkout || checkout.actorId !== actor.id) throw new SandboxPaymentError("Checkout session unavailable.");
+      const checkout = byPaymentId.get(sessionId);
+      if (checkout?.kind !== "CHECKOUT" || checkout.actorId !== actor.id) throw new SandboxPaymentError("Checkout session unavailable.");
       const previous = outcomes.get(sessionId);
       if (!previous && isExpired(checkout)) throw new SandboxPaymentError("Checkout session expired.");
-      if (!previous && (invoices.get(checkout.request.invoiceId)?.revision !== checkout.invoiceRevision ||
-          invoiceReviewHolds.has(checkout.request.invoiceId))) {
+      if (!previous && (invoices.get(checkout.invoiceId)?.revision !== checkout.invoiceRevision ||
+          invoiceReviewHolds.has(checkout.invoiceId))) {
         throw new SandboxPaymentError("Checkout can no longer be opened. Refresh the invoice.");
       }
 
@@ -218,7 +289,7 @@ export function createPaymentSandbox(fixtures: {
       });
       return {
         status, review: result.disposition, replayed: result.replayed,
-        amountCents: checkout.request.amountCents, currency: checkout.request.currency,
+        amountCents: checkout.expected.amountCents, currency: checkout.expected.currency,
       };
     }
 
@@ -268,5 +339,5 @@ export function createPaymentSandbox(fixtures: {
     };
   }
 
-  return { forActor, receiveSettlement, updateInvoice, receiveMandate: mandates.receiveMandate };
+  return { forActor, receiveSettlement, updateInvoice, runScheduledAutopay, receiveMandate: mandates.receiveMandate };
 }

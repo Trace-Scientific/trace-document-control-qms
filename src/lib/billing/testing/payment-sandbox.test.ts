@@ -18,6 +18,7 @@ function fixtures() {
   const sandbox = createPaymentSandbox({
     now: () => time,
     consentVersion: policy,
+    autopayLimits: { "customer-a": { currency: "USD", maxAmountCents: 15000 } },
     actors: [
       { id: "payer-a", customerAccountId: "customer-a", canManagePayments: true, canReadBilling: true },
       { id: "peer-a", customerAccountId: "customer-a", canManagePayments: true, canReadBilling: true },
@@ -87,10 +88,10 @@ describe("synthetic hosted checkout", () => {
     const checkout = a.openCheckout({ invoiceId: invoiceA, idempotencyKey: firstKey });
     const peer = sandbox.forActor("peer-a");
     const retry = { invoiceId: invoiceA, idempotencyKey: secondKey };
-    expect(() => peer.openCheckout(retry)).toThrow("already has a checkout");
+    expect(() => peer.openCheckout(retry)).toThrow("already has a payment");
     a.simulateCheckoutOutcome({ sessionId: checkout.providerSessionId, status: "PENDING" });
     moveTimeTo("2026-12-19T19:00:00Z");
-    expect(() => peer.openCheckout(retry)).toThrow("already has a checkout");
+    expect(() => peer.openCheckout(retry)).toThrow("already has a payment");
     a.simulateCheckoutOutcome({ sessionId: checkout.providerSessionId, status: "FAILED" });
     expect(peer.openCheckout(retry).providerSessionId).not.toBe(checkout.providerSessionId);
   });
@@ -320,5 +321,109 @@ describe("synthetic autopay mandate", () => {
     expect(sandbox.receiveMandate(mandate).disposition).toBe("MANDATE_REVOKED");
     expect(a.readAutopayMandate()).toEqual({ status: "REVOKED", acceptanceVersion: 1 });
     expect(a.readConsent().history).toMatchObject([{ action: "ACCEPTED", version: 1 }]);
+  });
+});
+
+describe("scheduled autopay rehearsal", () => {
+  const dueInvoice = { customerAccountId: "customer-a", invoiceId: invoiceA };
+  const firstConsent = { expectedVersion: 0, consentVersion: policy, accepted: true, idempotencyKey: firstKey };
+  const activeMandate = {
+    customerAccountId: "customer-a", providerAccountId: "synthetic:customer-a",
+    providerMandateId: "scheduled-mandate", acceptanceVersion: 1, status: "ACTIVE",
+  };
+
+  function enabledFixtures() {
+    const fixture = fixtures();
+    fixture.sandbox.updateInvoice(invoiceA, { dueDate: "2026-12-20" });
+    fixture.a.acceptAutopayConsent(firstConsent);
+    fixture.sandbox.receiveMandate(activeMandate);
+    return fixture;
+  }
+
+  it("checks the UTC due date, snapshots the current invoice balance and records only one attempt", async () => {
+    const { sandbox, moveTimeTo } = enabledFixtures();
+    moveTimeTo("2026-12-19T23:59:59.999Z");
+    expect(sandbox.runScheduledAutopay(dueInvoice).disposition).toBe("NOT_DUE");
+    sandbox.updateInvoice(invoiceA, { remainingCents: 12000 });
+    moveTimeTo("2026-12-20T00:00:00.000Z");
+    const [first, retry] = await Promise.all([
+      Promise.resolve().then(() => sandbox.runScheduledAutopay(dueInvoice)),
+      Promise.resolve().then(() => sandbox.runScheduledAutopay({ ...dueInvoice, invoiceId: invoiceA.toUpperCase() })),
+    ]);
+    expect(first).toMatchObject({
+      disposition: "ATTEMPT_RECORDED", acceptanceVersion: 1, providerMandateId: "scheduled-mandate",
+      expected: { providerAccountId: "synthetic:customer-a", amountCents: 12000, currency: "USD" },
+    });
+    if (first.disposition !== "ATTEMPT_RECORDED") throw new Error("Missing scheduled attempt.");
+    expect(retry).toEqual({ disposition: "ALREADY_ATTEMPTED", status: "PENDING", expected: first.expected });
+    expect(sandbox.receiveSettlement({ ...first.expected, providerEventId: "settlement", status: "SETTLED" }))
+      .toMatchObject({ disposition: "MATCHED_FOR_REVIEW" });
+    expect(sandbox.runScheduledAutopay(dueInvoice)).toMatchObject({ disposition: "ALREADY_ATTEMPTED", status: "SETTLED" });
+  });
+
+  it("requires a scoped, payable invoice, a valid due date, and an active mandate", () => {
+    const { a, sandbox } = fixtures();
+    expect(sandbox.runScheduledAutopay({ ...dueInvoice, amountCents: 1 }).disposition).toBe("INVALID_REQUEST");
+    expect(sandbox.runScheduledAutopay({ ...dueInvoice, customerAccountId: "customer-b" }).disposition).toBe("INVOICE_UNAVAILABLE");
+    expect(sandbox.runScheduledAutopay({ ...dueInvoice, invoiceId: settledInvoice }).disposition).toBe("INVOICE_UNAVAILABLE");
+    expect(sandbox.runScheduledAutopay(dueInvoice).disposition).toBe("DUE_DATE_REQUIRED");
+    sandbox.updateInvoice(invoiceA, { dueDate: "2026-02-30" });
+    expect(sandbox.runScheduledAutopay(dueInvoice).disposition).toBe("DUE_DATE_REQUIRED");
+    sandbox.updateInvoice(invoiceA, { dueDate: "2026-12-19" });
+    a.acceptAutopayConsent(firstConsent);
+    expect(sandbox.runScheduledAutopay(dueInvoice).disposition).toBe("ACTIVE_MANDATE_REQUIRED");
+    sandbox.receiveMandate(activeMandate);
+    sandbox.receiveMandate({ ...activeMandate, status: "REVOKED" });
+    expect(sandbox.runScheduledAutopay(dueInvoice).disposition).toBe("ACTIVE_MANDATE_REQUIRED");
+  });
+
+  it("enforces the sandbox currency and amount limit and honors customer revocation before collection", () => {
+    const { a, sandbox, moveTimeTo } = enabledFixtures();
+    moveTimeTo("2026-12-20T00:00:00Z");
+    sandbox.updateInvoice(invoiceA, { currency: "CAD" });
+    expect(sandbox.runScheduledAutopay(dueInvoice).disposition).toBe("OUTSIDE_AUTOPAY_LIMITS");
+    sandbox.updateInvoice(invoiceA, { currency: "USD", remainingCents: 15001 });
+    expect(sandbox.runScheduledAutopay(dueInvoice).disposition).toBe("OUTSIDE_AUTOPAY_LIMITS");
+    a.revokeAutopayConsent({ expectedVersion: 1, idempotencyKey: secondKey });
+    sandbox.updateInvoice(invoiceA, { remainingCents: 15000 });
+    expect(sandbox.runScheduledAutopay(dueInvoice).disposition).toBe("ACTIVE_MANDATE_REQUIRED");
+  });
+
+  it("reserves one invoice across both payment paths and permits manual fallback after failure", () => {
+    const { a, sandbox, moveTimeTo } = enabledFixtures();
+    moveTimeTo("2026-12-19T23:55:00Z");
+    a.openCheckout({ invoiceId: invoiceA, idempotencyKey: firstKey });
+    moveTimeTo("2026-12-20T00:00:00Z");
+    expect(sandbox.runScheduledAutopay(dueInvoice).disposition).toBe("PAYMENT_IN_PROGRESS");
+    moveTimeTo("2026-12-20T00:30:00Z");
+    const scheduled = sandbox.runScheduledAutopay(dueInvoice);
+    if (scheduled.disposition !== "ATTEMPT_RECORDED") throw new Error("Missing scheduled attempt.");
+    const checkout = { invoiceId: invoiceA, idempotencyKey: secondKey };
+    expect(() => a.openCheckout(checkout)).toThrow("payment in progress");
+    expect(sandbox.receiveSettlement({ ...scheduled.expected, providerEventId: "failed", status: "FAILED" }))
+      .toMatchObject({ disposition: "REVIEW" });
+    expect(sandbox.runScheduledAutopay(dueInvoice)).toMatchObject({ disposition: "ALREADY_ATTEMPTED", status: "FAILED" });
+    expect(a.openCheckout(checkout)).toMatchObject({ replayed: false });
+  });
+
+  it("still reviews previously initiated payments after mandate revocation and invoice credits", () => {
+    const { a, sandbox, moveTimeTo } = enabledFixtures();
+    moveTimeTo("2026-12-20T00:00:00Z");
+    const scheduled = sandbox.runScheduledAutopay(dueInvoice);
+    if (scheduled.disposition !== "ATTEMPT_RECORDED") throw new Error("Missing scheduled attempt.");
+    a.revokeAutopayConsent({ expectedVersion: 1, idempotencyKey: secondKey });
+    sandbox.updateInvoice(invoiceA, { remainingCents: 10000 });
+    expect(sandbox.receiveSettlement({ ...scheduled.expected, providerEventId: "late", status: "SETTLED" }))
+      .toMatchObject({ disposition: "REVIEW", reason: "INVOICE_CHANGED" });
+    expect(() => a.openCheckout({ invoiceId: invoiceA, idempotencyKey: thirdKey })).toThrow("requires review");
+    expect(a.readConsent().autopayEnabled).toBe(false);
+  });
+
+  it("skips an invoice already held for manual payment review", () => {
+    const { a, sandbox, moveTimeTo } = enabledFixtures();
+    moveTimeTo("2026-12-20T00:00:00Z");
+    const checkout = a.openCheckout({ invoiceId: invoiceA, idempotencyKey: firstKey });
+    a.simulateCheckoutOutcome({ sessionId: checkout.providerSessionId, status: "SETTLED" });
+    expect(sandbox.runScheduledAutopay(dueInvoice).disposition).toBe("INVOICE_IN_REVIEW");
   });
 });

@@ -63,5 +63,12 @@ export function createAutopayMandateSandbox(currentConsent: (accountId: string) 
     } as const;
   }
 
-  return { receiveMandate, readMandate };
+  function activeMandate(accountId: string) {
+    const consent = currentConsent(accountId);
+    if (consent?.action !== "ACCEPTED") return undefined;
+    const mandate = byAcceptance.get(JSON.stringify([accountId, consent.version]));
+    return mandate?.status === "ACTIVE" ? { ...mandate } : undefined;
+  }
+
+  return { receiveMandate, readMandate, activeMandate };
 }
