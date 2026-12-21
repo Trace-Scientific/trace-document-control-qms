@@ -167,7 +167,7 @@ type ExportReceipt = {
   id: string; customerAccountId: string; reviewerId: string; asOf: string; rowCount: number;
 } & (
   | { kind: z.infer<typeof exportKind>; filters: z.infer<typeof reconciliationFilters> }
-  | { kind: "ROLLBACK_CONFLICTS" | "ROLLBACK_FOLLOW_UPS"; filters: z.infer<typeof rollbackConflictFilters> }
+  | { kind: "ROLLBACK_CONFLICTS" | "ROLLBACK_FOLLOW_UPS" | "ROLLBACK_DEADLINE_HISTORY"; filters: z.infer<typeof rollbackConflictFilters> }
 );
 
 function packetStatus(context: DisputeContext, packet: Packet | undefined) {
@@ -701,12 +701,21 @@ export function createDisputeEvidenceSandbox(options: {
 
     function exportReport(kind: unknown, input: unknown = {}) {
       const actor = { id: randomUUID(), reviewerId: reviewer.id, customerAccountId: reviewer.customerAccountId };
-      if (kind === "ROLLBACK_CONFLICTS" || kind === "ROLLBACK_FOLLOW_UPS") {
+      if (kind === "ROLLBACK_CONFLICTS" || kind === "ROLLBACK_FOLLOW_UPS" || kind === "ROLLBACK_DEADLINE_HISTORY") {
         const parsed = rollbackConflictFilters.safeParse(input);
         if (!parsed.success) return { disposition: "INVALID_EXPORT" } as const;
         const snapshot = buildRollbackConflictReport(parsed.data);
         const { asOf } = snapshot;
         const common = ["As of UTC", "Reassignment ID", "Invoice ID", "Dispute ID", "Work item ID", "Conflict reason"];
+        if (kind === "ROLLBACK_DEADLINE_HISTORY") {
+          const headers = [...common, "Follow-up ID", "Previous due date UTC", "New due date UTC", "Changed UTC", "Changed by"];
+          const rows = snapshot.followUps.flatMap(task => task.deadlineChanges.map(change => [
+            asOf, task.reassignmentId, task.conflict.invoiceId, task.conflict.disputeId, task.conflict.itemId, task.conflict.reason,
+            task.id, change.previousDueDate, change.dueDate, change.recordedAt, change.reviewerId,
+          ]));
+          return saveExport({ ...actor, kind, filters: parsed.data, asOf, rowCount: rows.length }, financialCsv([headers, ...rows]));
+        }
+
         const headers = kind === "ROLLBACK_CONFLICTS"
           ? [...common, "Prior reviewer", "Assigned reviewer", "Current reviewer", "Eligible batch moves", "Open follow-ups"]
           : [...common, "Follow-up ID", "Follow-up owner", "Due date UTC", "Status", "Days overdue", "Completed UTC", "Outcome"];

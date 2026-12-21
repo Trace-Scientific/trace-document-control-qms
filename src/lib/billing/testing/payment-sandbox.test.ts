@@ -2514,6 +2514,23 @@ describe("sandbox reassignment history and guarded rollback", () => {
     expect(sandbox.runDisputeReminders("customer-a").created.find(row => row.target.kind === "ROLLBACK_FOLLOW_UP")).toMatchObject({
       stage: "DUE_SOON", target: { assigneeId: "reviewer-a", dueDate: "2026-12-23" },
     });
+    const secondChange = {
+      ...reschedule, expectedAssignmentKey: secondKey, idempotencyKey: thirdKey,
+      dueDate: "2026-12-24", note: "Updated after a second review",
+    };
+    expect(reviewer.recordRollbackFollowUp(secondChange).disposition).toBe("RECORDED");
+    const filters = { reassignmentId: preview.id, assignedToMe: true, dueFrom: "2026-12-24" };
+    const exported = reviewer.exportReport("ROLLBACK_DEADLINE_HISTORY", filters);
+    if (exported.disposition !== "EXPORTED") throw new Error("Missing deadline history export.");
+    expect(exported.receipt).toMatchObject({ kind: "ROLLBACK_DEADLINE_HISTORY", rowCount: 2, filters });
+    expect(exported.csv).toContain('"2026-12-19","2026-12-23","2026-12-20T00:00:00.000Z","reviewer-a"');
+    expect(exported.csv).toContain('"2026-12-23","2026-12-24","2026-12-22T00:00:00.000Z","reviewer-a"');
+    expect(exported.csv).not.toContain(reschedule.note);
+    expect(exported.csv).not.toContain(secondChange.note);
+    expect(peer.exportReport("ROLLBACK_DEADLINE_HISTORY", filters)).toMatchObject({ receipt: { rowCount: 0 } });
+    expect(sandbox.forReviewer("reviewer-b").disputes.exportReport("ROLLBACK_DEADLINE_HISTORY")).toMatchObject({
+      receipt: { rowCount: 0 },
+    });
     expect(reviewer.previewRollback(preview.id).disposition).toBe("ASSIGNMENT_CHANGED");
   });
 

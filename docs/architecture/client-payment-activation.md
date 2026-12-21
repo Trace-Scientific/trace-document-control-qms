@@ -107,7 +107,7 @@ A reviewer can assign one open follow-up per conflicting item to an eligible rev
 
 The rollback conflict queue and its follow-up history can be exported separately as sandbox CSVs. Both use the account report's filters, including follow-up status and inclusive UTC due-date bounds. Selecting a status or date range narrows conflict rows to matching follow-ups. A due date counts as overdue starting the following UTC day. The conflict export shows current blockers and eligible move counts. The follow-up export includes overdue status and completion outcomes. CSVs omit internal notes and record a scoped export receipt.
 
-The current owner can reschedule an open rollback follow-up with a reason and its current assignment key. The sandbox records the old and new UTC dates, retires reminders for the old deadline, and uses the new deadline in reports, exports, and workload. The original rollback guard still applies.
+The current owner can reschedule an open rollback follow-up with a reason and its current assignment key. The sandbox records the old and new UTC dates, retires reminders for the old deadline, and uses the new deadline in reports, exports, and workload. The original rollback guard still applies. The deadline-history CSV has one row per reschedule for follow-ups matched by the current report filters. It includes the previous and new UTC dates, the change time, and the reviewer. Internal notes stay in the sandbox queue. The export records an account-scoped receipt.
 
 Review evidence and balance updates are in memory. The rehearsal does not post to the commercial ledger, connect to QuickBooks, send notifications, or process payments.
 
