@@ -28,6 +28,8 @@ export async function readSandboxWorkbench(request:NextRequest,query:WorkbenchQu
   const {policy,scope}=await scopeFor(request);
   const store=createPostgresStripeFinancialReviewStore(db,policy,scope);
   switch(query.view){
+    case "settlement":return store.settlementPreview(query.requestId);
+    case "settlementHistory":return store.settlementHistory(query.requestId,query.offset);
     case "list":return store.workbenchPage(query.offset);
     case "detail":return store.workbenchDetail(query.requestId);
     case "history":return store.workbenchHistory(query.requestId,query.history,query.offset);
@@ -38,6 +40,8 @@ export async function mutateSandboxWorkbench(request:NextRequest,command:Workben
   const review=createPostgresStripeFinancialReviewStore(db,policy,scope);
   const approval=createPostgresStripeSandboxAcceptanceStore(db,policy,scope);
   switch(command.action){
+    case "proposeSettlement":return (await review.proposeSettlement(command.requestId,command.revision)).kind;
+    case "confirmSettlement":return (await review.confirmSettlement(command.requestId,command.proposalId,command.revision)).kind;
     case "issue":{
       const result=await approval.issue(command.requestId,command.collectorId,command.attestation,command.minutes,command.issuanceId);
       // Do not return the approval manifest (or expose provider/account data).
@@ -54,3 +58,5 @@ type Store=ReturnType<typeof createPostgresStripeFinancialReviewStore>;
 export type WorkbenchPageData=NonNullable<Awaited<ReturnType<Store["workbenchPage"]>>>;
 export type WorkbenchDetailData=NonNullable<Awaited<ReturnType<Store["workbenchDetail"]>>>;
 export type WorkbenchHistoryData=NonNullable<Awaited<ReturnType<Store["workbenchHistory"]>>>;
+export type WorkbenchSettlementData=NonNullable<Awaited<ReturnType<Store["settlementPreview"]>>>;
+export type WorkbenchSettlementHistoryData=NonNullable<Awaited<ReturnType<Store["settlementHistory"]>>>;

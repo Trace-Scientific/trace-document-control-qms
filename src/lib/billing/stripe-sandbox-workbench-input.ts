@@ -6,6 +6,8 @@ export const workbenchHistoryKinds=["observations","authorizations","reviews","e
 export const workbenchQuery=z.discriminatedUnion("view",[
   z.object({view:z.literal("list"),offset}).strict(),
   z.object({view:z.literal("detail"),requestId:paymentUuid}).strict(),
+  z.object({view:z.literal("settlement"),requestId:paymentUuid}).strict(),
+  z.object({view:z.literal("settlementHistory"),requestId:paymentUuid,offset}).strict(),
   z.object({view:z.literal("history"),requestId:paymentUuid,history:z.enum(workbenchHistoryKinds),offset}).strict(),
 ]);
 const revision=z.string().regex(/^[0-9a-f]{64}$/);
@@ -14,6 +16,8 @@ export const workbenchReviewReasons=["NEEDS_FRESH_LOOKUP","PROVIDER_EVIDENCE_CON
 export const workbenchFollowUpReasons=["AWAITING_PROVIDER","NEEDS_FRESH_LOOKUP","EVIDENCE_CONFLICT","ESCALATED"] as const;
 export const workbenchRevokeReasons=["OPERATOR_WITHDRAWN","SCOPE_CHANGED","SYNTHETIC_DATA_UNCONFIRMED","FURTHER_REVIEW_REQUIRED"] as const;
 export const workbenchCommand=z.discriminatedUnion("action",[
+  z.object({action:z.literal("proposeSettlement"),...request,revision,attestation:z.literal("SYNTHETIC_SETTLEMENT_REHEARSAL")}).strict(),
+  z.object({action:z.literal("confirmSettlement"),...request,revision,proposalId:paymentUuid,attestation:z.literal("SYNTHETIC_SETTLEMENT_REHEARSAL")}).strict(),
   z.object({action:z.literal("issue"),...request,collectorId:paymentUuid,issuanceId:paymentUuid,minutes:z.number().int().min(3).max(15),attestation:z.literal("SYNTHETIC_READ_ONLY_ACCEPTANCE")}).strict(),
   z.object({action:z.literal("revoke"),...request,approvalId:paymentUuid,reason:z.enum(workbenchRevokeReasons)}).strict(),
   z.object({action:z.literal("review"),...request,revision,decision:z.enum(["KEEP_HELD","ACKNOWLEDGE_MATCHED"]),reason:z.enum(["MATCHED_EVIDENCE",...workbenchReviewReasons])}).strict(),

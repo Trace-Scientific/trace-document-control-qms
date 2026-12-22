@@ -50,6 +50,17 @@ describe("sandbox workbench HTTP boundary",()=>{
   it.each(["STALE","CONFLICT","HELD","NOT_REQUIRED"])("does not report a successful mutation for %s",async outcome=>{
     mutate.mockResolvedValue(outcome);expect((await POST(post(issue))).status).toBe(409);
   });
+  it("accepts only an exact synthetic rehearsal confirmation and never browser-provided money or actor data",async()=>{
+    const command={action:"confirmSettlement",requestId:id,proposalId:other,revision:"a".repeat(64),attestation:"SYNTHETIC_SETTLEMENT_REHEARSAL"};
+    for(const invalid of [{...command,amountCents:1200},{...command,actorUserId:other},{...command,attestation:"LIVE"},{...command,revision:"stale"}]){
+      expect((await POST(post(invalid))).status).toBe(400);
+    }
+    expect(mutate).not.toHaveBeenCalled();
+    mutate.mockResolvedValue("CONFIRMED");
+    const request=post(command),response=await POST(request);
+    expect(response.status).toBe(200);expect(await response.json()).toEqual({data:{outcome:"CONFIRMED"}});
+    expect(mutate).toHaveBeenCalledWith(request,command);
+  });
   it("handles unauthorized and uncertain outcomes without exposing errors",async()=>{
     mutate.mockResolvedValue("DENIED");expect((await POST(post(issue))).status).toBe(403);
     mutate.mockRejectedValue(new Error("private provider or database evidence"));

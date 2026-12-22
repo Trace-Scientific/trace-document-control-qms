@@ -1,7 +1,7 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach,afterEach,expect,it,vi } from "vitest";
-import { SandboxWorkbenchList,SandboxWorkbenchCase } from "./sandbox-payment-workbench";
+import { SandboxWorkbenchList,SandboxWorkbenchCase,SettlementRehearsal } from "./sandbox-payment-workbench";
 import type { WorkbenchDetailData,WorkbenchPageData } from "@/lib/billing/stripe-sandbox-workbench";
 const id="b11d8713-5f75-4d98-a510-01b0d0547974",actor="b11d8713-5f75-4d98-a510-01b0d0547975";
 const detail:WorkbenchDetailData={requestId:id,invoiceId:id,invoiceNumber:"TS-100",amountCents:1200,currency:"USD",ownerUserId:id,actorUserId:actor,
@@ -26,4 +26,18 @@ it("requires an affirmative synthetic-data attestation before enabling read-only
   const markup=renderToStaticMarkup(<SandboxWorkbenchCase detail={{...detail,canAuthorize:true,canReadAuthorizations:true,people:[{id,name:"Synthetic reviewer"},{id:actor,name:"Current issuer"}]}} busy={false} onAction={()=>{}}/>);
   expect(markup).toContain("independently verified");expect(markup).toContain("Synthetic reviewer");expect(markup).not.toContain("Current issuer");
   expect(markup).toMatch(/<button[^>]*disabled[^>]*>Record read-only authorization/);
+});
+
+it("shows synthetic settlement totals and requires attestation before confirmation",()=>{
+  const markup=renderToStaticMarkup(<SettlementRehearsal detail={detail} busy={false} onAction={()=>{}} data={{
+    kind:"READY",prior:null,revision:"a".repeat(64),totals:{capturedCents:1200,refundedCents:200,disputedLossCents:0,netCents:1000},
+    delta:{capturedCents:1200,refundedCents:200,disputedLossCents:0,netCents:1000},proposal:{id,proposerUserId:id,createdAt:"2026-12-22T12:00:00Z"},canPropose:false,canConfirm:true
+  }}/>);
+  expect(markup).toContain("$10.00");expect(markup).toContain("Simulated totals only");
+  expect(markup).toMatch(/<button[^>]*disabled[^>]*>Confirm sandbox rehearsal/);
+  expect(markup).not.toContain("Pay now");
+});
+it("does not render controls for a held rehearsal",()=>{
+  const markup=renderToStaticMarkup(<SettlementRehearsal detail={detail} busy={false} onAction={()=>{}} data={{kind:"HELD",flags:["CHECKOUT_PROOF_MISSING"],prior:null}}/>);
+  expect(markup).toContain("Checkout proof missing");expect(markup).not.toContain("Confirm sandbox rehearsal");expect(markup).not.toContain("Propose sandbox settlement");
 });
