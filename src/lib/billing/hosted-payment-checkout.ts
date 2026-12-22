@@ -80,7 +80,7 @@ export interface HostedSandboxCheckoutAdapter {
 export type HostedCheckoutResult = { kind: "READY"; requestId: string; checkoutUrl: string; expiresAt: string; replayed: boolean }
   | { kind: "DISABLED" | "INVALID_INPUT" | "NOT_PAYABLE" | "BUSY" | "CONFLICT" | "STALE" | "HELD" | "REVIEW_REQUIRED" };
 
-function validatedSession(connection: HostedSandboxConnection, plan: HostedCheckoutPlan, requestId: string, value: unknown, now: string): HostedSandboxSession | null {
+export function validateHostedSandboxSession(connection: HostedSandboxConnection, plan: HostedCheckoutPlan, requestId: string, value: unknown, now: string): HostedSandboxSession | null {
   const session = sessionSchema.safeParse(value);
   if (!session.success || !isoInstant.safeParse(now).success) return null;
   const s = session.data;
@@ -113,7 +113,7 @@ export async function createHostedSandboxCheckout(input: unknown, scope: HostedC
     if (reservation.kind === "REPLAY") {
       if (reservation.fingerprint !== plan.fingerprint) return { kind: "CONFLICT" };
       const requestId = paymentUuid.safeParse(reservation.requestId);
-      const session = requestId.success ? validatedSession(c.data, plan, requestId.data, reservation.session, dependencies.clock().toISOString()) : null;
+      const session = requestId.success ? validateHostedSandboxSession(c.data, plan, requestId.data, reservation.session, dependencies.clock().toISOString()) : null;
       return session ? { kind: "READY", requestId: session.requestId, checkoutUrl: session.checkoutUrl, expiresAt: session.expiresAt, replayed: true } : { kind: "REVIEW_REQUIRED" };
     }
     if (reservation.kind !== "CLAIMED") return { kind: reservation.kind };
@@ -122,11 +122,11 @@ export async function createHostedSandboxCheckout(input: unknown, scope: HostedC
     const response = await dependencies.adapter.createHostedCheckout({ provider: plan.provider, providerAccountId: plan.providerAccountId,
       requestId: claim.data.requestId, amountCents: plan.amountCents, currency: plan.currency, providerIdempotencyKey: plan.providerIdempotencyKey });
     const completedAt = dependencies.clock().toISOString();
-    const session = validatedSession(c.data, plan, claim.data.requestId, response, completedAt);
+    const session = validateHostedSandboxSession(c.data, plan, claim.data.requestId, response, completedAt);
     if (!session) return { kind: "REVIEW_REQUIRED" };
     const saved = await dependencies.store.complete(plan, claim.data, session, completedAt);
     if (saved !== "SAVED") return { kind: saved };
-    if (!validatedSession(c.data, plan, claim.data.requestId, session, dependencies.clock().toISOString())) return { kind: "REVIEW_REQUIRED" };
+    if (!validateHostedSandboxSession(c.data, plan, claim.data.requestId, session, dependencies.clock().toISOString())) return { kind: "REVIEW_REQUIRED" };
     // Do not expose internal provider payment identifiers or the claim token.
     return { kind: "READY", requestId: session.requestId, checkoutUrl: session.checkoutUrl, expiresAt: session.expiresAt, replayed: false };
   } catch {
