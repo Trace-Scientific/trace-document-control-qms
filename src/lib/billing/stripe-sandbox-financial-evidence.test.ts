@@ -48,6 +48,20 @@ describe("Stripe read-only financial reconciliation",()=>{
     const f=await fixture();Object.assign(f.records[which],patch);
     expect(await f.observe()).toEqual({kind:"HELD",reason:"BINDING_MISMATCH"});
   });
+  it.each(["pi_bad/../../account","pi_bad?redirect=1","pi_bad#fragment","pi_bad\n","https://evil.example.invalid/steal"])("rejects a provider-supplied invalid PaymentIntent ID %s before any follow-up request",async id=>{
+    const f=await fixture(),s=f.sessions.get(f.target.providerSessionId)!;
+    f.sessions.set(s.id,{...s,payment_intent:id});
+    expect(await f.observe()).toEqual({kind:"HELD",reason:"BINDING_MISMATCH"});
+    expect(f.calls.map(c=>c.url.pathname)).toEqual(["/v1/account","/v1/checkout/sessions/"+s.id]);
+    expect(f.calls.every(c=>c.url.origin==="https://api.stripe.com"&&c.redirect==="error")).toBe(true);
+  });
+  it.each(["ch_bad/../../account","ch_bad?redirect=1","ch_bad#fragment","ch_bad\n","//evil.example.invalid/steal"])("rejects an invalid Charge ID %s before retrieving it",async id=>{
+    const f=await fixture();
+    f.records.intent.latest_charge=id;
+    expect(await f.observe()).toEqual({kind:"HELD",reason:"BINDING_MISMATCH"});
+    expect(f.calls.map(c=>c.url.pathname)).toEqual(["/v1/account","/v1/checkout/sessions/"+f.target.providerSessionId,"/v1/payment_intents/"+f.records.intent.id]);
+    expect(f.calls.every(c=>c.url.origin==="https://api.stripe.com"&&c.redirect==="error")).toBe(true);
+  });
   it("refuses mismatched session metadata even when the downstream charge is valid",async()=>{
     const f=await fixture(),s=f.sessions.get(f.target.providerSessionId)!;
     f.sessions.set(s.id,{...s,metadata:{...s.metadata,trace_qms_binding:"a".repeat(64)}});

@@ -119,11 +119,17 @@ function stripeApi(secrets:StripeSandboxSecrets,fetcher:Fetcher) {
     // The only caller paths are fixed documented endpoints or validated test session IDs.
     // A key is accepted only for the single POST create operation.
     if (!/^\/v1\/(?:account|checkout\/sessions(?:\/cs_test_[A-Za-z0-9]{1,180})?|payment_intents\/pi_[A-Za-z0-9]{1,180}|charges\/ch_[A-Za-z0-9]{1,180}|refunds|disputes)$/.test(path)||(key!==undefined&&(path!=="/v1/checkout/sessions"||!digestId.safeParse(key).success||!params)))throw new Error("Invalid sandbox API operation");
-    const url=apiOrigin+path+(key===undefined&&params?"?"+params.toString():"");
+    // Construct from the fixed origin, never resolve untrusted paths as URLs.
+    // Keep query parameters separate from the path and verify the final origin
+    // before attaching the test credential (defense in depth for new callers).
+    const url=new URL(apiOrigin);
+    url.pathname=path;
+    if(key===undefined&&params)url.search=params.toString();
+    if(url.origin!==apiOrigin||url.pathname!==path||url.username||url.password||url.hash)throw new Error("Invalid sandbox API destination");
     const headers:Record<string,string>={Authorization:"Bearer "+secrets.apiKey,"Stripe-Version":stripeSandboxApiVersion,Accept:"application/json"};
     if(key!==undefined){headers["Idempotency-Key"]=key;headers["Content-Type"]="application/x-www-form-urlencoded";}
     try {
-      const result=await fetcher(url,{method:key===undefined?"GET":"POST",headers,body:key!==undefined?params!.toString():undefined,
+      const result=await fetcher(url.href,{method:key===undefined?"GET":"POST",headers,body:key!==undefined?params!.toString():undefined,
         redirect:"error",cache:"no-store",credentials:"omit",signal:AbortSignal.timeout(10000)});
       return await readBoundedJson(result);
     } catch {

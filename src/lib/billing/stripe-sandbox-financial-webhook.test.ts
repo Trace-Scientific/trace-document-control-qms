@@ -18,7 +18,7 @@ async function fixture(){
   const records=stripeFinancialFixture(f,s.providerSessionId),refund=records.refund(200,"succeeded"),dispute=records.dispute(600,"needs_response");
   const event=(type:string,object:unknown,patch:Record<string,unknown>={})=>({id:"evt_"+randomUUID().replaceAll("-",""),object:"event",livemode:false,api_version:stripeSandboxApiVersion,
     created:seconds,type,data:{object},...patch});
-  const store={recordVerified:vi.fn(async (_value:VerifiedStripeFinancialEvent)=>"RECORDED_FOR_REVIEW" as const)};
+  const store={recordVerified:vi.fn<(value:VerifiedStripeFinancialEvent)=>Promise<"RECORDED_FOR_REVIEW">>(async () => "RECORDED_FOR_REVIEW")};
   f.calls.length=0;
   const intake=(delivery:{rawBody:Uint8Array;signatureHeaders:Readonly<Record<string,string>>})=>intakeStripeSandboxFinancialWebhook(f.configuration,delivery,{clock:f.clock,adapter:adapter.financialWebhook,store});
   return {...f,adapter,records,refund,dispute,event,store,intake,original,s};
