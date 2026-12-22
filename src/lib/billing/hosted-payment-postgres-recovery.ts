@@ -2,7 +2,7 @@ import { type Prisma, type PrismaClient } from "@prisma/client";
 import { z } from "zod";
 import { hostedSandboxConnection, paymentUuid, type HostedSandboxConnection } from "./hosted-payment-connection";
 import { planHostedSandboxCheckout, validateHostedSandboxSession, type HostedCheckoutScope } from "./hosted-payment-checkout";
-import { appendHostedSandboxEvidence, heldByRecovery, heldBySandboxFailedCompletion, heldBySandboxWebhook, hostedSandboxDigest, hostedSandboxTransactionOptions, lockHostedSandboxInvoiceSnapshot, lockHostedSandboxScope, persistHostedSandboxSession, sameHostedSandboxPlan, type HostedSandboxReservationRow } from "./hosted-payment-postgres-checkout";
+import { appendHostedSandboxEvidence, heldByRecovery, heldBySandboxFailedCompletion, heldBySandboxWebhook, heldByStripeFinancialEvidence, hostedSandboxDigest, hostedSandboxTransactionOptions, lockHostedSandboxInvoiceSnapshot, lockHostedSandboxScope, persistHostedSandboxSession, sameHostedSandboxPlan, type HostedSandboxReservationRow } from "./hosted-payment-postgres-checkout";
 import { classifyRecoveryLookup, recoveryEvidenceFields, recoveryTarget, type HostedSandboxRecoveryAdapter, type RecoveryDecision, type RecoveryObservation } from "./hosted-payment-recovery";
 import { hostedSandboxSessionCrypto, type EncryptedHostedSandboxSession, type HostedSandboxKeyInput } from "./hosted-payment-session-crypto";
 
@@ -103,7 +103,7 @@ export function createPostgresHostedSandboxRecoveryStore(client: PrismaClient, c
         if (!c) return null;
         const lookup = await latest(tx,c.caseId);
         const completed = await resumed(tx,c.caseId);
-        return {caseId:c.caseId,requestId:c.id,invoiceId:c.invoiceId,ownerUserId:c.ownerUserId,amountCents:c.amountCents,currency:c.currency,reason:c.reason,completed,reviewHold:await heldByRecovery(tx,c.id)||await heldBySandboxWebhook(tx,c,c.id)||await heldBySandboxFailedCompletion(tx,c.id),
+        return {caseId:c.caseId,requestId:c.id,invoiceId:c.invoiceId,ownerUserId:c.ownerUserId,amountCents:c.amountCents,currency:c.currency,reason:c.reason,completed,reviewHold:await heldByRecovery(tx,c.id)||await heldBySandboxWebhook(tx,c,c.id)||await heldBySandboxFailedCompletion(tx,c.id)||await heldByStripeFinancialEvidence(tx,c.id),
           latest:lookup && {lookupId:lookup.id,createdAt:lookup.createdAt.toISOString(),observedAt:lookup.observedAt?.toISOString()??null,status:lookup.status,evidenceSha256:lookup.evidenceSha256,decision:lookup.decision,reviewerUserId:lookup.reviewerUserId}};
       });
     },
