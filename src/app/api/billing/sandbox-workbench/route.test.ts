@@ -1,0 +1,58 @@
+import { NextRequest } from "next/server";
+import { afterEach,beforeEach,describe,expect,it,vi } from "vitest";
+import { GET,POST } from "./route";
+import { AuthenticationRequiredError } from "@/lib/security/authenticated-request";
+import { ClientBillingAccessDenied } from "@/lib/billing/client-authorization";
+
+const { read,mutate }=vi.hoisted(()=>({read:vi.fn(),mutate:vi.fn()}));
+vi.mock("@/lib/billing/stripe-sandbox-workbench",()=>({readSandboxWorkbench:read,mutateSandboxWorkbench:mutate}));
+vi.mock("@/lib/security/authenticated-request",()=>({AuthenticationRequiredError:class extends Error{}}));
+vi.mock("@/lib/billing/client-authorization",()=>({ClientBillingAccessDenied:class extends Error{}}));
+const origin="http://localhost",url=origin+"/api/billing/sandbox-workbench";
+const id="b11d8713-5f75-4d98-a510-01b0d0547974",other="b11d8713-5f75-4d98-a510-01b0d0547975",key="b11d8713-5f75-4d98-a510-01b0d0547976";
+const issue={action:"issue",requestId:id,collectorId:other,issuanceId:key,attestation:"SYNTHETIC_READ_ONLY_ACCEPTANCE",minutes:5};
+function post(body:unknown,headers:Record<string,string>={origin,"content-type":"application/json"}){
+  return new NextRequest(url,{method:"POST",headers,body:JSON.stringify(body)});
+}
+beforeEach(()=>{vi.resetAllMocks();vi.stubEnv("QMS_PUBLIC_ORIGIN",undefined);});
+afterEach(()=>vi.unstubAllEnvs());
+describe("sandbox workbench HTTP boundary",()=>{
+  it.each(["?view=list&customerAccountId=x","?view=list&offset=-1","?view=list&offset=10001","?view=list&offset=0&offset=1","?view=detail&requestId=invalid","?view=history&requestId="+id+"&history=raw","?view=list&providerAccountId=acct_other"])("rejects arbitrary scope, invalid or duplicate query fields %s",async query=>{
+    expect((await GET(new NextRequest(url+query))).status).toBe(400);expect(read).not.toHaveBeenCalled();
+  });
+  it("passes only normalized query fields; protects private responses",async()=>{
+    read.mockResolvedValue({rows:[],offset:0,hasMore:false});
+    const req=new NextRequest(url+"?view=list");
+    const res=await GET(req);expect(res.status).toBe(200);expect(res.headers.get("cache-control")).toBe("private, no-store");
+    expect(read).toHaveBeenCalledWith(req,{view:"list",offset:0});
+  });
+  it("does not distinguish inaccessible records from absent or revoked scope",async()=>{
+    read.mockResolvedValue(null);expect((await GET(new NextRequest(url+"?view=detail&requestId="+id))).status).toBe(403);
+    read.mockRejectedValue(new ClientBillingAccessDenied());expect((await GET(new NextRequest(url+"?view=list"))).status).toBe(403);
+    read.mockRejectedValue(new AuthenticationRequiredError());expect((await GET(new NextRequest(url+"?view=list"))).status).toBe(401);
+  });
+  it.each([{...issue,actorUserId:other},{...issue,providerAccountId:"acct_other"},{...issue,customerAccountId:other},{...issue,attestation:"LIVE"},{...issue,minutes:60},{action:"checkout",requestId:id},{action:"collect",requestId:id},{action:"release",requestId:id},{action:"post",requestId:id},{action:"refund",requestId:id}])("rejects unsupported or caller-selected scope actions",async body=>{
+    expect((await POST(post(body))).status).toBe(400);expect(mutate).not.toHaveBeenCalled();
+  });
+  it("rejects cross-origin, missing origin, non-JSON and overlong input before mutation",async()=>{
+    expect((await POST(post(issue,{origin:"https://wrong.example","content-type":"application/json"}))).status).toBe(403);
+    expect((await POST(post(issue,{"content-type":"application/json"}))).status).toBe(403);
+    expect((await POST(post(issue,{origin,"content-type":"text/plain"}))).status).toBe(403);
+    expect((await POST(post({...issue,extra:"x".repeat(5000)}))).status).toBe(400);
+    expect(mutate).not.toHaveBeenCalled();
+  });
+  it("returns only a confirmed disposition, including exact duplicate issuance retry",async()=>{
+    mutate.mockResolvedValue("ALREADY_ISSUED");
+    const req=post(issue),res=await POST(req);
+    expect(res.status).toBe(200);expect(await res.json()).toEqual({data:{outcome:"ALREADY_ISSUED"}});
+    expect(mutate).toHaveBeenCalledWith(req,issue);
+  });
+  it.each(["STALE","CONFLICT","HELD","NOT_REQUIRED"])("does not report a successful mutation for %s",async outcome=>{
+    mutate.mockResolvedValue(outcome);expect((await POST(post(issue))).status).toBe(409);
+  });
+  it("handles unauthorized and uncertain outcomes without exposing errors",async()=>{
+    mutate.mockResolvedValue("DENIED");expect((await POST(post(issue))).status).toBe(403);
+    mutate.mockRejectedValue(new Error("private provider or database evidence"));
+    const res=await POST(post(issue));expect(res.status).toBe(503);expect(JSON.stringify(await res.json())).not.toContain("private");
+  });
+});

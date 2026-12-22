@@ -3,15 +3,18 @@ import { z } from "zod";
 import { isoInstant, paymentUuid } from "./hosted-payment-connection";
 import type { HostedCheckoutScope } from "./hosted-payment-checkout";
 import { hostedSandboxDigest, hostedSandboxTransactionOptions, lockHostedSandboxScope, type HostedSandboxReservationRow } from "./hosted-payment-postgres-checkout";
+import type { workbenchHistoryKinds } from "./stripe-sandbox-workbench-input";
 import { financialExceptionStatus } from "./stripe-sandbox-exception-status";
 import { lockFinancialActor } from "./stripe-sandbox-acceptance-postgres";
 import { lockStripeFinancialMerchant } from "./stripe-sandbox-financial-lock";
-import { stripeFinancialTarget, validateStripeFinancialObservation, type StripeFinancialTarget, type StripeFinancialEvidence } from "./stripe-sandbox-financial-evidence";
+import { stripeFinancialTarget, validateStripeFinancialObservation, summarizeStripeFinancialEvidence, type StripeFinancialTarget, type StripeFinancialEvidence } from "./stripe-sandbox-financial-evidence";
 import { stripeFinancialObservationDigest } from "./stripe-sandbox-financial-postgres";
 import { financialEventFingerprint, stripeFinancialEvent, stripeFinancialWebhookPolicy } from "./stripe-sandbox-financial-webhook";
 import { assessStripeFinancialReview, financialReviewMaxReceipts, type FinancialReviewFlag, type ReviewReceipt } from "./stripe-sandbox-financial-review";
 
 type Tx=Prisma.TransactionClient;
+type WorkbenchHistoryKind=typeof workbenchHistoryKinds[number];
+type WorkbenchHistoryRow={id:string;at:string;actorUserId:string|null;event:string;detail:string;state?:string;approvalId?:string;collectorUserId?:string;expiresAt?:string;revoked?:boolean;used?:boolean;revokedAt?:string;revocationReason?:string;revokedBy?:string;assigneeUserId?:string;dueAt?:string;revisionSha256?:string};
 type Reservation=HostedSandboxReservationRow&{organizationId:string;providerSessionId:string;providerPaymentId:string};
 type Attempt={id:string;approvalId:string;actorUserId:string;createdAt:Date;observedAt:Date|null;kind:string|null;holdReason:string|null;evidence:unknown;evidenceSha256:string|null};
 type ReceiptRow={id:bigint;eventId:string;kind:string;eventType:string;objectId:string;chargeId:string;paymentIntentId:string;amountCents:number;currency:string;status:string;
@@ -108,6 +111,7 @@ export function createPostgresStripeFinancialReviewStore(client:PrismaClient,con
     const [clock]=await tx.$queryRaw<{now:Date}[]>`SELECT clock_timestamp() AS "now"`;
     let flags:FinancialReviewFlag[]=a.kind?["OBSERVATION_HELD"]:["OBSERVATION_PENDING"],receipts:ReceiptRow[]=[];
     let visibleEvents:ReviewReceipt[]=[],visibleReceiptCount=0;
+    let financialSummary:(ReturnType<typeof summarizeStripeFinancialEvidence>&{capturedCents:number;refundedCents:number;currency:string})|null=null;
     if(a.kind){
       const observation=validateStripeFinancialObservation(a.kind==="OBSERVED"?{kind:"OBSERVED",evidence:a.evidence}:{kind:a.kind,reason:a.holdReason},target);
       const integrity=stripeFinancialObservationDigest(a.id,a.approvalId,requestId,observation)===a.evidenceSha256;
@@ -121,6 +125,8 @@ export function createPostgresStripeFinancialReviewStore(client:PrismaClient,con
         if(known.length!==parsed.length&&!flags.includes("INTEGRITY_HOLD"))flags.push("INTEGRITY_HOLD");
         // A partial or ambiguous binding never reveals other accounts' evidence.
         if(!bindingConflict){
+          financialSummary={...summarizeStripeFinancialEvidence(observation.evidence),capturedCents:observation.evidence.capturedCents,
+            refundedCents:observation.evidence.refundedCents,currency:observation.evidence.currency};
           const exact=known.filter(r=>r.integrity&&r.event.chargeId===observation.evidence.chargeId&&r.event.paymentIntentId===observation.evidence.paymentIntentId);
           visibleReceiptCount=exact.length;visibleEvents=exact.slice(-50);
         }
@@ -134,7 +140,7 @@ export function createPostgresStripeFinancialReviewStore(client:PrismaClient,con
       SELECT "id","attemptId","revisionSha256","reviewerUserId","decision","reason","createdAt" FROM "StripeSandboxFinancialReview"
       WHERE "requestId"=${requestId}::uuid AND "revisionSha256"=${revisionSha256}
     `;
-    return {attempt:a,status,flags,revisionSha256,now:clock.now,receiptCount:visibleReceiptCount,truncated:receipts.length>financialReviewMaxReceipts,
+    return {attempt:a,status,flags,revisionSha256,financialSummary,now:clock.now,receiptCount:visibleReceiptCount,truncated:receipts.length>financialReviewMaxReceipts,
       events:visibleEvents,review:prior?asReview(prior):null};
   }
   async function exceptionView(tx:Tx,request:string,c:NonNullable<Awaited<ReturnType<typeof context>>>){
@@ -150,7 +156,121 @@ export function createPostgresStripeFinancialReviewStore(client:PrismaClient,con
     `;
     return {kind:"RECORDED",actionId:row.id} as const;
   }
+  async function access(tx:Tx){
+    const org=await lockHostedSandboxScope(tx,policy!,scope);
+    if(!org||!await hasGrant(tx,org,scope.userId,readGrant))return null;
+    return {org,actorUserId:scope.userId,
+      canAuthorize:await hasGrant(tx,org,scope.userId,"billing.sandbox.financial.authorize"),
+      canAssign:await hasGrant(tx,org,scope.userId,"billing.sandbox.financial.assign"),
+      canApprove:await hasGrant(tx,org,scope.userId,approveGrant)};
+  }
   return {
+    async workbenchAccess(){
+      return transaction(async tx=>{const a=await access(tx);return a?{actorUserId:a.actorUserId,canAuthorize:a.canAuthorize,canAssign:a.canAssign,canApprove:a.canApprove}:null;});
+    },
+    async workbenchPage(offset=0){
+      if(!Number.isInteger(offset)||offset<0||offset>10000)return null;
+      return transaction(async tx=>{
+        const a=await access(tx);if(!a)return null;
+        const rows=await tx.$queryRaw<{requestId:string;invoiceId:string;invoiceNumber:string;amountCents:number;currency:string;ownerUserId:string;startedAt:Date;hasSession:boolean}[]>`
+          SELECT r."id" AS "requestId",r."invoiceId",i."invoiceNumber"::text AS "invoiceNumber",r."amountCents",r."currency",r."userId" AS "ownerUserId",r."createdAt" AS "startedAt",
+            s."requestId" IS NOT NULL AS "hasSession"
+          FROM "HostedSandboxCheckoutReservation" r
+          JOIN "CommercialInvoice" i ON i."id"=r."invoiceId" AND i."customerAccountId"=r."customerAccountId"
+          LEFT JOIN "HostedSandboxCheckoutSession" s ON s."requestId"=r."id"
+          WHERE r."customerAccountId"=${scope.customerAccountId}::uuid AND r."organizationId"=${a.org}::uuid AND r."provider"='stripe'
+            AND r."providerAccountId"=${policy.providerAccountId} AND r."currency"='USD' AND r."amountCents"<=${policy.maxAmountCents}
+            AND (s."requestId" IS NULL OR (s."providerSessionId" ~ '^cs_test_[A-Za-z0-9]{1,180}$' AND s."providerPaymentId"=s."providerSessionId"))
+          ORDER BY r."createdAt" DESC,r."id" DESC LIMIT 11 OFFSET ${offset}
+        `;
+        const result=[];
+        for(const row of rows.slice(0,10)){
+          const base={...row,startedAt:row.startedAt.toISOString()};
+          const bound=row.hasSession?await load(tx,row.requestId):null;
+          const c=bound?await context(tx,row.requestId,bound.target):null;
+          if(c)result.push({...base,status:c.status,exception:await exceptionView(tx,row.requestId,c),reviewDecision:c.review?.decision??null,observedAt:c.attempt.observedAt?.toISOString()??null});
+          else result.push({...base,hasSession:!!bound,status:row.hasSession?(bound?"NO_ATTEMPT" as const:"BINDING_UNAVAILABLE" as const):"RECOVERY_REQUIRED" as const,exception:null,reviewDecision:null,observedAt:null});
+        }
+        return {rows:result,offset,hasMore:rows.length>10,counts:{
+          awaiting:result.filter(r=>r.status==="NO_ATTEMPT"||r.status==="RECOVERY_REQUIRED"||r.status==="BINDING_UNAVAILABLE").length,
+          matched:result.filter(r=>r.status==="MATCHED").length,held:result.filter(r=>r.status==="HELD").length,
+          unassigned:result.filter(r=>r.exception?.status==="UNASSIGNED").length,overdue:result.filter(r=>r.exception?.status==="OVERDUE").length}};
+      });
+    },
+    async workbenchDetail(requestValue:string){
+      const id=paymentUuid.safeParse(requestValue);if(!id.success)return null;
+      return transaction(async tx=>{
+        const a=await access(tx);if(!a)return null;
+        const found=await load(tx,id.data);if(!found)return null;
+        const c=await context(tx,id.data,found.target);
+        const [invoice]=await tx.$queryRaw<{number:string}[]>`SELECT "invoiceNumber"::text AS "number" FROM "CommercialInvoice"
+          WHERE "id"=${found.row.invoiceId}::uuid AND "customerAccountId"=${scope.customerAccountId}::uuid`;
+        if(!invoice)return null;
+        const independent=found.row.userId!==scope.userId;
+        const canAuthorize=a.canAuthorize&&independent;
+        const canApprove=a.canApprove&&independent&&!!c&&c.attempt.actorUserId!==scope.userId;
+        const people=canAuthorize||a.canAssign?await tx.$queryRaw<{id:string;name:string}[]>`
+          SELECT u."id",concat_ws(' ',u."firstName",u."lastName") AS "name" FROM "User" u
+          WHERE u."organizationId"=${a.org}::uuid AND u."status"='ACTIVE' AND stripe_sandbox_financial_can_collect(${a.org}::uuid,u."id")
+          ORDER BY u."lastName",u."firstName",u."id" LIMIT 101
+        `:[];
+        return {requestId:id.data,invoiceId:found.row.invoiceId,invoiceNumber:invoice.number,amountCents:found.row.amountCents,currency:found.row.currency,
+          ownerUserId:found.row.userId,actorUserId:scope.userId,canAuthorize,canReadAuthorizations:a.canAuthorize,canAssign:a.canAssign,canApprove,
+          people:people.slice(0,100),peopleTruncated:people.length>100,status:c?.status??"NO_ATTEMPT" as const,
+          current:c?{status:c.status,revision:c.revisionSha256,attemptId:c.attempt.id,collectorUserId:c.attempt.actorUserId,flags:c.flags,
+            observedAt:c.attempt.observedAt?.toISOString()??null,receiptCount:c.receiptCount,truncated:c.truncated,financialSummary:c.financialSummary,
+            events:c.events.map(e=>({kind:e.event.kind,eventType:e.event.eventType,amountCents:e.event.amountCents,currency:e.event.currency,status:e.event.status,recordedAt:e.recordedAt,conflict:e.conflict})),
+            review:c.review,exception:await exceptionView(tx,id.data,c)}:null};
+      });
+    },
+    async workbenchHistory(requestValue:string,kind:WorkbenchHistoryKind,offset=0){
+      const id=paymentUuid.safeParse(requestValue);if(!id.success||!Number.isInteger(offset)||offset<0||offset>10000)return null;
+      return transaction(async tx=>{
+        const a=await access(tx);if(!a)return null;
+        const found=await load(tx,id.data);if(!found)return null;
+        const limit=11;
+        let rows:WorkbenchHistoryRow[]=[];
+        if(kind==="authorizations"){
+          if(!a.canAuthorize)return null;
+          const entries=await tx.$queryRaw<{id:string;collectorUserId:string;issuerUserId:string;issuedAt:Date;expiresAt:Date;used:boolean;revoked:boolean;expired:boolean;revokedAt:Date|null;revocationReason:string|null;revokedBy:string|null}[]>`
+            SELECT a."id",a."collectorUserId",a."issuerUserId",a."issuedAt",a."expiresAt",
+              EXISTS(SELECT 1 FROM "StripeSandboxFinancialAttempt" f WHERE f."approvalId"=a."id") AS "used",
+              v."authorizationId" IS NOT NULL AS "revoked",v."createdAt" AS "revokedAt",v."reason" AS "revocationReason",v."actorUserId" AS "revokedBy",
+              a."expiresAt"<=clock_timestamp() AS "expired"
+            FROM "StripeSandboxAcceptanceAuthorization" a LEFT JOIN "StripeSandboxAcceptanceRevocation" v ON v."authorizationId"=a."id" WHERE a."requestId"=${id.data}::uuid
+            ORDER BY a."issuedAt" DESC,a."id" DESC LIMIT ${limit} OFFSET ${offset}
+          `;
+          rows=entries.map(e=>({id:e.id,at:e.issuedAt.toISOString(),actorUserId:e.issuerUserId,event:"AUTHORIZATION",detail:"SYNTHETIC_READ_ONLY_ACCEPTANCE",
+            state:e.revoked?"REVOKED":e.used?"USED":e.expired?"EXPIRED":"ISSUED",approvalId:e.id,collectorUserId:e.collectorUserId,expiresAt:e.expiresAt.toISOString(),revoked:e.revoked,used:e.used,revokedAt:e.revokedAt?.toISOString(),revocationReason:e.revocationReason??undefined,revokedBy:e.revokedBy??undefined}));
+        }else if(kind==="observations"){
+          const entries=await tx.$queryRaw<Attempt[]>`
+            SELECT a."id",a."approvalId",a."actorUserId",a."createdAt",o."createdAt" AS "observedAt",o."kind",o."holdReason",o."evidence",o."evidenceSha256"
+            FROM "StripeSandboxFinancialAttempt" a LEFT JOIN "StripeSandboxFinancialObservation" o ON o."attemptId"=a."id"
+            WHERE a."requestId"=${id.data}::uuid ORDER BY a."ordinal" DESC LIMIT ${limit} OFFSET ${offset}
+          `;
+          rows=await Promise.all(entries.map(async e=>{
+            const base={id:e.id,at:(e.observedAt??e.createdAt).toISOString(),actorUserId:e.actorUserId,event:"OBSERVATION"};
+            if(!e.kind)return {...base,detail:"PENDING"};
+            const observation=validateStripeFinancialObservation(e.kind==="OBSERVED"?{kind:"OBSERVED",evidence:e.evidence}:{kind:e.kind,reason:e.holdReason},found.target);
+            if(stripeFinancialObservationDigest(e.id,e.approvalId,id.data,observation)!==e.evidenceSha256)return {...base,detail:"INTEGRITY_HOLD"};
+            if(observation.kind==="HELD")return {...base,detail:observation.reason};
+            if(await hasBindingCollision(tx,found.target,observation.evidence))return {...base,detail:"BINDING_CONFLICT"};
+            const summary=summarizeStripeFinancialEvidence(observation.evidence);
+            return {...base,detail:`${summary.payment} · Refund: ${summary.refund} · Dispute: ${summary.dispute}`};
+          }));
+        }else if(kind==="reviews"){
+          const entries=await tx.$queryRaw<Review[]>`SELECT "id","attemptId","revisionSha256","reviewerUserId","decision","reason","createdAt" FROM "StripeSandboxFinancialReview"
+            WHERE "requestId"=${id.data}::uuid ORDER BY "createdAt" DESC,"id" DESC LIMIT ${limit} OFFSET ${offset}`;
+          rows=entries.map(e=>({id:e.id,at:e.createdAt.toISOString(),actorUserId:e.reviewerUserId,event:e.decision,detail:e.reason,revisionSha256:e.revisionSha256}));
+        }else if(kind==="exceptions"){
+          const entries=await tx.$queryRaw<ExceptionAction[]>`SELECT "id","attemptId","revisionSha256","previousId","action","actorUserId","assigneeUserId","dueAt","reason","createdAt"
+            FROM "StripeSandboxFinancialExceptionAction" WHERE "requestId"=${id.data}::uuid ORDER BY "ordinal" DESC LIMIT ${limit} OFFSET ${offset}`;
+          rows=entries.map(e=>({id:e.id,at:e.createdAt.toISOString(),actorUserId:e.actorUserId,event:e.action,detail:e.reason,
+            dueAt:e.dueAt.toISOString(),assigneeUserId:e.assigneeUserId,revisionSha256:e.revisionSha256}));
+        }else return null;
+        return {rows:rows.slice(0,10),hasMore:rows.length>10,offset};
+      });
+    },
     async assignException(requestValue:string,revisionValue:string,previousValue:string|null,assigneeValue:string,dueValue:string){
       const id=paymentUuid.safeParse(requestValue),revision=sha.safeParse(revisionValue),previous=paymentUuid.nullable().safeParse(previousValue),
         assignee=paymentUuid.safeParse(assigneeValue),due=isoInstant.safeParse(dueValue);

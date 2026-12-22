@@ -3,9 +3,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import BillingPage from "./page";
 
-const { getCookie, getPermissions } = vi.hoisted(() => ({
+const { getCookie, getPermissions, getSandboxAccess, sandboxPolicy } = vi.hoisted(() => ({
   getCookie: vi.fn(),
   getPermissions: vi.fn(),
+  getSandboxAccess: vi.fn(),
+  sandboxPolicy: vi.fn(),
 }));
 vi.mock("next/headers", () => ({ cookies: async () => ({ get: getCookie }) }));
 vi.mock("next/navigation", () => ({
@@ -15,6 +17,7 @@ vi.mock("@/lib/billing/client-authorization", () => ({
   getClientBillingPermissions: getPermissions,
   ClientBillingAccessDenied: class extends Error {},
 }));
+vi.mock("@/lib/billing/stripe-sandbox-workbench",()=>({workbenchPolicy:sandboxPolicy,getSandboxWorkbenchAccess:getSandboxAccess}));
 vi.mock("@/components/client-billing-center", () => ({
   ClientBillingCenter: ({ linkedInvoiceId }: { linkedInvoiceId?: string }) =>
     React.createElement("section", { "data-linked-invoice": linkedInvoiceId }),
@@ -53,4 +56,16 @@ it("requires sign-in to open a billing invoice link", async () => {
   getCookie.mockReturnValue(undefined);
   await expect(renderInvoiceLink(invoiceId)).rejects.toThrow("Redirect to /login");
   expect(getPermissions).not.toHaveBeenCalled();
+});
+
+it("hides the sandbox link unless explicit policy and scoped access are available",async()=>{
+  getPermissions.mockResolvedValue(["billing.read","billing.payment.manage"]);
+  sandboxPolicy.mockReturnValue(null);
+  expect(await renderInvoiceLink(invoiceId)).not.toContain("/billing/sandbox");
+  expect(getSandboxAccess).not.toHaveBeenCalled();
+  sandboxPolicy.mockReturnValue({});
+  getSandboxAccess.mockResolvedValue(null);
+  expect(await renderInvoiceLink(invoiceId)).not.toContain("/billing/sandbox");
+  getSandboxAccess.mockResolvedValue({actorUserId:invoiceId});
+  expect(await renderInvoiceLink(invoiceId)).toContain("/billing/sandbox");
 });
