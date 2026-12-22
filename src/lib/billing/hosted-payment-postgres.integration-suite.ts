@@ -6,9 +6,10 @@ import { createPostgresHostedSandboxRecoveryStore } from "./hosted-payment-postg
 import { recoveryTarget, type HostedSandboxLookupTarget } from "./hosted-payment-recovery";
 import type { HostedSandboxKeyInput } from "./hosted-payment-session-crypto";
 import { createPostgresHostedSandboxWebhookStore } from "./hosted-payment-postgres-webhook";
-import { planHostedSandboxCheckout, type CheckoutClaim, type HostedCheckoutPlan, type HostedSandboxSession } from "./hosted-payment-checkout";
+import { createHostedSandboxCheckout, planHostedSandboxCheckout, type CheckoutClaim, type HostedCheckoutPlan, type HostedSandboxSession } from "./hosted-payment-checkout";
 import type { SettlementEvent } from "./payment-reconciliation";
-import type { VerifiedSettlementObservation } from "./hosted-payment-webhook";
+import { intakeHostedSandboxWebhook, type VerifiedSettlementObservation } from "./hosted-payment-webhook";
+import { stripeSandboxFixture, type StripeFixtureSession } from "./testing/stripe-sandbox-provider.fixture";
 import { paymentActivation } from "./payment-intent-input";
 import { getPaymentProvider, PaymentProviderDisabled } from "./payment-provider";
 
@@ -20,7 +21,7 @@ const db = new PrismaClient();
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const now = () => new Date().toISOString();
 const reason = "Synthetic hosted sandbox integration";
-const policy = (merchant = randomUUID()) => ({ mode: "SANDBOX" as const, provider: "synthetic", providerAccountId: merchant, checkoutOrigins: ["https://checkout.example.invalid"], currencies: ["USD"], maxAmountCents: 50000, maxSessionSeconds: 600, maxWebhookAgeSeconds: 300 });
+const policy = (merchant: string = randomUUID()) => ({ mode: "SANDBOX" as const, provider: "synthetic", providerAccountId: merchant, checkoutOrigins: ["https://checkout.example.invalid"], currencies: ["USD"], maxAmountCents: 50000, maxSessionSeconds: 600, maxWebhookAgeSeconds: 300 });
 
 async function fixture(configuration = policy()) {
   const customerAccountId = randomUUID(), subscriptionId = randomUUID(), productId = randomUUID(), planId = randomUUID(), planVersionId = randomUUID(), invoiceId = randomUUID(), identityId = randomUUID();
@@ -218,6 +219,55 @@ export function registerHostedSandboxPersistenceTests() {
         await db.$executeRaw`DROP TRIGGER IF EXISTS hosted_sandbox_test_receipt ON "HostedSandboxWebhookReceipt"`;
         await db.$executeRaw`DROP FUNCTION hosted_sandbox_test_reject_receipt()`;
       }
+    });
+    describe("Stripe sandbox REST and webhook contract through durable storage",()=>{
+      it("creates exactly one hosted checkout, persists encrypted replay and deduplicates signed Checkout events",async()=>{
+        const provider=stripeSandboxFixture(),x=await fixture(provider.configuration),adapter=provider.adapter();
+        const command={invoiceId:x.invoiceId,idempotencyKey:randomUUID()};
+        const execute=()=>createHostedSandboxCheckout(command,x.scope,x.configuration,{readInvoice:x.store.readInvoice,clock:provider.clock,store:x.store,adapter:adapter.checkout});
+        const first=await execute();if(first.kind!=="READY")throw new Error("Expected persisted Stripe fixture checkout");
+        expect(first.replayed).toBe(false);expect(first.checkoutUrl).toContain("#fid");
+        expect(await execute()).toEqual({...first,replayed:true});expect(provider.calls.filter(c=>c.method==="POST")).toHaveLength(1);
+        expect(await countReservation(x.invoiceId)).toBe(1n);expect(await countSessions(first.requestId)).toBe(1n);
+        const session=[...provider.sessions.values()][0];
+        const paid:StripeFixtureSession={...session,status:"complete",payment_status:"paid",payment_intent:"pi_syntheticPaid",url:null};
+        const canonical=provider.event(paid),delivery=provider.sign(canonical);
+        const ingest=(value:typeof delivery)=>intakeHostedSandboxWebhook(x.configuration,value,{clock:provider.clock,adapter:adapter.webhook,store:x.webhook});
+        expect(await ingest(delivery)).toEqual({kind:"RECORDED",decision:"MATCHED_FOR_REVIEW"});
+        expect(await ingest(provider.sign(canonical,Math.floor(provider.clock().getTime()/1000)+1))).toEqual({kind:"RECORDED",decision:"DUPLICATE"});
+        expect(await ingest(provider.sign({...canonical,data:{object:{...paid,amount_total:1199}}}))).toEqual({kind:"RECORDED",decision:"EVENT_CONFLICT"});
+        expect(await execute()).toEqual({kind:"HELD"});expect(await ledger(x.invoiceId)).toEqual({remaining:1200n,payments:0n,clientRequests:0n});
+        expect(paymentActivation).toEqual({onlinePaymentsAvailable:false,autopayAvailable:false});
+      });
+      it("recovers a lost POST response via authenticated read-only listing and independent reviewer, with no second POST",async()=>{
+        const provider=stripeSandboxFixture(),x=await fixture(provider.configuration),adapter=provider.adapter(),reviewer=await recoveryReviewer(x);
+        const command={invoiceId:x.invoiceId,idempotencyKey:randomUUID()};
+        const execute=()=>createHostedSandboxCheckout(command,x.scope,x.configuration,{readInvoice:x.store.readInvoice,clock:provider.clock,store:x.store,adapter:adapter.checkout});
+        provider.loseNextCreate();expect(await execute()).toEqual({kind:"REVIEW_REQUIRED"});
+        expect(provider.sessions.size).toBe(1);expect(await execute()).toEqual({kind:"BUSY"});
+        const session=[...provider.sessions.values()][0],owner=ownerRecovery(x),opened=await owner.open(session.client_reference_id,reason);
+        if(opened.kind!=="OPENED")throw new Error("Expected recovery case");
+        const result=await owner.reconcile(opened.caseId,adapter.recovery);
+        if(result.kind!=="RECORDED")throw new Error("Expected Stripe recovery evidence");
+        expect(result.status).toBe("OPEN");expect(await countSessions(session.client_reference_id)).toBe(0n);
+        expect(await reviewer.store.review(opened.caseId,result.lookupId,"RESUME_EXISTING",reason)).toBe("RESUMED");
+        expect(await execute()).toMatchObject({kind:"READY",requestId:session.client_reference_id,checkoutUrl:session.url,replayed:true});
+        expect(provider.calls.filter(c=>c.method==="POST")).toHaveLength(1);
+        expect(await x.store.reserve(await x.plan(),now())).toEqual({kind:"HELD"});
+        expect(await ledger(x.invoiceId)).toEqual({remaining:1200n,payments:0n,clientRequests:0n});
+      });
+      it("quarantines mismatched signed Checkout evidence and rejects signed live mode and cross-account delivery",async()=>{
+        const provider=stripeSandboxFixture(),x=await fixture(provider.configuration),adapter=provider.adapter();
+        const result=await createHostedSandboxCheckout({invoiceId:x.invoiceId,idempotencyKey:randomUUID()},x.scope,x.configuration,{readInvoice:x.store.readInvoice,clock:provider.clock,store:x.store,adapter:adapter.checkout});
+        if(result.kind!=="READY")throw new Error("Expected sandbox checkout");
+        const session=[...provider.sessions.values()][0],paid:StripeFixtureSession={...session,status:"complete",payment_status:"paid",payment_intent:"pi_syntheticPaid",url:null,amount_total:1199};
+        const event=provider.event(paid),ingest=(value:unknown)=>intakeHostedSandboxWebhook(x.configuration,provider.sign(value),{clock:provider.clock,adapter:adapter.webhook,store:x.webhook});
+        expect(await ingest({...event,livemode:true})).toEqual({kind:"INVALID_EVENT"});
+        expect(await ingest({...event,account:"acct_other"})).toEqual({kind:"INVALID_EVENT"});
+        expect(await ingest(event)).toEqual({kind:"RECORDED",decision:"BINDING_MISMATCH"});
+        expect(await x.store.reserve(await x.plan(),now())).toEqual({kind:"HELD"});
+        expect(await ledger(x.invoiceId)).toEqual({remaining:1200n,payments:0n,clientRequests:0n});
+      });
     });
     describe("interrupted sandbox recovery",()=>{
       it("fences the original claim, keeps the invoice reserved, and requires independent review before exact replay",async()=>{
