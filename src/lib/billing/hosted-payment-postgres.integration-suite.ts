@@ -10,6 +10,9 @@ import { createHostedSandboxCheckout, planHostedSandboxCheckout, type CheckoutCl
 import type { SettlementEvent } from "./payment-reconciliation";
 import { intakeHostedSandboxWebhook, type VerifiedSettlementObservation } from "./hosted-payment-webhook";
 import { stripeSandboxFixture, type StripeFixtureSession } from "./testing/stripe-sandbox-provider.fixture";
+import { stripeFinancialFixture } from "./testing/stripe-sandbox-financial.fixture";
+import { createPostgresStripeSandboxFinancialStore } from "./stripe-sandbox-financial-postgres";
+import type { StripeFinancialEvidenceAdapter } from "./stripe-sandbox-financial-evidence";
 import { paymentActivation } from "./payment-intent-input";
 import { getPaymentProvider, PaymentProviderDisabled } from "./payment-provider";
 
@@ -267,6 +270,95 @@ export function registerHostedSandboxPersistenceTests() {
         expect(await ingest(event)).toEqual({kind:"RECORDED",decision:"BINDING_MISMATCH"});
         expect(await x.store.reserve(await x.plan(),now())).toEqual({kind:"HELD"});
         expect(await ledger(x.invoiceId)).toEqual({remaining:1200n,payments:0n,clientRequests:0n});
+      });
+    });
+    describe("guarded Stripe financial evidence acceptance",()=>{
+      async function setup(grant=true){
+        const provider=stripeSandboxFixture(),x=await fixture(provider.configuration),adapter=provider.adapter();
+        const command={invoiceId:x.invoiceId,idempotencyKey:randomUUID()};
+        const checkout=()=>createHostedSandboxCheckout(command,x.scope,x.configuration,{readInvoice:x.store.readInvoice,clock:provider.clock,store:x.store,adapter:adapter.checkout});
+        const first=await checkout();if(first.kind!=="READY")throw new Error("Expected synthetic saved session");
+        const records=stripeFinancialFixture(provider,[...provider.sessions.keys()][0]);
+        const permission=await db.permission.findUniqueOrThrow({where:{key:"billing.sandbox.financial.review"}});
+        if(grant)await db.rolePermission.create({data:{roleId:x.role.id,permissionId:permission.id}});
+        const build=(a:StripeFinancialEvidenceAdapter=adapter.financialEvidence)=>createPostgresStripeSandboxFinancialStore(db,x.configuration,x.scope,a);
+        const approval=()=>({mode:"SANDBOX",purpose:"READ_ONLY_FINANCIAL_ACCEPTANCE",approvalId:randomUUID(),requestId:first.requestId,
+          providerAccountId:x.configuration.providerAccountId,customerAccountId:x.scope.customerAccountId,actorUserId:x.scope.userId,
+          issuedAt:now(),expiresAt:new Date(Date.now()+300000).toISOString()});
+        provider.calls.length=0;
+        return {provider,x,adapter,checkout,first,records,approval,build,permission};
+      }
+      it("persists a matched capture, partial refund and open dispute with sanitized immutable evidence, and fences replay",async()=>{
+        const f=await setup(),store=f.build(),a=f.approval(),id=f.first.requestId;
+        f.records.charge.amount_refunded=300;f.records.charge.disputed=true;
+        f.records.refunds.push(f.records.refund(300),f.records.refund(100,"pending"));f.records.disputes.push(f.records.dispute(600));
+        const result=await store.reconcile(id,a);
+        expect(result).toMatchObject({kind:"RECORDED",outcome:"OBSERVED",summary:{payment:"CAPTURED_FOR_REVIEW",refund:"PARTIAL",refundActivity:"PENDING",dispute:"OPEN"}});
+        const history=await f.build().history(id);
+        expect(history).toHaveLength(1);expect(history?.[0]).toMatchObject({kind:"OBSERVED",approvalId:a.approvalId,
+          evidence:{requestId:id,chargeId:f.records.charge.id,capturedCents:1200,refundedCents:300,refunds:expect.any(Array),disputes:expect.any(Array)}});
+        expect(JSON.stringify(history)).not.toMatch(/client_secret|checkoutUrl|private@example|providerIdempotencyKey|last4/);
+        expect(await f.checkout()).toEqual({kind:"HELD"});expect(await f.x.store.reserve(await f.x.plan(),now())).toEqual({kind:"HELD"});
+        expect(f.provider.calls.every(c=>c.method==="GET")).toBe(true);expect(await ledger(f.x.invoiceId)).toEqual({remaining:1200n,payments:0n,clientRequests:0n});
+        expect(paymentActivation).toEqual({onlinePaymentsAvailable:false,autopayAvailable:false});
+        await expect(db.$executeRaw`UPDATE "StripeSandboxFinancialAttempt" SET "approvedUntil"="approvedUntil" WHERE "requestId"=${id}::uuid`).rejects.toThrow();
+        await expect(db.$executeRaw`DELETE FROM "StripeSandboxFinancialObservation" WHERE "attemptId" IN (SELECT "id" FROM "StripeSandboxFinancialAttempt" WHERE "requestId"=${id}::uuid)`).rejects.toThrow();
+      });
+      it("denies absent grant, wrong merchant and actor, expired/overlong approval and cross-tenant access before provider calls",async()=>{
+        const f=await setup(false),id=f.first.requestId,a=f.approval(),store=f.build();
+        expect(await store.reconcile(id,a)).toEqual({kind:"DENIED"});expect(await store.history(id)).toBeNull();
+        await db.rolePermission.create({data:{roleId:f.x.role.id,permissionId:f.permission.id}});
+        expect(await store.reconcile(id,{...a,mode:"LIVE"})).toEqual({kind:"INVALID"});
+        expect(await store.reconcile(id,{...a,providerAccountId:"acct_other"})).toEqual({kind:"DENIED"});
+        expect(await store.reconcile(id,{...a,actorUserId:randomUUID()})).toEqual({kind:"DENIED"});
+        expect(await store.reconcile(id,{...a,expiresAt:new Date(Date.now()-1000).toISOString()})).toEqual({kind:"EXPIRED_AUTHORIZATION"});
+        expect(await store.reconcile(id,{...a,expiresAt:new Date(Date.now()+3600000).toISOString()})).toEqual({kind:"EXPIRED_AUTHORIZATION"});
+        const other=await fixture(f.provider.configuration);await db.rolePermission.create({data:{roleId:other.role.id,permissionId:f.permission.id}});
+        const foreign=createPostgresStripeSandboxFinancialStore(db,f.provider.configuration,other.scope,f.adapter.financialEvidence);
+        expect(await foreign.reconcile(id,{...a,customerAccountId:other.scope.customerAccountId,actorUserId:other.scope.userId})).toEqual({kind:"DENIED"});
+        expect(await foreign.history(id)).toBeNull();expect(f.provider.calls).toHaveLength(0);expect(await store.history(id)).toEqual([]);
+      });
+      it("consumes one approval reference, appends fresh evidence without rewriting prior amounts, and records held mismatches",async()=>{
+        const f=await setup(),store=f.build(),id=f.first.requestId,a=f.approval();
+        expect(await store.reconcile(id,a)).toMatchObject({kind:"RECORDED",outcome:"OBSERVED"});
+        const priorCalls=f.provider.calls.length;expect(await store.reconcile(id,a)).toEqual({kind:"AUTHORIZATION_USED"});expect(f.provider.calls).toHaveLength(priorCalls);
+        f.records.charge.amount_refunded=1200;f.records.charge.refunded=true;f.records.refunds.push(f.records.refund(1200));
+        expect(await store.reconcile(id,f.approval())).toMatchObject({kind:"RECORDED",summary:{refund:"FULL"}});
+        f.records.charge.payment_intent="pi_other";
+        expect(await store.reconcile(id,f.approval())).toMatchObject({kind:"RECORDED",outcome:"HELD",holdReason:"BINDING_MISMATCH"});
+        const history=await store.history(id);expect(history).toHaveLength(3);
+        expect(history?.map(h=>h.kind)).toEqual(["HELD","OBSERVED","OBSERVED"]);
+        expect(history?.[1]).toMatchObject({evidence:{refundedCents:1200}});expect(history?.[2]).toMatchObject({evidence:{refundedCents:0}});
+        expect(await ledger(f.x.invoiceId)).toEqual({remaining:1200n,payments:0n,clientRequests:0n});
+      });
+      it("commits the attempt before remote I/O, prevents concurrent attempts, and rechecks authorization before storing evidence",async()=>{
+        const f=await setup(),id=f.first.requestId;
+        let entered!:()=>void,release!:()=>void;
+        const wait=new Promise<void>(resolve=>{release=resolve;}),started=new Promise<void>(resolve=>{entered=resolve;});
+        const store=f.build({async observe(target){entered();await wait;return f.adapter.financialEvidence.observe(target);}});
+        const task=store.reconcile(id,f.approval());await started;
+        expect(await store.history(id)).toMatchObject([{kind:"PENDING"}]);expect(await f.checkout()).toEqual({kind:"HELD"});
+        expect(await f.build().reconcile(id,f.approval())).toEqual({kind:"BUSY"});
+        await db.rolePermission.delete({where:{roleId_permissionId:{roleId:f.x.role.id,permissionId:f.permission.id}}});
+        release();expect(await task).toEqual({kind:"STALE"});expect(await store.history(id)).toBeNull();
+        await db.rolePermission.create({data:{roleId:f.x.role.id,permissionId:f.permission.id}});
+        expect(await store.history(id)).toMatchObject([{kind:"PENDING"}]);expect(await f.checkout()).toEqual({kind:"HELD"});
+      });
+      it("retains hold after unavailable provider and rejects an injected malformed normalized observation",async()=>{
+        const f=await setup(),id=f.first.requestId;
+        const unavailable=f.build({observe:async()=>{throw new Error("secret provider failure");}});
+        expect(await unavailable.reconcile(id,f.approval())).toMatchObject({kind:"RECORDED",outcome:"HELD",holdReason:"UNAVAILABLE"});
+        const malformed=f.build({observe:async()=>({kind:"OBSERVED",evidence:{requestId:id,refundedCents:1200,raw:"not acceptable"}})});
+        expect(await malformed.reconcile(id,f.approval())).toMatchObject({kind:"RECORDED",outcome:"HELD",holdReason:"INVALID"});
+        const history=await malformed.history(id);expect(history).toHaveLength(2);expect(JSON.stringify(history)).not.toMatch(/secret provider|not acceptable/);
+        expect(await f.checkout()).toEqual({kind:"HELD"});
+      });
+      it("requires a persisted test Checkout Session and explicit sandbox enrollment",async()=>{
+        const f=await setup(),id=f.first.requestId,store=f.build();
+        expect(()=>createPostgresStripeSandboxFinancialStore(db,{...f.x.configuration,mode:"LIVE"},f.x.scope,f.adapter.financialEvidence)).toThrow();
+        expect(await store.reconcile(randomUUID(),{...f.approval(),requestId:randomUUID()})).toEqual({kind:"DENIED"});
+        await db.$executeRaw`INSERT INTO "HostedSandboxEnrollmentRevocation" ("provider","providerAccountId","customerAccountId","reason") VALUES ('stripe',${f.x.configuration.providerAccountId},${f.x.scope.customerAccountId}::uuid,${reason})`;
+        expect(await store.reconcile(id,f.approval())).toEqual({kind:"DENIED"});expect(await store.history(id)).toBeNull();expect(f.provider.calls).toHaveLength(0);
       });
     });
     describe("interrupted sandbox recovery",()=>{
