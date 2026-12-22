@@ -32,10 +32,22 @@ export const hostedSandboxConnection = z.object({
 
 export type HostedSandboxConnection = z.infer<typeof hostedSandboxConnection>;
 
-export function checkoutAddressAllowed(connection: HostedSandboxConnection, address: string): boolean {
+export const stripeSandboxCheckoutOrigin = "https://checkout.stripe.com";
+export const stripeSandboxSessionId = z.string().regex(/^cs_test_[A-Za-z0-9]{1,180}$/);
+
+// Stripe's hosted URLs include an opaque fragment. Permit only its documented
+// test-session URL shape and bind the exact path to the authenticated session ID.
+// Other providers still reject every fragment.
+export function stripeSandboxCheckoutAddressAllowed(address: string, sessionId?: string): boolean {
+  const match = /^https:\/\/checkout\.stripe\.com\/c\/pay\/(cs_test_[A-Za-z0-9]{1,180})(?:#fid(?:[A-Za-z0-9._~+\-]|%[0-9A-Fa-f]{2}){1,3900})?$/.exec(address);
+  return address === address.trim() && address.length <= 4096 && !!match && (!sessionId || match[1] === sessionId);
+}
+
+export function checkoutAddressAllowed(connection: HostedSandboxConnection, address: string, sessionId?: string): boolean {
   if (!address.startsWith("https://") || address.length > 4096 || address !== address.trim() || /[\u0000-\u001f\u007f\\]/.test(address)) return false;
   try {
     const url = new URL(address);
+    if (connection.provider === "stripe") return connection.checkoutOrigins.includes(stripeSandboxCheckoutOrigin) && stripeSandboxCheckoutAddressAllowed(address,sessionId);
     return url.protocol === "https:" && !url.username && !url.password && !url.hash && connection.checkoutOrigins.includes(url.origin);
   } catch { return false; }
 }

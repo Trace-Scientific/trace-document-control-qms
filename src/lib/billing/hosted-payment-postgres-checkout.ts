@@ -77,7 +77,7 @@ export function sameHostedSandboxPlan(a: HostedCheckoutPlan, b: HostedCheckoutPl
     && a.currency === b.currency && a.idempotencyKey === b.idempotencyKey && a.fingerprint === b.fingerprint && a.providerIdempotencyKey === b.providerIdempotencyKey;
 }
 
-export type HostedSandboxReservationRow = HostedCheckoutPlan & { id: string; claimTokenHash: string };
+export type HostedSandboxReservationRow = HostedCheckoutPlan & { id: string; claimTokenHash: string; createdAt: Date };
 export async function heldBySandboxWebhook(tx: Tx, plan: HostedCheckoutPlan, requestId: string) {
   const [row] = await tx.$queryRaw<{ held: boolean }[]>`
     SELECT EXISTS(SELECT 1 FROM "HostedSandboxWebhookReceipt" r WHERE r."provider"=${plan.provider} AND r."providerAccountId"=${plan.providerAccountId} AND r."requestId"=${requestId}::uuid)
@@ -155,14 +155,14 @@ export function createPostgresHostedSandboxCheckoutStore(client: PrismaClient, c
           } catch { return { kind: "HELD" }; }
         }
         const requestId = randomUUID(), claimToken = randomBytes(32).toString("hex");
-        const rows = await tx.$queryRaw<{ id: string }[]>`
+        const rows = await tx.$queryRaw<{ id: string; createdAt: Date }[]>`
           INSERT INTO "HostedSandboxCheckoutReservation" ("id","provider","providerAccountId","customerAccountId","organizationId","userId","invoiceId","revision","amountCents","currency","idempotencyKey","fingerprint","providerIdempotencyKey","claimTokenHash")
           VALUES (${requestId}::uuid,${plan.provider},${plan.providerAccountId},${scope.customerAccountId}::uuid,${organizationId}::uuid,${scope.userId}::uuid,${plan.invoiceId}::uuid,${plan.revision},${plan.amountCents},${plan.currency},${plan.idempotencyKey}::uuid,${plan.fingerprint},${plan.providerIdempotencyKey},${hostedSandboxDigest(claimToken)})
-          ON CONFLICT DO NOTHING RETURNING "id"
+          ON CONFLICT DO NOTHING RETURNING "id","createdAt"
         `;
         if (!rows.length) return { kind: "HELD" };
         await appendHostedSandboxEvidence(tx, requestId, "RESERVED", null);
-        return { kind: "CLAIMED", claim: { requestId, claimToken } };
+        return { kind: "CLAIMED", claim: { requestId, claimToken, reservedAt: rows[0].createdAt.toISOString() } };
       }, hostedSandboxTransactionOptions);
     },
     async complete(plan, claim, value, now) {

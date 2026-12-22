@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { paymentIntentInput } from "./payment-intent-input";
-import { checkoutAddressAllowed, hostedSandboxConnection, isoInstant, paymentAmount, paymentCurrency, paymentUuid, providerIdentifier, providerName, type HostedSandboxConnection } from "./hosted-payment-connection";
+import { checkoutAddressAllowed, hostedSandboxConnection, isoInstant, paymentAmount, paymentCurrency, paymentUuid, providerIdentifier, providerName, stripeSandboxSessionId, type HostedSandboxConnection } from "./hosted-payment-connection";
 
 const scopeSchema = z.object({ customerAccountId: paymentUuid, userId: paymentUuid }).strict();
 const invoiceSchema = z.object({
@@ -51,7 +51,7 @@ const sessionSchema = z.object({
 }).strict();
 export type HostedSandboxSession = z.infer<typeof sessionSchema>;
 
-const claimSchema = z.object({ requestId: paymentUuid, claimToken: providerIdentifier }).strict();
+const claimSchema = z.object({ requestId: paymentUuid, claimToken: providerIdentifier, reservedAt: isoInstant.optional() }).strict();
 export type CheckoutClaim = z.infer<typeof claimSchema>;
 export type CheckoutReservation = { kind: "CLAIMED"; claim: CheckoutClaim }
   | { kind: "REPLAY"; fingerprint: string; requestId: string; session: HostedSandboxSession }
@@ -73,7 +73,7 @@ export interface HostedSandboxCheckoutAdapter {
   // Send only provider-scoped identifiers and the server-derived payment details.
   createHostedCheckout(input: Readonly<{
     provider: string; providerAccountId: string; requestId: string;
-    amountCents: number; currency: string; providerIdempotencyKey: string;
+    amountCents: number; currency: string; providerIdempotencyKey: string; reservedAt?: string;
   }>): Promise<unknown>;
 }
 
@@ -85,7 +85,8 @@ export function validateHostedSandboxSession(connection: HostedSandboxConnection
   if (!session.success || !isoInstant.safeParse(now).success) return null;
   const s = session.data;
   const remaining = Date.parse(s.expiresAt) - Date.parse(now);
-  if (s.requestId !== requestId || s.provider !== plan.provider || s.providerAccountId !== plan.providerAccountId || s.amountCents !== plan.amountCents || s.currency !== plan.currency || remaining <= 0 || remaining > connection.maxSessionSeconds * 1000 || !checkoutAddressAllowed(connection, s.checkoutUrl)) return null;
+  if (s.requestId !== requestId || s.provider !== plan.provider || s.providerAccountId !== plan.providerAccountId || s.amountCents !== plan.amountCents || s.currency !== plan.currency || remaining <= 0 || remaining > connection.maxSessionSeconds * 1000 || !checkoutAddressAllowed(connection, s.checkoutUrl,s.providerSessionId)) return null;
+  if (connection.provider === "stripe" && (!stripeSandboxSessionId.safeParse(s.providerSessionId).success || s.providerPaymentId !== s.providerSessionId)) return null;
   return s;
 }
 
@@ -120,7 +121,8 @@ export async function createHostedSandboxCheckout(input: unknown, scope: HostedC
     const claim = claimSchema.safeParse(reservation.claim);
     if (!claim.success) return { kind: "REVIEW_REQUIRED" };
     const response = await dependencies.adapter.createHostedCheckout({ provider: plan.provider, providerAccountId: plan.providerAccountId,
-      requestId: claim.data.requestId, amountCents: plan.amountCents, currency: plan.currency, providerIdempotencyKey: plan.providerIdempotencyKey });
+      requestId: claim.data.requestId, amountCents: plan.amountCents, currency: plan.currency, providerIdempotencyKey: plan.providerIdempotencyKey,
+      ...(claim.data.reservedAt && {reservedAt:claim.data.reservedAt}) });
     const completedAt = dependencies.clock().toISOString();
     const session = validateHostedSandboxSession(c.data, plan, claim.data.requestId, response, completedAt);
     if (!session) return { kind: "REVIEW_REQUIRED" };
