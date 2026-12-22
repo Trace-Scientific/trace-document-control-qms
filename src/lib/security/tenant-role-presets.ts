@@ -11,6 +11,7 @@ export const tenantRolePresets = [
 const organizationScopePermissions = new Set<string>([
   "qa.read", "qa.manage", "qa.approve",
   "billing.read", "billing.contacts.manage", "billing.payment.manage", "billing.sandbox.recovery.review",
+  "billing.sandbox.financial.review", "billing.sandbox.financial.approve", "billing.sandbox.financial.authorize", "billing.sandbox.financial.assign",
 ]);
 
 export function roleUsesOnlyOrganizationScope(permissions: readonly string[]) {

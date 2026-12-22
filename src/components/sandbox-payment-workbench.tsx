@@ -1,0 +1,207 @@
+"use client";
+import { useEffect,useRef,useState,type FormEvent } from "react";
+import Link from "next/link";
+import type { WorkbenchPageData,WorkbenchDetailData,WorkbenchHistoryData } from "@/lib/billing/stripe-sandbox-workbench";
+import { workbenchFollowUpReasons,workbenchReviewReasons,workbenchRevokeReasons,type WorkbenchCommand,type workbenchHistoryKinds } from "@/lib/billing/stripe-sandbox-workbench-input";
+
+type HistoryKind=typeof workbenchHistoryKinds[number];
+type CommandDraft=Exclude<WorkbenchCommand,{action:"issue"}>|Omit<Extract<WorkbenchCommand,{action:"issue"}>,"issuanceId">;
+const endpoint="/api/billing/sandbox-workbench";
+const labels:Record<string,string>={HELD:"Held for review",MATCHED:"Matched evidence",NO_ATTEMPT:"Awaiting acceptance",RECOVERY_REQUIRED:"Interrupted checkout",BINDING_UNAVAILABLE:"Binding unavailable",UNASSIGNED:"Unassigned",ASSIGNED:"Assigned",OVERDUE:"Overdue",NOT_REQUIRED:"Not required",ACKNOWLEDGE_MATCHED:"Acknowledge matched evidence",KEEP_HELD:"Keep held",ALREADY_ISSUED:"Original authorization confirmed",ISSUED:"Authorization recorded",REVOKED:"Authorization revoked",ALREADY_REVOKED:"Original revocation confirmed",ACKNOWLEDGED:"Evidence acknowledgement recorded",ALREADY_REVIEWED:"Original review confirmed",HELD_REVIEW_RECORDED:"Held review recorded",RECORDED:"Action recorded"};
+function label(value:string|null|undefined){return value?labels[value]??value.replaceAll("_"," ").toLowerCase().replace(/^./,s=>s.toUpperCase()):"—";}
+function utc(value:string|null|undefined){return value?value.replace("T"," ").replace(/\.\d{3}Z$/," UTC"):"—";}
+function money(cents:number,currency:string){return new Intl.NumberFormat("en-US",{style:"currency",currency}).format(cents/100);}
+function useWorkbenchData<T>(query:string,refresh:number){
+  const key=query+"#"+refresh;
+  const [result,setResult]=useState<{key:string;data?:T;error?:string}>({key:""});
+  useEffect(()=>{
+    if(!query)return;
+    const controller=new AbortController();
+    fetch(endpoint+"?"+query,{cache:"no-store",signal:controller.signal})
+      .then(async response=>{
+        if(!response.ok)throw new Error(response.status===403?"Sandbox workbench access denied":response.status===401?"Sign in to continue":"Unable to load sandbox records");
+        return (await response.json()).data as T;
+      }).then(data=>{if(!controller.signal.aborted)setResult({key,data});})
+      .catch(error=>{if(!controller.signal.aborted)setResult({key,error:error.message});});
+    return ()=>controller.abort();
+  },[query,key]);
+  return result.key===key?result:{key};
+}
+function pager({offset,hasMore,disabled,onChange}:{offset:number;hasMore:boolean;disabled:boolean;onChange:(n:number)=>void}){
+  return <nav aria-label="Result pages" className="sandbox-workbench-pager">
+    <button type="button" disabled={disabled||offset===0} onClick={()=>onChange(Math.max(0,offset-10))}>Previous</button>
+    <span>Page {Math.floor(offset/10)+1}</span>
+    <button type="button" disabled={disabled||!hasMore||offset>=10000} onClick={()=>onChange(offset+10)}>Next</button>
+  </nav>;
+}
+const Pager=pager;
+function Status({value}:{value:string}){
+  return <span className={"sandbox-workbench-status "+(value==="OVERDUE"||value==="HELD"?"sandbox-workbench-warning":value==="MATCHED"?"sandbox-workbench-matched":"")}>{label(value)}</span>;
+}
+export function SandboxWorkbenchList({data,busy,onSelect,onPage}:{data:WorkbenchPageData;busy:boolean;onSelect:(id:string)=>void;onPage:(offset:number)=>void}){
+  return <>
+    <section aria-label="Current page totals">
+      <h2>Payment review queue</h2>
+      <p className="sandbox-workbench-muted">Counts from the current page of sandbox reservations only.</p>
+      <dl className="sandbox-workbench-metrics">
+        <div><dt>Awaiting acceptance or recovery</dt><dd>{data.counts.awaiting}</dd></div>
+        <div><dt>Matched evidence</dt><dd>{data.counts.matched}</dd></div>
+        <div><dt>Held for review</dt><dd>{data.counts.held}</dd></div>
+        <div><dt>Unassigned exceptions</dt><dd>{data.counts.unassigned}</dd></div>
+        <div><dt>Overdue follow-ups</dt><dd>{data.counts.overdue}</dd></div>
+      </dl>
+    </section>
+    <section>
+      <h2>Sandbox transactions</h2>
+      {data.rows.length===0?<p>No sandbox payment reservations on this page.</p>:<div className="sandbox-workbench-table"><table>
+        <thead><tr><th scope="col">Invoice</th><th scope="col">Reserved amount</th><th scope="col">Evidence</th><th scope="col">Exception</th><th scope="col">Last observation (UTC)</th><th scope="col">Review</th></tr></thead>
+        <tbody>{data.rows.map(row=><tr key={row.requestId}><td><Link href={"/billing?invoice="+row.invoiceId}>{row.invoiceNumber}</Link></td>
+          <td>{money(row.amountCents,row.currency)}</td><td><Status value={row.status}/></td>
+          <td>{row.exception?<><Status value={row.exception.status}/>{row.exception.assignment&&<small>{utc(row.exception.assignment.dueAt)}</small>}</>:"—"}</td>
+          <td>{utc(row.observedAt)}</td><td>{row.hasSession?<button type="button" disabled={busy} onClick={()=>onSelect(row.requestId)}>Open case</button>:<span>{row.status==="BINDING_UNAVAILABLE"?"Requires binding review":"Requires checkout recovery"}</span>}</td></tr>)}</tbody>
+      </table></div>}
+      <Pager offset={data.offset} hasMore={data.hasMore} disabled={busy} onChange={onPage}/>
+    </section>
+  </>;
+}
+function Actor({id,detail}:{id:string|null|undefined;detail:WorkbenchDetailData}){
+  if(!id)return <>—</>;
+  const person=detail.people.find(p=>p.id===id);
+  return <span title={id}>{id===detail.actorUserId?"You":person?.name||id}</span>;
+}
+function PeopleSelect({detail,value,onChange,excludeSelf=false,labelText}:{detail:WorkbenchDetailData;value:string;onChange:(s:string)=>void;excludeSelf?:boolean;labelText:string}){
+  return <label>{labelText}<select required value={value} onChange={e=>onChange(e.target.value)}><option value="">Choose reviewer</option>
+    {detail.people.filter(p=>!excludeSelf||p.id!==detail.actorUserId).map(p=><option key={p.id} value={p.id}>{p.name} ({p.id.slice(0,8)})</option>)}</select></label>;
+}
+function ReasonSelect({labelText,values,value,onChange}:{labelText:string;values:readonly string[];value:string;onChange:(s:string)=>void}){
+  return <label>{labelText}<select required value={value} onChange={e=>onChange(e.target.value)}><option value="">Choose reason</option>
+    {values.map(v=><option value={v} key={v}>{label(v)}</option>)}</select></label>;
+}
+export function SandboxWorkbenchCase({detail,busy,onAction}:{detail:WorkbenchDetailData;busy:boolean;onAction:(c:CommandDraft)=>void}){
+  const [collector,setCollector]=useState(""),[minutes,setMinutes]=useState(5),[attested,setAttested]=useState(false);
+  const [decision,setDecision]=useState<"KEEP_HELD"|"ACKNOWLEDGE_MATCHED">("KEEP_HELD"),[reason,setReason]=useState("");
+  const [assignee,setAssignee]=useState(""),[dueHours,setDueHours]=useState(24),[followUp,setFollowUp]=useState("");
+  const current=detail.current,assignment=current?.exception.assignment,requestId=detail.requestId;
+  function submit(e:FormEvent,command:CommandDraft){e.preventDefault();if(!busy)onAction(command);}
+  return <>
+    <section>
+      <div className="sandbox-workbench-heading"><div><h2>Invoice {detail.invoiceNumber}</h2><p><Link href={"/billing?invoice="+detail.invoiceId}>View ledger invoice</Link></p></div><Status value={detail.status}/></div>
+      <dl><div><dt>Reserved sandbox amount</dt><dd>{money(detail.amountCents,detail.currency)}</dd></div><div><dt>Checkout owner</dt><dd><Actor id={detail.ownerUserId} detail={detail}/></dd></div>
+        <div><dt>Current observation</dt><dd>{utc(current?.observedAt)}</dd></div><div><dt>Independent review</dt><dd>{label(current?.review?.decision)}</dd></div>
+        <div><dt>Current exception</dt><dd>{label(current?.exception.status)}</dd></div>
+        {assignment&&<><div><dt>Assigned reviewer</dt><dd><Actor id={assignment.assigneeUserId} detail={detail}/></dd></div><div><dt>Due (UTC)</dt><dd>{utc(assignment.dueAt)}</dd></div></>}
+      </dl>
+      {current?<><h3>Evidence review</h3>{current.financialSummary&&<dl aria-label="Observed provider amounts">
+          <div><dt>Observed capture</dt><dd>{money(current.financialSummary.capturedCents,current.financialSummary.currency)}</dd></div>
+          <div><dt>Observed succeeded refunds</dt><dd>{money(current.financialSummary.refundedCents,current.financialSummary.currency)}</dd></div>
+          <div><dt>Refund activity</dt><dd>{label(current.financialSummary.refundActivity)}</dd></div>
+          <div><dt>Dispute activity</dt><dd>{label(current.financialSummary.dispute)}</dd></div>
+        </dl>}{current.flags.length?<ul>{current.flags.map(flag=><li key={flag}>{label(flag)}</li>)}</ul>:<p>Current normalized evidence matches. This is not approval to post or release funds.</p>}
+        {current.review&&<p>Review: {label(current.review.decision)} — {label(current.review.reason)} by <Actor id={current.review.reviewerUserId} detail={detail}/> at {utc(current.review.createdAt)}.</p>}
+        <details><summary>Correlated refund and dispute receipts ({current.receiptCount})</summary>
+          {current.truncated&&<p role="alert">Evidence is incomplete or exceeds the inspection limit. Acknowledgement is blocked.</p>}
+          {current.events.length===0?<p>No eligible correlated receipts.</p>:<div className="sandbox-workbench-table"><table><thead><tr><th scope="col">Event</th><th scope="col">Status</th><th scope="col">Amount</th><th scope="col">Received (UTC)</th></tr></thead><tbody>
+            {current.events.map((e,i)=><tr key={i}><td>{e.eventType}{e.conflict?" — conflict":""}</td><td>{label(e.status)}</td><td>{money(e.amountCents,e.currency)}</td><td>{utc(e.recordedAt)}</td></tr>)}
+          </tbody></table></div>}
+        </details>
+      </>:<p>No financial observation has been recorded. An independent operator may authorize a later synthetic read-only evidence collection; this interface does not execute it.</p>}
+    </section>
+    {(detail.canAuthorize||detail.canAssign||detail.canApprove||assignment?.assigneeUserId===detail.actorUserId)&&<section>
+      <h2>Review actions</h2>
+      {detail.peopleTruncated&&<p role="alert">Only the first 100 eligible reviewers are listed. Contact the sandbox administrator if a reviewer is not listed.</p>}
+      <fieldset disabled={busy}>
+        {detail.canAuthorize&&<form onSubmit={e=>submit(e,{action:"issue",requestId,collectorId:collector,minutes,attestation:"SYNTHETIC_READ_ONLY_ACCEPTANCE"})}>
+          <h3>Authorize synthetic evidence collection</h3>
+          <PeopleSelect detail={detail} value={collector} onChange={setCollector} excludeSelf labelText="Evidence collector"/>
+          <label>Validity<select value={minutes} onChange={e=>setMinutes(Number(e.target.value))}>{[3,5,10,15].map(n=><option key={n} value={n}>{n} minutes</option>)}</select></label>
+          <label className="sandbox-workbench-check"><input type="checkbox" required checked={attested} onChange={e=>setAttested(e.target.checked)}/> I independently verified that this is synthetic data in the dedicated test merchant account.</label>
+          <button type="submit" disabled={!collector||!attested||busy}>Record read-only authorization</button>
+          <p className="sandbox-workbench-muted">No payment or provider request will be initiated.</p>
+        </form>}
+        {current&&detail.canApprove&&!current.review&&<form onSubmit={e=>submit(e,{action:"review",requestId,revision:current.revision,decision,reason:decision==="ACKNOWLEDGE_MATCHED"?"MATCHED_EVIDENCE":reason as typeof workbenchReviewReasons[number]})}>
+          <h3>Independent evidence review</h3>
+          <label>Decision<select value={decision==="ACKNOWLEDGE_MATCHED"&&current.status!=="MATCHED"?"KEEP_HELD":decision} onChange={e=>setDecision(e.target.value as typeof decision)}>
+            <option value="KEEP_HELD">Keep held</option>{current.status==="MATCHED"&&<option value="ACKNOWLEDGE_MATCHED">Acknowledge matched evidence</option>}</select></label>
+          {(decision==="KEEP_HELD"||current.status!=="MATCHED")&&<ReasonSelect labelText="Reason" values={workbenchReviewReasons} value={reason} onChange={setReason}/>}
+          <button type="submit" disabled={busy||(decision==="ACKNOWLEDGE_MATCHED"&&current.status!=="MATCHED")||(decision==="KEEP_HELD"&&!reason)}>Record independent review</button>
+        </form>}
+        {current?.status==="HELD"&&detail.canAssign&&<form onSubmit={e=>submit(e,{action:"assign",requestId,revision:current.revision,previousId:assignment?.id??null,assigneeId:assignee,dueAt:new Date(Date.now()+dueHours*3600000).toISOString()})}>
+          <h3>{assignment?"Reassign exception":"Assign exception"}</h3>
+          <PeopleSelect detail={detail} value={assignee} onChange={setAssignee} labelText="Assigned reviewer"/>
+          <label>Follow-up due in<select value={dueHours} onChange={e=>setDueHours(Number(e.target.value))}>{[1,4,24,72,168].map(n=><option key={n} value={n}>{n} hours</option>)}</select></label>
+          <button type="submit" disabled={!assignee||busy}>{assignment?"Record reassignment":"Record assignment"}</button>
+        </form>}
+        {current?.status==="HELD"&&assignment?.assigneeUserId===detail.actorUserId&&<form onSubmit={e=>submit(e,{action:"followUp",requestId,revision:current.revision,previousId:assignment.id,reason:followUp as typeof workbenchFollowUpReasons[number]})}>
+          <h3>Record follow-up</h3>
+          <ReasonSelect labelText="Follow-up reason" values={workbenchFollowUpReasons} value={followUp} onChange={setFollowUp}/>
+          <button type="submit" disabled={!followUp||busy}>Record follow-up</button><p>Follow-up preserves the current due date and hold.</p>
+        </form>}
+      </fieldset>
+    </section>}
+  </>;
+}
+function CaseHistory({detail,busy,refresh,onAction}:{detail:WorkbenchDetailData;busy:boolean;refresh:number;onAction:(c:CommandDraft)=>void}){
+  const [kind,setKind]=useState<HistoryKind>("observations"),[offset,setOffset]=useState(0),[reason,setReason]=useState("");
+  const selected=kind==="authorizations"&&!detail.canReadAuthorizations?"observations":kind;
+  const query=new URLSearchParams({view:"history",requestId:detail.requestId,history:selected,offset:String(offset)}).toString();
+  const result=useWorkbenchData<WorkbenchHistoryData>(query,refresh);
+  const kinds:HistoryKind[]=detail.canReadAuthorizations?["observations","authorizations","reviews","exceptions"]:["observations","reviews","exceptions"];
+  return <section><h2>Case history</h2><nav aria-label="Case history views">{kinds.map(k=><button type="button" aria-pressed={k===selected} disabled={busy} key={k} onClick={()=>{setKind(k);setOffset(0);}}>{label(k)}</button>)}</nav>
+    {result.error?<p role="alert">{result.error}</p>:!result.data?<p role="status">Loading history…</p>:<>
+      {selected==="authorizations"&&detail.canAuthorize&&<ReasonSelect labelText="Revocation reason" values={workbenchRevokeReasons} value={reason} onChange={setReason}/>}
+      {result.data.rows.length===0?<p>No records in this history.</p>:<div className="sandbox-workbench-table"><table>
+        <thead><tr><th scope="col">Recorded (UTC)</th><th scope="col">Actor</th><th scope="col">Action / status</th><th scope="col">Details</th>{selected==="authorizations"&&detail.canAuthorize&&<th scope="col">Actions</th>}</tr></thead><tbody>
+          {result.data.rows.map(row=><tr key={row.id}><td>{utc(row.at)}</td><td><Actor id={row.actorUserId} detail={detail}/></td><td>{label(row.event)}{row.state&&<> — {label(row.state)}</>}</td>
+            <td>{label(row.detail)}{row.collectorUserId&&<small>Collector: <Actor id={row.collectorUserId} detail={detail}/> · Expires {utc(row.expiresAt)}</small>}
+              {row.used&&<small>Used for evidence collection</small>}{row.revokedAt&&<small>Revoked {utc(row.revokedAt)} by <Actor id={row.revokedBy} detail={detail}/> — {label(row.revocationReason)}</small>}
+              {row.assigneeUserId&&<small>Assigned to: <Actor id={row.assigneeUserId} detail={detail}/> · Due {utc(row.dueAt)}</small>}
+              {row.revisionSha256&&<small>{row.revisionSha256===detail.current?.revision?"Current revision":"Historical revision"}</small>}</td>
+            {selected==="authorizations"&&detail.canAuthorize&&<td>{row.approvalId&&!row.revoked&&row.collectorUserId!==detail.actorUserId?<button type="button" disabled={!reason||busy} onClick={()=>onAction({action:"revoke",requestId:detail.requestId,approvalId:row.approvalId!,reason:reason as typeof workbenchRevokeReasons[number]})}>Revoke</button>:"—"}</td>}</tr>)}
+        </tbody></table></div>}
+      <Pager offset={offset} hasMore={result.data.hasMore} disabled={busy} onChange={setOffset}/>
+    </>}
+  </section>;
+}
+export function SandboxPaymentWorkbench(){
+  const [offset,setOffset]=useState(0),[selected,setSelected]=useState<string|null>(null),[refresh,setRefresh]=useState(0),[busy,setBusy]=useState(false),[notice,setNotice]=useState(""),[error,setError]=useState("");
+  const inFlight=useRef(false);
+  const issuance=useRef<{fingerprint:string;id:string}|null>(null);
+  const listing=useWorkbenchData<WorkbenchPageData>(selected?"":new URLSearchParams({view:"list",offset:String(offset)}).toString(),refresh);
+  const details=useWorkbenchData<WorkbenchDetailData>(selected?new URLSearchParams({view:"detail",requestId:selected}).toString():"",refresh);
+  function reload(){setRefresh(v=>v+1);}
+  async function action(draft:CommandDraft){
+    if(inFlight.current||draft.requestId!==selected)return;
+    inFlight.current=true;setBusy(true);setNotice("");setError("");
+    try{
+      let command:WorkbenchCommand;
+      if(draft.action==="issue"){
+        const fingerprint=JSON.stringify(draft);
+        if(issuance.current?.fingerprint!==fingerprint)issuance.current={fingerprint,id:crypto.randomUUID()};
+        command={...draft,issuanceId:issuance.current.id};
+      }else command=draft;
+      const res=await fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(command),cache:"no-store"});
+      const result=await res.json();
+      if(!res.ok){
+        setError(res.status===409?"The case changed or the action conflicts with existing evidence. Review refreshed history before retrying.":res.status===403?"Sandbox workbench access denied.":res.status===400?"The action was rejected. Check the details.":"Action outcome could not be confirmed. Review history before retrying.");
+      }else{
+        if(command.action==="issue")issuance.current=null;
+        setNotice(label(result.data.outcome)+". No payment or ledger change was made.");
+      }
+    }catch{setError("Action outcome could not be confirmed. Review refreshed history before retrying. An identical authorization retry uses its original request ID.");}
+    finally{inFlight.current=false;setBusy(false);reload();}
+  }
+  function select(id:string|null){
+    if(inFlight.current)return;
+    setSelected(id);setNotice("");setError("");reload();
+  }
+  const result=selected?details:listing;
+  return <div className="client-billing-center sandbox-workbench">
+    <div className="sandbox-workbench-heading"><div><h1>Sandbox payment workbench</h1><p className="sandbox-workbench-muted">Synthetic test-mode evidence only. Live payments and autopay are disabled.</p></div>
+      <button type="button" onClick={reload} disabled={busy}>Refresh</button></div>
+    {selected&&<button type="button" onClick={()=>select(null)} disabled={busy}>Back to payment queue</button>}
+    {notice&&<p role="status">{notice}</p>}{error&&<p role="alert">{error}</p>}
+    {result.error?<p role="alert">{result.error}</p>:!result.data?<p role="status">Loading sandbox workbench…</p>:selected&&details.data?
+      <div key={selected}><SandboxWorkbenchCase detail={details.data} busy={busy} onAction={action}/><CaseHistory detail={details.data} busy={busy} refresh={refresh} onAction={action}/></div>
+      :listing.data&&<SandboxWorkbenchList data={listing.data} busy={busy} onSelect={select} onPage={setOffset}/>}
+  </div>;
+}

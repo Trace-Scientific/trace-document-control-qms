@@ -1847,3 +1847,21 @@ td.due {
 .client-billing-center [role="alert"] { color:#9b2424; }
 .client-billing-center [role="status"] { color:var(--muted); }
 .client-billing-center a:focus-visible,.client-billing-center button:focus-visible,.client-billing-center input:focus-visible,.client-billing-center select:focus-visible { outline:3px solid var(--blue); outline-offset:3px; }
+
+/* Review-only sandbox workbench; use the existing Billing Center theme. */
+.sandbox-workbench-heading { display:flex; align-items:flex-start; justify-content:space-between; flex-wrap:wrap; gap:.75rem; }
+.sandbox-workbench-heading h1,.sandbox-workbench-heading h2 { margin-bottom:.35rem; }
+.sandbox-workbench-muted { color:var(--muted); font-size:.9rem; }
+.sandbox-workbench-metrics { margin:.8rem 0 .25rem; }
+.sandbox-workbench-metrics > div { padding:.7rem; border:1px solid var(--line); border-radius:8px; background:var(--surface-subtle); }
+.sandbox-workbench-metrics dd { font-size:1.4rem; color:var(--navy); }
+.sandbox-workbench-status { display:inline-block; padding:.25rem .5rem; border-radius:5px; background:var(--surface-subtle); color:var(--ink); font-weight:600; }
+.sandbox-workbench-warning { background:#fff0d8; color:#704500; }
+.sandbox-workbench-matched { background:#e2f5e8; color:#205b37; }
+.sandbox-workbench-table { overflow-x:auto; max-width:100%; }
+.sandbox-workbench-table small { display:block; margin-top:.3rem; color:var(--muted); }
+.sandbox-workbench-pager { display:flex; align-items:center; justify-content:flex-end; margin-top:.5rem; }
+.sandbox-workbench fieldset { padding:.8rem; }
+.sandbox-workbench fieldset form + form { border-top:1px solid var(--line); margin-top:.75rem; padding-top:.75rem; }
+.sandbox-workbench-check { flex-direction:row!important; align-items:flex-start; }
+.client-billing-navigation a+a { margin-left:.5rem; }

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { z } from "zod";
 import { isoInstant, paymentUuid } from "./hosted-payment-connection";
@@ -57,25 +58,40 @@ export function createPostgresStripeSandboxAcceptanceStore(client:PrismaClient,c
     const [r]=await tx.$queryRaw<{owner:string}[]>`
       SELECT r."userId" AS "owner" FROM "HostedSandboxCheckoutReservation" r JOIN "HostedSandboxCheckoutSession" s ON s."requestId"=r."id"
       WHERE r."id"=${requestId}::uuid AND r."customerAccountId"=${scope.customerAccountId}::uuid AND r."organizationId"=${org}::uuid
-      AND r."provider"='stripe' AND r."providerAccountId"=${policy!.providerAccountId} AND r."currency"='USD'
+      AND r."provider"='stripe' AND r."providerAccountId"=${policy!.providerAccountId} AND r."currency"='USD' AND r."amountCents"<=${policy!.maxAmountCents}
       AND s."providerSessionId" ~ '^cs_test_[A-Za-z0-9]{1,180}$' AND s."providerPaymentId"=s."providerSessionId" FOR UPDATE OF r
     `;
     return r?{org,owner:r.owner}:null;
   }
   return {
-    async issue(requestIdValue:string,collectorValue:string,attestation:unknown,minutes=5){
-      const request=paymentUuid.safeParse(requestIdValue),collector=paymentUuid.safeParse(collectorValue);
-      if(!request.success||!collector.success||attestation!=="SYNTHETIC_READ_ONLY_ACCEPTANCE"||!Number.isInteger(minutes)||minutes<3||minutes>15)return {kind:"INVALID"} as const;
+    async issue(requestIdValue:string,collectorValue:string,attestation:unknown,minutes=5,issuanceIdValue:string=randomUUID()){
+      const request=paymentUuid.safeParse(requestIdValue),collector=paymentUuid.safeParse(collectorValue),issuanceId=paymentUuid.safeParse(issuanceIdValue);
+      if(!request.success||!collector.success||!issuanceId.success||attestation!=="SYNTHETIC_READ_ONLY_ACCEPTANCE"||!Number.isInteger(minutes)||minutes<3||minutes>15)return {kind:"INVALID"} as const;
       return transaction(async tx=>{
         const found=await load(tx,request.data);
         if(!found||found.owner===scope.userId||collector.data===scope.userId||!await lockFinancialActor(tx,found.org,collector.data))return {kind:"DENIED"} as const;
         const [clock]=await tx.$queryRaw<{now:Date}[]>`SELECT date_trunc('milliseconds',clock_timestamp()) AS "now"`;
         const expires=new Date(clock.now.getTime()+minutes*60000);
         const [row]=await tx.$queryRaw<{id:string}[]>`
-          INSERT INTO "StripeSandboxAcceptanceAuthorization" ("requestId","customerAccountId","organizationId","ownerUserId","collectorUserId","issuerUserId","purpose","issuedAt","expiresAt")
-          VALUES (${request.data}::uuid,${scope.customerAccountId}::uuid,${found.org}::uuid,${found.owner}::uuid,${collector.data}::uuid,${scope.userId}::uuid,'SYNTHETIC_READ_ONLY_ACCEPTANCE',${clock.now},${expires})
-          RETURNING "id"
+          INSERT INTO "StripeSandboxAcceptanceAuthorization" ("id","requestId","customerAccountId","organizationId","ownerUserId","collectorUserId","issuerUserId","purpose","issuedAt","expiresAt")
+          VALUES (${issuanceId.data}::uuid,${request.data}::uuid,${scope.customerAccountId}::uuid,${found.org}::uuid,${found.owner}::uuid,${collector.data}::uuid,${scope.userId}::uuid,'SYNTHETIC_READ_ONLY_ACCEPTANCE',${clock.now},${expires})
+          ON CONFLICT ("id") DO NOTHING RETURNING "id"
         `;
+        if(!row){
+          // A lost response can be confirmed without creating or extending an
+          // authorization; a reused ID with different scope/inputs is a conflict.
+          const [prior]=await tx.$queryRaw<{issuedAt:Date;expiresAt:Date}[]>`
+            SELECT "issuedAt","expiresAt" FROM "StripeSandboxAcceptanceAuthorization"
+            WHERE "id"=${issuanceId.data}::uuid AND "requestId"=${request.data}::uuid
+              AND "customerAccountId"=${scope.customerAccountId}::uuid AND "organizationId"=${found.org}::uuid
+              AND "collectorUserId"=${collector.data}::uuid AND "issuerUserId"=${scope.userId}::uuid
+              AND "expiresAt"-"issuedAt"=make_interval(mins=>${minutes}::int)
+          `;
+          if(!prior)return {kind:"CONFLICT"} as const;
+          return {kind:"ALREADY_ISSUED",authorization:{mode:"SANDBOX",purpose:"READ_ONLY_FINANCIAL_ACCEPTANCE",approvalId:issuanceId.data,
+            providerAccountId:policy.providerAccountId,requestId:request.data,customerAccountId:scope.customerAccountId,actorUserId:collector.data,
+            issuedAt:prior.issuedAt.toISOString(),expiresAt:prior.expiresAt.toISOString()} satisfies StripeSandboxAuthorization} as const;
+        }
         const authorization:StripeSandboxAuthorization={mode:"SANDBOX",purpose:"READ_ONLY_FINANCIAL_ACCEPTANCE",approvalId:row.id,
           providerAccountId:policy.providerAccountId,requestId:request.data,customerAccountId:scope.customerAccountId,actorUserId:collector.data,
           issuedAt:clock.now.toISOString(),expiresAt:expires.toISOString()};
