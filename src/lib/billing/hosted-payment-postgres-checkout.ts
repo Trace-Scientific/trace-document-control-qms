@@ -87,6 +87,13 @@ export async function heldBySandboxWebhook(tx: Tx, plan: HostedCheckoutPlan, req
   return row.held;
 }
 
+export async function heldByStripeFinancialEvidence(tx: Tx, requestId: string) {
+  const [row] = await tx.$queryRaw<{ held: boolean }[]>`
+    SELECT EXISTS(SELECT 1 FROM "StripeSandboxFinancialAttempt" WHERE "requestId"=${requestId}::uuid) AS "held"
+  `;
+  return row.held;
+}
+
 export async function heldBySandboxFailedCompletion(tx: Tx, requestId: string) {
   const [row] = await tx.$queryRaw<{ held: boolean }[]>`
     SELECT EXISTS(SELECT 1 FROM "HostedSandboxCheckoutEvidence" WHERE "requestId"=${requestId}::uuid
@@ -146,7 +153,7 @@ export function createPostgresHostedSandboxCheckoutStore(client: PrismaClient, c
         `;
         if (existing) {
           if (!sameHostedSandboxPlan(existing, plan)) return { kind: "CONFLICT" };
-          if (await heldBySandboxWebhook(tx, plan, existing.id) || await heldBySandboxFailedCompletion(tx, existing.id) || await heldByRecovery(tx,existing.id)) return { kind: "HELD" };
+          if (await heldBySandboxWebhook(tx, plan, existing.id) || await heldBySandboxFailedCompletion(tx, existing.id) || await heldByRecovery(tx,existing.id) || await heldByStripeFinancialEvidence(tx,existing.id)) return { kind: "HELD" };
           const [saved] = await tx.$queryRaw<EncryptedHostedSandboxSession[]>`SELECT * FROM "HostedSandboxCheckoutSession" WHERE "requestId"=${existing.id}::uuid`;
           if (!saved) return { kind: "BUSY" };
           try {
