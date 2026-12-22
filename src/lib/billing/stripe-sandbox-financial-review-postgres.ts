@@ -1,8 +1,10 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { z } from "zod";
-import { paymentUuid } from "./hosted-payment-connection";
+import { isoInstant, paymentUuid } from "./hosted-payment-connection";
 import type { HostedCheckoutScope } from "./hosted-payment-checkout";
 import { hostedSandboxDigest, hostedSandboxTransactionOptions, lockHostedSandboxScope, type HostedSandboxReservationRow } from "./hosted-payment-postgres-checkout";
+import { financialExceptionStatus } from "./stripe-sandbox-exception-status";
+import { lockFinancialActor } from "./stripe-sandbox-acceptance-postgres";
 import { lockStripeFinancialMerchant } from "./stripe-sandbox-financial-lock";
 import { stripeFinancialTarget, validateStripeFinancialObservation, type StripeFinancialTarget, type StripeFinancialEvidence } from "./stripe-sandbox-financial-evidence";
 import { stripeFinancialObservationDigest } from "./stripe-sandbox-financial-postgres";
@@ -19,6 +21,8 @@ const reasonSchema=z.enum(["MATCHED_EVIDENCE","NEEDS_FRESH_LOOKUP","PROVIDER_EVI
 type Decision=z.infer<typeof decisionSchema>;
 type Reason=z.infer<typeof reasonSchema>;
 type Review={id:string;attemptId:string;revisionSha256:string;reviewerUserId:string;decision:Decision;reason:Reason;createdAt:Date};
+type ExceptionAction={id:string;attemptId:string;revisionSha256:string;previousId:string|null;action:"ASSIGN"|"FOLLOW_UP";actorUserId:string;assigneeUserId:string;dueAt:Date;reason:string;createdAt:Date};
+const followUpReason=z.enum(["AWAITING_PROVIDER","NEEDS_FRESH_LOOKUP","EVIDENCE_CONFLICT","ESCALATED"]);
 const sha=z.string().regex(/^[0-9a-f]{64}$/);
 const readGrant="billing.sandbox.financial.review",approveGrant="billing.sandbox.financial.approve";
 
@@ -67,6 +71,15 @@ function receiptValue(r:ReceiptRow,merchant:string):ReviewReceipt|null{
 /** Review-only. Current revisions are computed under the merchant and reservation
  * locks. Approval can only acknowledge exact independently observed evidence;
  * permanent ID reuse/cross-binding conflicts cannot be overridden here. */
+function actionView(a:ExceptionAction){return {...a,dueAt:a.dueAt.toISOString(),createdAt:a.createdAt.toISOString()};}
+async function currentAction(tx:Tx,request:string,revision:string){
+  const [a]=await tx.$queryRaw<ExceptionAction[]>`
+    SELECT "id","attemptId","revisionSha256","previousId","action","actorUserId","assigneeUserId","dueAt","reason","createdAt"
+    FROM "StripeSandboxFinancialExceptionAction" WHERE "requestId"=${request}::uuid AND "revisionSha256"=${revision}
+    ORDER BY "ordinal" DESC LIMIT 1
+  `;
+  return a??null;
+}
 export function createPostgresStripeFinancialReviewStore(client:PrismaClient,configuration:unknown,authorizedScope:HostedCheckoutScope){
   const policy=stripeFinancialWebhookPolicy(configuration);
   if(!policy)throw new Error("Explicit Stripe sandbox configuration required");
@@ -121,10 +134,92 @@ export function createPostgresStripeFinancialReviewStore(client:PrismaClient,con
       SELECT "id","attemptId","revisionSha256","reviewerUserId","decision","reason","createdAt" FROM "StripeSandboxFinancialReview"
       WHERE "requestId"=${requestId}::uuid AND "revisionSha256"=${revisionSha256}
     `;
-    return {attempt:a,status,flags,revisionSha256,receiptCount:visibleReceiptCount,truncated:receipts.length>financialReviewMaxReceipts,
+    return {attempt:a,status,flags,revisionSha256,now:clock.now,receiptCount:visibleReceiptCount,truncated:receipts.length>financialReviewMaxReceipts,
       events:visibleEvents,review:prior?asReview(prior):null};
   }
+  async function exceptionView(tx:Tx,request:string,c:NonNullable<Awaited<ReturnType<typeof context>>>){
+    const action=c.status==="HELD"?await currentAction(tx,request,c.revisionSha256):null;
+    return {status:financialExceptionStatus(c.status,action?.dueAt??null,c.now),assignment:action?actionView(action):null};
+  }
+  async function appendAction(tx:Tx,request:string,found:NonNullable<Awaited<ReturnType<typeof load>>>,c:NonNullable<Awaited<ReturnType<typeof context>>>,
+    previous:string|null,action:"ASSIGN"|"FOLLOW_UP",assignee:string,due:Date,reason:string){
+    const [row]=await tx.$queryRaw<{id:string}[]>`
+      INSERT INTO "StripeSandboxFinancialExceptionAction" ("requestId","attemptId","customerAccountId","organizationId","ownerUserId","revisionSha256","previousId","action","actorUserId","assigneeUserId","dueAt","reason")
+      VALUES (${request}::uuid,${c.attempt.id}::uuid,${scope.customerAccountId}::uuid,${found.row.organizationId}::uuid,${found.row.userId}::uuid,
+      ${c.revisionSha256},${previous}::uuid,${action},${scope.userId}::uuid,${assignee}::uuid,${due},${reason}) RETURNING "id"
+    `;
+    return {kind:"RECORDED",actionId:row.id} as const;
+  }
   return {
+    async assignException(requestValue:string,revisionValue:string,previousValue:string|null,assigneeValue:string,dueValue:string){
+      const id=paymentUuid.safeParse(requestValue),revision=sha.safeParse(revisionValue),previous=paymentUuid.nullable().safeParse(previousValue),
+        assignee=paymentUuid.safeParse(assigneeValue),due=isoInstant.safeParse(dueValue);
+      if(!id.success||!revision.success||!previous.success||!assignee.success||!due.success)return {kind:"INVALID"} as const;
+      return transaction(async tx=>{
+        const found=await load(tx,id.data);
+        if(!found||!await lockFinancialActor(tx,found.row.organizationId,scope.userId,"billing.sandbox.financial.assign")
+          ||!await lockFinancialActor(tx,found.row.organizationId,assignee.data))return {kind:"DENIED"} as const;
+        const c=await context(tx,id.data,found.target);
+        if(!c||c.revisionSha256!==revision.data)return {kind:"STALE"} as const;
+        if(c.status!=="HELD")return {kind:"NOT_REQUIRED"} as const;
+        const prior=await currentAction(tx,id.data,c.revisionSha256);
+        if((prior?.id??null)!==previous.data)return {kind:"STALE"} as const;
+        const date=new Date(due.data),delay=date.getTime()-c.now.getTime();
+        if(delay<60000||delay>30*86400000)return {kind:"INVALID"} as const;
+        return appendAction(tx,id.data,found,c,previous.data,"ASSIGN",assignee.data,date,prior?"REASSIGNMENT":"INITIAL_REVIEW");
+      });
+    },
+    async followUpException(requestValue:string,revisionValue:string,previousValue:string,reasonValue:unknown){
+      const id=paymentUuid.safeParse(requestValue),revision=sha.safeParse(revisionValue),previous=paymentUuid.safeParse(previousValue),reason=followUpReason.safeParse(reasonValue);
+      if(!id.success||!revision.success||!previous.success||!reason.success)return {kind:"INVALID"} as const;
+      return transaction(async tx=>{
+        const found=await load(tx,id.data);if(!found)return {kind:"DENIED"} as const;
+        const c=await context(tx,id.data,found.target);
+        if(!c||c.revisionSha256!==revision.data)return {kind:"STALE"} as const;
+        if(c.status!=="HELD")return {kind:"NOT_REQUIRED"} as const;
+        const prior=await currentAction(tx,id.data,c.revisionSha256);
+        if(!prior||prior.assigneeUserId!==scope.userId)return {kind:"DENIED"} as const;
+        if(prior.id!==previous.data)return {kind:"STALE"} as const;
+        return appendAction(tx,id.data,found,c,prior.id,"FOLLOW_UP",scope.userId,prior.dueAt,reason.data);
+      });
+    },
+    async exceptionHistory(requestValue:string,limit=25,offset=0){
+      const id=paymentUuid.safeParse(requestValue);
+      if(!id.success||!Number.isInteger(limit)||limit<1||limit>50||!Number.isInteger(offset)||offset<0||offset>10000)return null;
+      return transaction(async tx=>{
+        if(!await load(tx,id.data))return null;
+        const rows=await tx.$queryRaw<ExceptionAction[]>`
+          SELECT "id","attemptId","revisionSha256","previousId","action","actorUserId","assigneeUserId","dueAt","reason","createdAt"
+          FROM "StripeSandboxFinancialExceptionAction" WHERE "requestId"=${id.data}::uuid ORDER BY "ordinal" DESC LIMIT ${limit} OFFSET ${offset}
+        `;
+        return rows.map(actionView);
+      });
+    },
+    async reconciliationReport(limit=10,offset=0){
+      if(!Number.isInteger(limit)||limit<1||limit>10||!Number.isInteger(offset)||offset<0||offset>10000)return null;
+      return transaction(async tx=>{
+        const org=await lockHostedSandboxScope(tx,policy,scope);
+        if(!org||!await hasGrant(tx,org,scope.userId,readGrant))return null;
+        const cases=await tx.$queryRaw<{requestId:string;invoiceId:string}[]>`
+          SELECT r."id" AS "requestId",r."invoiceId" FROM "HostedSandboxCheckoutReservation" r
+          WHERE r."customerAccountId"=${scope.customerAccountId}::uuid AND r."organizationId"=${org}::uuid
+            AND r."provider"='stripe' AND r."providerAccountId"=${policy.providerAccountId}
+            AND EXISTS(SELECT 1 FROM "StripeSandboxFinancialAttempt" a WHERE a."requestId"=r."id")
+          ORDER BY r."createdAt" DESC,r."id" DESC LIMIT ${limit+1} OFFSET ${offset}
+        `;
+        const rows=[];
+        for(const item of cases.slice(0,limit)){
+          const found=await load(tx,item.requestId);if(!found)continue;
+          const c=await context(tx,item.requestId,found.target);if(!c)continue;
+          const exception=await exceptionView(tx,item.requestId,c);
+          rows.push({...item,attemptId:c.attempt.id,revisionSha256:c.revisionSha256,status:c.status,flags:c.flags,
+            observedAt:c.attempt.observedAt?.toISOString()??null,reviewDecision:c.review?.decision??null,exception});
+        }
+        return {rows,hasMore:cases.length>limit,offset,pageCounts:{matched:rows.filter(r=>r.status==="MATCHED").length,
+          held:rows.filter(r=>r.status==="HELD").length,unassigned:rows.filter(r=>r.exception.status==="UNASSIGNED").length,
+          overdue:rows.filter(r=>r.exception.status==="OVERDUE").length}};
+      });
+    },
     async inspect(requestIdValue:string){
       const id=paymentUuid.safeParse(requestIdValue);if(!id.success)return null;
       return transaction(async tx=>{
@@ -132,7 +227,7 @@ export function createPostgresStripeFinancialReviewStore(client:PrismaClient,con
         const c=await context(tx,id.data,found.target);
         if(!c)return {kind:"NO_ATTEMPT"} as const;
         return {kind:"REVIEW",attemptId:c.attempt.id,collectorUserId:c.attempt.actorUserId,observedAt:c.attempt.observedAt?.toISOString()??null,
-          status:c.status,flags:c.flags,revisionSha256:c.revisionSha256,receiptCount:c.receiptCount,truncated:c.truncated,events:c.events,review:c.review} as const;
+          status:c.status,flags:c.flags,revisionSha256:c.revisionSha256,receiptCount:c.receiptCount,truncated:c.truncated,events:c.events,review:c.review,exception:await exceptionView(tx,id.data,c)} as const;
       });
     },
     async review(requestIdValue:string,revisionValue:string,decisionValue:unknown,reasonValue:unknown){

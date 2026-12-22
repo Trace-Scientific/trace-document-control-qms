@@ -1,27 +1,21 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
-import { z } from "zod";
-import { hostedSandboxConnection, isoInstant, paymentUuid, stripeSandboxCheckoutOrigin } from "./hosted-payment-connection";
+import { hostedSandboxConnection, paymentUuid, stripeSandboxCheckoutOrigin } from "./hosted-payment-connection";
 import type { HostedCheckoutScope } from "./hosted-payment-checkout";
 import { hostedSandboxDigest, hostedSandboxTransactionOptions, lockHostedSandboxScope, type HostedSandboxReservationRow } from "./hosted-payment-postgres-checkout";
 import { lockStripeFinancialMerchant } from "./stripe-sandbox-financial-lock";
 import { stripeFinancialTarget, validateStripeFinancialObservation, summarizeStripeFinancialEvidence, type StripeFinancialObservation, type StripeFinancialEvidenceAdapter, type StripeFinancialTarget } from "./stripe-sandbox-financial-evidence";
+
+import { stripeSandboxFinancialAuthorization, lockDurableFinancialAuthorization, type StripeSandboxAuthorization } from "./stripe-sandbox-acceptance-postgres";
 
 type Tx=Prisma.TransactionClient;
 type BoundRow=HostedSandboxReservationRow&{organizationId:string;providerSessionId:string;providerPaymentId:string};
 type Attempt={id:string;approvalId:string;createdAt:Date;approvedUntil:Date;actorUserId:string;kind:string|null};
 type HistoryRow=Attempt&{observedAt:Date|null;holdReason:string|null;evidence:unknown;evidenceSha256:string|null};
 
-// A trusted server operator/approval system must issue this exact short-lived
-// authorization after independently confirming the dedicated test account and
-// synthetic data. It is NOT a client token, signature, or approval authority.
-// This detached store has no endpoint or automatic credential loading.
-export const stripeSandboxFinancialAuthorization=z.object({
-  mode:z.literal("SANDBOX"),purpose:z.literal("READ_ONLY_FINANCIAL_ACCEPTANCE"),approvalId:paymentUuid,
-  providerAccountId:z.string().regex(/^acct_[A-Za-z0-9]{1,100}$/),requestId:paymentUuid,customerAccountId:paymentUuid,actorUserId:paymentUuid,
-  issuedAt:isoInstant,expiresAt:isoInstant,
-}).strict();
+export { stripeSandboxFinancialAuthorization } from "./stripe-sandbox-acceptance-postgres";
+
 const maxApprovalMs=15*60*1000,maxAttemptMs=120*1000;
-function permittedWindow(a:z.infer<typeof stripeSandboxFinancialAuthorization>,now:Date) {
+function permittedWindow(a:StripeSandboxAuthorization,now:Date) {
   const issued=Date.parse(a.issuedAt),expires=Date.parse(a.expiresAt),t=now.getTime();
   return issued<=t&&expires-issued<=maxApprovalMs&&expires-t>=maxAttemptMs+5000;
 }
@@ -90,6 +84,7 @@ export function createPostgresStripeSandboxFinancialStore(client:PrismaClient,co
         if(!found)return {kind:"DENIED"} as const;
         const now=await databaseNow(tx);
         if(!permittedWindow(approval,now))return {kind:"EXPIRED_AUTHORIZATION"} as const;
+        if(!await lockDurableFinancialAuthorization(tx,approval,found.row.organizationId,found.row.userId))return {kind:"DENIED"} as const;
         const prior=await latest(tx,id.data);
         if(prior&&!prior.kind&&now.getTime()-prior.createdAt.getTime()<maxAttemptMs)return {kind:"BUSY"} as const;
         // One read-only attempt per approval reference. ON CONFLICT prevents
@@ -110,7 +105,7 @@ export function createPostgresStripeSandboxFinancialStore(client:PrismaClient,co
       return transaction(async tx=>{
         await lockStripeFinancialMerchant(tx,policy.providerAccountId);
         const found=await load(tx,id.data);
-        if(!found)return {kind:"STALE"} as const;
+        if(!found||!await lockDurableFinancialAuthorization(tx,approval,found.row.organizationId,found.row.userId))return {kind:"STALE"} as const;
         const now=await databaseNow(tx);
         if(JSON.stringify(found.target)!==JSON.stringify(start.target)||now.getTime()-start.attempt.createdAt.getTime()>maxAttemptMs||now.getTime()>Date.parse(approval.expiresAt))
           observation={kind:"HELD",reason:"STALE"};
