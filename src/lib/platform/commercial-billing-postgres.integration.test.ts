@@ -46,6 +46,7 @@ import { POST as activate } from "@/app/api/platform/subscriptions/[subscription
 import { POST as cancel } from "@/app/api/platform/subscriptions/[subscriptionId]/seat-amendments/cancel/route";
 import { GET as history, PATCH as decide, POST as propose } from "@/app/api/platform/subscriptions/[subscriptionId]/seat-amendments/route";
 import { db } from "@/lib/db";
+import { registerHostedSandboxPersistenceTests } from "../billing/hosted-payment-postgres.integration-suite";
 import { canOpenClientBilling } from "@/lib/billing/client-authorization";
 import { login, LoginRejectedError } from "@/lib/security/login";
 import { authenticateRequest, AuthenticationRequiredError } from "@/lib/security/authenticated-request";
@@ -3150,3 +3151,6 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     ]));
   });
 });
+
+// The sandbox persistence suite uses the same guarded disposable PostgreSQL service.
+registerHostedSandboxPersistenceTests();
