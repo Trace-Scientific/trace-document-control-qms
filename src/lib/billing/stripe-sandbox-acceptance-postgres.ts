@@ -64,7 +64,7 @@ export function createPostgresStripeSandboxAcceptanceStore(client:PrismaClient,c
     return r?{org,owner:r.owner}:null;
   }
   return {
-    async issue(requestIdValue:string,collectorValue:string,attestation:unknown,minutes=5,issuanceIdValue=randomUUID()){
+    async issue(requestIdValue:string,collectorValue:string,attestation:unknown,minutes=5,issuanceIdValue:string=randomUUID()){
       const request=paymentUuid.safeParse(requestIdValue),collector=paymentUuid.safeParse(collectorValue),issuanceId=paymentUuid.safeParse(issuanceIdValue);
       if(!request.success||!collector.success||!issuanceId.success||attestation!=="SYNTHETIC_READ_ONLY_ACCEPTANCE"||!Number.isInteger(minutes)||minutes<3||minutes>15)return {kind:"INVALID"} as const;
       return transaction(async tx=>{
