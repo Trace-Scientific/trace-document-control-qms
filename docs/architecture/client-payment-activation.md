@@ -145,7 +145,7 @@ The provider interface is a contract only, not a working payment integration.
 
 ## Provider-independent hosted checkout and webhook boundary
 
-Status: executable orchestration and contract tests only. The two existing public availability flags remain false, the runtime provider factory still throws, and the disabled payment-request and autopay database constraints are unchanged. There is no registered HTTP checkout/webhook route, configured merchant, external connection, credential, background job, or durable store implementation in this batch. The test adapter uses a synthetic signing protocol and never contacts a provider. It is not a substitute for a selected provider's signed sandbox integration.
+Provider-boundary checkpoint: executable orchestration and contract tests. The two existing public availability flags remain false, the runtime provider factory still throws, and the disabled payment-request and autopay database constraints are unchanged. There is no registered HTTP checkout/webhook route, configured merchant, external connection, credential, background job, at that checkpoint; the detached PostgreSQL stores below implement the next layer. The test adapter uses a synthetic signing protocol and never contacts a provider. It is not a substitute for a selected provider's signed sandbox integration.
 
 ### Hosted checkout handoff
 
@@ -153,7 +153,7 @@ The boundary accepts only the existing customer invoice/idempotency request. Its
 
 The sandbox connection policy requires a provider identifier, sandbox merchant identifier, exact allowed HTTPS checkout origins, currencies and explicit limits. No environment flag alone enables it. The immutable request fingerprint binds merchant, customer, actor, invoice, revision, status, amount, currency and client key. The separately derived provider idempotency key is stable for the merchant/customer/client key; changes in the request cannot mint a new provider key. The provider call receives the reserved opaque request identifier, merchant, amount, currency and provider idempotency key, not card/bank data or QMS patient data.
 
-The `HostedCheckoutStore` port is a transactional requirement, not a production implementation:
+The `HostedCheckoutStore` port defines these transactional requirements:
 
 - Reserve the request atomically using account-and-key uniqueness; compare the full fingerprint; recheck the persisted actor grants, active customer status, invoice scope, snapshot, and outstanding review/attempt holds under a lock or equivalent serializable guard. Only one active checkout can reserve an invoice. Return a claim, exact usable replay, busy, conflict, stale, or held outcome.
 - Do not hold a database transaction over the external API call. If a call times out or fails ambiguously, **retain** the reservation. A subsequent controlled lease recovery must retain the request ID and provider idempotency key, reconcile any remote session, and never start an unrelated payment. A new key cannot bypass the hold.
@@ -176,11 +176,23 @@ The isolated streaming intake helper enforces the 256 KiB ceiling on actual byte
 
 | Risk | Current mitigation | Required before sandbox activation |
 | --- | --- | --- |
-| Cross-account request or incorrect balance | Exact scoped invoice and server snapshot checks; strict amount/currency policy | Implement durable transactional authorization and invoice lock, concurrency and tenant-isolation integration tests |
+| Cross-account request or incorrect balance | Exact scoped invoice and server snapshot checks; strict amount/currency policy | Retest with the selected provider and authenticated sandbox entry points |
 | Duplicate or ambiguous provider session | Stable merchant-scoped key, atomic store claim contract, held status after ambiguity | Provider idempotency verification, durable claim recovery and reconciliation |
-| Forged or replayed webhook | Raw-byte adapter boundary, strict merchant/time binding, event and raw hash policy | Official provider signature implementation with test credentials, persistent unique receipt and quarantine constraints |
+| Forged or replayed webhook | Raw-byte adapter boundary, strict merchant/time binding, event and raw hash policy | Official provider signature implementation with test credentials |
 | Stale checkout or unsafe redirect | Exact allowed HTTPS origins, expiration, response binding and durable completion requirement | Provider sandbox URL/expiry validation and callback tests |
 | Incorrect ledger change | Review-only decisions, no posting or active route, existing disabled constraints intact | Independent approval and governed commercial ledger posting/reversal design; prohibit double posting through QuickBooks |
-| Receipt or session disclosure | No raw body/signature/card fields in normalized observation; minimal handoff | Durable access controls, encryption/retention policy, redaction and auditable read/export |
+| Receipt or session disclosure | No raw body/signature/card fields in normalized observation; minimal handoff | Governed encryption key lifecycle, retention, redaction and auditable read/export |
 
-Next: implement the durable sandbox-only checkout reservation/session and webhook receipt/quarantine stores with additive migrations and disposable PostgreSQL concurrency and rollback tests. After a provider is selected, implement its official sandbox adapter and authenticated delivery verification, then run end-to-end sandbox acceptance. Independent release authorization is still required for any actual payment activation, autopay, live credentials, notifications, deployment, or release audit.
+### Durable sandbox persistence
+
+The additive migration `20261222090000_hosted_sandbox_payment_persistence` introduces seven append-only, SQL-managed sandbox tables: explicit enrollment, enrollment revocation, checkout reservation, encrypted session, checkout evidence, canonical webhook receipt, and conflicting delivery evidence. No customer is automatically enrolled. Existing financial tables, availability flags and disabled provider APIs are unchanged. Neither store is installed in a runtime route.
+
+- An authenticated server composition must pass an explicit sandbox connection and trusted account/actor scope. The checkout store rechecks the active organization, account, actor, both organization-wide billing grants, and unrevoked enrollment inside its transaction.
+- Under read-committed isolation, locks precede the ledger snapshot read. The revision includes immutable payment, credit and reversal identities, so a payment followed by a reversal cannot revive a prior checkout. A unique invoice reservation and unique account/client key prevent alternate-key or provider retries from creating more payment attempts.
+- The claim token is random and only its SHA-256 digest is persisted. Completion verifies the claim, plan, current grants, ledger revision, and review holds. The URL is AES-256-GCM encrypted using an explicitly supplied 32-byte key; authenticated associated data binds the entire provider session metadata. A failed authentication or expired replay returns no URL. Key custody, versioning, rotation and retention need a governed design before any actual sandbox integration.
+- Reservation and evidence commit together; session and completion evidence commit together. An ambiguous provider call, stale or conflicting completion, expiry, or any matching webhook evidence retains the invoice hold. There is deliberately no automatic release, lease recovery or re-enrollment after revocation in this checkpoint.
+- Webhook intake accepts only the strict verified observation from the detached verification port. It serializes a merchant-scoped event identifier, then the independently reserved request row. The canonical receipt is immutable; differing deliveries append deduplicated conflict evidence. Unknown/mismatched requests and terminal-state conflicts remain review evidence. Only accepted transitions advance the stored review status; no webhook writes to a financial ledger. A storage failure propagates so the caller can request a retry. Revoked enrollments may still retain late authenticated evidence.
+
+The existing disposable migrated PostgreSQL CI suite registers the persistence integration tests. They exercise scope and grant checks, concurrent reservations, restart and encrypted replay, same-balance ledger revision changes, revocation, provider identifier collisions, receipt deduplication and state ordering, early/mismatched deliveries, append-only history and injected transaction failures. They require the existing exact disposable database guard; the ordinary unit suite skips them when the integration environment is absent.
+
+Next: design governed reservation recovery/reconciliation and secure key lifecycle, then implement the selected provider's official sandbox adapter and authenticated delivery verification. Independent release authorization is still required for actual payment activation, autopay, live credentials, notifications, deployment, or release audit.
