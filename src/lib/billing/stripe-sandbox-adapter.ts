@@ -3,6 +3,7 @@ import { z } from "zod";
 import { hostedSandboxConnection, isoInstant, paymentUuid, paymentAmount, stripeSandboxCheckoutOrigin, stripeSandboxSessionId, stripeSandboxCheckoutAddressAllowed, type HostedSandboxConnection } from "./hosted-payment-connection";
 import type { HostedSandboxCheckoutAdapter, HostedSandboxSession } from "./hosted-payment-checkout";
 import type { HostedSandboxLookupTarget, HostedSandboxRecoveryAdapter } from "./hosted-payment-recovery";
+import { normalizeStripeFinancialEvent } from "./stripe-sandbox-financial-webhook";
 import { collectStripeFinancialEvidence, stripeFinancialTarget, type StripeFinancialEvidenceAdapter } from "./stripe-sandbox-financial-evidence";
 import { MAX_SANDBOX_WEBHOOK_BYTES, type HostedSandboxWebhookAdapter } from "./hosted-payment-webhook";
 
@@ -118,11 +119,17 @@ function stripeApi(secrets:StripeSandboxSecrets,fetcher:Fetcher) {
     // The only caller paths are fixed documented endpoints or validated test session IDs.
     // A key is accepted only for the single POST create operation.
     if (!/^\/v1\/(?:account|checkout\/sessions(?:\/cs_test_[A-Za-z0-9]{1,180})?|payment_intents\/pi_[A-Za-z0-9]{1,180}|charges\/ch_[A-Za-z0-9]{1,180}|refunds|disputes)$/.test(path)||(key!==undefined&&(path!=="/v1/checkout/sessions"||!digestId.safeParse(key).success||!params)))throw new Error("Invalid sandbox API operation");
-    const url=apiOrigin+path+(key===undefined&&params?"?"+params.toString():"");
+    // Construct from the fixed origin, never resolve untrusted paths as URLs.
+    // Keep query parameters separate from the path and verify the final origin
+    // before attaching the test credential (defense in depth for new callers).
+    const url=new URL(apiOrigin);
+    url.pathname=path;
+    if(key===undefined&&params)url.search=params.toString();
+    if(url.origin!==apiOrigin||url.pathname!==path||url.username||url.password||url.hash)throw new Error("Invalid sandbox API destination");
     const headers:Record<string,string>={Authorization:"Bearer "+secrets.apiKey,"Stripe-Version":stripeSandboxApiVersion,Accept:"application/json"};
     if(key!==undefined){headers["Idempotency-Key"]=key;headers["Content-Type"]="application/x-www-form-urlencoded";}
     try {
-      const result=await fetcher(url,{method:key===undefined?"GET":"POST",headers,body:key!==undefined?params!.toString():undefined,
+      const result=await fetcher(url.href,{method:key===undefined?"GET":"POST",headers,body:key!==undefined?params!.toString():undefined,
         redirect:"error",cache:"no-store",credentials:"omit",signal:AbortSignal.timeout(10000)});
       return await readBoundedJson(result);
     } catch {
@@ -176,7 +183,7 @@ const eventSchema=z.object({id:eventId,object:z.literal("event"),livemode:z.lite
 
 /** Explicit reference implementation. Creating the adapter itself performs no network request. */
 export function createStripeSandboxAdapter(configuration:unknown,credentials:unknown,dependencies:{clock:()=>Date;fetch?:Fetcher}):{
-  checkout:HostedSandboxCheckoutAdapter;recovery:HostedSandboxRecoveryAdapter;webhook:HostedSandboxWebhookAdapter;financialEvidence:StripeFinancialEvidenceAdapter;requiredSignatureHeaders:readonly string[];
+  checkout:HostedSandboxCheckoutAdapter;recovery:HostedSandboxRecoveryAdapter;webhook:HostedSandboxWebhookAdapter;financialWebhook:HostedSandboxWebhookAdapter;financialEvidence:StripeFinancialEvidenceAdapter;requiredSignatureHeaders:readonly string[];
 } {
   const policy=policyForStripe(configuration),parsed=secretSchema.safeParse(credentials);
   if(!parsed.success)throw new Error("Explicit Stripe test credentials and dedicated signing secret required");
@@ -272,6 +279,19 @@ export function createStripeSandboxAdapter(configuration:unknown,credentials:unk
           get:(path,params)=>api(path,params),verifyAccount,clock:dependencies.clock,
           readBoundSession:async()=>boundSession(await api("/v1/checkout/sessions/"+providerSessionId),binding,reservedAt,expiryAt(reservedAt)),
         });
+      },
+    },
+    financialWebhook:{
+      async verifyAndNormalize(input){
+        if(input.provider!=="stripe"||input.providerAccountId!==policy.providerAccountId||!(input.rawBody instanceof Uint8Array))return null;
+        const entries=Object.entries(input.signatureHeaders).filter(([k])=>k.toLowerCase()==="stripe-signature");
+        if(entries.length!==1||typeof entries[0][1]!=="string")return null;
+        const signedAt=authenticateStripeSignature(input.rawBody,entries[0][1],secrets.webhookSecrets,input.now,policy.maxWebhookAgeSeconds);
+        if(!signedAt)return null;
+        let value:unknown;
+        try{value=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(input.rawBody));}catch{return {};}
+        const event=normalizeStripeFinancialEvent(value,stripeSandboxApiVersion,signedAt);
+        return event?{provider:"stripe",providerAccountId:policy.providerAccountId,signedAt,event}:{};
       },
     },
     webhook:{

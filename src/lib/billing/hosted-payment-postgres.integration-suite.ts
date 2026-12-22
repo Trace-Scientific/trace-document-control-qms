@@ -10,6 +10,9 @@ import { createHostedSandboxCheckout, planHostedSandboxCheckout, type CheckoutCl
 import type { SettlementEvent } from "./payment-reconciliation";
 import { intakeHostedSandboxWebhook, type VerifiedSettlementObservation } from "./hosted-payment-webhook";
 import { stripeSandboxFixture, type StripeFixtureSession } from "./testing/stripe-sandbox-provider.fixture";
+import { createPostgresStripeFinancialReviewStore } from "./stripe-sandbox-financial-review-postgres";
+import { createPostgresStripeFinancialWebhookStore } from "./stripe-sandbox-financial-webhook-postgres";
+import { intakeStripeSandboxFinancialWebhook } from "./stripe-sandbox-financial-webhook";
 import { stripeFinancialFixture } from "./testing/stripe-sandbox-financial.fixture";
 import { createPostgresStripeSandboxFinancialStore } from "./stripe-sandbox-financial-postgres";
 import type { StripeFinancialEvidenceAdapter } from "./stripe-sandbox-financial-evidence";
@@ -273,8 +276,8 @@ export function registerHostedSandboxPersistenceTests() {
       });
     });
     describe("guarded Stripe financial evidence acceptance",()=>{
-      async function setup(grant=true){
-        const provider=stripeSandboxFixture(),x=await fixture(provider.configuration),adapter=provider.adapter();
+      async function setup(grant=true,provider=stripeSandboxFixture()){
+        const x=await fixture(provider.configuration),adapter=provider.adapter();
         const command={invoiceId:x.invoiceId,idempotencyKey:randomUUID()};
         const checkout=()=>createHostedSandboxCheckout(command,x.scope,x.configuration,{readInvoice:x.store.readInvoice,clock:provider.clock,store:x.store,adapter:adapter.checkout});
         const first=await checkout();if(first.kind!=="READY")throw new Error("Expected synthetic saved session");
@@ -288,6 +291,122 @@ export function registerHostedSandboxPersistenceTests() {
         provider.calls.length=0;
         return {provider,x,adapter,checkout,first,records,approval,build,permission};
       }
+      async function financialReviewer(f:Awaited<ReturnType<typeof setup>>,grant=true){
+        const user=await db.user.create({data:{organizationId:f.x.org.id,email:`${randomUUID()}@example.invalid`,firstName:"Synthetic",lastName:"Financial reviewer",status:"ACTIVE"}});
+        const role=await db.role.create({data:{organizationId:f.x.org.id,name:`Financial review ${randomUUID()}`}});
+        const permissions=await db.permission.findMany({where:{key:{in:["billing.read","billing.payment.manage","billing.sandbox.financial.review",...(grant?["billing.sandbox.financial.approve"]:[])]}}});
+        await db.rolePermission.createMany({data:permissions.map(p=>({roleId:role.id,permissionId:p.id}))});
+        await db.$executeRaw`INSERT INTO "UserRole" ("organizationId","userId","roleId","scopeType") VALUES (${f.x.org.id}::uuid,${user.id}::uuid,${role.id}::uuid,'ORGANIZATION')`;
+        const scope={customerAccountId:f.x.scope.customerAccountId,userId:user.id};
+        return {user,role,scope,store:createPostgresStripeFinancialReviewStore(db,f.x.configuration,scope)};
+      }
+      function signedFinancial(f:Awaited<ReturnType<typeof setup>>){
+        const stored=createPostgresStripeFinancialWebhookStore(db,f.provider.configuration);
+        const event=(type:string,object:unknown)=>f.provider.event([...f.provider.sessions.values()][0],type,{data:{object}});
+        const ingest=(value:unknown,timestamp?:number)=>intakeStripeSandboxFinancialWebhook(f.provider.configuration,f.provider.sign(value,timestamp),{
+          clock:f.provider.clock,adapter:f.adapter.financialWebhook,store:stored});
+        return {stored,event,ingest};
+      }
+      const reviewView=async(store:ReturnType<typeof createPostgresStripeFinancialReviewStore>,id:string)=>{
+        const result=await store.inspect(id);if(result?.kind!=="REVIEW")throw new Error("Expected current review evidence");return result;
+      };
+      async function paidRefund(f:Awaited<ReturnType<typeof setup>>,signed=true){
+        const s=signedFinancial(f),r=f.records.refund(200),d=f.records.dispute(600);
+        f.records.refunds.push(r);f.records.charge.amount_refunded=200;f.records.disputes.push(d);f.records.charge.disputed=true;
+        const refundEvent=s.event("refund.created",r),disputeEvent=s.event("charge.dispute.created",d);
+        if(signed){
+          expect(await s.ingest(refundEvent)).toMatchObject({decision:"RECORDED_FOR_REVIEW"});
+          expect(await s.ingest(disputeEvent)).toMatchObject({decision:"RECORDED_FOR_REVIEW"});
+        }
+        return {...s,r,d,refundEvent,disputeEvent};
+      }
+      it("retains early signed events, deduplicates concurrent retries, matches later independent evidence, and acknowledges only by a different granted reviewer",async()=>{
+        const f=await setup(),id=f.first.requestId,s=await paidRefund(f),reviewer=await financialReviewer(f),other=await financialReviewer(f,false);
+        expect(await reviewer.store.inspect(id)).toEqual({kind:"NO_ATTEMPT"});
+        expect(await Promise.all([s.ingest(s.refundEvent),s.ingest(s.refundEvent)])).toEqual([{kind:"RECORDED",decision:"DUPLICATE"},{kind:"RECORDED",decision:"DUPLICATE"}]);
+        expect(await f.build().reconcile(id,f.approval())).toMatchObject({outcome:"OBSERVED"});
+        const view=await reviewView(reviewer.store,id);
+        expect(view).toMatchObject({status:"MATCHED",flags:[],receiptCount:2,review:null});expect(view.events.map(e=>e.event.kind)).toEqual(["REFUND","DISPUTE"]);
+        const owner=createPostgresStripeFinancialReviewStore(db,f.x.configuration,f.x.scope);
+        expect(await owner.review(id,view.revisionSha256,"ACKNOWLEDGE_MATCHED","MATCHED_EVIDENCE")).toBe("DENIED");
+        expect(await other.store.review(id,view.revisionSha256,"ACKNOWLEDGE_MATCHED","MATCHED_EVIDENCE")).toBe("DENIED");
+        expect(await reviewer.store.review(id,view.revisionSha256,"ACKNOWLEDGE_MATCHED","MATCHED_EVIDENCE")).toBe("ACKNOWLEDGED");
+        expect(await reviewer.store.review(id,view.revisionSha256,"ACKNOWLEDGE_MATCHED","MATCHED_EVIDENCE")).toBe("ALREADY_REVIEWED");
+        expect(await reviewer.store.listCases()).toMatchObject([{requestId:id,observationKind:"OBSERVED"}]);
+        expect((await reviewView(reviewer.store,id)).review).toMatchObject({decision:"ACKNOWLEDGE_MATCHED",reviewerUserId:reviewer.user.id});
+        expect(await f.checkout()).toEqual({kind:"HELD"});expect(await ledger(f.x.invoiceId)).toEqual({remaining:1200n,payments:0n,clientRequests:0n});
+        await expect(db.$executeRaw`UPDATE "StripeSandboxFinancialReview" SET "reason"="reason" WHERE "requestId"=${id}::uuid`).rejects.toThrow();
+        await expect(db.$executeRaw`DELETE FROM "StripeSandboxFinancialEventReceipt" WHERE "providerAccountId"=${f.provider.configuration.providerAccountId}`).rejects.toThrow();
+      });
+      it("records missing-event follow-up and requires fresh lookup after a later signed delivery before independent acknowledgement",async()=>{
+        const f=await setup(),id=f.first.requestId,s=await paidRefund(f,false),reviewer=await financialReviewer(f);
+        expect(await f.build().reconcile(id,f.approval())).toMatchObject({outcome:"OBSERVED"});
+        const first=await reviewView(reviewer.store,id);expect(first).toMatchObject({status:"HELD",flags:expect.arrayContaining(["MISSING_EVENT"])});
+        expect(await reviewer.store.review(id,first.revisionSha256,"ACKNOWLEDGE_MATCHED","MATCHED_EVIDENCE")).toBe("HELD");
+        expect(await reviewer.store.review(id,first.revisionSha256,"KEEP_HELD","AWAITING_PROVIDER")).toBe("HELD_REVIEW_RECORDED");
+        await s.ingest(s.refundEvent);await s.ingest(s.disputeEvent);
+        const late=await reviewView(reviewer.store,id);expect(late.flags).toContain("NEW_EVENT");expect(late.review).toBeNull();
+        expect(await reviewer.store.review(id,first.revisionSha256,"ACKNOWLEDGE_MATCHED","MATCHED_EVIDENCE")).toBe("STALE");
+        expect(await f.build().reconcile(id,f.approval())).toMatchObject({outcome:"OBSERVED"});
+        const fresh=await reviewView(reviewer.store,id);expect(fresh.status).toBe("MATCHED");
+        expect(await reviewer.store.review(id,fresh.revisionSha256,"ACKNOWLEDGE_MATCHED","MATCHED_EVIDENCE")).toBe("ACKNOWLEDGED");
+        expect(await reviewer.store.history(id)).toHaveLength(2);expect(await f.checkout()).toEqual({kind:"HELD"});
+      });
+      it("invalidates acknowledged revisions on new signed events and permanently holds a conflicting reused ID",async()=>{
+        const f=await setup(),id=f.first.requestId,s=await paidRefund(f),reviewer=await financialReviewer(f);
+        await f.build().reconcile(id,f.approval());const start=await reviewView(reviewer.store,id);
+        expect(await reviewer.store.review(id,start.revisionSha256,"ACKNOWLEDGE_MATCHED","MATCHED_EVIDENCE")).toBe("ACKNOWLEDGED");
+        expect(await s.ingest(s.refundEvent,Math.floor(Date.now()/1000)+1)).toMatchObject({decision:"DUPLICATE"});
+        expect((await reviewView(reviewer.store,id)).revisionSha256).toBe(start.revisionSha256);
+        const changed={...s.refundEvent,data:{object:{...s.r,amount:201}}};
+        expect(await s.ingest(changed)).toMatchObject({decision:"EVENT_CONFLICT"});expect(await s.ingest(changed)).toMatchObject({decision:"EVENT_CONFLICT"});
+        expect(await reviewer.store.review(id,start.revisionSha256,"ACKNOWLEDGE_MATCHED","MATCHED_EVIDENCE")).toBe("STALE");
+        await f.build().reconcile(id,f.approval());const current=await reviewView(reviewer.store,id);expect(current.flags).toContain("EVENT_CONFLICT");
+        expect(await reviewer.store.review(id,current.revisionSha256,"ACKNOWLEDGE_MATCHED","MATCHED_EVIDENCE")).toBe("HELD");
+        expect(await reviewer.store.review(id,current.revisionSha256,"KEEP_HELD","PROVIDER_EVIDENCE_CONFLICT")).toBe("HELD_REVIEW_RECORDED");
+        expect(await db.$queryRaw`SELECT count(*)::int AS n FROM "StripeSandboxFinancialEventReceipt" WHERE "providerAccountId"=${f.provider.configuration.providerAccountId}`).toEqual([{n:3}]);
+      });
+      it("quarantines event ID reuse across Checkout and financial receipt types",async()=>{
+        const f=await setup(),id=f.first.requestId,s=await paidRefund(f),reviewer=await financialReviewer(f);
+        const session=[...f.provider.sessions.values()][0],checkoutEvent=f.provider.event(session,"checkout.session.completed",{id:s.refundEvent.id});
+        expect(await intakeHostedSandboxWebhook(f.x.configuration,f.provider.sign(checkoutEvent),{clock:f.provider.clock,adapter:f.adapter.webhook,store:f.x.webhook})).toEqual({kind:"RECORDED",decision:"EVENT_CONFLICT"});
+        await f.build().reconcile(id,f.approval());const view=await reviewView(reviewer.store,id);
+        expect(view.flags).toContain("EVENT_CONFLICT");expect(await reviewer.store.review(id,view.revisionSha256,"ACKNOWLEDGE_MATCHED","MATCHED_EVIDENCE")).toBe("HELD");
+      });
+      it("hides partially matched or duplicate cross-tenant binding evidence and never trusts event metadata",async()=>{
+        const f=await setup(),id=f.first.requestId,s=await paidRefund(f),reviewer=await financialReviewer(f);
+        await f.build().reconcile(id,f.approval());
+        const foreign=await setup(true,stripeSandboxFixture(()=>new Date(),f.provider.configuration.providerAccountId));
+        const wrong=s.event("refund.updated",{...s.r,charge:"ch_otherTenant",metadata:{requestId:foreign.first.requestId}});
+        await s.ingest(wrong);await f.build().reconcile(id,f.approval());
+        const partial=await reviewView(reviewer.store,id);
+        expect(partial.flags).toContain("EVENT_MISMATCH");expect(JSON.stringify(partial.events)).not.toContain("ch_otherTenant");
+        const foreignReview=await financialReviewer(foreign);
+        expect(await foreignReview.store.inspect(id)).toBeNull();expect(await foreignReview.store.history(id)).toBeNull();
+        expect(await foreignReview.store.listCases()).toEqual([]);
+        // A second independently injected (synthetic) observation reusing one
+        // merchant-scoped correlation ID must hold both, not disclose the other.
+        const injected=foreign.build({async observe(target){
+          const v=await foreign.adapter.financialEvidence.observe(target) as {kind:"OBSERVED";evidence:Record<string,unknown>};
+          return {kind:"OBSERVED",evidence:{...v.evidence,chargeId:f.records.charge.id}};
+        }});
+        expect(await injected.reconcile(foreign.first.requestId,foreign.approval())).toMatchObject({outcome:"OBSERVED"});
+        const collision=await reviewView(reviewer.store,id);expect(collision.flags).toContain("BINDING_CONFLICT");expect(collision.events).toEqual([]);
+        expect((await reviewView(foreignReview.store,foreign.first.requestId)).flags).toContain("BINDING_CONFLICT");
+        expect(await reviewer.store.review(id,collision.revisionSha256,"ACKNOWLEDGE_MATCHED","MATCHED_EVIDENCE")).toBe("HELD");
+      });
+      it("serializes competing independent reviewers and rechecks the reviewer grant and enrollment",async()=>{
+        const f=await setup(),id=f.first.requestId;await paidRefund(f);await f.build().reconcile(id,f.approval());
+        const a=await financialReviewer(f),b=await financialReviewer(f),view=await reviewView(a.store,id);
+        const result=await Promise.all([a.store.review(id,view.revisionSha256,"ACKNOWLEDGE_MATCHED","MATCHED_EVIDENCE"),b.store.review(id,view.revisionSha256,"KEEP_HELD","FURTHER_REVIEW_REQUIRED")]);
+        expect(result).toContain("CONFLICT");expect(await a.store.history(id)).toHaveLength(1);
+        const perm=await db.permission.findUniqueOrThrow({where:{key:"billing.sandbox.financial.approve"}});
+        await db.rolePermission.delete({where:{roleId_permissionId:{roleId:a.role.id,permissionId:perm.id}}});
+        expect(await a.store.review(id,view.revisionSha256,"ACKNOWLEDGE_MATCHED","MATCHED_EVIDENCE")).toBe("DENIED");
+        await db.$executeRaw`INSERT INTO "HostedSandboxEnrollmentRevocation" ("provider","providerAccountId","customerAccountId","reason") VALUES ('stripe',${f.x.configuration.providerAccountId},${f.x.scope.customerAccountId}::uuid,${reason})`;
+        expect(await b.store.inspect(id)).toBeNull();expect(await b.store.review(id,view.revisionSha256,"ACKNOWLEDGE_MATCHED","MATCHED_EVIDENCE")).toBe("DENIED");
+        expect(await ledger(f.x.invoiceId)).toEqual({remaining:1200n,payments:0n,clientRequests:0n});
+      });
       it("persists a matched capture, partial refund and open dispute with sanitized immutable evidence, and fences replay",async()=>{
         const f=await setup(),store=f.build(),a=f.approval(),id=f.first.requestId;
         f.records.charge.amount_refunded=300;f.records.charge.disputed=true;
