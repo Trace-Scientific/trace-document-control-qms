@@ -142,3 +142,41 @@ The test harness uses the payment and settlement input contracts and a synthetic
 - Obtain explicit authorization before enabling live credentials, charges or notifications.
 
 The provider interface is a contract only, not a working payment integration.
+
+## Provider-independent hosted checkout and webhook boundary
+
+Status: executable orchestration and contract tests only. The two existing public availability flags remain false, the runtime provider factory still throws, and the disabled payment-request and autopay database constraints are unchanged. There is no registered HTTP checkout/webhook route, configured merchant, external connection, credential, background job, or durable store implementation in this batch. The test adapter uses a synthetic signing protocol and never contacts a provider. It is not a substitute for a selected provider's signed sandbox integration.
+
+### Hosted checkout handoff
+
+The boundary accepts only the existing customer invoice/idempotency request. Its caller must authenticate using the existing organization-wide `billing.read` and `billing.payment.manage` grants, obtain the active customer account on the server, and load the invoice by that account and exact identifier. A server-generated ledger revision/fingerprint must reflect the current payable state, currency and balance; no revision or payment amount comes from the browser. Only issued payable states with a positive exact integer-cent balance within configured sandbox currency and amount limits can be planned.
+
+The sandbox connection policy requires a provider identifier, sandbox merchant identifier, exact allowed HTTPS checkout origins, currencies and explicit limits. No environment flag alone enables it. The immutable request fingerprint binds merchant, customer, actor, invoice, revision, status, amount, currency and client key. The separately derived provider idempotency key is stable for the merchant/customer/client key; changes in the request cannot mint a new provider key. The provider call receives the reserved opaque request identifier, merchant, amount, currency and provider idempotency key, not card/bank data or QMS patient data.
+
+The `HostedCheckoutStore` port is a transactional requirement, not a production implementation:
+
+- Reserve the request atomically using account-and-key uniqueness; compare the full fingerprint; recheck the persisted actor grants, active customer status, invoice scope, snapshot, and outstanding review/attempt holds under a lock or equivalent serializable guard. Only one active checkout can reserve an invoice. Return a claim, exact usable replay, busy, conflict, stale, or held outcome.
+- Do not hold a database transaction over the external API call. If a call times out or fails ambiguously, **retain** the reservation. A subsequent controlled lease recovery must retain the request ID and provider idempotency key, reconcile any remote session, and never start an unrelated payment. A new key cannot bypass the hold.
+- Verify the response binds the expected provider, merchant, request, amount, currency and authenticated provider payment/session identifiers. Require a canonical UTC expiry inside the configured session lifetime and a URL on an exact approved HTTPS origin (no credentials, fragments, or open-ended destinations).
+- Persist the session and append audit evidence atomically using the claim and current invoice snapshot. A changed balance/revision, expired session, or failed completion returns no checkout URL. Replays must compare the fingerprint and satisfy current scope and expiry again. The caller receives only its request ID, URL, expiry, and replay indicator. Store URLs as confidential short-lived capability data; do not include them in logs, errors or review exports.
+
+A provider that cannot return an authenticated stable payment identifier at checkout creation needs a separate controlled binding/retrieval step before its delivery may match a payment. Do not learn an expected binding from the first untrusted webhook.
+
+### Verified webhook intake
+
+The future route must enforce the 256 KiB limit while reading the raw request stream, select only the documented signature headers, reject ambiguous duplicates, and avoid parsing/re-serializing the raw body before provider-specific verification. The boundary bounds bytes and headers, isolates the raw byte buffer, and requires the injected adapter to verify the exact raw body, authenticated delivery timestamp and sandbox merchant before normalization. It checks merchant/provider identity and signature age (including future skew) again. The normalized strict settlement event accepts only binding identifiers, amount, currency and supported state; raw payloads, secrets and signature headers are not stored. The receipt retains a SHA-256 hash of the raw delivered bytes and a stable normalized event fingerprint.
+
+The `HostedSandboxWebhookStore` port must atomically lock/deduplicate the provider + merchant + event identifier, load the independently reserved payment binding by merchant and request (not tenant information from the body), classify the event, and append evidence. A replay with the same normalized and raw hashes is a duplicate; a reused event identifier with differing evidence is a conflict and must append quarantine evidence without replacing the original. Unknown or mismatched binding cannot advance state. The pure settlement policy classifies pending, matched-for-review, failed/reversed review, unchanged, out-of-order and conflicting terminal events; it can never post a payment. Serialize by merchant and payment binding to avoid concurrent state regression. Acknowledgment must follow durable commit; unavailable verification/storage needs a retry, never a fabricated success. Browser return redirects are not evidence of settlement.
+
+### Risk and remaining integration work
+
+| Risk | Current mitigation | Required before sandbox activation |
+| --- | --- | --- |
+| Cross-account request or incorrect balance | Exact scoped invoice and server snapshot checks; strict amount/currency policy | Implement durable transactional authorization and invoice lock, concurrency and tenant-isolation integration tests |
+| Duplicate or ambiguous provider session | Stable merchant-scoped key, atomic store claim contract, held status after ambiguity | Provider idempotency verification, durable claim recovery and reconciliation |
+| Forged or replayed webhook | Raw-byte adapter boundary, strict merchant/time binding, event and raw hash policy | Official provider signature implementation with test credentials, persistent unique receipt and quarantine constraints |
+| Stale checkout or unsafe redirect | Exact allowed HTTPS origins, expiration, response binding and durable completion requirement | Provider sandbox URL/expiry validation and callback tests |
+| Incorrect ledger change | Review-only decisions, no posting or active route, existing disabled constraints intact | Independent approval and governed commercial ledger posting/reversal design; prohibit double posting through QuickBooks |
+| Receipt or session disclosure | No raw body/signature/card fields in normalized observation; minimal handoff | Durable access controls, encryption/retention policy, redaction and auditable read/export |
+
+Next: implement the durable sandbox-only checkout reservation/session and webhook receipt/quarantine stores with additive migrations and disposable PostgreSQL concurrency and rollback tests. After a provider is selected, implement its official sandbox adapter and authenticated delivery verification, then run end-to-end sandbox acceptance. Independent release authorization is still required for any actual payment activation, autopay, live credentials, notifications, deployment, or release audit.
