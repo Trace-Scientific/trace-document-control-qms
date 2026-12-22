@@ -2,6 +2,9 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createPostgresHostedSandboxCheckoutStore } from "./hosted-payment-postgres-checkout";
+import { createPostgresHostedSandboxRecoveryStore } from "./hosted-payment-postgres-recovery";
+import { recoveryTarget, type HostedSandboxLookupTarget } from "./hosted-payment-recovery";
+import type { HostedSandboxKeyInput } from "./hosted-payment-session-crypto";
 import { createPostgresHostedSandboxWebhookStore } from "./hosted-payment-postgres-webhook";
 import { planHostedSandboxCheckout, type CheckoutClaim, type HostedCheckoutPlan, type HostedSandboxSession } from "./hosted-payment-checkout";
 import type { SettlementEvent } from "./payment-reconciliation";
@@ -39,7 +42,7 @@ async function fixture(configuration = policy()) {
   const scope = { customerAccountId, userId: user.id }, key = randomBytes(32);
   const store = createPostgresHostedSandboxCheckoutStore(db, configuration, scope, key);
   const webhook = createPostgresHostedSandboxWebhookStore(db, configuration);
-  const restart = (encryptionKey = key) => createPostgresHostedSandboxCheckoutStore(db, configuration, scope, encryptionKey);
+  const restart = (encryptionKey: HostedSandboxKeyInput = key) => createPostgresHostedSandboxCheckoutStore(db, configuration, scope, encryptionKey);
   async function plan(idempotencyKey: string = randomUUID()) {
     const invoice = await store.readInvoice(customerAccountId, invoiceId);
     expect(invoice).not.toBeNull();
@@ -68,6 +71,28 @@ async function countReservation(invoiceId: string) { return (await db.$queryRaw<
 async function countSessions(requestId: string) { return (await db.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM "HostedSandboxCheckoutSession" WHERE "requestId"=${requestId}::uuid`)[0].n; }
 async function evidence(requestId: string) { return (await db.$queryRaw<{ kind: string }[]>`SELECT "kind" FROM "HostedSandboxCheckoutEvidence" WHERE "requestId"=${requestId}::uuid ORDER BY "id"`).map(row => row.kind); }
 async function ledger(invoiceId: string) { return (await db.$queryRaw<{ remaining: bigint; payments: bigint; clientRequests: bigint }[]>`SELECT commercial_invoice_remaining(${invoiceId}::uuid) AS "remaining", (SELECT count(*) FROM "CommercialPayment" WHERE "invoiceId"=${invoiceId}::uuid) AS "payments", (SELECT count(*) FROM "ClientPaymentRequest" WHERE "invoiceId"=${invoiceId}::uuid) AS "clientRequests"`)[0]; }
+
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+async function recoveryReviewer(x:Fixture, grant=true, input:HostedSandboxKeyInput=x.key) {
+  const user=await db.user.create({data:{organizationId:x.org.id,email:`${randomUUID()}@example.invalid`,firstName:"Synthetic",lastName:"Reviewer",status:"ACTIVE"}});
+  const role=await db.role.create({data:{organizationId:x.org.id,name:`Recovery ${randomUUID()}`}});
+  const permissions=await db.permission.findMany({where:{key:{in:["billing.read","billing.payment.manage",...(grant?["billing.sandbox.recovery.review"]:[])]}}});
+  await db.rolePermission.createMany({data:permissions.map(p=>({roleId:role.id,permissionId:p.id}))});
+  await db.$executeRaw`INSERT INTO "UserRole" ("organizationId","userId","roleId","scopeType") VALUES (${x.org.id}::uuid,${user.id}::uuid,${role.id}::uuid,'ORGANIZATION')`;
+  const scope={customerAccountId:x.scope.customerAccountId,userId:user.id};
+  return {user,role,scope,store:createPostgresHostedSandboxRecoveryStore(db,x.configuration,scope,input)};
+}
+function ownerRecovery(x:Fixture,input:HostedSandboxKeyInput=x.key) {
+  return createPostgresHostedSandboxRecoveryStore(db,x.configuration,x.scope,input);
+}
+async function recoveryFixture(x:Fixture,input:HostedSandboxKeyInput=x.key) {
+  const p=await x.plan(), c=await claim(x.store,p), s=session(p,c), owner=ownerRecovery(x,input);
+  const result=await owner.open(c.requestId,reason);
+  if(result.kind!=="OPENED")throw new Error("Expected recovery case");
+  const id=result.caseId, target=recoveryTarget(p,c.requestId);
+  const lookupOpen={lookupExisting:async (actual:HostedSandboxLookupTarget)=>{expect(actual).toEqual(target);return {...actual,status:"OPEN",session:s};}};
+  return {p,c,s,owner,id,target,lookupOpen};
+}
 
 export function registerHostedSandboxPersistenceTests() {
   describe.skipIf(!enabled)("hosted sandbox payment PostgreSQL persistence", () => {
@@ -193,6 +218,137 @@ export function registerHostedSandboxPersistenceTests() {
         await db.$executeRaw`DROP TRIGGER IF EXISTS hosted_sandbox_test_receipt ON "HostedSandboxWebhookReceipt"`;
         await db.$executeRaw`DROP FUNCTION hosted_sandbox_test_reject_receipt()`;
       }
+    });
+    describe("interrupted sandbox recovery",()=>{
+      it("fences the original claim, keeps the invoice reserved, and requires independent review before exact replay",async()=>{
+        const x=await fixture(), r=await recoveryFixture(x), reviewer=await recoveryReviewer(x), other=await recoveryReviewer(x,false);
+        expect(await r.owner.open(r.c.requestId,reason)).toEqual({kind:"OPENED",caseId:r.id});
+        expect(await r.owner.open(r.c.requestId,"changed reason")).toEqual({kind:"CONFLICT"});
+        expect(await x.store.complete(r.p,r.c,r.s,now())).toBe("CONFLICT");
+        expect(await x.store.reserve(r.p,now())).toEqual({kind:"HELD"});
+        const lookup=await r.owner.reconcile(r.id,r.lookupOpen);
+        if(lookup.kind!=="RECORDED")throw new Error("Expected lookup");
+        expect(lookup.status).toBe("OPEN");
+        const view=await reviewer.store.inspect(r.id);
+        expect(view?.latest?.status).toBe("OPEN"); expect(JSON.stringify(view)).not.toContain(r.s.checkoutUrl); expect(JSON.stringify(view)).not.toContain(r.p.providerIdempotencyKey);
+        expect(await other.store.inspect(r.id)).toBeNull();
+        expect(await other.store.listCases()).toEqual([]);
+        expect(await other.store.history(r.id)).toBeNull();
+        expect(await reviewer.store.listCases()).toMatchObject([{caseId:r.id,latestStatus:"OPEN"}]);
+        expect(await reviewer.store.history(r.id)).toMatchObject([{lookupId:lookup.lookupId,status:"OPEN",decision:null}]);
+        expect(await other.store.review(r.id,lookup.lookupId,"RESUME_EXISTING",reason)).toBe("DENIED");
+        expect(await r.owner.review(r.id,lookup.lookupId,"RESUME_EXISTING",reason)).toBe("DENIED");
+        expect(await countSessions(r.c.requestId)).toBe(0n);
+        const outcomes=await Promise.all([reviewer.store.review(r.id,lookup.lookupId,"RESUME_EXISTING",reason),reviewer.store.review(r.id,lookup.lookupId,"RESUME_EXISTING",reason)]);
+        expect(outcomes.sort()).toEqual(["ALREADY_REVIEWED","RESUMED"]);
+        expect(await x.store.reserve(r.p,now())).toMatchObject({kind:"REPLAY",session:r.s});
+        expect(await x.store.reserve(await x.plan(),now())).toEqual({kind:"HELD"});
+        expect(await countReservation(x.invoiceId)).toBe(1n); expect(await countSessions(r.c.requestId)).toBe(1n);
+        expect(await reviewer.store.history(r.id)).toMatchObject([{lookupId:lookup.lookupId,status:"OPEN",decision:"RESUME_EXISTING",reviewerUserId:reviewer.user.id}]);
+        expect(await ledger(x.invoiceId)).toEqual({remaining:1200n,payments:0n,clientRequests:0n});
+        expect(await r.owner.reconcile(r.id,r.lookupOpen)).toEqual({kind:"DENIED"});
+        await expect(db.$executeRaw`DELETE FROM "HostedSandboxRecoveryReview" WHERE "caseId"=${r.id}::uuid`).rejects.toThrow();
+      });
+      it("holds absence and unavailable or invalid lookups; a new read-only lookup can be reviewed",async()=>{
+        const x=await fixture(), r=await recoveryFixture(x), reviewer=await recoveryReviewer(x);
+        const missing=await r.owner.reconcile(r.id,{lookupExisting:async t=>({...t,status:"NOT_FOUND"})});
+        if(missing.kind!=="RECORDED")throw new Error("Expected lookup");
+        expect(missing.status).toBe("NOT_FOUND");expect(await reviewer.store.review(r.id,missing.lookupId,"RESUME_EXISTING",reason)).toBe("HELD");
+        expect(await reviewer.store.review(r.id,missing.lookupId,"KEEP_HELD",reason)).toBe("HELD_REVIEWED");
+        expect(await x.store.reserve(r.p,now())).toEqual({kind:"HELD"});
+        expect(await r.owner.reconcile(r.id,{lookupExisting:async()=>{throw new Error("Do not persist raw error");}})).toMatchObject({kind:"RECORDED",status:"UNAVAILABLE"});
+        expect(await r.owner.reconcile(r.id,{lookupExisting:async t=>({...t,status:"OPEN",providerAccountId:randomUUID(),session:r.s})})).toMatchObject({kind:"RECORDED",status:"INVALID"});
+        const lookup=await r.owner.reconcile(r.id,r.lookupOpen); if(lookup.kind!=="RECORDED")throw new Error("Expected lookup");
+        expect(await reviewer.store.review(r.id,lookup.lookupId,"RESUME_EXISTING",reason)).toBe("RESUMED");
+        expect(await countReservation(x.invoiceId)).toBe(1n);
+      });
+      it("rejects cross-tenant recovery and rechecks revoked reviewer grants",async()=>{
+        const x=await fixture(), y=await fixture(), r=await recoveryFixture(x), reviewer=await recoveryReviewer(x), outsider=await recoveryReviewer(y);
+        expect(await outsider.store.inspect(r.id)).toBeNull(); expect(await ownerRecovery(y).open(r.c.requestId,reason)).toEqual({kind:"DENIED"});
+        const lookup=await r.owner.reconcile(r.id,r.lookupOpen);if(lookup.kind!=="RECORDED")throw new Error("Expected lookup");
+        expect(await outsider.store.review(r.id,lookup.lookupId,"RESUME_EXISTING",reason)).toBe("DENIED");
+        const permission=await db.permission.findUniqueOrThrow({where:{key:"billing.sandbox.recovery.review"}});
+        await db.rolePermission.delete({where:{roleId_permissionId:{roleId:reviewer.role.id,permissionId:permission.id}}});
+        expect(await reviewer.store.review(r.id,lookup.lookupId,"RESUME_EXISTING",reason)).toBe("DENIED");
+        expect(await countSessions(r.c.requestId)).toBe(0n);
+      });
+      it("holds a late superseded lookup even when the newer lookup already resumed",async()=>{
+        const x=await fixture(),r=await recoveryFixture(x),reviewer=await recoveryReviewer(x);
+        let release!:(value:unknown)=>void, started!:()=>void;
+        const gate=new Promise<unknown>(resolve=>{release=resolve;}), entered=new Promise<void>(resolve=>{started=resolve;});
+        const pending=r.owner.reconcile(r.id,{lookupExisting:async()=>{started();return gate;}});
+        await entered;
+        const current=await r.owner.reconcile(r.id,r.lookupOpen);if(current.kind!=="RECORDED")throw new Error("Expected lookup");
+        expect(await reviewer.store.review(r.id,current.lookupId,"RESUME_EXISTING",reason)).toBe("RESUMED");
+        expect(await x.store.reserve(r.p,now())).toMatchObject({kind:"REPLAY"});
+        release({...r.target,status:"SETTLED",providerPaymentId:r.s.providerPaymentId});
+        expect(await pending).toMatchObject({kind:"SUPERSEDED",status:"SETTLED"});
+        expect(await x.store.reserve(r.p,now())).toEqual({kind:"HELD"});
+        expect(await ledger(x.invoiceId)).toEqual({remaining:1200n,payments:0n,clientRequests:0n});
+      });
+      it("records a late original response and holds conflicting provider session bindings before or after review",async()=>{
+        const x=await fixture(),r=await recoveryFixture(x),reviewer=await recoveryReviewer(x);
+        expect(await x.store.complete(r.p,r.c,{...r.s,providerPaymentId:randomUUID()},now())).toBe("CONFLICT");
+        const lookup=await r.owner.reconcile(r.id,r.lookupOpen);if(lookup.kind!=="RECORDED")throw new Error("Expected lookup");
+        expect(await reviewer.store.review(r.id,lookup.lookupId,"RESUME_EXISTING",reason)).toBe("HELD");
+        const y=await fixture(),q=await recoveryFixture(y),other=await recoveryReviewer(y);
+        const second=await q.owner.reconcile(q.id,q.lookupOpen);if(second.kind!=="RECORDED")throw new Error("Expected lookup");
+        expect(await other.store.review(q.id,second.lookupId,"RESUME_EXISTING",reason)).toBe("RESUMED");
+        expect(await y.store.complete(q.p,q.c,{...q.s,providerSessionId:randomUUID()},now())).toBe("CONFLICT");
+        expect(await y.store.reserve(q.p,now())).toEqual({kind:"HELD"});
+        expect((await q.owner.inspect(q.id))?.reviewHold).toBe(true);
+      });
+      it("holds previous contradictory provider evidence and intervening webhooks",async()=>{
+        const x=await fixture(),r=await recoveryFixture(x),reviewer=await recoveryReviewer(x);
+        expect(await r.owner.reconcile(r.id,{lookupExisting:async t=>({...t,status:"SETTLED",providerPaymentId:r.s.providerPaymentId})})).toMatchObject({status:"SETTLED"});
+        const lookup=await r.owner.reconcile(r.id,r.lookupOpen);if(lookup.kind!=="RECORDED")throw new Error("Expected lookup");
+        expect(await reviewer.store.review(r.id,lookup.lookupId,"RESUME_EXISTING",reason)).toBe("HELD");
+        const y=await fixture(),q=await recoveryFixture(y),other=await recoveryReviewer(y);
+        const second=await q.owner.reconcile(q.id,q.lookupOpen);if(second.kind!=="RECORDED")throw new Error("Expected lookup");
+        expect(await y.webhook.recordVerified(observation(q.p.provider,event(q.s)))).toBe("UNBOUND");
+        expect(await other.store.review(q.id,second.lookupId,"RESUME_EXISTING",reason)).toBe("HELD");
+        expect(await countSessions(q.c.requestId)).toBe(0n);
+      });
+      it("rechecks the original owner's grant and unchanged ledger revision",async()=>{
+        const x=await fixture(),r=await recoveryFixture(x),reviewer=await recoveryReviewer(x);
+        const lookup=await r.owner.reconcile(r.id,r.lookupOpen);if(lookup.kind!=="RECORDED")throw new Error("Expected lookup");
+        await db.rolePermission.delete({where:{roleId_permissionId:{roleId:x.role.id,permissionId:x.paymentPermissionId}}});
+        expect(await reviewer.store.review(r.id,lookup.lookupId,"RESUME_EXISTING",reason)).toBe("HELD");
+        await db.rolePermission.create({data:{roleId:x.role.id,permissionId:x.paymentPermissionId}});
+        const paymentId=randomUUID();
+        await db.$executeRaw`INSERT INTO "CommercialPayment" ("id","invoiceId","amountCents","receivedAt","method","reference","reason","createdByIdentityId") VALUES (${paymentId}::uuid,${x.invoiceId}::uuid,100,now()-interval '1 minute','ACH',${randomUUID()},${reason},${x.identityId}::uuid)`;
+        await db.$executeRaw`INSERT INTO "CommercialPaymentReversal" ("paymentId","reason","createdByIdentityId") VALUES (${paymentId}::uuid,${reason},${x.identityId}::uuid)`;
+        expect((await ledger(x.invoiceId)).remaining).toBe(1200n);
+        expect(await reviewer.store.review(r.id,lookup.lookupId,"RESUME_EXISTING",reason)).toBe("HELD");
+        expect(await countSessions(r.c.requestId)).toBe(0n);
+      });
+      it("rotates candidate encryption into the current session key without rewriting history",async()=>{
+        const x=await fixture(),keyA=randomBytes(32),keyB=randomBytes(32);
+        const r=await recoveryFixture(x,{activeKeyId:"candidate-v1",keys:{"candidate-v1":keyA}});
+        const ring={activeKeyId:"session-v2",keys:{"candidate-v1":keyA,"session-v2":keyB}};
+        const reviewer=await recoveryReviewer(x,true,ring);
+        const lookup=await r.owner.reconcile(r.id,r.lookupOpen);if(lookup.kind!=="RECORDED")throw new Error("Expected lookup");
+        expect(await reviewer.store.review(r.id,lookup.lookupId,"RESUME_EXISTING",reason)).toBe("RESUMED");
+        const rows=await db.$queryRaw<{candidate:string;session:string;ciphertext:Uint8Array}[]>`SELECT o."keyVersion" AS candidate,s."keyVersion" AS session,o."checkoutCiphertext" AS ciphertext FROM "HostedSandboxRecoveryObservation" o JOIN "HostedSandboxCheckoutSession" s ON s."requestId"=${r.c.requestId}::uuid WHERE o."lookupId"=${lookup.lookupId}::uuid`;
+        expect(rows[0].candidate).toBe("candidate-v1");expect(rows[0].session).toBe("session-v2");expect(Buffer.from(rows[0].ciphertext).includes(Buffer.from(r.s.checkoutUrl))).toBe(false);
+        expect(await x.restart({activeKeyId:"session-v2",keys:{"session-v2":keyB}}).reserve(r.p,now())).toMatchObject({kind:"REPLAY",session:r.s});
+        expect(await x.restart({activeKeyId:"candidate-v1",keys:{"candidate-v1":keyA}}).reserve(r.p,now())).toEqual({kind:"HELD"});
+      });
+      it("rolls back recovered session and completion evidence when review append fails",async()=>{
+        const x=await fixture(),r=await recoveryFixture(x),reviewer=await recoveryReviewer(x);
+        const lookup=await r.owner.reconcile(r.id,r.lookupOpen);if(lookup.kind!=="RECORDED")throw new Error("Expected lookup");
+        await db.$executeRaw`CREATE FUNCTION hosted_sandbox_test_reject_recovery_review() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Synthetic review insert failure'; END; $$`;
+        try {
+          await db.$executeRaw`CREATE TRIGGER hosted_sandbox_test_review BEFORE INSERT ON "HostedSandboxRecoveryReview" FOR EACH ROW EXECUTE FUNCTION hosted_sandbox_test_reject_recovery_review()`;
+          await expect(reviewer.store.review(r.id,lookup.lookupId,"RESUME_EXISTING",reason)).rejects.toThrow();
+          expect(await countSessions(r.c.requestId)).toBe(0n);expect(await evidence(r.c.requestId)).toEqual(["RESERVED"]);
+          await db.$executeRaw`DROP TRIGGER hosted_sandbox_test_review ON "HostedSandboxRecoveryReview"`;
+          expect(await reviewer.store.review(r.id,lookup.lookupId,"RESUME_EXISTING",reason)).toBe("RESUMED");
+        } finally {
+          await db.$executeRaw`DROP TRIGGER IF EXISTS hosted_sandbox_test_review ON "HostedSandboxRecoveryReview"`;
+          await db.$executeRaw`DROP FUNCTION hosted_sandbox_test_reject_recovery_review()`;
+        }
+      });
     });
     it("rolls back the reservation and session when append-only evidence persistence fails", async () => {
       const x = await fixture(), p = await x.plan();
