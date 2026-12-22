@@ -1,13 +1,13 @@
 "use client";
 import { useEffect,useRef,useState,type FormEvent } from "react";
 import Link from "next/link";
-import type { WorkbenchPageData,WorkbenchDetailData,WorkbenchHistoryData } from "@/lib/billing/stripe-sandbox-workbench";
+import type { WorkbenchPageData,WorkbenchDetailData,WorkbenchHistoryData,WorkbenchSettlementData,WorkbenchSettlementHistoryData } from "@/lib/billing/stripe-sandbox-workbench";
 import { workbenchFollowUpReasons,workbenchReviewReasons,workbenchRevokeReasons,type WorkbenchCommand,type workbenchHistoryKinds } from "@/lib/billing/stripe-sandbox-workbench-input";
 
 type HistoryKind=typeof workbenchHistoryKinds[number];
 type CommandDraft=Exclude<WorkbenchCommand,{action:"issue"}>|Omit<Extract<WorkbenchCommand,{action:"issue"}>,"issuanceId">;
 const endpoint="/api/billing/sandbox-workbench";
-const labels:Record<string,string>={HELD:"Held for review",MATCHED:"Matched evidence",NO_ATTEMPT:"Awaiting acceptance",RECOVERY_REQUIRED:"Interrupted checkout",BINDING_UNAVAILABLE:"Binding unavailable",UNASSIGNED:"Unassigned",ASSIGNED:"Assigned",OVERDUE:"Overdue",NOT_REQUIRED:"Not required",ACKNOWLEDGE_MATCHED:"Acknowledge matched evidence",KEEP_HELD:"Keep held",ALREADY_ISSUED:"Original authorization confirmed",ISSUED:"Authorization recorded",REVOKED:"Authorization revoked",ALREADY_REVOKED:"Original revocation confirmed",ACKNOWLEDGED:"Evidence acknowledgement recorded",ALREADY_REVIEWED:"Original review confirmed",HELD_REVIEW_RECORDED:"Held review recorded",RECORDED:"Action recorded"};
+const labels:Record<string,string>={HELD:"Held for review",MATCHED:"Matched evidence",NO_ATTEMPT:"Awaiting acceptance",RECOVERY_REQUIRED:"Interrupted checkout",BINDING_UNAVAILABLE:"Binding unavailable",UNASSIGNED:"Unassigned",ASSIGNED:"Assigned",OVERDUE:"Overdue",NOT_REQUIRED:"Not required",ACKNOWLEDGE_MATCHED:"Acknowledge matched evidence",KEEP_HELD:"Keep held",ALREADY_ISSUED:"Original authorization confirmed",ISSUED:"Authorization recorded",REVOKED:"Authorization revoked",ALREADY_REVOKED:"Original revocation confirmed",ACKNOWLEDGED:"Evidence acknowledgement recorded",ALREADY_REVIEWED:"Original review confirmed",HELD_REVIEW_RECORDED:"Held review recorded",RECORDED:"Action recorded",PROPOSED:"Sandbox settlement proposal recorded",CONFIRMED:"Sandbox settlement rehearsal confirmed",NO_CHANGE:"No new synthetic settlement effects",READY:"Ready for independent rehearsal"};
 function label(value:string|null|undefined){return value?labels[value]??value.replaceAll("_"," ").toLowerCase().replace(/^./,s=>s.toUpperCase()):"—";}
 function utc(value:string|null|undefined){return value?value.replace("T"," ").replace(/\.\d{3}Z$/," UTC"):"—";}
 function money(cents:number,currency:string){return new Intl.NumberFormat("en-US",{style:"currency",currency}).format(cents/100);}
@@ -162,6 +162,49 @@ function CaseHistory({detail,busy,refresh,onAction}:{detail:WorkbenchDetailData;
     </>}
   </section>;
 }
+export function SettlementRehearsal({data,detail,busy,onAction}:{data:WorkbenchSettlementData;detail:WorkbenchDetailData;busy:boolean;onAction:(c:CommandDraft)=>void}){
+  const [attested,setAttested]=useState(false);
+  const currency=detail.currency;
+  return <>
+    <h2>Sandbox settlement rehearsal</h2>
+    <p>Simulated totals only. Confirmation does not pay the invoice, release a reservation, refund a card, or change the commercial ledger.</p>
+    <Status value={data.kind}/>
+    {data.prior&&<p>Last confirmed synthetic net: {money(data.prior.netCents,currency)} ({utc(data.prior.confirmedAt)})</p>}
+    {data.kind==="HELD"?<ul>{data.flags.map(flag=><li key={flag}>{label(flag)}</li>)}</ul>:<>
+      <dl aria-label="Projected synthetic settlement">
+        <div><dt>Capture</dt><dd>{money(data.totals.capturedCents,currency)}</dd></div>
+        <div><dt>Succeeded refunds</dt><dd>{money(data.totals.refundedCents,currency)}</dd></div>
+        <div><dt>Dispute losses</dt><dd>{money(data.totals.disputedLossCents,currency)}</dd></div>
+        <div><dt>Projected net</dt><dd>{money(data.totals.netCents,currency)}</dd></div>
+        <div><dt>Change from confirmed net</dt><dd>{money(data.delta.netCents,currency)}</dd></div>
+      </dl>
+      {data.kind==="READY"&&<>
+        {data.proposal?<p>Proposed by <Actor detail={detail} id={data.proposal.proposerUserId}/> on {utc(data.proposal.createdAt)}. Independent confirmation required.</p>:<p>Independent proposal required.</p>}
+        {((data.canPropose&&!data.proposal)||(data.canConfirm&&data.proposal))&&<fieldset disabled={busy}>
+          <label><input type="checkbox" checked={attested} onChange={e=>setAttested(e.target.checked)}/> I understand this records synthetic evidence only.</label>
+          {data.canPropose&&!data.proposal&&<button type="button" disabled={!attested} onClick={()=>onAction({action:"proposeSettlement",requestId:detail.requestId,revision:data.revision,attestation:"SYNTHETIC_SETTLEMENT_REHEARSAL"})}>Propose sandbox settlement</button>}
+          {data.canConfirm&&data.proposal&&<button type="button" disabled={!attested} onClick={()=>onAction({action:"confirmSettlement",requestId:detail.requestId,revision:data.revision,proposalId:data.proposal!.id,attestation:"SYNTHETIC_SETTLEMENT_REHEARSAL"})}>Confirm sandbox rehearsal</button>}
+        </fieldset>}
+      </>}
+    </>}
+  </>;
+}
+function CaseSettlement({detail,busy,refresh,onAction}:{detail:WorkbenchDetailData;busy:boolean;refresh:number;onAction:(c:CommandDraft)=>void}){
+  const [offset,setOffset]=useState(0);
+  const result=useWorkbenchData<WorkbenchSettlementData>(new URLSearchParams({view:"settlement",requestId:detail.requestId}).toString(),refresh);
+  const history=useWorkbenchData<WorkbenchSettlementHistoryData>(new URLSearchParams({view:"settlementHistory",requestId:detail.requestId,offset:String(offset)}).toString(),refresh);
+  return <section>
+    {result.error?<p role="alert">{result.error}</p>:!result.data?<p role="status">Loading sandbox settlement rehearsal…</p>:<SettlementRehearsal key={refresh} data={result.data} detail={detail} busy={busy} onAction={onAction}/>}
+    <h3>Confirmed rehearsal history</h3>
+    {history.error?<p role="alert">{history.error}</p>:!history.data?<p role="status">Loading rehearsal history…</p>:<>
+      {history.data.rows.length===0?<p>No confirmed sandbox rehearsals.</p>:<div className="sandbox-workbench-table"><table>
+        <thead><tr><th scope="col">Confirmed (UTC)</th><th scope="col">Proposer</th><th scope="col">Confirmer</th><th scope="col">Capture</th><th scope="col">Refunds</th><th scope="col">Dispute losses</th><th scope="col">Net</th></tr></thead>
+        <tbody>{history.data.rows.map(row=><tr key={row.id}><td>{utc(row.confirmedAt)}</td><td><Actor detail={detail} id={row.proposerUserId}/></td><td><Actor detail={detail} id={row.actorUserId}/></td><td>{money(row.capturedCents,detail.currency)}</td><td>{money(row.refundedCents,detail.currency)}</td><td>{money(row.disputedLossCents,detail.currency)}</td><td>{money(row.netCents,detail.currency)}</td></tr>)}</tbody>
+      </table></div>}
+      <Pager offset={offset} hasMore={history.data.hasMore} disabled={busy} onChange={setOffset}/>
+    </>}
+  </section>;
+}
 export function SandboxPaymentWorkbench(){
   const [offset,setOffset]=useState(0),[selected,setSelected]=useState<string|null>(null),[refresh,setRefresh]=useState(0),[busy,setBusy]=useState(false),[notice,setNotice]=useState(""),[error,setError]=useState("");
   const inFlight=useRef(false);
@@ -201,7 +244,7 @@ export function SandboxPaymentWorkbench(){
     {selected&&<button type="button" onClick={()=>select(null)} disabled={busy}>Back to payment queue</button>}
     {notice&&<p role="status">{notice}</p>}{error&&<p role="alert">{error}</p>}
     {result.error?<p role="alert">{result.error}</p>:!result.data?<p role="status">Loading sandbox workbench…</p>:selected&&details.data?
-      <div key={selected}><SandboxWorkbenchCase detail={details.data} busy={busy} onAction={action}/><CaseHistory detail={details.data} busy={busy} refresh={refresh} onAction={action}/></div>
+      <div key={selected}><SandboxWorkbenchCase detail={details.data} busy={busy} onAction={action}/><CaseSettlement detail={details.data} busy={busy} refresh={refresh} onAction={action}/><CaseHistory detail={details.data} busy={busy} refresh={refresh} onAction={action}/></div>
       :listing.data&&<SandboxWorkbenchList data={listing.data} busy={busy} onSelect={select} onPage={setOffset}/>}
   </div>;
 }

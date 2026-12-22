@@ -12,7 +12,11 @@ import { stripeFinancialObservationDigest } from "./stripe-sandbox-financial-pos
 import { financialEventFingerprint, stripeFinancialEvent, stripeFinancialWebhookPolicy } from "./stripe-sandbox-financial-webhook";
 import { assessStripeFinancialReview, financialReviewMaxReceipts, type FinancialReviewFlag, type ReviewReceipt } from "./stripe-sandbox-financial-review";
 
+import { assessCheckoutProof, planSettlementRehearsal, rehearsalEffects, type CheckoutProofRow, type RehearsalTotals } from "./stripe-sandbox-settlement-rehearsal";
+
 type Tx=Prisma.TransactionClient;
+type RehearsalProposal=RehearsalTotals&{id:string;revisionSha256:string;proposerUserId:string;previousId:string|null;effects:unknown;createdAt:Date};
+type ConfirmedRehearsal=RehearsalProposal&{actorUserId:string;confirmedAt:Date};
 type WorkbenchHistoryKind=typeof workbenchHistoryKinds[number];
 type WorkbenchHistoryRow={id:string;at:string;actorUserId:string|null;event:string;detail:string;state?:string;approvalId?:string;collectorUserId?:string;expiresAt?:string;revoked?:boolean;used?:boolean;revokedAt?:string;revocationReason?:string;revokedBy?:string;assigneeUserId?:string;dueAt?:string;revisionSha256?:string};
 type Reservation=HostedSandboxReservationRow&{organizationId:string;providerSessionId:string;providerPaymentId:string};
@@ -111,6 +115,7 @@ export function createPostgresStripeFinancialReviewStore(client:PrismaClient,con
     const [clock]=await tx.$queryRaw<{now:Date}[]>`SELECT clock_timestamp() AS "now"`;
     let flags:FinancialReviewFlag[]=a.kind?["OBSERVATION_HELD"]:["OBSERVATION_PENDING"],receipts:ReceiptRow[]=[];
     let visibleEvents:ReviewReceipt[]=[],visibleReceiptCount=0;
+    let financialEvidence:StripeFinancialEvidence|null=null;
     let financialSummary:(ReturnType<typeof summarizeStripeFinancialEvidence>&{capturedCents:number;refundedCents:number;currency:string})|null=null;
     if(a.kind){
       const observation=validateStripeFinancialObservation(a.kind==="OBSERVED"?{kind:"OBSERVED",evidence:a.evidence}:{kind:a.kind,reason:a.holdReason},target);
@@ -125,6 +130,7 @@ export function createPostgresStripeFinancialReviewStore(client:PrismaClient,con
         if(known.length!==parsed.length&&!flags.includes("INTEGRITY_HOLD"))flags.push("INTEGRITY_HOLD");
         // A partial or ambiguous binding never reveals other accounts' evidence.
         if(!bindingConflict){
+          financialEvidence=observation.evidence;
           financialSummary={...summarizeStripeFinancialEvidence(observation.evidence),capturedCents:observation.evidence.capturedCents,
             refundedCents:observation.evidence.refundedCents,currency:observation.evidence.currency};
           const exact=known.filter(r=>r.integrity&&r.event.chargeId===observation.evidence.chargeId&&r.event.paymentIntentId===observation.evidence.paymentIntentId);
@@ -140,8 +146,42 @@ export function createPostgresStripeFinancialReviewStore(client:PrismaClient,con
       SELECT "id","attemptId","revisionSha256","reviewerUserId","decision","reason","createdAt" FROM "StripeSandboxFinancialReview"
       WHERE "requestId"=${requestId}::uuid AND "revisionSha256"=${revisionSha256}
     `;
-    return {attempt:a,status,flags,revisionSha256,financialSummary,now:clock.now,receiptCount:visibleReceiptCount,truncated:receipts.length>financialReviewMaxReceipts,
+    return {attempt:a,status,flags,revisionSha256,financialSummary,financialEvidence,now:clock.now,receiptCount:visibleReceiptCount,truncated:receipts.length>financialReviewMaxReceipts,
       events:visibleEvents,review:prior?asReview(prior):null};
+  }
+  async function rehearsalContext(tx:Tx,found:NonNullable<Awaited<ReturnType<typeof load>>>){
+    const request=found.row.id,c=await context(tx,request,found.target);
+    const [previous]=await tx.$queryRaw<ConfirmedRehearsal[]>`
+      SELECT p.*,j."actorUserId",j."createdAt" AS "confirmedAt" FROM "StripeSandboxSettlementConfirmation" j
+      JOIN "StripeSandboxSettlementProposal" p ON p."id"=j."proposalId"
+      WHERE j."requestId"=${request}::uuid ORDER BY j."ordinal" DESC LIMIT 1
+    `;
+    const prior=previous?{id:previous.id,capturedCents:previous.capturedCents,refundedCents:previous.refundedCents,disputedLossCents:previous.disputedLossCents,netCents:previous.netCents,confirmedAt:previous.confirmedAt.toISOString(),actorUserId:previous.actorUserId}:null;
+    const held=(flags:string[])=>({kind:"HELD" as const,flags,prior});
+    if(!c||!c.financialEvidence)return held(c?.flags??["NO_ATTEMPT"]);
+    const rows=await tx.$queryRaw<CheckoutProofRow[]>`
+      SELECT r."id",r."providerEventId",r."requestId",r."boundRequestId",r."providerPaymentId",r."amountCents",r."currency",r."status",r."decision",r."eventFingerprint",r."rawBodySha256",r."signedAt",r."createdAt",
+        (EXISTS(SELECT 1 FROM "HostedSandboxWebhookConflict" x WHERE x."receiptId"=r."id")
+         OR EXISTS(SELECT 1 FROM "StripeSandboxFinancialEventReceipt" x WHERE x."providerAccountId"=r."providerAccountId" AND x."eventId"=r."providerEventId")) AS "conflict"
+      FROM "HostedSandboxWebhookReceipt" r WHERE r."provider"='stripe' AND r."providerAccountId"=${found.target.providerAccountId}
+        AND (r."requestId"=${request}::uuid OR r."boundRequestId"=${request}::uuid OR r."providerPaymentId"=${found.target.providerSessionId})
+      ORDER BY r."id" LIMIT 501
+    `;
+    const [foreign]=await tx.$queryRaw<{conflict:boolean}[]>`
+      SELECT EXISTS(SELECT 1 FROM "HostedSandboxWebhookConflict" x JOIN "HostedSandboxWebhookReceipt" r ON r."id"=x."receiptId"
+      WHERE r."provider"='stripe' AND r."providerAccountId"=${found.target.providerAccountId}
+      AND (x."requestId"=${request}::uuid OR x."providerPaymentId"=${found.target.providerSessionId})) AS "conflict"
+    `;
+    const flags=[...c.flags.filter(f=>f!=="NO_FINANCIAL_ACTIVITY"),...assessCheckoutProof(found.target,rows,c.attempt.createdAt,foreign.conflict)];
+    if(flags.length)return held(flags.sort());
+    const plan=planSettlementRehearsal(c.financialEvidence,previous?.effects??[]);
+    if(plan.kind==="HELD")return held([plan.reason]);
+    const revision=hostedSandboxDigest(JSON.stringify(["stripe-sandbox-settlement-rehearsal-v1",c.revisionSha256,previous?.id??null,rows.map(r=>[r.id.toString(),r.eventFingerprint,r.rawBodySha256]),plan.effects]));
+    const [proposal]=await tx.$queryRaw<RehearsalProposal[]>`SELECT * FROM "StripeSandboxSettlementProposal" WHERE "requestId"=${request}::uuid AND "revisionSha256"=${revision}`;
+    return {kind:plan.kind,flags:[],prior,revision,attempt:c.attempt,plan,proposal:proposal??null};
+  }
+  async function rehearsalActor(tx:Tx,found:NonNullable<Awaited<ReturnType<typeof load>>>,actor:string,grant:string){
+    return actor!==found.row.userId&&await lockFinancialActor(tx,found.row.organizationId,actor,grant);
   }
   async function exceptionView(tx:Tx,request:string,c:NonNullable<Awaited<ReturnType<typeof context>>>){
     const action=c.status==="HELD"?await currentAction(tx,request,c.revisionSha256):null;
@@ -165,6 +205,73 @@ export function createPostgresStripeFinancialReviewStore(client:PrismaClient,con
       canApprove:await hasGrant(tx,org,scope.userId,approveGrant)};
   }
   return {
+    async settlementPreview(requestValue:string){
+      const id=paymentUuid.safeParse(requestValue);if(!id.success)return null;
+      return transaction(async tx=>{
+        const found=await load(tx,id.data);if(!found)return null;
+        const c=await rehearsalContext(tx,found);
+        if(c.kind==="HELD")return c;
+        const independent=c.attempt.actorUserId!==scope.userId&&found.row.userId!==scope.userId;
+        return {kind:c.kind,prior:c.prior,revision:c.revision,totals:c.plan.totals,delta:c.plan.delta,
+          proposal:c.proposal?{id:c.proposal.id,proposerUserId:c.proposal.proposerUserId,createdAt:c.proposal.createdAt.toISOString()}:null,
+          canPropose:independent&&await hasGrant(tx,found.row.organizationId,scope.userId,approveGrant),
+          canConfirm:independent&&!!c.proposal&&c.proposal.proposerUserId!==scope.userId&&await hasGrant(tx,found.row.organizationId,scope.userId,"billing.sandbox.financial.rehearse")};
+      });
+    },
+    async proposeSettlement(requestValue:string,revisionValue:string){
+      const id=paymentUuid.safeParse(requestValue),rev=sha.safeParse(revisionValue);if(!id.success||!rev.success)return {kind:"INVALID"} as const;
+      return transaction(async tx=>{
+        const found=await load(tx,id.data);if(!found||!await rehearsalActor(tx,found,scope.userId,approveGrant))return {kind:"DENIED"} as const;
+        const c=await rehearsalContext(tx,found);
+        if(c.kind==="HELD")return {kind:"HELD"} as const;
+        if(c.attempt.actorUserId===scope.userId)return {kind:"DENIED"} as const;
+        if(c.revision!==rev.data)return {kind:"STALE"} as const;
+        if(c.kind==="NO_CHANGE")return {kind:"NO_CHANGE"} as const;
+        if(c.proposal)return {kind:"PROPOSED",proposalId:c.proposal.id} as const;
+        const t=c.plan.totals;
+        const [p]=await tx.$queryRaw<{id:string}[]>`
+          INSERT INTO "StripeSandboxSettlementProposal" ("requestId","attemptId","customerAccountId","organizationId","ownerUserId","collectorUserId","proposerUserId","revisionSha256","previousId","effects","capturedCents","refundedCents","disputedLossCents","netCents")
+          VALUES (${id.data}::uuid,${c.attempt.id}::uuid,${scope.customerAccountId}::uuid,${found.row.organizationId}::uuid,${found.row.userId}::uuid,${c.attempt.actorUserId}::uuid,${scope.userId}::uuid,${c.revision},${c.prior?.id??null}::uuid,${JSON.stringify(c.plan.effects)}::jsonb,${t.capturedCents},${t.refundedCents},${t.disputedLossCents},${t.netCents}) RETURNING "id"
+        `;
+        return {kind:"PROPOSED",proposalId:p.id} as const;
+      });
+    },
+    async confirmSettlement(requestValue:string,proposalValue:string,revisionValue:string){
+      const id=paymentUuid.safeParse(requestValue),pid=paymentUuid.safeParse(proposalValue),rev=sha.safeParse(revisionValue);
+      if(!id.success||!pid.success||!rev.success)return {kind:"INVALID"} as const;
+      return transaction(async tx=>{
+        const found=await load(tx,id.data);if(!found||!await rehearsalActor(tx,found,scope.userId,"billing.sandbox.financial.rehearse"))return {kind:"DENIED"} as const;
+        const [recorded]=await tx.$queryRaw<{actorUserId:string;revisionSha256:string}[]>`
+          SELECT j."actorUserId",p."revisionSha256" FROM "StripeSandboxSettlementConfirmation" j JOIN "StripeSandboxSettlementProposal" p ON p."id"=j."proposalId"
+          WHERE j."requestId"=${id.data}::uuid AND j."proposalId"=${pid.data}::uuid
+        `;
+        if(recorded)return {kind:recorded.actorUserId===scope.userId&&recorded.revisionSha256===rev.data?"CONFIRMED":"CONFLICT"} as const;
+        const c=await rehearsalContext(tx,found);
+        if(c.kind==="HELD")return {kind:"HELD"} as const;
+        if(c.attempt.actorUserId===scope.userId)return {kind:"DENIED"} as const;
+        if(c.revision!==rev.data||!c.proposal||c.proposal.id!==pid.data||c.kind!=="READY")return {kind:"STALE"} as const;
+        if(c.proposal.proposerUserId===scope.userId||!await rehearsalActor(tx,found,c.proposal.proposerUserId,approveGrant))return {kind:"DENIED"} as const;
+        const parsed=rehearsalEffects.safeParse(c.proposal.effects);
+        const normalized=parsed.success?parsed.data:null;
+        const t=c.plan.totals;
+        if(JSON.stringify(normalized)!==JSON.stringify(c.plan.effects)||c.proposal.capturedCents!==t.capturedCents||c.proposal.refundedCents!==t.refundedCents||c.proposal.disputedLossCents!==t.disputedLossCents||c.proposal.netCents!==t.netCents||c.proposal.previousId!==(c.prior?.id??null))return {kind:"CONFLICT"} as const;
+        await tx.$executeRaw`INSERT INTO "StripeSandboxSettlementConfirmation" ("proposalId","requestId","previousId","organizationId","actorUserId")
+          VALUES (${pid.data}::uuid,${id.data}::uuid,${c.prior?.id??null}::uuid,${found.row.organizationId}::uuid,${scope.userId}::uuid)`;
+        return {kind:"CONFIRMED"} as const;
+      });
+    },
+    async settlementHistory(requestValue:string,offset=0){
+      const id=paymentUuid.safeParse(requestValue);if(!id.success||!Number.isInteger(offset)||offset<0||offset>10000)return null;
+      return transaction(async tx=>{
+        if(!await load(tx,id.data))return null;
+        const rows=await tx.$queryRaw<(RehearsalTotals&{id:string;proposerUserId:string;actorUserId:string;createdAt:Date;confirmedAt:Date})[]>`
+          SELECT p."id",p."proposerUserId",p."createdAt",p."capturedCents",p."refundedCents",p."disputedLossCents",p."netCents",j."actorUserId",j."createdAt" AS "confirmedAt"
+          FROM "StripeSandboxSettlementConfirmation" j JOIN "StripeSandboxSettlementProposal" p ON p."id"=j."proposalId" WHERE j."requestId"=${id.data}::uuid
+          ORDER BY j."ordinal" DESC LIMIT 11 OFFSET ${offset}
+        `;
+        return {rows:rows.slice(0,10).map(r=>({...r,createdAt:r.createdAt.toISOString(),confirmedAt:r.confirmedAt.toISOString()})),offset,hasMore:rows.length>10};
+      });
+    },
     async workbenchAccess(){
       return transaction(async tx=>{const a=await access(tx);return a?{actorUserId:a.actorUserId,canAuthorize:a.canAuthorize,canAssign:a.canAssign,canApprove:a.canApprove}:null;});
     },
