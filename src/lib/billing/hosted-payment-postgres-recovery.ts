@@ -150,7 +150,7 @@ export function createPostgresHostedSandboxRecoveryStore(client: PrismaClient, c
       });
       if (!start) return {kind:"DENIED"} as const;
       let value:unknown, failed = false;
-      try { value = await adapter.lookupExisting(recoveryTarget(start.c,start.c.id)); } catch { failed=true; }
+      try { value = await adapter.lookupExisting(recoveryTarget(start.c,start.c.id),start.c.createdAt.toISOString()); } catch { failed=true; }
       return transaction(async tx => {
         const c = await loadCase(tx,policy,scope,id.data,true);
         if (!c) return {kind:"STALE"} as const;

@@ -9,7 +9,7 @@ export type HostedSandboxLookupTarget = Readonly<{
 /** An official adapter must authenticate the lookup by the original idempotency key and
  * request, and normalize its provider response. It may NOT create, cancel or charge. */
 export interface HostedSandboxRecoveryAdapter {
-  lookupExisting(target: HostedSandboxLookupTarget): Promise<unknown>;
+  lookupExisting(target: HostedSandboxLookupTarget, reservedAt?: string): Promise<unknown>;
 }
 
 const binding = {
