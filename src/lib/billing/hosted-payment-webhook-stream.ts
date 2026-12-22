@@ -4,7 +4,7 @@ import { intakeHostedSandboxWebhook, MAX_SANDBOX_WEBHOOK_BYTES, type HostedSandb
 // Ingress must provide unfurled raw header pairs. A Headers object or comma-split
 // value cannot establish whether a provider signature header was duplicated.
 // The required header names belong to trusted adapter configuration, not the request.
-type RawHeaders = readonly (readonly [name: string, value: string])[];
+export type RawHeaders = readonly (readonly [name: string, value: string])[];
 
 function signatureHeaders(raw: RawHeaders, required: readonly string[]): Readonly<Record<string, string>> | null {
   if (!Array.isArray(raw) || raw.length > 200 || !Array.isArray(required) || required.length === 0 || required.length > 20) return null;
@@ -37,7 +37,14 @@ export async function intakeHostedSandboxWebhookStream(configuration: unknown, d
 }): Promise<WebhookIntakeResult> {
   const policy = hostedSandboxConnection.safeParse(configuration);
   if (!policy.success) return { kind: "DISABLED" };
-  const headers = signatureHeaders(delivery.rawHeaders, dependencies.requiredSignatureHeaders);
+  const collected=await collectHostedSandboxWebhookStream(delivery,dependencies.requiredSignatureHeaders);
+  if(collected.kind!=="COLLECTED")return collected;
+  return intakeHostedSandboxWebhook(policy.data,collected.delivery,dependencies);
+}
+
+export async function collectHostedSandboxWebhookStream(delivery:{rawHeaders:RawHeaders;body:AsyncIterable<Uint8Array>},requiredSignatureHeaders:readonly string[]):Promise<
+  {kind:"COLLECTED";delivery:{rawBody:Uint8Array;signatureHeaders:Readonly<Record<string,string>>}}|{kind:"INVALID_DELIVERY"|"RETRY_REQUIRED"}>{
+  const headers = signatureHeaders(delivery.rawHeaders, requiredSignatureHeaders);
   if (!headers) return { kind: "INVALID_DELIVERY" };
   const bytes = new Uint8Array(MAX_SANDBOX_WEBHOOK_BYTES);
   let offset = 0;
@@ -53,5 +60,5 @@ export async function intakeHostedSandboxWebhookStream(configuration: unknown, d
     return { kind: "RETRY_REQUIRED" };
   }
   if (offset === 0) return { kind: "INVALID_DELIVERY" };
-  return intakeHostedSandboxWebhook(policy.data, { rawBody: bytes.subarray(0, offset), signatureHeaders: headers }, dependencies);
+  return {kind:"COLLECTED",delivery:{rawBody:bytes.subarray(0,offset),signatureHeaders:headers}};
 }

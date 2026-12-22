@@ -3,6 +3,7 @@ import { z } from "zod";
 import { hostedSandboxConnection, isoInstant, paymentUuid, stripeSandboxCheckoutOrigin } from "./hosted-payment-connection";
 import type { HostedCheckoutScope } from "./hosted-payment-checkout";
 import { hostedSandboxDigest, hostedSandboxTransactionOptions, lockHostedSandboxScope, type HostedSandboxReservationRow } from "./hosted-payment-postgres-checkout";
+import { lockStripeFinancialMerchant } from "./stripe-sandbox-financial-lock";
 import { stripeFinancialTarget, validateStripeFinancialObservation, summarizeStripeFinancialEvidence, type StripeFinancialObservation, type StripeFinancialEvidenceAdapter, type StripeFinancialTarget } from "./stripe-sandbox-financial-evidence";
 
 type Tx=Prisma.TransactionClient;
@@ -41,7 +42,7 @@ function targetOf(row:BoundRow):StripeFinancialTarget|null {
     providerSessionId:row.providerSessionId,providerIdempotencyKey:row.providerIdempotencyKey,amountCents:row.amountCents,currency:row.currency,reservedAt:row.createdAt.toISOString()});
   return p.success&&row.providerPaymentId===row.providerSessionId?p.data:null;
 }
-function digest(attemptId:string,approvalId:string,requestId:string,observation:StripeFinancialObservation) {
+export function stripeFinancialObservationDigest(attemptId:string,approvalId:string,requestId:string,observation:StripeFinancialObservation) {
   return hostedSandboxDigest(JSON.stringify(["stripe-sandbox-financial-evidence-v1",attemptId,approvalId,requestId,observation]));
 }
 
@@ -84,6 +85,7 @@ export function createPostgresStripeSandboxFinancialStore(client:PrismaClient,co
       if(approval.requestId!==id.data||approval.providerAccountId!==policy.providerAccountId||approval.customerAccountId!==scope.customerAccountId
         ||approval.actorUserId!==scope.userId)return {kind:"DENIED"} as const;
       const start=await transaction(async tx=>{
+        await lockStripeFinancialMerchant(tx,policy.providerAccountId);
         const found=await load(tx,id.data);
         if(!found)return {kind:"DENIED"} as const;
         const now=await databaseNow(tx);
@@ -106,12 +108,13 @@ export function createPostgresStripeSandboxFinancialStore(client:PrismaClient,co
       try{observation=validateStripeFinancialObservation(await adapter.observe(Object.freeze({...start.target})),start.target);}
       catch{observation={kind:"HELD",reason:"UNAVAILABLE"};}
       return transaction(async tx=>{
+        await lockStripeFinancialMerchant(tx,policy.providerAccountId);
         const found=await load(tx,id.data);
         if(!found)return {kind:"STALE"} as const;
         const now=await databaseNow(tx);
         if(JSON.stringify(found.target)!==JSON.stringify(start.target)||now.getTime()-start.attempt.createdAt.getTime()>maxAttemptMs||now.getTime()>Date.parse(approval.expiresAt))
           observation={kind:"HELD",reason:"STALE"};
-        const hash=digest(start.attempt.id,approval.approvalId,id.data,observation);
+        const hash=stripeFinancialObservationDigest(start.attempt.id,approval.approvalId,id.data,observation);
         await tx.$executeRaw`
           INSERT INTO "StripeSandboxFinancialObservation" ("attemptId","kind","holdReason","evidence","evidenceSha256")
           VALUES (${start.attempt.id}::uuid,${observation.kind},${observation.kind==="HELD"?observation.reason:null},${observation.kind==="OBSERVED"?JSON.stringify(observation.evidence):null}::jsonb,${hash})
@@ -136,7 +139,7 @@ export function createPostgresStripeSandboxFinancialStore(client:PrismaClient,co
           const base={attemptId:row.id,approvalId:row.approvalId,actorUserId:row.actorUserId,startedAt:row.createdAt.toISOString(),observedAt:row.observedAt?.toISOString()??null};
           if(!row.kind)return {...base,kind:"PENDING" as const};
           const observation=validateStripeFinancialObservation(row.kind==="OBSERVED"?{kind:"OBSERVED",evidence:row.evidence}:{kind:row.kind,reason:row.holdReason},found.target);
-          if(digest(row.id,row.approvalId,id.data,observation)!==row.evidenceSha256)return {...base,kind:"INTEGRITY_HOLD" as const};
+          if(stripeFinancialObservationDigest(row.id,row.approvalId,id.data,observation)!==row.evidenceSha256)return {...base,kind:"INTEGRITY_HOLD" as const};
           return {...base,...observation,evidenceSha256:row.evidenceSha256};
         });
       });
