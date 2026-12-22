@@ -168,6 +168,10 @@ The future route must enforce the 256 KiB limit while reading the raw request st
 
 The `HostedSandboxWebhookStore` port must atomically lock/deduplicate the provider + merchant + event identifier, load the independently reserved payment binding by merchant and request (not tenant information from the body), classify the event, and append evidence. A replay with the same normalized and raw hashes is a duplicate; a reused event identifier with differing evidence is a conflict and must append quarantine evidence without replacing the original. Unknown or mismatched binding cannot advance state. The pure settlement policy classifies pending, matched-for-review, failed/reversed review, unchanged, out-of-order and conflicting terminal events; it can never post a payment. Serialize by merchant and payment binding to avoid concurrent state regression. Acknowledgment must follow durable commit; unavailable verification/storage needs a retry, never a fabricated success. Browser return redirects are not evidence of settlement.
 
+### Bounded transport preparation
+
+The isolated streaming intake helper enforces the 256 KiB ceiling on actual bytes read, closes an oversized iterator, and rejects an empty or interrupted body before verification. It copies each received chunk immediately so buffer reuse cannot change the signed evidence. It forwards only required, bounded signature headers from trusted adapter configuration, rejecting missing or case-insensitive duplicate headers before consuming the body. Do not supply a framework-normalized `Headers` object: it can hide duplicate values. The eventual ingress must preserve raw header pairs and signed bytes and enforce connection timeouts/cancellation. This helper is not an HTTP route and does not enable any provider.
+
 ### Risk and remaining integration work
 
 | Risk | Current mitigation | Required before sandbox activation |
