@@ -3,6 +3,7 @@ import { z } from "zod";
 import { hostedSandboxConnection, isoInstant, paymentUuid, paymentAmount, stripeSandboxCheckoutOrigin, stripeSandboxSessionId, stripeSandboxCheckoutAddressAllowed, type HostedSandboxConnection } from "./hosted-payment-connection";
 import type { HostedSandboxCheckoutAdapter, HostedSandboxSession } from "./hosted-payment-checkout";
 import type { HostedSandboxLookupTarget, HostedSandboxRecoveryAdapter } from "./hosted-payment-recovery";
+import { collectStripeFinancialEvidence, stripeFinancialTarget, type StripeFinancialEvidenceAdapter } from "./stripe-sandbox-financial-evidence";
 import { MAX_SANDBOX_WEBHOOK_BYTES, type HostedSandboxWebhookAdapter } from "./hosted-payment-webhook";
 
 /** Detached implementation of Stripe Checkout's documented v1 API. No runtime
@@ -116,7 +117,7 @@ function stripeApi(secrets:StripeSandboxSecrets,fetcher:Fetcher) {
   return async (path:string,params?:URLSearchParams,key?:string):Promise<unknown>=>{
     // The only caller paths are fixed documented endpoints or validated test session IDs.
     // A key is accepted only for the single POST create operation.
-    if (!/^\/v1\/(?:account|checkout\/sessions(?:\/cs_test_[A-Za-z0-9]{1,180})?)$/.test(path)||(key!==undefined&&(path!=="/v1/checkout/sessions"||!digestId.safeParse(key).success||!params)))throw new Error("Invalid sandbox API operation");
+    if (!/^\/v1\/(?:account|checkout\/sessions(?:\/cs_test_[A-Za-z0-9]{1,180})?|payment_intents\/pi_[A-Za-z0-9]{1,180}|charges\/ch_[A-Za-z0-9]{1,180}|refunds|disputes)$/.test(path)||(key!==undefined&&(path!=="/v1/checkout/sessions"||!digestId.safeParse(key).success||!params)))throw new Error("Invalid sandbox API operation");
     const url=apiOrigin+path+(key===undefined&&params?"?"+params.toString():"");
     const headers:Record<string,string>={Authorization:"Bearer "+secrets.apiKey,"Stripe-Version":stripeSandboxApiVersion,Accept:"application/json"};
     if(key!==undefined){headers["Idempotency-Key"]=key;headers["Content-Type"]="application/x-www-form-urlencoded";}
@@ -175,7 +176,7 @@ const eventSchema=z.object({id:eventId,object:z.literal("event"),livemode:z.lite
 
 /** Explicit reference implementation. Creating the adapter itself performs no network request. */
 export function createStripeSandboxAdapter(configuration:unknown,credentials:unknown,dependencies:{clock:()=>Date;fetch?:Fetcher}):{
-  checkout:HostedSandboxCheckoutAdapter;recovery:HostedSandboxRecoveryAdapter;webhook:HostedSandboxWebhookAdapter;requiredSignatureHeaders:readonly string[];
+  checkout:HostedSandboxCheckoutAdapter;recovery:HostedSandboxRecoveryAdapter;webhook:HostedSandboxWebhookAdapter;financialEvidence:StripeFinancialEvidenceAdapter;requiredSignatureHeaders:readonly string[];
 } {
   const policy=policyForStripe(configuration),parsed=secretSchema.safeParse(credentials);
   if(!parsed.success)throw new Error("Explicit Stripe test credentials and dedicated signing secret required");
@@ -259,6 +260,18 @@ export function createStripeSandboxAdapter(configuration:unknown,credentials:unk
         if(s.status==="complete"&&s.payment_status==="unpaid")return {...target,status:"PENDING",providerPaymentId:s.id};
         if(s.status==="expired"&&s.payment_status==="unpaid")return {...target,status:"EXPIRED",providerPaymentId:s.id};
         return unknown();
+      },
+    },
+    financialEvidence:{
+      async observe(value){
+        const parsedTarget=stripeFinancialTarget.safeParse(value);
+        if(!parsedTarget.success)return {kind:"HELD",reason:"INVALID"};
+        const target=parsedTarget.data,{providerSessionId,reservedAt,...binding}=target;
+        try{checkedTarget(binding);}catch{return {kind:"HELD",reason:"BINDING_MISMATCH"};}
+        return collectStripeFinancialEvidence(target,{
+          get:(path,params)=>api(path,params),verifyAccount,clock:dependencies.clock,
+          readBoundSession:async()=>boundSession(await api("/v1/checkout/sessions/"+providerSessionId),binding,reservedAt,expiryAt(reservedAt)),
+        });
       },
     },
     webhook:{
