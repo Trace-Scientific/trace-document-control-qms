@@ -1,7 +1,7 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach,afterEach,expect,it,vi } from "vitest";
-import { SandboxWorkbenchList,SandboxWorkbenchCase,SettlementRehearsal } from "./sandbox-payment-workbench";
+import { SandboxWorkbenchList,SandboxWorkbenchCase,SettlementRehearsal,ShadowLedger,RecoveryReadiness } from "./sandbox-payment-workbench";
 import type { WorkbenchDetailData,WorkbenchPageData } from "@/lib/billing/stripe-sandbox-workbench";
 const id="b11d8713-5f75-4d98-a510-01b0d0547974",actor="b11d8713-5f75-4d98-a510-01b0d0547975";
 const detail:WorkbenchDetailData={requestId:id,invoiceId:id,invoiceNumber:"TS-100",amountCents:1200,currency:"USD",ownerUserId:id,actorUserId:actor,
@@ -13,7 +13,7 @@ it("displays reserved amounts and clearly distinguishes interrupted checkout fro
     {requestId:actor,invoiceId:actor,invoiceNumber:"TS-101",amountCents:1500,currency:"USD",ownerUserId:id,startedAt:"2026-12-22T21:00:00.000Z",hasSession:false,status:"RECOVERY_REQUIRED",exception:null,reviewDecision:null,observedAt:null},
   ]};
   const markup=renderToStaticMarkup(<SandboxWorkbenchList data={data} busy={false} onSelect={()=>{}} onPage={()=>{}}/>);
-  expect(markup).toContain("TS-100");expect(markup).toContain("$12.00");expect(markup).toContain("Requires checkout recovery");
+  expect(markup).toContain("TS-100");expect(markup).toContain("$12.00");expect(markup).toContain("Open recovery");
   expect(markup.match(/Open case/g)).toHaveLength(1);expect(markup).toContain("current page");
 });
 it("shows no ungranted review or authorization controls and never offers payment activation",()=>{
@@ -40,4 +40,12 @@ it("shows synthetic settlement totals and requires attestation before confirmati
 it("does not render controls for a held rehearsal",()=>{
   const markup=renderToStaticMarkup(<SettlementRehearsal detail={detail} busy={false} onAction={()=>{}} data={{kind:"HELD",flags:["CHECKOUT_PROOF_MISSING"],prior:null}}/>);
   expect(markup).toContain("Checkout proof missing");expect(markup).not.toContain("Confirm sandbox rehearsal");expect(markup).not.toContain("Propose sandbox settlement");
+});
+
+it("requires synthetic posting and recovery attestations and retains the reservation",()=>{
+  const totals={capturedCents:1200,refundedCents:0,disputedLossCents:0,netCents:1200};
+  const shadow=renderToStaticMarkup(<ShadowLedger data={{kind:"READY",prior:null,revision:"a".repeat(64),confirmationId:id,totals,delta:totals,balanceBeforeCents:1200,balanceAfterCents:0,canPost:true}} detail={detail} busy={false} onAction={()=>{}}/>);
+  expect(shadow).toMatch(/<button[^>]*disabled[^>]*>Record synthetic posting/);expect(shadow).toContain("Simulation only");
+  const recovery=renderToStaticMarkup(<RecoveryReadiness data={{kind:"READY",prior:null,requestId:id,invoiceNumber:"TS-100",currency:"USD",amountCents:1200,reservationRetained:true,status:"EXPIRED",revision:"a".repeat(64),lookupId:id,evidenceSha256:"b".repeat(64),canRecord:true}} busy={false} onAction={()=>{}}/>);
+  expect(recovery).toMatch(/<button[^>]*disabled[^>]*>Record recovery readiness/);expect(recovery).toContain("reservation remains held");expect(recovery).not.toContain("Pay now");
 });

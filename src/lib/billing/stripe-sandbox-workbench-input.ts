@@ -8,6 +8,11 @@ export const workbenchQuery=z.discriminatedUnion("view",[
   z.object({view:z.literal("detail"),requestId:paymentUuid}).strict(),
   z.object({view:z.literal("settlement"),requestId:paymentUuid}).strict(),
   z.object({view:z.literal("settlementHistory"),requestId:paymentUuid,offset}).strict(),
+  z.object({view:z.literal("ledger"),requestId:paymentUuid}).strict(),
+  z.object({view:z.literal("ledgerHistory"),requestId:paymentUuid,offset}).strict(),
+  z.object({view:z.literal("ledgerReceipt"),requestId:paymentUuid,receiptId:paymentUuid}).strict(),
+  z.object({view:z.literal("recovery"),requestId:paymentUuid}).strict(),
+  z.object({view:z.literal("recoveryHistory"),requestId:paymentUuid,offset}).strict(),
   z.object({view:z.literal("history"),requestId:paymentUuid,history:z.enum(workbenchHistoryKinds),offset}).strict(),
 ]);
 const revision=z.string().regex(/^[0-9a-f]{64}$/);
@@ -16,6 +21,8 @@ export const workbenchReviewReasons=["NEEDS_FRESH_LOOKUP","PROVIDER_EVIDENCE_CON
 export const workbenchFollowUpReasons=["AWAITING_PROVIDER","NEEDS_FRESH_LOOKUP","EVIDENCE_CONFLICT","ESCALATED"] as const;
 export const workbenchRevokeReasons=["OPERATOR_WITHDRAWN","SCOPE_CHANGED","SYNTHETIC_DATA_UNCONFIRMED","FURTHER_REVIEW_REQUIRED"] as const;
 export const workbenchCommand=z.discriminatedUnion("action",[
+  z.object({action:z.literal("postLedger"),...request,revision,confirmationId:paymentUuid,attestation:z.literal("SYNTHETIC_LEDGER_POSTING")}).strict(),
+  z.object({action:z.literal("recordRecoveryDisposition"),...request,revision,lookupId:paymentUuid,attestation:z.literal("READINESS_ONLY_RESERVATION_RETAINED")}).strict(),
   z.object({action:z.literal("proposeSettlement"),...request,revision,attestation:z.literal("SYNTHETIC_SETTLEMENT_REHEARSAL")}).strict(),
   z.object({action:z.literal("confirmSettlement"),...request,revision,proposalId:paymentUuid,attestation:z.literal("SYNTHETIC_SETTLEMENT_REHEARSAL")}).strict(),
   z.object({action:z.literal("issue"),...request,collectorId:paymentUuid,issuanceId:paymentUuid,minutes:z.number().int().min(3).max(15),attestation:z.literal("SYNTHETIC_READ_ONLY_ACCEPTANCE")}).strict(),

@@ -18,12 +18,14 @@ const binding = {
 };
 const response = z.discriminatedUnion("status", [
   z.object({ ...binding, status: z.literal("OPEN"), session: z.unknown() }).strict(),
-  z.object({ ...binding, status: z.enum(["EXPIRED","PENDING","SETTLED","FAILED","REVERSED"]), providerPaymentId: providerIdentifier }).strict(),
+  z.object({ ...binding, status: z.literal("EXPIRED"), providerPaymentId: providerIdentifier, terminalUnpaid:z.literal(true).optional() }).strict(),
+  z.object({ ...binding, status: z.enum(["PENDING","SETTLED","FAILED","REVERSED"]), providerPaymentId: providerIdentifier }).strict(),
   z.object({ ...binding, status: z.enum(["NOT_FOUND","UNKNOWN"]) }).strict(),
 ]);
 export type RecoveryObservation =
   | { status: "OPEN"; session: HostedSandboxSession }
-  | { status: "EXPIRED" | "PENDING" | "SETTLED" | "FAILED" | "REVERSED"; providerPaymentId: string }
+  | { status: "EXPIRED"; providerPaymentId:string; terminalUnpaid?:true }
+  | { status: "PENDING" | "SETTLED" | "FAILED" | "REVERSED"; providerPaymentId: string }
   | { status: "NOT_FOUND" | "UNKNOWN" | "INVALID" | "UNAVAILABLE" };
 export type RecoveryDecision = "KEEP_HELD" | "RESUME_EXISTING";
 
@@ -41,6 +43,10 @@ export function classifyRecoveryLookup(connection: HostedSandboxConnection, plan
     const session = validateHostedSandboxSession(connection,plan,requestId,result.session,now);
     return session ? {status:"OPEN",session} : {status:"INVALID"};
   }
+  if(result.status==="EXPIRED"&&result.terminalUnpaid){
+    if(target.provider!=="stripe"||!/^cs_test_[A-Za-z0-9]{1,180}$/.test(result.providerPaymentId))return {status:"INVALID"};
+    return {status:"EXPIRED",providerPaymentId:result.providerPaymentId,terminalUnpaid:true};
+  }
   if ("providerPaymentId" in result) return { status:result.status, providerPaymentId:result.providerPaymentId };
   return { status:result.status };
 }
@@ -50,5 +56,5 @@ export function classifyRecoveryLookup(connection: HostedSandboxConnection, plan
 export function recoveryEvidenceFields(target: HostedSandboxLookupTarget, observation: RecoveryObservation) {
   return JSON.stringify(["hosted-sandbox-recovery-v1", target.provider,target.providerAccountId,target.requestId,target.providerIdempotencyKey,target.amountCents,target.currency,
     observation.status, ...(observation.status === "OPEN" ? [observation.session.providerSessionId,observation.session.providerPaymentId,observation.session.expiresAt,observation.session.checkoutUrl]
-      : "providerPaymentId" in observation ? [observation.providerPaymentId] : [])]);
+      : "providerPaymentId" in observation ? [observation.providerPaymentId] : []), ...(observation.status==="EXPIRED"&&observation.terminalUnpaid?["TERMINAL_UNPAID_V1"]:[])]);
 }

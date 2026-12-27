@@ -5,6 +5,8 @@ import { isSameOriginBrowserMutation } from "@/lib/security/browser-mutation-ori
 import { readSandboxWorkbench,mutateSandboxWorkbench } from "@/lib/billing/stripe-sandbox-workbench";
 import { workbenchQuery,workbenchCommand } from "@/lib/billing/stripe-sandbox-workbench-input";
 
+import {formatSandboxLedgerReceipt} from "@/lib/billing/stripe-sandbox-ledger";
+
 export const dynamic="force-dynamic";
 const headers={"Cache-Control":"private, no-store"};
 const response=(body:object,status=200)=>NextResponse.json(body,{status,headers});
@@ -19,6 +21,10 @@ export async function GET(request:NextRequest){
   const query=workbenchQuery.safeParse(Object.fromEntries(params));if(!query.success)return response({error:"Invalid workbench query"},400);
   try{
     const data=await readSandboxWorkbench(request,query.data);
+    if(query.data.view==="ledgerReceipt"){
+      if(!data||!("receipt" in data)||data.mode!=="SANDBOX")return response({error:"Sandbox workbench access denied"},403);
+      return new NextResponse(formatSandboxLedgerReceipt(data),{headers:{...headers,"Content-Type":"text/plain; charset=utf-8","Content-Disposition":`attachment; filename="sandbox-receipt-${query.data.receiptId}.txt"`,"X-Content-Type-Options":"nosniff"}});
+    }
     // Do not distinguish wrong tenant, missing record, revoked enrollment or grant.
     return data?response({data}):response({error:"Sandbox workbench access denied"},403);
   }catch(error){return failure(error);}
