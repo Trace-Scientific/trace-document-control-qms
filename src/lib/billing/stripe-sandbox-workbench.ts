@@ -30,6 +30,8 @@ export async function readSandboxWorkbench(request:NextRequest,query:WorkbenchQu
   const {policy,scope}=await scopeFor(request);
   const store=createPostgresStripeFinancialReviewStore(db,policy,scope);
   switch(query.view){
+    case "reconciliation":return store.reconciliationPreview(query.requestId);
+    case "reconciliationHistory":return store.reconciliationHistory(query.requestId,query.offset);
     case "ledger":return store.ledgerPreview(query.requestId);
     case "ledgerHistory":return store.ledgerHistory(query.requestId,query.offset);
     case "ledgerReceipt":return store.ledgerReceipt(query.requestId,query.receiptId);
@@ -50,6 +52,7 @@ export async function mutateSandboxWorkbench(request:NextRequest,command:Workben
   const approval=createPostgresStripeSandboxAcceptanceStore(db,policy,scope);
   switch(command.action){
     case "authorizeRetry":return (await createPostgresStripeSandboxRetryStore(db,policy,scope).authorize(command.requestId,command.dispositionId,command.revision)).kind;
+    case "closeReconciliation":return (await review.closeReconciliation(command.requestId,command.postingId,command.revision)).kind;
     case "postLedger":return (await review.postLedger(command.requestId,command.confirmationId,command.revision)).kind;
     case "recordRecoveryDisposition":return (await createPostgresStripeRecoveryDispositionStore(db,policy,scope).record(command.requestId,command.lookupId,command.revision)).kind;
     case "proposeSettlement":return (await review.proposeSettlement(command.requestId,command.revision)).kind;
@@ -81,3 +84,6 @@ export type WorkbenchRecoveryHistoryData=NonNullable<Awaited<ReturnType<Recovery
 
 export type WorkbenchRetryData=NonNullable<Awaited<ReturnType<ReturnType<typeof createPostgresStripeSandboxRetryStore>["preview"]>>>;
 export type WorkbenchRetryHistoryData=NonNullable<Awaited<ReturnType<ReturnType<typeof createPostgresStripeSandboxRetryStore>["history"]>>>;
+
+export type WorkbenchReconciliationData=NonNullable<Awaited<ReturnType<Store["reconciliationPreview"]>>>;
+export type WorkbenchReconciliationHistoryData=NonNullable<Awaited<ReturnType<Store["reconciliationHistory"]>>>;

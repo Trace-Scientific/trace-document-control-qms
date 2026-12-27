@@ -91,3 +91,19 @@ it("authorizes only an exact one-time replacement attestation without exposing a
   const req=post(command),res=await POST(req);expect(res.status).toBe(200);expect(await res.json()).toEqual({data:{outcome:"AUTHORIZED"}});
   expect(mutate).toHaveBeenCalledWith(req,command);
 });
+
+it("accepts a synthetic reconciliation closeout without accepting tenant, actor, or amount overrides",async()=>{
+  const command={action:"closeReconciliation",requestId:id,postingId:other,revision:"a".repeat(64),attestation:"SYNTHETIC_RECONCILIATION_ONLY"};
+  for(const invalid of [{...command,attestation:"LIVE"},{...command,customerAccountId:key},{...command,actorUserId:id},{...command,balanceCents:0},{...command,revision:"stale"}])
+    expect((await POST(post(invalid))).status).toBe(400);
+  expect(mutate).not.toHaveBeenCalled();
+  mutate.mockResolvedValue("CLOSED");
+  const req=post(command),res=await POST(req);
+  expect(res.status).toBe(200);expect(await res.json()).toEqual({data:{outcome:"CLOSED"}});
+  expect(mutate).toHaveBeenCalledWith(req,command);
+  mutate.mockResolvedValue("HELD");expect((await POST(post(command))).status).toBe(409);
+  read.mockResolvedValue({rows:[],offset:0,hasMore:false});
+  const history=new NextRequest(url+"?view=reconciliationHistory&requestId="+id);
+  expect((await GET(history)).status).toBe(200);
+  expect(read).toHaveBeenCalledWith(history,{view:"reconciliationHistory",requestId:id,offset:0});
+});
