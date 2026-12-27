@@ -223,3 +223,39 @@ identifiers, checkout URLs, credentials or raw payloads appear in the panel.
 Unpaid terminal readiness remains a separate recovery workflow; a closeout is
 not evidence of a real payment, a provider payout reconciliation, or a
 commercial ledger mutation. Live payments and autopay remain disabled.
+
+### Persistent synthetic autopay rehearsal
+
+Open **Autopay rehearsal** in the optional Sandbox payment workbench. The
+signed-in organization-wide reviewer requires an active enrolled test account
+and separately assigned permissions to record/revoke synthetic consent, approve
+the synthetic mandate, schedule/cancel an invoice rehearsal, or record a
+simulated outcome. These four grants are organization-scoped and unassigned by
+default. Consent uses an immutable alternating accept/revoke chain; each
+acceptance has at most one independent synthetic mandate attestation. A
+reacceptance requires a new independent mandate. Revocation or loss of a
+consenting/approving actor's current grant holds outstanding schedules.
+
+One immutable schedule per invoice records server-derived USD balance, exact
+commercial invoice revision and due timestamp under the merchant and invoice
+locks. The due timestamp is not editable; no premature outcome can be recorded.
+The independent rehearsal operator cannot be the consent actor, mandate actor
+or schedule creator. An existing hosted checkout reservation, changed invoice
+revision/amount, missing or revoked mandate, or an invoice above the policy
+limit holds the rehearsal. A schedule may be cancelled even when held; its
+history remains. Success and failure are explicit **simulated outcomes**, not
+provider events. Failed rehearsal offers the existing invoice/manual payment
+instructions, never an automatic second charge or retry. Concurrent identical
+submissions converge; competing decisions cannot overwrite an existing outcome.
+The list displays the original scheduled amount/date when held and includes
+bounded consent/mandate history and outcome actor/timestamp.
+
+Risk controls: database triggers enforce scope, enrollment, current grants,
+independence, consent chain, due time, exact invoice balance and uniqueness;
+the server additionally rechecks the exact immutable ledger revision and policy
+amount limit. A rehearsal does not reserve the invoice for actual funds, call
+a provider, store card/bank data, create a real mandate, start any scheduler,
+send notifications, or edit commercial invoices, payments, credits, or
+`ClientPaymentPreference`. The ordinary provider stays disabled and real
+autopay remains unavailable. External test-mode mandate/charge acceptance and
+commercial settlement execution are separate, unauthorized tasks.

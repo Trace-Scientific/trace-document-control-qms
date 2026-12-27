@@ -14,7 +14,7 @@ export function workbenchPolicy(raw=process.env.QMS_STRIPE_SANDBOX_WORKBENCH_POL
   if(!raw||raw.length>4096)return null;
   try{return stripeFinancialWebhookPolicy(JSON.parse(raw));}catch{return null;}
 }
-async function scopeFor(request:NextRequest){
+export async function sandboxWorkbenchScope(request:NextRequest){
   const policy=workbenchPolicy();
   if(!policy)throw new ClientBillingAccessDenied();
   const scope=await withRequiredClientBillingGrants(request,["billing.read","billing.payment.manage"],async (_tx,actor)=>({
@@ -23,11 +23,11 @@ async function scopeFor(request:NextRequest){
   return {policy,scope};
 }
 export async function getSandboxWorkbenchAccess(request:NextRequest){
-  const {policy,scope}=await scopeFor(request);
+  const {policy,scope}=await sandboxWorkbenchScope(request);
   return createPostgresStripeFinancialReviewStore(db,policy,scope).workbenchAccess();
 }
 export async function readSandboxWorkbench(request:NextRequest,query:WorkbenchQuery){
-  const {policy,scope}=await scopeFor(request);
+  const {policy,scope}=await sandboxWorkbenchScope(request);
   const store=createPostgresStripeFinancialReviewStore(db,policy,scope);
   switch(query.view){
     case "reconciliation":return store.reconciliationPreview(query.requestId);
@@ -47,7 +47,7 @@ export async function readSandboxWorkbench(request:NextRequest,query:WorkbenchQu
   }
 }
 export async function mutateSandboxWorkbench(request:NextRequest,command:WorkbenchCommand){
-  const {policy,scope}=await scopeFor(request);
+  const {policy,scope}=await sandboxWorkbenchScope(request);
   const review=createPostgresStripeFinancialReviewStore(db,policy,scope);
   const approval=createPostgresStripeSandboxAcceptanceStore(db,policy,scope);
   switch(command.action){
