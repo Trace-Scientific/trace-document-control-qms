@@ -351,6 +351,7 @@ export function registerHostedSandboxPersistenceTests() {
         const scheduled=(await rehearser.autopay.page())!.rows[0];
         expect(scheduled).toMatchObject({status:"DUE",canRehearse:true});
         const sid=scheduled.schedule!.id;
+        expect(await db.$queryRaw`SELECT s."dueAt"=i."dueAt" AS "exact" FROM "StripeSandboxAutopaySchedule" s JOIN "CommercialInvoice" i ON i."id"=s."invoiceId" WHERE s."id"=${sid}::uuid`).toEqual([{exact:true}]);
         expect(await scheduler.autopay.recordOutcome(sid,"SIMULATED_SUCCESS")).toBe("DENIED");
         await expect(db.$executeRaw`INSERT INTO "StripeSandboxAutopayOutcome" ("scheduleId","organizationId","actorUserId","outcome") VALUES (${sid}::uuid,${x.org.id}::uuid,${scheduler.scope.userId}::uuid,'SIMULATED_SUCCESS')`).rejects.toThrow();
         const other=await fixture(f.provider.configuration,true),otherActor=await financialActor(other,["billing.sandbox.autopay.rehearse"]);

@@ -128,8 +128,11 @@ export function createPostgresStripeSandboxAutopayStore(client:PrismaClient,conf
         const invoice=await invoiceSnapshot(tx,id.data);
         if(!invoice)return "HELD" as const;
         if(invoice.revision!==rev.data)return "STALE" as const;
+        // Copy the locked invoice timestamp in PostgreSQL: JS Date preserves
+        // milliseconds, not the full microsecond precision of timestamptz.
         await tx.$executeRaw`INSERT INTO "StripeSandboxAutopaySchedule" ("consentId","providerAccountId","customerAccountId","organizationId","actorUserId","invoiceId","invoiceRevision","amountCents","currency","dueAt")
-          VALUES (${c.id}::uuid,${policy.providerAccountId},${scope.customerAccountId}::uuid,${org}::uuid,${scope.userId}::uuid,${id.data}::uuid,${invoice.revision},${invoice.amountCents},${invoice.currency},${invoice.dueAt})`;
+          SELECT ${c.id}::uuid,${policy.providerAccountId},${scope.customerAccountId}::uuid,${org}::uuid,${scope.userId}::uuid,i."id",${invoice.revision},${invoice.amountCents},i."currency",i."dueAt"
+          FROM "CommercialInvoice" i WHERE i."id"=${id.data}::uuid AND i."customerAccountId"=${scope.customerAccountId}::uuid`;
         return "RECORDED" as const;
       });
     },
