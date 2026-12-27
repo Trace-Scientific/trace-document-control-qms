@@ -46,6 +46,20 @@ export function SandboxAutopayPanel({data,busy,onAction,onConsent,onPage,onHisto
       <nav aria-label="Invoice rehearsal pages" className="sandbox-workbench-pager"><button type="button" disabled={busy||!data.offset} onClick={()=>onPage(Math.max(0,data.offset-10))}>Previous</button><span>Page {Math.floor(data.offset/10)+1}</span><button type="button" disabled={busy||!data.hasMore||data.offset>=10000} onClick={()=>onPage(data.offset+10)}>Next</button></nav>
     </section>
     <section>
+      <h3>Payment notification previews and failed-rehearsal follow-up</h3>
+      <p>All previews are internal and unsent. No customer contact address, actual payment receipt, mail delivery or automatic retry is generated.</p>
+      {data.rows.filter(r=>r.schedule).length===0?<p>No scheduled rehearsals on this page.</p>:data.rows.filter(r=>r.schedule).map(r=><div key={r.invoiceId} className="sandbox-workbench-table">
+        <h4>Invoice {r.invoiceNumber}</h4>
+        {r.notice?.text?<><p style={{whiteSpace:"pre-wrap"}}>{r.notice.text}</p>
+          {r.notice.recorded?<p>Current preview recorded — not sent.</p>:r.notice.canRecord&&r.notice.kind&&r.notice.revision?<button type="button" disabled={busy||!attested} onClick={()=>onAction({action:"notice",scheduleId:r.schedule!.id,kind:r.notice!.kind!,revision:r.notice!.revision!,attestation})}>Record unsent preview</button>:null}</>:<p>No current eligible notice.</p>}
+        {r.notice?.history.length?<ul>{r.notice.history.map(n=><li key={n.kind}>{n.kind} preview recorded {utc(n.createdAt)} by {n.actorUserId} — not sent.</li>)}</ul>:null}
+        {r.failure&&<div>
+          <p>Failed rehearsal: {r.failure.invoiceState==="UNCHANGED_BALANCE"?"original invoice balance remains unchanged.":"invoice changed or checkout is held; review current financial history."}</p>
+          {r.failure.prior?<p>Manual review acknowledged {utc(r.failure.prior.createdAt)} by {r.failure.prior.actorUserId}. Historical review only — not proof of payment.</p>:r.failure.canReview?<button type="button" disabled={busy||!attested} onClick={()=>onAction({action:"reviewFailure",scheduleId:r.schedule!.id,revision:r.failure!.revision,attestation})}>Acknowledge manual follow-up review</button>:<p>Independent authorized reviewer required.</p>}
+        </div>}
+      </div>)}
+    </section>
+    <section>
       <h3>Consent and mandate history</h3>
       {data.consentHistory.length===0?<p>No recorded synthetic consent.</p>:<div className="sandbox-workbench-table"><table>
         <thead><tr><th scope="col">Consent</th><th scope="col">Recorded (UTC)</th><th scope="col">Actor</th><th scope="col">Independent mandate</th></tr></thead>

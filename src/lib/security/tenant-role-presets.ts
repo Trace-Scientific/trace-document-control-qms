@@ -12,7 +12,7 @@ const organizationScopePermissions = new Set<string>([
   "qa.read", "qa.manage", "qa.approve",
   "billing.read", "billing.contacts.manage", "billing.payment.manage", "billing.sandbox.recovery.review",
   "billing.sandbox.financial.review", "billing.sandbox.financial.approve", "billing.sandbox.financial.authorize", "billing.sandbox.financial.assign", "billing.sandbox.financial.rehearse", "billing.sandbox.financial.post", "billing.sandbox.financial.reconcile", "billing.sandbox.recovery.disposition", "billing.sandbox.recovery.retry",
-  "billing.sandbox.autopay.consent", "billing.sandbox.autopay.mandate", "billing.sandbox.autopay.schedule", "billing.sandbox.autopay.rehearse",
+  "billing.sandbox.autopay.consent", "billing.sandbox.autopay.mandate", "billing.sandbox.autopay.schedule", "billing.sandbox.autopay.rehearse", "billing.sandbox.autopay.notice", "billing.sandbox.autopay.followup",
 ]);
 
 export function roleUsesOnlyOrganizationScope(permissions: readonly string[]) {

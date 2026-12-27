@@ -322,8 +322,10 @@ export function registerHostedSandboxPersistenceTests() {
         };
         const owner=await actor(["billing.sandbox.autopay.consent","billing.sandbox.autopay.mandate"]);
         const mandate=await actor(["billing.sandbox.autopay.mandate"]);
-        const scheduler=await actor(["billing.sandbox.autopay.schedule","billing.sandbox.autopay.rehearse"]);
-        const rehearser=await actor(["billing.sandbox.autopay.rehearse"]);
+        const scheduler=await actor(["billing.sandbox.autopay.schedule","billing.sandbox.autopay.rehearse","billing.sandbox.autopay.followup"]);
+        const rehearser=await actor(["billing.sandbox.autopay.rehearse","billing.sandbox.autopay.followup"]);
+        const noticeWriter=await actor(["billing.sandbox.autopay.notice"]);
+        const followup=await actor(["billing.sandbox.autopay.followup"]);
         const denied=await actor([]);
         const initialize=async()=>{
           const consentId=randomUUID();
@@ -334,7 +336,7 @@ export function registerHostedSandboxPersistenceTests() {
           expect(await scheduler.autopay.scheduleInvoice(x.invoiceId,consentId,row.revision!)).toBe("RECORDED");
           return {consentId,schedule:(await scheduler.autopay.page())!.rows[0].schedule!};
         };
-        return {provider,x,owner,mandate,scheduler,rehearser,denied,initialize};
+        return {provider,x,owner,mandate,scheduler,rehearser,denied,noticeWriter,followup,initialize};
       }
       it("rehearses durable synthetic autopay failure and manual fallback, independent mandate and exact concurrent commands",async()=>{
         const f=await autopayFixture(),{x,owner,mandate,scheduler,rehearser,denied}=f,consentId=randomUUID();
@@ -351,15 +353,37 @@ export function registerHostedSandboxPersistenceTests() {
         const scheduled=(await rehearser.autopay.page())!.rows[0];
         expect(scheduled).toMatchObject({status:"DUE",canRehearse:true});
         const sid=scheduled.schedule!.id;
+        const dueNotice=(await f.noticeWriter.autopay.page())!.rows[0].notice!;
+        expect(dueNotice).toMatchObject({kind:"DUE",canRecord:true,recorded:false});
+        expect(dueNotice.text).toContain("NOT SENT / NO CHARGE");
+        expect(await denied.autopay.recordNotice(sid,"DUE",dueNotice.revision!)).toBe("DENIED");
+        expect(await f.noticeWriter.autopay.recordNotice(sid,"DUE","a".repeat(64))).toBe("STALE");
+        expect(await Promise.all([f.noticeWriter.autopay.recordNotice(sid,"DUE",dueNotice.revision!),f.noticeWriter.autopay.recordNotice(sid,"DUE",dueNotice.revision!)])).toEqual(["RECORDED","RECORDED"]);
+        expect((await f.noticeWriter.autopay.page())!.rows[0].notice).toMatchObject({recorded:true,canRecord:false,history:[{kind:"DUE"}]});
         expect(await db.$queryRaw`SELECT s."dueAt"=i."dueAt" AS "exact" FROM "StripeSandboxAutopaySchedule" s JOIN "CommercialInvoice" i ON i."id"=s."invoiceId" WHERE s."id"=${sid}::uuid`).toEqual([{exact:true}]);
         expect(await scheduler.autopay.recordOutcome(sid,"SIMULATED_SUCCESS")).toBe("DENIED");
         await expect(db.$executeRaw`INSERT INTO "StripeSandboxAutopayOutcome" ("scheduleId","organizationId","actorUserId","outcome") VALUES (${sid}::uuid,${x.org.id}::uuid,${scheduler.scope.userId}::uuid,'SIMULATED_SUCCESS')`).rejects.toThrow();
-        const other=await fixture(f.provider.configuration,true),otherActor=await financialActor(other,["billing.sandbox.autopay.rehearse"]);
+        const other=await fixture(f.provider.configuration,true),otherActor=await financialActor(other,["billing.sandbox.autopay.rehearse","billing.sandbox.autopay.notice","billing.sandbox.autopay.followup"]);
         const scopedOther=createPostgresStripeSandboxAutopayStore(db,f.provider.configuration,otherActor.scope);
         expect((await scopedOther.page())?.rows.map(r=>r.invoiceId)).toEqual([other.invoiceId]);
         expect(await scopedOther.recordOutcome(sid,"FAILED_MANUAL_FALLBACK")).toBe("DENIED");
+        expect(await scopedOther.recordNotice(sid,"DUE",dueNotice.revision!)).toBe("DENIED");
         expect(await Promise.all([rehearser.autopay.recordOutcome(sid,"FAILED_MANUAL_FALLBACK"),rehearser.autopay.recordOutcome(sid,"FAILED_MANUAL_FALLBACK")])).toEqual(["RECORDED","RECORDED"]);
         expect(await rehearser.autopay.recordOutcome(sid,"SIMULATED_SUCCESS")).toBe("CONFLICT");
+        const failedNotice=(await f.noticeWriter.autopay.page())!.rows[0].notice!;
+        expect(failedNotice).toMatchObject({kind:"FAILED",canRecord:true,history:[{kind:"DUE"}]});
+        expect(await f.noticeWriter.autopay.recordNotice(sid,"DUE",dueNotice.revision!)).toBe("STALE");
+        expect(await f.noticeWriter.autopay.recordNotice(sid,"FAILED",failedNotice.revision!)).toBe("RECORDED");
+        const followup=(await f.followup.autopay.page())!.rows[0].failure!;
+        expect(followup).toMatchObject({canReview:true,invoiceState:"UNCHANGED_BALANCE",independent:true});
+        expect(await scheduler.autopay.reviewFailure(sid,followup.revision)).toBe("DENIED");
+        expect(await rehearser.autopay.reviewFailure(sid,followup.revision)).toBe("DENIED");
+        expect(await scopedOther.reviewFailure(sid,followup.revision)).toBe("DENIED");
+        expect(await f.followup.autopay.reviewFailure(sid,"a".repeat(64))).toBe("STALE");
+        expect(await Promise.all([f.followup.autopay.reviewFailure(sid,followup.revision),f.followup.autopay.reviewFailure(sid,followup.revision)])).toEqual(["RECORDED","RECORDED"]);
+        expect((await f.followup.autopay.page())!.rows[0].failure).toMatchObject({canReview:false,prior:{invoiceState:"UNCHANGED_BALANCE"}});
+        await expect(db.$executeRaw`DELETE FROM "StripeSandboxAutopayNotice" WHERE "scheduleId"=${sid}::uuid`).rejects.toThrow();
+        await expect(db.$executeRaw`DELETE FROM "StripeSandboxAutopayFailureFollowup" WHERE "scheduleId"=${sid}::uuid`).rejects.toThrow();
         expect((await scheduler.autopay.page())?.rows[0]).toMatchObject({status:"FAILED_MANUAL_FALLBACK",canSchedule:false,canCancel:false,canRehearse:false});
         await expect(db.$executeRaw`DELETE FROM "StripeSandboxAutopayOutcome" WHERE "scheduleId"=${sid}::uuid`).rejects.toThrow();
         expect(await ledger(x.invoiceId)).toEqual({remaining:1200n,payments:0n,clientRequests:0n});
@@ -386,6 +410,11 @@ export function registerHostedSandboxPersistenceTests() {
         const f=await autopayFixture(),{schedule}=await f.initialize();
         expect(await f.rehearser.autopay.recordOutcome(schedule.id,"SIMULATED_SUCCESS")).toBe("RECORDED");
         expect((await f.rehearser.autopay.page())?.rows[0].status).toBe("SIMULATED_SUCCESS");
+        const success=(await f.noticeWriter.autopay.page())!.rows[0].notice!;
+        expect(success).toMatchObject({kind:"SUCCESS",canRecord:true});
+        expect(success.text).toContain("not a payment receipt");
+        expect(await f.noticeWriter.autopay.recordNotice(schedule.id,"SUCCESS",success.revision!)).toBe("RECORDED");
+        expect(await f.followup.autopay.reviewFailure(schedule.id,"a".repeat(64))).toBe("NOT_REQUIRED");
         expect(await ledger(f.x.invoiceId)).toEqual({remaining:1200n,payments:0n,clientRequests:0n});
         const held=await autopayFixture(),planned=await held.initialize();
         await claim(held.x.store,await held.x.plan());
@@ -460,6 +489,7 @@ export function registerHostedSandboxPersistenceTests() {
         expect(await poster.store.ledgerReceipt(id,receiptId)).toMatchObject({mode:"SANDBOX",receipt:{balanceAfterCents:0}});
         expect(await createPostgresStripeFinancialReviewStore(db,f.x.configuration,other.scope).ledgerReceipt(id,receiptId)).toBeNull();
         const closeout=await closer.store.reconciliationPreview(id);
+        expect(await closer.store.commercialHandoffPreview(id)).toMatchObject({kind:"HELD",executable:false,reason:"CURRENT_RECONCILIATION_REQUIRED"});
         expect(closeout).toMatchObject({kind:"READY",canClose:true,commercialBalanceCents:1200,shadowBalanceCents:0});
         if(!closeout||closeout.kind==="HELD")throw new Error("Expected reconciliation");
         expect(await createPostgresStripeFinancialReviewStore(db,f.x.configuration,other.scope).reconciliationPreview(id)).toBeNull();
@@ -469,6 +499,8 @@ export function registerHostedSandboxPersistenceTests() {
         expect(await Promise.all([closer.store.closeReconciliation(id,closeout.postingId,closeout.revision),closer.store.closeReconciliation(id,closeout.postingId,closeout.revision)])).toEqual([{kind:"CLOSED"},{kind:"CLOSED"}]);
         expect(await otherCloser.store.closeReconciliation(id,closeout.postingId,closeout.revision)).toEqual({kind:"CONFLICT"});
         expect(await closer.store.reconciliationPreview(id)).toMatchObject({kind:"CLOSED",canClose:false});
+        expect(await closer.store.commercialHandoffPreview(id)).toMatchObject({kind:"PROJECTION_ONLY",executable:false,commercialLedgerChanged:false,commercialBalanceCents:1200,projectedPaymentCents:1200,hypotheticalBalanceCents:0});
+        expect(await createPostgresStripeFinancialReviewStore(db,f.x.configuration,other.scope).commercialHandoffPreview(id)).toBeNull();
         // Bypassing the service cannot allow a prior poster to self-close.
         await expect(db.$executeRaw`
           INSERT INTO "StripeSandboxReconciliationCloseout" ("requestId","customerAccountId","organizationId","ownerUserId","actorUserId","postingId","attemptId","revisionSha256")
@@ -483,6 +515,7 @@ export function registerHostedSandboxPersistenceTests() {
         expect(await deliver(event)).toMatchObject({rail:"FINANCIAL",decision:"DUPLICATE"});
         expect(await confirmer.store.settlementPreview(id)).toMatchObject({kind:"HELD"});
         expect(await closer.store.reconciliationPreview(id)).toMatchObject({kind:"HELD",historical:{postingId:closeout.postingId}});
+        expect(await closer.store.commercialHandoffPreview(id)).toMatchObject({kind:"HELD",executable:false});
         expect(await closer.store.closeReconciliation(id,closeout.postingId,closeout.revision)).toEqual({kind:"HELD"});
         expect(await scoped.financial.reconcile(id,await f.approval())).toMatchObject({outcome:"OBSERVED"});
         const updated=await proposer.store.settlementPreview(id);
@@ -504,6 +537,7 @@ export function registerHostedSandboxPersistenceTests() {
         if(!refundCloseout||refundCloseout.kind==="HELD")throw new Error("Expected refund reconciliation");
         expect(await closer.store.closeReconciliation(id,closeout.postingId,closeout.revision)).toEqual({kind:"STALE"});
         expect(await closer.store.closeReconciliation(id,refundCloseout.postingId,refundCloseout.revision)).toEqual({kind:"CLOSED"});
+        expect(await closer.store.commercialHandoffPreview(id)).toMatchObject({kind:"HELD",reason:"REFUND_OR_DISPUTE_CORRECTION_REQUIRED"});
         expect(await closer.store.reconciliationHistory(id)).toMatchObject({rows:[{postingId:refundCloseout.postingId},{postingId:closeout.postingId}]});
         await expect(db.$executeRaw`DELETE FROM "StripeSandboxLedgerPosting" WHERE "id"=${receiptId}::uuid`).rejects.toThrow();
         await expect(db.$executeRaw`UPDATE "StripeSandboxSettlementConfirmation" SET "createdAt"=clock_timestamp() WHERE "proposalId"=${next.proposalId}::uuid`).rejects.toThrow();

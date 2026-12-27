@@ -30,6 +30,7 @@ export async function readSandboxWorkbench(request:NextRequest,query:WorkbenchQu
   const {policy,scope}=await sandboxWorkbenchScope(request);
   const store=createPostgresStripeFinancialReviewStore(db,policy,scope);
   switch(query.view){
+    case "commercialHandoff":return store.commercialHandoffPreview(query.requestId);
     case "reconciliation":return store.reconciliationPreview(query.requestId);
     case "reconciliationHistory":return store.reconciliationHistory(query.requestId,query.offset);
     case "ledger":return store.ledgerPreview(query.requestId);
@@ -87,3 +88,5 @@ export type WorkbenchRetryHistoryData=NonNullable<Awaited<ReturnType<ReturnType<
 
 export type WorkbenchReconciliationData=NonNullable<Awaited<ReturnType<Store["reconciliationPreview"]>>>;
 export type WorkbenchReconciliationHistoryData=NonNullable<Awaited<ReturnType<Store["reconciliationHistory"]>>>;
+
+export type WorkbenchCommercialHandoffData=NonNullable<Awaited<ReturnType<Store["commercialHandoffPreview"]>>>;

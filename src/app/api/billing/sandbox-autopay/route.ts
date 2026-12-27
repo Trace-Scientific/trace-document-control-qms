@@ -50,7 +50,7 @@ export async function POST(request:NextRequest){
   try{
     const s=await store(request),c=input.data;
     const outcome=await (c.action==="consent"?s.recordConsent(c.id,c.previousId,c.decision):c.action==="mandate"?s.approveMandate(c.consentId):
-      c.action==="schedule"?s.scheduleInvoice(c.invoiceId,c.consentId,c.revision):s.recordOutcome(c.scheduleId,c.outcome));
+      c.action==="schedule"?s.scheduleInvoice(c.invoiceId,c.consentId,c.revision):c.action==="notice"?s.recordNotice(c.scheduleId,c.kind,c.revision):c.action==="reviewFailure"?s.reviewFailure(c.scheduleId,c.revision):s.recordOutcome(c.scheduleId,c.outcome));
     if(outcome==="DENIED")return response({error:"Sandbox autopay access denied"},403);
     if(outcome==="INVALID")return response({error:"Invalid rehearsal action"},400);
     if(outcome!=="RECORDED")return response({error:"Review refreshed consent or invoice state before retrying",outcome},409);

@@ -5,8 +5,8 @@ import {SandboxAutopayPanel} from "./sandbox-autopay-workbench";
 import type {SandboxAutopayPage} from "@/lib/billing/stripe-sandbox-autopay-postgres";
 const id="b11d8713-5f75-4d98-a510-01b0d0547974",actor="b11d8713-5f75-4d98-a510-01b0d0547975",at="2026-12-26T12:00:00.000Z";
 const consent={id,previousId:null,actorUserId:actor,action:"ACCEPTED" as const,createdAt:at,mandateActorId:actor,mandateAt:at};
-const row={invoiceId:id,invoiceNumber:"TS-100",dueAt:at,amountCents:1200,revision:"a".repeat(64),schedule:null,status:"AVAILABLE",canSchedule:true,canCancel:false,canRehearse:false};
-const data:SandboxAutopayPage={mode:"SANDBOX",consent,mandateActive:true,permissions:{consent:true,mandate:false,schedule:true,rehearse:false},canApproveMandate:false,rows:[row],offset:0,hasMore:false,consentHistory:[consent],historyOffset:0,historyHasMore:false};
+const row={notice:null,failure:null,invoiceId:id,invoiceNumber:"TS-100",dueAt:at,amountCents:1200,revision:"a".repeat(64),schedule:null,status:"AVAILABLE",canSchedule:true,canCancel:false,canRehearse:false};
+const data:SandboxAutopayPage={mode:"SANDBOX",consent,mandateActive:true,permissions:{consent:true,mandate:false,schedule:true,rehearse:false,notice:false,followup:false},canApproveMandate:false,rows:[row],offset:0,hasMore:false,consentHistory:[consent],historyOffset:0,historyHasMore:false};
 beforeEach(()=>vi.stubGlobal("React",React));afterEach(()=>vi.unstubAllGlobals());
 function render(value:SandboxAutopayPage){return renderToStaticMarkup(<SandboxAutopayPanel data={value} busy={false} onAction={()=>{}} onConsent={()=>{}} onPage={()=>{}} onHistory={()=>{}}/>);}
 it("displays server-derived amounts and requires attestation before scheduling or revoking",()=>{

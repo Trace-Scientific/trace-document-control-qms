@@ -2,7 +2,7 @@
 import { useEffect,useRef,useState,type FormEvent } from "react";
 import Link from "next/link";
 import {SandboxAutopayWorkbench} from "./sandbox-autopay-workbench";
-import type { WorkbenchPageData,WorkbenchDetailData,WorkbenchHistoryData,WorkbenchSettlementData,WorkbenchSettlementHistoryData,WorkbenchLedgerData,WorkbenchLedgerHistoryData,WorkbenchRecoveryData,WorkbenchRecoveryHistoryData,WorkbenchRetryData,WorkbenchRetryHistoryData,WorkbenchReconciliationData,WorkbenchReconciliationHistoryData } from "@/lib/billing/stripe-sandbox-workbench";
+import type { WorkbenchPageData,WorkbenchDetailData,WorkbenchHistoryData,WorkbenchSettlementData,WorkbenchSettlementHistoryData,WorkbenchLedgerData,WorkbenchLedgerHistoryData,WorkbenchRecoveryData,WorkbenchRecoveryHistoryData,WorkbenchRetryData,WorkbenchRetryHistoryData,WorkbenchReconciliationData,WorkbenchReconciliationHistoryData,WorkbenchCommercialHandoffData } from "@/lib/billing/stripe-sandbox-workbench";
 import { workbenchFollowUpReasons,workbenchReviewReasons,workbenchRevokeReasons,type WorkbenchCommand,type workbenchHistoryKinds } from "@/lib/billing/stripe-sandbox-workbench-input";
 
 type HistoryKind=typeof workbenchHistoryKinds[number];
@@ -282,6 +282,24 @@ function CaseReconciliation({detail,busy,refresh,onAction}:{detail:WorkbenchDeta
     </>}
   </section>;
 }
+export function CommercialHandoffPreview({data}:{data:WorkbenchCommercialHandoffData}){
+  return <>
+    <h2>Commercial settlement projection</h2>
+    <p>Development what-if only. No actual payment entry, accounting export, refund or credit is created.</p>
+    {data.kind==="HELD"?<p role="status">Review required: {label(data.reason)}.</p>:<>
+      <dl className="sandbox-workbench-metrics">
+        <div><dt>Current commercial balance (unchanged)</dt><dd>{money(data.commercialBalanceCents,data.currency)}</dd></div>
+        <div><dt>Hypothetical capture</dt><dd>{money(data.projectedPaymentCents,data.currency)}</dd></div>
+        <div><dt>Hypothetical balance</dt><dd>{money(data.hypotheticalBalanceCents,data.currency)}</dd></div>
+      </dl>
+      <p role="status">Projection only; live payment execution is disabled.</p>
+    </>}
+  </>;
+}
+function CaseCommercialHandoff({detail,refresh}:{detail:WorkbenchDetailData;refresh:number}){
+  const result=useWorkbenchData<WorkbenchCommercialHandoffData>(new URLSearchParams({view:"commercialHandoff",requestId:detail.requestId}).toString(),refresh);
+  return <section>{result.error?<p role="alert">{result.error}</p>:!result.data?<p role="status">Loading commercial settlement projection…</p>:<CommercialHandoffPreview data={result.data}/>}</section>;
+}
 export function RecoveryReadiness({data,busy,onAction}:{data:WorkbenchRecoveryData;busy:boolean;onAction:(c:CommandDraft)=>void}){
   const [attested,setAttested]=useState(false);
   return <>
@@ -375,7 +393,7 @@ export function SandboxPaymentWorkbench(){
     {!selected&&<button type="button" disabled={busy} onClick={()=>setAutopaySelected(v=>!v)}>{autopaySelected?"Back to payment queue":"Open autopay rehearsal"}</button>}
     {notice&&<p role="status">{notice}</p>}{error&&<p role="alert">{error}</p>}
     {autopaySelected&&!selected?<SandboxAutopayWorkbench/>:selected&&recoverySelected?<RecoveryCase key={selected} requestId={selected} busy={busy} refresh={refresh} onAction={action}/>:result.error?<p role="alert">{result.error}</p>:!result.data?<p role="status">Loading sandbox workbench…</p>:selected&&details.data?
-      <div key={selected}><SandboxWorkbenchCase detail={details.data} busy={busy} onAction={action}/><CaseSettlement detail={details.data} busy={busy} refresh={refresh} onAction={action}/><CaseLedger detail={details.data} busy={busy} refresh={refresh} onAction={action}/><CaseReconciliation detail={details.data} busy={busy} refresh={refresh} onAction={action}/><CaseHistory detail={details.data} busy={busy} refresh={refresh} onAction={action}/></div>
+      <div key={selected}><SandboxWorkbenchCase detail={details.data} busy={busy} onAction={action}/><CaseSettlement detail={details.data} busy={busy} refresh={refresh} onAction={action}/><CaseLedger detail={details.data} busy={busy} refresh={refresh} onAction={action}/><CaseReconciliation detail={details.data} busy={busy} refresh={refresh} onAction={action}/><CaseCommercialHandoff detail={details.data} refresh={refresh}/><CaseHistory detail={details.data} busy={busy} refresh={refresh} onAction={action}/></div>
       :listing.data&&<SandboxWorkbenchList data={listing.data} busy={busy} onSelect={select} onPage={setOffset}/>}
   </div>;
 }

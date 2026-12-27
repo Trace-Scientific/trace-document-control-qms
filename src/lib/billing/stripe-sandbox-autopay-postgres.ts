@@ -2,19 +2,22 @@ import type {Prisma,PrismaClient} from "@prisma/client";
 import {z} from "zod";
 import {paymentUuid} from "./hosted-payment-connection";
 import type {HostedCheckoutScope} from "./hosted-payment-checkout";
-import {hostedSandboxTransactionOptions,lockHostedSandboxScope,lockHostedSandboxInvoiceSnapshot} from "./hosted-payment-postgres-checkout";
+import {hostedSandboxDigest,hostedSandboxTransactionOptions,lockHostedSandboxScope,lockHostedSandboxInvoiceSnapshot} from "./hosted-payment-postgres-checkout";
 import {lockFinancialActor} from "./stripe-sandbox-acceptance-postgres";
 import {lockStripeFinancialMerchant} from "./stripe-sandbox-financial-lock";
+import {classifySandboxAutopayNotice,sandboxNoticeKind,sandboxNoticeText,type SandboxNoticeKind} from "./stripe-sandbox-autopay-notice";
 import {stripeFinancialWebhookPolicy} from "./stripe-sandbox-financial-webhook";
 
 type Tx=Prisma.TransactionClient;
 type Consent={id:string;previousId:string|null;actorUserId:string;action:"ACCEPTED"|"REVOKED";createdAt:Date;mandateActorId:string|null;mandateAt:Date|null};
 type Schedule={id:string;consentId:string;actorUserId:string;invoiceId:string;invoiceRevision:string;amountCents:number;currency:string;dueAt:Date;createdAt:Date;outcome:Outcome|null;outcomeActorId:string|null;outcomeAt:Date|null};
+type Notice={kind:SandboxNoticeKind;actorUserId:string;revisionSha256:string;createdAt:Date};
+type FailureFollowup={actorUserId:string;invoiceState:"UNCHANGED_BALANCE"|"INVOICE_CHANGED_OR_HELD";revisionSha256:string;createdAt:Date};
 type Invoice={id:string;number:string;dueAt:Date|null};
 const outcomeSchema=z.enum(["SIMULATED_SUCCESS","FAILED_MANUAL_FALLBACK","CANCELLED"]);
 type Outcome=z.infer<typeof outcomeSchema>;
 const sha=z.string().regex(/^[0-9a-f]{64}$/);
-const grants={consent:"billing.sandbox.autopay.consent",mandate:"billing.sandbox.autopay.mandate",schedule:"billing.sandbox.autopay.schedule",rehearse:"billing.sandbox.autopay.rehearse"} as const;
+const grants={consent:"billing.sandbox.autopay.consent",mandate:"billing.sandbox.autopay.mandate",schedule:"billing.sandbox.autopay.schedule",rehearse:"billing.sandbox.autopay.rehearse",notice:"billing.sandbox.autopay.notice",followup:"billing.sandbox.autopay.followup"} as const;
 const showConsent=(c:Consent)=>({...c,createdAt:c.createdAt.toISOString(),mandateAt:c.mandateAt?.toISOString()??null});
 const showSchedule=(s:Schedule)=>({...s,dueAt:s.dueAt.toISOString(),createdAt:s.createdAt.toISOString(),outcomeAt:s.outcomeAt?.toISOString()??null});
 
@@ -61,6 +64,20 @@ export function createPostgresStripeSandboxAutopayStore(client:PrismaClient,conf
   }
   function independent(s:Schedule,c:Consent|undefined){return !!c&&![s.actorUserId,c.actorUserId,c.mandateActorId].includes(scope.userId);}
   async function now(tx:Tx){const [r]=await tx.$queryRaw<{now:Date}[]>`SELECT clock_timestamp() AS "now"`;return r.now;}
+  async function noticeContext(tx:Tx,s:Schedule,c:Consent|undefined,snapshot:Awaited<ReturnType<typeof invoiceSnapshot>>,mandateActive:boolean,at:Date){
+    const kind=classifySandboxAutopayNotice({dueAt:s.dueAt,now:at,invoiceCurrent:matches(s,snapshot),mandateCurrent:mandateActive&&c?.id===s.consentId,outcome:s.outcome});
+    const revision=kind?hostedSandboxDigest(JSON.stringify(["SANDBOX_NOTICE_V1",s.id,kind,s.invoiceRevision,s.outcome,s.outcomeAt?.toISOString()??null,s.consentId])):null;
+    const history=await tx.$queryRaw<Notice[]>`SELECT "kind","actorUserId","revisionSha256","createdAt" FROM "StripeSandboxAutopayNotice" WHERE "scheduleId"=${s.id}::uuid ORDER BY "createdAt" DESC,"kind"`;
+    return {kind,revision,history:history.map(r=>({...r,createdAt:r.createdAt.toISOString()})),recorded:!!kind&&history.some(r=>r.kind===kind)};
+  }
+  async function failureContext(tx:Tx,s:Schedule,snapshot:Awaited<ReturnType<typeof invoiceSnapshot>>){
+    if(s.outcome!=="FAILED_MANUAL_FALLBACK")return null;
+    const invoiceState=matches(s,snapshot)?"UNCHANGED_BALANCE" as const:"INVOICE_CHANGED_OR_HELD" as const;
+    const revision=hostedSandboxDigest(JSON.stringify(["sandbox-failure-followup-v1",s.id,s.outcomeAt?.toISOString(),invoiceState,snapshot?.revision??null]));
+    const [prior]=await tx.$queryRaw<FailureFollowup[]>`SELECT "actorUserId","invoiceState","revisionSha256","createdAt" FROM "StripeSandboxAutopayFailureFollowup" WHERE "scheduleId"=${s.id}::uuid`;
+    return {invoiceState,revision,prior:prior?{...prior,createdAt:prior.createdAt.toISOString()}:null,
+      independent:scope.userId!==s.actorUserId&&scope.userId!==s.outcomeActorId};
+  }
   return {
     async page(offset=0,historyOffset=0){
       if(![offset,historyOffset].every(n=>Number.isInteger(n)&&n>=0&&n<=10000))return null;
@@ -68,7 +85,7 @@ export function createPostgresStripeSandboxAutopayStore(client:PrismaClient,conf
         const org=await access(tx);if(!org)return null;
         const [c]=await consent(tx,org),history=await consent(tx,org,historyOffset,11);
         const mandateActive=await currentMandate(tx,org,c);
-        const permissions={consent:await lockFinancialActor(tx,org,scope.userId,grants.consent),mandate:await lockFinancialActor(tx,org,scope.userId,grants.mandate),schedule:await lockFinancialActor(tx,org,scope.userId,grants.schedule),rehearse:await lockFinancialActor(tx,org,scope.userId,grants.rehearse)};
+        const permissions={consent:await lockFinancialActor(tx,org,scope.userId,grants.consent),mandate:await lockFinancialActor(tx,org,scope.userId,grants.mandate),schedule:await lockFinancialActor(tx,org,scope.userId,grants.schedule),rehearse:await lockFinancialActor(tx,org,scope.userId,grants.rehearse),notice:await lockFinancialActor(tx,org,scope.userId,grants.notice),followup:await lockFinancialActor(tx,org,scope.userId,grants.followup)};
         const invoices=await tx.$queryRaw<Invoice[]>`
           SELECT i."id",i."invoiceNumber"::text AS "number",i."dueAt"
           FROM "CommercialInvoice" i WHERE i."customerAccountId"=${scope.customerAccountId}::uuid AND
@@ -82,7 +99,10 @@ export function createPostgresStripeSandboxAutopayStore(client:PrismaClient,conf
           const s=await schedule(tx,org,i.id,true),snapshot=await invoiceSnapshot(tx,i.id);
           const status=s?.outcome??(s?(!mandateActive||c?.id!==s.consentId?"CONSENT_OR_MANDATE_HELD":!matches(s,snapshot)?"INVOICE_OR_CHECKOUT_HELD":s.dueAt>at?"SCHEDULED":"DUE"):
             !snapshot?"INVOICE_OR_CHECKOUT_HELD":!mandateActive?"CONSENT_OR_MANDATE_HELD":"AVAILABLE");
-          rows.push({invoiceId:i.id,invoiceNumber:i.number,dueAt:s?.dueAt.toISOString()??i.dueAt?.toISOString()??null,amountCents:s?.amountCents??snapshot?.amountCents??null,
+          const notice=s?await noticeContext(tx,s,c,snapshot,mandateActive,at):null;
+          const failure=s?await failureContext(tx,s,snapshot):null;
+          rows.push({notice:notice&&s?{...notice,text:notice.kind?sandboxNoticeText(notice.kind,i.number,s.amountCents,s.dueAt):null,canRecord:!!notice.kind&&!notice.recorded&&permissions.notice}:null,
+            failure:failure?{...failure,canReview:!failure.prior&&permissions.followup&&failure.independent}:null,invoiceId:i.id,invoiceNumber:i.number,dueAt:s?.dueAt.toISOString()??i.dueAt?.toISOString()??null,amountCents:s?.amountCents??snapshot?.amountCents??null,
             revision:snapshot?.revision??null,schedule:s?showSchedule(s):null,status,canSchedule:status==="AVAILABLE"&&permissions.schedule,
             canCancel:!!s&&!s.outcome&&permissions.schedule,canRehearse:status==="DUE"&&!!s&&permissions.rehearse&&independent(s,c)});
         }
@@ -133,6 +153,36 @@ export function createPostgresStripeSandboxAutopayStore(client:PrismaClient,conf
         await tx.$executeRaw`INSERT INTO "StripeSandboxAutopaySchedule" ("consentId","providerAccountId","customerAccountId","organizationId","actorUserId","invoiceId","invoiceRevision","amountCents","currency","dueAt")
           SELECT ${c.id}::uuid,${policy.providerAccountId},${scope.customerAccountId}::uuid,${org}::uuid,${scope.userId}::uuid,i."id",${invoice.revision},${invoice.amountCents},i."currency",i."dueAt"
           FROM "CommercialInvoice" i WHERE i."id"=${id.data}::uuid AND i."customerAccountId"=${scope.customerAccountId}::uuid`;
+        return "RECORDED" as const;
+      });
+    },
+    async recordNotice(scheduleValue:string,kindValue:SandboxNoticeKind,revisionValue:string){
+      const id=paymentUuid.safeParse(scheduleValue),kind=sandboxNoticeKind.safeParse(kindValue),rev=sha.safeParse(revisionValue);if(!id.success||!kind.success||!rev.success)return "INVALID" as const;
+      return transaction(async tx=>{
+        const org=await access(tx,grants.notice);if(!org)return "DENIED" as const;
+        const s=await schedule(tx,org,id.data);if(!s)return "DENIED" as const;
+        const [c]=await consent(tx,org);
+        const current=await noticeContext(tx,s,c,await invoiceSnapshot(tx,s.invoiceId),await currentMandate(tx,org,c),await now(tx));
+        if(!current.kind)return "HELD" as const;
+        if(current.kind!==kind.data||current.revision!==rev.data)return "STALE" as const;
+        const existing=current.history.find(r=>r.kind===kind.data);
+        if(existing)return existing.actorUserId===scope.userId&&existing.revisionSha256===rev.data?"RECORDED" as const:"CONFLICT" as const;
+        await tx.$executeRaw`INSERT INTO "StripeSandboxAutopayNotice" ("scheduleId","organizationId","kind","actorUserId","revisionSha256","templateVersion")
+          VALUES (${s.id}::uuid,${org}::uuid,${kind.data},${scope.userId}::uuid,${rev.data},'SANDBOX_NOTICE_V1')`;
+        return "RECORDED" as const;
+      });
+    },
+    async reviewFailure(scheduleValue:string,revisionValue:string){
+      const id=paymentUuid.safeParse(scheduleValue),rev=sha.safeParse(revisionValue);if(!id.success||!rev.success)return "INVALID" as const;
+      return transaction(async tx=>{
+        const org=await access(tx,grants.followup);if(!org)return "DENIED" as const;
+        const s=await schedule(tx,org,id.data);if(!s)return "DENIED" as const;
+        const f=await failureContext(tx,s,await invoiceSnapshot(tx,s.invoiceId));
+        if(!f)return "NOT_REQUIRED" as const;
+        if(!f.independent)return "DENIED" as const;
+        if(f.prior)return f.prior.actorUserId===scope.userId&&f.prior.revisionSha256===rev.data?"RECORDED" as const:"CONFLICT" as const;
+        if(f.revision!==rev.data)return "STALE" as const;
+        await tx.$executeRaw`INSERT INTO "StripeSandboxAutopayFailureFollowup" ("scheduleId","organizationId","actorUserId","invoiceState","revisionSha256") VALUES (${s.id}::uuid,${org}::uuid,${scope.userId}::uuid,${f.invoiceState},${rev.data})`;
         return "RECORDED" as const;
       });
     },

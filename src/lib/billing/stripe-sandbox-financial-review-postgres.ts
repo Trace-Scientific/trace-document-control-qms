@@ -14,6 +14,7 @@ import { assessStripeFinancialReview, financialReviewMaxReceipts, type Financial
 
 import { assessCheckoutProof, planSettlementRehearsal, rehearsalEffects, type CheckoutProofRow, type RehearsalTotals } from "./stripe-sandbox-settlement-rehearsal";
 
+import {planSandboxCommercialHandoff} from "./stripe-sandbox-commercial-handoff";
 import { planSandboxLedgerPosting } from "./stripe-sandbox-ledger";
 
 type Tx=Prisma.TransactionClient;
@@ -257,6 +258,23 @@ export function createPostgresStripeFinancialReviewStore(client:PrismaClient,con
       canApprove:await hasGrant(tx,org,scope.userId,approveGrant)};
   }
   return {
+    async commercialHandoffPreview(requestValue:string){
+      const id=paymentUuid.safeParse(requestValue);if(!id.success)return null;
+      return transaction(async tx=>{
+        const found=await load(tx,id.data);if(!found||!await lockFinancialActor(tx,found.row.organizationId,scope.userId))return null;
+        const c=await reconciliationContext(tx,found);
+        const held=(reason:string)=>({mode:"SANDBOX" as const,executable:false as const,commercialLedgerChanged:false as const,currency:found.row.currency,kind:"HELD" as const,reason});
+        if(c.kind==="HELD")return held(c.reason);
+        if(c.kind!=="CLOSED"||!c.historical||!c.ledger)return held("CURRENT_RECONCILIATION_REQUIRED");
+        if(!await lockFinancialActor(tx,found.row.organizationId,c.historical.actorUserId,reconciliationGrant))return held("RECONCILIATION_GRANT_CHANGED");
+        // Reuse the conservative existing ledger/accounting conflict classifier.
+        // Only a cleared invoice is eligible for a capture-only what-if. Never
+        // expose the sync job, external identifiers or a commercial write token.
+        const [accounting]=await tx.$queryRaw<{disposition:string}[]>`SELECT commercial_invoice_void_disposition(${found.row.invoiceId}::uuid) AS "disposition"`;
+        return planSandboxCommercialHandoff({currency:found.row.currency,remainingCents:c.commercialBalanceCents,capturedCents:c.ledger.capturedCents,refundedCents:c.ledger.refundedCents,
+          disputedLossCents:c.ledger.disputedLossCents,netCents:c.ledger.netCents,accountingClear:accounting?.disposition==="AVAILABLE"});
+      });
+    },
     async reconciliationPreview(requestValue:string){
       const id=paymentUuid.safeParse(requestValue);if(!id.success)return null;
       return transaction(async tx=>{

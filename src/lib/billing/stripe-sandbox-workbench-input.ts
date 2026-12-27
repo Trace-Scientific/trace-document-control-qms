@@ -8,6 +8,7 @@ export const workbenchQuery=z.discriminatedUnion("view",[
   z.object({view:z.literal("detail"),requestId:paymentUuid}).strict(),
   z.object({view:z.literal("settlement"),requestId:paymentUuid}).strict(),
   z.object({view:z.literal("settlementHistory"),requestId:paymentUuid,offset}).strict(),
+  z.object({view:z.literal("commercialHandoff"),requestId:paymentUuid}).strict(),
   z.object({view:z.literal("reconciliation"),requestId:paymentUuid}).strict(),
   z.object({view:z.literal("reconciliationHistory"),requestId:paymentUuid,offset}).strict(),
   z.object({view:z.literal("ledger"),requestId:paymentUuid}).strict(),

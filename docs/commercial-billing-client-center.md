@@ -259,3 +259,29 @@ send notifications, or edit commercial invoices, payments, credits, or
 `ClientPaymentPreference`. The ordinary provider stays disabled and real
 autopay remains unavailable. External test-mode mandate/charge acceptance and
 commercial settlement execution are separate, unauthorized tasks.
+
+### No-delivery notifications, failed-rehearsal follow-up and commercial handoff
+
+The restricted sandbox workbench offers fixed notification previews for a
+current rehearsal within seven UTC days of due time, when due, and after a
+simulated failure, success or cancellation. Each preview explicitly states
+**NOT SENT / NO CHARGE**. A separately granted reviewer may record an immutable
+preview once per schedule and notification kind. Changed invoices or revoked
+mandates hold current reminder previews; prior records remain historical.
+There is no recipient lookup, delivery queue, sender, message transport or
+automatic retry.
+
+A failed rehearsal can be acknowledged by an independently granted reviewer
+who was neither the schedule creator nor the outcome recorder. The
+acknowledgment carries the reviewed invoice state and revision; changed or
+reserved invoices are identified for manual review. It is historical evidence
+of review, not an instruction to collect money or confirmation of settlement.
+
+The financial evidence workbench also provides a read-only commercial handoff
+projection. It requires an exact current independent reconciliation closeout
+and a still-authorized closeout reviewer. Only a full capture with unchanged
+invoice balance, no prior payment or credit history and no accounting export
+conflict is projected. Refund or dispute corrections are held for separate
+accounting review. The preview cannot apply a commercial payment, generate an
+actual receipt, reverse an accounting entry, synchronize an external ledger or
+activate online payments or autopay. All new grants are unassigned by default.
