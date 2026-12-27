@@ -25,7 +25,11 @@ export async function GET(request:NextRequest){
   const query=autopayQuery.safeParse(Object.fromEntries(params));if(!query.success)return response({error:"Invalid query"},400);
   try{
     const s=await store(request),q=query.data;
-    const data=await (q.invoiceId||q.filter?s.page(q.offset,q.historyOffset,{invoiceId:q.invoiceId,filter:q.filter}):s.page(q.offset,q.historyOffset));
+    const data=await (q.format?s.page(q.offset,q.historyOffset,{invoiceId:q.invoiceId,filter:q.filter,exportRequested:true}):q.invoiceId||q.filter?s.page(q.offset,q.historyOffset,{invoiceId:q.invoiceId,filter:q.filter}):s.page(q.offset,q.historyOffset));
+    if(q.format){
+      if(typeof data?.exportCsv!=="string")return response({error:"Sandbox autopay access denied"},403);
+      return new NextResponse(data.exportCsv,{headers:{...headers,"Content-Type":"text/csv; charset=utf-8","Content-Disposition":`attachment; filename="trace-qms-sandbox-autopay-offset-${q.offset}.csv"`,"X-Content-Type-Options":"nosniff"}});
+    }
     return data?response({data}):response({error:"Sandbox autopay access denied"},403);
   }catch(error){return failure(error);}
 }

@@ -30,6 +30,8 @@ In Financial history, select Invoices, Payments, or Credits. Search by invoice n
 
 In Statements, select a period to see opening, closing, and running balances by currency. A reversal appears on its own effective date and does not change the original transaction. Document links open current receipts and memos, while the statement uses its selected period. Choose Full statement CSV to download all transactions in the period, up to 10,000. Shorten the period for larger exports.
 
+After previewing a statement, open Review commercial ledger reconciliation to inspect signed period movements, subsequent activity and invoice-level differences by currency. Export reconciliation CSV downloads the complete report at the current observation time. A historical statement uses currently recorded effective dates; this internal consistency report does not confirm external settlement.
+
 Subscription shows the current package, licensed modules, user capacity, and renewal or next billing dates when available.
 
 Online payments and autopay remain unavailable in this development checkpoint. Only commercial invoice, payment and credit records determine your actual balance; synthetic sandbox previews are not payment receipts.`,

@@ -7,6 +7,7 @@ import {lockFinancialActor} from "./stripe-sandbox-acceptance-postgres";
 import {lockStripeFinancialMerchant} from "./stripe-sandbox-financial-lock";
 import {classifySandboxAutopayNotice,sandboxNoticeKind,sandboxNoticeText,type SandboxNoticeKind} from "./stripe-sandbox-autopay-notice";
 import {autopayQueueFilter,type AutopayQueueFilter} from "./stripe-sandbox-autopay-input";
+import {formatSandboxAutopayQueue} from "./sandbox-queue-export";
 import {stripeFinancialWebhookPolicy} from "./stripe-sandbox-financial-webhook";
 
 type Tx=Prisma.TransactionClient;
@@ -91,7 +92,7 @@ export function createPostgresStripeSandboxAutopayStore(client:PrismaClient,conf
       independent:scope.userId!==s.actorUserId&&scope.userId!==s.outcomeActorId};
   }
   return {
-    async page(offset=0,historyOffset=0,options:{invoiceId?:string;filter?:AutopayQueueFilter}={}){
+    async page(offset=0,historyOffset=0,options:{invoiceId?:string;filter?:AutopayQueueFilter;exportRequested?:boolean}={}){
       const filter=options.filter??"all",invoiceId=options.invoiceId??null;
       if(![offset,historyOffset].every(n=>Number.isInteger(n)&&n>=0&&n<=10000)||!autopayQueueFilter.safeParse(filter).success||invoiceId!==null&&!paymentUuid.safeParse(invoiceId).success)return null;
       return transaction(async tx=>{
@@ -123,8 +124,16 @@ export function createPostgresStripeSandboxAutopayStore(client:PrismaClient,conf
             revision:snapshot?.revision??null,schedule:s?showSchedule(s):null,status,canSchedule:status==="AVAILABLE"&&permissions.schedule,
             canCancel:!!s&&!s.outcome&&permissions.schedule,canRehearse:status==="DUE"&&!!s&&permissions.rehearse&&independent(s,c)});
         }
-        return {mode:"SANDBOX" as const,consent:c?showConsent(c):null,mandateActive,permissions,canApproveMandate:!!c&&c.action==="ACCEPTED"&&!c.mandateActorId&&c.actorUserId!==scope.userId&&permissions.mandate&&await lockFinancialActor(tx,org,c.actorUserId,grants.consent),
+        const page={mode:"SANDBOX" as const,consent:c?showConsent(c):null,mandateActive,permissions,canApproveMandate:!!c&&c.action==="ACCEPTED"&&!c.mandateActorId&&c.actorUserId!==scope.userId&&permissions.mandate&&await lockFinancialActor(tx,org,c.actorUserId,grants.consent),
           rows,offset,hasMore:invoices.length>10,consentHistory:history.slice(0,10).map(showConsent),historyOffset,historyHasMore:history.length>10};
+        let exportCsv:string|undefined;
+        if(options.exportRequested){
+          const observedAt=at.toISOString();
+          exportCsv=formatSandboxAutopayQueue(page,observedAt,filter,options.invoiceId);
+          await tx.auditEvent.create({data:{organizationId:org,actorUserId:scope.userId,action:"BILLING_SANDBOX_QUEUE_EXPORTED_CSV",entityType:"CustomerAccount",entityId:scope.customerAccountId,
+            metadata:{mode:"SANDBOX",queue:"autopay",filter,offset,invoiceId,rowCount:page.rows.length,hasMore:page.hasMore,observedAt,sha256:hostedSandboxDigest(exportCsv)}}});
+        }
+        return {...page,...(exportCsv===undefined?{}:{exportCsv})};
       });
     },
     async recordConsent(idValue:string,previousValue:string|null,action:"ACCEPTED"|"REVOKED"){

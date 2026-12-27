@@ -425,6 +425,6 @@ export function SandboxPaymentWorkbench({initialInvoiceId,initialAutopay=false}:
         {caseSection==="handoff"&&<CaseCommercialHandoff detail={details.data} refresh={refresh}/>}
         {caseSection==="history"&&<CaseHistory detail={details.data} busy={busy} refresh={refresh} onAction={action}/>}
       </div>
-      :listing.data&&<SandboxWorkbenchList data={listing.data} busy={busy} onSelect={select} onPage={setOffset} operations/>}
+      :listing.data&&<><p><a href={endpoint+"?"+new URLSearchParams({view:"operationsExport",offset:String(offset),...(invoiceId?{invoiceId}:{})})}>Export current sandbox payment page CSV</a> (synthetic, recalculated at download)</p><SandboxWorkbenchList data={listing.data} busy={busy} onSelect={select} onPage={setOffset} operations/></>}
   </div>;
 }

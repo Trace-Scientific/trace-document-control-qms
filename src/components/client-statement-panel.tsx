@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { getStatementPeriodDates, statementPeriodOptions, type StatementPeriod } from "@/lib/billing/client-statement-period";
+import { BillingReconciliationPanel } from "./billing-reconciliation-panel";
 import type { getClientBillingStatement } from "@/lib/billing/client-statement";
 
 type StatementResult = Awaited<ReturnType<typeof getClientBillingStatement>>;
@@ -47,6 +48,7 @@ export function ClientStatementPanel({ currencies, onOpenInvoice, onOpenPeriodIn
   const [request, setRequest] = useState<StatementRequest | null>(null);
   const [response, setResponse] = useState<StatementResponse | null>(null);
   const [dateError, setDateError] = useState("");
+  const [reconciliationOpen,setReconciliationOpen] = useState(false);
   const resultHeading = useRef<HTMLHeadingElement>(null);
   const focusResult = useRef(false);
   const currentResponse = response?.request === request ? response : null;
@@ -221,6 +223,11 @@ export function ClientStatementPanel({ currencies, onOpenInvoice, onOpenPeriodIn
       </nav>}
       {statement.hasMore && statement.page === 100 && <p>Select a shorter date range to view the remaining transactions.</p>}
     </>}
+    {statement && settled && <details className="workspace-disclosure" open={reconciliationOpen} onToggle={e=>setReconciliationOpen(e.currentTarget.open)}>
+      <summary>Review commercial ledger reconciliation</summary>
+      <div className="workspace-disclosure-content">{reconciliationOpen&&<BillingReconciliationPanel
+        key={statement.start+":"+statement.end+":"+statement.currency} period={statement} customerAccountId={customerAccountId} onOpenInvoice={onOpenInvoice} revision={statement.generatedAt+":"+ledgerRevision}/>}</div>
+    </details>}
     {downloadable && <details className="workspace-disclosure">
         <summary>Download statement{!statement && ` · ${downloadable.start} to ${downloadable.end} (UTC)`}{downloadable.currency && ` · ${downloadable.currency}`}</summary>
         <div className="workspace-disclosure-content">

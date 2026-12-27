@@ -108,6 +108,6 @@ export function SandboxAutopayWorkbench({invoiceId,onBusyChange}:{invoiceId?:str
   return <div>
     <div className="sandbox-workbench-heading"><label>Invoice queue <select disabled={busy} value={filter} onChange={e=>{setFilter(e.target.value as AutopayQueueFilter);setOffset(0);}}><option value="all">All eligible and historical invoices</option><option value="scheduled">Unresolved scheduled rehearsals</option><option value="failed">Failed rehearsals</option></select></label><button type="button" disabled={busy} onClick={()=>setRefresh(n=>n+1)}>Refresh autopay rehearsal</button></div>
     {notice&&<p role="status">{notice}</p>}{error&&<p role="alert">{error}</p>}
-    {result.key!==key?<p role="status">Loading autopay rehearsal…</p>:result.error?<p role="alert">{result.error}</p>:result.data?<SandboxAutopayPanel key={key} data={result.data} busy={busy} onAction={action} onConsent={consent} onPage={setOffset} onHistory={setHistoryOffset}/>:null}
+    {result.key!==key?<p role="status">Loading autopay rehearsal…</p>:result.error?<p role="alert">{result.error}</p>:result.data?<>{!busy&&<p><a href={endpoint+"?"+new URLSearchParams({offset:String(offset),filter,format:"csv",...(invoiceId?{invoiceId}:{})})}>Export current sandbox autopay page CSV</a> (synthetic, recalculated at download)</p>}<SandboxAutopayPanel key={key} data={result.data} busy={busy} onAction={action} onConsent={consent} onPage={setOffset} onHistory={setHistoryOffset}/></>:null}
   </div>;
 }

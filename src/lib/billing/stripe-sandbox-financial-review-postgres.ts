@@ -15,6 +15,7 @@ import { assessStripeFinancialReview, financialReviewMaxReceipts, type Financial
 import { assessCheckoutProof, planSettlementRehearsal, rehearsalEffects, type CheckoutProofRow, type RehearsalTotals } from "./stripe-sandbox-settlement-rehearsal";
 
 import {planSandboxCommercialHandoff} from "./stripe-sandbox-commercial-handoff";
+import {formatSandboxPaymentQueue} from "./sandbox-queue-export";
 import { planSandboxLedgerPosting } from "./stripe-sandbox-ledger";
 
 type Tx=Prisma.TransactionClient;
@@ -425,7 +426,7 @@ export function createPostgresStripeFinancialReviewStore(client:PrismaClient,con
     async workbenchAccess(){
       return transaction(async tx=>{const a=await access(tx);return a?{actorUserId:a.actorUserId,canAuthorize:a.canAuthorize,canAssign:a.canAssign,canApprove:a.canApprove}:null;});
     },
-    async workbenchPage(offset=0,invoiceId?:string,includeReconciliation=false){
+    async workbenchPage(offset=0,invoiceId?:string,includeReconciliation=false,exportRequested=false){
       if(!Number.isInteger(offset)||offset<0||offset>10000||invoiceId!==undefined&&!paymentUuid.safeParse(invoiceId).success)return null;
       return transaction(async tx=>{
         const a=await access(tx);if(!a)return null;
@@ -455,10 +456,19 @@ export function createPostgresStripeFinancialReviewStore(client:PrismaClient,con
           }
           else result.push({...base,hasSession:!!bound,status:retryChildId?(await heldBySandboxRetry(tx,retryChildId)?"RETRY_FENCED" as const:"RETRY_REPLACED" as const):await heldBySandboxRetry(tx,row.requestId)?"RETRY_FENCED" as const:row.hasSession?(bound?"NO_ATTEMPT" as const:"BINDING_UNAVAILABLE" as const):"RECOVERY_REQUIRED" as const,exception:null,reviewDecision:null,observedAt:null});
         }
-        return {rows:result,offset,hasMore:rows.length>10,counts:{
+        const page={rows:result,offset,hasMore:rows.length>10,counts:{
           awaiting:result.filter(r=>r.status==="NO_ATTEMPT"||r.status==="RECOVERY_REQUIRED"||r.status==="BINDING_UNAVAILABLE").length,
           matched:result.filter(r=>r.status==="MATCHED").length,held:result.filter(r=>r.status==="HELD"||r.status==="RETRY_FENCED").length,
           unassigned:result.filter(r=>r.exception?.status==="UNASSIGNED").length,overdue:result.filter(r=>r.exception?.status==="OVERDUE").length}};
+        let exportCsv:string|undefined;
+        if(exportRequested&&includeReconciliation){
+          const [clock]=await tx.$queryRaw<{now:Date}[]>`SELECT clock_timestamp() AS "now"`;
+          const observedAt=clock.now.toISOString();
+          exportCsv=formatSandboxPaymentQueue(page,observedAt,invoiceId);
+          await tx.auditEvent.create({data:{organizationId:a.org,actorUserId:scope.userId,action:"BILLING_SANDBOX_QUEUE_EXPORTED_CSV",entityType:"CustomerAccount",entityId:scope.customerAccountId,
+            metadata:{mode:"SANDBOX",queue:"payments",offset,invoiceId:invoiceId??null,rowCount:page.rows.length,hasMore:page.hasMore,observedAt,sha256:hostedSandboxDigest(exportCsv)}}});
+        }
+        return {...page,...(exportCsv===undefined?{}:{exportCsv})};
       });
     },
     async workbenchDetail(requestValue:string){

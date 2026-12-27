@@ -27,6 +27,8 @@ import { GET as platformAging } from "@/app/api/platform/invoices/aging/route";
 import { GET as overview } from "@/app/api/billing/overview/route";
 import { GET as readPlatformAudit } from "@/app/api/platform/audit/route";
 import { GET as platformActivity } from "@/app/api/platform/customers/[customerAccountId]/billing-activity/route";
+import { GET as clientReconciliation } from "@/app/api/billing/reconciliation/route";
+import { GET as platformReconciliation } from "@/app/api/platform/customers/[customerAccountId]/billing-reconciliation/route";
 import { GET as platformStatement } from "@/app/api/platform/customers/[customerAccountId]/billing-statement/route";
 import { GET as statementPreview } from "@/app/api/billing/statement/route";
 import { GET as listHelpRequests, POST as submitHelpRequest } from "@/app/api/help/support-requests/route";
@@ -1724,6 +1726,50 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     ]));
   });
 
+  it("bridges commercial period movements to current balances, isolates accounts and audits exact reconciliation exports", async () => {
+    const account = await customer();
+    const other = await customer();
+    const {customerAccountId,subscriptionId} = account;
+    const invoice = await service.createDraftInvoice(reviewer,{subscriptionId,periodStartsAt:month(-3),reason});
+    const voided = await service.createDraftInvoice(reviewer,{subscriptionId,periodStartsAt:month(-2),reason});
+    await service.createDraftInvoice(reviewer,{subscriptionId,periodStartsAt:month(-1),reason});
+    const now = new Date();
+    const today=now.toISOString().slice(0,10), before=new Date(Date.parse(today+"T00:00:00.000Z")-60000), yesterday=before.toISOString().slice(0,10);
+    for(const record of [invoice,voided])await service.transitionInvoice(reviewer,{invoiceId:record.id,action:"ISSUE",expectedStatus:"DRAFT",dueAt:new Date(now.getTime()+864000000),reason});
+    await service.transitionInvoice(reviewer,{invoiceId:voided.id,action:"VOID",expectedStatus:"ISSUED",reason});
+    const p=await service.recordInvoicePayment(reviewer,{invoiceId:invoice.id,amountCents:1400,method:"ACH",receivedAt:before,reference:"Synthetic fixture",reason});
+    await service.reverseInvoicePayment(reviewer,{paymentId:p.id,reason});
+    const c=await service.recordInvoiceCredit(reviewer,{invoiceId:invoice.id,amountCents:400,reference:"Synthetic fixture",reason});
+    await service.reverseInvoiceCredit(reviewer,{creditId:c.id,reason});
+    const prior="start="+yesterday+"&end="+yesterday, current="start="+today+"&end="+today;
+    const client=(query=prior,actor:string|undefined=customerAccountId)=>clientReconciliation(req("/api/billing/reconciliation?"+query,actor));
+    const platform=(query=prior,actor="viewer",id=customerAccountId)=>platformReconciliation(req("/api/platform/customers/"+id+"/billing-reconciliation?"+query,actor),{params:Promise.resolve({customerAccountId:id})});
+    const yesterdayReport=await data(await client(),200);
+    expect(yesterdayReport).toMatchObject({basis:"CURRENTLY_RECORDED_EFFECTIVE_UTC",currencies:[{currency:"USD",invoiceCount:"2",openingCents:"0",paymentCents:"-1400",periodChangeCents:"-1400",closingCents:"-1400",laterChangeCents:"51400",eventBalanceCents:"50000",currentBalanceCents:"50000",differenceCents:"0",exceptionCount:"0",absoluteDifferenceCents:"0",periodEventCount:"1",lateRecordedCount:"1"}],exceptions:[]});
+    expect(await data(await platform(),200)).toEqual({...yesterdayReport as object,observedAt:expect.any(String)});
+    expect(await data(await client(current),200)).toMatchObject({currencies:[{openingCents:"-1400",issuedCents:"100000",voidedCents:"-50000",paymentCents:"0",paymentReversalCents:"1400",creditCents:"-400",creditReversalCents:"400",periodChangeCents:"51400",closingCents:"50000",laterChangeCents:"0",currentBalanceCents:"50000"}]});
+    expect(await data(await client(prior+"&currency=EUR"),200)).toMatchObject({currencies:[],exceptions:[]});
+    expect(await data(await client(prior,other.customerAccountId),200)).toMatchObject({currencies:[],exceptions:[]});
+    expect(await data(await platform(prior,"viewer",other.customerAccountId),200)).toMatchObject({currencies:[],exceptions:[]});
+    expect((await client(prior+"&customerAccountId="+other.customerAccountId)).status).toBe(400);
+    expect((await client(prior+"&currency=USD&currency=EUR")).status).toBe(400);
+    expect((await client(prior+"&format=csv&page=1")).status).toBe(400);
+    expect((await clientReconciliation(req("/reconciliation?"+prior))).status).toBe(401);
+    expect((await platform(prior,"customer-viewer")).status).toBe(403);
+    expect((await platform(prior,"viewer",randomUUID())).status).toBe(404);
+    const actor=labActors.get(customerAccountId)!;
+    const labAudits=()=>db.auditEvent.findMany({where:{organizationId:actor.organizationId,action:"BILLING_RECONCILIATION_EXPORTED_CSV"}});
+    const platformAudits=()=>db.$queryRaw<{metadata:Record<string,unknown>}[]>`SELECT "metadata" FROM "PlatformAuditEvent" WHERE "entityId"=${customerAccountId}::uuid AND "action"='billing.reconciliation.exported'`;
+    expect(await labAudits()).toEqual([]);expect(await platformAudits()).toEqual([]);
+    const response=await client(prior+"&currency=USD&format=csv");expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    const csv=await response.text();expect(csv).toContain('"USD","2","0","0","0","-1400"');expect(csv).not.toContain("Synthetic fixture");
+    expect(await labAudits()).toMatchObject([{actorUserId:actor.userId,entityId:customerAccountId,metadata:{currency:"USD",scope:"all",exceptionCount:0,sha256:createHash("sha256").update(csv).digest("hex")}}]);
+    const exportResponse=await platform(prior+"&format=csv");expect(exportResponse.status).toBe(200);
+    const platformCsv=await exportResponse.text();expect(platformCsv).toContain('"Customer","Synthetic lab","Account code","'+customerAccountId+'"');
+    expect(await platformAudits()).toMatchObject([{metadata:{scope:"all",currencyCount:1,exceptionCount:0,sha256:createHash("sha256").update(platformCsv).digest("hex")}}]);
+  });
+
   it("reconciles and audits filtered platform settlement activity for one customer", async () => {
     const account = await customer();
     const other = await customer();
@@ -2905,6 +2951,11 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     ]));
     const otherStatement = await data<{ transactions: unknown[] }>(await statementPreview(req(statementPath, other.customerAccountId)), 200);
     expect(otherStatement.transactions).toEqual([]);
+    const reconciliation = await data(await clientReconciliation(req(statementPath.replace("/statement","/reconciliation"),customerAccountId)),200);
+    expect(reconciliation).toMatchObject({currencies:[
+      {currency:"EUR",currentBalanceCents:"20000",differenceCents:"0",exceptionCount:"0"},
+      {currency:"USD",currentBalanceCents:"50000",differenceCents:"0",exceptionCount:"0"}
+    ],exceptions:[]});
     const euroStatement = await data(await statementPreview(req(statementPath + "&currency=EUR", customerAccountId)), 200);
     expect(euroStatement).toMatchObject({
       currency: "EUR", transactions: [], hasMore: false,

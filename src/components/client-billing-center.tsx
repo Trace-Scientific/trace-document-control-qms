@@ -27,7 +27,7 @@ type CollectionShortcut = typeof collectionShortcuts[number][2];
 const billingHelp: Record<BillingSection, string> = {
  overview: "Select an outstanding balance, past-due amount, or aging range to see the matching invoices.",
  history: "Select an invoice number to see its balance and documents. The CSV includes every row matching the applied filters.",
- statements: "Choose a period to see opening, closing, and running balances. Reversals appear as separate transactions.",
+ statements: "Choose a period to see opening, closing, and running balances. Review commercial ledger reconciliation for signed movements and invoice-level differences. Reversals appear as separate transactions.",
  subscription: "Review your plan, licensed modules, account capacity, and renewal information.",
  settings: "The settings shown here depend on your billing permissions and account configuration.",
 };

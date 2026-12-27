@@ -6,6 +6,7 @@ export const workbenchHistoryKinds=["observations","authorizations","reviews","e
 export const workbenchQuery=z.discriminatedUnion("view",[
   z.object({view:z.literal("list"),offset}).strict(),
   z.object({view:z.literal("operations"),offset,invoiceId:paymentUuid.optional()}).strict(),
+  z.object({view:z.literal("operationsExport"),offset,invoiceId:paymentUuid.optional()}).strict(),
   z.object({view:z.literal("detail"),requestId:paymentUuid}).strict(),
   z.object({view:z.literal("settlement"),requestId:paymentUuid}).strict(),
   z.object({view:z.literal("settlementHistory"),requestId:paymentUuid,offset}).strict(),

@@ -15,7 +15,7 @@ function post(body:unknown,headers:Record<string,string>={origin,"content-type":
 beforeEach(()=>{vi.resetAllMocks();vi.stubEnv("QMS_PUBLIC_ORIGIN",undefined);scope.mockResolvedValue({policy,scope:actor});store.mockReturnValue({page,recordConsent:consent,approveMandate:mandate,scheduleInvoice:schedule,recordOutcome:outcome,recordNotice:notice,reviewFailure:followup});});
 afterEach(()=>vi.unstubAllEnvs());
 it("accepts only bounded private queries using the server-resolved scope",async()=>{
-  for(const query of ["?offset=0&offset=1","?customerAccountId="+id,"?historyOffset=-1","?offset=10001","?filter=live","?invoiceId=invalid","?filter=all&filter=failed"])expect((await GET(new NextRequest(url+query))).status).toBe(400);
+  for(const query of ["?offset=0&offset=1","?customerAccountId="+id,"?historyOffset=-1","?offset=10001","?filter=live","?invoiceId=invalid","?filter=all&filter=failed","?format=pdf","?format=csv&format=csv"])expect((await GET(new NextRequest(url+query))).status).toBe(400);
   expect(scope).not.toHaveBeenCalled();
   page.mockResolvedValue({mode:"SANDBOX",rows:[]});
   const res=await GET(new NextRequest(url+"?offset=10"));expect(res.status).toBe(200);expect(res.headers.get("cache-control")).toBe("private, no-store");
@@ -23,6 +23,14 @@ it("accepts only bounded private queries using the server-resolved scope",async(
   expect((await GET(new NextRequest(url+"?invoiceId="+id+"&filter=failed"))).status).toBe(200);
   expect(page).toHaveBeenCalledWith(0,0,{invoiceId:id,filter:"failed"});
   page.mockResolvedValue(null);expect((await GET(new NextRequest(url))).status).toBe(403);
+});
+it("returns only a scope-bound synthetic page export",async()=>{
+  page.mockResolvedValue({exportCsv:"SANDBOX ONLY"});
+  const req=new NextRequest(url+"?offset=10&filter=failed&invoiceId="+id+"&format=csv");
+  const res=await GET(req);expect(res.status).toBe(200);expect(res.headers.get("cache-control")).toBe("private, no-store");
+  expect(res.headers.get("content-disposition")).toContain("sandbox-autopay-offset-10.csv");expect(await res.text()).toBe("SANDBOX ONLY");
+  expect(page).toHaveBeenCalledWith(10,0,{invoiceId:id,filter:"failed",exportRequested:true});
+  page.mockResolvedValue({rows:[]});expect((await GET(req)).status).toBe(403);
 });
 it("rejects charge operations, supplied actor/amount, live attestation and cross-origin mutations",async()=>{
   const input={action:"schedule",invoiceId:id,consentId:other,revision:"a".repeat(64),attestation};

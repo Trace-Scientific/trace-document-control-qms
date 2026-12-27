@@ -137,7 +137,9 @@ Financial history CSV exports include all matching records up to 10,000 rows. Na
 Statements show opening and closing balances and chronological posted transactions by UTC effective date. Reversals appear as separate transactions. Current receipt and credit memo links can show reversals recorded after the statement period. Use Full statement CSV for up to 10,000 transactions, or shorten the period.
 
 Payment availability
-Online payment and autopay are disabled in this development checkpoint. Follow established billing instructions for actual payment arrangements. Restricted synthetic payment workbench records and projected balances are not commercial receipts, credits, or evidence of funds received.`,
+After previewing a statement, open Review commercial ledger reconciliation to inspect period movements, subsequent activity and per-invoice differences by currency. Export reconciliation CSV recalculates and records the complete report scope and file digest. The comparison is internal and does not confirm processor or bank settlement.
+
+Online payment and autopay are disabled in this development checkpoint. Follow established billing instructions for actual payment arrangements. Restricted synthetic payment workbench records, page CSVs and projected balances are not commercial receipts, credits, or evidence of funds received.`,
   },
   {
     sectionCode: "UM-12",

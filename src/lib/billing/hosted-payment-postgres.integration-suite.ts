@@ -394,6 +394,11 @@ export function registerHostedSandboxPersistenceTests() {
         const failedQueue=await scheduler.autopay.page(0,0,{filter:"failed",invoiceId:x.invoiceId});
         expect(failedQueue?.rows).toHaveLength(1);
         expect(JSON.stringify(failedQueue)).not.toMatch(/providerAccountId|customerAccountId|organizationId|client_secret|cs_test_/);
+        const exported=await scheduler.autopay.page(0,0,{filter:"failed",invoiceId:x.invoiceId,exportRequested:true});
+        expect(exported?.exportCsv).toContain("SANDBOX ONLY");
+        expect(exported?.exportCsv).toContain("FAILED_MANUAL_FALLBACK");
+        expect(exported?.exportCsv).not.toMatch(/providerAccountId|client_secret|cs_test_|example.invalid/);
+        expect(await db.auditEvent.findMany({where:{organizationId:x.org.id,action:"BILLING_SANDBOX_QUEUE_EXPORTED_CSV"}})).toMatchObject([{actorUserId:scheduler.scope.userId,metadata:{queue:"autopay",offset:0,filter:"failed",rowCount:1}}]);
         const followup=(await f.followup.autopay.page())!.rows[0].failure!;
         expect(followup).toMatchObject({canReview:true,invoiceState:"UNCHANGED_BALANCE",independent:true,prior:null,history:[{revisionSha256:"0".repeat(64)}]});
         await expect(db.$executeRaw`INSERT INTO "StripeSandboxAutopayFailureFollowupRevision" ("scheduleId","organizationId","actorUserId","invoiceState","revisionSha256") VALUES (${sid}::uuid,${x.org.id}::uuid,${f.followup.scope.userId}::uuid,'UNCHANGED_BALANCE',${"a".repeat(64)})`).rejects.toThrow();
@@ -604,6 +609,11 @@ export function registerHostedSandboxPersistenceTests() {
         const closeout=await closer.store.reconciliationPreview(id);
         expect(closeout).toMatchObject({kind:"READY",shadowBalanceCents:500,commercialBalanceCents:1200});
         const queue=await closer.store.workbenchPage(0,f.x.invoiceId,true);
+        const exported=await closer.store.workbenchPage(0,f.x.invoiceId,true,true);
+        expect(exported?.exportCsv).toContain("SANDBOX ONLY");
+        expect(exported?.exportCsv).toContain('"READY"');
+        expect(exported?.exportCsv).not.toMatch(/cs_test_|client_secret|providerIdempotencyKey|checkoutCiphertext|example.invalid/);
+        expect(await db.auditEvent.findMany({where:{organizationId:f.x.org.id,action:"BILLING_SANDBOX_QUEUE_EXPORTED_CSV"}})).toMatchObject([{actorUserId:closer.scope.userId,metadata:{queue:"payments",rowCount:1,offset:0}}]);
         expect(queue).toMatchObject({rows:[{requestId:id,reconciliation:{kind:"READY",canClose:true,reopened:false,reason:null}}]});
         expect(JSON.stringify(queue)).not.toMatch(/cs_test_|client_secret|providerIdempotencyKey|checkoutCiphertext/);
         expect((await closer.store.workbenchPage(0,randomUUID(),true))?.rows).toEqual([]);

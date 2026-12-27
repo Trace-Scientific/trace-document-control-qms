@@ -21,6 +21,10 @@ export async function GET(request:NextRequest){
   const query=workbenchQuery.safeParse(Object.fromEntries(params));if(!query.success)return response({error:"Invalid workbench query"},400);
   try{
     const data=await readSandboxWorkbench(request,query.data);
+    if(query.data.view==="operationsExport"){
+      if(!data||!("exportCsv" in data)||typeof data.exportCsv!=="string")return response({error:"Sandbox workbench access denied"},403);
+      return new NextResponse(data.exportCsv,{headers:{...headers,"Content-Type":"text/csv; charset=utf-8","Content-Disposition":`attachment; filename="trace-qms-sandbox-payments-offset-${query.data.offset}.csv"`,"X-Content-Type-Options":"nosniff"}});
+    }
     if(query.data.view==="ledgerReceipt"){
       if(!data||!("receipt" in data)||data.mode!=="SANDBOX")return response({error:"Sandbox workbench access denied"},403);
       return new NextResponse(formatSandboxLedgerReceipt(data),{headers:{...headers,"Content-Type":"text/plain; charset=utf-8","Content-Disposition":`attachment; filename="sandbox-receipt-${query.data.receiptId}.txt"`,"X-Content-Type-Options":"nosniff"}});
