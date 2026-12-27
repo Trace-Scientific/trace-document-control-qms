@@ -1,6 +1,7 @@
 "use client";
 import { useEffect,useRef,useState,type FormEvent } from "react";
 import Link from "next/link";
+import {SandboxAutopayWorkbench} from "./sandbox-autopay-workbench";
 import type { WorkbenchPageData,WorkbenchDetailData,WorkbenchHistoryData,WorkbenchSettlementData,WorkbenchSettlementHistoryData,WorkbenchLedgerData,WorkbenchLedgerHistoryData,WorkbenchRecoveryData,WorkbenchRecoveryHistoryData,WorkbenchRetryData,WorkbenchRetryHistoryData,WorkbenchReconciliationData,WorkbenchReconciliationHistoryData } from "@/lib/billing/stripe-sandbox-workbench";
 import { workbenchFollowUpReasons,workbenchReviewReasons,workbenchRevokeReasons,type WorkbenchCommand,type workbenchHistoryKinds } from "@/lib/billing/stripe-sandbox-workbench-input";
 
@@ -335,10 +336,10 @@ function RecoveryCase({requestId,busy,refresh,onAction}:{requestId:string;busy:b
 }
 export function SandboxPaymentWorkbench(){
   const [offset,setOffset]=useState(0),[selected,setSelected]=useState<string|null>(null),[refresh,setRefresh]=useState(0),[busy,setBusy]=useState(false),[notice,setNotice]=useState(""),[error,setError]=useState("");
-  const [recoverySelected,setRecoverySelected]=useState(false);
+  const [recoverySelected,setRecoverySelected]=useState(false),[autopaySelected,setAutopaySelected]=useState(false);
   const inFlight=useRef(false);
   const issuance=useRef<{fingerprint:string;id:string}|null>(null);
-  const listing=useWorkbenchData<WorkbenchPageData>(selected?"":new URLSearchParams({view:"list",offset:String(offset)}).toString(),refresh);
+  const listing=useWorkbenchData<WorkbenchPageData>(selected||autopaySelected?"":new URLSearchParams({view:"list",offset:String(offset)}).toString(),refresh);
   const details=useWorkbenchData<WorkbenchDetailData>(selected&&!recoverySelected?new URLSearchParams({view:"detail",requestId:selected}).toString():"",refresh);
   function reload(){setRefresh(v=>v+1);}
   async function action(draft:CommandDraft){
@@ -371,8 +372,9 @@ export function SandboxPaymentWorkbench(){
     <div className="sandbox-workbench-heading"><div><h1>Sandbox payment workbench</h1><p className="sandbox-workbench-muted">Synthetic test-mode evidence only. Live payments and autopay are disabled.</p></div>
       <button type="button" onClick={reload} disabled={busy}>Refresh</button></div>
     {selected&&<button type="button" onClick={()=>select(null)} disabled={busy}>Back to payment queue</button>}
+    {!selected&&<button type="button" disabled={busy} onClick={()=>setAutopaySelected(v=>!v)}>{autopaySelected?"Back to payment queue":"Open autopay rehearsal"}</button>}
     {notice&&<p role="status">{notice}</p>}{error&&<p role="alert">{error}</p>}
-    {selected&&recoverySelected?<RecoveryCase key={selected} requestId={selected} busy={busy} refresh={refresh} onAction={action}/>:result.error?<p role="alert">{result.error}</p>:!result.data?<p role="status">Loading sandbox workbench…</p>:selected&&details.data?
+    {autopaySelected&&!selected?<SandboxAutopayWorkbench/>:selected&&recoverySelected?<RecoveryCase key={selected} requestId={selected} busy={busy} refresh={refresh} onAction={action}/>:result.error?<p role="alert">{result.error}</p>:!result.data?<p role="status">Loading sandbox workbench…</p>:selected&&details.data?
       <div key={selected}><SandboxWorkbenchCase detail={details.data} busy={busy} onAction={action}/><CaseSettlement detail={details.data} busy={busy} refresh={refresh} onAction={action}/><CaseLedger detail={details.data} busy={busy} refresh={refresh} onAction={action}/><CaseReconciliation detail={details.data} busy={busy} refresh={refresh} onAction={action}/><CaseHistory detail={details.data} busy={busy} refresh={refresh} onAction={action}/></div>
       :listing.data&&<SandboxWorkbenchList data={listing.data} busy={busy} onSelect={select} onPage={setOffset}/>}
   </div>;

@@ -18,6 +18,7 @@ import { createPostgresStripeFinancialWebhookStore } from "./stripe-sandbox-fina
 import { intakeStripeSandboxFinancialWebhook } from "./stripe-sandbox-financial-webhook";
 import { stripeFinancialFixture } from "./testing/stripe-sandbox-financial.fixture";
 import { createPostgresStripeSandboxAcceptanceStore, type StripeSandboxAuthorization } from "./stripe-sandbox-acceptance-postgres";
+import {createPostgresStripeSandboxAutopayStore} from "./stripe-sandbox-autopay-postgres";
 import { createPostgresStripeSandboxFinancialStore } from "./stripe-sandbox-financial-postgres";
 import type { StripeFinancialEvidenceAdapter } from "./stripe-sandbox-financial-evidence";
 import { paymentActivation } from "./payment-intent-input";
@@ -33,7 +34,7 @@ const now = () => new Date().toISOString();
 const reason = "Synthetic hosted sandbox integration";
 const policy = (merchant: string = randomUUID()) => ({ mode: "SANDBOX" as const, provider: "synthetic", providerAccountId: merchant, checkoutOrigins: ["https://checkout.example.invalid"], currencies: ["USD"], maxAmountCents: 50000, maxSessionSeconds: 600, maxWebhookAgeSeconds: 300 });
 
-async function fixture(configuration = policy()) {
+async function fixture(configuration = policy(),dueInPast=false) {
   const customerAccountId = randomUUID(), subscriptionId = randomUUID(), productId = randomUUID(), planId = randomUUID(), planVersionId = randomUUID(), invoiceId = randomUUID(), identityId = randomUUID();
   const org = await db.organization.create({ data: { loginCode: `hosted-${customerAccountId}`, legalName: "Synthetic sandbox", displayName: "Synthetic sandbox" } });
   const user = await db.user.create({ data: { organizationId: org.id, email: `${org.id}@example.invalid`, firstName: "Synthetic", lastName: "Sandbox", status: "ACTIVE" } });
@@ -48,7 +49,7 @@ async function fixture(configuration = policy()) {
   await db.$executeRaw`INSERT INTO "Subscription" ("id","customerAccountId","planVersionId","status","startsAt","endsAt") VALUES (${subscriptionId}::uuid,${customerAccountId}::uuid,${planVersionId}::uuid,'ACTIVE',now()-interval '90 days',now()+interval '180 days')`;
   await db.$executeRaw`INSERT INTO "PlatformIdentity" ("id","sourceUserId","status","updatedAt") VALUES (${identityId}::uuid,${user.id}::uuid,'ACTIVE',now())`;
   await db.$executeRaw`INSERT INTO "CommercialInvoice" ("id","subscriptionId","customerAccountId","periodStartsAt","periodEndsAt","currency","baseAmountCents","createdByIdentityId","reason") VALUES (${invoiceId}::uuid,${subscriptionId}::uuid,${customerAccountId}::uuid,now()-interval '30 days',now(),'USD',1200,${identityId}::uuid,${reason})`;
-  await db.$executeRaw`UPDATE "CommercialInvoice" SET "status"='ISSUED',"issuedAt"=now()-interval '1 day',"dueAt"=now()+interval '29 days' WHERE "id"=${invoiceId}::uuid`;
+  await db.$executeRaw`UPDATE "CommercialInvoice" SET "status"='ISSUED',"issuedAt"=now()-interval '1 day',"dueAt"=CASE WHEN ${dueInPast} THEN now()-interval '1 hour' ELSE now()+interval '29 days' END WHERE "id"=${invoiceId}::uuid`;
   await db.$executeRaw`INSERT INTO "HostedSandboxEnrollment" ("provider","providerAccountId","customerAccountId") VALUES (${configuration.provider},${configuration.providerAccountId},${customerAccountId}::uuid)`;
   const scope = { customerAccountId, userId: user.id }, key = randomBytes(32);
   const store = createPostgresHostedSandboxCheckoutStore(db, configuration, scope, key);
@@ -313,6 +314,90 @@ export function registerHostedSandboxPersistenceTests() {
         const scope={customerAccountId:x.scope.customerAccountId,userId:user.id};
         return {user,role,scope,store:createPostgresStripeFinancialReviewStore(db,x.configuration,scope)};
       }
+      async function autopayFixture(due=true){
+        const provider=stripeSandboxFixture(),x=await fixture(provider.configuration,due);
+        const actor=async(extra:string[])=>{
+          const a=await financialActor(x,extra);
+          return {...a,autopay:createPostgresStripeSandboxAutopayStore(db,provider.configuration,a.scope)};
+        };
+        const owner=await actor(["billing.sandbox.autopay.consent","billing.sandbox.autopay.mandate"]);
+        const mandate=await actor(["billing.sandbox.autopay.mandate"]);
+        const scheduler=await actor(["billing.sandbox.autopay.schedule","billing.sandbox.autopay.rehearse"]);
+        const rehearser=await actor(["billing.sandbox.autopay.rehearse"]);
+        const denied=await actor([]);
+        const initialize=async()=>{
+          const consentId=randomUUID();
+          expect(await owner.autopay.recordConsent(consentId,null,"ACCEPTED")).toBe("RECORDED");
+          expect(await mandate.autopay.approveMandate(consentId)).toBe("RECORDED");
+          const row=(await scheduler.autopay.page())!.rows.find(r=>r.invoiceId===x.invoiceId)!;
+          expect(row.status).toBe("AVAILABLE");
+          expect(await scheduler.autopay.scheduleInvoice(x.invoiceId,consentId,row.revision!)).toBe("RECORDED");
+          return {consentId,schedule:(await scheduler.autopay.page())!.rows[0].schedule!};
+        };
+        return {provider,x,owner,mandate,scheduler,rehearser,denied,initialize};
+      }
+      it("rehearses durable synthetic autopay failure and manual fallback, independent mandate and exact concurrent commands",async()=>{
+        const f=await autopayFixture(),{x,owner,mandate,scheduler,rehearser,denied}=f,consentId=randomUUID();
+        expect(await denied.autopay.recordConsent(consentId,null,"ACCEPTED")).toBe("DENIED");
+        expect((await scheduler.autopay.page())?.rows[0].status).toBe("CONSENT_OR_MANDATE_HELD");
+        expect(await Promise.all([owner.autopay.recordConsent(consentId,null,"ACCEPTED"),owner.autopay.recordConsent(consentId,null,"ACCEPTED")])).toEqual(["RECORDED","RECORDED"]);
+        expect(await owner.autopay.recordConsent(randomUUID(),null,"ACCEPTED")).toBe("STALE");
+        expect(await owner.autopay.approveMandate(consentId)).toBe("DENIED");
+        expect(await Promise.all([mandate.autopay.approveMandate(consentId),mandate.autopay.approveMandate(consentId)])).toEqual(["RECORDED","RECORDED"]);
+        const row=(await scheduler.autopay.page())!.rows[0];
+        expect(row).toMatchObject({status:"AVAILABLE",amountCents:1200,canSchedule:true});
+        expect(await scheduler.autopay.scheduleInvoice(x.invoiceId,consentId,"a".repeat(64))).toBe("STALE");
+        expect(await Promise.all([scheduler.autopay.scheduleInvoice(x.invoiceId,consentId,row.revision!),scheduler.autopay.scheduleInvoice(x.invoiceId,consentId,row.revision!)])).toEqual(["RECORDED","RECORDED"]);
+        const scheduled=(await rehearser.autopay.page())!.rows[0];
+        expect(scheduled).toMatchObject({status:"DUE",canRehearse:true});
+        const sid=scheduled.schedule!.id;
+        expect(await db.$queryRaw`SELECT s."dueAt"=i."dueAt" AS "exact" FROM "StripeSandboxAutopaySchedule" s JOIN "CommercialInvoice" i ON i."id"=s."invoiceId" WHERE s."id"=${sid}::uuid`).toEqual([{exact:true}]);
+        expect(await scheduler.autopay.recordOutcome(sid,"SIMULATED_SUCCESS")).toBe("DENIED");
+        await expect(db.$executeRaw`INSERT INTO "StripeSandboxAutopayOutcome" ("scheduleId","organizationId","actorUserId","outcome") VALUES (${sid}::uuid,${x.org.id}::uuid,${scheduler.scope.userId}::uuid,'SIMULATED_SUCCESS')`).rejects.toThrow();
+        const other=await fixture(f.provider.configuration,true),otherActor=await financialActor(other,["billing.sandbox.autopay.rehearse"]);
+        const scopedOther=createPostgresStripeSandboxAutopayStore(db,f.provider.configuration,otherActor.scope);
+        expect((await scopedOther.page())?.rows.map(r=>r.invoiceId)).toEqual([other.invoiceId]);
+        expect(await scopedOther.recordOutcome(sid,"FAILED_MANUAL_FALLBACK")).toBe("DENIED");
+        expect(await Promise.all([rehearser.autopay.recordOutcome(sid,"FAILED_MANUAL_FALLBACK"),rehearser.autopay.recordOutcome(sid,"FAILED_MANUAL_FALLBACK")])).toEqual(["RECORDED","RECORDED"]);
+        expect(await rehearser.autopay.recordOutcome(sid,"SIMULATED_SUCCESS")).toBe("CONFLICT");
+        expect((await scheduler.autopay.page())?.rows[0]).toMatchObject({status:"FAILED_MANUAL_FALLBACK",canSchedule:false,canCancel:false,canRehearse:false});
+        await expect(db.$executeRaw`DELETE FROM "StripeSandboxAutopayOutcome" WHERE "scheduleId"=${sid}::uuid`).rejects.toThrow();
+        expect(await ledger(x.invoiceId)).toEqual({remaining:1200n,payments:0n,clientRequests:0n});
+        expect(f.provider.calls).toHaveLength(0);
+        expect(paymentActivation).toEqual({onlinePaymentsAvailable:false,autopayAvailable:false});
+      });
+      it("holds future rehearsal and revoked consent, allows cancellation and prevents re-enrollment from duplicating the schedule",async()=>{
+        const f=await autopayFixture(false),{owner,mandate,scheduler,rehearser,x}=f,{consentId,schedule}=await f.initialize();
+        expect((await rehearser.autopay.page())?.rows[0].status).toBe("SCHEDULED");
+        expect(await rehearser.autopay.recordOutcome(schedule.id,"SIMULATED_SUCCESS")).toBe("HELD");
+        const revoked=randomUUID();expect(await owner.autopay.recordConsent(revoked,consentId,"REVOKED")).toBe("RECORDED");
+        expect((await scheduler.autopay.page())?.rows[0].status).toBe("CONSENT_OR_MANDATE_HELD");
+        expect(await mandate.autopay.approveMandate(consentId)).toBe("STALE");
+        expect(await scheduler.autopay.recordOutcome(schedule.id,"CANCELLED")).toBe("RECORDED");
+        expect(await scheduler.autopay.recordOutcome(schedule.id,"CANCELLED")).toBe("RECORDED");
+        const replacement=randomUUID();
+        expect(await owner.autopay.recordConsent(replacement,revoked,"ACCEPTED")).toBe("RECORDED");
+        expect(await mandate.autopay.approveMandate(replacement)).toBe("RECORDED");
+        expect(await scheduler.autopay.scheduleInvoice(x.invoiceId,replacement,schedule.invoiceRevision)).toBe("CONFLICT");
+        expect((await owner.autopay.page())?.consentHistory.map(c=>c.action)).toEqual(["ACCEPTED","REVOKED","ACCEPTED"]);
+        expect(await ledger(x.invoiceId)).toEqual({remaining:1200n,payments:0n,clientRequests:0n});
+      });
+      it("records simulated success without a commercial payment and holds a changed or checkout-reserved invoice",async()=>{
+        const f=await autopayFixture(),{schedule}=await f.initialize();
+        expect(await f.rehearser.autopay.recordOutcome(schedule.id,"SIMULATED_SUCCESS")).toBe("RECORDED");
+        expect((await f.rehearser.autopay.page())?.rows[0].status).toBe("SIMULATED_SUCCESS");
+        expect(await ledger(f.x.invoiceId)).toEqual({remaining:1200n,payments:0n,clientRequests:0n});
+        const held=await autopayFixture(),planned=await held.initialize();
+        await claim(held.x.store,await held.x.plan());
+        expect((await held.rehearser.autopay.page())?.rows[0].status).toBe("INVOICE_OR_CHECKOUT_HELD");
+        expect(await held.rehearser.autopay.recordOutcome(planned.schedule.id,"SIMULATED_SUCCESS")).toBe("HELD");
+        const changed=await autopayFixture(),pending=await changed.initialize();
+        await db.$executeRaw`INSERT INTO "CommercialPayment" ("id","invoiceId","amountCents","receivedAt","method","reference","reason","createdByIdentityId") VALUES (${randomUUID()}::uuid,${changed.x.invoiceId}::uuid,100,now()-interval '1 minute','ACH',${randomUUID()},${reason},${changed.x.identityId}::uuid)`;
+        expect((await changed.rehearser.autopay.page())?.rows[0]).toMatchObject({status:"INVOICE_OR_CHECKOUT_HELD",amountCents:1200});
+        expect(await changed.rehearser.autopay.recordOutcome(pending.schedule.id,"FAILED_MANUAL_FALLBACK")).toBe("HELD");
+        expect(await changed.scheduler.autopay.recordOutcome(pending.schedule.id,"CANCELLED")).toBe("RECORDED");
+        expect(await ledger(changed.x.invoiceId)).toEqual({remaining:1100n,payments:1n,clientRequests:0n});
+      });
       async function financialReviewer(f:Awaited<ReturnType<typeof setup>>,grant=true){
         return financialActor(f.x,grant?["billing.sandbox.financial.approve"]:[]);
       }

@@ -1,0 +1,91 @@
+"use client";
+import {useEffect,useRef,useState} from "react";
+import Link from "next/link";
+import type {SandboxAutopayPage} from "@/lib/billing/stripe-sandbox-autopay-postgres";
+import type {AutopayCommand} from "@/lib/billing/stripe-sandbox-autopay-input";
+
+const endpoint="/api/billing/sandbox-autopay";
+const attestation="SYNTHETIC_AUTOPAY_ONLY_NO_CHARGE" as const;
+const labels:Record<string,string>={AVAILABLE:"Available for rehearsal",SCHEDULED:"Scheduled — not due",DUE:"Due for independent rehearsal",CONSENT_OR_MANDATE_HELD:"Consent or mandate required",INVOICE_OR_CHECKOUT_HELD:"Invoice changed, ineligible or checkout exists",SIMULATED_SUCCESS:"Simulated success — no payment",FAILED_MANUAL_FALLBACK:"Simulated failure — manual fallback",CANCELLED:"Cancelled"};
+const utc=(s:string|null)=>s?s.replace("T"," ").replace(/\.\d{3}Z$/," UTC"):"—";
+const money=(cents:number|null)=>cents===null?"—":new Intl.NumberFormat("en-US",{style:"currency",currency:"USD"}).format(cents/100);
+
+export function SandboxAutopayPanel({data,busy,onAction,onConsent,onPage,onHistory}:{data:SandboxAutopayPage;busy:boolean;onAction:(command:AutopayCommand)=>void;onConsent:(decision:"ACCEPTED"|"REVOKED",prior:string|null)=>void;onPage:(offset:number)=>void;onHistory:(offset:number)=>void}){
+  const [attested,setAttested]=useState(false);
+  const c=data.consent;
+  return <>
+    <section>
+      <h2>Autopay rehearsal</h2>
+      <p>Development simulation only. No bank or card details are stored, no actual payment mandate is created, and no scheduled charge is sent to Stripe.</p>
+      <dl className="sandbox-workbench-metrics">
+        <div><dt>Synthetic consent</dt><dd>{c?.action==="ACCEPTED"?"Accepted":c?.action==="REVOKED"?"Revoked":"Not recorded"}</dd></div>
+        <div><dt>Independent mandate</dt><dd>{data.mandateActive?"Rehearsal approved":"Not active"}</dd></div>
+      </dl>
+      <fieldset disabled={busy}>
+        <label><input type="checkbox" checked={attested} onChange={e=>setAttested(e.target.checked)}/> I attest that all actions on this screen are synthetic only and authorize no actual charge.</label>
+        {data.permissions.consent&&<button type="button" disabled={!attested} onClick={()=>onConsent(c?.action==="ACCEPTED"?"REVOKED":"ACCEPTED",c?.id??null)}>{c?.action==="ACCEPTED"?"Revoke synthetic consent":"Record synthetic consent"}</button>}
+        {data.canApproveMandate&&c&&<button type="button" disabled={!attested} onClick={()=>onAction({action:"mandate",consentId:c.id,attestation})}>Independently approve synthetic mandate</button>}
+      </fieldset>
+    </section>
+    <section>
+      <h3>Invoice rehearsal queue</h3>
+      <p>One rehearsal per invoice. The date and amount are derived from the current invoice; a recorded success never changes the commercial balance. A failed rehearsal offers manual payment instructions only.</p>
+      {data.rows.length===0?<p>No issued invoices on this page.</p>:<div className="sandbox-workbench-table"><table>
+        <thead><tr><th scope="col">Invoice</th><th scope="col">Amount</th><th scope="col">Due (UTC)</th><th scope="col">Rehearsal</th><th scope="col">Action</th></tr></thead>
+        <tbody>{data.rows.map(r=><tr key={r.invoiceId}>
+          <td><Link href={"/billing?invoice="+r.invoiceId}>{r.invoiceNumber}</Link></td><td>{money(r.amountCents)}</td><td>{utc(r.dueAt)}</td>
+          <td>{labels[r.status]??r.status}{r.schedule?.outcomeAt&&<small>Recorded {utc(r.schedule.outcomeAt)} by {r.schedule.outcomeActorId}</small>}</td>
+          <td>
+            {r.canSchedule&&c&&r.revision&&<button type="button" disabled={busy||!attested} onClick={()=>onAction({action:"schedule",invoiceId:r.invoiceId,consentId:c.id,revision:r.revision!,attestation})}>Schedule rehearsal</button>}
+            {r.canRehearse&&r.schedule&&<><button type="button" disabled={busy||!attested} onClick={()=>onAction({action:"outcome",scheduleId:r.schedule!.id,outcome:"SIMULATED_SUCCESS",attestation})}>Record simulated success</button><button type="button" disabled={busy||!attested} onClick={()=>onAction({action:"outcome",scheduleId:r.schedule!.id,outcome:"FAILED_MANUAL_FALLBACK",attestation})}>Record simulated failure</button></>}
+            {r.canCancel&&r.schedule&&<button type="button" disabled={busy||!attested} onClick={()=>onAction({action:"outcome",scheduleId:r.schedule!.id,outcome:"CANCELLED",attestation})}>Cancel rehearsal</button>}
+            {r.status==="FAILED_MANUAL_FALLBACK"&&<Link href={"/billing?invoice="+r.invoiceId}>Review invoice and manual payment instructions</Link>}
+          </td>
+        </tr>)}</tbody>
+      </table></div>}
+      <nav aria-label="Invoice rehearsal pages" className="sandbox-workbench-pager"><button type="button" disabled={busy||!data.offset} onClick={()=>onPage(Math.max(0,data.offset-10))}>Previous</button><span>Page {Math.floor(data.offset/10)+1}</span><button type="button" disabled={busy||!data.hasMore||data.offset>=10000} onClick={()=>onPage(data.offset+10)}>Next</button></nav>
+    </section>
+    <section>
+      <h3>Consent and mandate history</h3>
+      {data.consentHistory.length===0?<p>No recorded synthetic consent.</p>:<div className="sandbox-workbench-table"><table>
+        <thead><tr><th scope="col">Consent</th><th scope="col">Recorded (UTC)</th><th scope="col">Actor</th><th scope="col">Independent mandate</th></tr></thead>
+        <tbody>{data.consentHistory.map(row=><tr key={row.id}><td>{row.action==="ACCEPTED"?"Accepted":"Revoked"}</td><td>{utc(row.createdAt)}</td><td>{row.actorUserId}</td><td>{row.mandateActorId?utc(row.mandateAt)+" by "+row.mandateActorId:"—"}</td></tr>)}</tbody>
+      </table></div>}
+      <nav aria-label="Consent history pages" className="sandbox-workbench-pager"><button type="button" disabled={busy||!data.historyOffset} onClick={()=>onHistory(Math.max(0,data.historyOffset-10))}>Previous</button><span>Page {Math.floor(data.historyOffset/10)+1}</span><button type="button" disabled={busy||!data.historyHasMore||data.historyOffset>=10000} onClick={()=>onHistory(data.historyOffset+10)}>Next</button></nav>
+    </section>
+  </>;
+}
+export function SandboxAutopayWorkbench(){
+  const [offset,setOffset]=useState(0),[historyOffset,setHistoryOffset]=useState(0),[refresh,setRefresh]=useState(0),[busy,setBusy]=useState(false),[notice,setNotice]=useState(""),[error,setError]=useState("");
+  const [result,setResult]=useState<{key:string;data?:SandboxAutopayPage;error?:string}>({key:""});
+  const inFlight=useRef(false),consentRetry=useRef<{fingerprint:string;id:string}|null>(null);
+  const key=offset+":"+historyOffset+":"+refresh;
+  useEffect(()=>{
+    const controller=new AbortController();
+    fetch(endpoint+"?"+new URLSearchParams({offset:String(offset),historyOffset:String(historyOffset)}),{cache:"no-store",signal:controller.signal})
+      .then(async res=>{if(!res.ok)throw new Error(res.status===403?"Sandbox autopay access denied":"Unable to load autopay rehearsal");return (await res.json()).data as SandboxAutopayPage})
+      .then(data=>{if(!controller.signal.aborted)setResult({key,data})})
+      .catch(e=>{if(!controller.signal.aborted)setResult({key,error:e.message})});
+    return ()=>controller.abort();
+  },[key,offset,historyOffset]);
+  async function action(command:AutopayCommand){
+    if(inFlight.current)return;
+    inFlight.current=true;setBusy(true);setNotice("");setError("");
+    try{
+      const res=await fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(command),cache:"no-store"});
+      if(!res.ok)setError(res.status===409?"Rehearsal state changed or conflicts; review refreshed records.":res.status===403?"Sandbox autopay access denied.":"Action could not be confirmed.");
+      else{if(command.action==="consent")consentRetry.current=null;setNotice("Synthetic rehearsal action recorded. No actual payment was made.");}
+    }catch{setError("Action could not be confirmed. Refresh history before retrying.");}
+    finally{inFlight.current=false;setBusy(false);setRefresh(n=>n+1);}
+  }
+  function consent(decision:"ACCEPTED"|"REVOKED",previousId:string|null){
+    const fingerprint=JSON.stringify([decision,previousId]);
+    if(consentRetry.current?.fingerprint!==fingerprint)consentRetry.current={fingerprint,id:crypto.randomUUID()};
+    void action({action:"consent",id:consentRetry.current.id,previousId,decision,attestation});
+  }
+  return <div>
+    <button type="button" disabled={busy} onClick={()=>setRefresh(n=>n+1)}>Refresh autopay rehearsal</button>
+    {notice&&<p role="status">{notice}</p>}{error&&<p role="alert">{error}</p>}
+    {result.key!==key?<p role="status">Loading autopay rehearsal…</p>:result.error?<p role="alert">{result.error}</p>:result.data?<SandboxAutopayPanel key={key} data={result.data} busy={busy} onAction={action} onConsent={consent} onPage={setOffset} onHistory={setHistoryOffset}/>:null}
+  </div>;
+}
