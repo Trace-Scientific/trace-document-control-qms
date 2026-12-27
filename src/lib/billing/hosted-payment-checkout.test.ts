@@ -71,6 +71,14 @@ describe("sandbox connection policy", () => {
 });
 
 describe("provider-neutral hosted checkout", () => {
+  it("does not contact the provider or release a claim when the pre-dispatch fence holds",async()=>{
+    const x=fixture();x.deps.store.beforeCreate=vi.fn(async()=>false);
+    expect(await x.execute()).toEqual({kind:"HELD"});
+    expect(x.deps.store.beforeCreate).toHaveBeenCalledOnce();
+    expect(x.deps.adapter.createHostedCheckout).not.toHaveBeenCalled();
+    expect(x.deps.store.complete).not.toHaveBeenCalled();
+    expect(await x.execute({...command,idempotencyKey:secondKey})).toEqual({kind:"HELD"});
+  });
   it("derives payment details and returns only the persisted handoff", async () => {
     const x = fixture();
     const result = await x.execute();

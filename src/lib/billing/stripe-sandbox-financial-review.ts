@@ -5,7 +5,7 @@ import type { StripeFinancialEvent } from "./stripe-sandbox-financial-webhook";
 // conflicting reused Event ID may involve a different charge or checkout event;
 // expose only a hold flag, never the other tenant's fields.
 export type ReviewReceipt=Readonly<{event:StripeFinancialEvent;recordedAt:string;conflict:boolean;integrity:boolean}>;
-export type FinancialReviewFlag="BINDING_CONFLICT"|"EVENT_CONFLICT"|"INTEGRITY_HOLD"|"EVENT_LIMIT"|"NEW_EVENT"|"EVENT_MISMATCH"|"MISSING_EVENT"|"SAME_TIME_CONFLICT"|"STALE_OBSERVATION"|"NO_FINANCIAL_ACTIVITY"|"OBSERVATION_HELD"|"OBSERVATION_PENDING";
+export type FinancialReviewFlag="RETRY_ANCESTOR_CONFLICT"|"BINDING_CONFLICT"|"EVENT_CONFLICT"|"INTEGRITY_HOLD"|"EVENT_LIMIT"|"NEW_EVENT"|"EVENT_MISMATCH"|"MISSING_EVENT"|"SAME_TIME_CONFLICT"|"STALE_OBSERVATION"|"NO_FINANCIAL_ACTIVITY"|"OBSERVATION_HELD"|"OBSERVATION_PENDING";
 export const financialReviewMaxReceipts=500;
 export const financialReviewFreshMs=15*60*1000;
 

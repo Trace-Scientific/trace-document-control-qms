@@ -2,7 +2,7 @@ import type { Prisma, PrismaClient } from "@prisma/client";
 import { z } from "zod";
 import { isoInstant, paymentUuid } from "./hosted-payment-connection";
 import type { HostedCheckoutScope } from "./hosted-payment-checkout";
-import { hostedSandboxDigest, hostedSandboxTransactionOptions, lockHostedSandboxInvoiceSnapshot, lockHostedSandboxScope, type HostedSandboxReservationRow } from "./hosted-payment-postgres-checkout";
+import { heldBySandboxRetry, hostedSandboxDigest, hostedSandboxTransactionOptions, lockHostedSandboxInvoiceSnapshot, lockHostedSandboxScope, type HostedSandboxReservationRow } from "./hosted-payment-postgres-checkout";
 import type { workbenchHistoryKinds } from "./stripe-sandbox-workbench-input";
 import { financialExceptionStatus } from "./stripe-sandbox-exception-status";
 import { lockFinancialActor } from "./stripe-sandbox-acceptance-postgres";
@@ -143,6 +143,7 @@ export function createPostgresStripeFinancialReviewStore(client:PrismaClient,con
         }
       }
     }
+    if(await heldBySandboxRetry(tx,requestId))flags.push("RETRY_ANCESTOR_CONFLICT");
     flags.sort();
     const status=flags.length?"HELD" as const:"MATCHED" as const;
     const revisionSha256=hostedSandboxDigest(JSON.stringify(["stripe-financial-review-v1",target.providerAccountId,requestId,a.id,a.evidenceSha256,
@@ -359,12 +360,13 @@ export function createPostgresStripeFinancialReviewStore(client:PrismaClient,con
       if(!Number.isInteger(offset)||offset<0||offset>10000)return null;
       return transaction(async tx=>{
         const a=await access(tx);if(!a)return null;
-        const rows=await tx.$queryRaw<{requestId:string;invoiceId:string;invoiceNumber:string;amountCents:number;currency:string;ownerUserId:string;startedAt:Date;hasSession:boolean}[]>`
+        const rows=await tx.$queryRaw<{requestId:string;invoiceId:string;invoiceNumber:string;amountCents:number;currency:string;ownerUserId:string;startedAt:Date;hasSession:boolean;retryChildId:string|null}[]>`
           SELECT r."id" AS "requestId",r."invoiceId",i."invoiceNumber"::text AS "invoiceNumber",r."amountCents",r."currency",r."userId" AS "ownerUserId",r."createdAt" AS "startedAt",
-            s."requestId" IS NOT NULL AS "hasSession"
+            s."requestId" IS NOT NULL AS "hasSession",child."id" AS "retryChildId"
           FROM "HostedSandboxCheckoutReservation" r
           JOIN "CommercialInvoice" i ON i."id"=r."invoiceId" AND i."customerAccountId"=r."customerAccountId"
           LEFT JOIN "HostedSandboxCheckoutSession" s ON s."requestId"=r."id"
+          LEFT JOIN "HostedSandboxCheckoutReservation" child ON child."retryOfRequestId"=r."id"
           WHERE r."customerAccountId"=${scope.customerAccountId}::uuid AND r."organizationId"=${a.org}::uuid AND r."provider"='stripe'
             AND r."providerAccountId"=${policy.providerAccountId} AND r."currency"='USD' AND r."amountCents"<=${policy.maxAmountCents}
             AND (s."requestId" IS NULL OR (s."providerSessionId" ~ '^cs_test_[A-Za-z0-9]{1,180}$' AND s."providerPaymentId"=s."providerSessionId"))
@@ -372,15 +374,16 @@ export function createPostgresStripeFinancialReviewStore(client:PrismaClient,con
         `;
         const result=[];
         for(const row of rows.slice(0,10)){
-          const base={...row,startedAt:row.startedAt.toISOString()};
+          const {retryChildId,...visible}=row;
+          const base={...visible,startedAt:row.startedAt.toISOString()};
           const bound=row.hasSession?await load(tx,row.requestId):null;
           const c=bound?await context(tx,row.requestId,bound.target):null;
           if(c)result.push({...base,status:c.status,exception:await exceptionView(tx,row.requestId,c),reviewDecision:c.review?.decision??null,observedAt:c.attempt.observedAt?.toISOString()??null});
-          else result.push({...base,hasSession:!!bound,status:row.hasSession?(bound?"NO_ATTEMPT" as const:"BINDING_UNAVAILABLE" as const):"RECOVERY_REQUIRED" as const,exception:null,reviewDecision:null,observedAt:null});
+          else result.push({...base,hasSession:!!bound,status:retryChildId?(await heldBySandboxRetry(tx,retryChildId)?"RETRY_FENCED" as const:"RETRY_REPLACED" as const):await heldBySandboxRetry(tx,row.requestId)?"RETRY_FENCED" as const:row.hasSession?(bound?"NO_ATTEMPT" as const:"BINDING_UNAVAILABLE" as const):"RECOVERY_REQUIRED" as const,exception:null,reviewDecision:null,observedAt:null});
         }
         return {rows:result,offset,hasMore:rows.length>10,counts:{
           awaiting:result.filter(r=>r.status==="NO_ATTEMPT"||r.status==="RECOVERY_REQUIRED"||r.status==="BINDING_UNAVAILABLE").length,
-          matched:result.filter(r=>r.status==="MATCHED").length,held:result.filter(r=>r.status==="HELD").length,
+          matched:result.filter(r=>r.status==="MATCHED").length,held:result.filter(r=>r.status==="HELD"||r.status==="RETRY_FENCED").length,
           unassigned:result.filter(r=>r.exception?.status==="UNASSIGNED").length,overdue:result.filter(r=>r.exception?.status==="OVERDUE").length}};
       });
     },
@@ -403,7 +406,7 @@ export function createPostgresStripeFinancialReviewStore(client:PrismaClient,con
         `:[];
         return {requestId:id.data,invoiceId:found.row.invoiceId,invoiceNumber:invoice.number,amountCents:found.row.amountCents,currency:found.row.currency,
           ownerUserId:found.row.userId,actorUserId:scope.userId,canAuthorize,canReadAuthorizations:a.canAuthorize,canAssign:a.canAssign,canApprove,
-          people:people.slice(0,100),peopleTruncated:people.length>100,status:c?.status??"NO_ATTEMPT" as const,
+          people:people.slice(0,100),peopleTruncated:people.length>100,status:c?.status??(await heldBySandboxRetry(tx,id.data)?"RETRY_FENCED" as const:"NO_ATTEMPT" as const),
           current:c?{status:c.status,revision:c.revisionSha256,attemptId:c.attempt.id,collectorUserId:c.attempt.actorUserId,flags:c.flags,
             observedAt:c.attempt.observedAt?.toISOString()??null,receiptCount:c.receiptCount,truncated:c.truncated,financialSummary:c.financialSummary,
             events:c.events.map(e=>({kind:e.event.kind,eventType:e.event.eventType,amountCents:e.event.amountCents,currency:e.event.currency,status:e.event.status,recordedAt:e.recordedAt,conflict:e.conflict})),

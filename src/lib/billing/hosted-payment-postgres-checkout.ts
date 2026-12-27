@@ -3,6 +3,7 @@ import { Prisma, type PrismaClient } from "@prisma/client";
 import { hostedSandboxConnection, isoInstant, paymentUuid, type HostedSandboxConnection } from "./hosted-payment-connection";
 import { planHostedSandboxCheckout, validateHostedSandboxSession, type HostedCheckoutInvoice, type HostedCheckoutPlan, type HostedCheckoutScope, type HostedCheckoutStore, type HostedSandboxSession } from "./hosted-payment-checkout";
 
+import {lockStripeFinancialMerchant} from "./stripe-sandbox-financial-lock";
 import { hostedSandboxSessionCrypto, type EncryptedHostedSandboxSession, type HostedSandboxKeyInput } from "./hosted-payment-session-crypto";
 
 export const hostedSandboxDigest = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -77,7 +78,11 @@ export function sameHostedSandboxPlan(a: HostedCheckoutPlan, b: HostedCheckoutPl
     && a.currency === b.currency && a.idempotencyKey === b.idempotencyKey && a.fingerprint === b.fingerprint && a.providerIdempotencyKey === b.providerIdempotencyKey;
 }
 
-export type HostedSandboxReservationRow = HostedCheckoutPlan & { id: string; claimTokenHash: string; createdAt: Date };
+export type HostedSandboxReservationRow = HostedCheckoutPlan & { id: string; claimTokenHash: string; createdAt: Date; retryOfRequestId:string|null; retryAuthorizationId:string|null };
+export async function heldBySandboxRetry(tx:Tx,requestId:string){
+  const [row]=await tx.$queryRaw<{held:boolean}[]>`SELECT stripe_sandbox_retry_held(${requestId}::uuid) AS "held"`;
+  return row.held;
+}
 export async function heldBySandboxWebhook(tx: Tx, plan: HostedCheckoutPlan, requestId: string) {
   const [row] = await tx.$queryRaw<{ held: boolean }[]>`
     SELECT EXISTS(SELECT 1 FROM "HostedSandboxWebhookReceipt" r WHERE r."provider"=${plan.provider} AND r."providerAccountId"=${plan.providerAccountId} AND r."requestId"=${requestId}::uuid)
@@ -142,6 +147,7 @@ export function createPostgresHostedSandboxCheckoutStore(client: PrismaClient, c
     async reserve(plan, now) {
       if (!inScope(plan) || !isoInstant.safeParse(now).success || !paymentUuid.safeParse(plan.invoiceId).success) return { kind: "STALE" };
       return client.$transaction(async tx => {
+        if(policy.provider==="stripe")await lockStripeFinancialMerchant(tx,policy.providerAccountId);
         const organizationId = await lockHostedSandboxScope(tx, policy, scope);
         if (!organizationId) return { kind: "STALE" };
         const invoice = await lockHostedSandboxInvoiceSnapshot(tx, scope.customerAccountId, plan.invoiceId);
@@ -153,7 +159,7 @@ export function createPostgresHostedSandboxCheckoutStore(client: PrismaClient, c
         `;
         if (existing) {
           if (!sameHostedSandboxPlan(existing, plan)) return { kind: "CONFLICT" };
-          if (await heldBySandboxWebhook(tx, plan, existing.id) || await heldBySandboxFailedCompletion(tx, existing.id) || await heldByRecovery(tx,existing.id) || await heldByStripeFinancialEvidence(tx,existing.id)) return { kind: "HELD" };
+          if (await heldBySandboxRetry(tx,existing.id) || await heldBySandboxWebhook(tx, plan, existing.id) || await heldBySandboxFailedCompletion(tx, existing.id) || await heldByRecovery(tx,existing.id) || await heldByStripeFinancialEvidence(tx,existing.id)) return { kind: "HELD" };
           const [saved] = await tx.$queryRaw<EncryptedHostedSandboxSession[]>`SELECT * FROM "HostedSandboxCheckoutSession" WHERE "requestId"=${existing.id}::uuid`;
           if (!saved) return { kind: "BUSY" };
           try {
@@ -161,10 +167,26 @@ export function createPostgresHostedSandboxCheckoutStore(client: PrismaClient, c
             return session ? { kind: "REPLAY", requestId: existing.id, fingerprint: existing.fingerprint, session } : { kind: "HELD" };
           } catch { return { kind: "HELD" }; }
         }
+        // A replacement must be bound to the exact independently authorized key.
+        // No deletion, generic retry, alternate merchant, or new root is allowed.
+        const [root]=await tx.$queryRaw<(HostedSandboxReservationRow&{organizationId:string})[]>`
+          SELECT * FROM "HostedSandboxCheckoutReservation" WHERE "invoiceId"=${plan.invoiceId}::uuid AND "retryOfRequestId" IS NULL FOR UPDATE
+        `;
+        let retryAuthorizationId:string|null=null;
+        if(root){
+          if(policy.provider!=="stripe"||root.provider!==policy.provider||root.providerAccountId!==policy.providerAccountId||root.customerAccountId!==scope.customerAccountId||
+            root.userId!==scope.userId||root.organizationId!==organizationId||root.revision!==plan.revision||root.amountCents!==plan.amountCents||root.currency!==plan.currency||await heldBySandboxRetry(tx,root.id))return {kind:"HELD"};
+          const [authorization]=await tx.$queryRaw<{id:string;key:string;valid:boolean}[]>`
+            SELECT "id","retryIdempotencyKey" AS "key",stripe_sandbox_retry_authorization_current("id",true) AS "valid"
+            FROM "StripeSandboxRetryAuthorization" WHERE "requestId"=${root.id}::uuid ORDER BY "ordinal" DESC LIMIT 1
+          `;
+          if(!authorization?.valid||authorization.key!==plan.idempotencyKey)return {kind:"HELD"};
+          retryAuthorizationId=authorization.id;
+        }
         const requestId = randomUUID(), claimToken = randomBytes(32).toString("hex");
         const rows = await tx.$queryRaw<{ id: string; createdAt: Date }[]>`
-          INSERT INTO "HostedSandboxCheckoutReservation" ("id","provider","providerAccountId","customerAccountId","organizationId","userId","invoiceId","revision","amountCents","currency","idempotencyKey","fingerprint","providerIdempotencyKey","claimTokenHash")
-          VALUES (${requestId}::uuid,${plan.provider},${plan.providerAccountId},${scope.customerAccountId}::uuid,${organizationId}::uuid,${scope.userId}::uuid,${plan.invoiceId}::uuid,${plan.revision},${plan.amountCents},${plan.currency},${plan.idempotencyKey}::uuid,${plan.fingerprint},${plan.providerIdempotencyKey},${hostedSandboxDigest(claimToken)})
+          INSERT INTO "HostedSandboxCheckoutReservation" ("id","provider","providerAccountId","customerAccountId","organizationId","userId","invoiceId","revision","amountCents","currency","idempotencyKey","fingerprint","providerIdempotencyKey","claimTokenHash","retryOfRequestId","retryAuthorizationId")
+          VALUES (${requestId}::uuid,${plan.provider},${plan.providerAccountId},${scope.customerAccountId}::uuid,${organizationId}::uuid,${scope.userId}::uuid,${plan.invoiceId}::uuid,${plan.revision},${plan.amountCents},${plan.currency},${plan.idempotencyKey}::uuid,${plan.fingerprint},${plan.providerIdempotencyKey},${hostedSandboxDigest(claimToken)},${root?.id??null}::uuid,${retryAuthorizationId}::uuid)
           ON CONFLICT DO NOTHING RETURNING "id","createdAt"
         `;
         if (!rows.length) return { kind: "HELD" };
@@ -172,12 +194,33 @@ export function createPostgresHostedSandboxCheckoutStore(client: PrismaClient, c
         return { kind: "CLAIMED", claim: { requestId, claimToken, reservedAt: rows[0].createdAt.toISOString() } };
       }, hostedSandboxTransactionOptions);
     },
+    async beforeCreate(plan,claim,now){
+      if(!inScope(plan)||!isoInstant.safeParse(now).success||!paymentUuid.safeParse(claim.requestId).success||!/^[0-9a-f]{64}$/.test(claim.claimToken))return false;
+      return client.$transaction(async tx=>{
+        if(policy.provider==="stripe")await lockStripeFinancialMerchant(tx,policy.providerAccountId);
+        const organizationId=await lockHostedSandboxScope(tx,policy,scope);
+        if(!organizationId)return false;
+        const invoice=await lockHostedSandboxInvoiceSnapshot(tx,scope.customerAccountId,plan.invoiceId);
+        const current=invoice&&planHostedSandboxCheckout(policy,scope,invoice,plan.idempotencyKey);
+        if(!current||!sameHostedSandboxPlan(current,plan))return false;
+        const [r]=await tx.$queryRaw<HostedSandboxReservationRow[]>`SELECT * FROM "HostedSandboxCheckoutReservation" WHERE "id"=${claim.requestId}::uuid AND "customerAccountId"=${scope.customerAccountId}::uuid FOR UPDATE`;
+        if(!r||!sameHostedSandboxPlan(r,plan)||r.claimTokenHash!==hostedSandboxDigest(claim.claimToken)||await heldBySandboxRetry(tx,r.id)||
+          await heldBySandboxWebhook(tx,plan,r.id)||await heldBySandboxFailedCompletion(tx,r.id)||await heldByRecovery(tx,r.id)||await heldByStripeFinancialEvidence(tx,r.id))return false;
+        if(r.retryAuthorizationId){
+          const [valid]=await tx.$queryRaw<{valid:boolean}[]>`SELECT stripe_sandbox_retry_authorization_current(${r.retryAuthorizationId}::uuid,true) AS "valid"`;
+          if(!valid.valid)return false;
+        }
+        const [bound]=await tx.$queryRaw<{exists:boolean}[]>`SELECT EXISTS(SELECT 1 FROM "HostedSandboxCheckoutSession" WHERE "requestId"=${r.id}::uuid) AS "exists"`;
+        return !bound.exists;
+      },hostedSandboxTransactionOptions);
+    },
     async complete(plan, claim, value, now) {
       if (!inScope(plan) || !paymentUuid.safeParse(claim.requestId).success || !paymentUuid.safeParse(plan.invoiceId).success || !/^[0-9a-f]{64}$/.test(claim.claimToken)) return "CONFLICT";
       const session = validateHostedSandboxSession(policy, plan, claim.requestId, value, now);
       if (!session) return "CONFLICT";
       const responseHash = hostedSandboxDigest(JSON.stringify(session));
       return client.$transaction(async tx => {
+        if(policy.provider==="stripe")await lockStripeFinancialMerchant(tx,policy.providerAccountId);
         const organizationId = await lockHostedSandboxScope(tx, policy, scope);
         const invoice = organizationId && await lockHostedSandboxInvoiceSnapshot(tx, scope.customerAccountId, plan.invoiceId);
         const current = invoice && planHostedSandboxCheckout(policy, scope, invoice, plan.idempotencyKey);
@@ -197,6 +240,7 @@ export function createPostgresHostedSandboxCheckoutStore(client: PrismaClient, c
         const [saved] = await tx.$queryRaw<{ requestId: string }[]>`SELECT "requestId" FROM "HostedSandboxCheckoutSession" WHERE "requestId"=${reservation.id}::uuid`;
         if (saved) return "CONFLICT";
         if (await heldBySandboxFailedCompletion(tx, reservation.id)) return "CONFLICT";
+        if(await heldBySandboxRetry(tx,reservation.id)){await appendHostedSandboxEvidence(tx,reservation.id,"STALE_RESPONSE",responseHash);return "STALE";}
         if (!current || !sameHostedSandboxPlan(current, plan) || await heldBySandboxWebhook(tx, plan, reservation.id)) {
           await appendHostedSandboxEvidence(tx, reservation.id, "STALE_RESPONSE", responseHash); return "STALE";
         }
