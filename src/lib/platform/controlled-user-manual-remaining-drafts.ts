@@ -142,7 +142,7 @@ Online payment and autopay are disabled in this development checkpoint. Follow e
   {
     sectionCode: "UM-12",
     title: "Administration and configuration",
-    changeSummary: "Adds billing access and contact management guidance.",
+    changeSummary: "Adds billing access, contact management, and payment availability guidance.",
     body: `Administration
 Administration is divided into focused workspaces including Overview, Organization, Users & access, Memberships, Document configuration, Workflow templates, Notifications, and Audit trail as available to the user's permissions.
 

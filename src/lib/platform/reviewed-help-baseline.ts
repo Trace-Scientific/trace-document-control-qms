@@ -33,7 +33,7 @@ In Statements, select a period to see opening, closing, and running balances by 
 Subscription shows the current package, licensed modules, user capacity, and renewal or next billing dates when available.
 
 Online payments and autopay remain unavailable in this development checkpoint. Only commercial invoice, payment and credit records determine your actual balance; synthetic sandbox previews are not payment receipts.`,
-    changeSummary: "Adds customer billing guidance for invoices, reconciliation, exports, and subscription visibility.",
+    changeSummary: "Adds customer billing guidance for invoices, reconciliation, exports, subscription visibility, and sandbox boundaries.",
   },
   {
     categoryCode: "ADMIN",
@@ -48,7 +48,7 @@ Billing Viewer grants access to balances, documents, and subscription informatio
 In Billing contacts, save the contact changes. If another user edits the contacts first, your draft remains available while you decide whether to reload the current records. Review the latest contacts before applying your changes again.
 
 Payment settings shows whether payment management is available for your account. Use your established billing contact for payment arrangements when online payments are unavailable. Sandbox workbench access is restricted to explicitly enrolled synthetic accounts; preview notifications are not delivered and simulated autopay does not charge a payment method.`,
-    changeSummary: "Clarifies the standard Billing Viewer and Billing Contact Manager presets and their organization scope.",
+    changeSummary: "Clarifies billing role presets, organization scope, and disabled payment features.",
   },
 
 ] as const;
