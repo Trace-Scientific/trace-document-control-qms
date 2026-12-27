@@ -69,3 +69,15 @@ it("distinguishes a current closeout from its held historical record and require
   const held=renderToStaticMarkup(<ReconciliationCloseout data={{...common,kind:"HELD",historical,reason:"EVIDENCE_HELD"}} detail={detail} busy={false} onAction={()=>{}}/>);
   expect(held).toContain("Historical only");expect(held).not.toContain("Record independent closeout");
 });
+
+it("shows actionable current and reopened reconciliation stages without implying settlement",()=>{
+  const base={requestId:id,invoiceId:id,invoiceNumber:"TS-100",amountCents:1200,currency:"USD",ownerUserId:id,startedAt:"2026-12-22T21:00:00.000Z",hasSession:true,status:"MATCHED" as const,exception:{status:"NOT_REQUIRED" as const,assignment:null},reviewDecision:null,observedAt:null};
+  const data:WorkbenchPageData={offset:0,hasMore:false,counts:{awaiting:0,matched:2,held:0,unassigned:0,overdue:0},rows:[
+    {...base,reconciliation:{kind:"READY",reason:null,reopened:false,canClose:true}},
+    {...base,requestId:actor,reconciliation:{kind:"HELD",reason:"INVOICE_CHANGED",reopened:true,canClose:false}}
+  ]};
+  const markup=renderToStaticMarkup(<SandboxWorkbenchList data={data} busy={false} onSelect={()=>{}} onPage={()=>{}} operations/>);
+  expect(markup).toContain("Review &amp; close reconciliation");
+  expect(markup).toContain("Prior closeout reopened");expect(markup).toContain("Review changed invoice");
+  expect(markup).not.toContain("Pay now");
+});

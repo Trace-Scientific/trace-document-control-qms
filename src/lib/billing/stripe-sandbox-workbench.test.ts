@@ -29,6 +29,8 @@ it("uses server-resolved actor/account and policy and requires both billing gran
   expect(scope).toHaveBeenCalledWith(req,["billing.read","billing.payment.manage"],expect.any(Function));
   expect(store).toHaveBeenCalledWith({},policy,{customerAccountId:actor.customerAccountId,userId:actor.userId});
   expect(page).toHaveBeenCalledWith(0);
+  expect(await readSandboxWorkbench(req,{view:"operations",offset:10,invoiceId:actor.organizationId})).toEqual({rows:[]});
+  expect(page).toHaveBeenCalledWith(10,actor.organizationId,true);
 });
 it("strips the issued authorization manifest from mutation results",async()=>{
   const requestId=actor.organizationId,collectorId=actor.userId,issuanceId=actor.customerAccountId;

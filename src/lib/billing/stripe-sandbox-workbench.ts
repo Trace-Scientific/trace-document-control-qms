@@ -43,6 +43,7 @@ export async function readSandboxWorkbench(request:NextRequest,query:WorkbenchQu
     case "settlement":return store.settlementPreview(query.requestId);
     case "settlementHistory":return store.settlementHistory(query.requestId,query.offset);
     case "list":return store.workbenchPage(query.offset);
+    case "operations":return store.workbenchPage(query.offset,query.invoiceId,true);
     case "detail":return store.workbenchDetail(query.requestId);
     case "history":return store.workbenchHistory(query.requestId,query.history,query.offset);
   }

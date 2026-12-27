@@ -377,6 +377,9 @@ export function registerHostedSandboxPersistenceTests() {
         const other=await fixture(f.provider.configuration,true),otherActor=await financialActor(other,["billing.sandbox.autopay.rehearse","billing.sandbox.autopay.notice","billing.sandbox.autopay.followup"]);
         const scopedOther=createPostgresStripeSandboxAutopayStore(db,f.provider.configuration,otherActor.scope);
         expect((await scopedOther.page())?.rows.map(r=>r.invoiceId)).toEqual([other.invoiceId]);
+        expect((await scopedOther.page(0,0,{invoiceId:x.invoiceId,filter:"all"}))?.rows).toEqual([]);
+        expect((await scheduler.autopay.page(0,0,{invoiceId:x.invoiceId,filter:"scheduled"}))?.rows).toHaveLength(1);
+        expect((await scheduler.autopay.page(0,0,{filter:"failed"}))?.rows).toEqual([]);
         expect(await scopedOther.recordOutcome(sid,"FAILED_MANUAL_FALLBACK")).toBe("DENIED");
         expect(await scopedOther.recordNotice(sid,"DUE",dueNotice.revision!)).toBe("DENIED");
         expect(await Promise.all([rehearser.autopay.recordOutcome(sid,"FAILED_MANUAL_FALLBACK"),rehearser.autopay.recordOutcome(sid,"FAILED_MANUAL_FALLBACK")])).toEqual(["RECORDED","RECORDED"]);
@@ -385,8 +388,15 @@ export function registerHostedSandboxPersistenceTests() {
         expect(failedNotice).toMatchObject({kind:"FAILED",canRecord:true,history:[{kind:"DUE"}]});
         expect(await f.noticeWriter.autopay.recordNotice(sid,"DUE",dueNotice.revision!)).toBe("STALE");
         expect(await f.noticeWriter.autopay.recordNotice(sid,"FAILED",failedNotice.revision!)).toBe("RECORDED");
+        // Simulate a v1 acknowledgement retained from before this additive migration.
+        await db.$executeRaw`INSERT INTO "StripeSandboxAutopayFailureFollowup" ("scheduleId","organizationId","actorUserId","invoiceState","revisionSha256") VALUES (${sid}::uuid,${x.org.id}::uuid,${f.followup.scope.userId}::uuid,'UNCHANGED_BALANCE',${"0".repeat(64)})`;
+        expect((await scheduler.autopay.page(0,0,{filter:"scheduled"}))?.rows).toEqual([]);
+        const failedQueue=await scheduler.autopay.page(0,0,{filter:"failed",invoiceId:x.invoiceId});
+        expect(failedQueue?.rows).toHaveLength(1);
+        expect(JSON.stringify(failedQueue)).not.toMatch(/providerAccountId|customerAccountId|organizationId|client_secret|cs_test_/);
         const followup=(await f.followup.autopay.page())!.rows[0].failure!;
-        expect(followup).toMatchObject({canReview:true,invoiceState:"UNCHANGED_BALANCE",independent:true});
+        expect(followup).toMatchObject({canReview:true,invoiceState:"UNCHANGED_BALANCE",independent:true,prior:null,history:[{revisionSha256:"0".repeat(64)}]});
+        await expect(db.$executeRaw`INSERT INTO "StripeSandboxAutopayFailureFollowupRevision" ("scheduleId","organizationId","actorUserId","invoiceState","revisionSha256") VALUES (${sid}::uuid,${x.org.id}::uuid,${f.followup.scope.userId}::uuid,'UNCHANGED_BALANCE',${"a".repeat(64)})`).rejects.toThrow();
         expect(await scheduler.autopay.reviewFailure(sid,followup.revision)).toBe("DENIED");
         expect(await rehearser.autopay.reviewFailure(sid,followup.revision)).toBe("DENIED");
         expect(await scopedOther.reviewFailure(sid,followup.revision)).toBe("DENIED");
@@ -395,9 +405,26 @@ export function registerHostedSandboxPersistenceTests() {
         expect((await f.followup.autopay.page())!.rows[0].failure).toMatchObject({canReview:false,prior:{invoiceState:"UNCHANGED_BALANCE"}});
         await expect(db.$executeRaw`DELETE FROM "StripeSandboxAutopayNotice" WHERE "scheduleId"=${sid}::uuid`).rejects.toThrow();
         await expect(db.$executeRaw`DELETE FROM "StripeSandboxAutopayFailureFollowup" WHERE "scheduleId"=${sid}::uuid`).rejects.toThrow();
+        await expect(db.$executeRaw`DELETE FROM "StripeSandboxAutopayFailureFollowupRevision" WHERE "scheduleId"=${sid}::uuid`).rejects.toThrow();
         expect((await scheduler.autopay.page())?.rows[0]).toMatchObject({status:"FAILED_MANUAL_FALLBACK",canSchedule:false,canCancel:false,canRehearse:false});
         await expect(db.$executeRaw`DELETE FROM "StripeSandboxAutopayOutcome" WHERE "scheduleId"=${sid}::uuid`).rejects.toThrow();
         expect(await ledger(x.invoiceId)).toEqual({remaining:1200n,payments:0n,clientRequests:0n});
+        // A real manual ledger entry in the disposable database changes the
+        // revision without re-executing the simulated outcome or notice.
+        await db.$executeRaw`INSERT INTO "CommercialPayment" ("id","invoiceId","amountCents","receivedAt","method","reference","reason","createdByIdentityId") VALUES (${randomUUID()}::uuid,${x.invoiceId}::uuid,100,now()-interval '1 minute','ACH',${randomUUID()},${reason},${x.identityId}::uuid)`;
+        const changed=(await f.followup.autopay.page(0,0,{filter:"failed"}))!.rows[0].failure!;
+        expect(changed).toMatchObject({invoiceState:"INVOICE_CHANGED_OR_HELD",prior:null,canReview:true,history:expect.arrayContaining([expect.objectContaining({revisionSha256:followup.revision})])});
+        expect(changed.revision).not.toBe(followup.revision);
+        expect(await f.followup.autopay.reviewFailure(sid,followup.revision)).toBe("STALE");
+        expect(await f.followup.autopay.reviewFailure(sid,changed.revision)).toBe("RECORDED");
+        // A fully paid invoice remains visible and a further financial change is a new revision.
+        await db.$executeRaw`INSERT INTO "CommercialPayment" ("id","invoiceId","amountCents","receivedAt","method","reference","reason","createdByIdentityId") VALUES (${randomUUID()}::uuid,${x.invoiceId}::uuid,1100,now()-interval '1 minute','ACH',${randomUUID()},${reason},${x.identityId}::uuid)`;
+        const paid=(await f.followup.autopay.page(0,0,{filter:"failed",invoiceId:x.invoiceId}))!.rows[0].failure!;
+        expect(paid).toMatchObject({invoiceState:"INVOICE_CHANGED_OR_HELD",prior:null,canReview:true});
+        expect(paid.revision).not.toBe(changed.revision);
+        expect(await f.followup.autopay.reviewFailure(sid,changed.revision)).toBe("STALE");
+        expect(await f.followup.autopay.reviewFailure(sid,paid.revision)).toBe("RECORDED");
+        expect(await ledger(x.invoiceId)).toEqual({remaining:0n,payments:2n,clientRequests:0n});
         expect(f.provider.calls).toHaveLength(0);
         expect(paymentActivation).toEqual({onlinePaymentsAvailable:false,autopayAvailable:false});
       });
@@ -576,13 +603,19 @@ export function registerHostedSandboxPersistenceTests() {
         const closer=await financialActor(f.x,["billing.sandbox.financial.reconcile"]);
         const closeout=await closer.store.reconciliationPreview(id);
         expect(closeout).toMatchObject({kind:"READY",shadowBalanceCents:500,commercialBalanceCents:1200});
+        const queue=await closer.store.workbenchPage(0,f.x.invoiceId,true);
+        expect(queue).toMatchObject({rows:[{requestId:id,reconciliation:{kind:"READY",canClose:true,reopened:false,reason:null}}]});
+        expect(JSON.stringify(queue)).not.toMatch(/cs_test_|client_secret|providerIdempotencyKey|checkoutCiphertext/);
+        expect((await closer.store.workbenchPage(0,randomUUID(),true))?.rows).toEqual([]);
         if(!closeout||closeout.kind==="HELD")throw new Error("Expected dispute reconciliation");
         expect(await closer.store.closeReconciliation(id,closeout.postingId,closeout.revision)).toEqual({kind:"CLOSED"});
+        expect(await closer.store.workbenchPage(0,f.x.invoiceId,true)).toMatchObject({rows:[{reconciliation:{kind:"CLOSED",reopened:false,canClose:false}}]});
         const paymentId=randomUUID();
         await db.$executeRaw`INSERT INTO "CommercialPayment" ("id","invoiceId","amountCents","receivedAt","method","reference","reason","createdByIdentityId") VALUES (${paymentId}::uuid,${f.x.invoiceId}::uuid,100,now()-interval '1 minute','ACH',${randomUUID()},${reason},${f.x.identityId}::uuid)`;
         expect(await poster.store.ledgerPreview(id)).toMatchObject({kind:"HELD",reason:"INVOICE_CHANGED"});
         expect(await poster.store.ledgerHistory(id)).toMatchObject({rows:[{balanceAfterCents:500}]});
         expect(await closer.store.reconciliationPreview(id)).toMatchObject({kind:"HELD",reason:"INVOICE_CHANGED",historical:{postingId:closeout.postingId}});
+        expect(await closer.store.workbenchPage(0,f.x.invoiceId,true)).toMatchObject({rows:[{reconciliation:{kind:"HELD",reason:"INVOICE_CHANGED",reopened:true,canClose:false}}]});
         expect(await closer.store.closeReconciliation(id,closeout.postingId,closeout.revision)).toEqual({kind:"HELD"});
       });
       it("records independent terminal recovery readiness once, retains the invoice fence and holds late signed evidence",async()=>{

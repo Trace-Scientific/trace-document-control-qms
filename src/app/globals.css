@@ -1865,3 +1865,7 @@ td.due {
 .sandbox-workbench fieldset form + form { border-top:1px solid var(--line); margin-top:.75rem; padding-top:.75rem; }
 .sandbox-workbench-check { flex-direction:row!important; align-items:flex-start; }
 .client-billing-navigation a+a { margin-left:.5rem; }
+
+.sandbox-workbench-tabs { display:flex; flex-wrap:wrap; align-items:center; gap:.45rem; margin:.65rem 0 1rem; }
+.sandbox-workbench-tabs button[aria-pressed="true"] { background:var(--navy); color:white; border-color:var(--navy); }
+.sandbox-workbench-focus { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.5rem; margin-bottom:.75rem; }

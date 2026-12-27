@@ -39,10 +39,23 @@ const Pager=pager;
 function Status({value}:{value:string}){
   return <span className={"sandbox-workbench-status "+(value==="OVERDUE"||value==="HELD"||value==="RETRY_FENCED"?"sandbox-workbench-warning":value==="MATCHED"?"sandbox-workbench-matched":"")}>{label(value)}</span>;
 }
-export function SandboxWorkbenchList({data,busy,onSelect,onPage}:{data:WorkbenchPageData;busy:boolean;onSelect:(id:string,recovery?:boolean)=>void;onPage:(offset:number)=>void}){
+type CaseSection="evidence"|"settlement"|"ledger"|"reconciliation"|"handoff"|"history";
+const caseSections:ReadonlyArray<{id:CaseSection;label:string}>=[{id:"evidence",label:"Evidence & exceptions"},{id:"settlement",label:"Settlement rehearsal"},{id:"ledger",label:"Synthetic ledger"},{id:"reconciliation",label:"Reconciliation"},{id:"handoff",label:"Commercial readiness"},{id:"history",label:"History"}];
+function nextStep(row:WorkbenchPageData["rows"][number]):{label:string;section:CaseSection}{
+  if(row.status==="HELD"||row.status==="RETRY_FENCED")return {label:row.exception?.status==="OVERDUE"?"Overdue exception review":row.exception?.status==="UNASSIGNED"?"Assign exception reviewer":"Review held evidence",section:"evidence"};
+  if(!("reconciliation" in row)||!row.reconciliation)return {label:"Review evidence",section:"evidence"};
+  const r=row.reconciliation;
+  if(r.kind==="CLOSED")return {label:"Review recorded closeout",section:"reconciliation"};
+  if(r.kind==="READY")return {label:r.canClose?"Review & close reconciliation":"Independent closeout reviewer required",section:"reconciliation"};
+  if(r.reason==="CONFIRM_CURRENT_REHEARSAL")return {label:"Review settlement rehearsal",section:"settlement"};
+  if(r.reason==="POST_CURRENT_SYNTHETIC_EFFECTS")return {label:"Review synthetic ledger",section:"ledger"};
+  if(r.reason==="INVOICE_CHANGED")return {label:"Review changed invoice",section:"reconciliation"};
+  return {label:"Review current evidence",section:"evidence"};
+}
+export function SandboxWorkbenchList({data,busy,onSelect,onPage,operations=false}:{data:WorkbenchPageData;busy:boolean;onSelect:(id:string,recovery?:boolean,section?:CaseSection)=>void;onPage:(offset:number)=>void;operations?:boolean}){
   return <>
     <section aria-label="Current page totals">
-      <h2>Payment review queue</h2>
+      <h2>{operations?"Payment operations queue":"Payment review queue"}</h2>
       <p className="sandbox-workbench-muted">Counts from the current page of sandbox reservations only.</p>
       <dl className="sandbox-workbench-metrics">
         <div><dt>Awaiting acceptance or recovery</dt><dd>{data.counts.awaiting}</dd></div>
@@ -50,16 +63,20 @@ export function SandboxWorkbenchList({data,busy,onSelect,onPage}:{data:Workbench
         <div><dt>Held for review</dt><dd>{data.counts.held}</dd></div>
         <div><dt>Unassigned exceptions</dt><dd>{data.counts.unassigned}</dd></div>
         <div><dt>Overdue follow-ups</dt><dd>{data.counts.overdue}</dd></div>
+        {operations&&<><div><dt>Ready for closeout</dt><dd>{data.rows.filter(r=>"reconciliation" in r&&r.reconciliation?.kind==="READY").length}</dd></div>
+          <div><dt>Current closeouts</dt><dd>{data.rows.filter(r=>"reconciliation" in r&&r.reconciliation?.kind==="CLOSED").length}</dd></div>
+          <div><dt>Reopened closeouts</dt><dd>{data.rows.filter(r=>"reconciliation" in r&&r.reconciliation?.reopened).length}</dd></div></>}
       </dl>
     </section>
     <section>
       <h2>Sandbox transactions</h2>
       {data.rows.length===0?<p>No sandbox payment reservations on this page.</p>:<div className="sandbox-workbench-table"><table>
-        <thead><tr><th scope="col">Invoice</th><th scope="col">Reserved amount</th><th scope="col">Evidence</th><th scope="col">Exception</th><th scope="col">Last observation (UTC)</th><th scope="col">Review</th></tr></thead>
+        <thead><tr><th scope="col">Invoice</th><th scope="col">Reserved amount</th><th scope="col">Evidence</th><th scope="col">Exception</th><th scope="col">Last observation (UTC)</th>{operations&&<th scope="col">Reconciliation</th>}<th scope="col">Review</th></tr></thead>
         <tbody>{data.rows.map(row=><tr key={row.requestId}><td><Link href={"/billing?invoice="+row.invoiceId}>{row.invoiceNumber}</Link></td>
           <td>{money(row.amountCents,row.currency)}</td><td><Status value={row.status}/></td>
           <td>{row.exception?<><Status value={row.exception.status}/>{row.exception.assignment&&<small>{utc(row.exception.assignment.dueAt)}</small>}</>:"—"}</td>
-          <td>{utc(row.observedAt)}</td><td>{row.hasSession?<button type="button" disabled={busy} onClick={()=>onSelect(row.requestId)}>Open case</button>:(row.status==="RECOVERY_REQUIRED"||row.status==="RETRY_FENCED"||row.status==="RETRY_REPLACED")?<button type="button" disabled={busy} onClick={()=>onSelect(row.requestId,true)}>Open recovery</button>:<span>Requires binding review</span>}</td></tr>)}</tbody>
+          <td>{utc(row.observedAt)}</td>{operations&&<td>{"reconciliation" in row&&row.reconciliation?<>{row.reconciliation.kind==="READY"?<span className="sandbox-workbench-status">Ready for closeout</span>:<Status value={row.reconciliation.kind}/>} {row.reconciliation.reopened&&<small>Prior closeout reopened</small>}{row.reconciliation.reason&&<small>{label(row.reconciliation.reason)}</small>}</>:"—"}</td>}
+          <td>{row.hasSession?<button type="button" disabled={busy} onClick={()=>onSelect(row.requestId,false,operations?nextStep(row).section:"evidence")}>{operations?nextStep(row).label:"Open case"}</button>:(row.status==="RECOVERY_REQUIRED"||row.status==="RETRY_FENCED"||row.status==="RETRY_REPLACED")?<button type="button" disabled={busy} onClick={()=>onSelect(row.requestId,true)}>Open recovery</button>:<span>Requires binding review</span>}</td></tr>)}</tbody>
       </table></div>}
       <Pager offset={data.offset} hasMore={data.hasMore} disabled={busy} onChange={onPage}/>
     </section>
@@ -352,12 +369,14 @@ function RecoveryCase({requestId,busy,refresh,onAction}:{requestId:string;busy:b
     </>}
   </section>;
 }
-export function SandboxPaymentWorkbench(){
+export function SandboxPaymentWorkbench({initialInvoiceId,initialAutopay=false}:{initialInvoiceId?:string;initialAutopay?:boolean}={}){
   const [offset,setOffset]=useState(0),[selected,setSelected]=useState<string|null>(null),[refresh,setRefresh]=useState(0),[busy,setBusy]=useState(false),[notice,setNotice]=useState(""),[error,setError]=useState("");
-  const [recoverySelected,setRecoverySelected]=useState(false),[autopaySelected,setAutopaySelected]=useState(false);
+  const [recoverySelected,setRecoverySelected]=useState(false),[autopaySelected,setAutopaySelected]=useState(initialAutopay);
+  const [caseSection,setCaseSection]=useState<CaseSection>("evidence"),[invoiceId,setInvoiceId]=useState(initialInvoiceId),[autopayBusy,setAutopayBusy]=useState(false);
+  const locked=busy||autopayBusy;
   const inFlight=useRef(false);
   const issuance=useRef<{fingerprint:string;id:string}|null>(null);
-  const listing=useWorkbenchData<WorkbenchPageData>(selected||autopaySelected?"":new URLSearchParams({view:"list",offset:String(offset)}).toString(),refresh);
+  const listing=useWorkbenchData<WorkbenchPageData>(selected||autopaySelected?"":new URLSearchParams({view:"operations",offset:String(offset),...(invoiceId?{invoiceId}:{})}).toString(),refresh);
   const details=useWorkbenchData<WorkbenchDetailData>(selected&&!recoverySelected?new URLSearchParams({view:"detail",requestId:selected}).toString():"",refresh);
   function reload(){setRefresh(v=>v+1);}
   async function action(draft:CommandDraft){
@@ -381,19 +400,31 @@ export function SandboxPaymentWorkbench(){
     }catch{setError("Action outcome could not be confirmed. Review refreshed history before retrying. An identical authorization retry uses its original request ID.");}
     finally{inFlight.current=false;setBusy(false);reload();}
   }
-  function select(id:string|null,recovery=false){
+  function select(id:string|null,recovery=false,section:CaseSection="evidence"){
     if(inFlight.current)return;
-    setSelected(id);setRecoverySelected(recovery);setNotice("");setError("");reload();
+    setSelected(id);setRecoverySelected(recovery);setCaseSection(section);setNotice("");setError("");reload();
   }
   const result=selected?details:listing;
   return <div className="client-billing-center sandbox-workbench">
     <div className="sandbox-workbench-heading"><div><h1>Sandbox payment workbench</h1><p className="sandbox-workbench-muted">Synthetic test-mode evidence only. Live payments and autopay are disabled.</p></div>
-      <button type="button" onClick={reload} disabled={busy}>Refresh</button></div>
+      {!autopaySelected&&<button type="button" onClick={reload} disabled={locked}>Refresh</button>}</div>
     {selected&&<button type="button" onClick={()=>select(null)} disabled={busy}>Back to payment queue</button>}
-    {!selected&&<button type="button" disabled={busy} onClick={()=>setAutopaySelected(v=>!v)}>{autopaySelected?"Back to payment queue":"Open autopay rehearsal"}</button>}
+    {!selected&&<><nav aria-label="Sandbox billing workflows" className="sandbox-workbench-tabs">
+      <button type="button" aria-pressed={!autopaySelected} disabled={locked} onClick={()=>setAutopaySelected(false)}>Payment operations</button>
+      <button type="button" aria-pressed={autopaySelected} disabled={locked} onClick={()=>setAutopaySelected(true)}>Autopay rehearsal</button>
+    </nav>{invoiceId&&<div className="sandbox-workbench-focus"><span>Showing selected invoice only</span><button type="button" disabled={locked} onClick={()=>{setInvoiceId(undefined);setOffset(0);}}>Show all invoices</button></div>}</>}
     {notice&&<p role="status">{notice}</p>}{error&&<p role="alert">{error}</p>}
-    {autopaySelected&&!selected?<SandboxAutopayWorkbench/>:selected&&recoverySelected?<RecoveryCase key={selected} requestId={selected} busy={busy} refresh={refresh} onAction={action}/>:result.error?<p role="alert">{result.error}</p>:!result.data?<p role="status">Loading sandbox workbench…</p>:selected&&details.data?
-      <div key={selected}><SandboxWorkbenchCase detail={details.data} busy={busy} onAction={action}/><CaseSettlement detail={details.data} busy={busy} refresh={refresh} onAction={action}/><CaseLedger detail={details.data} busy={busy} refresh={refresh} onAction={action}/><CaseReconciliation detail={details.data} busy={busy} refresh={refresh} onAction={action}/><CaseCommercialHandoff detail={details.data} refresh={refresh}/><CaseHistory detail={details.data} busy={busy} refresh={refresh} onAction={action}/></div>
-      :listing.data&&<SandboxWorkbenchList data={listing.data} busy={busy} onSelect={select} onPage={setOffset}/>}
+    {autopaySelected&&!selected?<SandboxAutopayWorkbench key={invoiceId??"all"} invoiceId={invoiceId} onBusyChange={setAutopayBusy}/>:selected&&recoverySelected?<RecoveryCase key={selected} requestId={selected} busy={busy} refresh={refresh} onAction={action}/>:result.error?<p role="alert">{result.error}</p>:!result.data?<p role="status">Loading sandbox workbench…</p>:selected&&details.data?
+      <div key={selected}>
+        {caseSection!=="evidence"&&<div className="sandbox-workbench-heading"><h2>Invoice <Link href={"/billing?invoice="+details.data.invoiceId}>{details.data.invoiceNumber}</Link></h2><Status value={details.data.status}/></div>}
+        <nav aria-label="Case review sections" className="sandbox-workbench-tabs">{caseSections.map(section=><button key={section.id} type="button" disabled={busy} aria-pressed={caseSection===section.id} onClick={()=>setCaseSection(section.id)}>{section.label}</button>)}</nav>
+        {caseSection==="evidence"&&<SandboxWorkbenchCase detail={details.data} busy={busy} onAction={action}/>}
+        {caseSection==="settlement"&&<CaseSettlement detail={details.data} busy={busy} refresh={refresh} onAction={action}/>}
+        {caseSection==="ledger"&&<CaseLedger detail={details.data} busy={busy} refresh={refresh} onAction={action}/>}
+        {caseSection==="reconciliation"&&<CaseReconciliation detail={details.data} busy={busy} refresh={refresh} onAction={action}/>}
+        {caseSection==="handoff"&&<CaseCommercialHandoff detail={details.data} refresh={refresh}/>}
+        {caseSection==="history"&&<CaseHistory detail={details.data} busy={busy} refresh={refresh} onAction={action}/>}
+      </div>
+      :listing.data&&<SandboxWorkbenchList data={listing.data} busy={busy} onSelect={select} onPage={setOffset} operations/>}
   </div>;
 }

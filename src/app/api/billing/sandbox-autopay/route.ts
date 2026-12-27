@@ -24,7 +24,8 @@ export async function GET(request:NextRequest){
   if([...params.keys()].some(k=>params.getAll(k).length!==1))return response({error:"Invalid query"},400);
   const query=autopayQuery.safeParse(Object.fromEntries(params));if(!query.success)return response({error:"Invalid query"},400);
   try{
-    const data=await (await store(request)).page(query.data.offset,query.data.historyOffset);
+    const s=await store(request),q=query.data;
+    const data=await (q.invoiceId||q.filter?s.page(q.offset,q.historyOffset,{invoiceId:q.invoiceId,filter:q.filter}):s.page(q.offset,q.historyOffset));
     return data?response({data}):response({error:"Sandbox autopay access denied"},403);
   }catch(error){return failure(error);}
 }

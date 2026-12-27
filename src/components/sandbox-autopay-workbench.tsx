@@ -2,7 +2,7 @@
 import {useEffect,useRef,useState} from "react";
 import Link from "next/link";
 import type {SandboxAutopayPage} from "@/lib/billing/stripe-sandbox-autopay-postgres";
-import type {AutopayCommand} from "@/lib/billing/stripe-sandbox-autopay-input";
+import type {AutopayCommand,AutopayQueueFilter} from "@/lib/billing/stripe-sandbox-autopay-input";
 
 const endpoint="/api/billing/sandbox-autopay";
 const attestation="SYNTHETIC_AUTOPAY_ONLY_NO_CHARGE" as const;
@@ -29,6 +29,11 @@ export function SandboxAutopayPanel({data,busy,onAction,onConsent,onPage,onHisto
     </section>
     <section>
       <h3>Invoice rehearsal queue</h3>
+      <dl className="sandbox-workbench-metrics" aria-label="Current page counts">
+        <div><dt>Due rehearsals</dt><dd>{data.rows.filter(r=>r.status==="DUE").length}</dd></div>
+        <div><dt>Failed follow-ups awaiting review</dt><dd>{data.rows.filter(r=>r.failure&&!r.failure.prior).length}</dd></div>
+        <div><dt>Unrecorded notice previews</dt><dd>{data.rows.filter(r=>r.notice?.kind&&!r.notice.recorded).length}</dd></div>
+      </dl>
       <p>One rehearsal per invoice. The date and amount are derived from the current invoice; a recorded success never changes the commercial balance. A failed rehearsal offers manual payment instructions only.</p>
       {data.rows.length===0?<p>No issued invoices on this page.</p>:<div className="sandbox-workbench-table"><table>
         <thead><tr><th scope="col">Invoice</th><th scope="col">Amount</th><th scope="col">Due (UTC)</th><th scope="col">Rehearsal</th><th scope="col">Action</th></tr></thead>
@@ -55,7 +60,9 @@ export function SandboxAutopayPanel({data,busy,onAction,onConsent,onPage,onHisto
         {r.notice?.history.length?<ul>{r.notice.history.map(n=><li key={n.kind}>{n.kind} preview recorded {utc(n.createdAt)} by {n.actorUserId} — not sent.</li>)}</ul>:null}
         {r.failure&&<div>
           <p>Failed rehearsal: {r.failure.invoiceState==="UNCHANGED_BALANCE"?"original invoice balance remains unchanged.":"invoice changed or checkout is held; review current financial history."}</p>
-          {r.failure.prior?<p>Manual review acknowledged {utc(r.failure.prior.createdAt)} by {r.failure.prior.actorUserId}. Historical review only — not proof of payment.</p>:r.failure.canReview?<button type="button" disabled={busy||!attested} onClick={()=>onAction({action:"reviewFailure",scheduleId:r.schedule!.id,revision:r.failure!.revision,attestation})}>Acknowledge manual follow-up review</button>:<p>Independent authorized reviewer required.</p>}
+          {r.failure.prior?<p>Manual review acknowledged {utc(r.failure.prior.createdAt)} by {r.failure.prior.actorUserId}. Acknowledgement of the current revision only — not proof of payment.</p>:r.failure.canReview?<button type="button" disabled={busy||!attested} onClick={()=>onAction({action:"reviewFailure",scheduleId:r.schedule!.id,revision:r.failure!.revision,attestation})}>Acknowledge manual follow-up review</button>:<p>Independent authorized reviewer required.</p>}
+          {!r.failure.prior&&r.failure.history.length>0&&<p role="status">Earlier reviews do not acknowledge the current evidence revision. A new independent acknowledgement is required.</p>}
+          {r.failure.history.length>0&&<details><summary>Prior follow-up records</summary><ul>{r.failure.history.map(h=><li key={h.revisionSha256}>{h.revisionSha256===r.failure?.revision?"Current":"Historical"} — {h.invoiceState==="UNCHANGED_BALANCE"?"Unchanged balance":"Invoice changed or held"}, {utc(h.createdAt)} by {h.actorUserId}</li>)}</ul>{r.failure.historyTruncated&&<p>Showing the latest ten records.</p>}</details>}
         </div>}
       </div>)}
     </section>
@@ -69,28 +76,29 @@ export function SandboxAutopayPanel({data,busy,onAction,onConsent,onPage,onHisto
     </section>
   </>;
 }
-export function SandboxAutopayWorkbench(){
+export function SandboxAutopayWorkbench({invoiceId,onBusyChange}:{invoiceId?:string;onBusyChange?:(busy:boolean)=>void}={}){
   const [offset,setOffset]=useState(0),[historyOffset,setHistoryOffset]=useState(0),[refresh,setRefresh]=useState(0),[busy,setBusy]=useState(false),[notice,setNotice]=useState(""),[error,setError]=useState("");
   const [result,setResult]=useState<{key:string;data?:SandboxAutopayPage;error?:string}>({key:""});
   const inFlight=useRef(false),consentRetry=useRef<{fingerprint:string;id:string}|null>(null);
-  const key=offset+":"+historyOffset+":"+refresh;
+  const [filter,setFilter]=useState<AutopayQueueFilter>("all");
+  const key=offset+":"+historyOffset+":"+refresh+":"+filter+":"+(invoiceId??"");
   useEffect(()=>{
     const controller=new AbortController();
-    fetch(endpoint+"?"+new URLSearchParams({offset:String(offset),historyOffset:String(historyOffset)}),{cache:"no-store",signal:controller.signal})
+    fetch(endpoint+"?"+new URLSearchParams({offset:String(offset),historyOffset:String(historyOffset),filter,...(invoiceId?{invoiceId}:{})}),{cache:"no-store",signal:controller.signal})
       .then(async res=>{if(!res.ok)throw new Error(res.status===403?"Sandbox autopay access denied":"Unable to load autopay rehearsal");return (await res.json()).data as SandboxAutopayPage})
       .then(data=>{if(!controller.signal.aborted)setResult({key,data})})
       .catch(e=>{if(!controller.signal.aborted)setResult({key,error:e.message})});
     return ()=>controller.abort();
-  },[key,offset,historyOffset]);
+  },[key,offset,historyOffset,filter,invoiceId]);
   async function action(command:AutopayCommand){
     if(inFlight.current)return;
-    inFlight.current=true;setBusy(true);setNotice("");setError("");
+    inFlight.current=true;setBusy(true);onBusyChange?.(true);setNotice("");setError("");
     try{
       const res=await fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(command),cache:"no-store"});
       if(!res.ok)setError(res.status===409?"Rehearsal state changed or conflicts; review refreshed records.":res.status===403?"Sandbox autopay access denied.":"Action could not be confirmed.");
       else{if(command.action==="consent")consentRetry.current=null;setNotice("Synthetic rehearsal action recorded. No actual payment was made.");}
     }catch{setError("Action could not be confirmed. Refresh history before retrying.");}
-    finally{inFlight.current=false;setBusy(false);setRefresh(n=>n+1);}
+    finally{inFlight.current=false;setBusy(false);onBusyChange?.(false);setRefresh(n=>n+1);}
   }
   function consent(decision:"ACCEPTED"|"REVOKED",previousId:string|null){
     const fingerprint=JSON.stringify([decision,previousId]);
@@ -98,7 +106,7 @@ export function SandboxAutopayWorkbench(){
     void action({action:"consent",id:consentRetry.current.id,previousId,decision,attestation});
   }
   return <div>
-    <button type="button" disabled={busy} onClick={()=>setRefresh(n=>n+1)}>Refresh autopay rehearsal</button>
+    <div className="sandbox-workbench-heading"><label>Invoice queue <select disabled={busy} value={filter} onChange={e=>{setFilter(e.target.value as AutopayQueueFilter);setOffset(0);}}><option value="all">All eligible and historical invoices</option><option value="scheduled">Unresolved scheduled rehearsals</option><option value="failed">Failed rehearsals</option></select></label><button type="button" disabled={busy} onClick={()=>setRefresh(n=>n+1)}>Refresh autopay rehearsal</button></div>
     {notice&&<p role="status">{notice}</p>}{error&&<p role="alert">{error}</p>}
     {result.key!==key?<p role="status">Loading autopay rehearsal…</p>:result.error?<p role="alert">{result.error}</p>:result.data?<SandboxAutopayPanel key={key} data={result.data} busy={busy} onAction={action} onConsent={consent} onPage={setOffset} onHistory={setHistoryOffset}/>:null}
   </div>;

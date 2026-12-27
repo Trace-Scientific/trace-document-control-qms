@@ -2,7 +2,9 @@ import {z} from "zod";
 import {sandboxNoticeKind} from "./stripe-sandbox-autopay-notice";
 import {paymentUuid} from "./hosted-payment-connection";
 const offset=z.string().regex(/^(0|[1-9][0-9]{0,4})$/).transform(Number).pipe(z.number().int().max(10000)).optional().default(0);
-export const autopayQuery=z.object({offset,historyOffset:offset}).strict();
+export const autopayQueueFilter=z.enum(["all","scheduled","failed"]);
+export const autopayQuery=z.object({offset,historyOffset:offset,invoiceId:paymentUuid.optional(),filter:autopayQueueFilter.optional()}).strict();
+export type AutopayQueueFilter=z.infer<typeof autopayQueueFilter>;
 const attestation=z.literal("SYNTHETIC_AUTOPAY_ONLY_NO_CHARGE");
 export const autopayCommand=z.discriminatedUnion("action",[
   z.object({action:z.literal("consent"),id:paymentUuid,previousId:paymentUuid.nullable(),decision:z.enum(["ACCEPTED","REVOKED"]),attestation}).strict(),

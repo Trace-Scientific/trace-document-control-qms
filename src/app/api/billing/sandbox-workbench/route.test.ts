@@ -17,7 +17,7 @@ function post(body:unknown,headers:Record<string,string>={origin,"content-type":
 beforeEach(()=>{vi.resetAllMocks();vi.stubEnv("QMS_PUBLIC_ORIGIN",undefined);});
 afterEach(()=>vi.unstubAllEnvs());
 describe("sandbox workbench HTTP boundary",()=>{
-  it.each(["?view=list&customerAccountId=x","?view=list&offset=-1","?view=list&offset=10001","?view=list&offset=0&offset=1","?view=detail&requestId=invalid","?view=history&requestId="+id+"&history=raw","?view=list&providerAccountId=acct_other"])("rejects arbitrary scope, invalid or duplicate query fields %s",async query=>{
+  it.each(["?view=list&customerAccountId=x","?view=list&offset=-1","?view=list&offset=10001","?view=list&offset=0&offset=1","?view=detail&requestId=invalid","?view=history&requestId="+id+"&history=raw","?view=list&providerAccountId=acct_other","?view=operations&invoiceId=invalid","?view=operations&invoiceId="+id+"&invoiceId="+other,"?view=operations&organizationId="+id])("rejects arbitrary scope, invalid or duplicate query fields %s",async query=>{
     expect((await GET(new NextRequest(url+query))).status).toBe(400);expect(read).not.toHaveBeenCalled();
   });
   it("passes only normalized query fields; protects private responses",async()=>{
@@ -25,6 +25,9 @@ describe("sandbox workbench HTTP boundary",()=>{
     const req=new NextRequest(url+"?view=list");
     const res=await GET(req);expect(res.status).toBe(200);expect(res.headers.get("cache-control")).toBe("private, no-store");
     expect(read).toHaveBeenCalledWith(req,{view:"list",offset:0});
+    const focused=new NextRequest(url+"?view=operations&invoiceId="+id+"&offset=10");
+    expect((await GET(focused)).status).toBe(200);
+    expect(read).toHaveBeenCalledWith(focused,{view:"operations",offset:10,invoiceId:id});
   });
   it("does not distinguish inaccessible records from absent or revoked scope",async()=>{
     read.mockResolvedValue(null);expect((await GET(new NextRequest(url+"?view=detail&requestId="+id))).status).toBe(403);

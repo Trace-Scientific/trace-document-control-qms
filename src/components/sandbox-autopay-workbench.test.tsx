@@ -21,3 +21,15 @@ it("only exposes manual instructions for a failed historical outcome",()=>{
   expect(html).toContain("Simulated failure — manual fallback");expect(html).toContain("Review invoice and manual payment instructions");
   expect(html).not.toContain("Schedule rehearsal");expect(html).not.toContain("Record simulated success");
 });
+
+it("distinguishes earlier acknowledgements from current failed-rehearsal evidence",()=>{
+  const schedule={id,consentId:id,actorUserId:actor,invoiceId:id,invoiceRevision:"a".repeat(64),amountCents:1200,currency:"USD",dueAt:at,createdAt:at,outcome:"FAILED_MANUAL_FALLBACK" as const,outcomeActorId:actor,outcomeAt:at};
+  const html=render({...data,rows:[{...row,schedule,status:"FAILED_MANUAL_FALLBACK",canSchedule:false,failure:{
+    invoiceState:"INVOICE_CHANGED_OR_HELD",revision:"b".repeat(64),prior:null,independent:true,canReview:true,
+    history:[{actorUserId:actor,invoiceState:"UNCHANGED_BALANCE",revisionSha256:"a".repeat(64),createdAt:at}],historyTruncated:false
+  }}]});
+  expect(html).toContain("A new independent acknowledgement is required");
+  expect(html).toContain("Historical");
+  expect(html).toMatch(/<button[^>]*disabled[^>]*>Acknowledge manual follow-up review/);
+  expect(html).not.toContain("Pay now");
+});

@@ -33,7 +33,7 @@ export default async function BillingPage({ searchParams }: {
       return null;
     }):null;
   return <main>
-    <nav className="client-billing-navigation" aria-label="Return to QMS"><Link href="/">Return to QMS dashboard</Link>{sandboxAccess&&<Link href="/billing/sandbox">Sandbox payment workbench</Link>}</nav>
+    <nav className="client-billing-navigation" aria-label="Return to QMS"><Link href="/">Return to QMS dashboard</Link>{sandboxAccess&&<Link href={linkedInvoice.success?"/billing/sandbox?invoice="+linkedInvoice.data:"/billing/sandbox"}>Sandbox payment workbench</Link>}</nav>
     {invoice !== undefined && !linkedInvoice.success && canReadInvoices &&
       <p role="alert">This invoice link is invalid.</p>}
     <ClientBillingCenter permissions={permissions} linkedInvoiceId={canReadInvoices ? linkedInvoice.data?.toLowerCase() : undefined} />

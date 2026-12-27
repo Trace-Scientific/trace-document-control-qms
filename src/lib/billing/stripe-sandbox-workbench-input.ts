@@ -5,6 +5,7 @@ const offset=z.string().regex(/^(0|[1-9][0-9]{0,4})$/).transform(Number).pipe(z.
 export const workbenchHistoryKinds=["observations","authorizations","reviews","exceptions"] as const;
 export const workbenchQuery=z.discriminatedUnion("view",[
   z.object({view:z.literal("list"),offset}).strict(),
+  z.object({view:z.literal("operations"),offset,invoiceId:paymentUuid.optional()}).strict(),
   z.object({view:z.literal("detail"),requestId:paymentUuid}).strict(),
   z.object({view:z.literal("settlement"),requestId:paymentUuid}).strict(),
   z.object({view:z.literal("settlementHistory"),requestId:paymentUuid,offset}).strict(),

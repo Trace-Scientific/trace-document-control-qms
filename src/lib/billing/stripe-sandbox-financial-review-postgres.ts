@@ -159,8 +159,8 @@ export function createPostgresStripeFinancialReviewStore(client:PrismaClient,con
     return {attempt:a,status,flags,revisionSha256,financialSummary,financialEvidence,now:clock.now,receiptCount:visibleReceiptCount,truncated:receipts.length>financialReviewMaxReceipts,
       events:visibleEvents,review:prior?asReview(prior):null};
   }
-  async function rehearsalContext(tx:Tx,found:NonNullable<Awaited<ReturnType<typeof load>>>){
-    const request=found.row.id,c=await context(tx,request,found.target);
+  async function rehearsalContext(tx:Tx,found:NonNullable<Awaited<ReturnType<typeof load>>>,current?:Awaited<ReturnType<typeof context>>){
+    const request=found.row.id,c=current===undefined?await context(tx,request,found.target):current;
     const [previous]=await tx.$queryRaw<ConfirmedRehearsal[]>`
       SELECT p.*,j."actorUserId",j."createdAt" AS "confirmedAt" FROM "StripeSandboxSettlementConfirmation" j
       JOIN "StripeSandboxSettlementProposal" p ON p."id"=j."proposalId"
@@ -193,7 +193,7 @@ export function createPostgresStripeFinancialReviewStore(client:PrismaClient,con
   async function rehearsalActor(tx:Tx,found:NonNullable<Awaited<ReturnType<typeof load>>>,actor:string,grant:string){
     return actor!==found.row.userId&&await lockFinancialActor(tx,found.row.organizationId,actor,grant);
   }
-  async function postingContext(tx:Tx,found:NonNullable<Awaited<ReturnType<typeof load>>>){
+  async function postingContext(tx:Tx,found:NonNullable<Awaited<ReturnType<typeof load>>>,current?:Awaited<ReturnType<typeof context>>){
     const request=found.row.id;
     const [posted]=await tx.$queryRaw<(LedgerPosting&{effects:unknown})[]>`
       SELECT j.*,p."effects" FROM "StripeSandboxLedgerPosting" j JOIN "StripeSandboxSettlementProposal" p ON p."id"=j."confirmationId"
@@ -201,7 +201,7 @@ export function createPostgresStripeFinancialReviewStore(client:PrismaClient,con
     `;
     const prior=posted?postingView(posted):null;
     const held=(reason:string)=>({kind:"HELD" as const,reason,prior});
-    const c=await rehearsalContext(tx,found);
+    const c=await rehearsalContext(tx,found,current);
     if(c.kind==="HELD")return held("EVIDENCE_HELD");
     if(c.kind!=="NO_CHANGE"||!c.prior)return held("CONFIRM_CURRENT_REHEARSAL");
     const [confirmation]=await tx.$queryRaw<(ConfirmedRehearsal&{collectorUserId:string})[]>`
@@ -220,11 +220,11 @@ export function createPostgresStripeFinancialReviewStore(client:PrismaClient,con
     const independent=![found.row.userId,c.attempt.actorUserId,confirmation.collectorUserId,confirmation.proposerUserId,confirmation.actorUserId].includes(scope.userId);
     return {kind:plan.kind,prior,revision,plan,confirmation,attemptId:c.attempt.id,independent};
   }
-  async function reconciliationContext(tx:Tx,found:NonNullable<Awaited<ReturnType<typeof load>>>){
+  async function reconciliationContext(tx:Tx,found:NonNullable<Awaited<ReturnType<typeof load>>>,current?:Awaited<ReturnType<typeof context>>){
     const request=found.row.id;
     const [last]=await tx.$queryRaw<Closeout[]>`SELECT "id","postingId","attemptId","actorUserId","revisionSha256","createdAt" FROM "StripeSandboxReconciliationCloseout" WHERE "requestId"=${request}::uuid ORDER BY "ordinal" DESC LIMIT 1`;
     const historical=last?closeoutView(last):null;
-    const c=await postingContext(tx,found);
+    const c=await postingContext(tx,found,current);
     const base={mode:"SANDBOX" as const,requestId:request,rootRequestId:found.row.retryOfRequestId??request,currency:found.row.currency,historical,ledger:c.prior};
     if(c.kind==="HELD")return {...base,kind:"HELD" as const,reason:c.reason};
     if(c.kind!=="NO_CHANGE"||!c.prior||c.prior.confirmationId!==c.confirmation.id)return {...base,kind:"HELD" as const,reason:"POST_CURRENT_SYNTHETIC_EFFECTS"};
@@ -425,8 +425,8 @@ export function createPostgresStripeFinancialReviewStore(client:PrismaClient,con
     async workbenchAccess(){
       return transaction(async tx=>{const a=await access(tx);return a?{actorUserId:a.actorUserId,canAuthorize:a.canAuthorize,canAssign:a.canAssign,canApprove:a.canApprove}:null;});
     },
-    async workbenchPage(offset=0){
-      if(!Number.isInteger(offset)||offset<0||offset>10000)return null;
+    async workbenchPage(offset=0,invoiceId?:string,includeReconciliation=false){
+      if(!Number.isInteger(offset)||offset<0||offset>10000||invoiceId!==undefined&&!paymentUuid.safeParse(invoiceId).success)return null;
       return transaction(async tx=>{
         const a=await access(tx);if(!a)return null;
         const rows=await tx.$queryRaw<{requestId:string;invoiceId:string;invoiceNumber:string;amountCents:number;currency:string;ownerUserId:string;startedAt:Date;hasSession:boolean;retryChildId:string|null}[]>`
@@ -438,6 +438,7 @@ export function createPostgresStripeFinancialReviewStore(client:PrismaClient,con
           LEFT JOIN "HostedSandboxCheckoutReservation" child ON child."retryOfRequestId"=r."id"
           WHERE r."customerAccountId"=${scope.customerAccountId}::uuid AND r."organizationId"=${a.org}::uuid AND r."provider"='stripe'
             AND r."providerAccountId"=${policy.providerAccountId} AND r."currency"='USD' AND r."amountCents"<=${policy.maxAmountCents}
+            AND (${invoiceId??null}::uuid IS NULL OR r."invoiceId"=${invoiceId??null}::uuid)
             AND (s."requestId" IS NULL OR (s."providerSessionId" ~ '^cs_test_[A-Za-z0-9]{1,180}$' AND s."providerPaymentId"=s."providerSessionId"))
           ORDER BY r."createdAt" DESC,r."id" DESC LIMIT 11 OFFSET ${offset}
         `;
@@ -447,7 +448,11 @@ export function createPostgresStripeFinancialReviewStore(client:PrismaClient,con
           const base={...visible,startedAt:row.startedAt.toISOString()};
           const bound=row.hasSession?await load(tx,row.requestId):null;
           const c=bound?await context(tx,row.requestId,bound.target):null;
-          if(c)result.push({...base,status:c.status,exception:await exceptionView(tx,row.requestId,c),reviewDecision:c.review?.decision??null,observedAt:c.attempt.observedAt?.toISOString()??null});
+          if(c&&bound){
+            const reconciliation=includeReconciliation?await reconciliationContext(tx,bound,c):null;
+            result.push({...base,status:c.status,exception:await exceptionView(tx,row.requestId,c),reviewDecision:c.review?.decision??null,observedAt:c.attempt.observedAt?.toISOString()??null,
+              ...(reconciliation?{reconciliation:{kind:reconciliation.kind,reason:reconciliation.kind==="HELD"?reconciliation.reason:null,reopened:!!reconciliation.historical&&reconciliation.kind!=="CLOSED",canClose:reconciliation.kind==="READY"&&reconciliation.canClose}}:{})});
+          }
           else result.push({...base,hasSession:!!bound,status:retryChildId?(await heldBySandboxRetry(tx,retryChildId)?"RETRY_FENCED" as const:"RETRY_REPLACED" as const):await heldBySandboxRetry(tx,row.requestId)?"RETRY_FENCED" as const:row.hasSession?(bound?"NO_ATTEMPT" as const:"BINDING_UNAVAILABLE" as const):"RECOVERY_REQUIRED" as const,exception:null,reviewDecision:null,observedAt:null});
         }
         return {rows:result,offset,hasMore:rows.length>10,counts:{
