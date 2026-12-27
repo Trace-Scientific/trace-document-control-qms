@@ -114,6 +114,13 @@ export function registerHostedSandboxPersistenceTests() {
     });
     afterAll(() => db.$disconnect());
 
+    it("rejects synthetic commercial settlement posting in the normal application integration database",async()=>{
+      expect(await db.$queryRaw`SELECT commercial_rehearsal_database() AS "allowed"`).toEqual([{allowed:false}]);
+      const x=await fixture();
+      await expect(db.$executeRaw`INSERT INTO "CommercialPayment" ("invoiceId","amountCents","receivedAt","method","reference","reason","createdByIdentityId") VALUES (${x.invoiceId}::uuid,1200,now()-interval '1 minute','CARD',${"synthetic-online-settlement:"+randomUUID()},'Synthetic commercial settlement rehearsal',${x.identityId}::uuid)`).rejects.toThrow();
+      expect(await ledger(x.invoiceId)).toEqual({remaining:1200n,payments:0n,clientRequests:0n});
+    });
+
     it("requires explicit enrollment and both grants and rejects cross-tenant access", async () => {
       const x = await fixture(), y = await fixture();
       expect(await x.store.readInvoice(y.scope.customerAccountId, y.invoiceId)).toBeNull();

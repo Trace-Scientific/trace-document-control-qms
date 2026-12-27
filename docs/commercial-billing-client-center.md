@@ -297,3 +297,16 @@ authorized read-only financial observation. It can inspect the unchanged
 commercial balance before and after. No execution path is registered in the
 normal QMS application. No external Stripe acceptance or actual payment
 delivery has been performed.
+
+### Commercial transaction and notification outbox integration
+
+The [commercial settlement and outbox rehearsal](commercial-settlement-outbox-rehearsal.md)
+exercises the actual commercial ledger transaction only on separate
+synthetic invoices in the dedicated local acceptance database. A current
+full-capture observation, independent approval and separate posting grant are
+required. Payment, audit and immutable unsent outbox commit atomically. Test
+notifications store hashes and contact version only; changed contacts,
+reversal, missing or non-synthetic recipients hold or suppress delivery.
+Normal QMS payment execution, actual notification delivery, real Stripe
+settlement, real autopay and automatic retry remain disabled. The normal
+application database rejects tagged synthetic postings.
