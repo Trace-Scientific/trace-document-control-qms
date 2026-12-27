@@ -107,7 +107,7 @@ The equipment workspace may display counts such as active equipment, active comp
   {
     sectionCode: "UM-11",
     title: "Reporting and analytics",
-    changeSummary: "Adds billing history, statement, and reconciliation guidance.",
+    changeSummary: "Adds billing history, statements, reconciliation, and sandbox payment boundaries.",
     body: `Reporting workspace
 Use Reporting & analytics to run governed reports from approved server-backed report definitions.
 
@@ -134,7 +134,10 @@ Authorized users open Billing & subscription to view their account balances and 
 
 Financial history CSV exports include all matching records up to 10,000 rows. Narrow the applied filters when needed. Payment and credit records retain their original amounts and show zero net amount after reversal.
 
-Statements show opening and closing balances and chronological posted transactions by UTC effective date. Reversals appear as separate transactions. Current receipt and credit memo links can show reversals recorded after the statement period. Use Full statement CSV for up to 10,000 transactions, or shorten the period.`,
+Statements show opening and closing balances and chronological posted transactions by UTC effective date. Reversals appear as separate transactions. Current receipt and credit memo links can show reversals recorded after the statement period. Use Full statement CSV for up to 10,000 transactions, or shorten the period.
+
+Payment availability
+Online payment and autopay are disabled in this development checkpoint. Follow established billing instructions for actual payment arrangements. Restricted synthetic payment workbench records and projected balances are not commercial receipts, credits, or evidence of funds received.`,
   },
   {
     sectionCode: "UM-12",
@@ -168,7 +171,7 @@ Billing access
 A linked active customer account and organization-wide billing permission are required to open Billing & subscription. Give Billing Viewer to authorized financial readers and Billing Contact Manager to users who maintain contacts. Users may hold both roles when their responsibilities require them.
 
 Billing contacts
-Authorized users save contact updates in the billing workspace. If another user saves a change first, review the current contacts before applying the draft again. Payment settings reflects availability for your customer account.`,
+Authorized users save contact updates in the billing workspace. If another user saves a change first, review the current contacts before applying the draft again. Payment settings reflects availability for your customer account. Online payment and autopay are separately disabled. No rehearsal consent, notification preview, or synthetic outcome changes your commercial balance or establishes an actual payment mandate.`,
   },
   {
     sectionCode: "UM-13",

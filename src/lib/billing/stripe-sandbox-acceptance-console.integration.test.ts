@@ -1,0 +1,40 @@
+import {randomBytes,randomUUID} from "node:crypto";
+import {PrismaClient} from "@prisma/client";
+import {afterAll,describe,expect,it} from "vitest";
+import {acceptanceAttestation,localAcceptanceDatabaseUrl,runStripeSandboxAcceptance} from "./stripe-sandbox-acceptance-console";
+import {stripeSandboxFixture} from "./testing/stripe-sandbox-provider.fixture";
+// Only CI's separate, disposable local DB. Never use DATABASE_URL or real transport.
+const url="postgresql://trace_qms_stripe_acceptance:local_acceptance_test_only@127.0.0.1:5433/trace_qms_stripe_acceptance_test";
+const enabled=process.env.RUN_STRIPE_ACCEPTANCE_CONSOLE_INTEGRATION==="1"&&process.env.TRACE_QMS_STRIPE_ACCEPTANCE_DATABASE_URL===url;
+describe.runIf(enabled)("isolated Stripe acceptance console with real migrations and in-process provider fixture",()=>{
+  const db=new PrismaClient({datasourceUrl:localAcceptanceDatabaseUrl(url)!});
+  afterAll(()=>db.$disconnect());
+  it("prepares separate synthetic actors, persists test checkout and signed webhook, prevents duplicate payment and verifies unchanged invoice",async()=>{
+    const p=stripeSandboxFixture(),deps={clock:p.clock,fetch:p.fetcher,keys:randomBytes(32),privateTerminal:false};
+    const run=(command:object)=>runStripeSandboxAcceptance(db,p.configuration,p.credentials,{...command,attestation:acceptanceAttestation},deps);
+    const prep=await run({action:"prepare"});
+    if(prep.kind!=="PREPARED")throw new Error("Synthetic fixture preparation failed: "+prep.kind);
+    expect(p.calls).toHaveLength(0);
+    const scope={customerAccountId:prep.customerAccountId,userId:prep.ownerUserId};
+    const inspect=()=>run({action:"inspect",...scope,invoiceId:prep.invoiceId});
+    expect(await inspect()).toMatchObject({kind:"INSPECTED",remainingCents:"1200",payments:"0",credits:"0",reservations:"0",sessions:"0",commercialLedgerUnchanged:true});
+    const command={action:"checkout",...scope,invoiceId:prep.invoiceId,idempotencyKey:prep.idempotencyKey};
+    expect(await run({...command,userId:randomUUID()})).toMatchObject({kind:"DENIED_OR_UNAVAILABLE"});
+    expect(p.calls).toHaveLength(0);
+    const checkout=await run(command);
+    expect(checkout).toMatchObject({kind:"READY",checkoutUrlWithheld:true,replayed:false});
+    if(checkout.kind!=="READY")throw new Error("Expected ready synthetic checkout");
+    expect(await run(command)).toMatchObject({kind:"READY",requestId:checkout.requestId,replayed:true});
+    expect(await run({...command,idempotencyKey:randomUUID()})).not.toMatchObject({kind:"READY"});
+    expect(p.calls.filter(c=>c.method==="POST")).toHaveLength(1);
+    const session=[...p.sessions.values()][0];session.status="complete";session.payment_status="paid";session.payment_intent="pi_synthetic";
+    const signed=p.sign(p.event(session)),delivery={action:"webhook",signature:signed.signatureHeaders["stripe-signature"],rawBodyBase64:signed.rawBody.toString("base64")};
+    expect(await run(delivery)).toMatchObject({kind:"RECORDED",rail:"CHECKOUT",decision:"MATCHED_FOR_REVIEW"});
+    expect(await run(delivery)).toMatchObject({kind:"RECORDED",rail:"CHECKOUT",decision:"DUPLICATE"});
+    expect(await inspect()).toMatchObject({kind:"INSPECTED",remainingCents:"1200",payments:"0",credits:"0",reservations:"1",sessions:"1",commercialLedgerUnchanged:true});
+    const issue={action:"authorizeObservation",customerAccountId:prep.customerAccountId,requestId:checkout.requestId,collectorUserId:prep.collectorUserId,issuanceId:randomUUID()};
+    expect(await run({...issue,userId:prep.ownerUserId})).toMatchObject({kind:"DENIED"});
+    expect(await run({...issue,userId:prep.issuerUserId})).toMatchObject({kind:"ISSUED"});
+    expect(p.calls.filter(c=>c.method==="POST")).toHaveLength(1);
+  },30000);
+});

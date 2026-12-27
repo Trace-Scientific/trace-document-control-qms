@@ -50,6 +50,18 @@ jobs:
         run: npx vitest run src/lib/platform/customer-onboarding-postgres.integration.test.ts
       - name: Verify commercial billing, amendment terminal actions, and licensed capacity
         run: npx vitest run src/lib/platform/commercial-billing-postgres.integration.test.ts
+      - name: Verify detached sandbox acceptance console with disposable local database
+        env:
+          ACCEPTANCE_CONTAINER: ${{ job.services.postgres.id }}
+          DATABASE_URL: postgresql://trace_qms_stripe_acceptance:local_acceptance_test_only@127.0.0.1:5433/trace_qms_stripe_acceptance_test
+          TRACE_QMS_STRIPE_ACCEPTANCE_DATABASE_URL: postgresql://trace_qms_stripe_acceptance:local_acceptance_test_only@127.0.0.1:5433/trace_qms_stripe_acceptance_test
+          RUN_STRIPE_ACCEPTANCE_CONSOLE_INTEGRATION: "1"
+        run: |
+          docker exec "$ACCEPTANCE_CONTAINER" psql -U trace_qms_test -d trace_qms_integration_test -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE trace_qms_stripe_acceptance LOGIN PASSWORD 'local_acceptance_test_only'" \
+            -c "CREATE DATABASE trace_qms_stripe_acceptance_test OWNER trace_qms_stripe_acceptance"
+          npx prisma migrate deploy
+          npx vitest run src/lib/billing/stripe-sandbox-acceptance-console.integration.test.ts
 
   verify:
     # Keep browser PDF verification on a stable runner image.

@@ -47,7 +47,10 @@ export function checkoutAddressAllowed(connection: HostedSandboxConnection, addr
   if (!address.startsWith("https://") || address.length > 4096 || address !== address.trim() || /[\u0000-\u001f\u007f\\]/.test(address)) return false;
   try {
     const url = new URL(address);
-    if (connection.provider === "stripe") return connection.checkoutOrigins.includes(stripeSandboxCheckoutOrigin) && stripeSandboxCheckoutAddressAllowed(address,sessionId);
-    return url.protocol === "https:" && !url.username && !url.password && !url.hash && connection.checkoutOrigins.includes(url.origin);
+    if (connection.provider === "stripe") {
+      if (url.origin !== stripeSandboxCheckoutOrigin || url.username || url.password) return false;
+      return connection.checkoutOrigins.some(origin => origin === url.origin) && stripeSandboxCheckoutAddressAllowed(address,sessionId);
+    }
+    return url.protocol === "https:" && !url.username && !url.password && !url.hash && connection.checkoutOrigins.some(origin => origin === url.origin);
   } catch { return false; }
 }

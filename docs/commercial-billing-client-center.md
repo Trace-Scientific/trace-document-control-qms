@@ -285,3 +285,15 @@ conflict is projected. Refund or dispute corrections are held for separate
 accounting review. The preview cannot apply a commercial payment, generate an
 actual receipt, reverse an accounting entry, synchronize an external ledger or
 activate online payments or autopay. All new grants are unassigned by default.
+
+### Detached external test-mode acceptance tooling
+
+A local, explicitly invoked acceptance console is available for a future
+authorized Stripe test-mode session. See [Stripe sandbox acceptance console](stripe-sandbox-acceptance-console.md).
+It verifies a dedicated loopback database and synthetic account/actor markers,
+prepares isolated fixtures, exercises the existing checkout and recovery
+paths, accepts exact signed webhook bytes, and performs independently
+authorized read-only financial observation. It can inspect the unchanged
+commercial balance before and after. No execution path is registered in the
+normal QMS application. No external Stripe acceptance or actual payment
+delivery has been performed.
