@@ -15,7 +15,7 @@ describe.runIf(enabled)("production-shaped settlement/outbox only on separate sy
  afterAll(()=>db.$disconnect());
  async function fixture(contacts:object[]=defaultContacts){
   const account=randomUUID(),subscription=randomUUID(),product=randomUUID(),plan=randomUUID(),version=randomUUID(),invoice=randomUUID();
-  const org=await db.organization.create({data:{loginCode:"commercial-rehearsal-"+account,legalName:rehearsalReason,displayName:rehearsalReason}});
+  const org=await db.organization.create({data:{loginCode:"settle-"+account,legalName:rehearsalReason,displayName:rehearsalReason}});
   await db.$executeRaw`INSERT INTO "CustomerAccount" ("id","organizationId","accountCode","legalName","displayName","status","updatedAt") VALUES (${account}::uuid,${org.id}::uuid,${account},${rehearsalReason},${rehearsalReason},'ACTIVE',now())`;
   const actor=async(label:string,permissions:string[])=>{
     const u=await db.user.create({data:{organizationId:org.id,email:label+"-"+account+"@example.invalid",firstName:"Synthetic",lastName:label,status:"ACTIVE"}});
