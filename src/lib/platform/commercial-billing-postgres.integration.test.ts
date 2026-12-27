@@ -28,6 +28,7 @@ import { GET as overview } from "@/app/api/billing/overview/route";
 import { GET as readPlatformAudit } from "@/app/api/platform/audit/route";
 import { GET as platformActivity } from "@/app/api/platform/customers/[customerAccountId]/billing-activity/route";
 import { GET as clientReconciliation } from "@/app/api/billing/reconciliation/route";
+import { GET as platformLifecycle } from "@/app/api/platform/subscriptions/lifecycle/route";
 import { GET as platformReconciliation } from "@/app/api/platform/customers/[customerAccountId]/billing-reconciliation/route";
 import { GET as platformStatement } from "@/app/api/platform/customers/[customerAccountId]/billing-statement/route";
 import { GET as statementPreview } from "@/app/api/billing/statement/route";
@@ -1768,6 +1769,47 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const exportResponse=await platform(prior+"&format=csv");expect(exportResponse.status).toBe(200);
     const platformCsv=await exportResponse.text();expect(platformCsv).toContain('"Customer","Synthetic lab","Account code","'+customerAccountId+'"');
     expect(await platformAudits()).toMatchObject([{metadata:{scope:"all",currencyCount:1,exceptionCount:0,sha256:createHash("sha256").update(platformCsv).digest("hex")}}]);
+  });
+
+  it("reports only customer-scoped sandbox accounting metadata and preserves contract ambiguity", async () => {
+    const account=await customer(), other=await customer();
+    const inv=await service.createDraftInvoice(reviewer,{subscriptionId:account.subscriptionId,periodStartsAt:month(-2),reason});
+    await service.transitionInvoice(reviewer,{invoiceId:inv.id,action:"ISSUE",expectedStatus:"DRAFT",dueAt:new Date(Date.now()+864000000),reason});
+    const sandbox=randomUUID(), sandbox2=randomUUID(), prod=randomUUID();
+    for(const [connection,environment] of [[sandbox,"SANDBOX"],[sandbox2,"SANDBOX"],[prod,"PRODUCTION"]]){
+      await db.$executeRaw`INSERT INTO "CommercialAccountingConnection" ("id","provider","environment","realmId")
+        VALUES (${connection}::uuid,'QUICKBOOKS_ONLINE',${environment},${randomUUID()})`;
+      await db.$executeRaw`INSERT INTO "CommercialAccountingCustomerMap" ("connectionId","customerAccountId","externalCustomerId")
+        VALUES (${connection}::uuid,${account.customerAccountId}::uuid,${randomUUID()})`;
+      await db.$executeRaw`INSERT INTO "CommercialAccountingInvoiceMap" ("connectionId","invoiceId","externalInvoiceId")
+        VALUES (${connection}::uuid,${inv.id}::uuid,${randomUUID()})`;
+      await db.$executeRaw`INSERT INTO "CommercialAccountingSyncJob" ("connectionId","operation","sourceKey","status")
+        VALUES (${connection}::uuid,'INVOICE_EXPORT',${inv.id},'REVIEW_REQUIRED')`;
+    }
+    await db.$executeRaw`INSERT INTO "CommercialAccountingSyncJob" ("connectionId","operation","sourceKey","status")
+      VALUES (${sandbox}::uuid,'CUSTOMER_EXPORT',${other.customerAccountId},'FAILED')`;
+    const read=(customerAccountId:string,extra="",actor="viewer")=>platformLifecycle(req(
+      "/api/platform/subscriptions/lifecycle?view=all&customerAccountId="+customerAccountId+extra,actor));
+    const result=await data(await read(account.customerAccountId),200);
+    expect(result).toMatchObject({total:1,accounts:1,rows:[{customerAccountId:account.customerAccountId,
+      currentCount:1,contractId:account.subscriptionId,occupiedFullSeats:1,sandboxCustomerMaps:2,
+      issuedInvoices:1,sandboxMappedInvoices:1,exportReviewJobs:2,primaryContact:false}]});
+    expect(JSON.stringify(result)).not.toContain(sandbox);
+    expect(await data(await read(other.customerAccountId),200)).toMatchObject({rows:[{customerAccountId:other.customerAccountId,
+      sandboxCustomerMaps:0,issuedInvoices:0,sandboxMappedInvoices:0,exportReviewJobs:1}]});
+    expect((await read(account.customerAccountId,"","customer-viewer")).status).toBe(403);
+    expect((await read(account.customerAccountId,"&format=csv&page=1")).status).toBe(400);
+    const exported=await read(account.customerAccountId,"&format=csv");
+    expect(exported.status).toBe(200);
+    expect(await exported.text()).not.toContain(sandbox);
+    const portfolio=await data(await platformLifecycle(req("/api/platform/subscriptions/lifecycle?view=attention&page=1","viewer")),200);
+    expect(portfolio).toMatchObject({view:"attention",page:1,pageSize:50});
+    // Legacy data can contain overlapping contracts: never select a price or offer renewal.
+    await db.$executeRaw`INSERT INTO "Subscription" ("id","customerAccountId","planVersionId","status","startsAt","endsAt")
+      VALUES (gen_random_uuid(),${account.customerAccountId}::uuid,${account.planVersionId}::uuid,'ACTIVE',${month(-1)},${month(2)})`;
+    expect(await data(await read(account.customerAccountId),200)).toMatchObject({rows:[{currentCount:2,contractId:null,
+      baseCents:null,renewalAction:"Overlapping current contracts — review"}]});
+
   });
 
   it("reconciles and audits filtered platform settlement activity for one customer", async () => {

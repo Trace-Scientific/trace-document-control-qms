@@ -19,6 +19,8 @@ const emptyFilters: Filters = { action: "", entityType: "", entityId: "", actorI
 
 const billingAuditViews = {
   statements: { title: "Statement downloads", action: "billing.statement.exported" },
+  reconciliation: { title: "Reconciliation downloads", action: "billing.reconciliation.exported" },
+  lifecycle: { title: "Commercial lifecycle downloads", action: "billing.lifecycle.exported" },
   activity: { title: "Payment and credit exports", action: "billing.activity.exported" },
 } as const;
 

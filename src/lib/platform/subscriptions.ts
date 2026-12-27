@@ -75,6 +75,7 @@ export interface SubscriptionRecord {
   planVersionId: string;
   commercialProposalId: string | null;
   predecessorSubscriptionId?: string | null;
+  replacesCancelledSuccessorId?: string | null;
   status: SubscriptionStatus;
   startsAt: Date;
   endsAt: Date | null;
@@ -1040,7 +1041,8 @@ export class SubscriptionCatalogService {
         ORDER BY p."name",pv."version" DESC
       `),
       db.$queryRaw<Array<SubscriptionRecord & { customerCode:string; customerName:string; planCode:string; planName:string; planVersion:number; contractedModules: Array<{key:string; name:string; status:string}> }>>(Prisma.sql`
-        SELECT s."id",s."customerAccountId",s."planVersionId",s."commercialProposalId",s."predecessorSubscriptionId",s."status"::text AS "status",s."startsAt",s."endsAt",
+        SELECT s."id",s."customerAccountId",s."planVersionId",s."commercialProposalId",s."predecessorSubscriptionId",s."replacesCancelledSuccessorId",
+          subscription_cancelled_successor_replaceable(s."id") AS "cancelledSuccessorReplaceable",s."status"::text AS "status",s."startsAt",s."endsAt",
           s."lockVersion",s."createdAt",s."updatedAt",s."contractBillingCadence"::text AS "contractBillingCadence",
           s."contractCurrency",s."contractBaseAmountCents",s."contractIncludedFullUsers",s."contractAdditionalUserRateCents",
           s."contractStorageAllowanceGb",s."contractTermsNote",
@@ -1088,6 +1090,7 @@ export class SubscriptionCatalogService {
       planVersionId: string;
       commercialProposalId?: string;
       predecessorSubscriptionId?: string;
+      replacesCancelledSuccessorId?: string;
       startsAt: Date;
       endsAt?: Date | null;
       contractBillingCadence?: BillingCadence | null;
@@ -1104,6 +1107,9 @@ export class SubscriptionCatalogService {
     validateReason(input.reason);
     validateWindow(input.startsAt, input.endsAt ?? null);
     validateContractedTerms(input);
+    if (input.replacesCancelledSuccessorId && !input.predecessorSubscriptionId) {
+      throw new SubscriptionValidationError("A cancelled successor replacement requires its original predecessor");
+    }
     if (input.predecessorSubscriptionId && !input.commercialProposalId) {
       throw new SubscriptionValidationError("Renewal requires a newly approved proposal");
     }
@@ -1140,11 +1146,20 @@ export class SubscriptionCatalogService {
         if (predecessors.length !== 1) {
           throw new SubscriptionValidationError("Renewal must follow an eligible contract for the same customer at its term end");
         }
-        const successors = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
-          SELECT "id" FROM "Subscription"
-          WHERE "predecessorSubscriptionId" = ${input.predecessorSubscriptionId}::uuid
+        const successors = await tx.$queryRaw<{ id: string; replaceable: boolean; replaced: boolean }[]>(Prisma.sql`
+          SELECT s."id",subscription_cancelled_successor_replaceable(s."id") AS "replaceable",
+            EXISTS(SELECT 1 FROM "Subscription" replacement WHERE replacement."replacesCancelledSuccessorId"=s."id") AS "replaced"
+          FROM "Subscription" s WHERE s."predecessorSubscriptionId" = ${input.predecessorSubscriptionId}::uuid
+          FOR UPDATE OF s
         `);
-        if (successors.length) throw new SubscriptionConflictError("This contract already has a successor");
+        if (successors.length) {
+          if (!input.replacesCancelledSuccessorId) throw new SubscriptionConflictError("This contract already has a successor; review its recorded history");
+          if (successors.some(s=>!s.replaceable) || !successors.some(s=>s.id===input.replacesCancelledSuccessorId&&!s.replaced)) {
+            throw new SubscriptionConflictError("The selected cancelled successor cannot be replaced; refresh and review the contract history");
+          }
+        } else if (input.replacesCancelledSuccessorId) {
+          throw new SubscriptionConflictError("No recorded cancelled successor matches this contract");
+        }
       }
       const approved = input.commercialProposalId
         ? await loadApprovedSubscriptionTerms(tx, input.commercialProposalId, input.planVersionId, eligible[0], input.startsAt)
@@ -1153,13 +1168,13 @@ export class SubscriptionCatalogService {
 
       const rows = await tx.$queryRaw<SubscriptionRecord[]>(Prisma.sql`
         INSERT INTO "Subscription" (
-          "id", "customerAccountId", "planVersionId", "commercialProposalId", "predecessorSubscriptionId", "startsAt", "endsAt",
+          "id", "customerAccountId", "planVersionId", "commercialProposalId", "predecessorSubscriptionId", "replacesCancelledSuccessorId", "startsAt", "endsAt",
           "contractBillingCadence", "contractCurrency", "contractBaseAmountCents",
           "contractIncludedFullUsers", "contractAdditionalUserRateCents", "contractStorageAllowanceGb", "contractTermsNote"
         )
         VALUES (
           gen_random_uuid(), ${input.customerAccountId}::uuid, ${input.planVersionId}::uuid,
-          ${input.commercialProposalId ?? null}::uuid, ${input.predecessorSubscriptionId ?? null}::uuid, ${input.startsAt}, ${terms.endsAt ?? null},
+          ${input.commercialProposalId ?? null}::uuid, ${input.predecessorSubscriptionId ?? null}::uuid, ${input.replacesCancelledSuccessorId ?? null}::uuid, ${input.startsAt}, ${terms.endsAt ?? null},
           ${terms.contractBillingCadence ?? null}::"BillingCadence",
           ${terms.contractCurrency?.trim().toUpperCase() || null},
           ${terms.contractBaseAmountCents ?? null},
@@ -1169,7 +1184,7 @@ export class SubscriptionCatalogService {
           ${terms.contractTermsNote?.trim() || null}
         )
         ON CONFLICT ("commercialProposalId") DO NOTHING
-        RETURNING "id", "customerAccountId", "planVersionId", "commercialProposalId", "predecessorSubscriptionId", "status"::text AS "status",
+        RETURNING "id", "customerAccountId", "planVersionId", "commercialProposalId", "predecessorSubscriptionId", "replacesCancelledSuccessorId", "status"::text AS "status",
           "startsAt", "endsAt", "lockVersion", "createdAt", "updatedAt",
           "contractBillingCadence"::text AS "contractBillingCadence", "contractCurrency", "contractBaseAmountCents",
           "contractIncludedFullUsers", "contractAdditionalUserRateCents", "contractStorageAllowanceGb", "contractTermsNote"
@@ -1179,6 +1194,7 @@ export class SubscriptionCatalogService {
         operation: "CREATE",
         ...(approved && { approvedProposal: approved.source }),
         ...(input.predecessorSubscriptionId && { predecessorSubscriptionId: input.predecessorSubscriptionId }),
+        ...(input.replacesCancelledSuccessorId && { replacesCancelledSuccessorId: input.replacesCancelledSuccessorId }),
         contractedTerms: {
           billingCadence: rows[0].contractBillingCadence,
           currency: rows[0].contractCurrency,
@@ -1194,6 +1210,7 @@ export class SubscriptionCatalogService {
         planVersionId: rows[0].planVersionId,
         ...(approved && { approvedProposal: approved.source }),
         ...(input.predecessorSubscriptionId && { predecessorSubscriptionId: input.predecessorSubscriptionId }),
+        ...(input.replacesCancelledSuccessorId && { replacesCancelledSuccessorId: input.replacesCancelledSuccessorId }),
         contractedTerms: {
           billingCadence: rows[0].contractBillingCadence,
           currency: rows[0].contractCurrency,
@@ -1232,7 +1249,7 @@ export class SubscriptionCatalogService {
         `;
       }
       const existingRows = await tx.$queryRaw<SubscriptionRecord[]>(Prisma.sql`
-        SELECT "id", "customerAccountId", "planVersionId", "commercialProposalId", "predecessorSubscriptionId", "status"::text AS "status", "startsAt", "endsAt", "lockVersion", "createdAt", "updatedAt"
+        SELECT "id", "customerAccountId", "planVersionId", "commercialProposalId", "predecessorSubscriptionId", "replacesCancelledSuccessorId", "status"::text AS "status", "startsAt", "endsAt", "lockVersion", "createdAt", "updatedAt"
         FROM "Subscription" WHERE "id" = ${input.subscriptionId}::uuid FOR UPDATE
       `);
       if (existingRows.length !== 1) throw new SubscriptionNotFoundError();
@@ -1270,7 +1287,7 @@ export class SubscriptionCatalogService {
             "lockVersion" = "lockVersion" + 1,
             "updatedAt" = CURRENT_TIMESTAMP
         WHERE "id" = ${existing.id}::uuid AND "lockVersion" = ${input.expectedLockVersion}
-        RETURNING "id", "customerAccountId", "planVersionId", "commercialProposalId", "predecessorSubscriptionId", "status"::text AS "status", "startsAt", "endsAt", "lockVersion", "createdAt", "updatedAt"
+        RETURNING "id", "customerAccountId", "planVersionId", "commercialProposalId", "predecessorSubscriptionId", "replacesCancelledSuccessorId", "status"::text AS "status", "startsAt", "endsAt", "lockVersion", "createdAt", "updatedAt"
       `);
       if (rows.length !== 1) throw new SubscriptionConflictError();
       await insertSubscriptionChange(tx, context, rows[0], existing, input.reason, { operation: "TRANSITION" });

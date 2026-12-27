@@ -20,6 +20,7 @@ import { ClientStatementPanel } from "./client-statement-panel";
 import type { BillingAuditKind } from "./platform-audit-panel";
 import { PlatformBillingActivity } from "./platform-billing-activity";
 import { PlatformBillingContacts } from "./platform-billing-contacts";
+import { PlatformCommercialLifecycle } from "./platform-commercial-lifecycle";
 import { PlatformCapacityEditor } from "./platform-capacity-editor";
 import { InvoiceLedgerHistorySearch, useInvoiceLedgerHistory } from "./platform-invoice-ledger-history";
 import { usePlatformReceivablesReport } from "./use-platform-receivables-report";
@@ -27,7 +28,7 @@ import { TraceQmsQuotePanel } from "./trace-qms-quote-panel";
 
 type Customer={id:string;accountCode:string;displayName:string;legalName:string;status:string;organizationId:string|null};
 type Plan={planVersionId:string;planId:string;planCode:string;planName:string;version:number;billingCadence:"MONTHLY"|"ANNUAL"|"CUSTOM"|null;currency:string|null;baseAmountCents:number|null;includedFullUsers:number|null;additionalUserRateCents:number|null;storageAllowanceGb:number|null;includedModules?:Array<{key:string;name:string;status:string}>};
-type Subscription={id:string;customerAccountId:string;planVersionId:string;commercialProposalId:string|null;predecessorSubscriptionId:string|null;contractedModules:Array<{key:string;name:string;status:string}>;status:"PENDING"|"ACTIVE"|"SUSPENDED"|"CANCELLED"|"EXPIRED";startsAt:string;endsAt:string|null;lockVersion:number;customerCode:string;customerName:string;planCode:string;planName:string;planVersion:number;contractBillingCadence:"MONTHLY"|"ANNUAL"|"CUSTOM"|null;contractCurrency:string|null;contractBaseAmountCents:number|null;contractIncludedFullUsers:number|null;contractAdditionalUserRateCents:number|null;contractStorageAllowanceGb:number|null;contractTermsNote:string|null;effectiveBillingCadence:"MONTHLY"|"ANNUAL"|"CUSTOM"|null;effectiveCurrency:string|null;effectiveBaseAmountCents:number|null;effectiveIncludedFullUsers:number|null;effectiveAdditionalUserRateCents:number|null;effectiveStorageAllowanceGb:number|null};
+type Subscription={id:string;customerAccountId:string;planVersionId:string;commercialProposalId:string|null;predecessorSubscriptionId:string|null;replacesCancelledSuccessorId?:string|null;cancelledSuccessorReplaceable?:boolean;contractedModules:Array<{key:string;name:string;status:string}>;status:"PENDING"|"ACTIVE"|"SUSPENDED"|"CANCELLED"|"EXPIRED";startsAt:string;endsAt:string|null;lockVersion:number;customerCode:string;customerName:string;planCode:string;planName:string;planVersion:number;contractBillingCadence:"MONTHLY"|"ANNUAL"|"CUSTOM"|null;contractCurrency:string|null;contractBaseAmountCents:number|null;contractIncludedFullUsers:number|null;contractAdditionalUserRateCents:number|null;contractStorageAllowanceGb:number|null;contractTermsNote:string|null;effectiveBillingCadence:"MONTHLY"|"ANNUAL"|"CUSTOM"|null;effectiveCurrency:string|null;effectiveBaseAmountCents:number|null;effectiveIncludedFullUsers:number|null;effectiveAdditionalUserRateCents:number|null;effectiveStorageAllowanceGb:number|null};
 type Override={id:string;customerAccountId:string;customerCode:string;customerName:string;featureKey:string;featureName:string;decision:"ENABLE"|"DISABLE";effectiveFrom:string;effectiveTo:string|null;reason:string;createdAt:string};
 type ActiveFeature={id:string;key:string;name:string;productId:string};
 type SubscriptionStatus = Subscription["status"];
@@ -175,6 +176,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
   const [useApprovedProposal, setUseApprovedProposal] = useState(false);
   const [approvedProposalId, setApprovedProposalId] = useState("");
   const [renewalId, setRenewalId] = useState("");
+  const [replacementSuccessorId,setReplacementSuccessorId]=useState("");
   const [revokingOverrideId, setRevokingOverrideId] = useState("");
   const renewal = subscriptions.find(item => item.id === renewalId);
   const [statusDraft, setStatusDraft] = useState<{
@@ -191,8 +193,25 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
     subscription.id === statusDraft?.id && subscription.lockVersion === statusDraft.lockVersion,
   ) ? statusDraft : null;
 
-  const successorByPredecessor = new Map(subscriptions.filter(item => item.predecessorSubscriptionId)
+  const replacedSuccessorIds=new Set(subscriptions.map(item=>item.replacesCancelledSuccessorId).filter(Boolean));
+  const successorByPredecessor = new Map(subscriptions.filter(item => item.predecessorSubscriptionId&&!replacedSuccessorIds.has(item.id))
     .map(item => [item.predecessorSubscriptionId, item]));
+  function replacementFor(item:Subscription){
+    const successor=successorByPredecessor.get(item.id);
+    return successor?.status==="CANCELLED"&&successor.cancelledSuccessorReplaceable&&subscriptions.filter(s=>s.predecessorSubscriptionId===item.id).every(s=>s.cancelledSuccessorReplaceable)?successor:null;
+  }
+  function canPrepareRenewal(item:Subscription){
+    return !!item.commercialProposalId&&!!item.endsAt&&(item.status==="ACTIVE"||item.status==="EXPIRED")&&
+      (!successorByPredecessor.has(item.id)||!!replacementFor(item))&&eligibleCustomers.some(customer=>customer.id===item.customerAccountId);
+  }
+  function startRenewal(item:Subscription){
+    if(!canPrepareRenewal(item)||busy||refreshRequired||statusChange||renewalId)return;
+    setRenewalId(item.id);
+    setReplacementSuccessorId(replacementFor(item)?.id??"");
+    setSelectedCustomerId(item.customerAccountId);setSelectedPlanVersionId("");setUseApprovedProposal(true);
+    setApprovedProposalId("");setCustomTerms(false);
+    document.getElementById("pending-subscription")?.scrollIntoView({block:"start"});
+  }
   const lifecycle = (item: Subscription) => {
     if (item.status === "PENDING") return "PENDING";
     if (item.status === "CANCELLED") return "CANCELLED";
@@ -206,7 +225,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
   const visibleSubscriptions = customerSubscriptions.filter(item =>
     lifecycleFilter === "ALL" || (lifecycleFilter === "RENEWAL"
       ? !!item.commercialProposalId && !!item.endsAt && ["DUE", "ENDED"].includes(lifecycle(item)) &&
-        !successorByPredecessor.has(item.id)
+        (!successorByPredecessor.has(item.id)||!!replacementFor(item))
       : lifecycle(item) === lifecycleFilter));
   const lifecycleOptions = [
     ["ALL", "All subscriptions"], ["ACTIVE", "Active"], ["DUE", "Ends within 90 days"],
@@ -282,6 +301,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
         customerAccountId: selectedCustomer.id, planVersionId: selectedPlan.planVersionId,
         ...term, reason,
         ...(renewal && { predecessorSubscriptionId: renewal.id }),
+        ...(replacementSuccessorId && {replacesCancelledSuccessorId:replacementSuccessorId}),
         ...(useApprovedProposal
           ? { commercialProposalId: approvedProposalId.trim() }
           : customTerms && contractedTerms(data)),
@@ -295,7 +315,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
         setCustomTerms(false);
         setUseApprovedProposal(false);
         setApprovedProposalId("");
-        setRenewalId("");
+        setRenewalId("");setReplacementSuccessorId("");
       },
     });
   }
@@ -399,7 +419,8 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
           <fieldset disabled={busy || refreshRequired || statusChange !== null || eligibleCustomers.length === 0 || plans.length === 0}
             style={{ display: "grid", gap: 12, border: 0, padding: 0 }}>
             {renewalId && <div>
-              <strong>Prepare successor subscription</strong>
+              <strong>{replacementSuccessorId?"Prepare replacement for cancelled successor":"Prepare successor subscription"}</strong>
+              {replacementSuccessorId&&<p>A new approved proposal is required. The cancelled successor and its history remain unchanged.</p>}
               <p>{renewal?.customerName} · Starts {renewal?.endsAt ? new Date(renewal.endsAt).toISOString() : "Unavailable"}</p>
               {renewal && <section aria-label="Existing contract summary">
                 <p>Existing contract: {renewal.planName} · v{renewal.planVersion}</p>
@@ -407,7 +428,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
                 <p>Contracted modules: {renewal.contractedModules?.length ? renewal.contractedModules.map(module => module.name + (module.status === "ACTIVE" ? "" : " (" + module.status.toLowerCase() + ")")).join(", ") : "None recorded"}</p>
                 <p>Review the successor against its approved proposal. Existing contract terms are not automatically carried forward.</p>
               </section>}
-              <button type="button" onClick={() => { setRenewalId(""); setApprovedProposalId(""); setUseApprovedProposal(false); setSelectedPlanVersionId(""); setCustomTerms(false); setSelectedCustomerId(focusedCustomerId ?? ""); }}>Cancel renewal</button>
+              <button type="button" onClick={() => { setRenewalId(""); setReplacementSuccessorId(""); setApprovedProposalId(""); setUseApprovedProposal(false); setSelectedPlanVersionId(""); setCustomTerms(false); setSelectedCustomerId(focusedCustomerId ?? ""); }}>Cancel renewal</button>
             </div>}
             {!focusedCustomerId && <label>
               Customer account
@@ -566,6 +587,17 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
       <PlatformReceivablesWorkspace key={`receivables:${focusedCustomerId}`} canManage={canManage} customers={customers} focusedCustomerId={focusedCustomerId}
         openedInvoice={openedInvoice} onCloseBillingInvoice={closeBillingInvoice}
         ledgerRevision={ledgerRevision} onLedgerChanged={refreshLedgerViews} />
+      {onOpenBillingAudit&&<div>
+        <button type="button" onClick={()=>onOpenBillingAudit(focusedCustomerId,"reconciliation")}>View reconciliation download history</button>
+        <button type="button" onClick={()=>onOpenBillingAudit(focusedCustomerId,"lifecycle")}>View lifecycle download history</button>
+      </div>}
+      <PlatformCommercialLifecycle key={focusedCustomerId} customerAccountId={focusedCustomerId} revision={String(asOf)+":"+ledgerRevision}
+        onReview={(_customerId,contractId)=>{setLifecycleFilter("ALL");setSubscriptionToReview({id:contractId});}}
+        onPrepare={canManage&&!busy&&!refreshRequired&&!statusChange&&!renewalId?(customerId,contractId,replacementId)=>{
+          const item=subscriptions.find(s=>s.id===contractId&&s.customerAccountId===customerId);
+          if(item&&canPrepareRenewal(item)&&(replacementFor(item)?.id??null)===replacementId)startRenewal(item);
+          else {setLifecycleFilter("ALL");setSubscriptionToReview({id:contractId});}
+        }:undefined} />
       <BillingSchedules id={billingSchedulesId} subscriptions={subscriptions.filter(item => item.customerAccountId === focusedCustomerId)}
         customers={customers} canManage={canManage && !busy && !refreshRequired} onOpenInvoice={openScheduleInvoice} />
     </article>}
@@ -573,9 +605,18 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
     <article className={styles.card}>
       <h3>Contracted recurring revenue</h3>
       <p>Current base subscription commitments only. Excludes taxes, one-time charges, usage, collections and pending contracts. Currency totals are separate.</p>
-      {asOf !== null && <><CommercialRevenueSummary subscriptions={subscriptions} customers={customers} asOf={asOf} /><RenewalValueSummary subscriptions={subscriptions} customers={customers} asOf={asOf} /></>}
+      {asOf !== null && <><CommercialRevenueSummary subscriptions={subscriptions} customers={customers} asOf={asOf} /></>}
     </article>
 
+    <article className={styles.card}>
+      <PlatformCommercialLifecycle revision={String(asOf)+":"+ledgerRevision}
+        onReview={(customerId,contractId)=>{setCustomerFilter(customerId);setLifecycleFilter("ALL");setSubscriptionToReview({id:contractId});}}
+        onPrepare={canManage&&!busy&&!refreshRequired&&!statusChange&&!renewalId?(customerId,contractId,replacementId)=>{
+          const item=subscriptions.find(s=>s.id===contractId&&s.customerAccountId===customerId);
+          if(item&&canPrepareRenewal(item)&&(replacementFor(item)?.id??null)===replacementId)startRenewal(item);
+          else {setCustomerFilter(customerId);setLifecycleFilter("ALL");setSubscriptionToReview({id:contractId});}
+        }:undefined} />
+    </article>
     <article className={styles.card}>
       <h3>Customer commercial accounts</h3>
       <details className="workspace-disclosure" ref={billingReceivablesDisclosure}>
@@ -668,21 +709,11 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
         <p>{item.contractBaseAmountCents!==null||item.contractBillingCadence!==null||item.contractCurrency!==null?"Customer-specific contracted / grandfathered terms":"Inherits immutable plan-version terms"}{item.contractTermsNote?" · "+item.contractTermsNote:""}</p>
         {item.commercialProposalId && <p>Approved proposal {item.commercialProposalId}</p>}
         {item.predecessorSubscriptionId && <p>Renews subscription {item.predecessorSubscriptionId}</p>}
-        {subscriptions.some(other => other.predecessorSubscriptionId === item.id) && <p>Successor subscription already prepared.</p>}
-        {canManage && item.commercialProposalId && item.endsAt &&
-          (item.status === "ACTIVE" || item.status === "EXPIRED") &&
-          !subscriptions.some(other => other.predecessorSubscriptionId === item.id) &&
-          eligibleCustomers.some(customer => customer.id === item.customerAccountId) &&
-          <button type="button" disabled={busy || refreshRequired || !!statusChange || !!renewalId}
-            onClick={() => {
-              setRenewalId(item.id);
-              setSelectedCustomerId(item.customerAccountId);
-              setSelectedPlanVersionId("");
-              setUseApprovedProposal(true);
-              setApprovedProposalId("");
-              setCustomTerms(false);
-              document.getElementById("pending-subscription")?.scrollIntoView({ block: "start" });
-            }}>Renew subscription</button>}
+        {item.replacesCancelledSuccessorId&&<p>Replaces cancelled successor {item.replacesCancelledSuccessorId}</p>}
+        {successorByPredecessor.has(item.id)&&<p>{replacementFor(item)?"Cancelled pending successor is eligible for a newly approved replacement.":successorByPredecessor.get(item.id)?.status==="CANCELLED"?"Cancelled successor has history requiring manual review.":"Successor subscription already prepared."}</p>}
+        {canManage&&canPrepareRenewal(item)&&<button type="button" disabled={busy||refreshRequired||!!statusChange||!!renewalId} onClick={()=>startRenewal(item)}>
+          {replacementFor(item)?"Replace cancelled successor":"Renew subscription"}
+        </button>}
         {canManage && (statusChange?.id === item.id ? (
           <form onSubmit={(event) => { event.preventDefault(); transition(item, event.currentTarget); }}>
             <fieldset disabled={busy} style={{ display: "grid", gap: 12, border: 0, padding: 0 }}>
@@ -817,50 +848,6 @@ function CommercialRevenueSummary({ subscriptions, customers, asOf }: {
     {Array.from(packages).map(([name, count]) => <p key={name}>{name}: {count}</p>)}
     <p>These are normalized contract values, not recognized revenue or confirmed payments.</p>
   </div>;
-}
-
-function RenewalValueSummary({ subscriptions, customers, asOf }: {
-  subscriptions: Subscription[]; customers: Customer[]; asOf: number;
-}) {
-  const [windowDays, setWindowDays] = useState(90);
-  const activeCustomers = new Set(customers.filter(c => c.status === "ACTIVE" && c.organizationId).map(c => c.id));
-  const current = subscriptions.filter(s => activeCustomers.has(s.customerAccountId) && s.status === "ACTIVE" &&
-    Date.parse(s.startsAt) <= asOf && (!s.endsAt || Date.parse(s.endsAt) > asOf));
-  const counts = new Map<string, number>();
-  for (const item of current) counts.set(item.customerAccountId, (counts.get(item.customerAccountId) ?? 0) + 1);
-  const successors = new Map(subscriptions.filter(s => s.predecessorSubscriptionId).map(s => [s.predecessorSubscriptionId, s]));
-  const due = current.filter(s => s.endsAt && Date.parse(s.endsAt) <= asOf + windowDays * 86400000)
-    .sort((a,b) => Date.parse(a.endsAt!) - Date.parse(b.endsAt!));
-  const totals = new Map<string, number>();
-  let excluded = 0;
-  for (const item of due) {
-    if (counts.get(item.customerAccountId) !== 1 || !item.effectiveCurrency ||
-      item.effectiveBaseAmountCents === null || !["MONTHLY", "ANNUAL"].includes(item.effectiveBillingCadence ?? "")) {
-      excluded++; continue;
-    }
-    const annual = item.effectiveBaseAmountCents * (item.effectiveBillingCadence === "MONTHLY" ? 12 : 1);
-    totals.set(item.effectiveCurrency, (totals.get(item.effectiveCurrency) ?? 0) + annual);
-  }
-  return <section aria-label="Upcoming contract renewals">
-    <h4>Upcoming contract renewals</h4>
-    <button type="button" onClick={() => downloadCommercialCsv("trace-qms-renewals.csv", [
-      ["Snapshot UTC","Horizon days","Customer code","Customer name","Subscription ID","Plan","Ends","Currency","Cadence","Base amount cents","Successor status"],
-      ...due.map(item => [new Date(asOf).toISOString(),windowDays,item.customerCode,item.customerName,item.id,item.planName,item.endsAt,item.effectiveCurrency,item.effectiveBillingCadence,item.effectiveBaseAmountCents,successors.get(item.id)?.status ?? "No linked successor"])
-    ])}>Download renewal CSV</button>
-    <label>Renewal horizon<select value={windowDays} onChange={event => setWindowDays(Number(event.target.value))}>
-      <option value={30}>Next 30 days</option><option value={60}>Next 60 days</option><option value={90}>Next 90 days</option>
-    </select></label>
-    <p>{due.length} expiring contracts · {due.filter(s => !successors.has(s.id)).length} without linked successor · {due.filter(s => successors.get(s.id)?.status === "PENDING").length} pending successors</p>
-    {Array.from(totals).map(([currency, annual]) => <p key={currency}>Expiring annualized base value: {money(currency, annual)}</p>)}
-    {excluded > 0 && <p>{excluded} contracts excluded from value totals because of overlap or missing/unsupported pricing.</p>}
-    {due.length === 0 && <p>No current contracts expire in this window.</p>}
-    {due.map(item => <div key={item.id}>
-      <strong>{item.customerName} · {item.planName}</strong>
-      <p>Ends {new Date(item.endsAt!).toLocaleString()} · {money(item.effectiveCurrency,item.effectiveBaseAmountCents)} / {item.effectiveBillingCadence ?? "unspecified cadence"}</p>
-      <p>{successors.has(item.id) ? "Linked successor: " + successors.get(item.id)?.status : item.commercialProposalId ? "No linked successor — renewal follow-up" : "No linked successor — review contract manually"}</p>
-    </div>)}
-    <p>Annualized expiring value is not a renewal forecast or guaranteed revenue. Horizon uses elapsed 24-hour days from the workspace refresh.</p>
-  </section>;
 }
 
 function BillingSchedules({ id, subscriptions, customers, canManage, onOpenInvoice }: {

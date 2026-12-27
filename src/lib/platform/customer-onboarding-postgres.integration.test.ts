@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { NextRequest, type NextResponse } from "next/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { GET as listInventory, POST as createMaterial } from "@/app/api/inventory/materials/route";
@@ -32,6 +32,7 @@ import { POST as provision } from "@/app/api/platform/customers/[customerAccount
 import { POST as changeStatus } from "@/app/api/platform/customers/[customerAccountId]/status/route";
 import { PATCH as saveCommercialTerms } from "@/app/api/platform/catalog/plan-versions/[planVersionId]/commercial-terms/route";
 import { GET as getPlatformContext } from "@/app/api/platform/me/route";
+import { GET as readLifecycle } from "@/app/api/platform/subscriptions/lifecycle/route";
 import { POST as createSubscription } from "@/app/api/platform/subscriptions/route";
 import { db } from "@/lib/db";
 import { hashPassword } from "@/lib/security/crypto";
@@ -649,6 +650,71 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
       FROM "PlatformAuditEvent" WHERE "entityId" = ${successor.id}::uuid AND "action" = 'subscription.created'
     `;
     expect(renewalAudit.predecessor).toBe(approved.id);
+    async function approvedReplacementProposal() {
+      const draft = await proposals.create(context, {
+        customerName: prospect.displayName, package: "essential", users: 10, foundingDiscountPercent: 0,
+      });
+      const submitted = await proposals.transition(context, { proposalId: draft.id, expectedRevision: 0, action: "SUBMIT", reason });
+      await proposals.transition({ ...context, platformIdentityId: approverIdentity.id }, {
+        proposalId: draft.id, expectedRevision: submitted.revision, action: "APPROVE", reason,
+      });
+      return draft.id;
+    }
+    const newProposal = await approvedReplacementProposal();
+    const replacementInput = { ...renewalInput, commercialProposalId: newProposal, replacesCancelledSuccessorId: successor.id };
+    const createReplacement = (body: object) => createSubscription(request("/api/platform/subscriptions", session, body));
+    expect((await createReplacement(replacementInput)).status).toBe(409);
+    await catalog.transitionSubscription(context, { subscriptionId: successor.id, toStatus: "CANCELLED", expectedLockVersion: 0, reason });
+    const [eligibility] = await db.$queryRaw<{ replaceable: boolean }[]>`
+      SELECT subscription_cancelled_successor_replaceable(${successor.id}::uuid) AS "replaceable"
+    `;
+    expect(eligibility.replaceable).toBe(true);
+    expect((await createReplacement({ ...replacementInput, replacesCancelledSuccessorId: undefined })).status).toBe(409);
+    expect((await createReplacement({ ...replacementInput, replacesCancelledSuccessorId: approved.id })).status).toBe(409);
+    expect((await createReplacement({ ...replacementInput, commercialProposalId: renewalProposal.id })).status).toBe(409);
+    const attempts=await Promise.all([createReplacement(replacementInput),createReplacement(replacementInput)]);
+    expect(attempts.map(r=>r.status).sort()).toEqual([201,409]);
+    const replacement=await dataFrom<{ id:string }>(attempts.find(r=>r.status===201)!,201);
+    expect(replacement).toMatchObject({ status:"PENDING", predecessorSubscriptionId:approved.id,
+      replacesCancelledSuccessorId:successor.id, commercialProposalId:newProposal });
+    const history=await db.$queryRaw<{ id:string;status:string }[]>`
+      SELECT "id","status"::text FROM "Subscription" WHERE "predecessorSubscriptionId"=${approved.id}::uuid ORDER BY "createdAt"
+    `;
+    expect(history).toEqual([{id:successor.id,status:"CANCELLED"},{id:replacement.id,status:"PENDING"}]);
+    const [replacementAudit]=await db.$queryRaw<{replacement:string}[]>`
+      SELECT "metadata"->>'replacesCancelledSuccessorId' AS "replacement" FROM "PlatformAuditEvent"
+      WHERE "entityId"=${replacement.id}::uuid AND "action"='subscription.created'
+    `;
+    expect(replacementAudit.replacement).toBe(successor.id);
+    await expect(db.$executeRaw`UPDATE "Subscription" SET "status"='PENDING' WHERE "id"=${successor.id}::uuid`).rejects.toThrow();
+    await expect(db.$executeRaw`UPDATE "Subscription" SET "replacesCancelledSuccessorId"=NULL WHERE "id"=${replacement.id}::uuid`).rejects.toThrow();
+    await catalog.transitionSubscription(context, { subscriptionId: replacement.id, toStatus:"ACTIVE", expectedLockVersion:0, reason });
+    await catalog.transitionSubscription(context, { subscriptionId: replacement.id, toStatus:"CANCELLED", expectedLockVersion:1, reason });
+    const unsafeProposal=await approvedReplacementProposal();
+    expect((await createReplacement({...replacementInput,commercialProposalId:unsafeProposal,replacesCancelledSuccessorId:replacement.id})).status).toBe(409);
+    const [unsafe]=await db.$queryRaw<{replaceable:boolean}[]>`SELECT subscription_cancelled_successor_replaceable(${replacement.id}::uuid) AS "replaceable"`;
+    expect(unsafe.replaceable).toBe(false);
+
+    const lifecyclePath="/api/platform/subscriptions/lifecycle?view=all&customerAccountId="+customer.id;
+    expect((await readLifecycle(request(lifecyclePath,laboratorySession))).status).toBe(401);
+    expect((await readLifecycle(request(lifecyclePath+"&horizon=60&horizon=90",session))).status).toBe(400);
+    expect((await readLifecycle(request("/api/platform/subscriptions/lifecycle?customerAccountId="+randomUUID(),session))).status).toBe(404);
+    const lifecycleResponse=await readLifecycle(request(lifecyclePath,session));
+    expect(lifecycleResponse.status).toBe(200);
+    expect(lifecycleResponse.headers.get("cache-control")).toBe("private, no-store");
+    const lifecycle=(await lifecycleResponse.json()).data;
+    expect(lifecycle).toMatchObject({total:1,accounts:1,rows:[{customerAccountId:customer.id,primaryContact:true}]});
+    expect(JSON.stringify(lifecycle)).not.toContain(delegateEmail);
+    const exported=await readLifecycle(request(lifecyclePath+"&format=csv",session));
+    expect(exported.status).toBe(200);
+    const csv=await exported.text();
+    expect(csv).toContain(prospect.displayName);
+    expect(csv).not.toContain(delegateEmail);
+    const [lifecycleAudit]=await db.$queryRaw<{metadata:{sha256:string;rowCount:number}}[]>`
+      SELECT "metadata" FROM "PlatformAuditEvent" WHERE "entityId"=${customer.id}::uuid AND "action"='billing.lifecycle.exported'
+    `;
+    expect(lifecycleAudit.metadata).toMatchObject({sha256:createHash("sha256").update(csv).digest("hex"),rowCount:1});
+
 
     const encryptionKeyBase64 = randomBytes(32).toString("base64");
     vi.stubEnv("QMS_MFA_ENROLLMENT_ENABLED", "true");
