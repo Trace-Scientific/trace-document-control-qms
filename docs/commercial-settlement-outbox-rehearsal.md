@@ -121,3 +121,17 @@ No public API, live credentials, actual provider or QuickBooks operation,
 notification transport, deployed worker, payment retry, auto-reversal or
 commercial ledger mutation was added. The new integration scenarios run in
 the existing disposable database CI exercise, not against customer records.
+
+## Guarded correction rehearsal and local operator console
+
+See [detached commercial settlement and correction rehearsal console](commercial-settlement-rehearsal-console.md)
+for the complete manual synthetic sequence from preparation, capture and no-delivery
+notice through independent correction evidence, exact review and one atomic full
+reversal. A correction event invalidates an earlier clean receipt closeout and
+holds simulated receipt acceptance. Partial, pending, non-loss, contradictory
+or overlapping effects cannot change the ledger. Actual provider evidence is not
+accepted. An audit-linked single-invoice reconciliation report shows current
+states and counts without identifying external accounts or recipients. Separate
+review, execution and reporting grants are unassigned; direct reversal of a
+tagged synthetic payment now requires the exact atomic correction link. The
+ordinary untagged manual reversal flow is unchanged.

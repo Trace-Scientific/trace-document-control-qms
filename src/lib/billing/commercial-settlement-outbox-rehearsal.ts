@@ -14,7 +14,7 @@ const grants={observe:"platform.billing.settlement.rehearse.observe",approve:"pl
 const scopeInput=z.object({customerAccountId:paymentUuid,invoiceId:paymentUuid,identityId:paymentUuid,membershipId:paymentUuid,attestation:z.literal(rehearsalAttestation)}).strict();
 const captureInput=z.object({eventId:paymentUuid,paymentKey:paymentUuid,amountCents:z.number().int().positive().max(2147483647),currency:z.literal("USD"),receivedAt:isoInstant}).strict();
 const idInput=z.object({evidenceId:paymentUuid}).strict();
-const outcomeInput=idInput.extend({expectedDisposition:z.enum(["READY_NOT_SENT","HELD_CONTACT_CHANGED","HELD_PAYMENT_REVERSED","SUPPRESSED"]),outcome:z.enum(["SIMULATED_ACCEPTED","SIMULATED_FAILED","SIMULATED_UNKNOWN","HELD_CONTACT_CHANGED","HELD_PAYMENT_REVERSED","SUPPRESSED"])}).strict();
+const outcomeInput=idInput.extend({expectedDisposition:z.enum(["READY_NOT_SENT","HELD_CONTACT_CHANGED","HELD_PAYMENT_REVERSED","HELD_CORRECTION_EVIDENCE","SUPPRESSED"]),outcome:z.enum(["SIMULATED_ACCEPTED","SIMULATED_FAILED","SIMULATED_UNKNOWN","HELD_CONTACT_CHANGED","HELD_PAYMENT_REVERSED","HELD_CORRECTION_EVIDENCE","SUPPRESSED"])}).strict();
 const closeoutInput=idInput.extend({revision:z.string().regex(/^[a-f0-9]{64}$/),decision:z.enum(["REVIEWED_SIMULATED_ACCEPTANCE_ONLY","ACKNOWLEDGED_EXCEPTION_NO_RETRY"])}).strict();
 type CloseoutDecision=z.infer<typeof closeoutInput>["decision"];
 type CloseoutSnapshot={revision:string;state:string;remainingCents:bigint;noticeOutcome:string|null;noticeDisposition:string;accountingConflict:boolean;paymentReversed:boolean};
@@ -79,7 +79,7 @@ async function independentCloseout(tx:Tx,s:Scope,id:string){
 function closeoutDecision(s:CloseoutSnapshot):CloseoutDecision|null{
   if(!s.noticeOutcome)return null;
   if(s.state==="REVIEWABLE_SIMULATED_ACCEPTANCE")return "REVIEWED_SIMULATED_ACCEPTANCE_ONLY";
-  if(["REVIEWABLE_NOTICE_EXCEPTION","HELD_LEDGER_CHANGED","HELD_ACCOUNTING_CONFLICT","HELD_AUDIT_MISMATCH","HELD_CONTACT_CHANGED"].includes(s.state))return "ACKNOWLEDGED_EXCEPTION_NO_RETRY";
+  if(["REVIEWABLE_NOTICE_EXCEPTION","HELD_LEDGER_CHANGED","HELD_ACCOUNTING_CONFLICT","HELD_AUDIT_MISMATCH","HELD_CONTACT_CHANGED","HELD_CORRECTION_EVIDENCE"].includes(s.state))return "ACKNOWLEDGED_EXCEPTION_NO_RETRY";
   return null;
 }
 async function closeoutHistory(tx:Tx,id:string){

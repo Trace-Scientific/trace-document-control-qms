@@ -2,16 +2,18 @@ import {randomUUID} from "node:crypto";
 import {PrismaClient} from "@prisma/client";
 import {afterAll,describe,expect,it} from "vitest";
 import {createCommercialSettlementOutboxRehearsal,rehearsalAttestation,rehearsalReason} from "./commercial-settlement-outbox-rehearsal";
+import {createCommercialSettlementCorrectionRehearsal,correctionGrants} from "./commercial-settlement-correction-rehearsal";
 import {localAcceptanceDatabaseUrl} from "./stripe-sandbox-acceptance-console";
 
 const url="postgresql://trace_qms_stripe_acceptance:local_acceptance_test_only@127.0.0.1:5433/trace_qms_stripe_acceptance_test";
 const enabled=process.env.RUN_STRIPE_ACCEPTANCE_CONSOLE_INTEGRATION==="1"&&process.env.TRACE_QMS_STRIPE_ACCEPTANCE_DATABASE_URL===url;
-const keys=["observe","approve","post","notice","closeout"].map(s=>"platform.billing.settlement.rehearse."+s);
+const keys=[... ["observe","approve","post","notice","closeout"].map(s=>"platform.billing.settlement.rehearse."+s),...Object.values(correctionGrants)];
 const contact=(email:string,purpose="PRIMARY")=>({name:"Synthetic",email,phone:null,purpose});
 const defaultContacts=[contact("fixture@example.invalid"),contact("FIXTURE@example.invalid","ACCOUNTS_PAYABLE"),contact("copy@example.invalid","INVOICE_COPY")];
 describe.runIf(enabled)("production-shaped settlement/outbox only on separate synthetic commercial fixtures",()=>{
  const db=new PrismaClient({datasourceUrl:localAcceptanceDatabaseUrl(url)!});
  const service=createCommercialSettlementOutboxRehearsal(db);
+ const corrections=createCommercialSettlementCorrectionRehearsal(db);
  afterAll(()=>db.$disconnect());
  async function fixture(contacts:object[]=defaultContacts){
   const account=randomUUID(),subscription=randomUUID(),product=randomUUID(),plan=randomUUID(),version=randomUUID(),invoice=randomUUID();
@@ -27,7 +29,7 @@ describe.runIf(enabled)("production-shaped settlement/outbox only on separate sy
     await db.$executeRaw`INSERT INTO "PlatformMembershipRole" ("membershipId","roleId") VALUES (${m}::uuid,${r}::uuid)`;
     return {customerAccountId:account,invoiceId:invoice,identityId:i,membershipId:m,attestation:rehearsalAttestation};
   };
-  const observer=await actor("observer",keys),reviewer=await actor("reviewer",keys),poster=await actor("poster",keys),notifier=await actor("notifier",[keys[3],keys[4]]),closer=await actor("closer",[keys[4]]),otherCloser=await actor("othercloser",[keys[4]]);
+  const observer=await actor("observer",keys),reviewer=await actor("reviewer",keys),poster=await actor("poster",keys),notifier=await actor("notifier",[keys[3],keys[4]]),closer=await actor("closer",[keys[4],correctionGrants.execute]),otherCloser=await actor("othercloser",[keys[4]]);
   await db.$executeRaw`INSERT INTO "Product" ("id","code","name") VALUES (${product}::uuid,${product},${rehearsalReason})`;
   await db.$executeRaw`INSERT INTO "Plan" ("id","productId","code","name") VALUES (${plan}::uuid,${product}::uuid,${plan},${rehearsalReason})`;
   await db.$executeRaw`INSERT INTO "PlanVersion" ("id","planId","version","status","billingCadence","currency","baseAmountCents","includedFullUsers") VALUES (${version}::uuid,${plan}::uuid,1,'ACTIVE','MONTHLY','USD',1200,10)`;
@@ -42,7 +44,14 @@ describe.runIf(enabled)("production-shaped settlement/outbox only on separate sy
     expect(await service.observe(observer,capture)).toMatchObject({kind:"RECORDED",replayed:false});
     expect(await service.approve(reviewer,id)).toMatchObject({kind:"APPROVED",replayed:false});
   };
-  return {observer,reviewer,poster,notifier,closer,otherCloser,capture,id,account,invoice,balance,ready};
+  const reverse=async()=>{
+   expect(await corrections.observe(observer,{...id,eventId:randomUUID(),effectKey:randomUUID(),eventKind:"MANUAL_CORRECTION",amountCents:1200,currency:"USD"})).toMatchObject({kind:"RECORDED"});
+   const preview=await corrections.preview(reviewer,id);if(preview.kind!=="PREVIEW")throw Error("Expected reversal preview");
+   expect(preview.state).toBe("READY_FULL_REVERSAL");
+   const r=await corrections.review(reviewer,{...id,revision:preview.revision,decision:"APPROVE_FULL_SYNTHETIC_REVERSAL"});if(r.kind!=="REVIEWED")throw Error("Expected reversal approval");
+   expect(await corrections.execute(closer,{...id,revision:preview.revision,reviewId:r.review.id})).toMatchObject({kind:"REVERSED",replayed:false});
+  };
+  return {observer,reviewer,poster,notifier,closer,otherCloser,capture,id,account,invoice,balance,ready,reverse};
  }
  it("posts exactly once with separate observer, reviewer and poster; creates attributable audit and immutable no-delivery outbox atomically",async()=>{
   const f=await fixture(),other=await fixture();
@@ -94,7 +103,8 @@ describe.runIf(enabled)("production-shaped settlement/outbox only on separate sy
   }
   const reversed=await fixture();await reversed.ready();
   const p=await service.post(reversed.poster,reversed.id);if(p.kind!=="POSTED")throw Error("Expected posting");
-  await db.$executeRaw`INSERT INTO "CommercialPaymentReversal" ("paymentId","reason","createdByIdentityId") VALUES (${p.paymentId}::uuid,${rehearsalReason},${reversed.observer.identityId}::uuid)`;
+  await expect(db.$executeRaw`INSERT INTO "CommercialPaymentReversal" ("paymentId","reason","createdByIdentityId") VALUES (${p.paymentId}::uuid,${rehearsalReason},${reversed.observer.identityId}::uuid)`).rejects.toThrow();
+  await reversed.reverse();
   expect(await service.post(reversed.poster,reversed.id)).toEqual({kind:"HELD"});
   expect(await service.previewNotice(reversed.notifier,reversed.id)).toMatchObject({disposition:"HELD_PAYMENT_REVERSED"});
  },30000);
@@ -128,7 +138,8 @@ describe.runIf(enabled)("production-shaped settlement/outbox only on separate sy
   expect(changed).toMatchObject({state:"HELD_CONTACT_CHANGED",currentReview:null,history:[{revision:ready.revision}],recommendedDecision:"ACKNOWLEDGED_EXCEPTION_NO_RETRY"});
   expect(await service.recordCloseout(f.closer,cmd)).toEqual({kind:"STALE"});
   expect(await service.recordCloseout(f.closer,{...cmd,revision:changed.revision,decision:"ACKNOWLEDGED_EXCEPTION_NO_RETRY"})).toMatchObject({kind:"REVIEWED",replayed:false});
-  await db.$executeRaw`INSERT INTO "CommercialPaymentReversal" ("paymentId","reason","createdByIdentityId") VALUES (${posted.paymentId}::uuid,${rehearsalReason},${f.observer.identityId}::uuid)`;
+  await expect(db.$executeRaw`INSERT INTO "CommercialPaymentReversal" ("paymentId","reason","createdByIdentityId") VALUES (${posted.paymentId}::uuid,${rehearsalReason},${f.observer.identityId}::uuid)`).rejects.toThrow();
+  await f.reverse();
   const reversed=await service.previewCloseout(f.closer,f.id);if(reversed.kind!=="PREVIEW")throw Error("Expected reversed preview");
   expect(reversed).toMatchObject({state:"HELD_LEDGER_CHANGED",remainingCents:"1200",paymentReversed:true,currentReview:null});
   expect(reversed.history).toHaveLength(2);

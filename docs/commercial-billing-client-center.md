@@ -323,3 +323,16 @@ can be acknowledged only as exceptions with no retry; simulated acceptance is
 not evidence of delivery. A closeout and its audit commit atomically. This
 remains detached disposable-fixture development; no payment activation,
 notification dispatch, correction execution or release audit is implied.
+
+### Detached commercial correction and reconciliation console
+
+The [local commercial rehearsal console](commercial-settlement-rehearsal-console.md)
+now exercises the complete isolated synthetic settlement, notice, closeout,
+refund/dispute evidence, independent correction approval and full compensating
+reversal sequence. Pending, partial, conflicting and non-loss evidence is
+review-only; no external settlement or real payment correction occurs. New
+correction evidence reopens closeout and holds receipt simulation. One exact
+approved full synthetic reversal can be recorded atomically, while historical
+payment and audit rows remain intact. The single-fixture reconciliation report
+is audit-linked and separately authorized; it is not an accounting or payout
+reconciliation. No deployment, real delivery, activation or audit is authorized.
