@@ -1,7 +1,7 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach,afterEach,expect,it,vi } from "vitest";
-import { SandboxWorkbenchList,SandboxWorkbenchCase,SettlementRehearsal,ShadowLedger,RecoveryReadiness,RetryAuthorization } from "./sandbox-payment-workbench";
+import { SandboxWorkbenchList,SandboxWorkbenchCase,SettlementRehearsal,ShadowLedger,RecoveryReadiness,RetryAuthorization,ReconciliationCloseout } from "./sandbox-payment-workbench";
 import type { WorkbenchDetailData,WorkbenchPageData } from "@/lib/billing/stripe-sandbox-workbench";
 const id="b11d8713-5f75-4d98-a510-01b0d0547974",actor="b11d8713-5f75-4d98-a510-01b0d0547975";
 const detail:WorkbenchDetailData={requestId:id,invoiceId:id,invoiceNumber:"TS-100",amountCents:1200,currency:"USD",ownerUserId:id,actorUserId:actor,
@@ -57,4 +57,15 @@ it("renders one-time sandbox approval only for a separately authorized reviewer"
   expect(ready).toContain("permanently retained");expect(ready).not.toContain("Pay now");
   const held=renderToStaticMarkup(<RetryAuthorization data={{kind:"HELD",requestId:id,originalRetained:true,authorization:null,reason:"RETRY_CONTRADICTORY_EVIDENCE"}} busy={false} onAction={()=>{}}/>);
   expect(held).not.toContain("Authorize one sandbox replacement");
+});
+
+it("distinguishes a current closeout from its held historical record and requires attestation",()=>{
+  const common={mode:"SANDBOX" as const,requestId:id,rootRequestId:id,currency:"USD",ledger:null,historical:null};
+  const data={...common,kind:"READY" as const,revision:"a".repeat(64),postingId:id,attemptId:id,commercialBalanceCents:1200,shadowBalanceCents:0,canClose:true};
+  const ready=renderToStaticMarkup(<ReconciliationCloseout data={data} detail={detail} busy={false} onAction={()=>{}}/>);
+  expect(ready).toContain("$12.00");expect(ready).toContain("$0.00");
+  expect(ready).toMatch(/<button[^>]*disabled[^>]*>Record independent closeout/);
+  const historical={id,postingId:id,attemptId:id,revisionSha256:"a".repeat(64),actorUserId:actor,createdAt:"2026-12-26T12:00:00Z"};
+  const held=renderToStaticMarkup(<ReconciliationCloseout data={{...common,kind:"HELD",historical,reason:"EVIDENCE_HELD"}} detail={detail} busy={false} onAction={()=>{}}/>);
+  expect(held).toContain("Historical only");expect(held).not.toContain("Record independent closeout");
 });

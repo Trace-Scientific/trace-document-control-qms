@@ -195,3 +195,31 @@ checkout is allowed. The ordinary payment runtime remains disabled; there is
 no public checkout endpoint, real provider credential, live payment, autopay,
 commercial ledger mutation, deployment or release approval. External test-mode
 acceptance and production activation still require separately gated development.
+
+### Independent synthetic reconciliation closeout
+
+After the latest confirmed synthetic effects have been posted to the shadow
+journal, open **Sandbox reconciliation closeout** in the same case. The
+workbench compares the original commercial invoice balance to the synthetic
+shadow balance, checks current signed receipt and independently observed
+evidence, and verifies the exact current invoice revision and original
+replacement fence. An independent reviewer with the new, unassigned
+organization-scoped `billing.sandbox.financial.reconcile` grant can record the
+exact revision only. The reviewer cannot have acted as checkout owner,
+collector, proposer, confirmer, poster, recovery readiness reviewer or
+replacement authorizer anywhere in that request's original/replacement chain.
+
+Closeouts are scoped, append-only, and unique per evidence revision.
+Concurrent repeats by the original reviewer converge; competing reviewers
+cannot overwrite the decision. Subsequent evidence, an expired observation,
+a changed commercial invoice, or a contradictory original checkout after
+replacement reopens review without editing prior history. A new current
+observation and independent closeout may be required even if the synthetic
+balance did not change. The database constrains exact scoped posting, current
+observation, enrollment, balance and independent actor; full signed
+evidence/digest and exact invoice-revision recomputation occurs in the server
+transaction under the existing merchant and invoice locks. No provider
+identifiers, checkout URLs, credentials or raw payloads appear in the panel.
+Unpaid terminal readiness remains a separate recovery workflow; a closeout is
+not evidence of a real payment, a provider payout reconciliation, or a
+commercial ledger mutation. Live payments and autopay remain disabled.

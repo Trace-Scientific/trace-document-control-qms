@@ -1,13 +1,13 @@
 "use client";
 import { useEffect,useRef,useState,type FormEvent } from "react";
 import Link from "next/link";
-import type { WorkbenchPageData,WorkbenchDetailData,WorkbenchHistoryData,WorkbenchSettlementData,WorkbenchSettlementHistoryData,WorkbenchLedgerData,WorkbenchLedgerHistoryData,WorkbenchRecoveryData,WorkbenchRecoveryHistoryData,WorkbenchRetryData,WorkbenchRetryHistoryData } from "@/lib/billing/stripe-sandbox-workbench";
+import type { WorkbenchPageData,WorkbenchDetailData,WorkbenchHistoryData,WorkbenchSettlementData,WorkbenchSettlementHistoryData,WorkbenchLedgerData,WorkbenchLedgerHistoryData,WorkbenchRecoveryData,WorkbenchRecoveryHistoryData,WorkbenchRetryData,WorkbenchRetryHistoryData,WorkbenchReconciliationData,WorkbenchReconciliationHistoryData } from "@/lib/billing/stripe-sandbox-workbench";
 import { workbenchFollowUpReasons,workbenchReviewReasons,workbenchRevokeReasons,type WorkbenchCommand,type workbenchHistoryKinds } from "@/lib/billing/stripe-sandbox-workbench-input";
 
 type HistoryKind=typeof workbenchHistoryKinds[number];
 type CommandDraft=Exclude<WorkbenchCommand,{action:"issue"}>|Omit<Extract<WorkbenchCommand,{action:"issue"}>,"issuanceId">;
 const endpoint="/api/billing/sandbox-workbench";
-const labels:Record<string,string>={HELD:"Held for review",MATCHED:"Matched evidence",NO_ATTEMPT:"Awaiting acceptance",RECOVERY_REQUIRED:"Interrupted checkout",RETRY_FENCED:"Retry fence — review required",RETRY_REPLACED:"Replaced — original retained",AUTHORIZED:"One synthetic replacement authorized",BINDING_UNAVAILABLE:"Binding unavailable",UNASSIGNED:"Unassigned",ASSIGNED:"Assigned",OVERDUE:"Overdue",NOT_REQUIRED:"Not required",ACKNOWLEDGE_MATCHED:"Acknowledge matched evidence",KEEP_HELD:"Keep held",ALREADY_ISSUED:"Original authorization confirmed",ISSUED:"Authorization recorded",REVOKED:"Authorization revoked",ALREADY_REVOKED:"Original revocation confirmed",ACKNOWLEDGED:"Evidence acknowledgement recorded",ALREADY_REVIEWED:"Original review confirmed",HELD_REVIEW_RECORDED:"Held review recorded",RECORDED:"Action recorded",PROPOSED:"Sandbox settlement proposal recorded",CONFIRMED:"Sandbox settlement rehearsal confirmed",POSTED:"Synthetic ledger posting recorded",NO_CHANGE:"No new synthetic settlement effects",READY:"Ready for independent rehearsal"};
+const labels:Record<string,string>={CLOSED:"Synthetic reconciliation recorded",HELD:"Held for review",MATCHED:"Matched evidence",NO_ATTEMPT:"Awaiting acceptance",RECOVERY_REQUIRED:"Interrupted checkout",RETRY_FENCED:"Retry fence — review required",RETRY_REPLACED:"Replaced — original retained",AUTHORIZED:"One synthetic replacement authorized",BINDING_UNAVAILABLE:"Binding unavailable",UNASSIGNED:"Unassigned",ASSIGNED:"Assigned",OVERDUE:"Overdue",NOT_REQUIRED:"Not required",ACKNOWLEDGE_MATCHED:"Acknowledge matched evidence",KEEP_HELD:"Keep held",ALREADY_ISSUED:"Original authorization confirmed",ISSUED:"Authorization recorded",REVOKED:"Authorization revoked",ALREADY_REVOKED:"Original revocation confirmed",ACKNOWLEDGED:"Evidence acknowledgement recorded",ALREADY_REVIEWED:"Original review confirmed",HELD_REVIEW_RECORDED:"Held review recorded",RECORDED:"Action recorded",PROPOSED:"Sandbox settlement proposal recorded",CONFIRMED:"Sandbox settlement rehearsal confirmed",POSTED:"Synthetic ledger posting recorded",NO_CHANGE:"No new synthetic settlement effects",READY:"Ready for independent rehearsal"};
 function label(value:string|null|undefined){return value?labels[value]??value.replaceAll("_"," ").toLowerCase().replace(/^./,s=>s.toUpperCase()):"—";}
 function utc(value:string|null|undefined){return value?value.replace("T"," ").replace(/\.\d{3}Z$/," UTC"):"—";}
 function money(cents:number,currency:string){return new Intl.NumberFormat("en-US",{style:"currency",currency}).format(cents/100);}
@@ -245,6 +245,42 @@ function CaseLedger({detail,busy,refresh,onAction}:{detail:WorkbenchDetailData;b
     </>}
   </section>;
 }
+export function ReconciliationCloseout({data,detail,busy,onAction}:{data:WorkbenchReconciliationData;detail:WorkbenchDetailData;busy:boolean;onAction:(c:CommandDraft)=>void}){
+  const [attested,setAttested]=useState(false);
+  return <>
+    <h2>Sandbox reconciliation closeout</h2>
+    <p>Compare current signed and independently observed test evidence with the shadow posting. This checkpoint does not settle the commercial invoice or approve production payments.</p>
+    {data.rootRequestId!==data.requestId&&<p>Replacement checkout — the original reservation is retained and its evidence is checked for contradictions.</p>}
+    {data.kind==="HELD"?<p role="status">Review required: {label(data.reason)}.</p>:<>
+      <p role="status">{data.kind==="CLOSED"?"Current synthetic evidence independently reconciled.":"Ready for independent reconciliation."}</p>
+      <dl className="sandbox-workbench-metrics">
+        <div><dt>Commercial balance (unchanged)</dt><dd>{money(data.commercialBalanceCents,data.currency)}</dd></div>
+        <div><dt>Sandbox shadow balance</dt><dd>{money(data.shadowBalanceCents,data.currency)}</dd></div>
+      </dl>
+      {data.kind==="READY"&&data.canClose&&<fieldset disabled={busy}>
+        <label><input type="checkbox" checked={attested} onChange={e=>setAttested(e.target.checked)}/> I reviewed this exact synthetic evidence revision and understand that no commercial balance changes.</label>
+        <button type="button" disabled={!attested} onClick={()=>onAction({action:"closeReconciliation",requestId:data.requestId,postingId:data.postingId,revision:data.revision,attestation:"SYNTHETIC_RECONCILIATION_ONLY"})}>Record independent closeout</button>
+      </fieldset>}
+    </>}
+    {data.historical&&<p>Last closeout: {utc(data.historical.createdAt)} by <Actor id={data.historical.actorUserId} detail={detail}/>. {data.kind!=="CLOSED"?"Historical only; new or stale evidence requires review.":""}</p>}
+  </>;
+}
+function CaseReconciliation({detail,busy,refresh,onAction}:{detail:WorkbenchDetailData;busy:boolean;refresh:number;onAction:(c:CommandDraft)=>void}){
+  const [offset,setOffset]=useState(0);
+  const result=useWorkbenchData<WorkbenchReconciliationData>(new URLSearchParams({view:"reconciliation",requestId:detail.requestId}).toString(),refresh);
+  const history=useWorkbenchData<WorkbenchReconciliationHistoryData>(new URLSearchParams({view:"reconciliationHistory",requestId:detail.requestId,offset:String(offset)}).toString(),refresh);
+  return <section>
+    {result.error?<p role="alert">{result.error}</p>:!result.data?<p role="status">Loading reconciliation…</p>:<ReconciliationCloseout key={result.data.kind==="HELD"?refresh:result.data.revision} data={result.data} detail={detail} busy={busy} onAction={onAction}/>}
+    <h3>Independent closeout history</h3>
+    {history.error?<p role="alert">{history.error}</p>:!history.data?<p role="status">Loading closeout history…</p>:<>
+      {history.data.rows.length===0?<p>No recorded closeouts.</p>:<div className="sandbox-workbench-table"><table>
+        <thead><tr><th scope="col">Recorded (UTC)</th><th scope="col">Reviewer</th><th scope="col">Synthetic posting</th></tr></thead>
+        <tbody>{history.data.rows.map(row=><tr key={row.id}><td>{utc(row.createdAt)}</td><td><Actor id={row.actorUserId} detail={detail}/></td><td><a href={endpoint+"?"+new URLSearchParams({view:"ledgerReceipt",requestId:detail.requestId,receiptId:row.postingId}).toString()} download>View synthetic receipt</a></td></tr>)}</tbody>
+      </table></div>}
+      <Pager offset={offset} hasMore={history.data.hasMore} disabled={busy} onChange={setOffset}/>
+    </>}
+  </section>;
+}
 export function RecoveryReadiness({data,busy,onAction}:{data:WorkbenchRecoveryData;busy:boolean;onAction:(c:CommandDraft)=>void}){
   const [attested,setAttested]=useState(false);
   return <>
@@ -337,7 +373,7 @@ export function SandboxPaymentWorkbench(){
     {selected&&<button type="button" onClick={()=>select(null)} disabled={busy}>Back to payment queue</button>}
     {notice&&<p role="status">{notice}</p>}{error&&<p role="alert">{error}</p>}
     {selected&&recoverySelected?<RecoveryCase key={selected} requestId={selected} busy={busy} refresh={refresh} onAction={action}/>:result.error?<p role="alert">{result.error}</p>:!result.data?<p role="status">Loading sandbox workbench…</p>:selected&&details.data?
-      <div key={selected}><SandboxWorkbenchCase detail={details.data} busy={busy} onAction={action}/><CaseSettlement detail={details.data} busy={busy} refresh={refresh} onAction={action}/><CaseLedger detail={details.data} busy={busy} refresh={refresh} onAction={action}/><CaseHistory detail={details.data} busy={busy} refresh={refresh} onAction={action}/></div>
+      <div key={selected}><SandboxWorkbenchCase detail={details.data} busy={busy} onAction={action}/><CaseSettlement detail={details.data} busy={busy} refresh={refresh} onAction={action}/><CaseLedger detail={details.data} busy={busy} refresh={refresh} onAction={action}/><CaseReconciliation detail={details.data} busy={busy} refresh={refresh} onAction={action}/><CaseHistory detail={details.data} busy={busy} refresh={refresh} onAction={action}/></div>
       :listing.data&&<SandboxWorkbenchList data={listing.data} busy={busy} onSelect={select} onPage={setOffset}/>}
   </div>;
 }

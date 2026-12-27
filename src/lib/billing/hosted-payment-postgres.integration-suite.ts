@@ -337,7 +337,7 @@ export function registerHostedSandboxPersistenceTests() {
         return {...s,r,d,refundEvent,disputeEvent};
       }
       it("composes both signed rails, independently rehearses capture and later refund, and never changes the ledger",async()=>{
-        const f=await setup(),id=f.first.requestId,proposer=await financialReviewer(f),confirmer=await financialActor(f.x,["billing.sandbox.financial.rehearse"]),poster=await financialActor(f.x,["billing.sandbox.financial.post"]),denied=await financialActor(f.x,[]);
+        const f=await setup(),id=f.first.requestId,proposer=await financialReviewer(f),confirmer=await financialActor(f.x,["billing.sandbox.financial.rehearse"]),poster=await financialActor(f.x,["billing.sandbox.financial.post","billing.sandbox.financial.reconcile"]),closer=await financialActor(f.x,["billing.sandbox.financial.reconcile"]),otherCloser=await financialActor(f.x,["billing.sandbox.financial.reconcile"]),denied=await financialActor(f.x,[]);
         const app=createStripeSandboxApplication(db,f.provider.configuration,f.provider.credentials,{clock:f.provider.clock,fetch:f.provider.fetcher,keys:f.x.key});
         const scoped=app.forScope(f.x.scope);
         const deliver=async(value:unknown,duplicateHeader=false)=>{
@@ -374,11 +374,31 @@ export function registerHostedSandboxPersistenceTests() {
         const receiptId=captureHistory!.rows[0].id;
         expect(await poster.store.ledgerReceipt(id,receiptId)).toMatchObject({mode:"SANDBOX",receipt:{balanceAfterCents:0}});
         expect(await createPostgresStripeFinancialReviewStore(db,f.x.configuration,other.scope).ledgerReceipt(id,receiptId)).toBeNull();
+        const closeout=await closer.store.reconciliationPreview(id);
+        expect(closeout).toMatchObject({kind:"READY",canClose:true,commercialBalanceCents:1200,shadowBalanceCents:0});
+        if(!closeout||closeout.kind==="HELD")throw new Error("Expected reconciliation");
+        expect(await createPostgresStripeFinancialReviewStore(db,f.x.configuration,other.scope).reconciliationPreview(id)).toBeNull();
+        expect(await denied.store.closeReconciliation(id,closeout.postingId,closeout.revision)).toEqual({kind:"DENIED"});
+        expect(await poster.store.closeReconciliation(id,closeout.postingId,closeout.revision)).toEqual({kind:"DENIED"});
+        expect(await closer.store.closeReconciliation(id,closeout.postingId,"a".repeat(64))).toEqual({kind:"STALE"});
+        expect(await Promise.all([closer.store.closeReconciliation(id,closeout.postingId,closeout.revision),closer.store.closeReconciliation(id,closeout.postingId,closeout.revision)])).toEqual([{kind:"CLOSED"},{kind:"CLOSED"}]);
+        expect(await otherCloser.store.closeReconciliation(id,closeout.postingId,closeout.revision)).toEqual({kind:"CONFLICT"});
+        expect(await closer.store.reconciliationPreview(id)).toMatchObject({kind:"CLOSED",canClose:false});
+        // Bypassing the service cannot allow a prior poster to self-close.
+        await expect(db.$executeRaw`
+          INSERT INTO "StripeSandboxReconciliationCloseout" ("requestId","customerAccountId","organizationId","ownerUserId","actorUserId","postingId","attemptId","revisionSha256")
+          VALUES (${id}::uuid,${f.x.scope.customerAccountId}::uuid,${f.x.org.id}::uuid,${f.x.scope.userId}::uuid,${poster.scope.userId}::uuid,${closeout.postingId}::uuid,${closeout.attemptId}::uuid,${"b".repeat(64)})
+        `).rejects.toThrow();
+        const history=await closer.store.reconciliationHistory(id);
+        expect(history?.rows).toHaveLength(1);
+        await expect(db.$executeRaw`DELETE FROM "StripeSandboxReconciliationCloseout" WHERE "id"=${history!.rows[0].id}::uuid`).rejects.toThrow();
         const r=f.records.refund(200);f.records.refunds.push(r);f.records.charge.amount_refunded=200;
         const event=signedFinancial(f).event("refund.created",r);
         expect(await deliver(event)).toMatchObject({rail:"FINANCIAL",decision:"RECORDED_FOR_REVIEW"});
         expect(await deliver(event)).toMatchObject({rail:"FINANCIAL",decision:"DUPLICATE"});
         expect(await confirmer.store.settlementPreview(id)).toMatchObject({kind:"HELD"});
+        expect(await closer.store.reconciliationPreview(id)).toMatchObject({kind:"HELD",historical:{postingId:closeout.postingId}});
+        expect(await closer.store.closeReconciliation(id,closeout.postingId,closeout.revision)).toEqual({kind:"HELD"});
         expect(await scoped.financial.reconcile(id,await f.approval())).toMatchObject({outcome:"OBSERVED"});
         const updated=await proposer.store.settlementPreview(id);
         expect(updated).toMatchObject({kind:"READY",totals:{netCents:1000,refundedCents:200},delta:{netCents:-200}});
@@ -394,6 +414,12 @@ export function registerHostedSandboxPersistenceTests() {
         expect(await poster.store.postLedger(id,refundPosting.confirmationId,"f".repeat(64))).toEqual({kind:"STALE"});
         expect(await poster.store.postLedger(id,refundPosting.confirmationId,refundPosting.revision)).toEqual({kind:"POSTED"});
         expect(await poster.store.ledgerHistory(id)).toMatchObject({rows:[{balanceAfterCents:200},{balanceAfterCents:0}]});
+        const refundCloseout=await closer.store.reconciliationPreview(id);
+        expect(refundCloseout).toMatchObject({kind:"READY",commercialBalanceCents:1200,shadowBalanceCents:200,historical:{postingId:closeout.postingId}});
+        if(!refundCloseout||refundCloseout.kind==="HELD")throw new Error("Expected refund reconciliation");
+        expect(await closer.store.closeReconciliation(id,closeout.postingId,closeout.revision)).toEqual({kind:"STALE"});
+        expect(await closer.store.closeReconciliation(id,refundCloseout.postingId,refundCloseout.revision)).toEqual({kind:"CLOSED"});
+        expect(await closer.store.reconciliationHistory(id)).toMatchObject({rows:[{postingId:refundCloseout.postingId},{postingId:closeout.postingId}]});
         await expect(db.$executeRaw`DELETE FROM "StripeSandboxLedgerPosting" WHERE "id"=${receiptId}::uuid`).rejects.toThrow();
         await expect(db.$executeRaw`UPDATE "StripeSandboxSettlementConfirmation" SET "createdAt"=clock_timestamp() WHERE "proposalId"=${next.proposalId}::uuid`).rejects.toThrow();
         expect(await ledger(f.x.invoiceId)).toEqual({remaining:1200n,payments:0n,clientRequests:0n});
@@ -417,10 +443,17 @@ export function registerHostedSandboxPersistenceTests() {
         expect(await proposer.store.postLedger(id,ready.confirmationId,ready.revision)).toEqual({kind:"DENIED"});
         expect(await poster.store.postLedger(id,ready.confirmationId,ready.revision)).toEqual({kind:"POSTED"});
         expect(await ledger(f.x.invoiceId)).toEqual({remaining:1200n,payments:0n,clientRequests:0n});
+        const closer=await financialActor(f.x,["billing.sandbox.financial.reconcile"]);
+        const closeout=await closer.store.reconciliationPreview(id);
+        expect(closeout).toMatchObject({kind:"READY",shadowBalanceCents:500,commercialBalanceCents:1200});
+        if(!closeout||closeout.kind==="HELD")throw new Error("Expected dispute reconciliation");
+        expect(await closer.store.closeReconciliation(id,closeout.postingId,closeout.revision)).toEqual({kind:"CLOSED"});
         const paymentId=randomUUID();
         await db.$executeRaw`INSERT INTO "CommercialPayment" ("id","invoiceId","amountCents","receivedAt","method","reference","reason","createdByIdentityId") VALUES (${paymentId}::uuid,${f.x.invoiceId}::uuid,100,now()-interval '1 minute','ACH',${randomUUID()},${reason},${f.x.identityId}::uuid)`;
         expect(await poster.store.ledgerPreview(id)).toMatchObject({kind:"HELD",reason:"INVOICE_CHANGED"});
         expect(await poster.store.ledgerHistory(id)).toMatchObject({rows:[{balanceAfterCents:500}]});
+        expect(await closer.store.reconciliationPreview(id)).toMatchObject({kind:"HELD",reason:"INVOICE_CHANGED",historical:{postingId:closeout.postingId}});
+        expect(await closer.store.closeReconciliation(id,closeout.postingId,closeout.revision)).toEqual({kind:"HELD"});
       });
       it("records independent terminal recovery readiness once, retains the invoice fence and holds late signed evidence",async()=>{
         let offset=0;

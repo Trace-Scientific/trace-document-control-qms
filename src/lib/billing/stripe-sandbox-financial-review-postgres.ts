@@ -20,6 +20,9 @@ type Tx=Prisma.TransactionClient;
 type LedgerPosting=RehearsalTotals&{id:string;confirmationId:string;actorUserId:string;revisionSha256:string;originalCents:number;deltaCapturedCents:number;deltaRefundedCents:number;deltaDisputedLossCents:number;balanceBeforeCents:number;balanceAfterCents:number;createdAt:Date};
 function postingView(row:LedgerPosting){return {id:row.id,receiptNumber:"SBX-"+row.id.toUpperCase(),confirmationId:row.confirmationId,actorUserId:row.actorUserId,originalCents:row.originalCents,capturedCents:row.capturedCents,refundedCents:row.refundedCents,disputedLossCents:row.disputedLossCents,netCents:row.netCents,deltaCapturedCents:row.deltaCapturedCents,deltaRefundedCents:row.deltaRefundedCents,deltaDisputedLossCents:row.deltaDisputedLossCents,balanceBeforeCents:row.balanceBeforeCents,balanceAfterCents:row.balanceAfterCents,createdAt:row.createdAt.toISOString()};}
 const postingGrant="billing.sandbox.financial.post";
+const reconciliationGrant="billing.sandbox.financial.reconcile";
+type Closeout={id:string;postingId:string;attemptId:string;actorUserId:string;revisionSha256:string;createdAt:Date};
+const closeoutView=(r:Closeout)=>({...r,createdAt:r.createdAt.toISOString()});
 type RehearsalProposal=RehearsalTotals&{id:string;revisionSha256:string;proposerUserId:string;previousId:string|null;effects:unknown;createdAt:Date};
 type ConfirmedRehearsal=RehearsalProposal&{actorUserId:string;confirmedAt:Date};
 type WorkbenchHistoryKind=typeof workbenchHistoryKinds[number];
@@ -216,6 +219,22 @@ export function createPostgresStripeFinancialReviewStore(client:PrismaClient,con
     const independent=![found.row.userId,c.attempt.actorUserId,confirmation.collectorUserId,confirmation.proposerUserId,confirmation.actorUserId].includes(scope.userId);
     return {kind:plan.kind,prior,revision,plan,confirmation,attemptId:c.attempt.id,independent};
   }
+  async function reconciliationContext(tx:Tx,found:NonNullable<Awaited<ReturnType<typeof load>>>){
+    const request=found.row.id;
+    const [last]=await tx.$queryRaw<Closeout[]>`SELECT "id","postingId","attemptId","actorUserId","revisionSha256","createdAt" FROM "StripeSandboxReconciliationCloseout" WHERE "requestId"=${request}::uuid ORDER BY "ordinal" DESC LIMIT 1`;
+    const historical=last?closeoutView(last):null;
+    const c=await postingContext(tx,found);
+    const base={mode:"SANDBOX" as const,requestId:request,rootRequestId:found.row.retryOfRequestId??request,currency:found.row.currency,historical,ledger:c.prior};
+    if(c.kind==="HELD")return {...base,kind:"HELD" as const,reason:c.reason};
+    if(c.kind!=="NO_CHANGE"||!c.prior||c.prior.confirmationId!==c.confirmation.id)return {...base,kind:"HELD" as const,reason:"POST_CURRENT_SYNTHETIC_EFFECTS"};
+    // Re-use the existing exact current-evidence, signed receipt, invoice
+    // revision and cumulative effects checks. Any changed revision reopens.
+    const revision=hostedSandboxDigest(JSON.stringify(["stripe-sandbox-reconciliation-v1",request,base.rootRequestId,c.revision,c.prior.id,c.attemptId]));
+    const [actor]=await tx.$queryRaw<{independent:boolean}[]>`SELECT stripe_sandbox_reconciliation_independent(${request}::uuid,${scope.userId}::uuid) AS "independent"`;
+    const canClose=actor.independent&&await lockFinancialActor(tx,found.row.organizationId,scope.userId,reconciliationGrant);
+    return {...base,kind:last?.revisionSha256===revision?"CLOSED" as const:"READY" as const,revision,postingId:c.prior.id,attemptId:c.attemptId,
+      commercialBalanceCents:found.row.amountCents,shadowBalanceCents:c.prior.balanceAfterCents,canClose:last?.revisionSha256!==revision&&canClose};
+  }
   async function exceptionView(tx:Tx,request:string,c:NonNullable<Awaited<ReturnType<typeof context>>>){
     const action=c.status==="HELD"?await currentAction(tx,request,c.revisionSha256):null;
     return {status:financialExceptionStatus(c.status,action?.dueAt??null,c.now),assignment:action?actionView(action):null};
@@ -238,6 +257,38 @@ export function createPostgresStripeFinancialReviewStore(client:PrismaClient,con
       canApprove:await hasGrant(tx,org,scope.userId,approveGrant)};
   }
   return {
+    async reconciliationPreview(requestValue:string){
+      const id=paymentUuid.safeParse(requestValue);if(!id.success)return null;
+      return transaction(async tx=>{
+        const found=await load(tx,id.data);if(!found||!await lockFinancialActor(tx,found.row.organizationId,scope.userId))return null;
+        return reconciliationContext(tx,found);
+      });
+    },
+    async closeReconciliation(requestValue:string,postingValue:string,revisionValue:string){
+      const id=paymentUuid.safeParse(requestValue),posting=paymentUuid.safeParse(postingValue),rev=sha.safeParse(revisionValue);
+      if(!id.success||!posting.success||!rev.success)return {kind:"INVALID"} as const;
+      return transaction(async tx=>{
+        const found=await load(tx,id.data);if(!found||!await lockFinancialActor(tx,found.row.organizationId,scope.userId,reconciliationGrant))return {kind:"DENIED"} as const;
+        const c=await reconciliationContext(tx,found);
+        if(c.kind==="HELD")return {kind:"HELD"} as const;
+        if(c.revision!==rev.data||c.postingId!==posting.data)return {kind:"STALE"} as const;
+        if(c.kind==="CLOSED")return {kind:c.historical?.actorUserId===scope.userId?"CLOSED":"CONFLICT"} as const;
+        if(!c.canClose)return {kind:"DENIED"} as const;
+        await tx.$executeRaw`
+          INSERT INTO "StripeSandboxReconciliationCloseout" ("requestId","customerAccountId","organizationId","ownerUserId","actorUserId","postingId","attemptId","revisionSha256")
+          VALUES (${id.data}::uuid,${scope.customerAccountId}::uuid,${found.row.organizationId}::uuid,${found.row.userId}::uuid,${scope.userId}::uuid,${posting.data}::uuid,${c.attemptId}::uuid,${rev.data})
+        `;
+        return {kind:"CLOSED"} as const;
+      });
+    },
+    async reconciliationHistory(requestValue:string,offset=0){
+      const id=paymentUuid.safeParse(requestValue);if(!id.success||!Number.isInteger(offset)||offset<0||offset>10000)return null;
+      return transaction(async tx=>{
+        const found=await load(tx,id.data);if(!found||!await lockFinancialActor(tx,found.row.organizationId,scope.userId))return null;
+        const rows=await tx.$queryRaw<Closeout[]>`SELECT "id","postingId","attemptId","actorUserId","revisionSha256","createdAt" FROM "StripeSandboxReconciliationCloseout" WHERE "requestId"=${id.data}::uuid ORDER BY "ordinal" DESC LIMIT 11 OFFSET ${offset}`;
+        return {rows:rows.slice(0,10).map(closeoutView),offset,hasMore:rows.length>10};
+      });
+    },
     async ledgerPreview(requestValue:string){
       const id=paymentUuid.safeParse(requestValue);if(!id.success)return null;
       return transaction(async tx=>{
