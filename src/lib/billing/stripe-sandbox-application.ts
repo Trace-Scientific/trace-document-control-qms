@@ -2,6 +2,7 @@ import type { PrismaClient } from "@prisma/client";
 import { createStripeSandboxAdapter, stripeSandboxSignatureHeaders } from "./stripe-sandbox-adapter";
 import { createHostedSandboxCheckout, type HostedCheckoutScope } from "./hosted-payment-checkout";
 import { createPostgresHostedSandboxCheckoutStore } from "./hosted-payment-postgres-checkout";
+import {createPostgresStripeSandboxRetryStore} from "./stripe-sandbox-retry-postgres";
 import { createPostgresHostedSandboxRecoveryStore } from "./hosted-payment-postgres-recovery";
 import { createPostgresHostedSandboxWebhookStore } from "./hosted-payment-postgres-webhook";
 import { intakeHostedSandboxWebhook } from "./hosted-payment-webhook";
@@ -36,8 +37,14 @@ export function createStripeSandboxApplication(client:PrismaClient,configuration
       const checkout=createPostgresHostedSandboxCheckoutStore(client,policy,scope,keys);
       const recovery=createPostgresHostedSandboxRecoveryStore(client,policy,scope,keys);
       const financial=createPostgresStripeSandboxFinancialStore(client,policy,scope,adapter.financialEvidence);
+      const retry=createPostgresStripeSandboxRetryStore(client,policy,scope);
+      const execute=(command:unknown)=>createHostedSandboxCheckout(command,scope,policy,{clock:clockSource,readInvoice:checkout.readInvoice,store:checkout,adapter:adapter.checkout});
       return {
-        checkout:(command:unknown)=>createHostedSandboxCheckout(command,scope,policy,{clock:clockSource,readInvoice:checkout.readInvoice,store:checkout,adapter:adapter.checkout}),
+        checkout:execute,
+        retryCheckout:async (rootRequestId:string)=>{
+          try{const command=await retry.ownerRetryCommand(rootRequestId);return command?await execute(command):{kind:"HELD" as const};}
+          catch{return {kind:"REVIEW_REQUIRED" as const};}
+        },
         recovery:{open:recovery.open,inspect:recovery.inspect,listCases:recovery.listCases,history:recovery.history,review:recovery.review,
           reconcile:(caseId:string)=>recovery.reconcile(caseId,adapter.recovery)},
         financial:{reconcile:financial.reconcile,history:financial.history},

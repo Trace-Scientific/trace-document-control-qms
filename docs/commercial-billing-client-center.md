@@ -160,3 +160,38 @@ in all cases.** Actual reservation reuse/release requires an additional late
 event fencing and provider acceptance design. No actual commercial payment,
 refund, credit, balance, checkout refund, autopay, deployment, or release
 approval is performed by this batch.
+
+### One-time fenced sandbox checkout replacement
+
+The original sandbox reservation is never deleted, modified, or made available
+for arbitrary new checkouts. A root reservation still has a unique invoice
+fence. An additive migration permits at most one immutable child linked to that
+root and a specific authorization. The original owner, tenant, merchant, exact
+invoice revision and amount are preserved. Existing rows retain their original
+root fence. All previous migrations and evidence remain intact.
+
+An expired, unpaid Stripe test session without a PaymentIntent must have a
+complete authenticated read-only lookup, fresh terminal proof (within 120
+seconds of lookup start), and an independent immutable readiness decision. A
+third operator, distinct from both the checkout owner and readiness reviewer,
+must hold the new unassigned organization-scoped retry grant and explicitly
+authorize one synthetic replacement. The workbench shows the status and bounded
+authorization history, not the server-generated retry key. Authorization
+creates no session or payment. The detached sandbox application alone can
+resolve the replacement key for the original owner. An expired or superseded
+authorization cannot claim a checkout; new proof and a new independently
+reviewed disposition are needed. The unique child constraint and exact key
+make concurrent and repeated submissions converge on one replacement.
+
+The scoped checkout store rechecks the original evidence, current invoice,
+active grants and authorization before reservation and again immediately before
+provider I/O. No database lock is held across network I/O. A late or contradictory
+original response, webhook/conflict, superseding lookup or financial attempt
+fences the child, prevents a new/replayed checkout URL and disallows further
+synthetic settlement confirmation/posting. Evidence remains durable even if
+received after issuance; a checkout already handed to the provider cannot be
+recalled by a database transaction. No third attempt or replacement of a saved
+checkout is allowed. The ordinary payment runtime remains disabled; there is
+no public checkout endpoint, real provider credential, live payment, autopay,
+commercial ledger mutation, deployment or release approval. External test-mode
+acceptance and production activation still require separately gated development.

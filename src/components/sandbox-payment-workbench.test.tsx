@@ -1,7 +1,7 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach,afterEach,expect,it,vi } from "vitest";
-import { SandboxWorkbenchList,SandboxWorkbenchCase,SettlementRehearsal,ShadowLedger,RecoveryReadiness } from "./sandbox-payment-workbench";
+import { SandboxWorkbenchList,SandboxWorkbenchCase,SettlementRehearsal,ShadowLedger,RecoveryReadiness,RetryAuthorization } from "./sandbox-payment-workbench";
 import type { WorkbenchDetailData,WorkbenchPageData } from "@/lib/billing/stripe-sandbox-workbench";
 const id="b11d8713-5f75-4d98-a510-01b0d0547974",actor="b11d8713-5f75-4d98-a510-01b0d0547975";
 const detail:WorkbenchDetailData={requestId:id,invoiceId:id,invoiceNumber:"TS-100",amountCents:1200,currency:"USD",ownerUserId:id,actorUserId:actor,
@@ -48,4 +48,13 @@ it("requires synthetic posting and recovery attestations and retains the reserva
   expect(shadow).toMatch(/<button[^>]*disabled[^>]*>Record synthetic posting/);expect(shadow).toContain("Simulation only");
   const recovery=renderToStaticMarkup(<RecoveryReadiness data={{kind:"READY",prior:null,requestId:id,invoiceNumber:"TS-100",currency:"USD",amountCents:1200,reservationRetained:true,status:"EXPIRED",revision:"a".repeat(64),lookupId:id,evidenceSha256:"b".repeat(64),canRecord:true}} busy={false} onAction={()=>{}}/>);
   expect(recovery).toMatch(/<button[^>]*disabled[^>]*>Record recovery readiness/);expect(recovery).toContain("reservation remains held");expect(recovery).not.toContain("Pay now");
+});
+
+it("renders one-time sandbox approval only for a separately authorized reviewer",()=>{
+  const data={kind:"READY" as const,requestId:id,originalRetained:true as const,authorization:null,revision:"a".repeat(64),dispositionId:id,canAuthorize:true};
+  const ready=renderToStaticMarkup(<RetryAuthorization data={data} busy={false} onAction={()=>{}}/>);
+  expect(ready).toMatch(/<button[^>]*disabled[^>]*>Authorize one sandbox replacement/);
+  expect(ready).toContain("permanently retained");expect(ready).not.toContain("Pay now");
+  const held=renderToStaticMarkup(<RetryAuthorization data={{kind:"HELD",requestId:id,originalRetained:true,authorization:null,reason:"RETRY_CONTRADICTORY_EVIDENCE"}} busy={false} onAction={()=>{}}/>);
+  expect(held).not.toContain("Authorize one sandbox replacement");
 });

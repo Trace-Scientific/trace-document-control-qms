@@ -80,3 +80,14 @@ it("accepts only explicit readiness or shadow posting attestations, never suppli
     mutate.mockResolvedValue("RECORDED");expect((await POST(post(command))).status).toBe(200);
   }
 });
+
+it("authorizes only an exact one-time replacement attestation without exposing a retry key or executing a checkout",async()=>{
+  const command={action:"authorizeRetry",requestId:id,dispositionId:other,revision:"a".repeat(64),attestation:"ONE_SYNTHETIC_REPLACEMENT_ORIGINAL_RETAINED"};
+  for(const invalid of [{...command,attestation:"LIVE"},{...command,idempotencyKey:key},{...command,amountCents:1200},{...command,actorUserId:other},{action:"retryCheckout",requestId:id}]){
+    expect((await POST(post(invalid))).status).toBe(400);
+  }
+  expect(mutate).not.toHaveBeenCalled();
+  mutate.mockResolvedValue("AUTHORIZED");
+  const req=post(command),res=await POST(req);expect(res.status).toBe(200);expect(await res.json()).toEqual({data:{outcome:"AUTHORIZED"}});
+  expect(mutate).toHaveBeenCalledWith(req,command);
+});

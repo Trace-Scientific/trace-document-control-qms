@@ -63,6 +63,8 @@ export interface HostedCheckoutStore {
   // On uncertain provider outcome retain the claim; retry only by controlled lease recovery
   // with the original request and provider idempotency key. Never release on network error.
   reserve(plan: HostedCheckoutPlan, now: string): Promise<CheckoutReservation>;
+  // Recheck the claim immediately before external I/O; never hold DB locks across the network.
+  beforeCreate?(plan:HostedCheckoutPlan,claim:CheckoutClaim,now:string):Promise<boolean>;
   // Compare-and-set claim; recheck scope and ledger snapshot. Persist response and append evidence
   // in one transaction before returning SAVED. A stale response remains quarantined, never exposed.
   complete(plan: HostedCheckoutPlan, claim: CheckoutClaim, session: HostedSandboxSession, now: string): Promise<"SAVED" | "STALE" | "CONFLICT">;
@@ -120,6 +122,7 @@ export async function createHostedSandboxCheckout(input: unknown, scope: HostedC
     if (reservation.kind !== "CLAIMED") return { kind: reservation.kind };
     const claim = claimSchema.safeParse(reservation.claim);
     if (!claim.success) return { kind: "REVIEW_REQUIRED" };
+    if(dependencies.store.beforeCreate&&!await dependencies.store.beforeCreate(plan,claim.data,dependencies.clock().toISOString()))return {kind:"HELD"};
     const response = await dependencies.adapter.createHostedCheckout({ provider: plan.provider, providerAccountId: plan.providerAccountId,
       requestId: claim.data.requestId, amountCents: plan.amountCents, currency: plan.currency, providerIdempotencyKey: plan.providerIdempotencyKey,
       ...(claim.data.reservedAt && {reservedAt:claim.data.reservedAt}) });
