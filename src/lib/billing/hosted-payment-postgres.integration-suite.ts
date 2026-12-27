@@ -117,6 +117,8 @@ export function registerHostedSandboxPersistenceTests() {
     it("rejects synthetic commercial settlement posting in the normal application integration database",async()=>{
       expect(await db.$queryRaw`SELECT commercial_rehearsal_database() AS "allowed"`).toEqual([{allowed:false}]);
       const x=await fixture();
+      expect(await db.$queryRaw`SELECT * FROM commercial_rehearsal_closeout_snapshot(${randomUUID()}::uuid,${x.scope.customerAccountId}::uuid,${x.invoiceId}::uuid)`).toEqual([]);
+      expect(await db.$queryRaw`SELECT p."key" FROM "PlatformPermission" p JOIN "PlatformRolePermission" rp ON rp."permissionId"=p."id" WHERE p."key"='platform.billing.settlement.rehearse.closeout'`).toEqual([]);
       await expect(db.$executeRaw`INSERT INTO "CommercialPayment" ("invoiceId","amountCents","receivedAt","method","reference","reason","createdByIdentityId") VALUES (${x.invoiceId}::uuid,1200,now()-interval '1 minute','CARD',${"synthetic-online-settlement:"+randomUUID()},'Synthetic commercial settlement rehearsal',${x.identityId}::uuid)`).rejects.toThrow();
       expect(await ledger(x.invoiceId)).toEqual({remaining:1200n,payments:0n,clientRequests:0n});
     });

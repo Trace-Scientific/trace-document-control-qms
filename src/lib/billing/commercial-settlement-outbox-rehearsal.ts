@@ -10,11 +10,15 @@ import {paymentActivation} from "./payment-intent-input";
 export const rehearsalAttestation="ISOLATED_SYNTHETIC_LEDGER_AND_NOTICE_ONLY";
 export const rehearsalReason="Synthetic commercial settlement rehearsal";
 const referencePrefix="synthetic-online-settlement:";
-const grants={observe:"platform.billing.settlement.rehearse.observe",approve:"platform.billing.settlement.rehearse.approve",post:"platform.billing.settlement.rehearse.post",notice:"platform.billing.settlement.rehearse.notice"} as const;
+const grants={observe:"platform.billing.settlement.rehearse.observe",approve:"platform.billing.settlement.rehearse.approve",post:"platform.billing.settlement.rehearse.post",notice:"platform.billing.settlement.rehearse.notice",closeout:"platform.billing.settlement.rehearse.closeout"} as const;
 const scopeInput=z.object({customerAccountId:paymentUuid,invoiceId:paymentUuid,identityId:paymentUuid,membershipId:paymentUuid,attestation:z.literal(rehearsalAttestation)}).strict();
 const captureInput=z.object({eventId:paymentUuid,paymentKey:paymentUuid,amountCents:z.number().int().positive().max(2147483647),currency:z.literal("USD"),receivedAt:isoInstant}).strict();
 const idInput=z.object({evidenceId:paymentUuid}).strict();
 const outcomeInput=idInput.extend({expectedDisposition:z.enum(["READY_NOT_SENT","HELD_CONTACT_CHANGED","HELD_PAYMENT_REVERSED","SUPPRESSED"]),outcome:z.enum(["SIMULATED_ACCEPTED","SIMULATED_FAILED","SIMULATED_UNKNOWN","HELD_CONTACT_CHANGED","HELD_PAYMENT_REVERSED","SUPPRESSED"])}).strict();
+const closeoutInput=idInput.extend({revision:z.string().regex(/^[a-f0-9]{64}$/),decision:z.enum(["REVIEWED_SIMULATED_ACCEPTANCE_ONLY","ACKNOWLEDGED_EXCEPTION_NO_RETRY"])}).strict();
+type CloseoutDecision=z.infer<typeof closeoutInput>["decision"];
+type CloseoutSnapshot={revision:string;state:string;remainingCents:bigint;noticeOutcome:string|null;noticeDisposition:string;accountingConflict:boolean;paymentReversed:boolean};
+type CloseoutReview={id:string;revision:string;reviewedState:string;decision:CloseoutDecision;reviewerIdentityId:string;reviewerMembershipId:string;createdAt:Date};
 type Tx=Prisma.TransactionClient;
 type Scope=z.infer<typeof scopeInput>;
 type Evidence={id:string;paymentKey:string;invoiceId:string;customerAccountId:string;amountCents:number;currency:string;receivedAt:Date;observerIdentityId:string;observerMembershipId:string};
@@ -58,6 +62,31 @@ async function audit(tx:Tx,s:Scope,action:string,entityType:string,entityId:stri
 async function disposition(tx:Tx,id:string){
   const [row]=await tx.$queryRaw<{value:string}[]>`SELECT commercial_rehearsal_notice_disposition(${id}::uuid) AS "value"`;
   return row?.value??"DENIED";
+}
+
+async function closeoutSnapshot(tx:Tx,s:Scope,id:string){
+  const [row]=await tx.$queryRaw<CloseoutSnapshot[]>`SELECT * FROM commercial_rehearsal_closeout_snapshot(${id}::uuid,${s.customerAccountId}::uuid,${s.invoiceId}::uuid)`;
+  return row;
+}
+async function independentCloseout(tx:Tx,s:Scope,id:string){
+  const [row]=await tx.$queryRaw<{ok:boolean}[]>`SELECT ${s.identityId}::uuid NOT IN (e."observerIdentityId",a."reviewerIdentityId",p."posterIdentityId",o."actorIdentityId") AS "ok"
+    FROM "CommercialSettlementRehearsalEvidence" e JOIN "CommercialSettlementRehearsalApproval" a ON a."evidenceId"=e."id"
+    JOIN "CommercialSettlementRehearsalPosting" p ON p."evidenceId"=e."id"
+    JOIN "CommercialSettlementRehearsalNoticeOutcome" o ON o."evidenceId"=e."id"
+    WHERE e."id"=${id}::uuid AND e."customerAccountId"=${s.customerAccountId}::uuid AND e."invoiceId"=${s.invoiceId}::uuid`;
+  return row?.ok===true;
+}
+function closeoutDecision(s:CloseoutSnapshot):CloseoutDecision|null{
+  if(!s.noticeOutcome)return null;
+  if(s.state==="REVIEWABLE_SIMULATED_ACCEPTANCE")return "REVIEWED_SIMULATED_ACCEPTANCE_ONLY";
+  if(["REVIEWABLE_NOTICE_EXCEPTION","HELD_LEDGER_CHANGED","HELD_ACCOUNTING_CONFLICT","HELD_AUDIT_MISMATCH","HELD_CONTACT_CHANGED"].includes(s.state))return "ACKNOWLEDGED_EXCEPTION_NO_RETRY";
+  return null;
+}
+async function closeoutHistory(tx:Tx,id:string){
+  return tx.$queryRaw<CloseoutReview[]>`SELECT * FROM "CommercialSettlementRehearsalCloseout" WHERE "evidenceId"=${id}::uuid ORDER BY "createdAt" DESC,"id" DESC LIMIT 10`;
+}
+function publicReview(r:CloseoutReview){
+  return {id:r.id,revision:r.revision,reviewedState:r.reviewedState,decision:r.decision,reviewerIdentityId:r.reviewerIdentityId,createdAt:r.createdAt.toISOString()};
 }
 
 export function createCommercialSettlementOutboxRehearsal(db:PrismaClient){
@@ -130,6 +159,33 @@ export function createCommercialSettlementOutboxRehearsal(db:PrismaClient){
         const p=await posting(tx,e.id),n=await notice(tx,e.id);
         if(!p||!n)return {kind:"HELD" as const};
         return {kind:"PREVIEW" as const,deliveryEnabled:false,independent:p.posterIdentityId!==s.identityId,disposition:await disposition(tx,e.id),notice:n};
+      });
+    },
+    async previewCloseout(rawScope:unknown,input:unknown){
+      const c=idInput.safeParse(input);if(!c.success)return {kind:"INVALID" as const};
+      return run(rawScope,grants.closeout,async(tx,s)=>{
+        const snap=await closeoutSnapshot(tx,s,c.data.evidenceId);if(!snap)return {kind:"HELD" as const};
+        const history=await closeoutHistory(tx,c.data.evidenceId);
+        const [current]=await tx.$queryRaw<CloseoutReview[]>`SELECT * FROM "CommercialSettlementRehearsalCloseout" WHERE "evidenceId"=${c.data.evidenceId}::uuid AND "revision"=${snap.revision}`;
+        return {kind:"PREVIEW" as const,deliveryEnabled:false,executionEnabled:false,mode:"ISOLATED_SYNTHETIC" as const,
+          ...snap,remainingCents:snap.remainingCents.toString(),independent:await independentCloseout(tx,s,c.data.evidenceId),
+          recommendedDecision:closeoutDecision(snap),currentReview:current?publicReview(current):null,history:history.map(publicReview)};
+      });
+    },
+    async recordCloseout(rawScope:unknown,input:unknown){
+      const c=closeoutInput.safeParse(input);if(!c.success)return {kind:"INVALID" as const};
+      return run(rawScope,grants.closeout,async(tx,s)=>{
+        const v=c.data,snap=await closeoutSnapshot(tx,s,v.evidenceId);if(!snap)return {kind:"HELD" as const};
+        if(snap.revision!==v.revision)return {kind:"STALE" as const};
+        if(!await independentCloseout(tx,s,v.evidenceId))return denied;
+        if(closeoutDecision(snap)!==v.decision)return {kind:"HELD" as const};
+        const [prior]=await tx.$queryRaw<CloseoutReview[]>`SELECT * FROM "CommercialSettlementRehearsalCloseout" WHERE "evidenceId"=${v.evidenceId}::uuid AND "revision"=${v.revision}`;
+        if(prior)return prior.reviewerIdentityId===s.identityId&&prior.reviewerMembershipId===s.membershipId&&prior.decision===v.decision?
+          {kind:"REVIEWED" as const,replayed:true,deliveryEnabled:false,executionEnabled:false,review:publicReview(prior)}:{kind:"CONFLICT" as const};
+        const [row]=await tx.$queryRaw<CloseoutReview[]>`INSERT INTO "CommercialSettlementRehearsalCloseout" ("evidenceId","revision","reviewedState","decision","reviewerIdentityId","reviewerMembershipId")
+          VALUES (${v.evidenceId}::uuid,${v.revision},${snap.state},${v.decision},${s.identityId}::uuid,${s.membershipId}::uuid) RETURNING *`;
+        await audit(tx,s,"invoice.payment.synthetic-closeout.reviewed","CommercialSettlementRehearsalCloseout",row.id,{evidenceId:v.evidenceId,revision:v.revision,decision:v.decision,reviewedState:snap.state,deliveryEnabled:false,executionEnabled:false});
+        return {kind:"REVIEWED" as const,replayed:false,deliveryEnabled:false,executionEnabled:false,review:publicReview(row)};
       });
     },
     async recordNotice(rawScope:unknown,input:unknown){

@@ -310,3 +310,16 @@ reversal, missing or non-synthetic recipients hold or suppress delivery.
 Normal QMS payment execution, actual notification delivery, real Stripe
 settlement, real autopay and automatic retry remain disabled. The normal
 application database rejects tagged synthetic postings.
+
+### Independent commercial rehearsal closeout
+
+The isolated commercial settlement exercise now includes an independently
+reviewed, revision-bound ledger and no-delivery notice closeout. An explicit
+unassigned fifth-operator grant, distinct from observation, approval, posting
+and notice review, is required. Changed contacts, ledger reversals, other
+financial history, accounting conflicts or audit inconsistencies reopen
+review and preserve prior decisions. Failed, unknown and suppressed outcomes
+can be acknowledged only as exceptions with no retry; simulated acceptance is
+not evidence of delivery. A closeout and its audit commit atomically. This
+remains detached disposable-fixture development; no payment activation,
+notification dispatch, correction execution or release audit is implied.

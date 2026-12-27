@@ -6,7 +6,7 @@ import {localAcceptanceDatabaseUrl} from "./stripe-sandbox-acceptance-console";
 
 const url="postgresql://trace_qms_stripe_acceptance:local_acceptance_test_only@127.0.0.1:5433/trace_qms_stripe_acceptance_test";
 const enabled=process.env.RUN_STRIPE_ACCEPTANCE_CONSOLE_INTEGRATION==="1"&&process.env.TRACE_QMS_STRIPE_ACCEPTANCE_DATABASE_URL===url;
-const keys=["observe","approve","post","notice"].map(s=>"platform.billing.settlement.rehearse."+s);
+const keys=["observe","approve","post","notice","closeout"].map(s=>"platform.billing.settlement.rehearse."+s);
 const contact=(email:string,purpose="PRIMARY")=>({name:"Synthetic",email,phone:null,purpose});
 const defaultContacts=[contact("fixture@example.invalid"),contact("FIXTURE@example.invalid","ACCOUNTS_PAYABLE"),contact("copy@example.invalid","INVOICE_COPY")];
 describe.runIf(enabled)("production-shaped settlement/outbox only on separate synthetic commercial fixtures",()=>{
@@ -27,7 +27,7 @@ describe.runIf(enabled)("production-shaped settlement/outbox only on separate sy
     await db.$executeRaw`INSERT INTO "PlatformMembershipRole" ("membershipId","roleId") VALUES (${m}::uuid,${r}::uuid)`;
     return {customerAccountId:account,invoiceId:invoice,identityId:i,membershipId:m,attestation:rehearsalAttestation};
   };
-  const observer=await actor("observer",keys),reviewer=await actor("reviewer",keys),poster=await actor("poster",keys),notifier=await actor("notifier",[keys[3]]);
+  const observer=await actor("observer",keys),reviewer=await actor("reviewer",keys),poster=await actor("poster",keys),notifier=await actor("notifier",[keys[3],keys[4]]),closer=await actor("closer",[keys[4]]),otherCloser=await actor("othercloser",[keys[4]]);
   await db.$executeRaw`INSERT INTO "Product" ("id","code","name") VALUES (${product}::uuid,${product},${rehearsalReason})`;
   await db.$executeRaw`INSERT INTO "Plan" ("id","productId","code","name") VALUES (${plan}::uuid,${product}::uuid,${plan},${rehearsalReason})`;
   await db.$executeRaw`INSERT INTO "PlanVersion" ("id","planId","version","status","billingCadence","currency","baseAmountCents","includedFullUsers") VALUES (${version}::uuid,${plan}::uuid,1,'ACTIVE','MONTHLY','USD',1200,10)`;
@@ -42,7 +42,7 @@ describe.runIf(enabled)("production-shaped settlement/outbox only on separate sy
     expect(await service.observe(observer,capture)).toMatchObject({kind:"RECORDED",replayed:false});
     expect(await service.approve(reviewer,id)).toMatchObject({kind:"APPROVED",replayed:false});
   };
-  return {observer,reviewer,poster,notifier,capture,id,account,invoice,balance,ready};
+  return {observer,reviewer,poster,notifier,closer,otherCloser,capture,id,account,invoice,balance,ready};
  }
  it("posts exactly once with separate observer, reviewer and poster; creates attributable audit and immutable no-delivery outbox atomically",async()=>{
   const f=await fixture(),other=await fixture();
@@ -97,6 +97,73 @@ describe.runIf(enabled)("production-shaped settlement/outbox only on separate sy
   await db.$executeRaw`INSERT INTO "CommercialPaymentReversal" ("paymentId","reason","createdByIdentityId") VALUES (${p.paymentId}::uuid,${rehearsalReason},${reversed.observer.identityId}::uuid)`;
   expect(await service.post(reversed.poster,reversed.id)).toEqual({kind:"HELD"});
   expect(await service.previewNotice(reversed.notifier,reversed.id)).toMatchObject({disposition:"HELD_PAYMENT_REVERSED"});
+ },30000);
+ it("binds independent closeout to the exact current audited ledger and notice revision, with immutable history and no resend",async()=>{
+  const f=await fixture(),other=await fixture();await f.ready();
+  expect(await service.previewCloseout(f.closer,f.id)).toEqual({kind:"HELD"});
+  const posted=await service.post(f.poster,f.id);if(posted.kind!=="POSTED")throw Error("Expected posting");
+  const pending=await service.previewCloseout(f.closer,f.id);
+  expect(pending).toMatchObject({kind:"PREVIEW",state:"AWAITING_NOTICE_OUTCOME",recommendedDecision:null,deliveryEnabled:false,executionEnabled:false});
+  if(pending.kind!=="PREVIEW")throw Error("Expected pending preview");
+  expect(await service.recordCloseout(f.closer,{...f.id,revision:pending.revision,decision:"REVIEWED_SIMULATED_ACCEPTANCE_ONLY"})).toEqual({kind:"DENIED"});
+  expect(await service.recordNotice(f.notifier,{...f.id,expectedDisposition:"READY_NOT_SENT",outcome:"SIMULATED_ACCEPTED"})).toMatchObject({kind:"RECORDED"});
+  const ready=await service.previewCloseout(f.closer,f.id);if(ready.kind!=="PREVIEW")throw Error("Expected closeout preview");
+  expect(ready).toMatchObject({state:"REVIEWABLE_SIMULATED_ACCEPTANCE",remainingCents:"0",noticeOutcome:"SIMULATED_ACCEPTED",independent:true,history:[],currentReview:null});
+  expect(ready.revision).not.toBe(pending.revision);
+  const cmd={...f.id,revision:ready.revision,decision:"REVIEWED_SIMULATED_ACCEPTANCE_ONLY"};
+  expect(await service.recordCloseout(f.closer,{...cmd,revision:pending.revision})).toEqual({kind:"STALE"});
+  expect(await service.recordCloseout(f.closer,{...cmd,decision:"ACKNOWLEDGED_EXCEPTION_NO_RETRY"})).toEqual({kind:"HELD"});
+  for(const actor of [f.observer,f.reviewer,f.poster,f.notifier])expect(await service.recordCloseout(actor,cmd)).toEqual({kind:"DENIED"});
+  expect(await service.previewCloseout(other.closer,f.id)).toEqual({kind:"HELD"});
+  // Direct SQL cannot commit even a correctly scoped, exact review without its audit event.
+  await expect(db.$executeRaw`INSERT INTO "CommercialSettlementRehearsalCloseout" ("evidenceId","revision","reviewedState","decision","reviewerIdentityId","reviewerMembershipId") VALUES (${f.id.evidenceId}::uuid,${ready.revision},${ready.state},${cmd.decision},${f.closer.identityId}::uuid,${f.closer.membershipId}::uuid)`).rejects.toThrow();
+  const reviews=await Promise.all([service.recordCloseout(f.closer,cmd),service.recordCloseout(f.closer,cmd)]);
+  expect(reviews).toEqual(expect.arrayContaining([expect.objectContaining({kind:"REVIEWED",replayed:false,executionEnabled:false}),expect.objectContaining({kind:"REVIEWED",replayed:true,deliveryEnabled:false})]));
+  expect(await service.recordCloseout(f.otherCloser,cmd)).toEqual({kind:"CONFLICT"});
+  expect(await service.previewCloseout(f.closer,f.id)).toMatchObject({currentReview:{revision:ready.revision,decision:cmd.decision},history:[{revision:ready.revision}]});
+  await expect(db.$executeRaw`UPDATE "CommercialSettlementRehearsalCloseout" SET "decision"='ACKNOWLEDGED_EXCEPTION_NO_RETRY' WHERE "evidenceId"=${f.id.evidenceId}::uuid`).rejects.toThrow();
+  await expect(db.$executeRaw`DELETE FROM "CommercialSettlementRehearsalCloseout" WHERE "evidenceId"=${f.id.evidenceId}::uuid`).rejects.toThrow();
+  await db.$executeRaw`UPDATE "ClientBillingContacts" SET "contacts"=${JSON.stringify([contact("new@example.invalid")])}::jsonb,"version"="version"+1 WHERE "customerAccountId"=${f.account}::uuid`;
+  const changed=await service.previewCloseout(f.closer,f.id);if(changed.kind!=="PREVIEW")throw Error("Expected changed closeout preview");
+  expect(changed).toMatchObject({state:"HELD_CONTACT_CHANGED",currentReview:null,history:[{revision:ready.revision}],recommendedDecision:"ACKNOWLEDGED_EXCEPTION_NO_RETRY"});
+  expect(await service.recordCloseout(f.closer,cmd)).toEqual({kind:"STALE"});
+  expect(await service.recordCloseout(f.closer,{...cmd,revision:changed.revision,decision:"ACKNOWLEDGED_EXCEPTION_NO_RETRY"})).toMatchObject({kind:"REVIEWED",replayed:false});
+  await db.$executeRaw`INSERT INTO "CommercialPaymentReversal" ("paymentId","reason","createdByIdentityId") VALUES (${posted.paymentId}::uuid,${rehearsalReason},${f.observer.identityId}::uuid)`;
+  const reversed=await service.previewCloseout(f.closer,f.id);if(reversed.kind!=="PREVIEW")throw Error("Expected reversed preview");
+  expect(reversed).toMatchObject({state:"HELD_LEDGER_CHANGED",remainingCents:"1200",paymentReversed:true,currentReview:null});
+  expect(reversed.history).toHaveLength(2);
+  expect(await f.balance()).toEqual({remaining:1200n,payments:1n});
+  expect(await service.recordNotice(f.notifier,{...f.id,expectedDisposition:"READY_NOT_SENT",outcome:"SIMULATED_FAILED"})).toEqual({kind:"CONFLICT"});
+ },30000);
+ it("requires exception acknowledgement for failed/unknown or suppressed notices and detects accounting conflicts",async()=>{
+  for(const [outcome,contacts,disposition] of [["SIMULATED_FAILED",defaultContacts,"READY_NOT_SENT"],["SIMULATED_UNKNOWN",defaultContacts,"READY_NOT_SENT"],["SUPPRESSED",[],"SUPPRESSED"]] as const){
+    const f=await fixture([...contacts]);await f.ready();expect(await service.post(f.poster,f.id)).toMatchObject({kind:"POSTED"});
+    expect(await service.recordNotice(f.notifier,{...f.id,expectedDisposition:disposition,outcome})).toMatchObject({kind:"RECORDED"});
+    const preview=await service.previewCloseout(f.closer,f.id);if(preview.kind!=="PREVIEW")throw Error("Expected exception preview");
+    expect(preview).toMatchObject({state:"REVIEWABLE_NOTICE_EXCEPTION",noticeOutcome:outcome,recommendedDecision:"ACKNOWLEDGED_EXCEPTION_NO_RETRY"});
+    expect(await service.recordCloseout(f.closer,{...f.id,revision:preview.revision,decision:"REVIEWED_SIMULATED_ACCEPTANCE_ONLY"})).toEqual({kind:"HELD"});
+    expect(await service.recordCloseout(f.closer,{...f.id,revision:preview.revision,decision:"ACKNOWLEDGED_EXCEPTION_NO_RETRY"})).toMatchObject({kind:"REVIEWED",deliveryEnabled:false});
+    expect(await f.balance()).toEqual({remaining:0n,payments:1n});
+    if(outcome==="SIMULATED_FAILED"){
+      // A second attributable notice audit is ambiguous; it cannot be treated
+      // as another delivery or silently accepted as a clean closeout.
+      await db.$executeRaw`INSERT INTO "PlatformAuditEvent" ("id","actorIdentityId","actorMembershipId","action","entityType","entityId","reason","metadata")
+        SELECT gen_random_uuid(),"actorIdentityId","actorMembershipId","action","entityType","entityId","reason","metadata" FROM "PlatformAuditEvent" WHERE "entityId"=${f.id.evidenceId}::uuid AND "action"='invoice.payment.synthetic-notice.disposition'`;
+      const mismatch=await service.previewCloseout(f.closer,f.id);if(mismatch.kind!=="PREVIEW")throw Error("Expected audit mismatch");
+      expect(mismatch).toMatchObject({state:"HELD_AUDIT_MISMATCH",currentReview:null,recommendedDecision:"ACKNOWLEDGED_EXCEPTION_NO_RETRY"});
+      expect(await service.recordCloseout(f.closer,{...f.id,revision:mismatch.revision,decision:"ACKNOWLEDGED_EXCEPTION_NO_RETRY"})).toMatchObject({kind:"REVIEWED"});
+    }
+    if(outcome==="SIMULATED_UNKNOWN"){
+      const connection=randomUUID();
+      await db.$executeRaw`INSERT INTO "CommercialAccountingConnection" ("id","provider","environment","realmId") VALUES (${connection}::uuid,'QUICKBOOKS_ONLINE','SANDBOX',${connection})`;
+      await db.$executeRaw`INSERT INTO "CommercialAccountingSyncJob" ("connectionId","operation","sourceKey","status") VALUES (${connection}::uuid,'INVOICE_EXPORT',${f.invoice},'PENDING')`;
+      const conflict=await service.previewCloseout(f.closer,f.id);if(conflict.kind!=="PREVIEW")throw Error("Expected accounting conflict");
+      expect(conflict).toMatchObject({state:"HELD_ACCOUNTING_CONFLICT",accountingConflict:true,currentReview:null});
+      await db.$executeRaw`UPDATE "PlatformMembership" SET "status"='INACTIVE' WHERE "id"=${f.closer.membershipId}::uuid`;
+      expect(await service.recordCloseout(f.closer,{...f.id,revision:conflict.revision,decision:"ACKNOWLEDGED_EXCEPTION_NO_RETRY"})).toEqual({kind:"DENIED"});
+      expect(await service.recordCloseout(f.otherCloser,{...f.id,revision:conflict.revision,decision:"ACKNOWLEDGED_EXCEPTION_NO_RETRY"})).toMatchObject({kind:"REVIEWED"});
+    }
+  }
  },30000);
  it("keeps a changed commercial invoice and enrolled Stripe sandbox fixture outside this settlement path",async()=>{
   const f=await fixture();
