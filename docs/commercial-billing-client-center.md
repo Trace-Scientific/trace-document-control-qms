@@ -138,3 +138,25 @@ The next checkpoint connects the existing hosted checkout, duplicate prevention,
 Within an enrolled workbench case, the **Sandbox settlement rehearsal** section requires a matched signed checkout receipt, fresh independently collected financial evidence, and matching signed financial events. It shows projected cumulative capture, succeeded refunds, final dispute loss, net, and incremental net change. Pending activity, mismatches, missing or late events, conflicts, old observation, disappearing terminal effects, and overlapping refund/dispute losses hold rehearsal. A reviewer with explicit financial approval permission proposes the exact current revision. A different operator with the new, unassigned organization-scoped `billing.sandbox.financial.rehearse` permission must confirm; neither can be the checkout owner or collector. No default role receives the grant.
 
 Proposal and confirmation are immutable records linked to the scoped request and attempt. The confirmation chain has a unique root and no branches; the application recomputes the revision, exact normalized effects, current grants, and prior chain under the merchant and reservation locks. Database triggers enforce current scoped attempt, freshness, role separation, and chain linkage; they do not independently recompute every provider-evidence fingerprint. Provider effect identities are hashed; browser views receive only synthetic totals, actor IDs and bounded history, not provider credentials, IDs, raw payloads or checkout URLs. This is an isolated rehearsal journal, not a replacement commercial ledger, payout reconciliation, or authorization to capture/refund money. Neither a proposal nor confirmation updates commercial payments, credits, invoices, balances, subscription access, or reservation release. Actual settlement posting, external test-mode acceptance and live activation require separate gated work. Deployment and the release audit remain deferred.
+
+### Sandbox shadow posting and terminal recovery readiness
+
+The isolated Stripe sandbox workbench can now post an independently confirmed
+synthetic settlement to an append-only shadow journal, generate private text
+receipts marked **not proof of payment**, and show cumulative balances and
+incremental captures, refunds and dispute losses. The actor must have the
+explicit, unassigned organization-level posting grant and be distinct from the
+owner, current/original collector, proposer and confirmer. Authorization and
+exact current evidence are rechecked under merchant/reservation locks. Duplicate
+retries return the original disposition; changed or conflicting evidence holds.
+
+Interrupted checkout readiness requires an authenticated bounded, read-only
+lookup of an expired, unpaid test session after its expiration with no payment
+intent. Independent reviewers can record only a readiness decision using a
+separate unassigned organization-level grant. Conflicting evidence, uncertain
+lookup, changed invoice or stale evidence holds. Receipts and readiness history
+are scoped and append-only. **The original unique invoice reservation is retained
+in all cases.** Actual reservation reuse/release requires an additional late
+event fencing and provider acceptance design. No actual commercial payment,
+refund, credit, balance, checkout refund, autopay, deployment, or release
+approval is performed by this batch.

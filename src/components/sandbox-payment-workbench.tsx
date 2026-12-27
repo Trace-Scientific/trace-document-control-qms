@@ -1,13 +1,13 @@
 "use client";
 import { useEffect,useRef,useState,type FormEvent } from "react";
 import Link from "next/link";
-import type { WorkbenchPageData,WorkbenchDetailData,WorkbenchHistoryData,WorkbenchSettlementData,WorkbenchSettlementHistoryData } from "@/lib/billing/stripe-sandbox-workbench";
+import type { WorkbenchPageData,WorkbenchDetailData,WorkbenchHistoryData,WorkbenchSettlementData,WorkbenchSettlementHistoryData,WorkbenchLedgerData,WorkbenchLedgerHistoryData,WorkbenchRecoveryData,WorkbenchRecoveryHistoryData } from "@/lib/billing/stripe-sandbox-workbench";
 import { workbenchFollowUpReasons,workbenchReviewReasons,workbenchRevokeReasons,type WorkbenchCommand,type workbenchHistoryKinds } from "@/lib/billing/stripe-sandbox-workbench-input";
 
 type HistoryKind=typeof workbenchHistoryKinds[number];
 type CommandDraft=Exclude<WorkbenchCommand,{action:"issue"}>|Omit<Extract<WorkbenchCommand,{action:"issue"}>,"issuanceId">;
 const endpoint="/api/billing/sandbox-workbench";
-const labels:Record<string,string>={HELD:"Held for review",MATCHED:"Matched evidence",NO_ATTEMPT:"Awaiting acceptance",RECOVERY_REQUIRED:"Interrupted checkout",BINDING_UNAVAILABLE:"Binding unavailable",UNASSIGNED:"Unassigned",ASSIGNED:"Assigned",OVERDUE:"Overdue",NOT_REQUIRED:"Not required",ACKNOWLEDGE_MATCHED:"Acknowledge matched evidence",KEEP_HELD:"Keep held",ALREADY_ISSUED:"Original authorization confirmed",ISSUED:"Authorization recorded",REVOKED:"Authorization revoked",ALREADY_REVOKED:"Original revocation confirmed",ACKNOWLEDGED:"Evidence acknowledgement recorded",ALREADY_REVIEWED:"Original review confirmed",HELD_REVIEW_RECORDED:"Held review recorded",RECORDED:"Action recorded",PROPOSED:"Sandbox settlement proposal recorded",CONFIRMED:"Sandbox settlement rehearsal confirmed",NO_CHANGE:"No new synthetic settlement effects",READY:"Ready for independent rehearsal"};
+const labels:Record<string,string>={HELD:"Held for review",MATCHED:"Matched evidence",NO_ATTEMPT:"Awaiting acceptance",RECOVERY_REQUIRED:"Interrupted checkout",BINDING_UNAVAILABLE:"Binding unavailable",UNASSIGNED:"Unassigned",ASSIGNED:"Assigned",OVERDUE:"Overdue",NOT_REQUIRED:"Not required",ACKNOWLEDGE_MATCHED:"Acknowledge matched evidence",KEEP_HELD:"Keep held",ALREADY_ISSUED:"Original authorization confirmed",ISSUED:"Authorization recorded",REVOKED:"Authorization revoked",ALREADY_REVOKED:"Original revocation confirmed",ACKNOWLEDGED:"Evidence acknowledgement recorded",ALREADY_REVIEWED:"Original review confirmed",HELD_REVIEW_RECORDED:"Held review recorded",RECORDED:"Action recorded",PROPOSED:"Sandbox settlement proposal recorded",CONFIRMED:"Sandbox settlement rehearsal confirmed",POSTED:"Synthetic ledger posting recorded",NO_CHANGE:"No new synthetic settlement effects",READY:"Ready for independent rehearsal"};
 function label(value:string|null|undefined){return value?labels[value]??value.replaceAll("_"," ").toLowerCase().replace(/^./,s=>s.toUpperCase()):"—";}
 function utc(value:string|null|undefined){return value?value.replace("T"," ").replace(/\.\d{3}Z$/," UTC"):"—";}
 function money(cents:number,currency:string){return new Intl.NumberFormat("en-US",{style:"currency",currency}).format(cents/100);}
@@ -38,7 +38,7 @@ const Pager=pager;
 function Status({value}:{value:string}){
   return <span className={"sandbox-workbench-status "+(value==="OVERDUE"||value==="HELD"?"sandbox-workbench-warning":value==="MATCHED"?"sandbox-workbench-matched":"")}>{label(value)}</span>;
 }
-export function SandboxWorkbenchList({data,busy,onSelect,onPage}:{data:WorkbenchPageData;busy:boolean;onSelect:(id:string)=>void;onPage:(offset:number)=>void}){
+export function SandboxWorkbenchList({data,busy,onSelect,onPage}:{data:WorkbenchPageData;busy:boolean;onSelect:(id:string,recovery?:boolean)=>void;onPage:(offset:number)=>void}){
   return <>
     <section aria-label="Current page totals">
       <h2>Payment review queue</h2>
@@ -58,7 +58,7 @@ export function SandboxWorkbenchList({data,busy,onSelect,onPage}:{data:Workbench
         <tbody>{data.rows.map(row=><tr key={row.requestId}><td><Link href={"/billing?invoice="+row.invoiceId}>{row.invoiceNumber}</Link></td>
           <td>{money(row.amountCents,row.currency)}</td><td><Status value={row.status}/></td>
           <td>{row.exception?<><Status value={row.exception.status}/>{row.exception.assignment&&<small>{utc(row.exception.assignment.dueAt)}</small>}</>:"—"}</td>
-          <td>{utc(row.observedAt)}</td><td>{row.hasSession?<button type="button" disabled={busy} onClick={()=>onSelect(row.requestId)}>Open case</button>:<span>{row.status==="BINDING_UNAVAILABLE"?"Requires binding review":"Requires checkout recovery"}</span>}</td></tr>)}</tbody>
+          <td>{utc(row.observedAt)}</td><td>{row.hasSession?<button type="button" disabled={busy} onClick={()=>onSelect(row.requestId)}>Open case</button>:row.status==="RECOVERY_REQUIRED"?<button type="button" disabled={busy} onClick={()=>onSelect(row.requestId,true)}>Open recovery</button>:<span>Requires binding review</span>}</td></tr>)}</tbody>
       </table></div>}
       <Pager offset={data.offset} hasMore={data.hasMore} disabled={busy} onChange={onPage}/>
     </section>
@@ -205,12 +205,80 @@ function CaseSettlement({detail,busy,refresh,onAction}:{detail:WorkbenchDetailDa
     </>}
   </section>;
 }
+export function ShadowLedger({data,detail,busy,onAction}:{data:WorkbenchLedgerData;detail:WorkbenchDetailData;busy:boolean;onAction:(c:CommandDraft)=>void}){
+  const [attested,setAttested]=useState(false);
+  const currency=detail.currency;
+  return <>
+    <h2>Synthetic posting ledger</h2>
+    <p>Simulation only. These postings do not collect or transfer money, change the commercial invoice, or release checkout reservations.</p>
+    {data.prior&&<p>Last recorded shadow balance: {money(data.prior.balanceAfterCents,currency)}.</p>}
+    {data.kind==="HELD"?<p role="status">Held: {label(data.reason)}</p>:<>
+      <p>{data.kind==="READY"?"Ready for independent posting":"No new synthetic effects to post"}</p>
+      <dl className="sandbox-workbench-metrics">
+        <div><dt>Prior shadow balance</dt><dd>{money(data.balanceBeforeCents,currency)}</dd></div>
+        <div><dt>Capture this posting</dt><dd>{money(data.delta.capturedCents,currency)}</dd></div>
+        <div><dt>Refunds this posting</dt><dd>{money(data.delta.refundedCents,currency)}</dd></div>
+        <div><dt>Dispute losses this posting</dt><dd>{money(data.delta.disputedLossCents,currency)}</dd></div>
+        <div><dt>Resulting shadow balance</dt><dd>{money(data.balanceAfterCents,currency)}</dd></div>
+      </dl>
+      {data.canPost&&<fieldset disabled={busy}>
+        <label><input type="checkbox" checked={attested} onChange={e=>setAttested(e.target.checked)}/> I confirm this is a synthetic posting only.</label>
+        <button type="button" disabled={!attested} onClick={()=>onAction({action:"postLedger",requestId:detail.requestId,revision:data.revision,confirmationId:data.confirmationId,attestation:"SYNTHETIC_LEDGER_POSTING"})}>Record synthetic posting</button>
+      </fieldset>}
+    </>}
+  </>;
+}
+function CaseLedger({detail,busy,refresh,onAction}:{detail:WorkbenchDetailData;busy:boolean;refresh:number;onAction:(c:CommandDraft)=>void}){
+  const [offset,setOffset]=useState(0);
+  const result=useWorkbenchData<WorkbenchLedgerData>(new URLSearchParams({view:"ledger",requestId:detail.requestId}).toString(),refresh);
+  const history=useWorkbenchData<WorkbenchLedgerHistoryData>(new URLSearchParams({view:"ledgerHistory",requestId:detail.requestId,offset:String(offset)}).toString(),refresh);
+  return <section>
+    {result.error?<p role="alert">{result.error}</p>:!result.data?<p role="status">Loading synthetic ledger…</p>:<ShadowLedger key={refresh} data={result.data} detail={detail} busy={busy} onAction={onAction}/>}
+    <h3>Posting history and synthetic receipts</h3>
+    {history.error?<p role="alert">{history.error}</p>:!history.data?<p role="status">Loading posting history…</p>:<>
+      {history.data.rows.length===0?<p>No recorded synthetic postings.</p>:<div className="sandbox-workbench-table"><table>
+      <thead><tr><th scope="col">Recorded (UTC)</th><th scope="col">Poster</th><th scope="col">Capture</th><th scope="col">Refunds</th><th scope="col">Losses</th><th scope="col">Shadow balance</th><th scope="col">Receipt</th></tr></thead>
+      <tbody>{history.data.rows.map(row=><tr key={row.id}><td>{utc(row.createdAt)}</td><td><Actor detail={detail} id={row.actorUserId}/></td><td>{money(row.deltaCapturedCents,detail.currency)}</td><td>{money(row.deltaRefundedCents,detail.currency)}</td><td>{money(row.deltaDisputedLossCents,detail.currency)}</td><td>{money(row.balanceAfterCents,detail.currency)}</td><td><a href={endpoint+"?"+new URLSearchParams({view:"ledgerReceipt",requestId:detail.requestId,receiptId:row.id}).toString()} download>Download synthetic receipt</a></td></tr>)}</tbody>
+      </table></div>}
+      <Pager offset={offset} hasMore={history.data.hasMore} disabled={busy} onChange={setOffset}/>
+    </>}
+  </section>;
+}
+export function RecoveryReadiness({data,busy,onAction}:{data:WorkbenchRecoveryData;busy:boolean;onAction:(c:CommandDraft)=>void}){
+  const [attested,setAttested]=useState(false);
+  return <>
+    <h2>Interrupted checkout recovery — {data.invoiceNumber}</h2>
+    <p>Reserved amount: {money(data.amountCents,data.currency)}. The original invoice reservation remains held, even after readiness is recorded. No new checkout or payment is authorized.</p>
+    <p>Latest lookup: {label(data.status)}</p>
+    {data.prior&&<p>Last readiness record: {utc(data.prior.createdAt)}. This does not release the reservation.</p>}
+    {data.kind==="HELD"?<p role="status">Held: {label(data.reason)}. A fresh owner recovery lookup and independent review may be required.</p>:<p role="status">{data.kind==="RECORDED"?"Readiness recorded; reservation retained.":"Terminal unpaid evidence available for independent review."}</p>}
+    {data.kind==="READY"&&data.canRecord&&<fieldset disabled={busy}>
+      <label><input type="checkbox" checked={attested} onChange={e=>setAttested(e.target.checked)}/> I understand this records readiness only and retains the reservation.</label>
+      <button type="button" disabled={!attested} onClick={()=>onAction({action:"recordRecoveryDisposition",requestId:data.requestId,revision:data.revision,lookupId:data.lookupId,attestation:"READINESS_ONLY_RESERVATION_RETAINED"})}>Record recovery readiness</button>
+    </fieldset>}
+  </>;
+}
+function RecoveryCase({requestId,busy,refresh,onAction}:{requestId:string;busy:boolean;refresh:number;onAction:(c:CommandDraft)=>void}){
+  const [offset,setOffset]=useState(0);
+  const result=useWorkbenchData<WorkbenchRecoveryData>(new URLSearchParams({view:"recovery",requestId}).toString(),refresh);
+  const history=useWorkbenchData<WorkbenchRecoveryHistoryData>(new URLSearchParams({view:"recoveryHistory",requestId,offset:String(offset)}).toString(),refresh);
+  return <section>
+    {result.error?<p role="alert">{result.error}</p>:!result.data?<p role="status">Loading recovery readiness…</p>:<RecoveryReadiness key={refresh} data={result.data} busy={busy} onAction={onAction}/>}
+    <h3>Independent recovery history</h3>
+    {history.error?<p role="alert">{history.error}</p>:!history.data?<p role="status">Loading recovery history…</p>:<>
+      {history.data.rows.length===0?<p>No readiness decisions recorded.</p>:<div className="sandbox-workbench-table"><table><thead><tr><th scope="col">Recorded (UTC)</th><th scope="col">Reviewer</th><th scope="col">Decision</th></tr></thead>
+        <tbody>{history.data.rows.map(row=><tr key={row.id}><td>{utc(row.createdAt)}</td><td>{row.reviewerUserId}</td><td>Readiness only — reservation retained</td></tr>)}</tbody></table></div>}
+      <Pager offset={offset} hasMore={history.data.hasMore} disabled={busy} onChange={setOffset}/>
+    </>}
+  </section>;
+}
 export function SandboxPaymentWorkbench(){
   const [offset,setOffset]=useState(0),[selected,setSelected]=useState<string|null>(null),[refresh,setRefresh]=useState(0),[busy,setBusy]=useState(false),[notice,setNotice]=useState(""),[error,setError]=useState("");
+  const [recoverySelected,setRecoverySelected]=useState(false);
   const inFlight=useRef(false);
   const issuance=useRef<{fingerprint:string;id:string}|null>(null);
   const listing=useWorkbenchData<WorkbenchPageData>(selected?"":new URLSearchParams({view:"list",offset:String(offset)}).toString(),refresh);
-  const details=useWorkbenchData<WorkbenchDetailData>(selected?new URLSearchParams({view:"detail",requestId:selected}).toString():"",refresh);
+  const details=useWorkbenchData<WorkbenchDetailData>(selected&&!recoverySelected?new URLSearchParams({view:"detail",requestId:selected}).toString():"",refresh);
   function reload(){setRefresh(v=>v+1);}
   async function action(draft:CommandDraft){
     if(inFlight.current||draft.requestId!==selected)return;
@@ -228,14 +296,14 @@ export function SandboxPaymentWorkbench(){
         setError(res.status===409?"The case changed or the action conflicts with existing evidence. Review refreshed history before retrying.":res.status===403?"Sandbox workbench access denied.":res.status===400?"The action was rejected. Check the details.":"Action outcome could not be confirmed. Review history before retrying.");
       }else{
         if(command.action==="issue")issuance.current=null;
-        setNotice(label(result.data.outcome)+". No payment or ledger change was made.");
+        setNotice(label(result.data.outcome)+". No commercial payment or invoice change was made.");
       }
     }catch{setError("Action outcome could not be confirmed. Review refreshed history before retrying. An identical authorization retry uses its original request ID.");}
     finally{inFlight.current=false;setBusy(false);reload();}
   }
-  function select(id:string|null){
+  function select(id:string|null,recovery=false){
     if(inFlight.current)return;
-    setSelected(id);setNotice("");setError("");reload();
+    setSelected(id);setRecoverySelected(recovery);setNotice("");setError("");reload();
   }
   const result=selected?details:listing;
   return <div className="client-billing-center sandbox-workbench">
@@ -243,8 +311,8 @@ export function SandboxPaymentWorkbench(){
       <button type="button" onClick={reload} disabled={busy}>Refresh</button></div>
     {selected&&<button type="button" onClick={()=>select(null)} disabled={busy}>Back to payment queue</button>}
     {notice&&<p role="status">{notice}</p>}{error&&<p role="alert">{error}</p>}
-    {result.error?<p role="alert">{result.error}</p>:!result.data?<p role="status">Loading sandbox workbench…</p>:selected&&details.data?
-      <div key={selected}><SandboxWorkbenchCase detail={details.data} busy={busy} onAction={action}/><CaseSettlement detail={details.data} busy={busy} refresh={refresh} onAction={action}/><CaseHistory detail={details.data} busy={busy} refresh={refresh} onAction={action}/></div>
+    {selected&&recoverySelected?<RecoveryCase key={selected} requestId={selected} busy={busy} refresh={refresh} onAction={action}/>:result.error?<p role="alert">{result.error}</p>:!result.data?<p role="status">Loading sandbox workbench…</p>:selected&&details.data?
+      <div key={selected}><SandboxWorkbenchCase detail={details.data} busy={busy} onAction={action}/><CaseSettlement detail={details.data} busy={busy} refresh={refresh} onAction={action}/><CaseLedger detail={details.data} busy={busy} refresh={refresh} onAction={action}/><CaseHistory detail={details.data} busy={busy} refresh={refresh} onAction={action}/></div>
       :listing.data&&<SandboxWorkbenchList data={listing.data} busy={busy} onSelect={select} onPage={setOffset}/>}
   </div>;
 }

@@ -6,6 +6,7 @@ import { ClientBillingAccessDenied, withRequiredClientBillingGrants } from "./cl
 import { stripeFinancialWebhookPolicy } from "./stripe-sandbox-financial-webhook";
 import { createPostgresStripeFinancialReviewStore } from "./stripe-sandbox-financial-review-postgres";
 import { createPostgresStripeSandboxAcceptanceStore } from "./stripe-sandbox-acceptance-postgres";
+import { createPostgresStripeRecoveryDispositionStore } from "./stripe-sandbox-recovery-disposition-postgres";
 import type { WorkbenchCommand, WorkbenchQuery } from "./stripe-sandbox-workbench-input";
 
 export function workbenchPolicy(raw=process.env.QMS_STRIPE_SANDBOX_WORKBENCH_POLICY){
@@ -28,6 +29,11 @@ export async function readSandboxWorkbench(request:NextRequest,query:WorkbenchQu
   const {policy,scope}=await scopeFor(request);
   const store=createPostgresStripeFinancialReviewStore(db,policy,scope);
   switch(query.view){
+    case "ledger":return store.ledgerPreview(query.requestId);
+    case "ledgerHistory":return store.ledgerHistory(query.requestId,query.offset);
+    case "ledgerReceipt":return store.ledgerReceipt(query.requestId,query.receiptId);
+    case "recovery":return createPostgresStripeRecoveryDispositionStore(db,policy,scope).preview(query.requestId);
+    case "recoveryHistory":return createPostgresStripeRecoveryDispositionStore(db,policy,scope).history(query.requestId,query.offset);
     case "settlement":return store.settlementPreview(query.requestId);
     case "settlementHistory":return store.settlementHistory(query.requestId,query.offset);
     case "list":return store.workbenchPage(query.offset);
@@ -40,6 +46,8 @@ export async function mutateSandboxWorkbench(request:NextRequest,command:Workben
   const review=createPostgresStripeFinancialReviewStore(db,policy,scope);
   const approval=createPostgresStripeSandboxAcceptanceStore(db,policy,scope);
   switch(command.action){
+    case "postLedger":return (await review.postLedger(command.requestId,command.confirmationId,command.revision)).kind;
+    case "recordRecoveryDisposition":return (await createPostgresStripeRecoveryDispositionStore(db,policy,scope).record(command.requestId,command.lookupId,command.revision)).kind;
     case "proposeSettlement":return (await review.proposeSettlement(command.requestId,command.revision)).kind;
     case "confirmSettlement":return (await review.confirmSettlement(command.requestId,command.proposalId,command.revision)).kind;
     case "issue":{
@@ -60,3 +68,9 @@ export type WorkbenchDetailData=NonNullable<Awaited<ReturnType<Store["workbenchD
 export type WorkbenchHistoryData=NonNullable<Awaited<ReturnType<Store["workbenchHistory"]>>>;
 export type WorkbenchSettlementData=NonNullable<Awaited<ReturnType<Store["settlementPreview"]>>>;
 export type WorkbenchSettlementHistoryData=NonNullable<Awaited<ReturnType<Store["settlementHistory"]>>>;
+
+export type WorkbenchLedgerData=NonNullable<Awaited<ReturnType<Store["ledgerPreview"]>>>;
+export type WorkbenchLedgerHistoryData=NonNullable<Awaited<ReturnType<Store["ledgerHistory"]>>>;
+type RecoveryStore=ReturnType<typeof createPostgresStripeRecoveryDispositionStore>;
+export type WorkbenchRecoveryData=NonNullable<Awaited<ReturnType<RecoveryStore["preview"]>>>;
+export type WorkbenchRecoveryHistoryData=NonNullable<Awaited<ReturnType<RecoveryStore["history"]>>>;

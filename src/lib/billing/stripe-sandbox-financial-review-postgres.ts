@@ -2,7 +2,7 @@ import type { Prisma, PrismaClient } from "@prisma/client";
 import { z } from "zod";
 import { isoInstant, paymentUuid } from "./hosted-payment-connection";
 import type { HostedCheckoutScope } from "./hosted-payment-checkout";
-import { hostedSandboxDigest, hostedSandboxTransactionOptions, lockHostedSandboxScope, type HostedSandboxReservationRow } from "./hosted-payment-postgres-checkout";
+import { hostedSandboxDigest, hostedSandboxTransactionOptions, lockHostedSandboxInvoiceSnapshot, lockHostedSandboxScope, type HostedSandboxReservationRow } from "./hosted-payment-postgres-checkout";
 import type { workbenchHistoryKinds } from "./stripe-sandbox-workbench-input";
 import { financialExceptionStatus } from "./stripe-sandbox-exception-status";
 import { lockFinancialActor } from "./stripe-sandbox-acceptance-postgres";
@@ -14,7 +14,12 @@ import { assessStripeFinancialReview, financialReviewMaxReceipts, type Financial
 
 import { assessCheckoutProof, planSettlementRehearsal, rehearsalEffects, type CheckoutProofRow, type RehearsalTotals } from "./stripe-sandbox-settlement-rehearsal";
 
+import { planSandboxLedgerPosting } from "./stripe-sandbox-ledger";
+
 type Tx=Prisma.TransactionClient;
+type LedgerPosting=RehearsalTotals&{id:string;confirmationId:string;actorUserId:string;revisionSha256:string;originalCents:number;deltaCapturedCents:number;deltaRefundedCents:number;deltaDisputedLossCents:number;balanceBeforeCents:number;balanceAfterCents:number;createdAt:Date};
+function postingView(row:LedgerPosting){return {id:row.id,receiptNumber:"SBX-"+row.id.toUpperCase(),confirmationId:row.confirmationId,actorUserId:row.actorUserId,originalCents:row.originalCents,capturedCents:row.capturedCents,refundedCents:row.refundedCents,disputedLossCents:row.disputedLossCents,netCents:row.netCents,deltaCapturedCents:row.deltaCapturedCents,deltaRefundedCents:row.deltaRefundedCents,deltaDisputedLossCents:row.deltaDisputedLossCents,balanceBeforeCents:row.balanceBeforeCents,balanceAfterCents:row.balanceAfterCents,createdAt:row.createdAt.toISOString()};}
+const postingGrant="billing.sandbox.financial.post";
 type RehearsalProposal=RehearsalTotals&{id:string;revisionSha256:string;proposerUserId:string;previousId:string|null;effects:unknown;createdAt:Date};
 type ConfirmedRehearsal=RehearsalProposal&{actorUserId:string;confirmedAt:Date};
 type WorkbenchHistoryKind=typeof workbenchHistoryKinds[number];
@@ -183,6 +188,33 @@ export function createPostgresStripeFinancialReviewStore(client:PrismaClient,con
   async function rehearsalActor(tx:Tx,found:NonNullable<Awaited<ReturnType<typeof load>>>,actor:string,grant:string){
     return actor!==found.row.userId&&await lockFinancialActor(tx,found.row.organizationId,actor,grant);
   }
+  async function postingContext(tx:Tx,found:NonNullable<Awaited<ReturnType<typeof load>>>){
+    const request=found.row.id;
+    const [posted]=await tx.$queryRaw<(LedgerPosting&{effects:unknown})[]>`
+      SELECT j.*,p."effects" FROM "StripeSandboxLedgerPosting" j JOIN "StripeSandboxSettlementProposal" p ON p."id"=j."confirmationId"
+      WHERE j."requestId"=${request}::uuid ORDER BY j."ordinal" DESC LIMIT 1
+    `;
+    const prior=posted?postingView(posted):null;
+    const held=(reason:string)=>({kind:"HELD" as const,reason,prior});
+    const c=await rehearsalContext(tx,found);
+    if(c.kind==="HELD")return held("EVIDENCE_HELD");
+    if(c.kind!=="NO_CHANGE"||!c.prior)return held("CONFIRM_CURRENT_REHEARSAL");
+    const [confirmation]=await tx.$queryRaw<(ConfirmedRehearsal&{collectorUserId:string})[]>`
+      SELECT p.*,j."actorUserId",j."createdAt" AS "confirmedAt" FROM "StripeSandboxSettlementConfirmation" j
+      JOIN "StripeSandboxSettlementProposal" p ON p."id"=j."proposalId"
+      WHERE j."requestId"=${request}::uuid AND j."proposalId"=${c.prior.id}::uuid
+    `;
+    if(!confirmation)return held("CONFIRM_CURRENT_REHEARSAL");
+    const invoice=await lockHostedSandboxInvoiceSnapshot(tx,scope.customerAccountId,found.row.invoiceId);
+    if(!invoice||invoice.revision!==found.row.revision||invoice.remainingCents!==String(found.row.amountCents)||invoice.currency!==found.row.currency)return held("INVOICE_CHANGED");
+    const plan=planSandboxLedgerPosting(found.row.amountCents,confirmation.effects,confirmation,posted?.effects??[],posted);
+    if(plan.kind==="HELD")return held(plan.reason);
+    const parsed=rehearsalEffects.safeParse(confirmation.effects);
+    if(!parsed.success||JSON.stringify(parsed.data)!==JSON.stringify(c.plan.effects))return held("CONFIRMED_EFFECT_MISMATCH");
+    const revision=hostedSandboxDigest(JSON.stringify(["stripe-sandbox-ledger-posting-v1",c.revision,confirmation.id,posted?.id??null,invoice.revision,plan.effects,plan.totals]));
+    const independent=![found.row.userId,c.attempt.actorUserId,confirmation.collectorUserId,confirmation.proposerUserId,confirmation.actorUserId].includes(scope.userId);
+    return {kind:plan.kind,prior,revision,plan,confirmation,attemptId:c.attempt.id,independent};
+  }
   async function exceptionView(tx:Tx,request:string,c:NonNullable<Awaited<ReturnType<typeof context>>>){
     const action=c.status==="HELD"?await currentAction(tx,request,c.revisionSha256):null;
     return {status:financialExceptionStatus(c.status,action?.dueAt??null,c.now),assignment:action?actionView(action):null};
@@ -205,6 +237,54 @@ export function createPostgresStripeFinancialReviewStore(client:PrismaClient,con
       canApprove:await hasGrant(tx,org,scope.userId,approveGrant)};
   }
   return {
+    async ledgerPreview(requestValue:string){
+      const id=paymentUuid.safeParse(requestValue);if(!id.success)return null;
+      return transaction(async tx=>{
+        const found=await load(tx,id.data);if(!found)return null;
+        const c=await postingContext(tx,found);
+        if(c.kind==="HELD")return c;
+        return {kind:c.kind,prior:c.prior,revision:c.revision,confirmationId:c.confirmation.id,totals:c.plan.totals,delta:c.plan.delta,balanceBeforeCents:c.plan.balanceBeforeCents,balanceAfterCents:c.plan.balanceAfterCents,
+          canPost:c.kind==="READY"&&c.independent&&await hasGrant(tx,found.row.organizationId,scope.userId,postingGrant)};
+      });
+    },
+    async postLedger(requestValue:string,confirmationValue:string,revisionValue:string){
+      const id=paymentUuid.safeParse(requestValue),confirmationId=paymentUuid.safeParse(confirmationValue),rev=sha.safeParse(revisionValue);
+      if(!id.success||!confirmationId.success||!rev.success)return {kind:"INVALID"} as const;
+      return transaction(async tx=>{
+        const found=await load(tx,id.data);if(!found||!await rehearsalActor(tx,found,scope.userId,postingGrant))return {kind:"DENIED"} as const;
+        const [existing]=await tx.$queryRaw<LedgerPosting[]>`SELECT * FROM "StripeSandboxLedgerPosting" WHERE "requestId"=${id.data}::uuid AND "confirmationId"=${confirmationId.data}::uuid`;
+        if(existing)return {kind:existing.actorUserId===scope.userId&&existing.revisionSha256===rev.data?"POSTED":"CONFLICT"} as const;
+        const c=await postingContext(tx,found);
+        if(c.kind==="HELD")return {kind:"HELD"} as const;
+        if(c.revision!==rev.data||c.confirmation.id!==confirmationId.data)return {kind:"STALE"} as const;
+        if(!c.independent||!await rehearsalActor(tx,found,c.confirmation.proposerUserId,approveGrant)||!await rehearsalActor(tx,found,c.confirmation.actorUserId,"billing.sandbox.financial.rehearse"))return {kind:"DENIED"} as const;
+        if(c.kind==="NO_CHANGE")return {kind:"NO_CHANGE"} as const;
+        const t=c.plan.totals,d=c.plan.delta;
+        await tx.$executeRaw`
+          INSERT INTO "StripeSandboxLedgerPosting" ("requestId","confirmationId","attemptId","customerAccountId","organizationId","ownerUserId","actorUserId","previousId","revisionSha256","invoiceRevision","originalCents","capturedCents","refundedCents","disputedLossCents","netCents","deltaCapturedCents","deltaRefundedCents","deltaDisputedLossCents","balanceBeforeCents","balanceAfterCents")
+          VALUES (${id.data}::uuid,${confirmationId.data}::uuid,${c.attemptId}::uuid,${scope.customerAccountId}::uuid,${found.row.organizationId}::uuid,${found.row.userId}::uuid,${scope.userId}::uuid,${c.prior?.id??null}::uuid,${c.revision},${found.row.revision},${found.row.amountCents},${t.capturedCents},${t.refundedCents},${t.disputedLossCents},${t.netCents},${d.capturedCents},${d.refundedCents},${d.disputedLossCents},${c.plan.balanceBeforeCents},${c.plan.balanceAfterCents})
+        `;
+        return {kind:"POSTED"} as const;
+      });
+    },
+    async ledgerHistory(requestValue:string,offset=0){
+      const id=paymentUuid.safeParse(requestValue);if(!id.success||!Number.isInteger(offset)||offset<0||offset>10000)return null;
+      return transaction(async tx=>{
+        if(!await load(tx,id.data))return null;
+        const rows=await tx.$queryRaw<LedgerPosting[]>`SELECT * FROM "StripeSandboxLedgerPosting" WHERE "requestId"=${id.data}::uuid ORDER BY "ordinal" DESC LIMIT 11 OFFSET ${offset}`;
+        return {rows:rows.slice(0,10).map(postingView),offset,hasMore:rows.length>10};
+      });
+    },
+    async ledgerReceipt(requestValue:string,receiptValue:string){
+      const id=paymentUuid.safeParse(requestValue),receipt=paymentUuid.safeParse(receiptValue);if(!id.success||!receipt.success)return null;
+      return transaction(async tx=>{
+        const found=await load(tx,id.data);if(!found)return null;
+        const [row]=await tx.$queryRaw<LedgerPosting[]>`SELECT * FROM "StripeSandboxLedgerPosting" WHERE "requestId"=${id.data}::uuid AND "id"=${receipt.data}::uuid`;
+        if(!row)return null;
+        const [invoice]=await tx.$queryRaw<{number:string}[]>`SELECT "invoiceNumber"::text AS "number" FROM "CommercialInvoice" WHERE "id"=${found.row.invoiceId}::uuid AND "customerAccountId"=${scope.customerAccountId}::uuid`;
+        return invoice?{mode:"SANDBOX" as const,receipt:postingView(row),invoiceNumber:invoice.number,currency:found.row.currency}:null;
+      });
+    },
     async settlementPreview(requestValue:string){
       const id=paymentUuid.safeParse(requestValue);if(!id.success)return null;
       return transaction(async tx=>{

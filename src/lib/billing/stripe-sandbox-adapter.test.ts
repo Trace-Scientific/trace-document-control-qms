@@ -67,6 +67,19 @@ describe("Stripe test-mode REST adapter",()=>{
 });
 
 describe("Stripe read-only reconciliation",()=>{
+  it("marks terminal unpaid only for an expired test session beyond expiration with no payment intent",async()=>{
+    let current=date;const f=stripeSandboxFixture(()=>current),adapter=f.adapter(),target={provider:"stripe",providerAccountId:f.configuration.providerAccountId,requestId:randomUUID(),providerIdempotencyKey:randomBytes(32).toString("hex"),amountCents:1200,currency:"USD"};
+    const created=await adapter.checkout.createHostedCheckout({...target,reservedAt:date.toISOString()}) as HostedSandboxSession;
+    const expired:StripeFixtureSession={...f.sessions.get(created.providerSessionId)!,status:"expired",payment_status:"unpaid",payment_intent:null,url:null};
+    f.sessions.set(expired.id,expired);
+    const lookup=()=>adapter.recovery.lookupExisting(target,date.toISOString());
+    expect(await lookup()).not.toHaveProperty("terminalUnpaid");
+    current=new Date(date.getTime()+2200000);
+    expect(await lookup()).toMatchObject({status:"EXPIRED",terminalUnpaid:true});
+    f.sessions.set(expired.id,{...expired,payment_intent:"pi_synthetic"});
+    expect(await lookup()).not.toHaveProperty("terminalUnpaid");
+    expect(f.calls.filter(c=>c.method==="POST")).toHaveLength(1);
+  });
   it("finds the exact lost checkout without a second POST, retrieves the identified session and recognizes settlement",async()=>{
     const f=testFixture();f.loseNextCreate();await expect(f.create()).rejects.toThrow();expect(f.sessions.size).toBe(1);
     const s=[...f.sessions.values()][0];const recovered=await f.lookup();

@@ -61,8 +61,8 @@ async function recordObservation(tx: Tx, c: CaseRecord, lookupId: string, observ
   const e = s ? crypto.seal(s) : null;
   const paymentId = s?.providerPaymentId ?? ("providerPaymentId" in observation ? observation.providerPaymentId : null);
   await tx.$executeRaw`
-    INSERT INTO "HostedSandboxRecoveryObservation" ("lookupId","status","evidenceSha256","providerPaymentId","providerSessionId","checkoutCiphertext","checkoutNonce","checkoutTag","keyVersion","expiresAt")
-    VALUES (${lookupId}::uuid,${observation.status},${digest},${paymentId},${s?.providerSessionId??null},${e?.ciphertext??null},${e?.nonce??null},${e?.tag??null},${e?.keyVersion??null},${s?new Date(s.expiresAt):null})
+    INSERT INTO "HostedSandboxRecoveryObservation" ("lookupId","status","evidenceSha256","providerPaymentId","providerSessionId","checkoutCiphertext","checkoutNonce","checkoutTag","keyVersion","expiresAt","terminalUnpaid")
+    VALUES (${lookupId}::uuid,${observation.status},${digest},${paymentId},${s?.providerSessionId??null},${e?.ciphertext??null},${e?.nonce??null},${e?.tag??null},${e?.keyVersion??null},${s?new Date(s.expiresAt):null},${observation.status==="EXPIRED"&&observation.terminalUnpaid===true})
   `;
 }
 

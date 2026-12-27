@@ -265,7 +265,7 @@ export function createStripeSandboxAdapter(configuration:unknown,credentials:unk
         if(session)return {...target,status:"OPEN",session};
         if(s.status==="complete"&&s.payment_status==="paid")return {...target,status:"SETTLED",providerPaymentId:s.id};
         if(s.status==="complete"&&s.payment_status==="unpaid")return {...target,status:"PENDING",providerPaymentId:s.id};
-        if(s.status==="expired"&&s.payment_status==="unpaid")return {...target,status:"EXPIRED",providerPaymentId:s.id};
+        if(s.status==="expired"&&s.payment_status==="unpaid")return {...target,status:"EXPIRED",providerPaymentId:s.id,...(s.payment_intent===null&&s.expires_at<=seconds(clock())?{terminalUnpaid:true}:{})};
         return unknown();
       },
     },

@@ -67,3 +67,16 @@ describe("sandbox workbench HTTP boundary",()=>{
     const res=await POST(post(issue));expect(res.status).toBe(503);expect(JSON.stringify(await res.json())).not.toContain("private");
   });
 });
+
+it("downloads only tenant-scoped synthetic receipts with private attachment headers",async()=>{
+  read.mockResolvedValue({mode:"SANDBOX",invoiceNumber:"TS-100",currency:"USD",receipt:{receiptNumber:"SBX-test",createdAt:"2026-12-22T12:00:00Z",originalCents:1200,deltaCapturedCents:1200,deltaRefundedCents:0,deltaDisputedLossCents:0,balanceBeforeCents:1200,balanceAfterCents:0,netCents:1200}});
+  const req=new NextRequest(url+"?view=ledgerReceipt&requestId="+id+"&receiptId="+other);
+  const res=await GET(req);expect(res.status).toBe(200);expect(res.headers.get("cache-control")).toBe("private, no-store");expect(res.headers.get("content-disposition")).toContain("attachment");expect(await res.text()).toContain("NOT PROOF OF PAYMENT");
+  read.mockResolvedValue(null);expect((await GET(req)).status).toBe(403);
+});
+it("accepts only explicit readiness or shadow posting attestations, never supplied financial values",async()=>{
+  for(const command of [{action:"postLedger",requestId:id,confirmationId:other,revision:"a".repeat(64),attestation:"SYNTHETIC_LEDGER_POSTING"},{action:"recordRecoveryDisposition",requestId:id,lookupId:other,revision:"a".repeat(64),attestation:"READINESS_ONLY_RESERVATION_RETAINED"}]){
+    for(const invalid of [{...command,amountCents:1},{...command,actorUserId:id},{...command,attestation:"LIVE"}])expect((await POST(post(invalid))).status).toBe(400);
+    mutate.mockResolvedValue("RECORDED");expect((await POST(post(command))).status).toBe(200);
+  }
+});
