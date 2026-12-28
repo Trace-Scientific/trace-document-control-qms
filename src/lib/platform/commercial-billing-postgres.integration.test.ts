@@ -1,3 +1,5 @@
+import { GET as readCollectionQueue, POST as postCollectionReview } from "@/app/api/platform/invoices/collections/route";
+import type { CollectionReport, CollectionHistory } from "./invoice-collections";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -2462,6 +2464,67 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(jobFresh.source.active).toBe(false);
     await data(await postCases(req(cases,"case-owner",{...assign,...jobScope,action:"ACKNOWLEDGE",expectedSequence:2,priority:"URGENT",dueAt:null,sourceDigest:jobFresh.source.sourceDigest,submissionKey:randomUUID()})),200);
 
+  });
+
+  it("manages internal collection follow-up using immutable exact-balance reviews without sending or changing access", async () => {
+    const first=await customer(),other=await customer();
+    const inv=await service.createDraftInvoice(reviewer,{subscriptionId:first.subscriptionId,periodStartsAt:month(-2),reason});
+    const draft=await service.createDraftInvoice(reviewer,{subscriptionId:first.subscriptionId,periodStartsAt:month(-1),reason});
+    const unrelated=await service.createDraftInvoice(reviewer,{subscriptionId:other.subscriptionId,periodStartsAt:month(-2),reason});
+    for(const invoice of [inv,unrelated]) await service.transitionInvoice(reviewer,{invoiceId:invoice.id,action:"ISSUE",expectedStatus:"DRAFT",dueAt:new Date(Date.now()+864000000),reason});
+    const operator=await platformActor("collection-reviewer",["platform.subscription.read","platform.subscription.manage"]);
+    const roleId=randomUUID();
+    await db.$executeRaw`INSERT INTO "PlatformRole" ("id","name","updatedAt") VALUES (${roleId}::uuid,${roleId},CURRENT_TIMESTAMP)`;
+    await db.$executeRaw`INSERT INTO "PlatformMembershipRole" ("membershipId","roleId") VALUES (${operator.platformMembershipId}::uuid,${roleId}::uuid)`;
+    for(const permission of operator.grants) await db.$executeRaw`INSERT INTO "PlatformRolePermission" ("roleId","permissionId") SELECT ${roleId}::uuid,"id" FROM "PlatformPermission" WHERE "key"=${permission}`;
+    const base="/api/platform/invoices/collections",scope="customerAccountId="+first.customerAccountId;
+    const read=(query=scope+"&view=outstanding",actor="viewer")=>readCollectionQueue(req(base+"?"+query,actor));
+    const write=(body:object,actor="collection-reviewer",requestOrigin=origin)=>postCollectionReview(req(base,actor,body,"POST",requestOrigin));
+    expect((await read()).headers.get("cache-control")).toBe("private, no-store");
+    const initial=await data<CollectionReport>(await read(),200);
+    expect(initial).toMatchObject({total:1,rows:[{id:inv.id,balanceCents:"50000",state:"CURRENT"}]});
+    expect(JSON.stringify(initial)).not.toContain(draft.id);
+    expect(JSON.stringify(initial)).not.toContain(unrelated.id);
+    expect((await read(scope,"customer-viewer")).status).toBe(403);
+    expect((await read(scope,"not-signed-in")).status).toBe(401);
+    expect((await read(scope+"&view=outstanding&view=history")).status).toBe(400);
+    expect((await read(scope+"&format=csv&page=1")).status).toBe(400);
+    const body={invoiceId:inv.id,expectedSequence:0,snapshotHash:initial.rows[0].snapshotHash,submissionKey:randomUUID(),
+      disposition:"DISPUTE_REVIEW",followUpAt:new Date(Date.now()+3600000).toISOString(),reason:"Internal review only"};
+    expect((await write(body,"viewer")).status).toBe(403);
+    expect((await write(body,"collection-reviewer","https://wrong.example.test")).status).toBe(403);
+    expect((await write({...body,followUpAt:new Date(Date.now()-1000).toISOString()})).status).toBe(409);
+    const saved=await data<{id:string;sequence:number}>(await write(body),200);
+    expect(saved.sequence).toBe(1);
+    expect(await data(await write(body),200)).toEqual(saved);
+    expect((await write({...body,reason:"Conflicting replay"})).status).toBe(409);
+    expect((await write({...body,submissionKey:randomUUID()})).status).toBe(409);
+    expect(await data(await read(scope+"&view=scheduled"),200)).toMatchObject({total:1,rows:[{state:"SCHEDULED"}]});
+    const history=await data<CollectionHistory>(await read("invoiceId="+inv.id),200);
+    expect(history.rows).toMatchObject([{id:saved.id,actorMembershipId:operator.platformMembershipId,reason:body.reason}]);
+    await expect(db.$executeRaw`UPDATE "CommercialInvoiceCollectionReview" SET "reason"='mutated' WHERE "id"=${saved.id}::uuid`).rejects.toThrow();
+    await expect(db.$executeRaw`DELETE FROM "CommercialInvoiceCollectionReview" WHERE "id"=${saved.id}::uuid`).rejects.toThrow();
+    const payment=await service.recordInvoicePayment(reviewer,{invoiceId:inv.id,amountCents:50000,method:"ACH",receivedAt:new Date(Date.now()-5000),reference:"collection-private-payment",reason});
+    expect(await data(await read(scope+"&view=attention"),200)).toMatchObject({total:0});
+    expect(await data(await read(scope+"&view=history"),200)).toMatchObject({total:1,rows:[{state:"NO_BALANCE",balanceCents:"0"}]});
+    expect(await data(await write(body),200)).toEqual(saved);
+    expect((await write({...body,expectedSequence:1,submissionKey:randomUUID()})).status).toBe(409);
+    await service.reverseInvoicePayment(reviewer,{paymentId:payment.id,reason});
+    const reopened=await data<CollectionReport>(await read(scope+"&view=attention"),200);
+    expect(reopened).toMatchObject({total:1,rows:[{state:"EVIDENCE_CHANGED",balanceCents:"50000"}]});
+    expect(reopened.rows[0].snapshotHash).not.toBe(initial.rows[0].snapshotHash);
+    expect((await write({...body,expectedSequence:1,submissionKey:randomUUID()})).status).toBe(409);
+    expect(await data(await write({...body,expectedSequence:1,submissionKey:randomUUID(),snapshotHash:reopened.rows[0].snapshotHash}),200)).toMatchObject({sequence:2});
+    const older=await data<CollectionHistory>(await read("invoiceId="+inv.id+"&before=2"),200);
+    expect(older.rows).toMatchObject([{id:saved.id}]);
+    const csvResponse=await read(scope+"&view=history&format=csv");
+    expect(csvResponse.status).toBe(200);
+    const csv=await csvResponse.text();
+    expect(csv).toContain("DISPUTE_REVIEW");
+    expect(csv).not.toContain(body.reason);
+    expect(csv).not.toContain("collection-private-payment");
+    const audits=await db.$queryRaw<{action:string}[]>`SELECT "action" FROM "PlatformAuditEvent" WHERE ("entityId"=${inv.id}::uuid AND "action"='billing.invoice.collection_review.recorded') OR ("entityId"=${first.customerAccountId}::uuid AND "action"='billing.invoice.collection_export.downloaded')`;
+    expect(audits).toHaveLength(3);
   });
 
   it("ties out exact sandbox mappings, records revision-bound review history, rejects stale evidence and audits exports", async () => {

@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
-  isLearnerAssignmentOverdue, learnerAssignmentState, matchesLearnerAssignmentFilter, prioritizeLearnerAssignments,
+  isLearnerAssignmentOverdue, learnerAssignmentState, matchesLearnerAssignmentFilter, prioritizeLearnerAssignments, nextLearnerAssignment,
   type LearnerAssignment, type LearnerAssignmentFilter,
 } from "@/lib/training/learner-assignment";
 import { DemoTrainingLesson } from "./demo-training-lesson";
@@ -155,6 +155,16 @@ export function MyTrainingWorkspace({ primaryHeading = false }: { primaryHeading
       if (!controller.signal.aborted) setLessonLoading(false);
     }
   }
+  function openCourse(assignment: LearnerAssignment, trigger: HTMLButtonElement) {
+    courseButton.current = trigger;
+    if (assignment.publishedVersion) {
+      setShowAssessment(!assignment.hasPassingAssessment);
+      void viewApprovedLessons(assignment.id);
+    } else {
+      selectPractice(assignment.id);
+    }
+  }
+  const nextAssignment = nextLearnerAssignment(assignments);
   const selected = assignments.find(assignment => assignment.id === selectedId);
   const activeAssignments = prioritizeLearnerAssignments(assignments);
   const pastAssignments = assignments.filter(assignment => assignment.status !== "ASSIGNED");
@@ -183,7 +193,12 @@ export function MyTrainingWorkspace({ primaryHeading = false }: { primaryHeading
       {!loading && !error && <p role="status">{activeAssignments.length
         ? `${activeAssignments.length} open · ${overdueCount} overdue · ${awaitingCount} awaiting manager verification`
         : "You have no open training assignments."}</p>}
-      <button type="button" className="secondary-button" disabled={loading} onClick={refreshAssignments}>Refresh assignments</button>
+      <div className="module-action-row">
+        {!loading && !error && nextAssignment && <button type="button" onClick={event => openCourse(nextAssignment, event.currentTarget)}>
+          Continue next training: {nextAssignment.courseTitle}
+        </button>}
+        <button type="button" className="secondary-button" disabled={loading} onClick={refreshAssignments}>Refresh assignments</button>
+      </div>
       {!loading && !error && activeAssignments.length > 0 && <>
         <div className="my-training-filters">
           <label>Find a course
@@ -205,15 +220,7 @@ export function MyTrainingWorkspace({ primaryHeading = false }: { primaryHeading
           return <tr key={assignment.id}>
             <td>{assignment.courseTitle} ({assignment.courseCode})</td>
             <td>{formatDate(assignment.dueAt)}{overdue && " · Overdue"}</td><td>{state}</td>
-            <td>{action ? <button type="button" onClick={event => {
-              courseButton.current = event.currentTarget;
-              if (assignment.publishedVersion) {
-                setShowAssessment(!assignment.hasPassingAssessment);
-                void viewApprovedLessons(assignment.id);
-              } else {
-                selectPractice(assignment.id);
-              }
-            }}>{action}</button> : "Follow your training plan"}</td>
+            <td>{action ? <button type="button" onClick={event => openCourse(assignment, event.currentTarget)}>{action}</button> : "Follow your training plan"}</td>
           </tr>;
         })}</tbody>
       </table></div>}

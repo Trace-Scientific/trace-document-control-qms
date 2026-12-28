@@ -580,3 +580,38 @@ This is development functionality. No production data, provider request,
 live payment, automatic payment, deployment, merge, or release audit was
 authorized. Browser acceptance and the guarded migrated PostgreSQL checks
 remain separate evidence from the local unit suite.
+
+### Batch 27 — internal invoice collection follow-up and learner next action
+
+The platform Billing Center now includes a shared, lazily loaded collection
+follow-up worklist in company-wide and customer-focused receivables. The
+default attention queue shows overdue invoices without a review, reviews with
+changed local ledger evidence, and due follow-ups. Scheduled, outstanding, and
+reviewed-invoice views share the same invoice register and customer/currency
+filters. Search and pagination are bounded; CSV exports include every matching
+row within the bound, use integer cents separated by currency, omit internal
+notes and settlement identifiers, and record the exact downloaded digest.
+
+Authorized platform operators can record contact planned, awaiting customer,
+dispute review, or internal review, with a future follow-up timestamp and an
+internal reason. Review sequences are append-only and bound to the precise
+issued invoice, net payments/credits, and reversal identities. Exact replay
+recovers a confirmed save without repeating the action; changed evidence,
+stale sequences, mismatched keys and non-outstanding invoices reject new
+submissions. Settled/voided invoices leave active collections but retain their
+history. Reversals reopen attention when the evidence changes. The worklist
+does not send email, contact customers, initiate payments, alter invoice
+terms, or suspend access. The only new writable relation stores internal
+review observations, plus the existing platform audit events.
+
+My Training offers a direct continue-next-training action for the earliest
+due actionable assignment from the employee's already-authorized list. It
+reuses existing approved lesson/assessment or practice navigation without
+bypassing assignment ownership, training eligibility, or manager verification.
+
+Development checks cover the collection state calculations, safe export,
+training prioritization, authorization, replay, stale evidence, immutable
+history, settlement/reversal, and scoped export on disposable PostgreSQL.
+Local gated integration checks require the existing isolated integration
+database; this is not a release audit. Live payments, deployment, and release
+audit remain deferred.

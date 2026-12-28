@@ -1,5 +1,6 @@
 "use client";
 
+import { PlatformInvoiceCollections } from "./platform-invoice-collections";
 import type { AccountingEvent, AccountingEventCursor } from "@/lib/platform/quickbooks-audit-events";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { downloadCommercialCsv, downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
@@ -586,7 +587,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
         </div>}
       </details>
       <PlatformReceivablesWorkspace key={`receivables:${focusedCustomerId}`} canManage={canManage} customers={customers} focusedCustomerId={focusedCustomerId}
-        openedInvoice={openedInvoice} onCloseBillingInvoice={closeBillingInvoice}
+        openedInvoice={openedInvoice} onCloseBillingInvoice={closeBillingInvoice} onOpenInvoice={(id, trigger, refresh) => openBillingInvoice(id, "collections", trigger, refresh)}
         ledgerRevision={ledgerRevision} onLedgerChanged={refreshLedgerViews} />
       {onOpenBillingAudit&&<div>
         <button type="button" onClick={()=>onOpenBillingAudit(focusedCustomerId,"reconciliation")}>View reconciliation download history</button>
@@ -626,7 +627,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
         <summary>Billing dashboard and accounts receivable</summary>
         <div className="workspace-disclosure-content">
           <PlatformReceivablesWorkspace canManage={canManage} customers={customers} openedInvoice={openedInvoice}
-            onCloseBillingInvoice={closeBillingInvoice} ledgerRevision={ledgerRevision} onLedgerChanged={refreshLedgerViews} />
+            onCloseBillingInvoice={closeBillingInvoice} onOpenInvoice={(id, trigger, refresh) => openBillingInvoice(id, "collections", trigger, refresh)} ledgerRevision={ledgerRevision} onLedgerChanged={refreshLedgerViews} />
         </div>
       </details>
       <details className="workspace-disclosure">
@@ -1012,14 +1013,15 @@ type UpcomingSelection = {
   end: string;
 };
 
-type OpenedBillingInvoice = { id: string; visit: number; source: "schedule" | "statement" | "activity" | "accounting" };
+type OpenedBillingInvoice = { id: string; visit: number; source: "schedule" | "statement" | "activity" | "accounting" | "collections" };
 
-function PlatformReceivablesWorkspace({ canManage, customers, focusedCustomerId, openedInvoice, onCloseBillingInvoice, ledgerRevision, onLedgerChanged }: {
+function PlatformReceivablesWorkspace({ canManage, customers, focusedCustomerId, openedInvoice, onCloseBillingInvoice, ledgerRevision, onLedgerChanged, onOpenInvoice }: {
   canManage: boolean;
   focusedCustomerId?: string;
   customers: Array<{ id: string; displayName: string; accountCode: string }>;
   openedInvoice: OpenedBillingInvoice | null;
   onCloseBillingInvoice: (restoreFocus: boolean) => void;
+  onOpenInvoice: (id: string, trigger: HTMLButtonElement, refresh?: () => void) => void;
   ledgerRevision: number;
   onLedgerChanged: () => void;
 }) {
@@ -1043,6 +1045,7 @@ function PlatformReceivablesWorkspace({ canManage, customers, focusedCustomerId,
       onSelect={openRegister} />
     <AccountsReceivableAgingReport focusedCustomerId={focusedCustomerId} ledgerRevision={ledgerRevision}
       onSelect={(aging, button) => openRegister({ aging }, button)} />
+    <PlatformInvoiceCollections canManage={canManage} focusedCustomerId={focusedCustomerId} ledgerRevision={ledgerRevision} onOpenInvoice={onOpenInvoice} />
     <CommercialInvoiceRegister
       key={openedInvoice ? `invoice:${openedInvoice.visit}` : selection?.visit ?? 0}
       canManage={canManage}
@@ -1051,7 +1054,7 @@ function PlatformReceivablesWorkspace({ canManage, customers, focusedCustomerId,
       upcoming={current && "upcoming" in current ? current.upcoming : undefined}
       invoiceId={openedInvoice?.id}
       backLabel={openedInvoice ? {
-        schedule: "Back to billing schedule", statement: "Back to statement", activity: "Back to payments and credits", accounting: "Back to accounting reconciliation",
+        schedule: "Back to billing schedule", statement: "Back to statement", activity: "Back to payments and credits", accounting: "Back to accounting reconciliation", collections: "Back to collection follow-up",
       }[openedInvoice.source] : undefined}
       onBackToInvoiceSource={() => {
         setSelection(null);
