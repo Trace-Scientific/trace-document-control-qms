@@ -1,5 +1,5 @@
 import { describe,expect,it } from "vitest";
-import { closeoutMutation,closeoutPeriod,closeoutState,evaluateCloseoutControls,validateCloseoutDecision,validateCloseoutPreparation,type CloseoutSnapshot } from "./quickbooks-period-closeout";
+import { closeoutMutation,closeoutPeriod,closeoutRead,closeoutState,closeoutOversightState,oversightCurrencyTotals,evaluateCloseoutControls,validateCloseoutDecision,validateCloseoutPreparation,type CloseoutSnapshot } from "./quickbooks-period-closeout";
 const c="00000000-0000-4000-8000-000000000001",a="00000000-0000-4000-8000-000000000002";
 const person="00000000-0000-4000-8000-000000000003",peer="00000000-0000-4000-8000-000000000004",id="00000000-0000-4000-8000-000000000005";
 const now=new Date("2026-12-27T00:00:00Z"), digest="a".repeat(64),changed="b".repeat(64);
@@ -20,6 +20,35 @@ const proposal=(readiness:"READY"|"HELD"="READY"):Parameters<typeof validateClos
 });
 
 describe("monthly internal sandbox closeout",()=>{
+  it("does not count historical decisions as current after evidence or readiness changes",()=>{
+    const accepted={...proposal(),decision:{id,decision:"ACCEPT_LOCAL_READY" as const,evidenceDigest:digest,reason:"Independent review",actorIdentityId:peer,actorMembershipId:peer,recordedAt:now}};
+    expect(closeoutOversightState(accepted,snapshot())).toBe("CURRENT_ACCEPTED_LOCAL");
+    expect(closeoutOversightState(accepted,snapshot("HELD",changed))).toBe("EVIDENCE_CHANGED_REPREPARE");
+    expect(closeoutOversightState(accepted,snapshot("READY",changed))).toBe("EVIDENCE_CHANGED_REPREPARE");
+    expect(closeoutOversightState({...accepted,decision:{...accepted.decision,evidenceDigest:changed}},snapshot())).toBe("EVIDENCE_CHANGED_REPREPARE");
+    expect(closeoutOversightState(proposal(),snapshot("READY",changed))).toBe("EVIDENCE_CHANGED_AWAITING_DECISION");
+    expect(closeoutOversightState(proposal(),snapshot())).toBe("READY_AWAITING_REVIEW");
+    expect(closeoutOversightState(proposal("HELD"),snapshot("HELD"))).toBe("HELD_AWAITING_REVIEW");
+    expect(closeoutOversightState(null,snapshot())).toBe("READY_NOT_PREPARED");
+    expect(closeoutOversightState(null,snapshot("HELD"))).toBe("HELD_NOT_PREPARED");
+    expect(closeoutOversightState({...proposal("HELD"),decision:{...accepted.decision,decision:"ACKNOWLEDGE_HELD"}},snapshot("HELD"))).toBe("HELD_ACKNOWLEDGED");
+    expect(closeoutOversightState({...accepted,decision:{...accepted.decision,decision:"RETURN_FOR_FOLLOWUP"}},snapshot())).toBe("REPREPARE_REQUIRED");
+  });
+  it("sums only checked current packets by currency using exact integer arithmetic and uncancelled variance counts",()=>{
+    const row:CloseoutSnapshot["currencies"][number]={currency:"USD",invoiceCount:"1",openingCents:"9007199254740993",issuedCents:"0",voidedCents:"0",
+      paymentCents:"-10",paymentReversalCents:"0",creditCents:"0",creditReversalCents:"0",periodChangeCents:"-10",closingCents:"9007199254740983",
+      laterChangeCents:"0",eventBalanceCents:"9007199254740983",currentBalanceCents:"9007199254740982",differenceCents:"1",exceptionCount:"1",
+      absoluteDifferenceCents:"1",periodEventCount:"1",lateRecordedCount:"0"};
+    const totals=oversightCurrencyTotals([{currencies:[row,{...row,currency:"EUR"}]},{currencies:[{...row,differenceCents:"-1"}]},{currencies:[]}]);
+    expect(totals).toEqual([expect.objectContaining({currency:"EUR",accounts:1,openingCents:row.openingCents}),
+      expect.objectContaining({currency:"USD",accounts:2,openingCents:"18014398509481986",paymentCents:"-20",differenceCents:"0",exceptionCount:"2",absoluteDifferenceCents:"2"})]);
+  });
+  it("bounds current oversight pages separately from recorded history",()=>{
+    const scope={connectionId:c,month:"2026-11"};
+    expect(closeoutRead.safeParse({...scope,mode:"oversight",page:2000,format:"csv"}).success).toBe(true);
+    expect(closeoutRead.safeParse({...scope,mode:"oversight",page:2001}).success).toBe(false);
+    expect(closeoutRead.safeParse({...scope,mode:"portfolio",page:201}).success).toBe(false);
+  });
   it("uses complete UTC calendar months, including leap February, and rejects current/future or invalid months",()=>{
     expect(closeoutPeriod("2024-02",new Date("2024-03-01T00:00:00Z"))).toMatchObject({start:"2024-02-01",end:"2024-02-29",endExclusive:new Date("2024-03-01")});
     expect(closeoutPeriod("2026-11",now).end).toBe("2026-11-30");

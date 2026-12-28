@@ -7,7 +7,7 @@ import type { ReconciliationReport } from "./quickbooks-local-reconciliation";
 import { GET as listAccountingStatements, POST as mutateAccountingStatements } from "@/app/api/platform/accounting/quickbooks/statements/route";
 import type { StatementPreview, StatementDetail } from "./quickbooks-statement-comparison";
 import { GET as getPeriodCloseout, POST as postPeriodCloseout } from "@/app/api/platform/accounting/quickbooks/closeout/route";
-import type { CloseoutPreview, CloseoutRecord } from "./quickbooks-period-closeout";
+import type { CloseoutPreview, CloseoutRecord, CloseoutOversight } from "./quickbooks-period-closeout";
 import { GET as getCases, POST as postCases } from "@/app/api/platform/accounting/quickbooks/cases/route";
 import { GET as getRehearsals, POST as postRehearsals } from "@/app/api/platform/accounting/quickbooks/rehearsals/route";
 import type { CaseDetail } from "./quickbooks-exception-cases";
@@ -2046,6 +2046,51 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(await db.$queryRaw`SELECT "metadata" FROM "PlatformAuditEvent" WHERE "entityId"=${r3.id}::uuid AND "action"='accounting.period.closeout.evidence.exported'`)
       .toEqual([{metadata:expect.objectContaining({sha256:createHash("sha256").update(packet).digest("hex"),evidenceDigest:fresh.snapshot.evidenceDigest,periodLocked:false,providerVerified:false})}]);
     const csvResponse=await portfolio("&format=csv");expect(csvResponse.status).toBe(200);expect(await csvResponse.text()).toContain("Recorded snapshot totals only");
+    const oversightUrl=base+"?"+new URLSearchParams({connectionId:sandbox,month:scope.month,mode:"oversight"});
+    const oversight=(extra="",actor="viewer")=>getPeriodCloseout(req(oversightUrl+extra,actor));
+    const current=await data<CloseoutOversight>(await oversight(),200);
+    expect(current).toMatchObject({total:2,pageSize:5,summary:{checked:2,currentAccepted:1,attention:1,changedEvidence:0,held:0,notPrepared:1},
+      totals:[{currency:"USD",accounts:1,closingCents:"-1500",currentBalanceCents:"48100"}],providerVerified:false,periodLocked:false,ledgerMutation:false});
+    expect(current.rows).toEqual(expect.arrayContaining([expect.objectContaining({customerAccountId:first.customerAccountId,state:"CURRENT_ACCEPTED_LOCAL",
+      recordedEvidenceDigest:fresh.snapshot.evidenceDigest,currentEvidenceDigest:fresh.snapshot.evidenceDigest}),expect.objectContaining({customerAccountId:empty.customerAccountId,state:"READY_NOT_PREPARED"})]));
+    expect(JSON.stringify(current)).not.toContain(other.customerAccountId);
+    expect(JSON.stringify(current)).not.toContain("PRIVATE-CLOSEOUT");
+    expect((await oversight("&customerAccountId="+first.customerAccountId)).status).toBe(400);
+    expect((await oversight("&view=reviewed")).status).toBe(400);
+    expect((await oversight("","customer-viewer")).status).toBe(403);
+    expect((await getPeriodCloseout(req(oversightUrl.replace(sandbox,production),"viewer"))).status).toBe(404);
+    // Ledger changes invalidate acceptance without rewriting the original decision.
+    await service.recordInvoiceCredit(reviewer,{invoiceId:invoice.id,amountCents:100,reference:"PRIVATE-CLOSEOUT-LATER-CREDIT",reason});
+    const changed=await data<CloseoutOversight>(await oversight(),200);
+    expect(changed).toMatchObject({summary:{checked:2,currentAccepted:0,attention:2,changedEvidence:1,held:1,notPrepared:1},totals:[{currency:"USD",currentBalanceCents:"48000"}]});
+    const staleRow=changed.rows.find(r=>r.customerAccountId===first.customerAccountId)!;
+    expect(staleRow).toMatchObject({state:"EVIDENCE_CHANGED_REPREPARE",decision:"ACCEPT_LOCAL_READY",recordedEvidenceDigest:fresh.snapshot.evidenceDigest});
+    expect(staleRow.currentEvidenceDigest).not.toBe(staleRow.recordedEvidenceDigest);
+    expect(await data(await portfolio("&view=reviewed"),200)).toMatchObject({total:1,reviewed:1});
+    const pageTwo=await data<CloseoutOversight>(await oversight("&page=2"),200);
+    expect(pageTwo).toMatchObject({total:2,summary:{checked:0,currentAccepted:0},rows:[],totals:[]});
+    const oversightCsv=await oversight("&page=1&format=csv");expect(oversightCsv.status).toBe(200);
+    const currentText=await oversightCsv.text();expect(currentText).not.toContain("PRIVATE-CLOSEOUT");expect(currentText).toContain("EVIDENCE_CHANGED_REPREPARE");
+    expect(await db.$queryRaw`SELECT "metadata" FROM "PlatformAuditEvent" WHERE "entityId"=${sandbox}::uuid AND "action"='accounting.period.closeout.oversight.exported'`)
+      .toEqual([{metadata:expect.objectContaining({sha256:createHash("sha256").update(currentText).digest("hex"),page:1,rowCount:2,totalCandidates:2,
+        evidenceDigest:expect.stringMatching(/^[a-f0-9]{64}$/),periodLocked:false,providerVerified:false,ledgerMutation:false})}]);
+    expect(await db.$queryRaw`SELECT commercial_invoice_remaining(${invoice.id}::uuid)::text AS balance`).toEqual([{balance:"48000"}]);
+    expect(await db.$queryRaw`SELECT count(*)::integer AS revisions FROM "CommercialAccountingPeriodCloseout" WHERE "connectionId"=${sandbox}::uuid`).toEqual([{revisions:3}]);
+    // Additional scoped accounts exercise a full page and a distinct second page.
+    const extraAccounts=[];
+    for(let n=0;n<4;n++){
+      const account=await customer();extraAccounts.push(account.customerAccountId);
+      await db.$executeRaw`INSERT INTO "CommercialAccountingCustomerMap" ("connectionId","customerAccountId","externalCustomerId")
+        VALUES (${sandbox}::uuid,${account.customerAccountId}::uuid,${randomUUID()})`;
+    }
+    const pageA=await data<CloseoutOversight>(await oversight(),200);
+    const pageB=await data<CloseoutOversight>(await oversight("&page=2"),200);
+    expect(pageA).toMatchObject({total:6,summary:{checked:5}});
+    expect(pageB).toMatchObject({total:6,summary:{checked:1}});
+    expect([...pageA.rows,...pageB.rows].map(r=>r.customerAccountId)).toEqual([first.customerAccountId,empty.customerAccountId,...extraAccounts].sort());
+    expect(pageA.summary.held+pageB.summary.held).toBe(5);
+    expect([...pageA.totals,...pageB.totals]).toEqual([expect.objectContaining({currency:"USD",accounts:1,currentBalanceCents:"48000"})]);
+
   });
 
   it("records scoped statement evidence, detects unmatched allocations, audits exports and requires independent correction-plan decisions", async()=>{
@@ -2343,12 +2388,23 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     await data(await postCases(req(cases,"case-independent",escalate)),200);
     const escalationUrl="/api/platform/accounting/quickbooks/financial-controls?"+new URLSearchParams({connectionId,customerAccountId:other.customerAccountId,view:"escalation"});
     expect(await data<FinancialControls>(await getFinancialControls(req(escalationUrl,"viewer")),200)).toMatchObject({total:1,summary:{urgentCases:1,escalationCases:1},rows:[{sourceId:jobId,priority:"URGENT",triage:{escalation:true,flags:["HIGH_PRIORITY"]}}],ledgerMutation:false,executionEnabled:false});
+    const ownerUrl=escalationUrl+"&ownerMembershipId="+owner.platformMembershipId;
+    const owned=await data<FinancialControls>(await getFinancialControls(req(ownerUrl,"viewer")),200);
+    expect(owned).toMatchObject({total:1,ownerMembershipId:owner.platformMembershipId,ownerWorkload:[{ownerMembershipId:owner.platformMembershipId,
+      open:1,urgent:1,overdue:0,reassignmentRequired:0}],rows:[{sourceId:jobId,ownerMembershipId:owner.platformMembershipId}]});
+    const unowned=await data<FinancialControls>(await getFinancialControls(req(escalationUrl+"&ownerMembershipId="+randomUUID(),"viewer")),200);
+    expect(unowned).toMatchObject({total:0,summary:{urgentCases:1},ownerWorkload:owned.ownerWorkload,rows:[]});
+    expect(unowned.evidenceDigest).not.toBe(owned.evidenceDigest);
+    expect((await getFinancialControls(req(ownerUrl,"customer-viewer"))).status).toBe(403);
     await db.$executeRaw`UPDATE "PlatformMembership" SET "status"='INACTIVE' WHERE "id"=${owner.platformMembershipId}::uuid`;
     try{
-      expect(await data<FinancialControls>(await getFinancialControls(req(escalationUrl,"viewer")),200)).toMatchObject({summary:{ownerReassignment:1},rows:[{sourceId:jobId,triage:{intent:"REASSIGN",rank:0}}]});
+      expect(await data<FinancialControls>(await getFinancialControls(req(escalationUrl,"viewer")),200)).toMatchObject({summary:{ownerReassignment:1},ownerWorkload:[{ownerMembershipId:owner.platformMembershipId,reassignmentRequired:1}],rows:[{sourceId:jobId,triage:{intent:"REASSIGN",rank:0}}]});
     }finally{await db.$executeRaw`UPDATE "PlatformMembership" SET "status"='ACTIVE' WHERE "id"=${owner.platformMembershipId}::uuid`;}
-    const escalationCsv=await getFinancialControls(req(escalationUrl+"&format=csv","viewer"));
-    expect(escalationCsv.status).toBe(200);expect(await escalationCsv.text()).toContain("HIGH_PRIORITY");
+    const escalationCsv=await getFinancialControls(req(ownerUrl+"&format=csv","viewer"));
+    expect(escalationCsv.status).toBe(200);const ownerCsv=await escalationCsv.text();
+    expect(ownerCsv).toContain("HIGH_PRIORITY");expect(ownerCsv).toContain("Open case workload by owner");
+    expect(await db.$queryRaw`SELECT "metadata" FROM "PlatformAuditEvent" WHERE "entityId"=${connectionId}::uuid AND "action"='accounting.financial.controls.exported' AND "metadata"->>'ownerMembershipId'=${owner.platformMembershipId}`)
+      .toEqual([{metadata:expect.objectContaining({sha256:createHash("sha256").update(ownerCsv).digest("hex"),ownerMembershipId:owner.platformMembershipId,rowCount:1})}]);
     await db.$executeRaw`UPDATE "CommercialAccountingSyncJob" SET "status"='CANCELLED' WHERE "id"=${jobId}::uuid`;
     expect(await data(await getCases(req(cases+"?connectionId="+connectionId+"&mode=register&view=open","viewer")),200)).toMatchObject({total:1,rows:[{sourceId:jobId,ordinal:0}]});
     const caseCsv=await getCases(req(cases+"?connectionId="+connectionId+"&mode=register&view=all&format=csv","viewer"));

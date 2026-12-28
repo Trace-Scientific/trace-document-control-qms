@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect,useRef,useState } from "react";
-import type { CloseoutSnapshot,CloseoutPreview,CloseoutHistory,CloseoutPortfolio,CloseoutRecord } from "@/lib/platform/quickbooks-period-closeout";
+import type { CloseoutSnapshot,CloseoutPreview,CloseoutHistory,CloseoutPortfolio,CloseoutOversight,CloseoutRecord } from "@/lib/platform/quickbooks-period-closeout";
 import { formatReceivablesAmount } from "@/lib/platform/receivables-aging";
 import { downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
 import { submitWorkspaceChange } from "@/lib/workspace-submission";
@@ -52,6 +52,7 @@ export function AccountingCloseoutDisclosure({connectionId,customerAccountId,can
 }){
   const [opened,setOpened]=useState(false);
   const [month,setMonth]=useState(lastCompletedMonth);
+  const [registerMode,setRegisterMode]=useState<"portfolio"|"oversight">("portfolio");
   const [selected,setSelected]=useState(customerAccountId??"");
   const [busy,setBusy]=useState(false);
   const [revision,setRevision]=useState(0);
@@ -63,8 +64,14 @@ export function AccountingCloseoutDisclosure({connectionId,customerAccountId,can
       <label>Completed UTC month <input type="month" min="2000-01" max={lastCompletedMonth()} value={month} disabled={busy}
         onChange={event=>{setMonth(event.target.value);if(!customerAccountId)setSelected("");}}/></label>
       {!valid&&<p role="status">Select a completed calendar month.</p>}
-      {valid&&!customerAccountId&&<CloseoutRegister key={connectionId+":"+month} connectionId={connectionId} month={month} revision={revision} disabled={busy}
-        onSelect={id=>setSelected(id)}/>}
+      {valid&&!customerAccountId&&<>
+        <label>Register <select value={registerMode} disabled={busy} onChange={event=>{setRegisterMode(event.target.value==="oversight"?"oversight":"portfolio");setSelected("");}}>
+          <option value="portfolio">Recorded decisions and totals</option><option value="oversight">Current evidence and review status</option>
+        </select></label>
+        {registerMode==="portfolio"?<CloseoutRegister key={connectionId+":"+month} connectionId={connectionId} month={month} revision={revision} disabled={busy}
+          onSelect={id=>setSelected(id)}/>:<CloseoutOversightRegister key={connectionId+":"+month} connectionId={connectionId} month={month} revision={revision} disabled={busy}
+          onSelect={id=>setSelected(id)}/>}
+      </>}
       {valid&&selected&&<CloseoutCustomer key={connectionId+":"+selected+":"+month} scope={{connectionId,customerAccountId:selected,month}}
         canManage={canManage} onOpenInvoice={onOpenInvoice} onBusy={setBusy} onChanged={()=>setRevision(n=>n+1)} onClose={customerAccountId?undefined:()=>setSelected("")}/>}
     </div>}
@@ -122,6 +129,53 @@ function CloseoutRegister({connectionId,month,revision,disabled,onSelect}:{
       <button type="button" disabled={page===1||downloading} onClick={()=>setPage(n=>n-1)}>Previous</button>
       <span> Page {page} of {Math.max(1,Math.ceil(current.total/current.pageSize))} </span>
       <button type="button" disabled={page*current.pageSize>=current.total||downloading} onClick={()=>setPage(n=>n+1)}>Next</button>
+    </>}
+  </section>;
+}
+const oversightLabels:Record<string,string>={
+  CURRENT_ACCEPTED_LOCAL:"Current evidence matches independent local acceptance",READY_NOT_PREPARED:"Ready; prepare a packet",
+  HELD_NOT_PREPARED:"Held; prepare after reviewing blockers",READY_AWAITING_REVIEW:"Ready; independent review needed",HELD_AWAITING_REVIEW:"Held; independent review needed",
+  EVIDENCE_CHANGED_REPREPARE:"Evidence changed; prepare a new revision",EVIDENCE_CHANGED_AWAITING_DECISION:"Evidence changed; return or withdraw pending packet",
+  HELD_ACKNOWLEDGED:"Held and acknowledged; follow-up remains",REPREPARE_REQUIRED:"Returned or withdrawn; prepare a new revision",
+};
+function CloseoutOversightRegister({connectionId,month,revision,disabled,onSelect}:{
+  connectionId:string;month:string;revision:number;disabled:boolean;onSelect:(id:string)=>void;
+}){
+  const [page,setPage]=useState(1),[refresh,setRefresh]=useState(0),[report,setReport]=useState<CloseoutOversight|null>(null),
+    [loaded,setLoaded]=useState(""),[error,setError]=useState(""),[downloading,setDownloading]=useState(false);
+  const q=query({connectionId,month,mode:"oversight",page:String(page)}),key=q+":"+revision+":"+refresh,current=loaded===key?report:null;
+  useEffect(()=>{
+    const ac=new AbortController();
+    void read<CloseoutOversight>(q,ac.signal).then(data=>{if(!ac.signal.aborted){setReport(data);setLoaded(key);setError("");}})
+      .catch(e=>{if(!ac.signal.aborted){setReport(null);setLoaded(key);setError(e instanceof Error?e.message:"Current oversight unavailable");}});
+    return()=>ac.abort();
+  },[q,key]);
+  async function exportPage(){
+    setDownloading(true);setError("");
+    try{await download(q,"trace-qms-sandbox-closeout-oversight-page.csv");}
+    catch(e){setError(e instanceof Error?e.message:"Export unavailable");}finally{setDownloading(false);}
+  }
+  return <section aria-label="Current closeout oversight">
+    <h4>Current closeout oversight</h4>
+    <p>Rechecks five customers per page against current local evidence. Historical decisions remain recorded; only a matching ready packet counts as accepted at this observation. Each page and download is independently recalculated, not a frozen all-account report.</p>
+    <button type="button" disabled={downloading} onClick={()=>setRefresh(n=>n+1)}>Refresh current page</button>
+    <button type="button" disabled={!current||downloading} onClick={()=>void exportPage()}>Download audited current page</button>
+    {error&&<p role="alert">{error}</p>}
+    {loaded!==key&&<p role="status">Recalculating local closeout evidence…</p>}
+    {current&&<>
+      <p>Observed {time(current.asOf)} · {current.summary.checked} checked on this page of {current.total} candidates</p>
+      <p><strong>{current.summary.currentAccepted} currently accepted · {current.summary.attention} need review</strong> · {current.summary.changedEvidence} changed evidence · {current.summary.held} held · {current.summary.notPrepared} not prepared · {current.summary.awaitingDecision} awaiting decision</p>
+      {current.totals.map(row=><p key={row.currency}><strong>{row.currency} — current page only</strong> · {row.accounts} accounts · opening {money(row.openingCents)} · month movement {money(row.periodChangeCents)} · closing {money(row.closingCents)} · current ledger {money(row.currentBalanceCents)} · {row.exceptionCount} invoice variances</p>)}
+      {!current.rows.length&&<p>No accounts on this page.</p>}
+      {current.rows.map(row=><article key={row.customerAccountId}>
+        <h5>{row.displayName} · {row.customerCode}</h5>
+        <p><strong>{oversightLabels[row.state]??label(row.state)}</strong> · current {label(row.currentReadiness)}{row.decision&&" · recorded "+label(row.decision)}{row.sequence&&" · revision "+row.sequence}</p>
+        {row.recordedAt&&<p>Packet recorded {time(row.recordedAt)}</p>}
+        {!!row.blockers.length&&<ul>{row.blockers.map(b=><li key={b.code}>{controlLabel(b.code)} ({b.count})</li>)}</ul>}
+        {row.caseOversight&&<p>{row.caseOversight.overdue} overdue · {row.caseOversight.urgent} urgent · {row.caseOversight.reassignmentRequired} need reassignment</p>}
+        <button type="button" disabled={disabled} onClick={()=>onSelect(row.customerAccountId)}>Open customer closeout</button>
+      </article>)}
+      <button type="button" disabled={page===1||downloading} onClick={()=>setPage(n=>n-1)}>Previous</button> Page {page} of {Math.max(1,Math.ceil(current.total/current.pageSize))} <button type="button" disabled={page*current.pageSize>=current.total||downloading} onClick={()=>setPage(n=>n+1)}>Next</button>
     </>}
   </section>;
 }

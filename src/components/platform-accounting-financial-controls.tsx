@@ -11,7 +11,8 @@ const date=(v:Date|string|null)=>v?new Date(v).toLocaleString():"—";
 export function AccountingFinancialControls({connectionId,customerAccountId,version,onOpen}:{connectionId:string;customerAccountId?:string;version:number;onOpen:(s:CaseScope,intent?:AccountingCaseIntent)=>void}){
   const [opened,setOpened]=useState(false),[view,setView]=useState("all"),[page,setPage]=useState(1),[refresh,setRefresh]=useState(0),
     [loaded,setLoaded]=useState(""),[report,setReport]=useState<FinancialControls|null>(null),[error,setError]=useState(""),[busy,setBusy]=useState(false);
-  const base=new URLSearchParams({connectionId,view,...(customerAccountId?{customerAccountId}:{})}).toString(),query=base+"&page="+page,key=query+":"+version+":"+refresh,current=key===loaded?report:null;
+  const [owner,setOwner]=useState(""),[ownerPage,setOwnerPage]=useState(1);
+  const base=new URLSearchParams({connectionId,view,...(owner?{ownerMembershipId:owner}:{}),...(customerAccountId?{customerAccountId}:{})}).toString(),query=base+"&page="+page,key=query+":"+version+":"+refresh,current=key===loaded?report:null;
   useEffect(()=>{
     if(!opened)return;const ac=new AbortController();
     void (async()=>{try{
@@ -25,11 +26,12 @@ export function AccountingFinancialControls({connectionId,customerAccountId,vers
     if(!res.ok)throw new Error((await res.json()).error??"Financial controls export unavailable");
     downloadCommercialCsvFile("trace-qms-accounting-financial-controls.csv",await res.blob());
   }catch(e){setError(e instanceof Error?e.message:"Download unavailable");}finally{setBusy(false);}}
+  const visibleOwnerPage=Math.min(ownerPage,Math.max(1,Math.ceil((current?.ownerWorkload.length??0)/25)));
   return <details className="workspace-disclosure" onToggle={e=>{if(e.currentTarget.open)setOpened(true);}}>
     <summary>Financial control overview and remediation register</summary>
     {opened&&<div className="workspace-disclosure-content">
       <p>One local snapshot for mapped or accounting-referenced invoices. Currency totals use issued invoices only; historical statement flags may repeat across comparisons. Recorded verification can become stale and is not external certification. Correction balances are historical simulations, not posted amounts. Controlled synthetic execution is available only in the detached disposable console; this register cannot execute corrections.</p>
-      <button type="button" disabled={busy} onClick={()=>{setPage(1);setRefresh(n=>n+1);}}>Refresh financial controls</button>
+      <button type="button" disabled={busy} onClick={()=>{setPage(1);setOwnerPage(1);setRefresh(n=>n+1);}}>Refresh financial controls</button>
       <button type="button" disabled={busy||!current} onClick={()=>void exportReport()}>Download audited control report</button>
       {error&&<p role="alert">{error}</p>}{loaded!==key&&<p role="status">Loading financial controls…</p>}
       {current&&<>
@@ -44,12 +46,24 @@ export function AccountingFinancialControls({connectionId,customerAccountId,vers
         <p>{current.summary.pendingSimulations} simulations awaiting review · {current.summary.pendingRemediations} remediation packets awaiting review · {current.summary.recordedVerifiedRemediations} recorded verified · {current.summary.returnedOrWithdrawnRemediations} returned/withdrawn</p>
         <p>{current.summary.assignedCasesWithSimulations} assigned cases with simulations · {current.summary.recordedAcknowledgedSimulations} recorded acknowledgments · {current.summary.correctionHandoffFollowup} handoff reviews or follow-ups</p>
         <p><strong>{current.summary.escalationCases}</strong> escalations or owner issues · {current.summary.urgentCases} urgent · {current.summary.overdueReviewCases} overdue independent reviews · {current.summary.recoveryCases} recovery follow-ups</p>
+        <section aria-label="Open accounting case workload by owner">
+          <h5>Open case workload by owner</h5>
+          <p>Full selected customer or connection scope; counts are cases, not payment amounts. Pending review counts cases with one or more pending reviews. Owners needing reassignment appear first.</p>
+          {!current.ownerWorkload.length&&<p>No open assigned cases.</p>}
+          {current.ownerWorkload.slice((visibleOwnerPage-1)*25,visibleOwnerPage*25).map(o=><article key={o.ownerIdentityId+":"+o.ownerMembershipId}>
+            <p><strong>{o.ownerName}</strong> · membership <code>{o.ownerMembershipId.slice(-8)}</code> · {o.open} open · {o.overdue} overdue · {o.urgent} urgent</p>
+            <p>{o.recovery} recovery · {o.pendingReviewCases} cases awaiting review · {o.reassignmentRequired} need reassignment · earliest deadline {date(o.nextDueAt)}</p>
+            <button type="button" disabled={busy} onClick={()=>{setOwner(o.ownerMembershipId);setView("open");setPage(1);}}>View owner cases</button>
+          </article>)}
+          {current.ownerWorkload.length>0&&<><button type="button" disabled={visibleOwnerPage===1||busy} onClick={()=>setOwnerPage(visibleOwnerPage-1)}>Previous owners</button> Page {visibleOwnerPage} of {Math.max(1,Math.ceil(current.ownerWorkload.length/25))} <button type="button" disabled={visibleOwnerPage*25>=current.ownerWorkload.length||busy} onClick={()=>setOwnerPage(visibleOwnerPage+1)}>Next owners</button></>}
+        </section>
+        {owner&&<p>Case rows filtered to owner membership <code>{owner}</code>. Summary and currency totals still cover the full scope. <button type="button" disabled={busy} onClick={()=>{setOwner("");setPage(1);}}>Clear owner filter</button></p>}
         <button type="button" disabled={busy} onClick={()=>{setView("escalation");setPage(1);}}>Open escalation queue</button>
         <button type="button" disabled={busy} onClick={()=>{setView("recovery");setPage(1);}}>Open recovery queue</button>
         <label>Case register view <select value={view} disabled={busy} onChange={e=>{setView(e.target.value);setPage(1);}}>
           <option value="all">All assigned cases</option><option value="open">Open cases</option><option value="pending">Pending review</option><option value="verified">Recorded verification</option><option value="returned">Returned or withdrawn</option><option value="overdue">Overdue</option><option value="corrections">Cases with correction simulations</option><option value="handoff">Correction handoff follow-up</option><option value="recovery">Correction recovery</option><option value="escalation">Escalation and owner issues</option>
         </select></label>
-        {!current.total&&<p>No assigned cases match this view.</p>}
+        {!current.total&&<p>No assigned cases match these filters.</p>}
         {current.rows.map(r=><article key={r.eventId}>
           <h5>{r.customerCode} · {r.sourceKind==="STATEMENT_EXCEPTION"?"Statement row "+r.ordinal:"Customer export"}</h5>
           <p>{r.ownerName} · {label(r.priority)} · {label(r.state)}{r.overdue?" · overdue":""} · due {date(r.dueAt)}</p>

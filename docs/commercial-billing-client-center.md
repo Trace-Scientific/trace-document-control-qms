@@ -430,3 +430,32 @@ held until history is refreshed and the operator explicitly retries the
 identical request or clears the local recovery control. This in-memory
 control is not durable across panel close or page reload, and clearing it
 is not proof that a transaction did or did not commit.
+
+### Current closeout oversight and owner workload (batch 23)
+
+Monthly accounting closeout now separates the inexpensive historical register
+from the current-evidence oversight register. The latter independently
+recomputes each of five scoped customers per page under one repeatable-read
+transaction, including any customers referenced by accounting cases. It
+distinguishes current evidence matching an independent local acceptance from
+stale, held, unprepared, pending or returned packets. Historical approvals
+remain immutable and cannot count as current when the evidence or readiness
+changes. The current page shows control blockers, case oversight counts and
+per-currency totals using exact integer cents. No amounts are combined across
+currencies, and individual invoice variance counts remain visible even when
+signed differences cancel. Pages are independently observed and not an
+all-account frozen report; the page report and independently recalculated
+page CSV carry an evidence digest, scope and observation time. An account
+exceeding evidence limits fails the page instead of silently excluding it.
+The original recorded register and its historical totals remain available.
+
+Financial controls add open-case workload by exact owner membership, with
+overdue, urgent, recovery, pending-review case counts, earliest deadline and
+reassignment-required counts. The owner and existing case-view filters
+intersect only on case rows; full-scope currency, summary and owner workload
+remain explicitly labeled. The workload excludes closed/acknowledged cases
+and does not sum financial exposure by owner or double-count simulation
+packets as cases. The existing case actions remain permission-checked and
+manual; owner-filtered CSV exports audit the exact filter, observed evidence
+and exported bytes. There is no new finance mutation, provider write, period
+lock, live payment, autopay, deployment or release audit.

@@ -28,9 +28,9 @@ type PrepareInput = Extract<Mutation,{action:"PREPARE"}>;
 type DecideInput = Extract<Mutation,{action:"DECIDE"}>;
 export const closeoutRead = z.object({
   connectionId:scopeFields.connectionId,customerAccountId:scopeFields.customerAccountId.optional(),month:monthInput,
-  mode:z.enum(["portfolio","preview","history","record"]),closeoutId:z.string().uuid().optional(),
-  page:z.coerce.number().int().min(1).max(200).default(1),view:z.enum(["all","attention","reviewed"]).default("all"),format:z.literal("csv").optional(),
-}).strict();
+  mode:z.enum(["portfolio","oversight","preview","history","record"]),closeoutId:z.string().uuid().optional(),
+  page:z.coerce.number().int().min(1).max(2000).default(1),view:z.enum(["all","attention","reviewed"]).default("all"),format:z.literal("csv").optional(),
+}).strict().refine(v=>v.mode==="oversight"||v.page<=200,{message:"Page exceeds register limit"});
 type ReadInput = z.infer<typeof closeoutRead>;
 type StatementEvidence = {id:string;coverage:string;recordedAt:Date;comparisonDigest:string;mappingDigest:string|null;exceptionCount:number;sourceCount:number};
 type ControlInputs = {customerMapped:boolean;ledgerExceptionCount:number;mappingExceptionCount:number;localFollowUpCount:number;unsettledJobs:number;
@@ -270,7 +270,7 @@ type PortfolioRow={customerAccountId:string;customerCode:string;displayName:stri
 type RecordedCurrencyTotals={currency:string;accounts:number;openingCents:string;issuedCents:string;voidedCents:string;paymentCents:string;
   paymentReversalCents:string;creditCents:string;creditReversalCents:string;periodChangeCents:string;closingCents:string;laterChangeCents:string;
   currentBalanceCents:string;exceptionCount:string;lateRecordedCount:string};
-export async function closeoutPortfolio(tx:Prisma.TransactionClient,context:PlatformAuthorizationContext,input:ReadInput){
+async function portfolioEvidence(tx:Prisma.TransactionClient,context:PlatformAuthorizationContext,input:ReadInput){
   readPermission(context);
   const [connection]=await tx.$queryRaw<{id:string}[]>`SELECT "id" FROM "CommercialAccountingConnection" WHERE "id"=${input.connectionId}::uuid
     AND "provider"='QUICKBOOKS_ONLINE' AND "environment"='SANDBOX'`;
@@ -293,6 +293,8 @@ export async function closeoutPortfolio(tx:Prisma.TransactionClient,context:Plat
       SELECT i."customerAccountId" FROM "CommercialAccountingCreditMap" m JOIN "CommercialInvoiceCredit" cr ON cr."id"=m."creditId"
         JOIN "CommercialInvoice" i ON i."id"=cr."invoiceId" WHERE m."connectionId"=${input.connectionId}::uuid
       UNION
+      SELECT "customerAccountId" FROM "CommercialAccountingExceptionCaseEvent" WHERE "connectionId"=${input.connectionId}::uuid
+      UNION
       SELECT "customerAccountId" FROM "CommercialAccountingStatementComparison" WHERE "connectionId"=${input.connectionId}::uuid
       UNION
       SELECT "customerAccountId" FROM "CommercialAccountingPeriodCloseout" WHERE "connectionId"=${input.connectionId}::uuid AND "periodStart"=${start}::date
@@ -305,8 +307,12 @@ export async function closeoutPortfolio(tx:Prisma.TransactionClient,context:Plat
       AND p."customerAccountId"=a."id" AND p."periodStart"=${start}::date ORDER BY p."sequence" DESC LIMIT 1) p ON true
     LEFT JOIN "CommercialAccountingPeriodCloseoutDecision" d ON d."closeoutId"=p."id"
     WHERE ${input.view==="reviewed"?Prisma.sql`d."decision"='ACCEPT_LOCAL_READY'`:input.view==="attention"?Prisma.sql`d."decision" IS DISTINCT FROM 'ACCEPT_LOCAL_READY'`:Prisma.sql`true`}
-    ORDER BY (d."decision"='ACCEPT_LOCAL_READY') ASC NULLS FIRST,a."accountCode",a."id" LIMIT 10001`);
+    ORDER BY ${input.mode==="oversight"?Prisma.sql`a."accountCode",a."id"`:Prisma.sql`(d."decision"='ACCEPT_LOCAL_READY') ASC NULLS FIRST,a."accountCode",a."id"`} LIMIT 10001`);
   if(rows.length>10000)throw new SubscriptionValidationError("More than 10,000 matching closeout accounts");
+  return {rows,asOf,start};
+}
+export async function closeoutPortfolio(tx:Prisma.TransactionClient,context:PlatformAuthorizationContext,input:ReadInput){
+  const {rows,asOf,start}=await portfolioEvidence(tx,context,input);
   const ids=rows.flatMap(r=>r.closeoutId?[r.closeoutId]:[]);
   const recordedTotals=ids.length?await tx.$queryRaw<RecordedCurrencyTotals[]>(Prisma.sql`
     SELECT r.item->>'currency' AS currency,count(*)::integer AS accounts,
@@ -326,6 +332,68 @@ export async function closeoutPortfolio(tx:Prisma.TransactionClient,context:Plat
     rows:input.format?rows:rows.slice((input.page-1)*50,input.page*50)};
 }
 export type CloseoutPortfolio=Awaited<ReturnType<typeof closeoutPortfolio>>;
+
+// A recorded decision is historical. Only a matching current READY packet
+// counts as locally accepted at this observation; this never locks a period.
+export function closeoutOversightState(latest:CloseoutHeader|null,current:CloseoutSnapshot){
+  if(!latest)return current.readiness==="READY"?"READY_NOT_PREPARED":"HELD_NOT_PREPARED";
+  if(latest.evidenceDigest!==current.evidenceDigest||latest.readiness!==current.readiness||
+    latest.decision&&latest.decision.evidenceDigest!==current.evidenceDigest)
+    return latest.decision?"EVIDENCE_CHANGED_REPREPARE":"EVIDENCE_CHANGED_AWAITING_DECISION";
+  if(!latest.decision)return current.readiness==="READY"?"READY_AWAITING_REVIEW":"HELD_AWAITING_REVIEW";
+  if(latest.decision.decision==="ACCEPT_LOCAL_READY"&&current.readiness==="READY")return "CURRENT_ACCEPTED_LOCAL";
+  if(latest.decision.decision==="ACKNOWLEDGE_HELD"&&current.readiness==="HELD")return "HELD_ACKNOWLEDGED";
+  return "REPREPARE_REQUIRED";
+}
+const totalFields=["openingCents","issuedCents","voidedCents","paymentCents","paymentReversalCents","creditCents","creditReversalCents",
+  "periodChangeCents","closingCents","laterChangeCents","currentBalanceCents","differenceCents","exceptionCount","absoluteDifferenceCents","lateRecordedCount"] as const;
+export function oversightCurrencyTotals(snapshots:Pick<CloseoutSnapshot,"currencies">[]){
+  const groups=new Map<string,{accounts:number;totals:Record<typeof totalFields[number],bigint>}>();
+  for(const snapshot of snapshots)for(const row of snapshot.currencies){
+    let group=groups.get(row.currency);
+    if(!group){group={accounts:0,totals:Object.fromEntries(totalFields.map(k=>[k,0n])) as Record<typeof totalFields[number],bigint>};groups.set(row.currency,group);}
+    group.accounts++;
+    for(const k of totalFields)group.totals[k]+=BigInt(row[k]);
+  }
+  return [...groups.entries()].sort(([a],[b])=>a.localeCompare(b)).map(([currency,{accounts,totals}])=>({
+    currency,accounts,...Object.fromEntries(totalFields.map(k=>[k,totals[k].toString()])) as Record<typeof totalFields[number],string>}));
+}
+export async function closeoutOversight(tx:Prisma.TransactionClient,context:PlatformAuthorizationContext,input:ReadInput){
+  const {rows:candidates,asOf}=await portfolioEvidence(tx,context,{...input,mode:"oversight",view:"all"});
+  // Bound expensive independent evidence recalculation. A failed account fails
+  // the whole page, rather than silently omitting it from the totals.
+  const pageSize=5;
+  const selected=candidates.slice((input.page-1)*pageSize,input.page*pageSize);
+  const current:CloseoutSnapshot[]=[];
+  const rows=[];
+  for(const candidate of selected){
+    const {snapshot,latest}=await closeoutPreview(tx,context,{connectionId:input.connectionId,customerAccountId:candidate.customerAccountId,month:input.month});
+    current.push(snapshot);
+    rows.push({...candidate,state:closeoutOversightState(latest,snapshot),currentReadiness:snapshot.readiness,
+      currentEvidenceDigest:snapshot.evidenceDigest,recordedEvidenceDigest:latest?.evidenceDigest??null,blockers:snapshot.blockers,
+      caseOversight:snapshot.caseOversight,statementRecordedAt:snapshot.statement?.recordedAt??null});
+  }
+  const summary={checked:rows.length,currentAccepted:rows.filter(r=>r.state==="CURRENT_ACCEPTED_LOCAL").length,
+    attention:rows.filter(r=>r.state!=="CURRENT_ACCEPTED_LOCAL").length,changedEvidence:rows.filter(r=>r.state.startsWith("EVIDENCE_CHANGED")).length,
+    held:rows.filter(r=>r.currentReadiness==="HELD").length,notPrepared:rows.filter(r=>!r.closeoutId).length,
+    awaitingDecision:rows.filter(r=>r.closeoutId&&!r.decision).length};
+  const totals=oversightCurrencyTotals(current);
+  const report={connectionId:input.connectionId,month:input.month,asOf:asOf.toISOString(),total:candidates.length,page:input.page,pageSize,
+    summary,rows,totals,providerVerified:false as const,periodLocked:false as const,ledgerMutation:false as const};
+  return {...report,evidenceDigest:hash(report)};
+}
+export type CloseoutOversight=Awaited<ReturnType<typeof closeoutOversight>>;
+export function closeoutOversightCsv(r:CloseoutOversight){
+  return [["Current local closeout oversight — observed page only"],["Connection",r.connectionId,"UTC month",r.month,"Observed UTC",r.asOf,
+    "Page",r.page,"Page size",r.pageSize,"Total candidates",r.total,"Evidence SHA-256",r.evidenceDigest],
+    ["Provider verified",false,"Period locked",false,"Ledger mutation",false],["Page metric","Count"],...Object.entries(r.summary),
+    ["Customer ID","Customer code","Customer","Recorded closeout","Recorded revision","Recorded decision","Recorded evidence SHA-256","Current state","Current readiness",
+      "Current evidence SHA-256","Current blockers","Overdue cases","Urgent cases","Reassignment required","Statement observed UTC"],
+    ...r.rows.map(c=>[c.customerAccountId,c.customerCode,c.displayName,c.closeoutId,c.sequence,c.decision,c.recordedEvidenceDigest,c.state,c.currentReadiness,
+      c.currentEvidenceDigest,c.blockers.map(b=>b.code+":"+b.count).join("; "),c.caseOversight?.overdue,c.caseOversight?.urgent,c.caseOversight?.reassignmentRequired,c.statementRecordedAt]),
+    ["Current local currency totals — this page only; different pages may have different observation times"],
+    ["Currency","Accounts",...totalFields],...r.totals.map(c=>[c.currency,c.accounts,...totalFields.map(k=>c[k])])];
+}
 
 export function closeoutPacketCsv(snapshot:CloseoutSnapshot,record?:CloseoutRecord){
   return [

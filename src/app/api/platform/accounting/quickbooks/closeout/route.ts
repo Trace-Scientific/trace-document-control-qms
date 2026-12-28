@@ -7,7 +7,7 @@ import { ReconciliationExportLimitExceeded } from "@/lib/billing/client-reconcil
 import { authenticatePlatformRequest } from "@/lib/platform/authenticated-request";
 import { requirePlatformAuthorization } from "@/lib/platform/authorization";
 import { LocalReconciliationNotFound } from "@/lib/platform/quickbooks-local-reconciliation";
-import { closeoutHistory,closeoutMutation,closeoutPacketCsv,closeoutPortfolio,closeoutPortfolioCsv,closeoutPreview,closeoutRead,
+import { closeoutHistory,closeoutMutation,closeoutPacketCsv,closeoutOversight,closeoutOversightCsv,closeoutPortfolio,closeoutPortfolioCsv,closeoutPreview,closeoutRead,
   decideCloseout,prepareCloseout,readCloseoutRecord } from "@/lib/platform/quickbooks-period-closeout";
 import { respondSubscriptionError } from "@/lib/platform/subscription-api";
 import { writePlatformAudit } from "@/lib/platform/subscriptions";
@@ -30,11 +30,22 @@ export async function GET(request:NextRequest){
     const query=request.nextUrl.searchParams;
     if([...query.keys()].some(key=>query.getAll(key).length!==1))return failure("Invalid closeout filters",400);
     const input=closeoutRead.parse(Object.fromEntries(query));
-    if((input.mode==="portfolio"&&!!input.customerAccountId)||(input.mode!=="portfolio"&&!input.customerAccountId)||
+    const register=input.mode==="portfolio"||input.mode==="oversight";
+    if((register&&!!input.customerAccountId)||(!register&&!input.customerAccountId)||
       ((input.mode==="record")!==!!input.closeoutId)||(input.mode!=="portfolio"&&query.has("view"))||
       ((input.mode==="preview"||input.mode==="record")&&query.has("page"))||(input.mode==="history"&&input.format)||
-      (input.format&&query.has("page")))return failure("Invalid closeout scope or filters",400);
+      (input.format&&input.mode!=="oversight"&&query.has("page")))return failure("Invalid closeout scope or filters",400);
     return await db.$transaction(async tx=>{
+      if(input.mode==="oversight"){
+        const report=await closeoutOversight(tx,context,input);
+        if(!input.format)return NextResponse.json({data:report},{headers});
+        const res=financialDownload("trace-qms-sandbox-closeout-oversight-page.csv",closeoutOversightCsv(report));
+        const sha256=createHash("sha256").update(new Uint8Array(await res.clone().arrayBuffer())).digest("hex");
+        await writePlatformAudit(tx,context,"accounting.period.closeout.oversight.exported","CommercialAccountingConnection",input.connectionId,
+          "Export current local closeout oversight page",{connectionId:input.connectionId,month:input.month,page:report.page,rowCount:report.rows.length,
+            totalCandidates:report.total,evidenceDigest:report.evidenceDigest,sha256,providerVerified:false,periodLocked:false,ledgerMutation:false});
+        return res;
+      }
       if(input.mode==="portfolio"){
         const report=await closeoutPortfolio(tx,context,input);
         if(!input.format)return NextResponse.json({data:report},{headers});

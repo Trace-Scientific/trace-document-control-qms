@@ -22,7 +22,7 @@ export async function GET(request:NextRequest){
       const res=financialDownload("trace-qms-accounting-financial-controls.csv",financialControlsCsv(report));
       const sha256=createHash("sha256").update(new Uint8Array(await res.clone().arrayBuffer())).digest("hex");
       await writePlatformAudit(tx,context,"accounting.financial.controls.exported","CommercialAccountingConnection",input.connectionId,"Export financial controls",
-        {connectionId:input.connectionId,customerAccountId:input.customerAccountId??null,view:input.view,rowCount:report.total,evidenceDigest:report.evidenceDigest,sha256,providerVerified:false,ledgerMutation:false,executionEnabled:false});
+        {connectionId:input.connectionId,customerAccountId:input.customerAccountId??null,view:input.view,ownerMembershipId:input.ownerMembershipId??null,rowCount:report.total,evidenceDigest:report.evidenceDigest,sha256,providerVerified:false,ledgerMutation:false,executionEnabled:false});
       return res;
     },{isolationLevel:"RepeatableRead",timeout:25000});
   }catch(e){
