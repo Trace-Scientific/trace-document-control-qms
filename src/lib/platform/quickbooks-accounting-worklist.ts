@@ -14,7 +14,7 @@ type Input = z.infer<typeof accountingWorklistInput>;
 type Raw = {
   kind: "STATEMENT_EXCEPTION" | "CUSTOMER_EXPORT", customerAccountId: string; customerCode: string;
   comparisonId: string | null; ordinal: number | null; sourceLabel: string | null; jobId: string | null;
-  invoiceId: string | null; invoiceNumber: string | null; flags: string[];
+  invoiceId: string | null; invoiceNumber: string | null; flags: string[]; reviewId: string | null;
   state: string; observedAt: Date; dueAt: Date | null; overdue: boolean;
 };
 
@@ -32,7 +32,7 @@ export async function readAccountingWorklist(tx: Prisma.TransactionClient, conte
     WITH exceptions AS (
       SELECT 'STATEMENT_EXCEPTION' AS kind,s."customerAccountId",a."accountCode" AS "customerCode",s."id" AS "comparisonId",
         (r.item->>'ordinal')::integer AS ordinal,s."sourceLabel",NULL::uuid AS "jobId",
-        (r.item->>'invoiceId')::uuid AS "invoiceId",r.item->>'invoiceNumber' AS "invoiceNumber",r.item->'flags' AS flags,
+        (r.item->>'invoiceId')::uuid AS "invoiceId",r.item->>'invoiceNumber' AS "invoiceNumber",r.item->'flags' AS flags,rv."id" AS "reviewId",
         CASE rv."action" WHEN 'OBSERVE' THEN 'OBSERVED' WHEN 'FOLLOW_UP' THEN 'FOLLOW_UP'
           WHEN 'PROPOSE_PLAN' THEN 'PLAN_PROPOSED' WHEN 'APPROVE_PLAN' THEN 'PLAN_APPROVED'
           WHEN 'RETURN_PLAN' THEN 'PLAN_RETURNED' WHEN 'WITHDRAW_PLAN' THEN 'PLAN_WITHDRAWN' ELSE 'OPEN' END AS state,
@@ -40,7 +40,7 @@ export async function readAccountingWorklist(tx: Prisma.TransactionClient, conte
       FROM "CommercialAccountingStatementComparison" s JOIN "CustomerAccount" a ON a."id"=s."customerAccountId"
       CROSS JOIN LATERAL jsonb_array_elements(s."result"->'rows') r(item)
       LEFT JOIN LATERAL (
-        SELECT "action","dueAt" FROM "CommercialAccountingStatementReview"
+        SELECT "id","action","dueAt" FROM "CommercialAccountingStatementReview"
         WHERE "comparisonId"=s."id" AND "rowOrdinal"=(r.item->>'ordinal')::integer ORDER BY "sequence" DESC LIMIT 1
       ) rv ON true
       WHERE s."connectionId"=${c}::uuid AND jsonb_array_length(r.item->'flags')>0
@@ -52,7 +52,7 @@ export async function readAccountingWorklist(tx: Prisma.TransactionClient, conte
           CASE WHEN j."status" IN ('FAILED','REVIEW_REQUIRED') THEN 'CUSTOMER_EXPORT_NEEDS_REVIEW' END,
           CASE WHEN j."status"='PROCESSING' AND j."leaseExpiresAt"<=CURRENT_TIMESTAMP THEN 'CUSTOMER_EXPORT_LEASE_EXPIRED' END,
           CASE WHEN j."status"='SUCCEEDED' AND m."customerAccountId" IS NULL THEN 'CUSTOMER_EXPORT_SUCCESS_WITHOUT_MAPPING' END
-        ],NULL)),j."status",j."updatedAt",
+        ],NULL)),NULL::uuid,j."status",j."updatedAt",
         CASE WHEN j."status"='PROCESSING' THEN j."leaseExpiresAt" END,
         COALESCE(j."status"='PROCESSING' AND j."leaseExpiresAt"<=CURRENT_TIMESTAMP,false)
       FROM "CommercialAccountingSyncJob" j JOIN "CustomerAccount" a ON a."id"::text=j."sourceKey"

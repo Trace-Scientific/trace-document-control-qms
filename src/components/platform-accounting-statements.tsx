@@ -141,7 +141,7 @@ function StatementImport({ scope, onBusy, onCancel, onRecorded }: { scope: Scope
   }
   return <section aria-label="Prepare statement evidence">
     <h5>Prepare normalized statement</h5>
-    <p>Use the supplied template, not an arbitrary QuickBooks export. Enter integer cents and one row per invoice, payment allocation or applied credit. Leave invoice_reference blank only for invoice rows. Do not include production, banking or personal information.</p>
+    <p>Use the supplied template, not an arbitrary QuickBooks export. Enter integer cents and one row per invoice, payment allocation or applied credit. Leave invoice_reference blank only for invoice rows. A header-only file is accepted only when you explicitly confirm a complete empty sandbox inventory. Do not include production, banking or personal information.</p>
     <button type="button" disabled={busy||!!pending} onClick={()=>downloadCommercialCsvFile("sandbox-statement-template.csv",new Blob([template+"\r\n"],{type:"text/csv"}))}>Download CSV template</button>
     <label>Normalized CSV file <input type="file" accept=".csv,text/csv" disabled={busy||!!pending} onChange={event=>void loadFile(event.target.files?.[0])}/></label>
     <label>CSV content <textarea rows={8} maxLength={512000} value={csv} disabled={busy||!!pending} onChange={event=>{setCsv(event.target.value);setPreview(null);}}/></label>
@@ -158,7 +158,7 @@ function StatementImport({ scope, onBusy, onCancel, onRecorded }: { scope: Scope
       <Totals totals={preview.totals}/>
       {preview.rows.slice((previewPage-1)*50,previewPage*50).map(row=><EvidenceRow key={row.ordinal} row={row}/>)}
       <button type="button" disabled={previewPage===1} onClick={()=>setPreviewPage(n=>n-1)}>Previous preview rows</button>
-      <span> Page {previewPage} of {Math.ceil(preview.rowCount/50)} </span>
+      <span> Page {previewPage} of {Math.max(1,Math.ceil(preview.rowCount/50))} </span>
       <button type="button" disabled={previewPage*50>=preview.rowCount} onClick={()=>setPreviewPage(n=>n+1)}>Next preview rows</button>
       <form onSubmit={event=>{event.preventDefault();void record();}}>
         <label>Statement label <input maxLength={120} required disabled={busy||!!pending} value={sourceLabel} onChange={event=>setSourceLabel(event.target.value)}/></label>

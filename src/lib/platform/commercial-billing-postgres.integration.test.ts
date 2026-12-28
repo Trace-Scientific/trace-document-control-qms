@@ -6,6 +6,8 @@ import { GET as readLocalAccounting, POST as recordLocalAccounting } from "@/app
 import type { ReconciliationReport } from "./quickbooks-local-reconciliation";
 import { GET as listAccountingStatements, POST as mutateAccountingStatements } from "@/app/api/platform/accounting/quickbooks/statements/route";
 import type { StatementPreview, StatementDetail } from "./quickbooks-statement-comparison";
+import { GET as getPeriodCloseout, POST as postPeriodCloseout } from "@/app/api/platform/accounting/quickbooks/closeout/route";
+import type { CloseoutPreview, CloseoutRecord } from "./quickbooks-period-closeout";
 import { GET as readAccountingWorklist } from "@/app/api/platform/accounting/quickbooks/worklist/route";
 import type { AccountingEvent, AccountingEventCursor } from "./quickbooks-audit-events";
 import { registerQuickBooksSandboxConnection } from "./quickbooks-credentials";
@@ -1921,6 +1923,121 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(await data(await read(account.customerAccountId),200)).toMatchObject({rows:[{currentCount:2,contractId:null,
       baseCents:null,renewalAction:"Overlapping current contracts — review"}]});
 
+  });
+
+  it("prepares month-close evidence, revalidates freshness, independently reviews held and ready revisions and audits portfolio totals", async()=>{
+    const first=await customer(), empty=await customer(), other=await customer();
+    const invoice=await service.createDraftInvoice(reviewer,{subscriptionId:first.subscriptionId,periodStartsAt:month(-2),reason});
+    await service.transitionInvoice(reviewer,{invoiceId:invoice.id,action:"ISSUE",expectedStatus:"DRAFT",dueAt:new Date(Date.now()+864000000),reason});
+    const receivedAt=new Date(month(-1).getTime()+86400000);
+    const payment=await service.recordInvoicePayment(reviewer,{invoiceId:invoice.id,amountCents:1500,method:"ACH",receivedAt,reference:"PRIVATE-CLOSEOUT-RECEIPT",reason});
+    const sandbox=randomUUID(), second=randomUUID(), production=randomUUID();
+    for(const [connection,environment] of [[sandbox,"SANDBOX"],[second,"SANDBOX"],[production,"PRODUCTION"]]){
+      await db.$executeRaw`INSERT INTO "CommercialAccountingConnection" ("id","provider","environment","realmId")
+        VALUES (${connection}::uuid,'QUICKBOOKS_ONLINE',${environment},${randomUUID()})`;
+    }
+    for(const [connection,account] of [[sandbox,first.customerAccountId],[sandbox,empty.customerAccountId],[second,other.customerAccountId]])
+      await db.$executeRaw`INSERT INTO "CommercialAccountingCustomerMap" ("connectionId","customerAccountId","externalCustomerId")
+        VALUES (${connection}::uuid,${account}::uuid,${randomUUID()})`;
+    const preparer=await platformActor("closeout-preparer",["platform.subscription.read","platform.subscription.manage"]);
+    const independent=await platformActor("closeout-independent",["platform.subscription.read","platform.subscription.manage"]);
+    for(const actor of [preparer,independent]){
+      const roleId=randomUUID();
+      await db.$executeRaw`INSERT INTO "PlatformRole" ("id","name","updatedAt") VALUES (${roleId}::uuid,${roleId},CURRENT_TIMESTAMP)`;
+      await db.$executeRaw`INSERT INTO "PlatformMembershipRole" ("membershipId","roleId") VALUES (${actor.platformMembershipId}::uuid,${roleId}::uuid)`;
+      for(const permission of actor.grants)await db.$executeRaw`INSERT INTO "PlatformRolePermission" ("roleId","permissionId")
+        SELECT ${roleId}::uuid,"id" FROM "PlatformPermission" WHERE "key"=${permission}`;
+    }
+    const scope={connectionId:sandbox,customerAccountId:first.customerAccountId,month:month(-1).toISOString().slice(0,7)};
+    const base="/api/platform/accounting/quickbooks/closeout";
+    const get=(mode="preview",extra="",actor="viewer",overrides:Partial<typeof scope>={})=>getPeriodCloseout(req(base+"?"+new URLSearchParams({...scope,...overrides,mode})+extra,actor));
+    const post=(body:object,actor="closeout-preparer",originOverride=origin)=>postPeriodCloseout(req(base,actor,{...scope,...body},"POST",originOverride));
+    const preview=()=>get().then(res=>data<CloseoutPreview>(res,200));
+    expect((await get("preview","","viewer",{connectionId:production})).status).toBe(404);
+    expect((await get("preview","","customer-viewer")).status).toBe(403);
+    expect((await get("preview","","viewer",{month:month(0).toISOString().slice(0,7)})).status).toBe(409);
+    const held=await preview();
+    expect(held.snapshot).toMatchObject({readiness:"HELD",providerVerified:false,periodLocked:false,ledgerEventCount:2,
+      currencies:[{currency:"USD",openingCents:"0",paymentCents:"-1500",closingCents:"-1500",laterChangeCents:"50000",currentBalanceCents:"48500",differenceCents:"0",lateRecordedCount:"1"}]});
+    expect(held.snapshot.blockers.map(b=>b.code)).toEqual(expect.arrayContaining(["LOCAL_ACCOUNTING_MAPPING_FLAGS","COMPLETE_STATEMENT_REQUIRED"]));
+    expect(held.snapshot.warnings).toContainEqual({code:"LATE_RECORDED_PERIOD_EVENTS_INCLUDED",count:1});
+    const prepare=(p:CloseoutPreview)=>({action:"PREPARE",expectedSequence:p.latest?.sequence??0,evidenceDigest:p.snapshot.evidenceDigest,submissionKey:randomUUID(),reason:"Prepare local test closeout",confirmed:true});
+    const heldInput=prepare(held);
+    expect((await post(heldInput,"viewer")).status).toBe(403);
+    expect((await post(heldInput,"closeout-preparer","https://wrong.example.test")).status).toBe(403);
+    const h=await data<{id:string}>(await post(heldInput),200);
+    expect(await data(await post(heldInput),200)).toEqual(h);
+    const heldDecision={action:"DECIDE",closeoutId:h.id,evidenceDigest:held.snapshot.evidenceDigest,decision:"ACKNOWLEDGE_HELD",reason:"Follow up missing statement and mapping",submissionKey:randomUUID(),confirmed:true};
+    expect((await post(heldDecision)).status).toBe(409);
+    expect((await post({...heldDecision,decision:"ACCEPT_LOCAL_READY"},"closeout-independent")).status).toBe(409);
+    expect(await data(await post(heldDecision,"closeout-independent"),200)).toMatchObject({id:expect.any(String)});
+    await db.$executeRaw`INSERT INTO "CommercialAccountingInvoiceMap" ("connectionId","invoiceId","externalInvoiceId")
+      VALUES (${sandbox}::uuid,${invoice.id}::uuid,'PRIVATE-CLOSEOUT-I')`;
+    await db.$executeRaw`INSERT INTO "CommercialAccountingPaymentMap" ("connectionId","paymentId","externalPaymentId","externalInvoiceId")
+      VALUES (${sandbox}::uuid,${payment.id}::uuid,'PRIVATE-CLOSEOUT-P','PRIVATE-CLOSEOUT-I')`;
+    const header="kind,external_reference,invoice_reference,currency,amount_cents";
+    const csv=[header,"INVOICE,PRIVATE-CLOSEOUT-I,,USD,50000","PAYMENT,PRIVATE-CLOSEOUT-P,PRIVATE-CLOSEOUT-I,USD,1500"].join("\n");
+    async function recordStatement(csvText:string,customerAccountId=first.customerAccountId){
+      const statementPath="/api/platform/accounting/quickbooks/statements";
+      const input={connectionId:sandbox,customerAccountId,action:"PREVIEW",coverage:"COMPLETE_MAPPED_CUSTOMER",csv:csvText,sandboxConfirmed:true};
+      const p=await data<StatementPreview>(await mutateAccountingStatements(req(statementPath,"closeout-preparer",input)),200);
+      expect(p.exceptionCount).toBe(0);
+      expect(p.mappingDigest).toMatch(/^[a-f0-9]{64}$/);
+      return data<{id:string}>(await mutateAccountingStatements(req(statementPath,"closeout-preparer",{...input,action:"RECORD",sourceLabel:"Synthetic closeout inventory",
+        expectedDigest:p.comparisonDigest,submissionKey:randomUUID(),reason:"Complete manually attested local inventory"})),200);
+    }
+    const statement=await recordStatement(csv);
+    const ready=await preview();
+    expect(ready).toMatchObject({state:"EVIDENCE_CHANGED",snapshot:{readiness:"READY",statement:{id:statement.id,mappingDigest:ready.snapshot.mappingDigest},blockers:[]}});
+    const secondInput=prepare(ready);
+    const r2=await data<{id:string}>(await post(secondInput),200);
+    expect((await post({...secondInput,submissionKey:randomUUID()})).status).toBe(409);
+    const accept={action:"DECIDE",closeoutId:r2.id,evidenceDigest:ready.snapshot.evidenceDigest,decision:"ACCEPT_LOCAL_READY",reason:"Independent local review",submissionKey:randomUUID(),confirmed:true};
+    expect((await post(accept)).status).toBe(409);
+    const credit=await service.recordInvoiceCredit(reviewer,{invoiceId:invoice.id,amountCents:400,reference:"PRIVATE-CLOSEOUT-CREDIT",reason});
+    const stale=await preview();
+    expect(stale).toMatchObject({state:"EVIDENCE_CHANGED",snapshot:{readiness:"HELD"}});
+    expect(stale.snapshot.blockers).toContainEqual({code:"LOCAL_ACCOUNTING_MAPPING_FLAGS",count:1});
+    expect((await post(accept,"closeout-independent")).status).toBe(409);
+    expect(await data(await post({...accept,decision:"RETURN_FOR_FOLLOWUP"},"closeout-independent"),200)).toMatchObject({id:expect.any(String)});
+    await db.$executeRaw`INSERT INTO "CommercialAccountingCreditMap" ("connectionId","creditId","externalCreditMemoId")
+      VALUES (${sandbox}::uuid,${credit.id}::uuid,'PRIVATE-CLOSEOUT-C')`;
+    const mappedStale=await preview();
+    expect(mappedStale.snapshot.blockers).toContainEqual({code:"STATEMENT_MAPPING_EVIDENCE_STALE",count:1});
+    await recordStatement(csv+"\nCREDIT,PRIVATE-CLOSEOUT-C,PRIVATE-CLOSEOUT-I,USD,400");
+    const fresh=await preview();
+    expect(fresh.snapshot).toMatchObject({readiness:"READY",blockers:[],providerVerified:false,periodLocked:false});
+    const thirdInput=prepare(fresh);
+    const r3=await data<{id:string}>(await post(thirdInput),200);
+    const approval={...accept,closeoutId:r3.id,evidenceDigest:fresh.snapshot.evidenceDigest,submissionKey:randomUUID()};
+    await expect(db.$executeRaw`INSERT INTO "CommercialAccountingPeriodCloseoutDecision" ("closeoutId","submissionKey","evidenceDigest","decision","reason","actorIdentityId","actorMembershipId")
+      VALUES (${r3.id}::uuid,${randomUUID()}::uuid,${fresh.snapshot.evidenceDigest},'ACCEPT_LOCAL_READY','Self approval',${preparer.platformIdentityId}::uuid,${preparer.platformMembershipId}::uuid)`).rejects.toThrow();
+    const approved=await data<{id:string}>(await post(approval,"closeout-independent"),200);
+    expect(await data(await post(approval,"closeout-independent"),200)).toEqual(approved);
+    const accepted=await preview();
+    expect(accepted).toMatchObject({state:"ACCEPT_LOCAL_READY",latest:{id:r3.id,sequence:3,decision:{id:approved.id,actorIdentityId:independent.platformIdentityId}}});
+    expect((await post(prepare(accepted))).status).toBe(409);
+    expect(await data(await get("history"),200)).toMatchObject({rows:[{sequence:3},{sequence:2},{sequence:1}]});
+    const original=await data<CloseoutRecord>(await get("record","&closeoutId="+h.id),200);
+    expect(original.snapshot.readiness).toBe("HELD");expect(original.snapshot.evidenceDigest).toBe(held.snapshot.evidenceDigest);
+    expect((await get("record","&closeoutId="+h.id,"viewer",{customerAccountId:other.customerAccountId})).status).toBe(404);
+    expect((await get("record","&closeoutId="+h.id,"viewer",{connectionId:second})).status).toBe(404);
+    await expect(db.$executeRaw`UPDATE "CommercialAccountingPeriodCloseout" SET "reason"='mutated' WHERE "id"=${h.id}::uuid`).rejects.toThrow();
+    await expect(db.$executeRaw`DELETE FROM "CommercialAccountingPeriodCloseoutDecision" WHERE "id"=${approved.id}::uuid`).rejects.toThrow();
+    // An explicitly empty complete inventory is legitimate and never fabricates transactions.
+    await recordStatement(header,empty.customerAccountId);
+    const emptyPreview=await data<CloseoutPreview>(await get("preview","","viewer",{customerAccountId:empty.customerAccountId}),200);
+    expect(emptyPreview.snapshot).toMatchObject({readiness:"READY",ledgerEventCount:0,currencies:[],statement:{sourceCount:0},warnings:[{code:"NO_PERIOD_MOVEMENT",count:1}]});
+    const portfolio=(extra="")=>getPeriodCloseout(req(base+"?"+new URLSearchParams({connectionId:sandbox,month:scope.month,mode:"portfolio"})+extra,"viewer"));
+    const report=await data(await portfolio(),200);
+    expect(report).toMatchObject({total:2,reviewed:1,notPrepared:1,recordedAccounts:1,recordedTotals:[{currency:"USD",accounts:1,closingCents:"-1500",currentBalanceCents:"48100"}]});
+    expect(JSON.stringify(report)).not.toContain(other.customerAccountId);
+    const download=await get("record","&closeoutId="+r3.id+"&format=csv");
+    expect(download.status).toBe(200);const packet=await download.text();
+    expect(packet).not.toContain("PRIVATE-CLOSEOUT");expect(packet).toContain("ACCEPT_LOCAL_READY");
+    expect(await db.$queryRaw`SELECT "metadata" FROM "PlatformAuditEvent" WHERE "entityId"=${r3.id}::uuid AND "action"='accounting.period.closeout.evidence.exported'`)
+      .toEqual([{metadata:expect.objectContaining({sha256:createHash("sha256").update(packet).digest("hex"),evidenceDigest:fresh.snapshot.evidenceDigest,periodLocked:false,providerVerified:false})}]);
+    const csvResponse=await portfolio("&format=csv");expect(csvResponse.status).toBe(200);expect(await csvResponse.text()).toContain("Recorded snapshot totals only");
   });
 
   it("records scoped statement evidence, detects unmatched allocations, audits exports and requires independent correction-plan decisions", async()=>{

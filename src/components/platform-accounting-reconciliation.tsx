@@ -6,6 +6,7 @@ import { downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
 import { formatReceivablesAmount } from "@/lib/platform/receivables-aging";
 import { submitWorkspaceChange } from "@/lib/workspace-submission";
 import { AccountingStatementDisclosure } from "./platform-accounting-statements";
+import { AccountingCloseoutDisclosure } from "./platform-accounting-closeout";
 
 type Customer = { id: string; accountCode: string; displayName: string };
 type History = Awaited<ReturnType<typeof readReconciliationHistory>>;
@@ -228,6 +229,7 @@ export function CustomerAccountingReconciliation({ customerAccountId, canManage,
       {selected && connections?.some(connection => connection.id === selected) && <div key={selected + ":" + customerAccountId}>
         <PlatformAccountingReconciliation connectionId={selected} customers={[]} customerAccountId={customerAccountId} canManage={canManage} onOpenInvoice={onOpenInvoice} />
         <AccountingStatementDisclosure connectionId={selected} customers={[]} customerAccountId={customerAccountId} canManage={canManage} onOpenInvoice={onOpenInvoice} />
+        <AccountingCloseoutDisclosure connectionId={selected} customerAccountId={customerAccountId} canManage={canManage} onOpenInvoice={onOpenInvoice} />
       </div>}
     </div>}
   </details>;

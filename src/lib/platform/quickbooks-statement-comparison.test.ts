@@ -35,6 +35,13 @@ describe("manual accounting sandbox statement comparison",()=>{
     expect(comparison[0].referenceDigest).not.toBe(compareStatementRows(source,mapped,"PROVIDED_ROWS",a,c)[0].referenceDigest);
     expect(financialCsv(comparison.map(r=>[r.sourceLine,r.flags.join(";"),r.referenceDigest]))).not.toContain("PRIVATE-");
   });
+  it("allows an explicitly complete empty inventory and reports all absent active mappings",()=>{
+    expect(()=>parseStatementCsv(statementTemplate)).toThrow();
+    expect(parseStatementCsv(statementTemplate,true)).toEqual([]);
+    const rows=compareStatementRows([], [local()], "COMPLETE_MAPPED_CUSTOMER",c,a);
+    expect(rows).toMatchObject([{sourceLine:null,flags:["ACTIVE_MAPPED_RECORD_ABSENT_FROM_PROVIDED_SNAPSHOT"]}]);
+    expect(compareStatementRows([],[],"COMPLETE_MAPPED_CUSTOMER",c,a)).toEqual([]);
+  });
   it("flags missing active mapped records only on an explicitly complete comparison, never missing inactive records",()=>{
     const rows=parseStatementCsv(csv("INVOICE,PRIVATE-I1,,USD,10000"));
     const mapped=[local(),local({externalReference:"PRIVATE-I2"}),local({externalReference:"PRIVATE-I3",status:"VOIDED"}),

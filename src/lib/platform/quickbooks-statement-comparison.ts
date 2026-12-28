@@ -55,7 +55,7 @@ function requireManage(context: PlatformAuthorizationContext) { requireRead(cont
 const key = (row: { kind: Kind; externalReference: string; invoiceReference: string | null }) =>
   JSON.stringify([row.kind, row.externalReference, row.kind === "PAYMENT" ? row.invoiceReference : null]);
 
-export function parseStatementCsv(csv: string): SourceRow[] {
+export function parseStatementCsv(csv: string, allowEmpty = false): SourceRow[] {
   const lines = csv.replace(/^\uFEFF/u, "").trimEnd().split(/\r?\n/u);
   const decode = (value: string) => {
     const trimmed = value.trim();
@@ -63,8 +63,8 @@ export function parseStatementCsv(csv: string): SourceRow[] {
   };
   // Normalized template: references and currency codes contain no commas, quotes or newlines.
   // Quoting plain fields is accepted; arbitrary QuickBooks CSV export formats are not.
-  if (lines[0]?.split(",").map(decode).join(",") !== statementTemplate || lines.length < 2 || lines.length > maxSourceRows + 1)
-    throw new SubscriptionValidationError("Use the normalized statement CSV header and 1–2,000 data rows.");
+  if (lines[0]?.split(",").map(decode).join(",") !== statementTemplate || (!allowEmpty && lines.length < 2) || lines.length > maxSourceRows + 1)
+    throw new SubscriptionValidationError("Use the normalized statement CSV header and 1–2,000 data rows; header-only is allowed for complete coverage.");
   const seen = new Set<string>();
   return lines.slice(1).map((line, i) => {
     const cells = line.split(",").map(decode);
@@ -167,17 +167,27 @@ async function readLocalMappings(tx: Prisma.TransactionClient, c: string, custom
   return local;
 }
 
+// Separate local evidence digest allows later closeout readiness to compare current mappings
+// without retaining the source file or reconstructing its external references.
+export async function readStatementMappingEvidence(tx: Prisma.TransactionClient, connectionId: string, customerAccountId: string) {
+  const customer = await tx.$queryRaw<{ externalCustomerId: string; createdAt: Date }[]>`
+    SELECT "externalCustomerId","createdAt" FROM "CommercialAccountingCustomerMap"
+    WHERE "connectionId"=${connectionId}::uuid AND "customerAccountId"=${customerAccountId}::uuid`;
+  const local = await readLocalMappings(tx, connectionId, customerAccountId);
+  return { local, customerMapped: customer.length === 1, mappingDigest: hash([connectionId, customerAccountId, customer, local]) };
+}
+
 export async function previewStatement(tx: Prisma.TransactionClient, context: PlatformAuthorizationContext, input: CompareInput) {
   requireManage(context);
-  const source = parseStatementCsv(input.csv);
+  const source = parseStatementCsv(input.csv, input.coverage === "COMPLETE_MAPPED_CUSTOMER");
   await requireSandbox(tx, input.connectionId, input.customerAccountId, true);
-  const local = await readLocalMappings(tx, input.connectionId, input.customerAccountId);
+  const { local, mappingDigest } = await readStatementMappingEvidence(tx, input.connectionId, input.customerAccountId);
   const sourceDigest = hash(source);
   const rows = compareStatementRows(source, local, input.coverage, input.connectionId, input.customerAccountId);
-  const comparisonDigest = hash([input.connectionId, input.customerAccountId, input.coverage, sourceDigest, hash(local), rows]);
+  const comparisonDigest = hash([input.connectionId, input.customerAccountId, input.coverage, sourceDigest, mappingDigest, rows]);
   const [{ asOf }] = await tx.$queryRaw<{ asOf: Date }[]>`SELECT CURRENT_TIMESTAMP AS "asOf"`;
   return { connectionId: input.connectionId, customerAccountId: input.customerAccountId, coverage: input.coverage,
-    sourceDigest, comparisonDigest, sourceCount: source.length, rowCount: rows.length, exceptionCount: rows.filter(r => r.flags.length).length,
+    sourceDigest, comparisonDigest, mappingDigest, sourceCount: source.length, rowCount: rows.length, exceptionCount: rows.filter(r => r.flags.length).length,
     providerVerified: false as const, asOf: asOf.toISOString(), rows, totals: statementTotals(rows) };
 }
 export type StatementPreview = Awaited<ReturnType<typeof previewStatement>>;
@@ -185,10 +195,10 @@ export type StatementPreview = Awaited<ReturnType<typeof previewStatement>>;
 type ComparisonHeader = { id: string; connectionId: string; customerAccountId: string; sourceLabel: string; reason: string; coverage: Coverage;
   sourceDigest: string; comparisonDigest: string; sourceCount: number; rowCount: number; exceptionCount: number;
   actorIdentityId: string; actorMembershipId: string; recordedAt: Date };
-type StoredComparison = ComparisonHeader & { result: { rows: StatementRow[]; totals: ReturnType<typeof statementTotals> } };
+type StoredComparison = ComparisonHeader & { result: { rows: StatementRow[]; totals: ReturnType<typeof statementTotals>; mappingDigest?: string } };
 export async function recordStatement(tx: Prisma.TransactionClient, context: PlatformAuthorizationContext, input: RecordInput) {
   requireManage(context);
-  const sourceDigest = hash(parseStatementCsv(input.csv));
+  const sourceDigest = hash(parseStatementCsv(input.csv, input.coverage === "COMPLETE_MAPPED_CUSTOMER"));
   await requireSandbox(tx, input.connectionId, input.customerAccountId, false);
   const previous = await tx.$queryRaw<ComparisonHeader[]>`
     SELECT "id","connectionId","customerAccountId","sourceLabel","reason","coverage","sourceDigest","comparisonDigest","actorIdentityId","actorMembershipId"
@@ -208,7 +218,7 @@ export async function recordStatement(tx: Prisma.TransactionClient, context: Pla
       "sourceCount","rowCount","exceptionCount","result","actorIdentityId","actorMembershipId")
     VALUES (${input.connectionId}::uuid,${input.customerAccountId}::uuid,${input.submissionKey}::uuid,${input.sourceLabel},${input.reason},${input.coverage},
       ${preview.sourceDigest},${preview.comparisonDigest},${preview.sourceCount},${preview.rowCount},${preview.exceptionCount},
-      ${JSON.stringify({ rows: preview.rows, totals: preview.totals })}::jsonb,${context.platformIdentityId}::uuid,${context.platformMembershipId}::uuid)
+      ${JSON.stringify({ rows: preview.rows, totals: preview.totals, mappingDigest: preview.mappingDigest })}::jsonb,${context.platformIdentityId}::uuid,${context.platformMembershipId}::uuid)
     ON CONFLICT DO NOTHING RETURNING "id"`;
   if (!saved.length) throw new SubscriptionConflictError("Statement submission changed; refresh register");
   await writePlatformAudit(tx, context, "accounting.statement.comparison.recorded", "CommercialAccountingStatementComparison", saved[0].id, input.reason,
@@ -309,7 +319,7 @@ export async function readStatementComparison(tx: Prisma.TransactionClient, cont
       ...statementReviewState(review, asOf) };
   });
   const filtered = rows.filter(r => input.view === "all" || (r.flags.length > 0 && (input.view === "exceptions" || r.latest?.dueAt)));
-  return { header, totals: result.totals, asOf: asOf.toISOString(), providerVerified: false as const, total: filtered.length, page: input.page, pageSize: 50,
+  return { header, totals: result.totals, mappingDigest: result.mappingDigest ?? null, asOf: asOf.toISOString(), providerVerified: false as const, total: filtered.length, page: input.page, pageSize: 50,
     overdue: rows.filter(r => r.flags.length && r.overdue).length, pendingPlans: rows.filter(r => r.state === "PLAN_PROPOSED").length,
     rows: input.format ? filtered : filtered.slice((input.page - 1)*50, input.page*50) };
 }
