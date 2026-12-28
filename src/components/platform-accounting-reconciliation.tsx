@@ -4,8 +4,9 @@ import { useEffect, useRef, useState } from "react";
 import type { ReconciliationReport, readReconciliationHistory } from "@/lib/platform/quickbooks-local-reconciliation";
 import { downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
 import { formatReceivablesAmount } from "@/lib/platform/receivables-aging";
-import { submitWorkspaceChange } from "@/lib/workspace-submission";
+import { AccountingSubmissionRecovery,useRecoverableAccountingSubmission,type AccountingSubmissionInput } from "./recoverable-accounting-submission";
 import { AccountingStatementDisclosure } from "./platform-accounting-statements";
+import { selectAccountingSandbox,type AccountingArea,type AccountingFollowup } from "@/lib/platform/accounting-workspace-navigation";
 import { AccountingCloseoutDisclosure } from "./platform-accounting-closeout";
 
 type Customer = { id: string; accountCode: string; displayName: string };
@@ -29,8 +30,9 @@ const flagLabels: Record<string, string> = {
   INVOICE_EXPORT_NEEDS_REVIEW: "Invoice export requires review",
 };
 
-export function PlatformAccountingReconciliation({ connectionId, customers, customerAccountId, canManage, onOpenInvoice }: {
+export function PlatformAccountingReconciliation({ connectionId, customers, customerAccountId, canManage, onOpenInvoice,active,version,onChanged,onBlocked }: {
   connectionId: string; customers: Customer[]; customerAccountId?: string; canManage: boolean; onOpenInvoice: OpenInvoice;
+  active:boolean;version:number;onChanged:()=>void;onBlocked:(blocked:boolean)=>void;
 }) {
   const [customer, setCustomer] = useState(customerAccountId ?? "");
   const [currency, setCurrency] = useState("");
@@ -42,14 +44,16 @@ export function PlatformAccountingReconciliation({ connectionId, customers, cust
   const [error, setError] = useState("");
   const [downloading, setDownloading] = useState(false);
   const [reviewId, setReviewId] = useState("");
+  const reviewAnchor=useRef<HTMLDivElement>(null);
+  useEffect(()=>{if(reviewId)reviewAnchor.current?.focus();},[reviewId]);
   const base = new URLSearchParams({ connectionId, view, ...(customer ? { customerAccountId: customer } : {}), ...(currency ? { currency } : {}) }).toString();
   const query = base + "&page=" + page;
-  const key = query + ":" + revision;
+  const key = query + ":" + revision + ":" + version;
   const validCurrency = currency === "" || currency.length === 3;
   const current = validCurrency && loaded === key ? report : null;
   function refresh() { setRevision(n => n + 1); }
   useEffect(() => {
-    if (!validCurrency) return;
+    if (!validCurrency || !active) return;
     const controller = new AbortController();
     void (async () => {
       try {
@@ -62,7 +66,7 @@ export function PlatformAccountingReconciliation({ connectionId, customers, cust
       }
     })();
     return () => controller.abort();
-  }, [query, key, validCurrency]);
+  }, [query, key, validCurrency,active]);
   async function download() {
     setDownloading(true); setError("");
     try {
@@ -73,8 +77,7 @@ export function PlatformAccountingReconciliation({ connectionId, customers, cust
     finally { setDownloading(false); }
   }
 
-  return <section aria-label="Sandbox accounting reconciliation">
-    <h4>Local accounting reconciliation</h4>
+  return <section hidden={!active} aria-label="Sandbox accounting reconciliation">
     <p>Compare local invoice, payment and credit records with mappings in this sandbox company. These amounts are not QuickBooks balances; flags identify review opportunities, not confirmed accounting errors. No provider requests, transfers, or corrections are made.</p>
     {!customerAccountId && <label>Customer <select value={customer} disabled={downloading || !!reviewId} onChange={event => { setCustomer(event.target.value); setPage(1); }}>
       <option value="">All mapped or referenced customers</option>
@@ -89,6 +92,8 @@ export function PlatformAccountingReconciliation({ connectionId, customers, cust
     {error && loaded === key && <p role="alert">{error}</p>}
     {!validCurrency && <p role="status">Enter a three-letter currency code or clear the filter.</p>}
     {validCurrency && loaded !== key && <p role="status">Loading local comparison…</p>}
+    {reviewId&&<div ref={reviewAnchor} tabIndex={-1}><AccountingReviewEditor key={reviewId} connectionId={connectionId} invoiceId={reviewId} canManage={canManage}
+      onBlocked={onBlocked} onChanged={()=>{refresh();onChanged();}} onClose={()=>{setReviewId("");refresh();}}/></div>}
     {current && <>
       <p>Observed {dateTime(current.asOf)} · {current.candidateCount} scoped invoices · {current.attentionCount} flagged · {current.total} in this view</p>
       {current.totals.map(amount => <p key={amount.currency}><strong>{amount.currency}</strong> · {amount.invoices} invoices · issued total {formatReceivablesAmount(amount.invoiceCents)} · local balance {formatReceivablesAmount(amount.balanceCents)} · mapped/local net payments {formatReceivablesAmount(amount.mappedPaymentCents)} / {formatReceivablesAmount(amount.paymentCents)} · mapped/local net credits {formatReceivablesAmount(amount.mappedCreditCents)} / {formatReceivablesAmount(amount.creditCents)}</p>)}
@@ -102,8 +107,6 @@ export function PlatformAccountingReconciliation({ connectionId, customers, cust
         <p>Review: {row.reviewState.replaceAll("_", " ").toLowerCase()}{row.latestReview?.followUpAt && " · Follow-up: " + dateTime(row.latestReview.followUpAt)}</p>
         <button type="button" disabled={!!reviewId} onClick={event => onOpenInvoice(row.id, event.currentTarget, refresh)}>Open invoice ledger</button>
         {reviewId !== row.id && <button type="button" disabled={!!reviewId || downloading} onClick={() => setReviewId(row.id)}>Review history and follow-up</button>}
-        {reviewId === row.id && <AccountingReviewEditor key={row.id} connectionId={connectionId} invoiceId={row.id} canManage={canManage}
-          onClose={() => { setReviewId(""); refresh(); }} />}
       </article>)}
       <div>
         <button type="button" disabled={page === 1 || !!reviewId || downloading} onClick={() => setPage(n => n - 1)}>Previous</button>
@@ -114,14 +117,14 @@ export function PlatformAccountingReconciliation({ connectionId, customers, cust
   </section>;
 }
 
-function AccountingReviewEditor({ connectionId, invoiceId, canManage, onClose }: {
-  connectionId: string; invoiceId: string; canManage: boolean; onClose: () => void;
+function AccountingReviewEditor({ connectionId, invoiceId, canManage, onClose,onBlocked,onChanged }: {
+  connectionId: string; invoiceId: string; canManage: boolean; onClose: () => void;onBlocked:(blocked:boolean)=>void;onChanged:()=>void;
 }) {
   const [history, setHistory] = useState<History | null>(null);
   const [notice, setNotice] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [blocked, setBlocked] = useState(false);
-  const inFlight = useRef(false);
+  const submission=useRecoverableAccountingSubmission(endpoint,"Local review not recorded");
+  const busy=submission.busy,blocked=!!submission.pending;
+  useEffect(()=>{onBlocked(busy||blocked);return()=>onBlocked(false);},[busy,blocked,onBlocked]);
   const [reload, setReload] = useState(0);
   const [before, setBefore] = useState<number | null>(null);
   const [disposition, setDisposition] = useState<"OBSERVED" | "FOLLOW_UP">("FOLLOW_UP");
@@ -135,7 +138,7 @@ function AccountingReviewEditor({ connectionId, invoiceId, canManage, onClose }:
         const response = await fetch(endpoint + "?" + query, { cache: "no-store", signal: controller.signal });
         const body = await response.json();
         if (!response.ok) throw new Error(body.error ?? "History unavailable");
-        if (!controller.signal.aborted) { setHistory(body.data); setBlocked(false); }
+        if (!controller.signal.aborted) { setHistory(body.data); }
       } catch (error) {
         if (!controller.signal.aborted) { setHistory(null); setNotice(error instanceof Error ? error.message : "History unavailable"); }
       }
@@ -143,26 +146,29 @@ function AccountingReviewEditor({ connectionId, invoiceId, canManage, onClose }:
     return () => controller.abort();
   }, [query, reload]);
   async function save() {
-    if (!history || !canManage || inFlight.current || blocked || before) return;
-    inFlight.current = true;
-    setBusy(true); setNotice("");
-    try {
-      const result = await submitWorkspaceChange(endpoint, {
-        connectionId, invoiceId, snapshotHash: history.row.snapshotHash, expectedSequence: history.row.latestReview?.sequence ?? 0,
-        submissionKey: crypto.randomUUID(), disposition, followUpAt: disposition === "FOLLOW_UP" ? new Date(followUpAt).toISOString() : null, reason,
-      }, "Local review not recorded");
-      if (result.status === "saved") { setNotice("Local review recorded. No mapping, job, or ledger changed."); setReason(""); setFollowUpAt(""); }
-      else setNotice(result.status === "rejected" ? result.message : "Review not confirmed. Refresh history before trying again.");
-      setBlocked(true); setHistory(null);
-      if (result.status !== "unconfirmed") setReload(n => n + 1);
-    } catch { setNotice("Enter a valid follow-up date and time."); }
-    finally { inFlight.current = false; setBusy(false); }
+    if (!history || !canManage || busy || blocked || before) return;
+    let deadline:string|null=null;
+    try{if(disposition==="FOLLOW_UP")deadline=new Date(followUpAt).toISOString();}catch{setNotice("Enter a valid follow-up date and time.");return;}
+    await recordSubmission({connectionId,invoiceId,snapshotHash:history.row.snapshotHash,expectedSequence:history.row.latestReview?.sequence??0,
+      submissionKey:crypto.randomUUID(),disposition,followUpAt:deadline,reason:reason.trim()});
+  }
+  async function recordSubmission(input:AccountingSubmissionInput,retry=false){
+    if(!canManage)return;
+    setNotice("");
+    const result=await submission.run(input,retry);
+    if(!result)return;
+    if(result.status==="saved"){setNotice("Local review recorded. No mapping, job, or ledger changed.");setReason("");setFollowUpAt("");onChanged();}
+    else if(result.status==="rejected")setNotice(result.message);
+    else setNotice("Review not confirmed; refreshing history.");
+    setHistory(null);setBefore(null);setReload(n=>n+1);
   }
   return <section aria-label="Local accounting review history">
     <p>Observations are attributable and append-only. They never clear a flag, certify provider settlement or authorize corrections.</p>
     <button type="button" disabled={busy} onClick={() => { setHistory(null); setBefore(null); setReload(n => n + 1); }}>Refresh review history</button>
-    <button type="button" disabled={busy} onClick={onClose}>Close review</button>
+    <button type="button" disabled={busy||blocked} onClick={onClose}>Close review</button>
     {notice && <p role="status">{notice}</p>}
+    {submission.pending&&<AccountingSubmissionRecovery busy={busy} disabled={!canManage}
+      onRetry={()=>void recordSubmission(submission.pending!,true)} onClear={()=>{submission.clear();setHistory(null);setReload(n=>n+1);}}/>}
     {!history && <p>Review history not loaded.</p>}
     {history && <>
       <p>Current comparison: {history.row.currency} {formatReceivablesAmount(history.row.balanceCents)} local balance · net payment {formatReceivablesAmount(history.row.paymentCents)} (mapped {formatReceivablesAmount(history.row.mappedPaymentCents)}) · net credit {formatReceivablesAmount(history.row.creditCents)} (mapped {formatReceivablesAmount(history.row.mappedCreditCents)})</p>
@@ -174,7 +180,7 @@ function AccountingReviewEditor({ connectionId, invoiceId, canManage, onClose }:
       </div>)}
       {before && <button type="button" disabled={busy} onClick={() => { setHistory(null); setBefore(null); }}>Latest reviews</button>}
       {history.nextBefore && <button type="button" disabled={busy} onClick={() => { setHistory(null); setBefore(history.nextBefore); }}>Older reviews</button>}
-      {canManage && !before && <form onSubmit={event => { event.preventDefault(); void save(); }}>
+      {canManage && !before && !blocked && <form onSubmit={event => { event.preventDefault(); void save(); }}>
         <label>Disposition <select disabled={busy || blocked} value={disposition} onChange={event => setDisposition(event.target.value as typeof disposition)}>
           <option value="FOLLOW_UP">Needs manual follow-up</option><option value="OBSERVED">Observation recorded</option>
         </select></label>
@@ -186,21 +192,57 @@ function AccountingReviewEditor({ connectionId, invoiceId, canManage, onClose }:
   </section>;
 }
 
-export function AccountingReconciliationDisclosure(props: Parameters<typeof PlatformAccountingReconciliation>[0]) {
-  const [opened, setOpened] = useState(false);
-  return <details className="workspace-disclosure" onToggle={event => { if (event.currentTarget.open) setOpened(true); }}>
-    <summary>Accounting reconciliation and follow-up</summary>
-    <div className="workspace-disclosure-content">{opened && <PlatformAccountingReconciliation {...props} />}</div>
-  </details>;
+const areaNames:Record<AccountingArea,string>={reconciliation:"Invoice reconciliation",exceptions:"Exceptions and cases",statements:"Statement comparisons",closeout:"Monthly closeout"};
+export function AccountingWorkspace({connectionId,customers,customerAccountId,canManage,onOpenInvoice,ledgerRevision=0,embedded=false,onBlocked}:{
+  connectionId:string;customers:Customer[];customerAccountId?:string;canManage:boolean;onOpenInvoice:OpenInvoice;ledgerRevision?:number;embedded?:boolean;onBlocked?:(blocked:boolean)=>void;
+}){
+  const [opened,setOpened]=useState(embedded),[area,setArea]=useState<AccountingArea>("reconciliation");
+  const [visited,setVisited]=useState<AccountingArea[]>(["reconciliation"]);
+  const [followupCustomer,setFollowupCustomer]=useState("");
+  const [localVersion,setLocalVersion]=useState(0);
+  const [invoiceBlocked,setInvoiceBlocked]=useState(false),[statementBlocked,setStatementBlocked]=useState(false),[closeoutBlocked,setCloseoutBlocked]=useState(false);
+  const blocked=invoiceBlocked||statementBlocked||closeoutBlocked,version=ledgerRevision+localVersion;
+  useEffect(()=>{onBlocked?.(blocked);return()=>onBlocked?.(false);},[blocked,onBlocked]);
+  const scopedCustomer=customerAccountId||followupCustomer||undefined;
+  const heading=useRef<HTMLHeadingElement>(null);
+  const focusNext=useRef(false);
+  function visit(next:AccountingArea,focus=false){
+    if(blocked)return;focusNext.current=focus;setArea(next);setVisited(v=>v.includes(next)?v:[...v,next]);
+  }
+  useEffect(()=>{if(focusNext.current){focusNext.current=false;heading.current?.focus();}},[area,scopedCustomer]);
+  function followup(id:string,next:AccountingFollowup){
+    if(blocked||customerAccountId&&id!==customerAccountId)return;
+    if(!customerAccountId)setFollowupCustomer(id);
+    visit(next,true);
+  }
+  function changed(){setLocalVersion(n=>n+1);}
+  const content=opened&&<div className="workspace-disclosure-content">
+      <div role="group" aria-label="Accounting workspace views">
+        {(Object.keys(areaNames) as AccountingArea[]).map(a=><button type="button" key={a} aria-pressed={area===a} disabled={blocked&&area!==a} onClick={()=>visit(a)}>{areaNames[a]}</button>)}
+      </div>
+      <h4 ref={heading} tabIndex={-1}>{areaNames[area]}</h4>
+      {blocked&&<p role="status">Finish or recover the current review before changing accounting workspaces.</p>}
+      {followupCustomer&&!customerAccountId&&area!=="closeout"&&<p>Following up customer {customers.find(c=>c.id===followupCustomer)?.accountCode??followupCustomer}. <button type="button" disabled={blocked} onClick={()=>setFollowupCustomer("")}>Return to all customers</button></p>}
+      {visited.includes("reconciliation")&&<PlatformAccountingReconciliation key={connectionId+":"+(scopedCustomer??"all")} connectionId={connectionId} customers={customers} customerAccountId={scopedCustomer}
+        canManage={canManage} onOpenInvoice={onOpenInvoice} active={area==="reconciliation"} version={version} onBlocked={setInvoiceBlocked} onChanged={changed}/>}
+      {(visited.includes("exceptions")||visited.includes("statements"))&&<AccountingStatementDisclosure key={connectionId+":"+(scopedCustomer??"all")} connectionId={connectionId} customers={customers}
+        customerAccountId={scopedCustomer} canManage={canManage} onOpenInvoice={onOpenInvoice} active={area==="exceptions"||area==="statements"}
+        mode={area==="statements"?"statements":"exceptions"} onModeChange={next=>visit(next,true)} version={version} onBlocked={setStatementBlocked} onChanged={changed}/>}
+      {visited.includes("closeout")&&<AccountingCloseoutDisclosure connectionId={connectionId} customerAccountId={customerAccountId} canManage={canManage} onOpenInvoice={onOpenInvoice}
+        active={area==="closeout"} version={version} onFollowup={followup} onBlocked={setCloseoutBlocked}/>}
+    </div>;
+  return embedded?<section aria-label="Accounting reconciliation and closeout">{content}</section>:<details className="workspace-disclosure" onToggle={event=>{if(event.currentTarget.open)setOpened(true);}}>
+    <summary>Accounting reconciliation and closeout</summary>{content}</details>;
 }
 
 // Focused customer workspace can select any registered sandbox without authorizing or reconnecting it.
-export function CustomerAccountingReconciliation({ customerAccountId, canManage, onOpenInvoice }: {
-  customerAccountId: string; canManage: boolean; onOpenInvoice: OpenInvoice;
+export function CustomerAccountingReconciliation({ customerAccountId, canManage, onOpenInvoice,ledgerRevision }: {
+  customerAccountId: string; canManage: boolean; onOpenInvoice: OpenInvoice;ledgerRevision:number;
 }) {
   const [opened, setOpened] = useState(false);
   const [connections, setConnections] = useState<{ id: string; realmId: string }[] | null>(null);
   const [selected, setSelected] = useState("");
+  const [blocked,setBlocked]=useState(false),[loading,setLoading]=useState(false);
   const [error, setError] = useState("");
   const [refresh, setRefresh] = useState(0);
   useEffect(() => {
@@ -211,25 +253,23 @@ export function CustomerAccountingReconciliation({ customerAccountId, canManage,
         const response = await fetch("/api/platform/accounting/quickbooks/connections", { cache: "no-store", signal: controller.signal });
         const body = await response.json();
         if (!response.ok || !Array.isArray(body.data)) throw new Error("Sandbox connections unavailable");
-        if (!controller.signal.aborted) { setConnections(body.data.filter((row: {environment: string}) => row.environment === "SANDBOX")); setError(""); }
-      } catch { if (!controller.signal.aborted) setError("Sandbox connections unavailable"); }
+        if (!controller.signal.aborted) { const sandbox=body.data.filter((row: {environment: string}) => row.environment === "SANDBOX") as {id:string;realmId:string}[]; setConnections(sandbox);setSelected(previous=>selectAccountingSandbox(previous,sandbox));setError(""); }
+      } catch { if (!controller.signal.aborted) setError("Sandbox connections unavailable"); } finally { if(!controller.signal.aborted)setLoading(false); }
     })();
     return () => controller.abort();
   }, [opened, refresh]);
-  return <details className="workspace-disclosure" onToggle={event => { if (event.currentTarget.open) setOpened(true); }}>
+  return <details className="workspace-disclosure" onToggle={event => { if (event.currentTarget.open&&!opened) {setLoading(true);setOpened(true);} }}>
     <summary>Customer accounting reconciliation</summary>
     {opened && <div className="workspace-disclosure-content">
-      <button type="button" onClick={() => { setConnections(null); setSelected(""); setRefresh(n => n + 1); }}>Refresh sandbox companies</button>
+      <button type="button" disabled={blocked||loading} onClick={() => { setLoading(true);setRefresh(n => n + 1); }}>Refresh sandbox companies</button>
       {error && <p role="alert">{error}</p>}
-      {connections && <label>Sandbox company <select value={selected} onChange={event => setSelected(event.target.value)}>
+      {connections && <label>Sandbox company <select value={selected} disabled={blocked||loading} onChange={event => setSelected(event.target.value)}>
         <option value="">Select a sandbox company</option>
         {connections.map(connection => <option key={connection.id} value={connection.id}>Company {connection.realmId}</option>)}
       </select></label>}
       {connections?.length === 0 && <p>No sandbox companies registered.</p>}
       {selected && connections?.some(connection => connection.id === selected) && <div key={selected + ":" + customerAccountId}>
-        <PlatformAccountingReconciliation connectionId={selected} customers={[]} customerAccountId={customerAccountId} canManage={canManage} onOpenInvoice={onOpenInvoice} />
-        <AccountingStatementDisclosure connectionId={selected} customers={[]} customerAccountId={customerAccountId} canManage={canManage} onOpenInvoice={onOpenInvoice} />
-        <AccountingCloseoutDisclosure connectionId={selected} customerAccountId={customerAccountId} canManage={canManage} onOpenInvoice={onOpenInvoice} />
+        <AccountingWorkspace connectionId={selected} customers={[]} customerAccountId={customerAccountId} canManage={canManage&&!loading} onOpenInvoice={onOpenInvoice} ledgerRevision={ledgerRevision} embedded onBlocked={setBlocked}/>
       </div>}
     </div>}
   </details>;

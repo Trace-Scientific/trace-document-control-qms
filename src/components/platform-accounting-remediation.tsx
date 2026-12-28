@@ -31,7 +31,7 @@ function PacketSummary({snapshot:s}:{snapshot:RemediationSnapshot}){
     <p>Evidence SHA-256: <code>{s.evidenceDigest}</code></p>
   </div>;
 }
-export function AccountingRemediationPanel({scope,disabled,canPrepare,version,onChanged}:{scope:CaseScope;disabled:boolean;canPrepare:boolean;version:number;onChanged:()=>void}){
+export function AccountingRemediationPanel({scope,disabled,canPrepare,version,onChanged,onBlocked}:{scope:CaseScope;disabled:boolean;canPrepare:boolean;version:number;onChanged:()=>void;onBlocked:(blocked:boolean)=>void}){
   const [opened,setOpened]=useState(false),[method,setMethod]=useState(scope.sourceKind==="CUSTOMER_EXPORT"?"EXPORT_RECOVERY":"STATEMENT_RECHECK"),
     [preview,setPreview]=useState<RemediationPreview|null>(null),[history,setHistory]=useState<RemediationHistory|null>(null),[refresh,setRefresh]=useState(0),[page,setPage]=useState(1),
     [loaded,setLoaded]=useState(""),[reason,setReason]=useState(""),[reviewReason,setReviewReason]=useState(""),[confirmed,setConfirmed]=useState(false),
@@ -42,6 +42,7 @@ export function AccountingRemediationPanel({scope,disabled,canPrepare,version,on
   const evidenceKey=base+":"+version+":"+refresh+":"+method+":"+page;
   const freshPreview=previewKey===evidenceKey?preview:null;
   const pending=unconfirmed?.scope===base?unconfirmed:null;
+  useEffect(()=>{onBlocked(busy||!!pending);return()=>onBlocked(false);},[busy,pending,onBlocked]);
   useEffect(()=>{
     if(!opened)return;const ac=new AbortController();
     void load<RemediationHistory>(endpoint+"?"+base+"&mode=history&page="+page,ac.signal).then(d=>{if(!ac.signal.aborted){setHistory(d);setLoaded(key);}},
@@ -49,7 +50,7 @@ export function AccountingRemediationPanel({scope,disabled,canPrepare,version,on
     return()=>ac.abort();
   },[opened,base,key,page]);
   async function previewEvidence(){
-    setBusy(true);setPreview(null);setError("");setConfirmed(false);
+    if(busy||pending)return;setBusy(true);setPreview(null);setError("");setConfirmed(false);
     try{setPreview(await load<RemediationPreview>(endpoint+"?"+base+"&mode=preview&method="+method));setPreviewKey(evidenceKey);}
     catch(e){setError(e instanceof Error?e.message:"Preview unavailable");}finally{setBusy(false);}
   }
@@ -65,7 +66,7 @@ export function AccountingRemediationPanel({scope,disabled,canPrepare,version,on
     }else setMessage(result.message);
   }
   async function exportPacket(id:string){
-    setBusy(true);setError("");try{
+    if(busy)return;setBusy(true);setError("");try{
       const res=await fetch(endpoint+"?"+base+"&mode=record&packetId="+id+"&format=csv",{cache:"no-store"});
       if(!res.ok)throw new Error((await res.json()).error??"Remediation download unavailable");
       downloadCommercialCsvFile("trace-qms-accounting-remediation.csv",await res.blob());

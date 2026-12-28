@@ -33,7 +33,9 @@ export function AccountingCasePanel({scope,disabled,onChanged,onClose,initialAct
   const [action,setAction]=useState<CaseMutation["action"]>("ASSIGN"),[owner,setOwner]=useState(""),[priority,setPriority]=useState<CaseMutation["priority"]>("NORMAL"),[dueAt,setDueAt]=useState(initialDue),[reason,setReason]=useState("");
   const [busy,setBusy]=useState(false),[before,setBefore]=useState<number|null>(null),[loaded,setLoaded]=useState("");
   const [pending,setPending]=useState<CaseMutation|null>(null),inFlight=useRef(false);
-  useEffect(()=>{onBlocked(busy||!!pending);return()=>onBlocked(false);},[busy,pending,onBlocked]);
+  const [remediationBlocked,setRemediationBlocked]=useState(false),[correctionBlocked,setCorrectionBlocked]=useState(false);
+  const childBlocked=remediationBlocked||correctionBlocked;
+  useEffect(()=>{onBlocked(busy||!!pending||childBlocked);return()=>onBlocked(false);},[busy,pending,childBlocked,onBlocked]);
   const base=scopeQuery(scope),query=base+"&mode=detail"+(before?"&before="+before:""),key=query+":"+refresh,current=loaded===key?data:null;
   useEffect(()=>{
     const ac=new AbortController();
@@ -59,14 +61,14 @@ export function AccountingCasePanel({scope,disabled,onChanged,onClose,initialAct
   function reload(){setBefore(null);setRefresh(n=>n+1);}
   function childChanged(){setChildVersion(n=>n+1);onChanged();}
   async function submit(){
-    if(!current||!selected||busy||disabled||pending||inFlight.current)return;
+    if(!current||!selected||busy||disabled||pending||childBlocked||inFlight.current)return;
     const dt=action==="ACKNOWLEDGE"?null:new Date(dueAt);
     if(dt&&(!Number.isFinite(dt.getTime())||dt<=new Date())){setError("Choose a future follow-up time.");return;}
     await save({...scope,action,expectedSequence:latest?.sequence??0,sourceDigest:current.source.sourceDigest,
       submissionKey:crypto.randomUUID(),ownerIdentityId:selected.identityId,ownerMembershipId:selected.membershipId,priority:effectivePriority,dueAt:dt?.toISOString()??null,reason:reason.trim()});
   }
   async function save(input:CaseMutation){
-    if(disabled||inFlight.current)return;inFlight.current=true;
+    if(disabled||childBlocked||inFlight.current)return;inFlight.current=true;
     setBusy(true);setError("");setMessage("");
     try{
       const result=await submitWorkspaceChange(endpoint,input,"Case action not recorded");
@@ -80,8 +82,8 @@ export function AccountingCasePanel({scope,disabled,onChanged,onClose,initialAct
   }
 
   return <section className="workspace-disclosure-content">
-    <h4>Accounting case</h4><button type="button" disabled={busy||!!pending} onClick={onClose}>Close case panel</button>
-    <button type="button" disabled={busy} onClick={reload}>Refresh case evidence</button>
+    <h4>Accounting case</h4><button type="button" disabled={busy||!!pending||childBlocked} onClick={onClose}>Close case panel</button>
+    <button type="button" disabled={busy||childBlocked} onClick={reload}>Refresh case evidence</button>
     {error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}{!current&&loaded!==key&&<p>Loading case…</p>}
     {pending&&<section aria-label="Unconfirmed case action">
       <p>Unconfirmed {label(pending.action)} · original revision {pending.expectedSequence}. A refreshed history is not proof of submission failure.</p>
@@ -91,7 +93,7 @@ export function AccountingCasePanel({scope,disabled,onChanged,onClose,initialAct
     {current&&<>
       <p>{current.source.label}{scope.ordinal?" · Row "+scope.ordinal:""} · {label(current.source.state)} · {current.source.flags.map(label).join(" · ")||"No current source flag"}</p>
       {latest?<p>{label(latest.state)} · {current.owner?.name??latest.ownerIdentityId}{current.owner?.eligible===false?" · owner access inactive":""} · {label(latest.priority)} · due {date(latest.dueAt)}</p>:<p>Unassigned</p>}
-      {!disabled&&!before&&!pending&&(latest||current.source.active)&&<form onSubmit={e=>{e.preventDefault();void submit();}}>
+      {!disabled&&!before&&!pending&&!childBlocked&&(latest||current.source.active)&&<form onSubmit={e=>{e.preventDefault();void submit();}}>
         <label>Action <select value={action} disabled={busy} onChange={e=>{setAction(e.target.value as CaseMutation["action"]);setOwner("");if(e.target.value==="ESCALATE")setPriority(latest?.priority==="URGENT"?"URGENT":"HIGH");else setPriority(latest?.priority??"NORMAL");}}>{actions.map(a=><option key={a} value={a}>{label(a)}</option>)}</select></label>
         {choose&&<label>Accountable owner <select required disabled={busy} value={owner} onChange={e=>setOwner(e.target.value)}><option value="">Select active accounting owner</option>
           {owners.filter(o=>action!=="REASSIGN"||o.identityId!==latest?.ownerIdentityId||o.membershipId!==latest?.ownerMembershipId).map(o=><option key={ownerKey(o)} value={ownerKey(o)}>{o.name}</option>)}</select></label>}
@@ -104,9 +106,9 @@ export function AccountingCasePanel({scope,disabled,onChanged,onClose,initialAct
         <button type="submit" disabled={busy||!selected||!reason.trim()}>Record {label(action)}</button>
       </form>}
       <h5>Append-only case history</h5>{current.rows.map(r=><article key={r.id}><p>#{r.sequence} · {label(r.action)} · {label(r.priority)} · {date(r.recordedAt)}</p><p>{r.reason} · owner {r.ownerIdentityId} · actor {r.actorIdentityId} · due {date(r.dueAt)}</p></article>)}
-      {before&&<button type="button" onClick={()=>setBefore(null)}>Latest history</button>}{current.nextBefore&&<button type="button" onClick={()=>setBefore(current.nextBefore)}>Older history</button>}
-      {latest&&<AccountingRemediationPanel scope={scope} canPrepare={own&&latest.state==="OPEN"} disabled={disabled||busy||!!pending||!!before} version={refresh+childVersion} onChanged={childChanged}/>}
-      {scope.sourceKind==="STATEMENT_EXCEPTION"&&latest&&<AccountingCorrectionPanel scope={scope} canPrepare={own&&latest.state==="OPEN"&&current.source.reviewAction==="APPROVE_PLAN"} disabled={disabled||busy||!!pending||!!before} version={refresh+childVersion} onChanged={childChanged}/>}
+      {before&&<button type="button" disabled={busy||!!pending||childBlocked} onClick={()=>setBefore(null)}>Latest history</button>}{current.nextBefore&&<button type="button" disabled={busy||!!pending||childBlocked} onClick={()=>setBefore(current.nextBefore)}>Older history</button>}
+      {latest&&<AccountingRemediationPanel scope={scope} canPrepare={own&&latest.state==="OPEN"} disabled={disabled||busy||!!pending||!!before||correctionBlocked} version={refresh+childVersion} onChanged={childChanged} onBlocked={setRemediationBlocked}/>}
+      {scope.sourceKind==="STATEMENT_EXCEPTION"&&latest&&<AccountingCorrectionPanel scope={scope} canPrepare={own&&latest.state==="OPEN"&&current.source.reviewAction==="APPROVE_PLAN"} disabled={disabled||busy||!!pending||!!before||remediationBlocked} version={refresh+childVersion} onChanged={childChanged} onBlocked={setCorrectionBlocked}/>}
     </>}
   </section>;
 }
@@ -115,7 +117,7 @@ function Snapshot({s}:{s:CorrectionSnapshot}){
   return <><p>Current balance {money(s.beforeCents)} · Hypothetical balance {money(s.afterCents)} · Hypothetical change {money(s.deltaCents)}</p>
     {s.blockers.map(b=><p key={b}>{label(b)}</p>)}<p>Simulation only. Execution, ledger changes and provider requests are disabled.</p><p>Evidence SHA-256: <code>{s.evidenceDigest}</code></p></>;
 }
-function AccountingCorrectionPanel({scope,canPrepare,disabled,version,onChanged}:{scope:CaseScope;canPrepare:boolean;disabled:boolean;version:number;onChanged:()=>void}){
+function AccountingCorrectionPanel({scope,canPrepare,disabled,version,onChanged,onBlocked}:{scope:CaseScope;canPrepare:boolean;disabled:boolean;version:number;onChanged:()=>void;onBlocked:(blocked:boolean)=>void}){
   const [opened,setOpened]=useState(false),[method,setMethod]=useState("REVIEW_ONLY"),[snapshot,setSnapshot]=useState<CorrectionSnapshot|null>(null),[history,setHistory]=useState<RehearsalHistory|null>(null),
     [page,setPage]=useState(1),[refresh,setRefresh]=useState(0),[loaded,setLoaded]=useState(""),[reason,setReason]=useState(""),[reviewReason,setReviewReason]=useState(""),
     [error,setError]=useState(""),[message,setMessage]=useState(""),[busy,setBusy]=useState(false),[confirmed,setConfirmed]=useState(false);
@@ -126,13 +128,14 @@ function AccountingCorrectionPanel({scope,canPrepare,disabled,version,onChanged}
   const evidenceKey=base+":"+version+":"+refresh+":"+method+":"+page;
   const freshSnapshot=previewKey===evidenceKey?snapshot:null;
   const pending=unconfirmed?.scope===base?unconfirmed:null;
+  useEffect(()=>{onBlocked(busy||!!pending);return()=>onBlocked(false);},[busy,pending,onBlocked]);
   useEffect(()=>{
     if(!opened)return;const ac=new AbortController();
     void load<RehearsalHistory>(simulation+"?"+base+"&mode=history&page="+page,ac.signal).then(d=>{if(!ac.signal.aborted){setHistory(d);setLoaded(key);}},
       e=>{if(!ac.signal.aborted){setHistory(null);setLoaded(key);setError(e.message);}});
     return()=>ac.abort();
   },[opened,base,key,page]);
-  async function preview(){setBusy(true);setError("");setSnapshot(null);setConfirmed(false);try{setSnapshot(await load<CorrectionSnapshot>(simulation+"?"+base+"&mode=preview&strategy="+method));setPreviewKey(evidenceKey);}
+  async function preview(){if(disabled||busy||pending)return;setBusy(true);setError("");setSnapshot(null);setConfirmed(false);try{setSnapshot(await load<CorrectionSnapshot>(simulation+"?"+base+"&mode=preview&strategy="+method));setPreviewKey(evidenceKey);}
     catch(e){setError(e instanceof Error?e.message:"Preview unavailable");}finally{setBusy(false);}}
   async function submit(payload:object,retry=false){
     if(busy||disabled||retry&&!pending||!retry&&pending)return;
@@ -145,7 +148,7 @@ function AccountingCorrectionPanel({scope,canPrepare,disabled,version,onChanged}
       setUnconfirmed({scope:base,input});setMessage(result.status==="rejected"?"Identical request rejected: "+result.message+". The original outcome is not confirmed; review history.":"Save not confirmed. Review refreshed history before deciding whether to retry the identical request.");
     }else setMessage(result.message);
   }
-  async function exportRecord(id:string){setBusy(true);setError("");try{await download(simulation+"?"+base+"&mode=record&rehearsalId="+id+"&format=csv","trace-qms-accounting-correction-simulation.csv");}
+  async function exportRecord(id:string){if(busy)return;setBusy(true);setError("");try{await download(simulation+"?"+base+"&mode=record&rehearsalId="+id+"&format=csv","trace-qms-accounting-correction-simulation.csv");}
     catch(e){setError(e instanceof Error?e.message:"Download unavailable");}finally{setBusy(false);}}
   return <details className="workspace-disclosure" onToggle={e=>{if(e.currentTarget.open)setOpened(true);}}>
     <summary>Correction simulation and independent review</summary>

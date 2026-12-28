@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect,useRef,useState } from "react";
+import { useCallback,useEffect,useRef,useState } from "react";
 import type { CloseoutSnapshot,CloseoutPreview,CloseoutHistory,CloseoutPortfolio,CloseoutOversight,CloseoutRecord } from "@/lib/platform/quickbooks-period-closeout";
 import { formatReceivablesAmount } from "@/lib/platform/receivables-aging";
 import { downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
-import { submitWorkspaceChange } from "@/lib/workspace-submission";
+import { closeoutFollowupAreas,type AccountingFollowup } from "@/lib/platform/accounting-workspace-navigation";
+import { AccountingSubmissionRecovery,useRecoverableAccountingSubmission,type AccountingSubmissionInput } from "./recoverable-accounting-submission";
 
 const endpoint="/api/platform/accounting/quickbooks/closeout";
 type Scope={connectionId:string;customerAccountId:string;month:string};
@@ -47,19 +48,20 @@ const controlLabels:Record<string,string>={
 };
 function controlLabel(code:string){return controlLabels[code]??label(code);}
 
-export function AccountingCloseoutDisclosure({connectionId,customerAccountId,canManage,onOpenInvoice}:{
-  connectionId:string;customerAccountId?:string;canManage:boolean;onOpenInvoice:OpenInvoice;
+export function AccountingCloseoutDisclosure({connectionId,customerAccountId,canManage,onOpenInvoice,active,version,onFollowup,onBlocked}:{
+  connectionId:string;customerAccountId?:string;canManage:boolean;onOpenInvoice:OpenInvoice;active:boolean;version:number;
+  onFollowup:(customerId:string,area:AccountingFollowup)=>void;onBlocked:(blocked:boolean)=>void;
 }){
-  const [opened,setOpened]=useState(false);
   const [month,setMonth]=useState(lastCompletedMonth);
   const [registerMode,setRegisterMode]=useState<"portfolio"|"oversight">("portfolio");
   const [selected,setSelected]=useState(customerAccountId??"");
   const [busy,setBusy]=useState(false);
   const [revision,setRevision]=useState(0);
+  const evidenceVersion=revision+":"+version;
+  const changeBusy=useCallback((value:boolean)=>{setBusy(value);onBlocked(value);},[onBlocked]);
   const valid=/^20[0-9]{2}-(0[1-9]|1[0-2])$/.test(month)&&month<=lastCompletedMonth();
-  return <details className="workspace-disclosure" onToggle={event=>{if(event.currentTarget.open)setOpened(true);}}>
-    <summary>Monthly accounting closeout</summary>
-    {opened&&<div className="workspace-disclosure-content">
+  return <section hidden={!active} aria-label="Monthly accounting closeout">
+    <div className="workspace-disclosure-content">
       <p>Internal sandbox evidence and independent review only. Does not lock a period, authorize a transaction, certify a balance, or change QuickBooks.</p>
       <label>Completed UTC month <input type="month" min="2000-01" max={lastCompletedMonth()} value={month} disabled={busy}
         onChange={event=>{setMonth(event.target.value);if(!customerAccountId)setSelected("");}}/></label>
@@ -68,17 +70,17 @@ export function AccountingCloseoutDisclosure({connectionId,customerAccountId,can
         <label>Register <select value={registerMode} disabled={busy} onChange={event=>{setRegisterMode(event.target.value==="oversight"?"oversight":"portfolio");setSelected("");}}>
           <option value="portfolio">Recorded decisions and totals</option><option value="oversight">Current evidence and review status</option>
         </select></label>
-        {registerMode==="portfolio"?<CloseoutRegister key={connectionId+":"+month} connectionId={connectionId} month={month} revision={revision} disabled={busy}
-          onSelect={id=>setSelected(id)}/>:<CloseoutOversightRegister key={connectionId+":"+month} connectionId={connectionId} month={month} revision={revision} disabled={busy}
+        {registerMode==="portfolio"?<CloseoutRegister key={connectionId+":"+month} connectionId={connectionId} month={month} revision={evidenceVersion} active={active} disabled={busy}
+          onSelect={id=>setSelected(id)}/>:<CloseoutOversightRegister key={connectionId+":"+month} connectionId={connectionId} month={month} revision={evidenceVersion} active={active} disabled={busy}
           onSelect={id=>setSelected(id)}/>}
       </>}
       {valid&&selected&&<CloseoutCustomer key={connectionId+":"+selected+":"+month} scope={{connectionId,customerAccountId:selected,month}}
-        canManage={canManage} onOpenInvoice={onOpenInvoice} onBusy={setBusy} onChanged={()=>setRevision(n=>n+1)} onClose={customerAccountId?undefined:()=>setSelected("")}/>}
-    </div>}
-  </details>;
+        canManage={canManage} onOpenInvoice={onOpenInvoice} active={active} evidenceVersion={version} onFollowup={onFollowup} onBusy={changeBusy} onChanged={()=>setRevision(n=>n+1)} onClose={customerAccountId?undefined:()=>setSelected("")}/>}
+    </div>
+  </section>;
 }
-function CloseoutRegister({connectionId,month,revision,disabled,onSelect}:{
-  connectionId:string;month:string;revision:number;disabled:boolean;onSelect:(id:string)=>void;
+function CloseoutRegister({connectionId,month,revision,active,disabled,onSelect}:{
+  connectionId:string;month:string;revision:string;active:boolean;disabled:boolean;onSelect:(id:string)=>void;
 }){
   const [view,setView]=useState("all");
   const [page,setPage]=useState(1);
@@ -92,11 +94,12 @@ function CloseoutRegister({connectionId,month,revision,disabled,onSelect}:{
   const key=q+":"+revision+":"+refresh;
   const current=loaded===key?report:null;
   useEffect(()=>{
+    if(!active)return;
     const controller=new AbortController();
     void read<CloseoutPortfolio>(q,controller.signal).then(data=>{if(!controller.signal.aborted){setReport(data);setLoaded(key);setNotice("");}})
       .catch(e=>{if(!controller.signal.aborted){setReport(null);setLoaded(key);setNotice(e instanceof Error?e.message:"Register unavailable");}});
     return()=>controller.abort();
-  },[q,key]);
+  },[q,key,active]);
   async function exportRegister(){
     setDownloading(true);setNotice("");
     try{await download(base,"trace-qms-sandbox-closeout-register.csv");}catch(e){setNotice(e instanceof Error?e.message:"Export unavailable");}finally{setDownloading(false);}
@@ -138,18 +141,19 @@ const oversightLabels:Record<string,string>={
   EVIDENCE_CHANGED_REPREPARE:"Evidence changed; prepare a new revision",EVIDENCE_CHANGED_AWAITING_DECISION:"Evidence changed; return or withdraw pending packet",
   HELD_ACKNOWLEDGED:"Held and acknowledged; follow-up remains",REPREPARE_REQUIRED:"Returned or withdrawn; prepare a new revision",
 };
-function CloseoutOversightRegister({connectionId,month,revision,disabled,onSelect}:{
-  connectionId:string;month:string;revision:number;disabled:boolean;onSelect:(id:string)=>void;
+function CloseoutOversightRegister({connectionId,month,revision,active,disabled,onSelect}:{
+  connectionId:string;month:string;revision:string;active:boolean;disabled:boolean;onSelect:(id:string)=>void;
 }){
   const [page,setPage]=useState(1),[refresh,setRefresh]=useState(0),[report,setReport]=useState<CloseoutOversight|null>(null),
     [loaded,setLoaded]=useState(""),[error,setError]=useState(""),[downloading,setDownloading]=useState(false);
   const q=query({connectionId,month,mode:"oversight",page:String(page)}),key=q+":"+revision+":"+refresh,current=loaded===key?report:null;
   useEffect(()=>{
+    if(!active)return;
     const ac=new AbortController();
     void read<CloseoutOversight>(q,ac.signal).then(data=>{if(!ac.signal.aborted){setReport(data);setLoaded(key);setError("");}})
       .catch(e=>{if(!ac.signal.aborted){setReport(null);setLoaded(key);setError(e instanceof Error?e.message:"Current oversight unavailable");}});
     return()=>ac.abort();
-  },[q,key]);
+  },[q,key,active]);
   async function exportPage(){
     setDownloading(true);setError("");
     try{await download(q,"trace-qms-sandbox-closeout-oversight-page.csv");}
@@ -212,16 +216,19 @@ function EvidencePacket({snapshot,onOpenInvoice,refresh}:{
     <p>Evidence digest: <code>{snapshot.evidenceDigest}</code></p>
   </div>;
 }
-function CloseoutCustomer({scope,canManage,onOpenInvoice,onBusy,onChanged,onClose}:{
+function CloseoutCustomer({scope,canManage,onOpenInvoice,onBusy,onChanged,onClose,active,evidenceVersion,onFollowup}:{
   scope:Scope;canManage:boolean;onOpenInvoice:OpenInvoice;onBusy:(value:boolean)=>void;onChanged:()=>void;onClose?:()=>void;
+  active:boolean;evidenceVersion:number;onFollowup:(customerId:string,area:AccountingFollowup)=>void;
 }){
-  const [preview,setPreview]=useState<CloseoutPreview|null>(null);
+  const [previewData,setPreview]=useState<CloseoutPreview|null>(null);
+  const [previewLoaded,setPreviewLoaded]=useState("");
   const [history,setHistory]=useState<CloseoutHistory|null>(null);
   const [historyPage,setHistoryPage]=useState(1);
   const [selectedRecord,setSelectedRecord]=useState("");
   const [record,setRecord]=useState<CloseoutRecord|null>(null);
   const [refresh,setRefresh]=useState(0);
   const [busy,setBusy]=useState(false);
+  const submission=useRecoverableAccountingSubmission(endpoint,"Closeout action not recorded");
   const [notice,setNotice]=useState("");
   const [historyError,setHistoryError]=useState("");
   const [recordError,setRecordError]=useState("");
@@ -230,48 +237,56 @@ function CloseoutCustomer({scope,canManage,onOpenInvoice,onBusy,onChanged,onClos
   const [confirmed,setConfirmed]=useState(false);
   const inFlight=useRef(false);
   const q=query({...scope,mode:"preview"});
+  const previewKey=q+":"+refresh+":"+evidenceVersion,preview=previewLoaded===previewKey?previewData:null;
   const hq=query({...scope,mode:"history",page:String(historyPage)});
   const rq=selectedRecord?query({...scope,mode:"record",closeoutId:selectedRecord}):"";
   function reload(){setPreview(null);setHistory(null);setRefresh(n=>n+1);}
   useEffect(()=>{
+    if(!active)return;
     const controller=new AbortController();
     void read<CloseoutPreview>(q,controller.signal).then(data=>{
-      if(!controller.signal.aborted){setPreview(data);setChoice("");setConfirmed(false);}
+      if(!controller.signal.aborted){setPreview(data);setPreviewLoaded(previewKey);setChoice("");setConfirmed(false);}
     }).catch(e=>{if(!controller.signal.aborted){setNotice(e instanceof Error?e.message:"Closeout preview unavailable");setPreview(null);}});
     return()=>controller.abort();
-  },[q,refresh]);
+  },[q,previewKey,active]);
   useEffect(()=>{
+    if(!active)return;
     const controller=new AbortController();
     void read<CloseoutHistory>(hq,controller.signal).then(data=>{if(!controller.signal.aborted){setHistory(data);setHistoryError("");}})
       .catch(e=>{if(!controller.signal.aborted){setHistory(null);setHistoryError(e instanceof Error?e.message:"History unavailable");}});
     return()=>controller.abort();
-  },[hq,refresh]);
+  },[hq,refresh,active]);
   useEffect(()=>{
-    if(!rq)return;
+    if(!rq||!active)return;
     const controller=new AbortController();
     void read<CloseoutRecord>(rq,controller.signal).then(data=>{if(!controller.signal.aborted){setRecord(data);setRecordError("");}})
       .catch(e=>{if(!controller.signal.aborted){setRecord(null);setRecordError(e instanceof Error?e.message:"Recorded packet unavailable");}});
     return()=>controller.abort();
-  },[rq,refresh]);
+  },[rq,refresh,active]);
   const latest=preview?.latest;
   const pending=!!latest&&!latest.decision;
   const unchangedAccepted=latest?.decision?.decision==="ACCEPT_LOCAL_READY"&&preview?.state!=="EVIDENCE_CHANGED";
   const options=pending?(latest.actorIdentityId===preview?.actorIdentityId?["WITHDRAW"]:
     preview?.state==="EVIDENCE_CHANGED"?["RETURN_FOR_FOLLOWUP"]:latest.readiness==="READY"?["ACCEPT_LOCAL_READY","RETURN_FOR_FOLLOWUP"]:["ACKNOWLEDGE_HELD","RETURN_FOR_FOLLOWUP"]):[];
-  function start(){if(inFlight.current)return false;inFlight.current=true;setBusy(true);onBusy(true);setNotice("");return true;}
-  function end(){inFlight.current=false;setBusy(false);onBusy(false);}
+  function start(){if(inFlight.current||submission.busy)return false;inFlight.current=true;setBusy(true);onBusy(true);setNotice("");return true;}
+  function end(){inFlight.current=false;setBusy(false);onBusy(!!submission.pending);}
+  useEffect(()=>{onBusy(busy||submission.busy||!!submission.pending);return()=>onBusy(false);},[busy,submission.busy,submission.pending,onBusy]);
   async function save(){
-    if(!preview||!canManage||!reason.trim()||!confirmed||unchangedAccepted||(pending&&!options.includes(choice))||!start())return;
+    if(!preview||!canManage||!reason.trim()||!confirmed||unchangedAccepted||(pending&&!options.includes(choice))||submission.pending||busy)return;
     const common={...scope,submissionKey:crypto.randomUUID(),reason:reason.trim(),confirmed:true};
     const payload=pending?{...common,action:"DECIDE",closeoutId:latest!.id,decision:choice,evidenceDigest:latest!.evidenceDigest}:
       {...common,action:"PREPARE",expectedSequence:latest?.sequence??0,evidenceDigest:preview.snapshot.evidenceDigest};
-    try{
-      const result=await submitWorkspaceChange(endpoint,payload,"Closeout action not recorded");
-      if(result.status==="saved"){setNotice(pending?"Closeout review recorded. No accounting period was locked.":"Closeout evidence prepared for independent review.");setReason("");setHistoryPage(1);onChanged();reload();}
-      else if(result.status==="rejected"){setNotice(result.message);reload();}
-      else{setNotice("Recording not confirmed. Refresh the closeout preview and history before trying again.");setPreview(null);setHistory(null);}
-      setConfirmed(false);
-    }finally{end();}
+    await recordSubmission(payload);
+  }
+  async function recordSubmission(payload:AccountingSubmissionInput,retry=false){
+    if(!canManage||busy)return;
+    setNotice("");
+    const result=await submission.run(payload,retry);
+    if(!result)return;
+    if(result.status==="saved"){setNotice(payload.action==="DECIDE"?"Closeout review recorded. No accounting period was locked.":"Closeout evidence prepared for independent review.");setReason("");setHistoryPage(1);onChanged();}
+    else if(result.status==="rejected")setNotice(result.message);
+    else setNotice("Recording not confirmed. Current evidence and history are being refreshed.");
+    setConfirmed(false);reload();
   }
   async function exportPacket(recorded=false){
     if(!start())return;
@@ -280,24 +295,31 @@ function CloseoutCustomer({scope,canManage,onOpenInvoice,onBusy,onChanged,onClos
   }
   return <section aria-label="Customer monthly accounting closeout">
     <h4>Customer closeout · {preview?.snapshot.customerCode??scope.month}</h4>
-    <button type="button" disabled={busy} onClick={reload}>Refresh current evidence and history</button>
-    {onClose&&<button type="button" disabled={busy} onClick={onClose}>Close customer</button>}
-    <button type="button" disabled={!preview||busy} onClick={()=>void exportPacket()}>Download audited fresh evidence</button>
+    <button type="button" disabled={busy||submission.busy} onClick={reload}>Refresh current evidence and history</button>
+    {onClose&&<button type="button" disabled={busy||submission.busy||!!submission.pending} onClick={onClose}>Close customer</button>}
+    <button type="button" disabled={!preview||busy||submission.busy} onClick={()=>void exportPacket()}>Download audited fresh evidence</button>
     {notice&&<p role="status">{notice}</p>}
+    {submission.pending&&<AccountingSubmissionRecovery busy={submission.busy||busy} disabled={!canManage}
+      onRetry={()=>void recordSubmission(submission.pending!,true)} onClear={()=>{submission.clear();reload();}}/>}
     {preview&&<>
       <EvidencePacket key={preview.snapshot.evidenceDigest} snapshot={preview.snapshot} onOpenInvoice={onOpenInvoice} refresh={reload}/>
+      {closeoutFollowupAreas(preview.snapshot.blockers).length>0&&<div role="group" aria-label="Follow up closeout blockers">
+        {closeoutFollowupAreas(preview.snapshot.blockers).map(area=><button key={area} type="button" disabled={busy||submission.busy||!!submission.pending} onClick={()=>onFollowup(scope.customerAccountId,area)}>
+          {area==="reconciliation"?"Review invoice mapping and follow-up":area==="exceptions"?"Review accounting exceptions":"Review statement evidence"}
+        </button>)}
+      </div>}
       <h5>Latest recorded closeout</h5>
       <p>{label(preview.state)}{latest&&" · revision "+latest.sequence+" · "+time(latest.recordedAt)}</p>
       {preview.state==="EVIDENCE_CHANGED"&&<p>The prior snapshot remains historical. Return or withdraw an undecided proposal, then prepare a new revision.</p>}
       {latest&&<p>Prepared by {latest.actorIdentityId}: {latest.reason}{latest.decision&&" · Decision: "+label(latest.decision.decision)}</p>}
       {unchangedAccepted&&<p>Current evidence matches the previously accepted internal review. No new proposal is needed.</p>}
-      {canManage&&!unchangedAccepted&&<form onSubmit={event=>{event.preventDefault();void save();}}>
-        {pending&&<label>Review decision <select required value={choice} disabled={busy} onChange={event=>{setChoice(event.target.value);setConfirmed(false);}}>
+      {canManage&&!unchangedAccepted&&!submission.pending&&<form onSubmit={event=>{event.preventDefault();void save();}}>
+        {pending&&<label>Review decision <select required value={choice} disabled={busy||submission.busy} onChange={event=>{setChoice(event.target.value);setConfirmed(false);}}>
           <option value="">Select decision</option>{options.map(value=><option key={value} value={value}>{label(value)}</option>)}
         </select></label>}
-        <label>{pending?"Decision reason":"Preparation reason"} <textarea required maxLength={1000} disabled={busy} value={reason} onChange={event=>setReason(event.target.value)}/></label>
-        <label><input type="checkbox" disabled={busy} checked={confirmed} onChange={event=>setConfirmed(event.target.checked)}/> I confirm this is internal sandbox closeout evidence only, not authorization to change financial records or close a period.</label>
-        <button type="submit" disabled={busy||!reason.trim()||!confirmed||(pending&&!choice)}>{pending?"Record closeout decision":"Prepare immutable closeout evidence"}</button>
+        <label>{pending?"Decision reason":"Preparation reason"} <textarea required maxLength={1000} disabled={busy||submission.busy} value={reason} onChange={event=>setReason(event.target.value)}/></label>
+        <label><input type="checkbox" disabled={busy||submission.busy} checked={confirmed} onChange={event=>setConfirmed(event.target.checked)}/> I confirm this is internal sandbox closeout evidence only, not authorization to change financial records or close a period.</label>
+        <button type="submit" disabled={busy||submission.busy||!reason.trim()||!confirmed||(pending&&!choice)}>{pending?"Record closeout decision":"Prepare immutable closeout evidence"}</button>
       </form>}
     </>}
     <h5>Recorded evidence and independent review history</h5>

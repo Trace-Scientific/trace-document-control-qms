@@ -491,3 +491,34 @@ second expandable panel. Select Statement comparisons to prepare or inspect
 evidence; an exception's recorded-comparison action switches to that exact
 customer and comparison without a second customer selection. Switching
 between the two workspaces keeps the selected case and existing filters.
+
+### Unified accounting workspace and recoverable reviews (batch 25)
+
+A single sandbox accounting workspace replaces separate portfolio reconciliation,
+statement and closeout disclosures. The operator can switch between invoice
+reconciliation, source exceptions and assigned cases, statement comparisons,
+and monthly closeout without reopening a separate parent panel. In the customer
+workspace the only registered sandbox is selected automatically; with multiple
+sandboxes the operator selects one. Existing valid selection survives a
+connection refresh. The customer workspace has no second disclosure.
+
+Closeout blocker actions route to the relevant reconciliation, exceptions or
+statement view for the same customer. Multiple blockers with the same
+destination produce one follow-up action. Individual ledger variances retain
+their invoice-ledger links. Returning to monthly closeout preserves the selected
+month and customer; known local financial changes invalidate the relevant report
+and closeout preview rather than reusing it as current evidence.
+
+Local invoice reviews, statement-row reviews and closeout preparations/decisions
+now retain the exact original request after an uncertain outcome, including the
+submission key and evidence version. A rejected retry does not establish that
+the initial request failed. A successful result refreshes evidence; the operator
+may explicitly clear the temporary retry control and inspect history. Statement
+imports, case actions, remediation and correction simulations propagate
+in-flight and unconfirmed state to the accounting workspace, blocking navigation
+or scope changes inside that workspace until resolved. This is in-memory
+recovery only, not durable across reloads or navigation outside the accounting
+workspace. Unsaved drafts may be discarded when an operator explicitly changes
+scope. No server authorization, append-only evidence, separation of duties,
+correction execution, live payments, autopay or provider-write controls change.
+Interactive browser acceptance and the release audit remain deferred.

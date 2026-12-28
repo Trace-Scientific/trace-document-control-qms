@@ -12,14 +12,15 @@ const endpoint="/api/platform/accounting/quickbooks/worklist";
 const date=(value:Date|null)=>value?new Date(value).toLocaleString():"—";
 const label=(value:string)=>value.replaceAll("_"," ").toLowerCase();
 
-export function AccountingExceptionWorklist({connectionId,customerAccountId,disabled,canManage,onOpenComparison,active}:{
-  connectionId:string;customerAccountId?:string;disabled:boolean;canManage:boolean;active:boolean;
+export function AccountingExceptionWorklist({connectionId,customerAccountId,disabled,canManage,onOpenComparison,active,version,onBlocked,onChanged}:{
+  connectionId:string;customerAccountId?:string;disabled:boolean;canManage:boolean;active:boolean;version:number;onBlocked:(blocked:boolean)=>void;onChanged:()=>void;
   onOpenComparison:(customerId:string,comparisonId:string)=>void;
 }) {
   const [selectedCase,setSelectedCase]=useState<CaseScope|null>(null);
   const [caseIntent,setCaseIntent]=useState<AccountingCaseIntent|undefined>();
   const [queue,setQueue]=useState<"sources"|"assigned">("sources");
   const [caseBlocked,setCaseBlocked]=useState(false);
+  useEffect(()=>{onBlocked(caseBlocked);return()=>onBlocked(false);},[caseBlocked,onBlocked]);
   const caseAnchor=useRef<HTMLDivElement>(null);
   function openCase(s:CaseScope,intent?:AccountingCaseIntent){if(caseBlocked)return;setCaseIntent(intent);setSelectedCase(s);}
   useEffect(()=>{if(selectedCase)caseAnchor.current?.focus();},[selectedCase]);
@@ -33,7 +34,7 @@ export function AccountingExceptionWorklist({connectionId,customerAccountId,disa
   const [downloading,setDownloading]=useState(false);
   const base=new URLSearchParams({connectionId,view,kind,...(customerAccountId?{customerAccountId}:{})}).toString();
   const query=base+"&page="+page;
-  const key=query+":"+refresh;
+  const key=query+":"+refresh+":"+version;
   const current=loaded===key?report:null;
   useEffect(()=>{
     if(!active||queue!=="sources")return;
@@ -63,9 +64,9 @@ export function AccountingExceptionWorklist({connectionId,customerAccountId,disa
         <button type="button" aria-pressed={queue==="sources"} disabled={downloading} onClick={()=>setQueue("sources")}>Source exceptions and assignment</button>
         <button type="button" aria-pressed={queue==="assigned"} disabled={downloading} onClick={()=>setQueue("assigned")}>Assigned cases and financial controls</button>
       </div>
-      {selectedCase&&selectedCase.connectionId===connectionId&&(!customerAccountId||selectedCase.customerAccountId===customerAccountId)&&<div ref={caseAnchor} tabIndex={-1}><AccountingCasePanel key={selectedCase.sourceId+":"+selectedCase.ordinal+":"+(caseIntent??"default")} scope={selectedCase} initialAction={caseIntent} onBlocked={setCaseBlocked} disabled={disabled||!canManage} onChanged={()=>setRefresh(n=>n+1)} onClose={()=>setSelectedCase(null)}/></div>}
+      {selectedCase&&selectedCase.connectionId===connectionId&&(!customerAccountId||selectedCase.customerAccountId===customerAccountId)&&<div ref={caseAnchor} tabIndex={-1}><AccountingCasePanel key={selectedCase.sourceId+":"+selectedCase.ordinal+":"+(caseIntent??"default")} scope={selectedCase} initialAction={caseIntent} onBlocked={setCaseBlocked} disabled={disabled||!canManage} onChanged={()=>{setRefresh(n=>n+1);onChanged();}} onClose={()=>setSelectedCase(null)}/></div>}
       {caseBlocked&&<p role="status">Finish or recover the open case action before opening another case.</p>}
-      <AccountingFinancialControls key={"controls:"+connectionId+":"+(customerAccountId??"all")} connectionId={connectionId} customerAccountId={customerAccountId} active={active&&queue==="assigned"} caseBlocked={caseBlocked} version={refresh} onOpen={openCase}
+      <AccountingFinancialControls key={"controls:"+connectionId+":"+(customerAccountId??"all")} connectionId={connectionId} customerAccountId={customerAccountId} active={active&&queue==="assigned"} caseBlocked={caseBlocked} version={refresh+version} onOpen={openCase}
         onUnassigned={()=>{setQueue("sources");setView("unassigned");setKind("all");setPage(1);}}/>
       {queue==="sources"&&<>
       <label>View <select disabled={downloading} value={view} onChange={event=>{setView(event.target.value);setPage(1);}}>
