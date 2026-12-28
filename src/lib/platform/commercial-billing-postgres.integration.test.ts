@@ -2,6 +2,8 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { GET as readAccountingOperations, PATCH as recoverAccountingJob, POST as recordAccountingDecision } from "@/app/api/platform/accounting/quickbooks/operations/route";
+import { GET as readLocalAccounting, POST as recordLocalAccounting } from "@/app/api/platform/accounting/quickbooks/reconciliation/route";
+import type { ReconciliationReport } from "./quickbooks-local-reconciliation";
 import type { AccountingEvent, AccountingEventCursor } from "./quickbooks-audit-events";
 import { registerQuickBooksSandboxConnection } from "./quickbooks-credentials";
 import { saveQuickBooksTaxConfiguration } from "./quickbooks-tax-configuration";
@@ -1915,6 +1917,105 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       VALUES (gen_random_uuid(),${account.customerAccountId}::uuid,${account.planVersionId}::uuid,'ACTIVE',${month(-1)},${month(2)})`;
     expect(await data(await read(account.customerAccountId),200)).toMatchObject({rows:[{currentCount:2,contractId:null,
       baseCents:null,renewalAction:"Overlapping current contracts — review"}]});
+
+  });
+
+  it("ties out exact sandbox mappings, records revision-bound review history, rejects stale evidence and audits exports", async () => {
+    const first = await customer(), other = await customer();
+    const inv = await service.createDraftInvoice(reviewer,{subscriptionId:first.subscriptionId,periodStartsAt:month(-2),reason});
+    const draft = await service.createDraftInvoice(reviewer,{subscriptionId:first.subscriptionId,periodStartsAt:month(-1),reason});
+    const unrelated = await service.createDraftInvoice(reviewer,{subscriptionId:other.subscriptionId,periodStartsAt:month(-2),reason});
+    for (const invoice of [inv, unrelated]) await service.transitionInvoice(reviewer,{invoiceId:invoice.id,action:"ISSUE",expectedStatus:"DRAFT",dueAt:new Date(Date.now()+864000000),reason});
+    const sandbox=randomUUID(), second=randomUUID(), production=randomUUID();
+    for(const [connection,environment] of [[sandbox,"SANDBOX"],[second,"SANDBOX"],[production,"PRODUCTION"]]){
+      await db.$executeRaw`INSERT INTO "CommercialAccountingConnection" ("id","provider","environment","realmId")
+        VALUES (${connection}::uuid,'QUICKBOOKS_ONLINE',${environment},${randomUUID()})`;
+    }
+    const externalCustomer="private-customer-"+randomUUID(), externalInvoice="private-invoice-"+randomUUID();
+    await db.$executeRaw`INSERT INTO "CommercialAccountingCustomerMap" ("connectionId","customerAccountId","externalCustomerId")
+      VALUES (${sandbox}::uuid,${first.customerAccountId}::uuid,${externalCustomer}),(${second}::uuid,${other.customerAccountId}::uuid,${randomUUID()})`;
+    await db.$executeRaw`INSERT INTO "CommercialAccountingInvoiceMap" ("connectionId","invoiceId","externalInvoiceId")
+      VALUES (${sandbox}::uuid,${inv.id}::uuid,${externalInvoice}),(${second}::uuid,${unrelated.id}::uuid,${randomUUID()})`;
+    const payment=await service.recordInvoicePayment(reviewer,{invoiceId:inv.id,amountCents:2000,method:"ACH",receivedAt:new Date(Date.now()-5000),reference:"private-payment",reason});
+    const unlinked=await service.recordInvoicePayment(reviewer,{invoiceId:inv.id,amountCents:1500,method:"ACH",receivedAt:new Date(Date.now()-5000),reference:"private-unmapped",reason});
+    const credit=await service.recordInvoiceCredit(reviewer,{invoiceId:inv.id,amountCents:400,reference:"private-credit",reason});
+    await db.$executeRaw`INSERT INTO "CommercialAccountingPaymentMap" ("connectionId","paymentId","externalPaymentId","externalInvoiceId")
+      VALUES (${sandbox}::uuid,${payment.id}::uuid,'private-mapped-payment',${externalInvoice})`;
+    await db.$executeRaw`INSERT INTO "CommercialAccountingCreditMap" ("connectionId","creditId","externalCreditMemoId")
+      VALUES (${sandbox}::uuid,${credit.id}::uuid,'private-mapped-credit')`;
+    await service.reverseInvoicePayment(reviewer,{paymentId:payment.id,reason});
+    await db.$executeRaw`INSERT INTO "CommercialAccountingSyncJob" ("connectionId","operation","sourceKey","status")
+      VALUES (${sandbox}::uuid,'INVOICE_EXPORT',${inv.id},'REVIEW_REQUIRED')`;
+    const operator=await platformActor("accounting-local-reviewer",["platform.subscription.read","platform.subscription.manage"]);
+    const roleId=randomUUID();
+    await db.$executeRaw`INSERT INTO "PlatformRole" ("id","name","updatedAt") VALUES (${roleId}::uuid,${roleId},CURRENT_TIMESTAMP)`;
+    await db.$executeRaw`INSERT INTO "PlatformMembershipRole" ("membershipId","roleId") VALUES (${operator.platformMembershipId}::uuid,${roleId}::uuid)`;
+    for(const permission of operator.grants) await db.$executeRaw`INSERT INTO "PlatformRolePermission" ("roleId","permissionId")
+      SELECT ${roleId}::uuid,"id" FROM "PlatformPermission" WHERE "key"=${permission}`;
+    const base="/api/platform/accounting/quickbooks/reconciliation";
+    const read=(extra="",actor="viewer",connection=sandbox)=>readLocalAccounting(req(base+"?connectionId="+connection+extra,actor));
+    const submitted=await read("&view=all");
+    expect(submitted.headers.get("cache-control")).toBe("private, no-store");
+    const report=await data<ReconciliationReport>(submitted,200);
+    expect(report).toMatchObject({providerVerified:false,candidateCount:1,attentionCount:1,total:1,rows:[{
+      id:inv.id,paymentCents:"1500",mappedPaymentCents:"0",creditCents:"400",mappedCreditCents:"400",balanceCents:"48100",
+      unmappedPayments:1,reversedMappedPayments:1,flags:expect.arrayContaining(["LOCAL_PAYMENT_UNMAPPED","MAPPED_PAYMENT_REVERSED_LOCALLY","INVOICE_EXPORT_NEEDS_REVIEW"])
+    }]});
+    expect(JSON.stringify(report)).not.toContain("private-");
+    expect(JSON.stringify(report)).not.toContain(draft.id);
+    expect(JSON.stringify(report)).not.toContain(unrelated.id);
+    expect(await data(await read("&view=all&customerAccountId="+other.customerAccountId),200)).toMatchObject({total:0});
+    expect(await data(await read("&view=all","viewer",second),200)).toMatchObject({total:1,rows:[{id:unrelated.id}]});
+    expect((await read("","viewer",production)).status).toBe(404);
+    expect((await read("","customer-viewer")).status).toBe(403);
+    expect((await read("","not-signed-in")).status).toBe(401);
+    expect((await read("&view=all&view=attention")).status).toBe(400);
+    expect((await read("&format=csv&page=1")).status).toBe(400);
+    const input={connectionId:sandbox,invoiceId:inv.id,snapshotHash:report.rows[0].snapshotHash,expectedSequence:0,submissionKey:randomUUID(),
+      disposition:"FOLLOW_UP",followUpAt:new Date(Date.now()+3600000).toISOString(),reason:"Review local accounting discrepancy"};
+    const post=(body:object,actor="accounting-local-reviewer",requestOrigin=origin)=>recordLocalAccounting(req(base,actor,body,"POST",requestOrigin));
+    expect((await post(input,"viewer")).status).toBe(403);
+    expect((await post(input,"accounting-local-reviewer","https://wrong.example.test")).status).toBe(403);
+    expect((await post({...input,connectionId:second})).status).toBe(404);
+    expect((await post({...input,followUpAt:new Date(Date.now()-10000).toISOString()})).status).toBe(409);
+    const saved=await data<{id:string;sequence:number}>(await post(input),200);
+    expect(saved.sequence).toBe(1);
+    expect(await data(await post(input),200)).toEqual(saved);
+    expect((await post({...input,reason:"Conflicting reuse"})).status).toBe(409);
+    expect((await post({...input,submissionKey:randomUUID()})).status).toBe(409);
+    expect(await data(await read("&view=follow-up"),200)).toMatchObject({total:1,rows:[{reviewState:"FOLLOW_UP",flags:report.rows[0].flags}]});
+    const history=await data(await read("&invoiceId="+inv.id),200);
+    expect(history).toMatchObject({rows:[{id:saved.id,actorIdentityId:operator.platformIdentityId,actorMembershipId:operator.platformMembershipId,reason:input.reason}],nextBefore:null});
+    expect((await read("&invoiceId="+unrelated.id)).status).toBe(404);
+    await expect(db.$executeRaw`UPDATE "CommercialAccountingReconciliationReview" SET "reason"='mutated' WHERE "id"=${saved.id}::uuid`).rejects.toThrow();
+    await expect(db.$executeRaw`DELETE FROM "CommercialAccountingReconciliationReview" WHERE "id"=${saved.id}::uuid`).rejects.toThrow();
+    await service.reverseInvoiceCredit(reviewer,{creditId:credit.id,reason});
+    const changed=await data<ReconciliationReport>(await read("&view=follow-up"),200);
+    expect(changed.rows[0]).toMatchObject({reviewState:"STALE",reversedMappedCredits:1,creditCents:"0",balanceCents:"48500"});
+    expect(changed.rows[0].flags).toContain("MAPPED_CREDIT_REVERSED_LOCALLY");
+    expect((await post({...input,expectedSequence:1,submissionKey:randomUUID()})).status).toBe(409);
+    expect(await data(await post({...input,expectedSequence:1,submissionKey:randomUUID(),snapshotHash:changed.rows[0].snapshotHash,
+      disposition:"OBSERVED",followUpAt:null}),200)).toMatchObject({sequence:2});
+    expect(await data(await read("&view=attention"),200)).toMatchObject({total:1,rows:[{reviewState:"OBSERVED"}]});
+    expect(await data(await read("&view=follow-up"),200)).toMatchObject({total:0});
+    const older=await data(await read("&invoiceId="+inv.id+"&before=2"),200);
+    expect(older).toMatchObject({rows:[{id:saved.id,sequence:1}]});
+    // An audited export contains all filtered rows, never provider identifiers, receipt references or review notes.
+    const download=await read("&view=all&format=csv&customerAccountId="+first.customerAccountId);
+    expect(download.status).toBe(200);
+    const csv=await download.text();
+    expect(csv).toContain(inv.id); expect(csv).not.toContain(unrelated.id); expect(csv).not.toContain("private-");
+    expect(csv).not.toContain(input.reason); expect(csv).not.toContain(unlinked.id);
+    const audit=await db.$queryRaw<{metadata:Record<string,unknown>}[]>`SELECT "metadata" FROM "PlatformAuditEvent"
+      WHERE "action"='accounting.reconciliation.local_export.downloaded' AND "entityId"=${sandbox}::uuid`;
+    expect(audit).toEqual([{metadata:expect.objectContaining({rowCount:1,customerAccountId:first.customerAccountId,providerVerified:false,sha256:createHash("sha256").update(csv).digest("hex")})}]);
+    // A customer-export job is also an explicit scope marker, without importing the mapping from another company.
+    await db.$executeRaw`INSERT INTO "CommercialAccountingSyncJob" ("connectionId","operation","sourceKey","status")
+      VALUES (${sandbox}::uuid,'CUSTOMER_EXPORT',${other.customerAccountId},'SUCCEEDED')`;
+    const missing=await data(await read("&view=all&customerAccountId="+other.customerAccountId),200);
+    expect(missing).toMatchObject({total:1,rows:[{id:unrelated.id,customerMapped:false,invoiceMapped:false,
+      flags:expect.arrayContaining(["CUSTOMER_MAPPING_MISSING","INVOICE_MAPPING_MISSING","CUSTOMER_EXPORT_SUCCESS_WITHOUT_MAPPING"])}]});
+    expect(await data(await read("&currency=EUR"),200)).toMatchObject({total:0,totals:[]});
 
   });
 

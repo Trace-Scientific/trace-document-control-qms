@@ -21,6 +21,7 @@ import type { BillingAuditKind } from "./platform-audit-panel";
 import { PlatformBillingActivity } from "./platform-billing-activity";
 import { PlatformBillingContacts } from "./platform-billing-contacts";
 import { PlatformCommercialLifecycle } from "./platform-commercial-lifecycle";
+import { AccountingReconciliationDisclosure, CustomerAccountingReconciliation } from "./platform-accounting-reconciliation";
 import { PlatformCapacityEditor } from "./platform-capacity-editor";
 import { InvoiceLedgerHistorySearch, useInvoiceLedgerHistory } from "./platform-invoice-ledger-history";
 import { usePlatformReceivablesReport } from "./use-platform-receivables-report";
@@ -598,6 +599,8 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
           if(item&&canPrepareRenewal(item)&&(replacementFor(item)?.id??null)===replacementId)startRenewal(item);
           else {setLifecycleFilter("ALL");setSubscriptionToReview({id:contractId});}
         }:undefined} />
+      <CustomerAccountingReconciliation key={focusedCustomerId} customerAccountId={focusedCustomerId} canManage={canManage && !busy && !refreshRequired}
+        onOpenInvoice={(id, trigger, refresh) => openBillingInvoice(id, "accounting", trigger, refresh)} />
       <BillingSchedules id={billingSchedulesId} subscriptions={subscriptions.filter(item => item.customerAccountId === focusedCustomerId)}
         customers={customers} canManage={canManage && !busy && !refreshRequired} onOpenInvoice={openScheduleInvoice} />
     </article>}
@@ -629,7 +632,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
       <details className="workspace-disclosure">
         <summary>QuickBooks Online accounting integration</summary>
         <div className="workspace-disclosure-content">
-          <QuickBooksConnectionPanel canManage={canManage} customers={customers} />
+          <QuickBooksConnectionPanel canManage={canManage} customers={customers} onOpenInvoice={(id, trigger, refresh) => openBillingInvoice(id, "accounting", trigger, refresh)} />
         </div>
       </details>
       <BillingSchedules id={billingSchedulesId} subscriptions={subscriptions} customers={customers}
@@ -1009,7 +1012,7 @@ type UpcomingSelection = {
   end: string;
 };
 
-type OpenedBillingInvoice = { id: string; visit: number; source: "schedule" | "statement" | "activity" };
+type OpenedBillingInvoice = { id: string; visit: number; source: "schedule" | "statement" | "activity" | "accounting" };
 
 function PlatformReceivablesWorkspace({ canManage, customers, focusedCustomerId, openedInvoice, onCloseBillingInvoice, ledgerRevision, onLedgerChanged }: {
   canManage: boolean;
@@ -1048,7 +1051,7 @@ function PlatformReceivablesWorkspace({ canManage, customers, focusedCustomerId,
       upcoming={current && "upcoming" in current ? current.upcoming : undefined}
       invoiceId={openedInvoice?.id}
       backLabel={openedInvoice ? {
-        schedule: "Back to billing schedule", statement: "Back to statement", activity: "Back to payments and credits",
+        schedule: "Back to billing schedule", statement: "Back to statement", activity: "Back to payments and credits", accounting: "Back to accounting reconciliation",
       }[openedInvoice.source] : undefined}
       onBackToInvoiceSource={() => {
         setSelection(null);
@@ -1788,7 +1791,7 @@ function AccountsReceivableAgingReport({ focusedCustomerId, ledgerRevision, onSe
 }
 
 type QuickBooksConnection={id:string;environment:string;realmId:string;status:string;accessExpiresAt:string|null;refreshExpiresAt:string|null};
-function QuickBooksConnectionPanel({canManage,customers}:{canManage:boolean;customers:QuickBooksLocalCustomer[]}){
+function QuickBooksConnectionPanel({canManage,customers,onOpenInvoice}:{canManage:boolean;customers:QuickBooksLocalCustomer[];onOpenInvoice:(id:string,trigger:HTMLButtonElement,refresh:()=>void)=>void}){
  const [rows,setRows]=useState<QuickBooksConnection[]|null>(null);
  const [enabled,setEnabled]=useState(false);
  const [busy,setBusy]=useState(false);
@@ -1852,6 +1855,7 @@ function QuickBooksConnectionPanel({canManage,customers}:{canManage:boolean;cust
 {row.environment==="SANDBOX"&&<QuickBooksPaymentPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
 {row.environment==="SANDBOX"&&<QuickBooksCreditPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     </div></details>}
+    {row.environment==="SANDBOX"&&<AccountingReconciliationDisclosure connectionId={row.id} customers={customers} canManage={canManage&&!busy} onOpenInvoice={onOpenInvoice} />}
     {row.environment==="SANDBOX"&&<details className="workspace-disclosure"><summary>Operations and recovery</summary><div className="workspace-disclosure-content">
 {row.environment==="SANDBOX"&&<QuickBooksOperationsPanel key={row.id} connectionId={row.id} canWithdrawIntent={canManage&&enabled&&!busy} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     </div></details>}
