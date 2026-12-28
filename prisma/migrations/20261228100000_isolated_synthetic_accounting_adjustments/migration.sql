@@ -134,7 +134,7 @@ BEGIN
  IF original_ok AND x."id" IS NULL AND pc+cc=1 AND reversals=0 AND balance=1200-f."originalCents" THEN result_state:='READY';
  ELSIF original_ok AND x."id" IS NOT NULL THEN
    SELECT * INTO p FROM "CommercialSyntheticAdjustmentProposal" WHERE "id"=x."proposalId";
-   IF balance=x."afterCents" AND reversals=1 AND pc+cc=1+CASE WHEN p."replacementCents">0 THEN 1 ELSE 0 END
+   IF balance=x."afterCents" AND reversals=1 AND pc+cc=1+(CASE WHEN p."replacementCents">0 THEN 1 ELSE 0 END)
      AND (CASE WHEN f."kind"='PAYMENT' THEN
        cc=0 AND EXISTS(SELECT 1 FROM "CommercialPaymentReversal" r WHERE r."id"=x."paymentReversalId" AND r."paymentId"=f."originalPaymentId" AND r."createdByIdentityId"=x."actorIdentityId")
        AND (p."replacementCents"=0 OR EXISTS(SELECT 1 FROM "CommercialPayment" q WHERE q."id"=x."replacementPaymentId" AND q."invoiceId"=invoice AND q."amountCents"=p."replacementCents" AND q."createdByIdentityId"=x."actorIdentityId" AND q."method"='OTHER'))
