@@ -126,6 +126,13 @@ export async function recordCaseEvent(tx:Prisma.TransactionClient,context:Platfo
       WHERE r."comparisonId"=${input.sourceId}::uuid AND r."rowOrdinal"=${input.ordinal} AND d."id" IS NULL LIMIT 1`;
     if(pending.length)throw new SubscriptionConflictError("Pending correction simulation requires independent review or return");
   }
+  if(input.action==="ACKNOWLEDGE"){
+    const pending=await tx.$queryRaw<{id:string}[]>(Prisma.sql`
+      SELECT p."id" FROM "CommercialAccountingRemediationPacket" p LEFT JOIN "CommercialAccountingRemediationDecision" d ON d."packetId"=p."id"
+      WHERE p."connectionId"=${input.connectionId}::uuid AND p."customerAccountId"=${input.customerAccountId}::uuid
+        AND p."sourceKind"=${input.sourceKind} AND p."sourceId"=${input.sourceId}::uuid AND p."rowOrdinal"=${input.ordinal} AND d."id" IS NULL LIMIT 1`);
+    if(pending.length)throw new SubscriptionConflictError("Pending remediation packet requires independent review or withdrawal");
+  }
   const [saved]=await tx.$queryRaw<{id:string}[]>`
     INSERT INTO "CommercialAccountingExceptionCaseEvent" ("connectionId","customerAccountId","sourceKind","sourceId","rowOrdinal","sequence","sourceDigest","submissionKey",
       "action","state","ownerIdentityId","ownerMembershipId","priority","dueAt","reason","actorIdentityId","actorMembershipId")

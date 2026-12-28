@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { AccountingFinancialControls } from "./platform-accounting-financial-controls";
 import { AccountingCasePanel,AccountingCaseRegister } from "./platform-accounting-cases";
 import type { CaseScope } from "@/lib/platform/quickbooks-exception-cases";
 import type { AccountingWorklist } from "@/lib/platform/quickbooks-accounting-worklist";
@@ -53,6 +54,7 @@ export function AccountingExceptionWorklist({connectionId,customerAccountId,disa
     <summary>Consolidated accounting exception worklist</summary>
     {opened&&<div className="workspace-disclosure-content">
       <p>Historical statement discrepancies and current customer-export exceptions for this sandbox. Repeated statement comparisons remain separate evidence. Observations and approvals do not resolve discrepancies.</p>
+      <AccountingFinancialControls key={"controls:"+connectionId+":"+(customerAccountId??"all")} connectionId={connectionId} customerAccountId={customerAccountId} version={refresh} onOpen={setSelectedCase}/>
       <AccountingCaseRegister key={connectionId+":"+(customerAccountId??"all")} connectionId={connectionId} customerAccountId={customerAccountId} version={refresh} onOpen={setSelectedCase}/>
       {selectedCase&&selectedCase.connectionId===connectionId&&(!customerAccountId||selectedCase.customerAccountId===customerAccountId)&&<AccountingCasePanel key={selectedCase.sourceId+":"+selectedCase.ordinal} scope={selectedCase} disabled={disabled||!canManage} onChanged={()=>setRefresh(n=>n+1)} onClose={()=>setSelectedCase(null)}/>}
       <label>View <select disabled={downloading} value={view} onChange={event=>{setView(event.target.value);setPage(1);}}>

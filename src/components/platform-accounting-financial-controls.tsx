@@ -1,0 +1,59 @@
+"use client";
+
+import { useEffect,useState } from "react";
+import type { CaseScope } from "@/lib/platform/quickbooks-exception-cases";
+import type { FinancialControls } from "@/lib/platform/quickbooks-financial-controls";
+import { downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
+import { formatReceivablesAmount } from "@/lib/platform/receivables-aging";
+const endpoint="/api/platform/accounting/quickbooks/financial-controls";
+const label=(v:string)=>v.replaceAll("_"," ").toLowerCase();
+const date=(v:Date|string|null)=>v?new Date(v).toLocaleString():"—";
+export function AccountingFinancialControls({connectionId,customerAccountId,version,onOpen}:{connectionId:string;customerAccountId?:string;version:number;onOpen:(s:CaseScope)=>void}){
+  const [opened,setOpened]=useState(false),[view,setView]=useState("all"),[page,setPage]=useState(1),[refresh,setRefresh]=useState(0),
+    [loaded,setLoaded]=useState(""),[report,setReport]=useState<FinancialControls|null>(null),[error,setError]=useState(""),[busy,setBusy]=useState(false);
+  const base=new URLSearchParams({connectionId,view,...(customerAccountId?{customerAccountId}:{})}).toString(),query=base+"&page="+page,key=query+":"+version+":"+refresh,current=key===loaded?report:null;
+  useEffect(()=>{
+    if(!opened)return;const ac=new AbortController();
+    void (async()=>{try{
+      const res=await fetch(endpoint+"?"+query,{cache:"no-store",signal:ac.signal});const body=await res.json();if(!res.ok)throw new Error(body.error??"Financial controls unavailable");
+      if(!ac.signal.aborted){setReport(body.data);setLoaded(key);setError("");}
+    }catch(e){if(!ac.signal.aborted){setReport(null);setLoaded(key);setError(e instanceof Error?e.message:"Financial controls unavailable");}}})();
+    return()=>ac.abort();
+  },[opened,query,key]);
+  async function exportReport(){setBusy(true);setError("");try{
+    const res=await fetch(endpoint+"?"+base+"&format=csv",{cache:"no-store"});
+    if(!res.ok)throw new Error((await res.json()).error??"Financial controls export unavailable");
+    downloadCommercialCsvFile("trace-qms-accounting-financial-controls.csv",await res.blob());
+  }catch(e){setError(e instanceof Error?e.message:"Download unavailable");}finally{setBusy(false);}}
+  return <details className="workspace-disclosure" onToggle={e=>{if(e.currentTarget.open)setOpened(true);}}>
+    <summary>Financial control overview and remediation register</summary>
+    {opened&&<div className="workspace-disclosure-content">
+      <p>One local snapshot for mapped or accounting-referenced invoices. Currency totals use issued invoices only; historical statement flags may repeat across comparisons. Recorded verification can become stale and is not external certification.</p>
+      <button type="button" disabled={busy} onClick={()=>{setPage(1);setRefresh(n=>n+1);}}>Refresh financial controls</button>
+      <button type="button" disabled={busy||!current} onClick={()=>void exportReport()}>Download audited control report</button>
+      {error&&<p role="alert">{error}</p>}{loaded!==key&&<p role="status">Loading financial controls…</p>}
+      {current&&<>
+        <p>Observed {date(current.asOf)}</p>
+        <p><strong>{current.summary.issuedInvoices}</strong> issued scoped invoices · <strong>{current.summary.flaggedInvoices}</strong> flagged invoices · {current.summary.localReviewFollowup} local follow-ups</p>
+        {current.currency.map(c=><article key={c.currency}><h5>{c.currency} · {c.invoices} issued invoices</h5>
+          <p>Issued {formatReceivablesAmount(c.invoiceCents)} · outstanding {formatReceivablesAmount(c.balanceCents)} · flagged outstanding {formatReceivablesAmount(c.flaggedBalanceCents)} ({c.flaggedInvoices} invoices)</p>
+          <p>Mapped / local net payments {formatReceivablesAmount(c.mappedPaymentCents)} / {formatReceivablesAmount(c.paymentCents)} · mapped / local net credits {formatReceivablesAmount(c.mappedCreditCents)} / {formatReceivablesAmount(c.creditCents)}</p>
+        </article>)}
+        <p>{current.summary.statementExceptionObservations} historical statement exception observations · {current.summary.activeCustomerExportExceptions} active failed/flagged customer exports · {current.summary.unassignedExceptionObservations} unassigned observations</p>
+        <p>{current.summary.openCases} open assigned cases · {current.summary.overdueCases} overdue · {current.summary.ownerReassignment} need reassignment</p>
+        <p>{current.summary.pendingSimulations} simulations awaiting review · {current.summary.pendingRemediations} remediation packets awaiting review · {current.summary.recordedVerifiedRemediations} recorded verified · {current.summary.returnedOrWithdrawnRemediations} returned/withdrawn</p>
+        <label>Case register view <select value={view} disabled={busy} onChange={e=>{setView(e.target.value);setPage(1);}}>
+          <option value="all">All assigned cases</option><option value="open">Open cases</option><option value="pending">Pending review</option><option value="verified">Recorded verification</option><option value="returned">Returned or withdrawn</option><option value="overdue">Overdue</option>
+        </select></label>
+        {!current.total&&<p>No assigned cases match this view.</p>}
+        {current.rows.map(r=><article key={r.eventId}>
+          <h5>{r.customerCode} · {r.sourceKind==="STATEMENT_EXCEPTION"?"Statement row "+r.ordinal:"Customer export"}</h5>
+          <p>{r.ownerName} · {label(r.priority)} · {label(r.state)}{r.overdue?" · overdue":""} · due {date(r.dueAt)}</p>
+          <p>{r.pendingSimulations?"Simulation awaiting review · ":""}{r.remediation?"Remediation "+(r.remediation.decision?label(r.remediation.decision):"awaiting review"):"No remediation packet"}</p>
+          <button type="button" onClick={()=>onOpen({connectionId,customerAccountId:r.customerAccountId,sourceKind:r.sourceKind,sourceId:r.sourceId,ordinal:r.ordinal})}>Open accounting case</button>
+        </article>)}
+        <button type="button" disabled={busy||page===1} onClick={()=>setPage(n=>n-1)}>Previous</button> Page {page} of {Math.max(1,Math.ceil(current.total/50))} <button type="button" disabled={busy||page*50>=current.total} onClick={()=>setPage(n=>n+1)}>Next</button>
+      </>}
+    </div>}
+  </details>;
+}

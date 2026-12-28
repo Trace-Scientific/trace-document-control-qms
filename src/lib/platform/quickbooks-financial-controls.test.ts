@@ -1,0 +1,33 @@
+import { describe,expect,it } from "vitest";
+import { financialControlCurrencies,financialControlsRead,mergeFinancialCases } from "./quickbooks-financial-controls";
+import type { ReconciliationRow } from "./quickbooks-local-reconciliation";
+import type { CaseRegister } from "./quickbooks-exception-cases";
+const id="11111111-1111-4111-8111-111111111111",other="22222222-2222-4222-8222-222222222222";
+const row:ReconciliationRow={id,customerAccountId:id,customerCode:"SYN",invoiceNumber:"1",status:"ISSUED",currency:"USD",amountCents:10000,
+  customerMapped:true,invoiceMapped:true,invoiceJobStatus:null,customerJobStatus:null,paymentCents:"2000",mappedPaymentCents:"1500",
+  creditCents:"1000",mappedCreditCents:"800",unmappedPaymentCents:"500",unmappedCreditCents:"200",balanceCents:"7000",
+  unmappedPayments:1,unmappedCredits:1,reversedMappedPayments:0,reversedMappedCredits:0,flags:["LOCAL_PAYMENT_UNMAPPED","LOCAL_CREDIT_UNMAPPED"],
+  snapshotHash:"a".repeat(64),reviewState:"NOT_REVIEWED",latestReview:null};
+describe("financial control overview",()=>{
+  it("counts flagged invoice balance once even with multiple flags, separates currencies and excludes voids from financial totals",()=>{
+    const rows=[row,{...row,id:other,flags:[]},{...row,currency:"EUR",amountCents:10000},{...row,status:"VOIDED",amountCents:50000}];
+    expect(financialControlCurrencies(rows)).toEqual([
+      expect.objectContaining({currency:"EUR",invoices:1,invoiceCents:"10000",balanceCents:"7000",flaggedInvoices:1,flaggedBalanceCents:"7000"}),
+      expect.objectContaining({currency:"USD",invoices:2,invoiceCents:"20000",balanceCents:"14000",unmappedPaymentCents:"1000",unmappedCreditCents:"400",flaggedInvoices:1,flaggedBalanceCents:"7000"})
+    ]);
+  });
+  it("merges case status only by exact source kind, ID and ordinal",()=>{
+    const base:CaseRegister["rows"][number]={customerAccountId:id,customerCode:"SYN",sourceKind:"STATEMENT_EXCEPTION",sourceId:id,ordinal:2,eventId:id,
+      sequence:1,state:"OPEN",ownerIdentityId:id,ownerMembershipId:id,ownerName:"Test",ownerEligible:true,priority:"NORMAL",dueAt:null,overdue:false,recordedAt:new Date()};
+    const job={...base,sourceKind:"CUSTOMER_EXPORT" as const,ordinal:0};
+    const r={id,customerAccountId:id,sourceKind:"STATEMENT_EXCEPTION" as const,sourceId:id,ordinal:2,sequence:1,method:"STATEMENT_RECHECK" as const,
+      decision:"VERIFY_LOCAL_EVIDENCE",recordedAt:new Date(),decisionAt:new Date()};
+    const mapped=mergeFinancialCases([base,{...base,ordinal:3},job],[r],[{sourceId:id,ordinal:2,pendingCount:1}]);
+    expect(mapped.map(x=>[x.ordinal,x.remediation?.decision??null,x.pendingSimulations])).toEqual([[2,"VERIFY_LOCAL_EVIDENCE",1],[3,null,0],[0,null,0]]);
+  });
+  it("rejects out-of-bounds report queries",()=>{
+    expect(financialControlsRead.safeParse({connectionId:id,view:"verified",page:"2"}).success).toBe(true);
+    expect(financialControlsRead.safeParse({connectionId:id,page:201}).success).toBe(false);
+    expect(financialControlsRead.safeParse({connectionId:id,providerVerified:true}).success).toBe(false);
+  });
+});

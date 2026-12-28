@@ -121,6 +121,11 @@ export async function recordCorrection(tx:Prisma.TransactionClient,context:Platf
     if(snapshot.evidenceDigest!==input.evidenceDigest)throw new SubscriptionConflictError("Correction evidence changed; refresh preview");
     const pending=await tx.$queryRaw<{id:string}[]>(Prisma.sql`SELECT r."id" ${joins} WHERE ${scope(input)} AND d."id" IS NULL LIMIT 1`);
     if(pending.length)throw new SubscriptionConflictError("Prior simulation awaits independent review");
+    const remediation=await tx.$queryRaw<{id:string}[]>`
+      SELECT p."id" FROM "CommercialAccountingRemediationPacket" p LEFT JOIN "CommercialAccountingRemediationDecision" d ON d."packetId"=p."id"
+      WHERE p."sourceKind"='STATEMENT_EXCEPTION' AND p."sourceId"=${input.comparisonId}::uuid AND p."rowOrdinal"=${input.ordinal}
+        AND (d."id" IS NULL OR (p."caseEventId"=${snapshot.caseEventId}::uuid AND d."decision"='VERIFY_LOCAL_EVIDENCE')) LIMIT 1`;
+    if(remediation.length)throw new SubscriptionConflictError("Complete pending remediation or reopen follow-up before another simulation");
     const [saved]=await tx.$queryRaw<{id:string}[]>`
       INSERT INTO "CommercialAccountingCorrectionRehearsal" ("comparisonId","rowOrdinal","caseEventId","approvalId","submissionKey","strategy","evidenceDigest","snapshot","reason","actorIdentityId","actorMembershipId")
       VALUES (${input.comparisonId}::uuid,${input.ordinal},${snapshot.caseEventId}::uuid,${snapshot.approvalId}::uuid,${input.submissionKey}::uuid,

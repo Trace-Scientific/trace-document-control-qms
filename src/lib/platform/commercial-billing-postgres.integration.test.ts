@@ -12,6 +12,10 @@ import { GET as getCases, POST as postCases } from "@/app/api/platform/accountin
 import { GET as getRehearsals, POST as postRehearsals } from "@/app/api/platform/accounting/quickbooks/rehearsals/route";
 import type { CaseDetail } from "./quickbooks-exception-cases";
 import type { CorrectionSnapshot } from "./quickbooks-correction-rehearsal";
+import { GET as getRemediation, POST as postRemediation } from "@/app/api/platform/accounting/quickbooks/remediation/route";
+import { GET as getFinancialControls } from "@/app/api/platform/accounting/quickbooks/financial-controls/route";
+import type { RemediationPreview } from "./quickbooks-remediation";
+import type { FinancialControls } from "./quickbooks-financial-controls";
 import { GET as readAccountingWorklist } from "@/app/api/platform/accounting/quickbooks/worklist/route";
 import type { AccountingEvent, AccountingEventCursor } from "./quickbooks-audit-events";
 import { registerQuickBooksSandboxConnection } from "./quickbooks-credentials";
@@ -2250,11 +2254,78 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const tracked=await data<{id:string}>(await writeCase({...ack,expectedSequence:2,submissionKey:randomUUID()}),200);
     expect(await data(await readCase(),200)).toMatchObject({latest:{id:tracked.id,state:"ACKNOWLEDGED"},source:{active:true,flags:["AMOUNT_MISMATCH"]},sourceResolved:false});
     const rehearsalCsv=await readSim("&mode=record&rehearsalId="+rehearsal.id+"&format=csv");
-    expect(rehearsalCsv.status).toBe(200);const packet=await rehearsalCsv.text();expect(packet).not.toContain("PRIVATE-CASE");
+    expect(rehearsalCsv.status).toBe(200);const rehearsalText=await rehearsalCsv.text();expect(rehearsalText).not.toContain("PRIVATE-CASE");
     expect(await db.$queryRaw`SELECT "metadata" FROM "PlatformAuditEvent" WHERE "entityId"=${rehearsal.id}::uuid AND "action"='accounting.correction.rehearsal.exported'`)
-      .toEqual([{metadata:expect.objectContaining({sha256:createHash("sha256").update(packet).digest("hex"),executionEnabled:false})}]);
+      .toEqual([{metadata:expect.objectContaining({sha256:createHash("sha256").update(rehearsalText).digest("hex"),executionEnabled:false})}]);
     await expect(db.$executeRaw`DELETE FROM "CommercialAccountingExceptionCaseEvent" WHERE "id"=${tracked.id}::uuid`).rejects.toThrow();
     await expect(db.$executeRaw`UPDATE "CommercialAccountingCorrectionRehearsal" SET "reason"='changed' WHERE "id"=${rehearsal.id}::uuid`).rejects.toThrow();
+    expect(await db.$queryRaw`SELECT commercial_invoice_remaining(${invoice.id}::uuid)::text AS balance`).toEqual([{balance:"48500"}]);
+    // Reopen the tracked exception, acknowledge a new simulation, then capture a newer exact clean comparison.
+    const reopened=await data<{id:string}>(await writeCase({...assign,action:"REOPEN",expectedSequence:3,submissionKey:randomUUID()}),200);
+    const method="CORRECTION_HANDOFF",rem="/api/platform/accounting/quickbooks/remediation";
+    const readRem=(extra:string,actor="viewer",overrides:Record<string,string>={})=>getRemediation(req(rem+"?"+new URLSearchParams({...caseScope,ordinal:"2",...overrides})+extra,actor));
+    const writeRem=(body:object,actor="case-owner",requestOrigin=origin)=>postRemediation(req(rem,actor,{...caseScope,...body},"POST",requestOrigin));
+    const previewRem=()=>readRem("&mode=preview&method="+method).then(res=>data<RemediationPreview>(res,200));
+    const heldRem=await previewRem();
+    expect(heldRem.snapshot).toMatchObject({ready:false,caseEventId:reopened.id,blockers:expect.arrayContaining(["NEWER_STATEMENT_COMPARISON_REQUIRED","ACKNOWLEDGED_CURRENT_CASE_SIMULATION_REQUIRED"])});
+    const newSimulation=await simulationPreview();
+    const simAgain=await data<{id:string}>(await writeSim({...prepare,evidenceDigest:newSimulation.evidenceDigest,submissionKey:randomUUID()}),200);
+    await data(await writeSim({...decide,rehearsalId:simAgain.id,evidenceDigest:newSimulation.evidenceDigest,submissionKey:randomUUID()},"case-independent"),200);
+    async function recordCleanRecheck(){
+      const cleanInput={...input,csv:csv.replace("USD,1200","USD,1500")};
+      const clean=await data<StatementPreview>(await statementPost(cleanInput),200);
+      expect(clean.exceptionCount).toBe(0);
+      return data<{id:string}>(await statementPost({...cleanInput,action:"RECORD",sourceLabel:"New synthetic complete recheck",expectedDigest:clean.comparisonDigest,submissionKey:randomUUID(),reason}),200);
+    }
+    const later=await recordCleanRecheck();
+    const remPreview=await previewRem();
+    expect(remPreview.snapshot).toMatchObject({ready:true,caseEventId:reopened.id,rehearsalId:simAgain.id,followupComparisonId:later.id,followupOrdinal:2,providerVerified:false,ledgerMutation:false,providerRequestsMade:false});
+    expect(JSON.stringify(remPreview)).not.toContain("PRIVATE-CASE");
+    expect((await readRem("&mode=preview&method="+method,"viewer",{customerAccountId:other.customerAccountId})).status).toBe(404);
+    const remPrepare={action:"PREPARE",method,expectedSequence:0,evidenceDigest:remPreview.snapshot.evidenceDigest,submissionKey:randomUUID(),reason,confirmed:true};
+    expect((await writeRem(remPrepare,"case-independent")).status).toBe(409);
+    expect((await writeRem(remPrepare,"case-owner","https://wrong.example.test")).status).toBe(403);
+    const firstPacket=await data<{id:string}>(await writeRem(remPrepare),200);
+    expect(await data(await writeRem(remPrepare),200)).toEqual(firstPacket);
+    expect((await writeCase({...ack,expectedSequence:4,submissionKey:randomUUID()})).status).toBe(409);
+    expect((await writeSim({...prepare,evidenceDigest:(await simulationPreview()).evidenceDigest,submissionKey:randomUUID()})).status).toBe(409);
+    const remDecide={action:"DECIDE",packetId:firstPacket.id,evidenceDigest:remPreview.snapshot.evidenceDigest,decision:"VERIFY_LOCAL_EVIDENCE",submissionKey:randomUUID(),reason,confirmed:true};
+    expect((await writeRem(remDecide)).status).toBe(409);
+    await expect(db.$executeRaw`INSERT INTO "CommercialAccountingRemediationDecision" ("packetId","submissionKey","evidenceDigest","decision","reason","actorIdentityId","actorMembershipId")
+      VALUES (${firstPacket.id}::uuid,${randomUUID()}::uuid,${remPreview.snapshot.evidenceDigest},'VERIFY_LOCAL_EVIDENCE','Self review',${owner.platformIdentityId}::uuid,${owner.platformMembershipId}::uuid)`).rejects.toThrow();
+    const newer=await recordCleanRecheck();
+    expect((await writeRem(remDecide,"case-independent")).status).toBe(409);
+    await data(await writeRem({...remDecide,decision:"RETURN_FOR_FOLLOWUP"},"case-independent"),200);
+    const currentRem=await previewRem();
+    expect(currentRem).toMatchObject({snapshot:{ready:true,followupComparisonId:newer.id},latest:{sequence:1,decision:"RETURN_FOR_FOLLOWUP"}});
+    const packet=await data<{id:string}>(await writeRem({...remPrepare,expectedSequence:1,evidenceDigest:currentRem.snapshot.evidenceDigest,submissionKey:randomUUID()}),200);
+    const verify={...remDecide,packetId:packet.id,evidenceDigest:currentRem.snapshot.evidenceDigest,submissionKey:randomUUID()};
+    const verified=await data<{id:string}>(await writeRem(verify,"case-independent"),200);
+    expect(await data(await writeRem(verify,"case-independent"),200)).toEqual(verified);
+    const closeoutUrl="/api/platform/accounting/quickbooks/closeout?"+new URLSearchParams({...scope,month:month(-1).toISOString().slice(0,7),mode:"preview"});
+    const stillOpen=await data<CloseoutPreview>(await getPeriodCloseout(req(closeoutUrl,"viewer")),200);
+    expect(stillOpen.snapshot.blockers).toContainEqual({code:"ACCOUNTING_CASE_FOLLOWUP_OUTSTANDING",count:1});
+    await data(await writeCase({...ack,expectedSequence:4,submissionKey:randomUUID()}),200);
+    const rechecked=await data<CloseoutPreview>(await getPeriodCloseout(req(closeoutUrl,"viewer")),200);
+    expect(rechecked.snapshot).toMatchObject({readiness:"READY",historicalRemediated:1,historicalOutstanding:0,openAccountingCases:0,providerVerified:false,periodLocked:false});
+    expect(await data(await readCase(),200)).toMatchObject({source:{active:true,flags:["AMOUNT_MISMATCH"]},sourceResolved:false});
+    const remCsv=await readRem("&mode=record&packetId="+packet.id+"&format=csv");
+    expect(remCsv.status).toBe(200);const remText=await remCsv.text();expect(remText).not.toContain("PRIVATE-CASE");
+    expect(await db.$queryRaw`SELECT "metadata" FROM "PlatformAuditEvent" WHERE "entityId"=${packet.id}::uuid AND "action"='accounting.remediation.exported'`)
+      .toEqual([{metadata:expect.objectContaining({sha256:createHash("sha256").update(remText).digest("hex"),providerVerified:false})}]);
+    await expect(db.$executeRaw`UPDATE "CommercialAccountingRemediationPacket" SET "reason"='changed' WHERE "id"=${packet.id}::uuid`).rejects.toThrow();
+    await expect(db.$executeRaw`DELETE FROM "CommercialAccountingRemediationDecision" WHERE "id"=${verified.id}::uuid`).rejects.toThrow();
+    const reportUrl="/api/platform/accounting/quickbooks/financial-controls?"+new URLSearchParams(scope);
+    const controls=await data<FinancialControls>(await getFinancialControls(req(reportUrl,"viewer")),200);
+    expect(controls).toMatchObject({summary:{issuedInvoices:1,statementExceptionObservations:1,recordedVerifiedRemediations:1,pendingRemediations:0},currency:[{currency:"USD",balanceCents:"48500",paymentCents:"1500"}],rows:[{remediation:{id:packet.id,decision:"VERIFY_LOCAL_EVIDENCE"}}],providerVerified:false});
+    const ctrlCsv=await getFinancialControls(req(reportUrl+"&format=csv","viewer"));expect(ctrlCsv.status).toBe(200);const ctrlText=await ctrlCsv.text();
+    expect(ctrlText).not.toContain("PRIVATE-CASE");expect(await db.$queryRaw`SELECT "metadata" FROM "PlatformAuditEvent" WHERE "entityId"=${connectionId}::uuid AND "action"='accounting.financial.controls.exported'`)
+      .toEqual([{metadata:expect.objectContaining({sha256:createHash("sha256").update(ctrlText).digest("hex"),providerVerified:false})}]);
+    expect((await getFinancialControls(req(reportUrl,"customer-viewer"))).status).toBe(403);
+    // A later comparison makes a previously verified packet historical again, even if the amounts are unchanged.
+    await recordCleanRecheck();
+    const changed=await data<CloseoutPreview>(await getPeriodCloseout(req(closeoutUrl,"viewer")),200);
+    expect(changed.snapshot).toMatchObject({readiness:"HELD",historicalRemediated:0,historicalOutstanding:1});
     expect(await db.$queryRaw`SELECT commercial_invoice_remaining(${invoice.id}::uuid)::text AS balance`).toEqual([{balance:"48500"}]);
     // A no-invoice customer-export case remains visible after the source job leaves the active queue.
     const jobId=randomUUID();
@@ -2266,6 +2337,19 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(await data(await getCases(req(cases+"?connectionId="+connectionId+"&mode=register&view=open","viewer")),200)).toMatchObject({total:1,rows:[{sourceId:jobId,ordinal:0}]});
     const caseCsv=await getCases(req(cases+"?connectionId="+connectionId+"&mode=register&view=all&format=csv","viewer"));
     expect(caseCsv.status).toBe(200);expect(await caseCsv.text()).toContain(jobId);
+    const jobRemQuery=new URLSearchParams({...jobScope,ordinal:"0",mode:"preview",method:"EXPORT_RECOVERY"}).toString();
+    const jobHeld=await data<RemediationPreview>(await getRemediation(req(rem+"?"+jobRemQuery,"viewer")),200);
+    expect(jobHeld.snapshot).toMatchObject({ready:false,blockers:["SUCCESSFUL_CUSTOMER_EXPORT_AND_MAPPING_REQUIRED"]});
+    await db.$executeRaw`INSERT INTO "CommercialAccountingCustomerMap" ("connectionId","customerAccountId","externalCustomerId") VALUES (${connectionId}::uuid,${other.customerAccountId}::uuid,'PRIVATE-JOB-C')`;
+    await db.$executeRaw`UPDATE "CommercialAccountingSyncJob" SET "status"='SUCCEEDED' WHERE "id"=${jobId}::uuid`;
+    const jobReady=await data<RemediationPreview>(await getRemediation(req(rem+"?"+jobRemQuery,"viewer")),200);
+    expect(jobReady.snapshot).toMatchObject({ready:true,method:"EXPORT_RECOVERY",providerVerified:false});
+    const jobPacket=await data<{id:string}>(await postRemediation(req(rem,"case-owner",{...jobScope,...remPrepare,method:"EXPORT_RECOVERY",evidenceDigest:jobReady.snapshot.evidenceDigest,submissionKey:randomUUID()})),200);
+    await data(await postRemediation(req(rem,"case-independent",{...jobScope,...verify,packetId:jobPacket.id,evidenceDigest:jobReady.snapshot.evidenceDigest,submissionKey:randomUUID()})),200);
+    const jobFresh=await data<CaseDetail>(await getCases(req(cases+"?"+new URLSearchParams({...jobScope,ordinal:"0",mode:"detail"}),"viewer")),200);
+    expect(jobFresh.source.active).toBe(false);
+    await data(await postCases(req(cases,"case-owner",{...assign,...jobScope,action:"ACKNOWLEDGE",expectedSequence:1,dueAt:null,sourceDigest:jobFresh.source.sourceDigest,submissionKey:randomUUID()})),200);
+
   });
 
   it("ties out exact sandbox mappings, records revision-bound review history, rejects stale evidence and audits exports", async () => {

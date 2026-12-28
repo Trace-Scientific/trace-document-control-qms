@@ -6,6 +6,7 @@ import { ledgerEvents } from "@/lib/billing/client-statement";
 import { requirePlatformAuthorization, type PlatformAuthorizationContext } from "./authorization";
 import { readLocalReconciliation, LocalReconciliationNotFound } from "./quickbooks-local-reconciliation";
 import { readStatementMappingEvidence } from "./quickbooks-statement-comparison";
+import { countHistoricalRemediation,currentVerifiedStatementRemediations } from "./quickbooks-remediation";
 import { caseRegister } from "./quickbooks-exception-cases";
 import { readAccountingWorklist } from "./quickbooks-accounting-worklist";
 import { SubscriptionConflictError, SubscriptionValidationError, writePlatformAudit } from "./subscriptions";
@@ -95,7 +96,7 @@ export type CloseoutSnapshot = {
   connectionId:string;customerAccountId:string;customerCode:string;month:string;start:string;end:string;asOf:string;
   currencies:ReconciliationCurrencyRow[];ledgerExceptions:ReconciliationException[];
   evidenceDigest:string;ledgerDigest:string;mappingDigest:string;reviewDigest:string;jobDigest:string;
-  ledgerEventCount:number;mappingExceptionCount:number;localFollowUpCount:number;unsettledJobs:number;historicalOutstanding:number;openAccountingCases?:number;
+  ledgerEventCount:number;mappingExceptionCount:number;localFollowUpCount:number;unsettledJobs:number;historicalOutstanding:number;openAccountingCases?:number;historicalRemediated?:number;
   statement:StatementEvidence|null;customerMapped:boolean;blockers:Control[];warnings:Control[];readiness:"HELD"|"READY";
   providerVerified:false;periodLocked:false;
 };
@@ -116,18 +117,20 @@ export async function previewCloseout(tx:Prisma.TransactionClient,context:Platfo
     SELECT "id","coverage","recordedAt","comparisonDigest","result"->>'mappingDigest' AS "mappingDigest","exceptionCount","sourceCount"
     FROM "CommercialAccountingStatementComparison" WHERE "connectionId"=${scope.connectionId}::uuid AND "customerAccountId"=${scope.customerAccountId}::uuid
     ORDER BY "recordedAt" DESC,"id" LIMIT 1`;
+  const verified=await currentVerifiedStatementRemediations(tx,scope,mappingDigest,statement?.id??null);
+  const {historicalOutstanding,historicalRemediated}=countHistoricalRemediation(work.rows,verified);
   const sum=(key:"exceptionCount"|"lateRecordedCount"|"periodEventCount")=>ledger.currencies.reduce((n,r)=>n+Number(r[key]),0);
   const localFollowUpCount=local.rows.filter(r=>["FOLLOW_UP","OVERDUE","STALE"].includes(r.reviewState)).length;
   const unsettledJobs=jobs.filter(j=>["PENDING","PROCESSING","FAILED","REVIEW_REQUIRED"].includes(j.status)).length;
   const fact={customerMapped,ledgerExceptionCount:sum("exceptionCount"),mappingExceptionCount:local.attentionCount,localFollowUpCount,unsettledJobs,
-    historicalOutstanding:work.total,openAccountingCases:cases.open,statement:statement??null,mappingDigest,periodEndExclusive:endExclusive,lateRecordedCount:sum("lateRecordedCount"),periodEventCount:sum("periodEventCount")};
+    historicalOutstanding,openAccountingCases:cases.open,statement:statement??null,mappingDigest,periodEndExclusive:endExclusive,lateRecordedCount:sum("lateRecordedCount"),periodEventCount:sum("periodEventCount")};
   const controls=evaluateCloseoutControls(fact);
   const ledgerDigest=hash(events),jobDigest=hash(jobs);
   // Review/action identity and state are included, with observation timestamps excluded.
-  const reviewDigest=hash([local.rows.map(r=>[r.id,r.snapshotHash,r.latestReview?.id??null,r.reviewState]),work.rows.map(r=>[r.comparisonId,r.ordinal,r.reviewId,r.state,r.dueAt,r.overdue]),cases.rows.map(r=>[r.eventId,r.state,r.ownerIdentityId,r.ownerMembershipId,r.ownerEligible,r.priority,r.dueAt,r.overdue])]);
+  const reviewDigest=hash([local.rows.map(r=>[r.id,r.snapshotHash,r.latestReview?.id??null,r.reviewState]),work.rows.map(r=>[r.comparisonId,r.ordinal,r.reviewId,r.state,r.dueAt,r.overdue]),cases.rows.map(r=>[r.eventId,r.state,r.ownerIdentityId,r.ownerMembershipId,r.ownerEligible,r.priority,r.dueAt,r.overdue]),verified]);
   const base={connectionId:scope.connectionId,customerAccountId:scope.customerAccountId,customerCode,month:scope.month,start,end,
     currencies:ledger.currencies,ledgerExceptions:ledger.exceptions,ledgerDigest,mappingDigest,reviewDigest,jobDigest,ledgerEventCount:events.length,
-    mappingExceptionCount:local.attentionCount,localFollowUpCount,unsettledJobs,historicalOutstanding:work.total,openAccountingCases:cases.open,statement:statement??null,customerMapped,
+    mappingExceptionCount:local.attentionCount,localFollowUpCount,unsettledJobs,historicalOutstanding,historicalRemediated,openAccountingCases:cases.open,statement:statement??null,customerMapped,
     ...controls,providerVerified:false as const,periodLocked:false as const};
   return {...base,asOf:asOf.toISOString(),evidenceDigest:hash(base)};
 }
@@ -330,7 +333,7 @@ export function closeoutPacketCsv(snapshot:CloseoutSnapshot,record?:CloseoutReco
     ["UTC month",snapshot.month,"Evidence observed UTC",snapshot.asOf,"Local readiness",snapshot.readiness,"Provider verified","No","Period locked","No"],
     ["Evidence SHA-256",snapshot.evidenceDigest,"Ledger SHA-256",snapshot.ledgerDigest,"Mapping SHA-256",snapshot.mappingDigest],
     ["Review SHA-256",snapshot.reviewDigest,"Job evidence SHA-256",snapshot.jobDigest,"Statement comparison",snapshot.statement?.id],
-    ["Open assigned accounting cases",snapshot.openAccountingCases??"Not evaluated in historical packet"],
+    ["Open assigned accounting cases",snapshot.openAccountingCases??"Not evaluated in historical packet","Current verified historical remediations",snapshot.historicalRemediated??"Not evaluated in historical packet"],
     ...(record?[["Recorded closeout",record.id,"Revision",record.sequence,"Prepared UTC",record.recordedAt,"Decision",record.decision?.decision??"AWAITING_REVIEW",
       "Decision UTC",record.decision?.recordedAt]]:[]),
     ["Currency","Opening cents","Issued cents","Voided cents","Payment cents","Payment reversal cents","Credit cents","Credit reversal cents","Period change cents","Closing cents",

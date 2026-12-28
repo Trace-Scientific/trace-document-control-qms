@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect,useState } from "react";
+import { AccountingRemediationPanel } from "./platform-accounting-remediation";
 import type { CaseScope,CaseDetail,CaseRegister,CaseMutation } from "@/lib/platform/quickbooks-exception-cases";
 import type { CorrectionSnapshot,RehearsalHistory } from "@/lib/platform/quickbooks-correction-rehearsal";
 import { downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
@@ -110,6 +111,7 @@ export function AccountingCasePanel({scope,disabled,onChanged,onClose}:{scope:Ca
       </form>}
       <h5>Append-only case history</h5>{current.rows.map(r=><article key={r.id}><p>#{r.sequence} · {label(r.action)} · {label(r.priority)} · {date(r.recordedAt)}</p><p>{r.reason} · owner {r.ownerIdentityId} · actor {r.actorIdentityId} · due {date(r.dueAt)}</p></article>)}
       {before&&<button type="button" onClick={()=>setBefore(null)}>Latest history</button>}{current.nextBefore&&<button type="button" onClick={()=>setBefore(current.nextBefore)}>Older history</button>}
+      {latest&&<AccountingRemediationPanel scope={scope} canPrepare={own&&latest.state==="OPEN"} disabled={disabled} version={refresh} onChanged={onChanged}/>}
       {scope.sourceKind==="STATEMENT_EXCEPTION"&&latest&&<AccountingCorrectionPanel scope={scope} canPrepare={own&&latest.state==="OPEN"&&current.source.reviewAction==="APPROVE_PLAN"} disabled={disabled} version={refresh} onChanged={onChanged}/>}
     </>}
   </section>;
