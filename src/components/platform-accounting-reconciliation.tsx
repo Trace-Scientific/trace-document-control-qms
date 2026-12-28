@@ -5,6 +5,7 @@ import type { ReconciliationReport, readReconciliationHistory } from "@/lib/plat
 import { downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
 import { formatReceivablesAmount } from "@/lib/platform/receivables-aging";
 import { submitWorkspaceChange } from "@/lib/workspace-submission";
+import { AccountingStatementDisclosure } from "./platform-accounting-statements";
 
 type Customer = { id: string; accountCode: string; displayName: string };
 type History = Awaited<ReturnType<typeof readReconciliationHistory>>;
@@ -224,8 +225,10 @@ export function CustomerAccountingReconciliation({ customerAccountId, canManage,
         {connections.map(connection => <option key={connection.id} value={connection.id}>Company {connection.realmId}</option>)}
       </select></label>}
       {connections?.length === 0 && <p>No sandbox companies registered.</p>}
-      {selected && connections?.some(connection => connection.id === selected) && <PlatformAccountingReconciliation key={selected + ":" + customerAccountId}
-        connectionId={selected} customers={[]} customerAccountId={customerAccountId} canManage={canManage} onOpenInvoice={onOpenInvoice} />}
+      {selected && connections?.some(connection => connection.id === selected) && <div key={selected + ":" + customerAccountId}>
+        <PlatformAccountingReconciliation connectionId={selected} customers={[]} customerAccountId={customerAccountId} canManage={canManage} onOpenInvoice={onOpenInvoice} />
+        <AccountingStatementDisclosure connectionId={selected} customers={[]} customerAccountId={customerAccountId} canManage={canManage} onOpenInvoice={onOpenInvoice} />
+      </div>}
     </div>}
   </details>;
 }

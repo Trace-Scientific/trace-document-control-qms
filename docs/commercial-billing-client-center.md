@@ -364,3 +364,7 @@ The audited CSV contains all matching rows up to 10,000 and excludes subject, re
 ### Platform local accounting reconciliation (batch 16)
 
 Added a sandbox-connection-specific comparison in the commercial accounts workspace and a customer-focused entry point. It reconciles QMS local net ledger figures against stored accounting mappings, highlights discrepancies and reversed mapped records, exposes exact invoice drill-through, and supports audited CSV plus revision-bound internal observations/follow-up. It never presents stored mappings as verified QuickBooks balances. See `quickbooks-recovery-activation.md` for scope and safety constraints. Deployment, release audit, live payments and production synchronization remain deferred.
+
+### Manual statement reconciliation and accounting exception worklist (batch 17)
+
+The platform billing workspace now supports customer-scoped sandbox statement preparation, bounded CSV preview/recording, immutable comparison evidence, unmatched transaction and allocation review, independent manual correction-plan decisions, due/overdue follow-up, and consolidated accounting exception worklists with audited CSV. Statement coverage and external evidence remain manually attested; no execution or external balance verification is implied. See `quickbooks-recovery-activation.md` for the normalized template, scope, limitations and safety controls.

@@ -4,6 +4,9 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { GET as readAccountingOperations, PATCH as recoverAccountingJob, POST as recordAccountingDecision } from "@/app/api/platform/accounting/quickbooks/operations/route";
 import { GET as readLocalAccounting, POST as recordLocalAccounting } from "@/app/api/platform/accounting/quickbooks/reconciliation/route";
 import type { ReconciliationReport } from "./quickbooks-local-reconciliation";
+import { GET as listAccountingStatements, POST as mutateAccountingStatements } from "@/app/api/platform/accounting/quickbooks/statements/route";
+import type { StatementPreview, StatementDetail } from "./quickbooks-statement-comparison";
+import { GET as readAccountingWorklist } from "@/app/api/platform/accounting/quickbooks/worklist/route";
 import type { AccountingEvent, AccountingEventCursor } from "./quickbooks-audit-events";
 import { registerQuickBooksSandboxConnection } from "./quickbooks-credentials";
 import { saveQuickBooksTaxConfiguration } from "./quickbooks-tax-configuration";
@@ -1920,6 +1923,127 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
 
   });
 
+  it("records scoped statement evidence, detects unmatched allocations, audits exports and requires independent correction-plan decisions", async()=>{
+    const first=await customer(), other=await customer();
+    const invoice=await service.createDraftInvoice(reviewer,{subscriptionId:first.subscriptionId,periodStartsAt:month(-2),reason});
+    const missing=await service.createDraftInvoice(reviewer,{subscriptionId:first.subscriptionId,periodStartsAt:month(-1),reason});
+    const isolated=await service.createDraftInvoice(reviewer,{subscriptionId:other.subscriptionId,periodStartsAt:month(-2),reason});
+    for(const i of [invoice,missing,isolated])await service.transitionInvoice(reviewer,{invoiceId:i.id,action:"ISSUE",expectedStatus:"DRAFT",dueAt:new Date(Date.now()+864000000),reason});
+    const sandbox=randomUUID(), otherSandbox=randomUUID(), production=randomUUID();
+    for(const [connection,environment] of [[sandbox,"SANDBOX"],[otherSandbox,"SANDBOX"],[production,"PRODUCTION"]]){
+      await db.$executeRaw`INSERT INTO "CommercialAccountingConnection" ("id","provider","environment","realmId")
+        VALUES (${connection}::uuid,'QUICKBOOKS_ONLINE',${environment},${randomUUID()})`;
+      await db.$executeRaw`INSERT INTO "CommercialAccountingCustomerMap" ("connectionId","customerAccountId","externalCustomerId")
+        VALUES (${connection}::uuid,${first.customerAccountId}::uuid,${randomUUID()})`;
+    }
+    await db.$executeRaw`INSERT INTO "CommercialAccountingInvoiceMap" ("connectionId","invoiceId","externalInvoiceId")
+      VALUES (${sandbox}::uuid,${invoice.id}::uuid,'PRIVATE-I1'),(${sandbox}::uuid,${missing.id}::uuid,'PRIVATE-I2'),
+        (${sandbox}::uuid,${isolated.id}::uuid,'PRIVATE-OTHER'),(${otherSandbox}::uuid,${invoice.id}::uuid,'PRIVATE-OTHER-SANDBOX')`;
+    const payment=await service.recordInvoicePayment(reviewer,{invoiceId:invoice.id,amountCents:1500,method:"ACH",receivedAt:new Date(Date.now()-5000),reference:"PRIVATE-PAYMENT-REF",reason});
+    const allocated=await service.recordInvoicePayment(reviewer,{invoiceId:missing.id,amountCents:500,method:"ACH",receivedAt:new Date(Date.now()-5000),reference:"PRIVATE-SECOND-REF",reason});
+    const credit=await service.recordInvoiceCredit(reviewer,{invoiceId:invoice.id,amountCents:400,reference:"PRIVATE-CREDIT-REF",reason});
+    await db.$executeRaw`INSERT INTO "CommercialAccountingPaymentMap" ("connectionId","paymentId","externalPaymentId","externalInvoiceId")
+      VALUES (${sandbox}::uuid,${allocated.id}::uuid,'PRIVATE-P1','PRIVATE-I2')`;
+    await db.$executeRaw`INSERT INTO "CommercialAccountingCreditMap" ("connectionId","creditId","externalCreditMemoId")
+      VALUES (${sandbox}::uuid,${credit.id}::uuid,'PRIVATE-C1')`;
+    const operator=await platformActor("statement-operator",["platform.subscription.read","platform.subscription.manage"]);
+    const approver=await platformActor("statement-approver",["platform.subscription.read","platform.subscription.manage"]);
+    for(const actor of [operator,approver]){
+      const roleId=randomUUID();
+      await db.$executeRaw`INSERT INTO "PlatformRole" ("id","name","updatedAt") VALUES (${roleId}::uuid,${roleId},CURRENT_TIMESTAMP)`;
+      await db.$executeRaw`INSERT INTO "PlatformMembershipRole" ("membershipId","roleId") VALUES (${actor.platformMembershipId}::uuid,${roleId}::uuid)`;
+      for(const permission of actor.grants)await db.$executeRaw`INSERT INTO "PlatformRolePermission" ("roleId","permissionId")
+        SELECT ${roleId}::uuid,"id" FROM "PlatformPermission" WHERE "key"=${permission}`;
+    }
+    const path="/api/platform/accounting/quickbooks/statements";
+    const scope={connectionId:sandbox,customerAccountId:first.customerAccountId};
+    const post=(body:object,actor="statement-operator",requestOrigin=origin)=>mutateAccountingStatements(req(path,actor,{...scope,...body},"POST",requestOrigin));
+    const get=(extra="",actor="viewer",connection=sandbox,customerAccountId=first.customerAccountId)=>
+      listAccountingStatements(req(path+"?"+new URLSearchParams({connectionId:connection,customerAccountId})+extra,actor));
+    const csv=["kind,external_reference,invoice_reference,currency,amount_cents","INVOICE,PRIVATE-I1,,USD,50000",
+      "PAYMENT,PRIVATE-P1,PRIVATE-I1,USD,1500","PAYMENT,PRIVATE-P1,PRIVATE-UNKNOWN,USD,500","CREDIT,PRIVATE-C1,WRONG,EUR,200",
+      "INVOICE,PRIVATE-OTHER,,USD,50000"].join("\n");
+    const input={action:"PREVIEW",coverage:"COMPLETE_MAPPED_CUSTOMER",csv,sandboxConfirmed:true};
+    expect((await post(input,"viewer")).status).toBe(403);
+    expect((await post(input,"statement-operator","https://wrong.example.test")).status).toBe(403);
+    expect((await post({...input,connectionId:production})).status).toBe(404);
+    expect((await post({...input,customerAccountId:other.customerAccountId})).status).toBe(404);
+    expect((await post({...input,sandboxConfirmed:false})).status).toBe(422);
+    const preview=await data<StatementPreview>(await post(input),200);
+    expect(preview).toMatchObject({providerVerified:false,sourceCount:5,rowCount:7,exceptionCount:6});
+    expect(preview.rows.map(r=>r.flags)).toEqual([[],["PAYMENT_ALLOCATION_NOT_MAPPED_IN_SCOPE"],["PAYMENT_ALLOCATION_NOT_MAPPED_IN_SCOPE"],["CURRENCY_MISMATCH","AMOUNT_MISMATCH","INVOICE_LINK_MISMATCH"],
+      ["REFERENCE_NOT_MAPPED_IN_SCOPE"],["ACTIVE_MAPPED_RECORD_ABSENT_FROM_PROVIDED_SNAPSHOT"],["ACTIVE_MAPPED_RECORD_ABSENT_FROM_PROVIDED_SNAPSHOT"]]);
+    expect(JSON.stringify(preview)).not.toContain("PRIVATE-");expect(JSON.stringify(preview)).not.toContain(isolated.id);
+    expect(await data(await get(),200)).toMatchObject({rows:[]});
+    const record={...input,action:"RECORD",sourceLabel:"Synthetic statement December",reason:"Manual sandbox comparison",expectedDigest:preview.comparisonDigest,submissionKey:randomUUID()};
+    // Local reversal precedes the deliberately synthetic historical mapping. Never bypass the mapped-ledger reversal guard.
+    await service.reverseInvoicePayment(reviewer,{paymentId:payment.id,reason});
+    await db.$executeRaw`INSERT INTO "CommercialAccountingPaymentMap" ("connectionId","paymentId","externalPaymentId","externalInvoiceId")
+      VALUES (${sandbox}::uuid,${payment.id}::uuid,'PRIVATE-P1','PRIVATE-I1')`;
+    expect((await post(record)).status).toBe(409);
+    const fresh=await data<StatementPreview>(await post(input),200);
+    expect(fresh.rows[1].flags).toEqual(["LOCAL_ENTRY_REVERSED"]);
+    const confirmed={...record,expectedDigest:fresh.comparisonDigest};
+    const saved=await data<{id:string}>(await post(confirmed),200);
+    expect(await data(await post(confirmed),200)).toEqual(saved);
+    expect((await post({...confirmed,reason:"Different reason"})).status).toBe(409);
+    expect(await data(await get(),200)).toMatchObject({rows:[{id:saved.id,exceptionCount:6}]});
+    expect(await data(await get("","viewer",otherSandbox),200)).toMatchObject({rows:[]});
+    expect((await get("&comparisonId="+saved.id,"viewer",otherSandbox)).status).toBe(404);
+    expect((await get("&comparisonId="+saved.id,"viewer",sandbox,other.customerAccountId)).status).toBe(404);
+    expect((await get("","customer-viewer")).status).toBe(403);
+    expect((await get("","missing-actor")).status).toBe(401);
+    const details="&comparisonId="+saved.id;
+    const report=await data<StatementDetail>(await get(details+"&view=all"),200);
+    expect(report).toMatchObject({total:7,providerVerified:false,header:{comparisonDigest:fresh.comparisonDigest}});
+    expect(JSON.stringify(report)).not.toContain("PRIVATE-");expect(JSON.stringify(report)).not.toContain(record.submissionKey);
+    const proposal={action:"REVIEW",comparisonId:saved.id,ordinal:3,expectedSequence:0,submissionKey:randomUUID(),
+      decision:"PROPOSE_PLAN",reason:"Investigate unmatched allocation and prepare a manual correction",dueAt:new Date(Date.now()+3600000).toISOString()};
+    expect((await post({...proposal,ordinal:1})).status).toBe(404);
+    const plan=await data<{id:string}>(await post(proposal),200);expect(await data(await post(proposal),200)).toEqual(plan);
+    const approval={...proposal,expectedSequence:1,submissionKey:randomUUID(),decision:"APPROVE_PLAN",reason:"Independent manual plan review"};
+    expect((await post(approval)).status).toBe(409);
+    expect((await post({...approval,expectedSequence:0},"statement-approver")).status).toBe(409);
+    await expect(db.$executeRaw`INSERT INTO "CommercialAccountingStatementReview" ("comparisonId","rowOrdinal","sequence","submissionKey","action","reason","dueAt","actorIdentityId","actorMembershipId")
+      VALUES (${saved.id}::uuid,3,2,${randomUUID()}::uuid,'APPROVE_PLAN','Self approval',${new Date(Date.now()+3600000)},${operator.platformIdentityId}::uuid,${operator.platformMembershipId}::uuid)`).rejects.toThrow();
+    const approved=await data<{id:string}>(await post(approval,"statement-approver"),200);
+    expect(await data(await post(approval,"statement-approver"),200)).toEqual(approved);
+    expect(await data(await get(details+"&ordinal=3"),200)).toMatchObject({rows:[{id:approved.id,actorIdentityId:approver.platformIdentityId},{id:plan.id,actorIdentityId:operator.platformIdentityId}]});
+    const followed=await data<StatementDetail>(await get(details+"&view=follow-up"),200);
+    expect(followed).toMatchObject({total:1,pendingPlans:0,rows:[{ordinal:3,state:"PLAN_APPROVED",flags:["PAYMENT_ALLOCATION_NOT_MAPPED_IN_SCOPE"]}]});
+    expect((await get(details+"&ordinal=1")).status).toBe(404);
+    const exported=await get(details+"&view=all&format=csv");expect(exported.status).toBe(200);
+    const contents=await exported.text();expect(contents).not.toContain("PRIVATE-");expect(contents).not.toContain(approval.reason);expect(contents).toContain("PLAN_APPROVED");
+    const audits=await db.$queryRaw<{metadata:Record<string,unknown>}[]>`SELECT "metadata" FROM "PlatformAuditEvent" WHERE "entityId"=${saved.id}::uuid
+      AND "action"='accounting.statement.comparison.exported'`;
+    expect(audits).toEqual([{metadata:expect.objectContaining({sha256:createHash("sha256").update(contents).digest("hex"),comparisonDigest:fresh.comparisonDigest,rowCount:7,providerVerified:false})}]);
+    await expect(db.$executeRaw`UPDATE "CommercialAccountingStatementComparison" SET "reason"='mutated' WHERE "id"=${saved.id}::uuid`).rejects.toThrow();
+    await expect(db.$executeRaw`DELETE FROM "CommercialAccountingStatementReview" WHERE "id"=${approved.id}::uuid`).rejects.toThrow();
+    const unchanged=await db.$queryRaw<{count:number}[]>`SELECT count(*)::integer AS count FROM "CommercialAccountingPaymentMap" WHERE "connectionId"=${sandbox}::uuid`;
+    expect(unchanged[0].count).toBe(2);
+    // Consolidated follow-up includes a customer export without any invoice or customer mapping.
+    const noInvoice=await customer();
+    const failedJob=randomUUID(), foreignJob=randomUUID();
+    await db.$executeRaw`INSERT INTO "CommercialAccountingSyncJob" ("id","connectionId","operation","sourceKey","status")
+      VALUES (${failedJob}::uuid,${sandbox}::uuid,'CUSTOMER_EXPORT',${noInvoice.customerAccountId},'FAILED'),
+        (${foreignJob}::uuid,${otherSandbox}::uuid,'CUSTOMER_EXPORT',${noInvoice.customerAccountId},'FAILED')`;
+    const work=(extra="",actor="viewer",connection=sandbox)=>readAccountingWorklist(req("/api/platform/accounting/quickbooks/worklist?connectionId="+connection+extra,actor));
+    const portfolio=await data(await work("&view=all"),200);
+    expect(portfolio).toMatchObject({total:7,statementExceptions:6,customerExportExceptions:1,rows:expect.arrayContaining([
+      expect.objectContaining({jobId:failedJob,customerAccountId:noInvoice.customerAccountId,flags:["CUSTOMER_EXPORT_NEEDS_REVIEW"]}),
+      expect.objectContaining({comparisonId:saved.id,ordinal:3,state:"PLAN_APPROVED"})
+    ])});
+    expect(JSON.stringify(portfolio)).not.toContain(foreignJob);expect(JSON.stringify(portfolio)).not.toContain("PRIVATE-");
+    expect(await data(await work("&kind=customer-exports&customerAccountId="+noInvoice.customerAccountId),200)).toMatchObject({total:1,rows:[{jobId:failedJob}]});
+    expect(await data(await work("&view=plans"),200)).toMatchObject({total:0});
+    expect((await work("","viewer",production)).status).toBe(404);
+    expect((await work("","customer-viewer")).status).toBe(403);
+    const workCsv=await work("&view=all&format=csv");expect(workCsv.status).toBe(200);
+    const workText=await workCsv.text();expect(workText).toContain(failedJob);expect(workText).not.toContain(foreignJob);
+    expect(await db.$queryRaw`SELECT "metadata" FROM "PlatformAuditEvent" WHERE "action"='accounting.exception.worklist.exported' AND "entityId"=${sandbox}::uuid`)
+      .toEqual([{metadata:expect.objectContaining({rowCount:7,sha256:createHash("sha256").update(workText).digest("hex"),providerVerified:false})}]);
+  });
+
   it("ties out exact sandbox mappings, records revision-bound review history, rejects stale evidence and audits exports", async () => {
     const first = await customer(), other = await customer();
     const inv = await service.createDraftInvoice(reviewer,{subscriptionId:first.subscriptionId,periodStartsAt:month(-2),reason});
@@ -1939,11 +2063,10 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const payment=await service.recordInvoicePayment(reviewer,{invoiceId:inv.id,amountCents:2000,method:"ACH",receivedAt:new Date(Date.now()-5000),reference:"private-payment",reason});
     const unlinked=await service.recordInvoicePayment(reviewer,{invoiceId:inv.id,amountCents:1500,method:"ACH",receivedAt:new Date(Date.now()-5000),reference:"private-unmapped",reason});
     const credit=await service.recordInvoiceCredit(reviewer,{invoiceId:inv.id,amountCents:400,reference:"private-credit",reason});
+    // Historical inconsistency fixture: reverse a local-only entry, then associate an accounting mapping.
+    await service.reverseInvoicePayment(reviewer,{paymentId:payment.id,reason});
     await db.$executeRaw`INSERT INTO "CommercialAccountingPaymentMap" ("connectionId","paymentId","externalPaymentId","externalInvoiceId")
       VALUES (${sandbox}::uuid,${payment.id}::uuid,'private-mapped-payment',${externalInvoice})`;
-    await db.$executeRaw`INSERT INTO "CommercialAccountingCreditMap" ("connectionId","creditId","externalCreditMemoId")
-      VALUES (${sandbox}::uuid,${credit.id}::uuid,'private-mapped-credit')`;
-    await service.reverseInvoicePayment(reviewer,{paymentId:payment.id,reason});
     await db.$executeRaw`INSERT INTO "CommercialAccountingSyncJob" ("connectionId","operation","sourceKey","status")
       VALUES (${sandbox}::uuid,'INVOICE_EXPORT',${inv.id},'REVIEW_REQUIRED')`;
     const operator=await platformActor("accounting-local-reviewer",["platform.subscription.read","platform.subscription.manage"]);
@@ -1958,7 +2081,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(submitted.headers.get("cache-control")).toBe("private, no-store");
     const report=await data<ReconciliationReport>(submitted,200);
     expect(report).toMatchObject({providerVerified:false,candidateCount:1,attentionCount:1,total:1,rows:[{
-      id:inv.id,paymentCents:"1500",mappedPaymentCents:"0",creditCents:"400",mappedCreditCents:"400",balanceCents:"48100",
+      id:inv.id,paymentCents:"1500",mappedPaymentCents:"0",creditCents:"400",mappedCreditCents:"0",balanceCents:"48100",
       unmappedPayments:1,reversedMappedPayments:1,flags:expect.arrayContaining(["LOCAL_PAYMENT_UNMAPPED","MAPPED_PAYMENT_REVERSED_LOCALLY","INVOICE_EXPORT_NEEDS_REVIEW"])
     }]});
     expect(JSON.stringify(report)).not.toContain("private-");
@@ -1990,6 +2113,8 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     await expect(db.$executeRaw`UPDATE "CommercialAccountingReconciliationReview" SET "reason"='mutated' WHERE "id"=${saved.id}::uuid`).rejects.toThrow();
     await expect(db.$executeRaw`DELETE FROM "CommercialAccountingReconciliationReview" WHERE "id"=${saved.id}::uuid`).rejects.toThrow();
     await service.reverseInvoiceCredit(reviewer,{creditId:credit.id,reason});
+    await db.$executeRaw`INSERT INTO "CommercialAccountingCreditMap" ("connectionId","creditId","externalCreditMemoId")
+      VALUES (${sandbox}::uuid,${credit.id}::uuid,'private-mapped-credit')`;
     const changed=await data<ReconciliationReport>(await read("&view=follow-up"),200);
     expect(changed.rows[0]).toMatchObject({reviewState:"STALE",reversedMappedCredits:1,creditCents:"0",balanceCents:"48500"});
     expect(changed.rows[0].flags).toContain("MAPPED_CREDIT_REVERSED_LOCALLY");

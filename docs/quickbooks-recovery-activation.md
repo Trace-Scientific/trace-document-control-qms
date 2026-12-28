@@ -35,3 +35,25 @@ The platform billing workspace now includes **Accounting reconciliation and foll
 - An append-only observation/follow-up register requiring `platform.subscription.read` **and** `platform.subscription.manage`, active persisted grants, exact sandbox/invoice scope, same-origin mutation, current financial-evidence hash and expected sequence. The actor, reason, sequence, observed hash and optional future due time are retained; duplicate identical submission keys are idempotent. Changes to local evidence make an earlier review stale; overdue follow-ups remain visible. Recording an observation never removes discrepancy flags.
 
 This is **local evidence only**: a mapping does not prove QuickBooks existence, external balances, provider settlement, correctness of tax treatment or successful synchronization. The new API never invokes providers, executes jobs, changes mappings, corrects entries, settles invoices or enables live payments. Existing provider outcome inspection/acceptance, external statement reconciliation, accounting correction authorization and release controls remain separate. Customer-export jobs without any invoice remain in Operations and recovery.
+
+### Manual sandbox statement comparison and consolidated exception follow-up (batch 17)
+
+A platform billing reviewer can now prepare a **manual sandbox statement comparison** for one mapped customer in an explicitly selected sandbox company. The template is normalized, not a native QuickBooks export:
+
+```csv
+kind,external_reference,invoice_reference,currency,amount_cents
+INVOICE,100,,USD,50000
+PAYMENT,101,100,USD,1500
+CREDIT,102,100,USD,400
+```
+
+All examples are synthetic. Use exact case-sensitive references and nonnegative integer cents (strictly positive payment/credit amounts). One payment row per allocation; one invoice or applied credit row per unique reference. Reject duplicates, extra columns, unrecognized types, invalid references and amounts. Preview is limited to 2,000 supplied rows / 512 KB and 4,000 mapped local records. An oversized customer is rejected explicitly, not silently truncated.
+
+- Supplied-row coverage reports only supplied records. Complete mapped-customer coverage requires explicit user attestation and additionally reports active mapped records absent from the supplied current snapshot. It is **not** a date-period completeness check or a bank statement reconciliation.
+- Matching uses exact invoice and credit references, and the exact payment/linked-invoice pair. Compare local currency, amount, invoice linkage, issuance and reversal state. Never infer a cross-customer mapping or automatically resolve an unmatched reference.
+- Record only after preview with an identical evidence digest; a changed local snapshot requires re-preview. The immutable comparison stores local IDs, row numbers, reference digests, amounts, flags, totals, authenticated actor, reason and source/comparison digests; raw supplied references and source file contents are not retained by this feature. Digests are correlation aids, not anonymization guarantees. Do not put private identifiers in labels or review notes.
+- Per-exception append-only reviews support observation, dated follow-up, a proposed correction plan, independent approval or return, and withdrawal by the original proposer. Same-origin, active persisted read/manage grants, exact scope, sequence and replay guards are enforced. A new review never changes the original evidence. Plan approval is an internal recommendation and **never** authorizes execution. Follow-up queues remain visible with due/overdue state.
+- Consolidated worklist includes historical statement exceptions and current customer export failures, review-required outcomes, expired leases and success-without-mapping, including customers without invoices. Filter by sandbox/customer/kind/view, page 50 rows and export up to 10,000 matching rows with audit digest. Historical comparisons remain distinct; observed rows are excluded from the attention view but available in All. Job-only exceptions stay managed by the separate Operations workspace.
+- Statement reports and worklist CSVs omit raw external references and private notes; exports are recorded with exact SHA-256. The imported inventory is manually provided evidence, not provider-authenticated or independent confirmation of settlement, completeness, or QuickBooks balances.
+
+Risk controls: no provider calls, retries, credential access, payment execution, ledger corrections, mapping mutations, production synchronization, release audit or deployment were added/enabled. A synthetic historical mapped-reversal fixture reverses local-only records before seeding a mapping; the application guard that blocks reversal of mapped ledger entries remains intact.

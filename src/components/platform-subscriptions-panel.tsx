@@ -22,6 +22,7 @@ import { PlatformBillingActivity } from "./platform-billing-activity";
 import { PlatformBillingContacts } from "./platform-billing-contacts";
 import { PlatformCommercialLifecycle } from "./platform-commercial-lifecycle";
 import { AccountingReconciliationDisclosure, CustomerAccountingReconciliation } from "./platform-accounting-reconciliation";
+import { AccountingStatementDisclosure } from "./platform-accounting-statements";
 import { PlatformCapacityEditor } from "./platform-capacity-editor";
 import { InvoiceLedgerHistorySearch, useInvoiceLedgerHistory } from "./platform-invoice-ledger-history";
 import { usePlatformReceivablesReport } from "./use-platform-receivables-report";
@@ -1856,6 +1857,7 @@ function QuickBooksConnectionPanel({canManage,customers,onOpenInvoice}:{canManag
 {row.environment==="SANDBOX"&&<QuickBooksCreditPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     </div></details>}
     {row.environment==="SANDBOX"&&<AccountingReconciliationDisclosure connectionId={row.id} customers={customers} canManage={canManage&&!busy} onOpenInvoice={onOpenInvoice} />}
+    {row.environment==="SANDBOX"&&<AccountingStatementDisclosure connectionId={row.id} customers={customers} canManage={canManage&&!busy} onOpenInvoice={onOpenInvoice} />}
     {row.environment==="SANDBOX"&&<details className="workspace-disclosure"><summary>Operations and recovery</summary><div className="workspace-disclosure-content">
 {row.environment==="SANDBOX"&&<QuickBooksOperationsPanel key={row.id} connectionId={row.id} canWithdrawIntent={canManage&&enabled&&!busy} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     </div></details>}

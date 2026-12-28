@@ -1,0 +1,79 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import type { AccountingWorklist } from "@/lib/platform/quickbooks-accounting-worklist";
+import { downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
+
+const endpoint="/api/platform/accounting/quickbooks/worklist";
+const date=(value:Date|null)=>value?new Date(value).toLocaleString():"—";
+const label=(value:string)=>value.replaceAll("_"," ").toLowerCase();
+
+export function AccountingExceptionWorklist({connectionId,customerAccountId,disabled,onOpenComparison}:{
+  connectionId:string;customerAccountId?:string;disabled:boolean;
+  onOpenComparison:(customerId:string,comparisonId:string)=>void;
+}) {
+  const [opened,setOpened]=useState(false);
+  const [view,setView]=useState("attention");
+  const [kind,setKind]=useState("all");
+  const [page,setPage]=useState(1);
+  const [refresh,setRefresh]=useState(0);
+  const [loaded,setLoaded]=useState("");
+  const [report,setReport]=useState<AccountingWorklist|null>(null);
+  const [error,setError]=useState("");
+  const [downloading,setDownloading]=useState(false);
+  const base=new URLSearchParams({connectionId,view,kind,...(customerAccountId?{customerAccountId}:{})}).toString();
+  const query=base+"&page="+page;
+  const key=query+":"+refresh;
+  const current=loaded===key?report:null;
+  useEffect(()=>{
+    if(!opened)return;
+    const controller=new AbortController();
+    void (async()=>{
+      try{
+        const response=await fetch(endpoint+"?"+query,{cache:"no-store",signal:controller.signal});
+        const body=await response.json();
+        if(!response.ok)throw new Error(body.error??"Worklist unavailable");
+        if(!controller.signal.aborted){setReport(body.data);setLoaded(key);setError("");}
+      }catch(error){if(!controller.signal.aborted){setReport(null);setLoaded(key);setError(error instanceof Error?error.message:"Worklist unavailable");}}
+    })();
+    return()=>controller.abort();
+  },[opened,query,key]);
+  async function download(){
+    setDownloading(true);setError("");
+    try{
+      const response=await fetch(endpoint+"?"+base+"&format=csv",{cache:"no-store"});
+      if(!response.ok)throw new Error((await response.json()).error??"Worklist download unavailable");
+      downloadCommercialCsvFile("trace-qms-accounting-exception-worklist.csv",await response.blob());
+    }catch(error){setError(error instanceof Error?error.message:"Worklist download unavailable");}finally{setDownloading(false);}
+  }
+  return <details className="workspace-disclosure" onToggle={event=>{if(event.currentTarget.open)setOpened(true);}}>
+    <summary>Consolidated accounting exception worklist</summary>
+    {opened&&<div className="workspace-disclosure-content">
+      <p>Historical statement discrepancies and current customer-export exceptions for this sandbox. Repeated statement comparisons remain separate evidence. Observations and approvals do not resolve discrepancies.</p>
+      <label>View <select disabled={downloading} value={view} onChange={event=>{setView(event.target.value);setPage(1);}}>
+        <option value="attention">Needs follow-up or review</option><option value="overdue">Overdue deadlines</option><option value="plans">Pending correction plans</option><option value="all">All exceptions, including observed</option>
+      </select></label>
+      <label>Type <select disabled={downloading} value={kind} onChange={event=>{setKind(event.target.value);setPage(1);}}>
+        <option value="all">All accounting exceptions</option><option value="statements">Recorded statement exceptions</option><option value="customer-exports">Customer export exceptions</option>
+      </select></label>
+      <button type="button" disabled={downloading} onClick={()=>{setPage(1);setRefresh(n=>n+1);}}>Refresh worklist</button>
+      <button type="button" disabled={!current||downloading} onClick={()=>void download()}>Download audited worklist CSV</button>
+      {error&&<p role="alert">{error}</p>}
+      {loaded!==key&&<p role="status">Loading accounting worklist…</p>}
+      {current&&<>
+        <p>{date(new Date(current.asOf))} · {current.total} exceptions in view · {current.statementExceptions} statement / {current.customerExportExceptions} customer export · {current.pendingPlans} pending plans · {current.overdue} overdue</p>
+        {!current.total&&<p>No exceptions match this view.</p>}
+        {current.rows.map(row=><article key={row.comparisonId?row.comparisonId+":"+row.ordinal:row.jobId}>
+          <h5>{row.customerCode} · {row.kind==="STATEMENT_EXCEPTION"?row.sourceLabel+" · Row "+row.ordinal:"Customer export"}</h5>
+          <p>{row.flags.map(label).join(" · ")}</p>
+          <p>{label(row.state)}{row.overdue?" · overdue":""} · recorded or updated {date(row.observedAt)}{row.dueAt&&" · due "+date(row.dueAt)}</p>
+          {row.comparisonId&&<button type="button" disabled={disabled} onClick={()=>onOpenComparison(row.customerAccountId,row.comparisonId!)}>Open recorded comparison</button>}
+          {row.jobId&&<p>Job {row.jobId} · Review in Operations and recovery. No automatic retry.</p>}
+        </article>)}
+        <button type="button" disabled={page===1||downloading} onClick={()=>setPage(n=>n-1)}>Previous</button>
+        <span> Page {page} of {Math.max(1,Math.ceil(current.total/50))} </span>
+        <button type="button" disabled={page*50>=current.total||downloading} onClick={()=>setPage(n=>n+1)}>Next</button>
+      </>}
+    </div>}
+  </details>;
+}
