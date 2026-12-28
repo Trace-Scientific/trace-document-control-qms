@@ -8,6 +8,8 @@ import {paymentActivation} from "./payment-intent-input";
 import {createCommercialSettlementOutboxRehearsal,rehearsalAttestation,rehearsalReason} from "./commercial-settlement-outbox-rehearsal";
 import {createCommercialSettlementCorrectionRehearsal,correctionGrants,correctionScopeInput} from "./commercial-settlement-correction-rehearsal";
 
+import {adjustmentCommand,runAccountingAdjustmentRehearsal} from "./commercial-accounting-adjustment-rehearsal";
+
 export const commercialConsoleMode="ISOLATED_SYNTHETIC_COMMERCIAL_REHEARSAL_ONLY";
 export const commercialConsoleDatabase="trace_qms_stripe_acceptance_test";
 export const commercialConsoleRole="trace_qms_stripe_acceptance";
@@ -16,7 +18,8 @@ const grantPrefix="platform.billing.settlement.rehearse.";
 const grants={observer:grantPrefix+"observe",approver:grantPrefix+"approve",poster:grantPrefix+"post",notifier:grantPrefix+"notice",closer:grantPrefix+"closeout",correctionObserver:correctionGrants.observe,correctionReviewer:correctionGrants.review,correctionExecutor:correctionGrants.execute,reporter:reportGrant} as const;
 const action=z.enum(["observe","approve","post","previewNotice","recordNotice","previewCloseout","recordCloseout","observeCorrection","previewCorrection","reviewCorrection","executeCorrection","report"]);
 const scopedCommand=z.object({attestation:z.literal(commercialConsoleMode),action,scope:correctionScopeInput,input:z.unknown()}).strict();
-export const commercialConsoleCommand=z.union([z.object({attestation:z.literal(commercialConsoleMode),action:z.literal("prepare"),contacts:z.enum(["VALID_SYNTHETIC","NONE","HELD_INVALID"]).default("VALID_SYNTHETIC")}).strict(),scopedCommand]);
+const legacyCommand=z.union([z.object({attestation:z.literal(commercialConsoleMode),action:z.literal("prepare"),contacts:z.enum(["VALID_SYNTHETIC","NONE","HELD_INVALID"]).default("VALID_SYNTHETIC")}).strict(),scopedCommand]);
+export const commercialConsoleCommand=z.union([legacyCommand,adjustmentCommand]);
 const flags={mode:"ISOLATED_SYNTHETIC" as const,executionEnabled:false as const,deliveryEnabled:false as const};
 export function commercialConsoleDatabaseUrl(value:unknown):string|null{
   if(typeof value!=="string"||value.length>2048||/[\u0000-\u0020\u007f]/.test(value))return null;
@@ -72,7 +75,9 @@ async function report(db:PrismaClient,scope:z.infer<typeof correctionScopeInput>
   },{maxWait:5000,timeout:20000});
 }
 export async function runCommercialRehearsalConsole(db:PrismaClient,input:unknown){
-  const command=commercialConsoleCommand.safeParse(input);
+  const adjustment=adjustmentCommand.safeParse(input);
+  if(adjustment.success)return runAccountingAdjustmentRehearsal(db,adjustment.data);
+  const command=legacyCommand.safeParse(input);
   if(!command.success||paymentActivation.onlinePaymentsAvailable||paymentActivation.autopayAvailable)return {kind:"DENIED"} as const;
   try{
     const [guard]=await db.$queryRaw<{ok:boolean}[]>`SELECT commercial_rehearsal_database() AS "ok"`;

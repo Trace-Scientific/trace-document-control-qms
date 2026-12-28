@@ -30,7 +30,7 @@ node scripts/commercial-settlement-rehearsal.mjs < private-command.json
 
 Each invocation accepts exactly one bounded JSON object on stdin. Do not put
 connection strings or secrets into commands, shared logs, commits, or PRs.
-All commands require `attestation: "ISOLATED_SYNTHETIC_COMMERCIAL_REHEARSAL_ONLY"`.
+The settlement commands below require `attestation: "ISOLATED_SYNTHETIC_COMMERCIAL_REHEARSAL_ONLY"`. The separate local accounting adjustment family uses its own attestation described later.
 
 ## Operator sequence
 
@@ -122,3 +122,53 @@ An older disposable fixture that was reversed directly before this additive
 guard has no correction execution link. Like late evidence, it remains a
 held historical reversal (`REVERSED_WITH_LATE_EVIDENCE`) for manual synthetic
 review; it is never retroactively adopted or reversed again.
+
+## Controlled local accounting adjustment exercise (payment and credit)
+
+A separate synthetic-only command family uses the same disposable database,
+outer console mode and loopback connection restrictions. It requires both the
+top-level and scoped `ISOLATED_SYNTHETIC_LOCAL_ADJUSTMENT_ONLY` attestation.
+No public HTTP action accepts these commands. Do not use demo, production,
+client, live provider, or ordinary sandbox-enrolled records.
+
+1. `prepareAdjustment` takes `input: {kind: "PAYMENT" | "CREDIT", originalCents}`
+   with an integer 1–1200. It creates an independent $12 USD invoice, a
+   single tagged original entry, fixture and attributable audit atomically.
+   It returns six distinct synthetic actor scopes (seed, prepare, review,
+   execute, verify, report). Preparation always creates a new fixture.
+2. `previewAdjustment` (report actor, empty input) returns exact ledger
+   revision and balance, latest proposal and decision, revocation,
+   execution, independent verification and up to 50 historical proposals.
+3. `proposeAdjustment` (prepare actor) takes a fresh UUID `proposalId`,
+   current `expectedSequence` (0 initially), exact preview `revision`,
+   `strategy` (`REVERSE_ONLY` or `REVERSE_AND_REPLACE`),
+   `replacementCents` (0 for reversal only, otherwise 1–1200, not equal to
+   original), reason and `confirmed: true`. It projects the new balance.
+4. `decideAdjustment` takes the exact proposal ID and revision, new UUID
+   `decisionId`, decision (`APPROVE`, `RETURN`, or `WITHDRAW`), reason
+   and confirmation. Only the original preparer can withdraw; approval
+   and return require a separate active reviewer. A returned/withdrawn
+   proposal may be superseded. Before execution, the original reviewer
+   can use `revokeAdjustment` with the decision ID, new revocation UUID,
+   reason and confirmation; a new proposal and approval are then required.
+5. `executeAdjustment` takes new UUID `executionId`, proposal ID,
+   decision ID, exact revision and confirmation. The independently
+   granted executor must be distinct from seeder, preparer and reviewer,
+   and the approval, evidence and actor grants must still be current.
+   The original entry is preserved; exact reversal, optional replacement,
+   execution link and audit commit in one transaction. A repeat with
+   identical identifiers and actor returns the recorded result; conflicting
+   retries and additional corrections on this fixture are blocked.
+6. `verifyAdjustment` takes execution ID, new verification UUID, current
+   post-execution revision, reason and confirmation. A separate verifier
+   records the exact resulting balance and revision. `reportAdjustment`
+   takes empty input from the report actor, returns the same bounded
+   evidence including whether verification still matches, and records an
+   attributable report ID and no-provider/no-delivery flags.
+
+The database independently enforces exact original/reversal/replacement
+links, eligible roles, unique execution, immutable evidence, atomic
+attributable audit, and no external mappings, enrollment or sync jobs.
+A normal application database never enables this rail. The separate
+Billing Center correction tracking and hypothetical reporting do not
+expose the execution rail or authorize corrections on customer invoices.

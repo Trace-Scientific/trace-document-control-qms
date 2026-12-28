@@ -28,7 +28,7 @@ export function AccountingFinancialControls({connectionId,customerAccountId,vers
   return <details className="workspace-disclosure" onToggle={e=>{if(e.currentTarget.open)setOpened(true);}}>
     <summary>Financial control overview and remediation register</summary>
     {opened&&<div className="workspace-disclosure-content">
-      <p>One local snapshot for mapped or accounting-referenced invoices. Currency totals use issued invoices only; historical statement flags may repeat across comparisons. Recorded verification can become stale and is not external certification.</p>
+      <p>One local snapshot for mapped or accounting-referenced invoices. Currency totals use issued invoices only; historical statement flags may repeat across comparisons. Recorded verification can become stale and is not external certification. Correction balances are historical simulations, not posted amounts. Controlled synthetic execution is available only in the detached disposable console; this register cannot execute corrections.</p>
       <button type="button" disabled={busy} onClick={()=>{setPage(1);setRefresh(n=>n+1);}}>Refresh financial controls</button>
       <button type="button" disabled={busy||!current} onClick={()=>void exportReport()}>Download audited control report</button>
       {error&&<p role="alert">{error}</p>}{loaded!==key&&<p role="status">Loading financial controls…</p>}
@@ -42,14 +42,18 @@ export function AccountingFinancialControls({connectionId,customerAccountId,vers
         <p>{current.summary.statementExceptionObservations} historical statement exception observations · {current.summary.activeCustomerExportExceptions} active failed/flagged customer exports · {current.summary.unassignedExceptionObservations} unassigned observations</p>
         <p>{current.summary.openCases} open assigned cases · {current.summary.overdueCases} overdue · {current.summary.ownerReassignment} need reassignment</p>
         <p>{current.summary.pendingSimulations} simulations awaiting review · {current.summary.pendingRemediations} remediation packets awaiting review · {current.summary.recordedVerifiedRemediations} recorded verified · {current.summary.returnedOrWithdrawnRemediations} returned/withdrawn</p>
+        <p>{current.summary.assignedCasesWithSimulations} assigned cases with simulations · {current.summary.recordedAcknowledgedSimulations} recorded acknowledgments · {current.summary.correctionHandoffFollowup} handoff reviews or follow-ups</p>
         <label>Case register view <select value={view} disabled={busy} onChange={e=>{setView(e.target.value);setPage(1);}}>
-          <option value="all">All assigned cases</option><option value="open">Open cases</option><option value="pending">Pending review</option><option value="verified">Recorded verification</option><option value="returned">Returned or withdrawn</option><option value="overdue">Overdue</option>
+          <option value="all">All assigned cases</option><option value="open">Open cases</option><option value="pending">Pending review</option><option value="verified">Recorded verification</option><option value="returned">Returned or withdrawn</option><option value="overdue">Overdue</option><option value="corrections">Cases with correction simulations</option><option value="handoff">Correction handoff follow-up</option>
         </select></label>
         {!current.total&&<p>No assigned cases match this view.</p>}
         {current.rows.map(r=><article key={r.eventId}>
           <h5>{r.customerCode} · {r.sourceKind==="STATEMENT_EXCEPTION"?"Statement row "+r.ordinal:"Customer export"}</h5>
           <p>{r.ownerName} · {label(r.priority)} · {label(r.state)}{r.overdue?" · overdue":""} · due {date(r.dueAt)}</p>
           <p>{r.pendingSimulations?"Simulation awaiting review · ":""}{r.remediation?"Remediation "+(r.remediation.decision?label(r.remediation.decision):"awaiting review"):"No remediation packet"}</p>
+          {r.latestSimulation&&<div><p>Correction tracking: {label(r.correctionState)} · {label(r.latestSimulation.strategy)} · {r.latestSimulation.decision?label(r.latestSimulation.decision):"review pending"}</p>
+            <p>Recorded {date(r.latestSimulation.recordedAt)}{r.latestSimulation.currency&&r.latestSimulation.beforeCents!==null&&r.latestSimulation.afterCents!==null
+              ?` · ${r.latestSimulation.currency} ${formatReceivablesAmount(r.latestSimulation.beforeCents)} → ${formatReceivablesAmount(r.latestSimulation.afterCents)} (hypothetical)`:" · no financial projection"}</p></div>}
           <button type="button" onClick={()=>onOpen({connectionId,customerAccountId:r.customerAccountId,sourceKind:r.sourceKind,sourceId:r.sourceId,ordinal:r.ordinal})}>Open accounting case</button>
         </article>)}
         <button type="button" disabled={busy||page===1} onClick={()=>setPage(n=>n-1)}>Previous</button> Page {page} of {Math.max(1,Math.ceil(current.total/50))} <button type="button" disabled={busy||page*50>=current.total} onClick={()=>setPage(n=>n+1)}>Next</button>

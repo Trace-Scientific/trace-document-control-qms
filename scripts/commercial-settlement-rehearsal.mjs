@@ -15,6 +15,6 @@ try{
   db=new PrismaClient({datasourceUrl:url});
   const result=await runner.runCommercialRehearsalConsole(db,cmd.data);
   process.stdout.write(JSON.stringify(result)+"\n");
-  if(!["PREPARED","RECORDED","APPROVED","POSTED","PREVIEW","REVIEWED","REVERSED","REPORTED"].includes(result.kind))process.exitCode=2;
+  if(!["PREPARED","RECORDED","APPROVED","POSTED","PREVIEW","REVIEWED","REVERSED","REPORTED","ADJUSTMENT_PREPARED","ADJUSTMENT_PREVIEW","ADJUSTMENT_PROPOSED","ADJUSTMENT_DECIDED","ADJUSTMENT_REVOKED","ADJUSTMENT_EXECUTED","ADJUSTMENT_VERIFIED","ADJUSTMENT_REPORTED"].includes(result.kind))process.exitCode=2;
 }catch{process.stderr.write("Commercial rehearsal command denied or unavailable. No live payment, provider or delivery operation is supported.\n");process.exitCode=2;}
 finally{await db?.$disconnect().catch(()=>undefined);await server?.close().catch(()=>undefined);}

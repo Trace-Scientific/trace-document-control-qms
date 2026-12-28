@@ -1,5 +1,5 @@
 import { describe,expect,it } from "vitest";
-import { financialControlCurrencies,financialControlsRead,mergeFinancialCases } from "./quickbooks-financial-controls";
+import { correctionRegisterState,financialControlCurrencies,financialControlsRead,mergeFinancialCases,type RecordedSimulation } from "./quickbooks-financial-controls";
 import type { ReconciliationRow } from "./quickbooks-local-reconciliation";
 import type { CaseRegister } from "./quickbooks-exception-cases";
 const id="11111111-1111-4111-8111-111111111111",other="22222222-2222-4222-8222-222222222222";
@@ -25,8 +25,25 @@ describe("financial control overview",()=>{
     const mapped=mergeFinancialCases([base,{...base,ordinal:3},job],[r],[{sourceId:id,ordinal:2,pendingCount:1}]);
     expect(mapped.map(x=>[x.ordinal,x.remediation?.decision??null,x.pendingSimulations])).toEqual([[2,"VERIFY_LOCAL_EVIDENCE",1],[3,null,0],[0,null,0]]);
   });
+  it("distinguishes recorded correction tracking from current case and packet revisions",()=>{
+    const c:CaseRegister["rows"][number]={customerAccountId:id,customerCode:"SYN",sourceKind:"STATEMENT_EXCEPTION",sourceId:id,ordinal:2,eventId:id,
+      sequence:1,state:"OPEN",ownerIdentityId:id,ownerMembershipId:id,ownerName:"Test",ownerEligible:true,priority:"NORMAL",dueAt:null,overdue:false,recordedAt:new Date()};
+    const sim:RecordedSimulation={id:other,sourceId:id,ordinal:2,caseEventId:id,strategy:"REHEARSE_REPLACEMENT",decision:"ACKNOWLEDGE_SIMULATION",
+      evidenceDigest:"a".repeat(64),currency:"USD",beforeCents:"800",afterCents:"950",deltaCents:"150",recordedAt:new Date(),decisionAt:new Date()};
+    const packet={id,customerAccountId:id,sourceKind:"STATEMENT_EXCEPTION" as const,sourceId:id,ordinal:2,sequence:1,method:"CORRECTION_HANDOFF" as const,
+      decision:"VERIFY_LOCAL_EVIDENCE",recordedAt:new Date(),decisionAt:new Date(),caseEventId:id,rehearsalId:other};
+    expect(correctionRegisterState(c,null,null)).toBe("NO_SIMULATION");
+    expect(correctionRegisterState(c,{...sim,decision:null},null)).toBe("SIMULATION_REVIEW_PENDING");
+    expect(correctionRegisterState(c,{...sim,decision:"RETURN_FOR_FOLLOWUP"},null)).toBe("SIMULATION_RETURNED");
+    expect(correctionRegisterState(c,sim,{...packet,rehearsalId:id})).toBe("HANDOFF_REVIEW_NEEDED");
+    expect(correctionRegisterState(c,sim,{...packet,decision:null})).toBe("HANDOFF_REVIEW_PENDING");
+    expect(correctionRegisterState(c,sim,packet)).toBe("HANDOFF_VERIFICATION_RECORDED");
+    expect(correctionRegisterState({...c,eventId:other},sim,packet)).toBe("HISTORICAL_CASE_REVISION");
+    expect(mergeFinancialCases([c,{...c,ordinal:3}],[],[],[sim]).map(x=>x.correctionState)).toEqual(["HANDOFF_REVIEW_NEEDED","NO_SIMULATION"]);
+  });
   it("rejects out-of-bounds report queries",()=>{
     expect(financialControlsRead.safeParse({connectionId:id,view:"verified",page:"2"}).success).toBe(true);
+    expect(financialControlsRead.safeParse({connectionId:id,view:"handoff"}).success).toBe(true);
     expect(financialControlsRead.safeParse({connectionId:id,page:201}).success).toBe(false);
     expect(financialControlsRead.safeParse({connectionId:id,providerVerified:true}).success).toBe(false);
   });

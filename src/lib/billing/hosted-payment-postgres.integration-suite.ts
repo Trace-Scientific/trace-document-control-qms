@@ -122,6 +122,9 @@ export function registerHostedSandboxPersistenceTests() {
       expect(await db.$queryRaw`SELECT p."key" FROM "PlatformPermission" p JOIN "PlatformRolePermission" rp ON rp."permissionId"=p."id" WHERE p."key" LIKE 'platform.billing.settlement.rehearse.correction.%' OR p."key"='platform.billing.settlement.rehearse.report'`).toEqual([]);
       expect(await db.$queryRaw`SELECT p."key" FROM "PlatformPermission" p JOIN "PlatformRolePermission" rp ON rp."permissionId"=p."id" WHERE p."key"='platform.billing.settlement.rehearse.closeout'`).toEqual([]);
       await expect(db.$executeRaw`INSERT INTO "CommercialPayment" ("invoiceId","amountCents","receivedAt","method","reference","reason","createdByIdentityId") VALUES (${x.invoiceId}::uuid,1200,now()-interval '1 minute','CARD',${"synthetic-online-settlement:"+randomUUID()},'Synthetic commercial settlement rehearsal',${x.identityId}::uuid)`).rejects.toThrow();
+      expect(await db.$queryRaw`SELECT synthetic_adjustment_scope(${x.scope.customerAccountId}::uuid,${x.invoiceId}::uuid) AS "allowed"`).toEqual([{allowed:false}]);
+      expect(await db.$queryRaw`SELECT p."key" FROM "PlatformPermission" p JOIN "PlatformRolePermission" rp ON rp."permissionId"=p."id" WHERE p."key" LIKE 'platform.billing.adjustment.rehearse.%'`).toEqual([]);
+      await expect(db.$executeRaw`INSERT INTO "CommercialPayment" ("invoiceId","amountCents","receivedAt","method","reference","reason","createdByIdentityId") VALUES (${x.invoiceId}::uuid,100,CURRENT_TIMESTAMP,'OTHER',${"synthetic-local-adjustment:"+randomUUID()+":original"},'Synthetic local accounting adjustment',${x.identityId}::uuid)`).rejects.toThrow();
       expect(await ledger(x.invoiceId)).toEqual({remaining:1200n,payments:0n,clientRequests:0n});
     });
 

@@ -61,7 +61,7 @@ jobs:
             -c "CREATE ROLE trace_qms_stripe_acceptance LOGIN PASSWORD 'local_acceptance_test_only'" \
             -c "CREATE DATABASE trace_qms_stripe_acceptance_test OWNER trace_qms_stripe_acceptance"
           npx prisma migrate deploy
-          npx vitest run src/lib/billing/stripe-sandbox-acceptance-console.integration.test.ts src/lib/billing/commercial-settlement-outbox-rehearsal.integration.test.ts src/lib/billing/commercial-settlement-rehearsal-console.integration.test.ts
+          npx vitest run src/lib/billing/stripe-sandbox-acceptance-console.integration.test.ts src/lib/billing/commercial-settlement-outbox-rehearsal.integration.test.ts src/lib/billing/commercial-settlement-rehearsal-console.integration.test.ts src/lib/billing/commercial-accounting-adjustment-rehearsal.integration.test.ts
 
   verify:
     # Keep browser PDF verification on a stable runner image.

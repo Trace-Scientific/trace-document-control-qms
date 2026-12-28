@@ -214,10 +214,10 @@ export async function currentVerifiedStatementRemediations(tx:Prisma.Transaction
 }
 export async function latestRemediationRegister(tx:Prisma.TransactionClient,context:PlatformAuthorizationContext,scope:{connectionId:string;customerAccountId?:string}){
   requireAccountingRead(context);await requireCaseSandbox(tx,scope.connectionId,scope.customerAccountId);
-  const rows=await tx.$queryRaw<{id:string;customerAccountId:string;sourceKind:CaseScope["sourceKind"];sourceId:string;ordinal:number;sequence:number;method:Method;decision:string|null;recordedAt:Date;decisionAt:Date|null}[]>(Prisma.sql`
+  const rows=await tx.$queryRaw<{id:string;customerAccountId:string;sourceKind:CaseScope["sourceKind"];sourceId:string;ordinal:number;sequence:number;method:Method;decision:string|null;recordedAt:Date;decisionAt:Date|null;caseEventId?:string;rehearsalId?:string|null}[]>(Prisma.sql`
     WITH latest AS (SELECT DISTINCT ON ("sourceKind","sourceId","rowOrdinal") * FROM "CommercialAccountingRemediationPacket" WHERE "connectionId"=${scope.connectionId}::uuid
       ${scope.customerAccountId?Prisma.sql`AND "customerAccountId"=${scope.customerAccountId}::uuid`:Prisma.empty} ORDER BY "sourceKind","sourceId","rowOrdinal","sequence" DESC)
-    SELECT p."id",p."customerAccountId",p."sourceKind",p."sourceId",p."rowOrdinal" AS ordinal,p."sequence",p."method",d."decision",p."recordedAt",d."recordedAt" AS "decisionAt"
+    SELECT p."id",p."customerAccountId",p."sourceKind",p."sourceId",p."rowOrdinal" AS ordinal,p."sequence",p."method",d."decision",p."recordedAt",d."recordedAt" AS "decisionAt",p."caseEventId",p."rehearsalId"
     FROM latest p LEFT JOIN "CommercialAccountingRemediationDecision" d ON d."packetId"=p."id" ORDER BY p."recordedAt" DESC,p."id" LIMIT 10001`);
   if(rows.length>10000)throw new SubscriptionValidationError("More than 10,000 remediation cases; narrow by customer");
   return rows;

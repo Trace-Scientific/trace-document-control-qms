@@ -386,3 +386,21 @@ The assigned accounting case now includes a separate immutable remediation packe
 After independent statement remediation verification, the original owner must acknowledge the exact case revision. Monthly closeout can then count that exact historical review as locally rechecked while the same latest complete comparison, mapping evidence, original review and case sequence remain current. New evidence invalidates this recognition without changing historical records; the original flags remain visible. Local readiness does not certify the provider, lock a period, or imply a correction was executed.
 
 Company and customer worklists now include a financial control overview and remediation register with one snapshot, issued-invoice currency totals, flagged outstanding exposure counted once per invoice, mapping totals, historical exception observations, open and overdue cases, pending simulations, and latest recorded remediation decisions. Filter the case register and drill into exact cases. CSV exports bind the scope, evidence and bytes to the audit record. Recorded verification is not a live freshness assertion; inspect current closeout or re-evaluate the case. See the accounting recovery guide for limits and safety controls.
+
+### Controlled accounting adjustment development milestone
+
+The detached local console now supports independently proposed, approved,
+revocable, executed and verified synthetic payment or credit compensations
+(including an optional replacement entry). The database restricts this
+exercise to distinct fixtures in the disposable acceptance database. There
+is no website or provider-linked execution action.
+
+The platform accounting financial-control report and audited CSV include
+latest recorded statement correction simulations, hypothetical per-case
+balance projections, recorded decisions and exact case/packet-revision
+handoff status. Correction and handoff-follow-up views link to the existing
+case workflow. They do not total hypothetical adjustments, certify current
+external accounting evidence, or authorize ledger execution. Historical
+recorded decisions remain explicitly historical after the case changes.
+Live payments, autopay, provider writes, deployment and release audit remain
+outside this development milestone.

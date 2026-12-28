@@ -2277,6 +2277,8 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       expect(clean.exceptionCount).toBe(0);
       return data<{id:string}>(await statementPost({...cleanInput,action:"RECORD",sourceLabel:"New synthetic complete recheck",expectedDigest:clean.comparisonDigest,submissionKey:randomUUID(),reason}),200);
     }
+    const handoffUrl="/api/platform/accounting/quickbooks/financial-controls?"+new URLSearchParams(scope)+"&view=handoff";
+    expect(await data<FinancialControls>(await getFinancialControls(req(handoffUrl,"viewer")),200)).toMatchObject({total:1,executionEnabled:false,rows:[{correctionState:"HANDOFF_REVIEW_NEEDED",latestSimulation:{id:simAgain.id,decision:"ACKNOWLEDGE_SIMULATION",currency:"USD"}}]});
     const later=await recordCleanRecheck();
     const remPreview=await previewRem();
     expect(remPreview.snapshot).toMatchObject({ready:true,caseEventId:reopened.id,rehearsalId:simAgain.id,followupComparisonId:later.id,followupOrdinal:2,providerVerified:false,ledgerMutation:false,providerRequestsMade:false});
@@ -2317,7 +2319,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     await expect(db.$executeRaw`DELETE FROM "CommercialAccountingRemediationDecision" WHERE "id"=${verified.id}::uuid`).rejects.toThrow();
     const reportUrl="/api/platform/accounting/quickbooks/financial-controls?"+new URLSearchParams(scope);
     const controls=await data<FinancialControls>(await getFinancialControls(req(reportUrl,"viewer")),200);
-    expect(controls).toMatchObject({summary:{issuedInvoices:1,statementExceptionObservations:1,recordedVerifiedRemediations:1,pendingRemediations:0},currency:[{currency:"USD",balanceCents:"48500",paymentCents:"1500"}],rows:[{remediation:{id:packet.id,decision:"VERIFY_LOCAL_EVIDENCE"}}],providerVerified:false});
+    expect(controls).toMatchObject({summary:{issuedInvoices:1,statementExceptionObservations:1,recordedVerifiedRemediations:1,pendingRemediations:0},currency:[{currency:"USD",balanceCents:"48500",paymentCents:"1500"}],rows:[{remediation:{id:packet.id,decision:"VERIFY_LOCAL_EVIDENCE"},correctionState:"HISTORICAL_CASE_REVISION",latestSimulation:{id:simAgain.id,decision:"ACKNOWLEDGE_SIMULATION"}}],providerVerified:false,executionEnabled:false});
     const ctrlCsv=await getFinancialControls(req(reportUrl+"&format=csv","viewer"));expect(ctrlCsv.status).toBe(200);const ctrlText=await ctrlCsv.text();
     expect(ctrlText).not.toContain("PRIVATE-CASE");expect(await db.$queryRaw`SELECT "metadata" FROM "PlatformAuditEvent" WHERE "entityId"=${connectionId}::uuid AND "action"='accounting.financial.controls.exported'`)
       .toEqual([{metadata:expect.objectContaining({sha256:createHash("sha256").update(ctrlText).digest("hex"),providerVerified:false})}]);
