@@ -24,10 +24,11 @@ export type HelpSupportQueueRecord = {
   assignedToIdentityId: string | null;
   assigneeName: string | null;
   assignedAt: Date | null;
+  assignmentRevision: number;
   responseDueAt: Date | null;
   closureDueAt: Date | null;
-  responseSlaState: "NONE" | "ON_TRACK" | "OVERDUE" | "MET";
-  closureSlaState: "NONE" | "ON_TRACK" | "OVERDUE" | "MET";
+  responseSlaState: "NONE" | "ON_TRACK" | "OVERDUE" | "MET" | "LATE";
+  closureSlaState: "NONE" | "ON_TRACK" | "OVERDUE" | "MET" | "LATE";
   customerResolution: string | null;
   billingInvoiceNumber: string | null;
   linkedSupportCaseId: string | null;
@@ -73,16 +74,16 @@ export class HelpSupportQueueService {
              h."applicationVersion", h."pageContext", h."browserFamily", h."correlationId",
              h."submittedAt", h."acknowledgedAt", h."closedAt",
              h."assignedToIdentityId", CONCAT_WS(' ', au."firstName", au."lastName") AS "assigneeName",
-             h."assignedAt", h."responseDueAt", h."closureDueAt",
+             h."assignedAt", h."assignmentRevision", h."responseDueAt", h."closureDueAt",
              CASE
                WHEN h."responseDueAt" IS NULL THEN 'NONE'
-               WHEN h."acknowledgedAt" IS NOT NULL THEN 'MET'
+               WHEN h."acknowledgedAt" IS NOT NULL THEN CASE WHEN h."acknowledgedAt"<=h."responseDueAt" THEN 'MET' ELSE 'LATE' END
                WHEN h."responseDueAt" < CURRENT_TIMESTAMP THEN 'OVERDUE'
                ELSE 'ON_TRACK'
              END AS "responseSlaState",
              CASE
                WHEN h."closureDueAt" IS NULL THEN 'NONE'
-               WHEN h."closedAt" IS NOT NULL THEN 'MET'
+               WHEN h."closedAt" IS NOT NULL THEN CASE WHEN h."closedAt"<=h."closureDueAt" THEN 'MET' ELSE 'LATE' END
                WHEN h."closureDueAt" < CURRENT_TIMESTAMP THEN 'OVERDUE'
                ELSE 'ON_TRACK'
              END AS "closureSlaState",
@@ -107,10 +108,15 @@ export class HelpSupportQueueService {
     `);
   }
 
-  async listAssignableOwners(context: PlatformAuthorizationContext): Promise<Array<{ platformIdentityId: string; displayName: string }>> {
+  async listAssignableOwners(context: PlatformAuthorizationContext, billingOnly = false): Promise<Array<{ platformIdentityId: string; displayName: string; billingEligible: boolean }>> {
     requirePlatformAuthorization(context, { permission: "platform.support.request" });
+    if (billingOnly) requirePlatformAuthorization(context, { permission: "platform.subscription.read" });
     return db.$queryRaw(Prisma.sql`
-      SELECT pi."id" AS "platformIdentityId", CONCAT_WS(' ', u."firstName", u."lastName") AS "displayName"
+      SELECT pi."id" AS "platformIdentityId", CONCAT_WS(' ', u."firstName", u."lastName") AS "displayName",
+        EXISTS (SELECT 1 FROM "PlatformMembershipRole" pmr
+          JOIN "PlatformRolePermission" prp ON prp."roleId"=pmr."roleId"
+          JOIN "PlatformPermission" pp ON pp."id"=prp."permissionId"
+          WHERE pmr."membershipId"=pm."id" AND pp."key"='platform.subscription.read') AS "billingEligible"
       FROM "PlatformIdentity" pi
       INNER JOIN "PlatformMembership" pm ON pm."identityId" = pi."id"
       INNER JOIN "User" u ON u."id" = pi."sourceUserId"
@@ -121,6 +127,12 @@ export class HelpSupportQueueService {
           INNER JOIN "PlatformPermission" pp ON pp."id" = prp."permissionId"
           WHERE pmr."membershipId" = pm."id" AND pp."key" = 'platform.support.request'
         )
+        AND (NOT ${billingOnly} OR EXISTS (
+          SELECT 1 FROM "PlatformMembershipRole" pmr
+          JOIN "PlatformRolePermission" prp ON prp."roleId"=pmr."roleId"
+          JOIN "PlatformPermission" pp ON pp."id"=prp."permissionId"
+          WHERE pmr."membershipId"=pm."id" AND pp."key"='platform.subscription.read'
+        ))
       ORDER BY u."lastName", u."firstName", pi."id"
     `);
   }
@@ -128,16 +140,28 @@ export class HelpSupportQueueService {
   async assign(
     context: PlatformAuthorizationContext,
     requestId: string,
-    input: { assignedToIdentityId: string; responseDueAt?: string | null; closureDueAt?: string | null; reason: string },
+    input: { assignedToIdentityId: string; responseDueAt?: string | null; closureDueAt?: string | null; expectedAssignmentRevision?: number; reason: string },
   ): Promise<void> {
     requirePlatformAuthorization(context, { permission: "platform.support.request" });
     validateReason(input.reason);
-    const responseDueAt = parseFutureDueAt(input.responseDueAt, "responseDueAt");
-    const closureDueAt = parseFutureDueAt(input.closureDueAt, "closureDueAt");
-    if (responseDueAt && closureDueAt && closureDueAt < responseDueAt) {
-      throw new HelpSupportQueueValidationError("Closure due time cannot be earlier than response due time");
-    }
     await db.$transaction(async (tx) => {
+      const [previous] = await tx.$queryRaw<{ assignmentRevision: number; category: string; assignedToIdentityId: string | null; acknowledgedAt: Date | null; responseDueAt: Date | null; closureDueAt: Date | null }[]>`
+        SELECT "assignmentRevision","category","assignedToIdentityId","acknowledgedAt","responseDueAt","closureDueAt"
+        FROM "HelpSupportRequest" WHERE "id"=${requestId}::uuid AND "status"<>'CLOSED' FOR UPDATE
+      `;
+      if (!previous || (previous.category === "BILLING" && input.expectedAssignmentRevision === undefined) || (input.expectedAssignmentRevision !== undefined && input.expectedAssignmentRevision !== previous.assignmentRevision)) {
+        throw new HelpSupportQueueConflictError("Support assignment changed or request closed; refresh before editing.");
+      }
+      // Reassignment can preserve an old deadline; it need not erase missed SLA evidence.
+      const responseDueAt = parseFutureDueAt(input.responseDueAt, "responseDueAt", previous.responseDueAt);
+      const closureDueAt = parseFutureDueAt(input.closureDueAt, "closureDueAt", previous.closureDueAt);
+      if (previous.category === "BILLING" && previous.acknowledgedAt &&
+          responseDueAt?.getTime() !== previous.responseDueAt?.getTime()) {
+        throw new HelpSupportQueueConflictError("A completed billing response SLA target cannot be changed.");
+      }
+      if (responseDueAt && closureDueAt && closureDueAt < responseDueAt) {
+        throw new HelpSupportQueueValidationError("Closure due time cannot be earlier than response due time");
+      }
       const owners = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
         SELECT pi."id"
         FROM "PlatformIdentity" pi
@@ -150,18 +174,31 @@ export class HelpSupportQueueService {
             INNER JOIN "PlatformPermission" pp ON pp."id" = prp."permissionId"
             WHERE pmr."membershipId" = pm."id" AND pp."key" = 'platform.support.request'
           )
+          AND (${previous.category !== "BILLING"} OR EXISTS (
+            SELECT 1 FROM "PlatformMembershipRole" pmr
+            JOIN "PlatformRolePermission" prp ON prp."roleId"=pmr."roleId"
+            JOIN "PlatformPermission" pp ON pp."id"=prp."permissionId"
+            WHERE pmr."membershipId"=pm."id" AND pp."key"='platform.subscription.read'
+          ))
       `);
-      if (owners.length !== 1) throw new HelpSupportQueueValidationError("Assignee must be an active platform support member");
-      const changed = await tx.$executeRaw(Prisma.sql`
+      if (owners.length !== 1) throw new HelpSupportQueueValidationError("Assignee must be an active platform support member with billing read access for billing requests");
+      const [changed] = await tx.$queryRaw<{ assignmentRevision: number; assignedAt: Date }[]>(Prisma.sql`
         UPDATE "HelpSupportRequest"
         SET "assignedToIdentityId"=${input.assignedToIdentityId}::uuid,
             "assignedAt"=CURRENT_TIMESTAMP,
             "responseDueAt"=${responseDueAt},
             "closureDueAt"=${closureDueAt}
         WHERE "id"=${requestId}::uuid AND "status" <> 'CLOSED'
+        RETURNING "assignmentRevision","assignedAt"
       `);
-      if (changed !== 1) throw new HelpSupportQueueConflictError("Only active support requests can be assigned");
+      if (!changed) throw new HelpSupportQueueConflictError("Only active support requests can be assigned");
       await writeAudit(tx, context, "help_support_request.assigned", requestId, input.reason, {
+        assignmentRevision: changed.assignmentRevision,
+        assignedAt: changed.assignedAt.toISOString(),
+        previousAssignmentRevision: previous.assignmentRevision,
+        previousAssignedToIdentityId: previous.assignedToIdentityId,
+        previousResponseDueAt: previous.responseDueAt?.toISOString() ?? null,
+        previousClosureDueAt: previous.closureDueAt?.toISOString() ?? null,
         assignedToIdentityId: input.assignedToIdentityId,
         responseDueAt: responseDueAt?.toISOString() ?? null,
         closureDueAt: closureDueAt?.toISOString() ?? null,
@@ -325,10 +362,10 @@ async function writeAudit(tx: Prisma.TransactionClient, context: PlatformAuthori
   `);
 }
 
-function parseFutureDueAt(value: string | null | undefined, field: string): Date | null {
+function parseFutureDueAt(value: string | null | undefined, field: string, previous: Date | null): Date | null {
   if (!value) return null;
   const parsed = new Date(value);
-  if (!Number.isFinite(parsed.getTime()) || parsed.getTime() <= Date.now()) {
+  if (!Number.isFinite(parsed.getTime()) || (parsed.getTime() <= Date.now() && parsed.getTime() !== previous?.getTime())) {
     throw new HelpSupportQueueValidationError(`${field} must be a future timestamp`);
   }
   return parsed;

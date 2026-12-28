@@ -33,6 +33,7 @@ import { GET as platformReconciliation } from "@/app/api/platform/customers/[cus
 import { GET as platformStatement } from "@/app/api/platform/customers/[customerAccountId]/billing-statement/route";
 import { GET as statementPreview } from "@/app/api/billing/statement/route";
 import { GET as listHelpRequests, POST as submitHelpRequest } from "@/app/api/help/support-requests/route";
+import { GET as readBillingWorklist, POST as recordBillingFollowUp } from "@/app/api/platform/support/billing-worklist/route";
 import { GET as readHelpIntake, POST as actOnHelpIntake } from "@/app/api/platform/support/intake/route";
 import { GET as recommendedHelp } from "@/app/api/help/recommendations/route";
 import { GET as publishedHelp } from "@/app/api/help/articles/[slug]/route";
@@ -278,6 +279,111 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const unlinked = await submit(unlinkedOrganization.id);
     expect((await resolve(unlinked.id)).status).toBe(404);
   });
+
+  it("tracks revision-bound internal billing follow-up, scoped worklists, late SLAs and audited exports", async () => {
+    const first=await customer(), other=await customer();
+    const alice=await platformActor("billing-followup-alice",["platform.support.request","platform.subscription.read"]);
+    const bob=await platformActor("billing-followup-bob",["platform.support.request","platform.subscription.read"]);
+    const supportOnly=await platformActor("billing-followup-support-only",["platform.support.request"]);
+    // This service and its database guard use persisted grants, not only the mocked authorization context.
+    for(const actor of [alice,bob,supportOnly]){
+      const roleId=randomUUID();
+      await db.$executeRaw`INSERT INTO "PlatformRole" ("id","name","updatedAt") VALUES (${roleId}::uuid,${roleId},CURRENT_TIMESTAMP)`;
+      await db.$executeRaw`INSERT INTO "PlatformMembershipRole" ("membershipId","roleId") VALUES (${actor.platformMembershipId}::uuid,${roleId}::uuid)`;
+      for(const permission of actor.grants)await db.$executeRaw`
+        INSERT INTO "PlatformRolePermission" ("roleId","permissionId")
+        SELECT ${roleId}::uuid,"id" FROM "PlatformPermission" WHERE "key"=${permission}
+      `;
+    }
+    const label="billing-followup-alice",peer="billing-followup-bob",base="/api/platform/support/billing-worklist";
+    const input={subject:"Synthetic confidential question",description:"Synthetic private customer message.",category:"BILLING",priority:"HIGH"};
+    const submitted=await data<{id:string}>(await submitHelpRequest(req("/api/help/support-requests",first.customerAccountId,input)),201);
+    const otherRequest=await data<{id:string}>(await submitHelpRequest(req("/api/help/support-requests",other.customerAccountId,input)),201);
+    const general=await data<{id:string}>(await submitHelpRequest(req("/api/help/support-requests",first.customerAccountId,{...input,category:"GENERAL"})),201);
+    const read=(query="",actor=label)=>readBillingWorklist(req(base+query,actor));
+    expect((await read("","billing-followup-support-only")).status).toBe(403);
+    expect((await read("",first.customerAccountId)).status).toBe(401);
+    expect((await read("?focus=MINE&focus=ALL")).status).toBe(400);
+    expect((await read("?requestId="+general.id)).status).toBe(404);
+    const owners=await data<Array<{platformIdentityId:string;billingEligible:boolean}>>(await readHelpIntake(req("/api/platform/support/intake?view=billing-owners",label)),200);
+    expect(owners).toEqual(expect.arrayContaining([expect.objectContaining({platformIdentityId:alice.platformIdentityId,billingEligible:true})]));
+    expect(owners.some(o=>o.platformIdentityId===supportOnly.platformIdentityId)).toBe(false);
+    expect((await read("?format=csv&page=1")).status).toBe(400);
+    expect(await data(await read("?focus=MINE"),200)).toMatchObject({total:0,items:[]});
+    const due=new Date(Date.now()+3600000).toISOString();
+    const assign=(ownerId:string,revision:number|undefined,actor=label,requestOrigin=origin)=>actOnHelpIntake(req(
+      "/api/platform/support/intake?id="+submitted.id,actor,{action:"ASSIGN",assignedToIdentityId:ownerId,
+        expectedAssignmentRevision:revision,responseDueAt:due,closureDueAt:due,reason},"POST",requestOrigin));
+    expect((await assign(alice.platformIdentityId,undefined)).status).toBe(409);
+    expect((await assign(supportOnly.platformIdentityId,0)).status).toBe(400);
+    expect((await assign(alice.platformIdentityId,0,label,"https://foreign.example.test")).status).toBe(403);
+    expect((await assign(alice.platformIdentityId,0)).status).toBe(200);
+    expect((await assign(bob.platformIdentityId,0)).status).toBe(409);
+    const mine=await data<{items:Array<{id:string;assignmentRevision:number}>; total:number}>(await read("?focus=MINE"),200);
+    expect(mine).toMatchObject({total:1,items:[{id:submitted.id,assignmentRevision:1,canFollowUp:true,followUpSequence:0}]});
+    const unassigned=await data<{items:Array<{id:string}>}>(await read("?focus=UNASSIGNED"),200);
+    expect(unassigned.items.some(item=>item.id===otherRequest.id)).toBe(true);
+    await db.$executeRaw`UPDATE "HelpSupportRequest" SET "responseDueAt"=CURRENT_TIMESTAMP-INTERVAL '1 hour' WHERE "id"=${otherRequest.id}::uuid`;
+    const overdue=await data<{items:Array<{id:string}>}>(await read("?focus=OVERDUE"),200);
+    expect(overdue.items.some(item=>item.id===otherRequest.id)).toBe(true);
+    const command={requestId:submitted.id,assignmentRevision:1,expectedSequence:0,submissionKey:randomUUID(),
+      outcome:"WAITING_INTERNAL",nextFollowUpAt:due,reason:"Synthetic private internal follow-up."};
+    const record=(body:object=command,actor=label,requestOrigin=origin)=>recordBillingFollowUp(req(base,actor,body,"POST",requestOrigin));
+    expect((await record(command,peer)).status).toBe(409);
+    expect((await record(command,label,"https://foreign.example.test")).status).toBe(403);
+    const [one,two]=await Promise.all([record(),record()]);
+    const created=await data<{id:string;sequence:number}>(one,200);
+    expect(await data(two,200)).toEqual(created);
+    expect((await record({...command,reason:"Changed"})).status).toBe(409);
+    expect((await record({...command,submissionKey:randomUUID()})).status).toBe(409);
+    expect(await data(await read("?requestId="+submitted.id),200)).toMatchObject([{id:created.id,sequence:1,assignmentRevision:1,reason:command.reason}]);
+    await expect(db.$executeRaw`UPDATE "BillingSupportFollowUp" SET "reason"='Changed' WHERE "id"=${created.id}::uuid`).rejects.toThrow("append-only");
+    expect((await assign(bob.platformIdentityId,1)).status).toBe(200);
+    expect((await record({...command,submissionKey:randomUUID(),expectedSequence:1})).status).toBe(409);
+    expect(await data(await read("?focus=MINE",peer),200)).toMatchObject({total:1,items:[{id:submitted.id,assignmentRevision:2,followUpSequence:0,canFollowUp:true}]});
+    const newCommand={...command,submissionKey:randomUUID(),assignmentRevision:2,outcome:"READY_TO_RESOLVE"};
+    expect((await record(newCommand,peer)).status).toBe(200);
+    expect(await data(await read("?focus=FOLLOW_UP_DUE",peer),200)).toMatchObject({total:0,items:[]});
+    await expect(db.$executeRaw`UPDATE "HelpSupportRequest" SET "assignmentRevision"=9 WHERE "id"=${submitted.id}::uuid`).rejects.toThrow("database managed");
+    const tenant=labActors.get(first.customerAccountId)!;
+    expect(await db.notificationOutbox.count({where:{organizationId:tenant.organizationId,recipientUserId:tenant.userId}})).toBe(0);
+    const customerHistory=await data(await listHelpRequests(req("/api/help/support-requests?id="+submitted.id,first.customerAccountId)),200);
+    expect(JSON.stringify(customerHistory)).not.toContain(command.reason);
+    expect(JSON.stringify(customerHistory)).not.toContain("assignmentRevision");
+
+    // An acknowledged response's original target is not editable by reassignment.
+    expect((await actOnHelpIntake(req("/api/platform/support/intake?id="+submitted.id,peer,{action:"ACKNOWLEDGE",reason}))).status).toBe(200);
+    expect((await actOnHelpIntake(req("/api/platform/support/intake?id="+submitted.id,peer,{
+      action:"ASSIGN",assignedToIdentityId:alice.platformIdentityId,expectedAssignmentRevision:2,
+      responseDueAt:new Date(Date.now()+7200000).toISOString(),closureDueAt:null,reason
+    }))).status).toBe(409);
+    // Simulate a historical target and late completion using the disposable database only.
+    await db.$executeRaw`UPDATE "HelpSupportRequest" SET "responseDueAt"=CURRENT_TIMESTAMP-INTERVAL '2 hours',
+      "closureDueAt"=CURRENT_TIMESTAMP-INTERVAL '1 hour',"acknowledgedAt"=CURRENT_TIMESTAMP-INTERVAL '30 minutes',
+      "closedAt"=CURRENT_TIMESTAMP,"status"='CLOSED' WHERE "id"=${submitted.id}::uuid`;
+    expect(await data(await read("?status=CLOSED&focus=MINE",peer),200)).toMatchObject({total:1,items:[{id:submitted.id,responseSlaState:"LATE",closureSlaState:"LATE",canFollowUp:false}]});
+    expect((await record({...newCommand,submissionKey:randomUUID(),expectedSequence:1},peer)).status).toBe(409);
+    const csvResponse=await read("?status=CLOSED&focus=MINE&format=csv",peer);
+    expect(csvResponse.status).toBe(200);
+    expect(csvResponse.headers.get("cache-control")).toBe("private, no-store");
+    const csv=await csvResponse.text();
+    expect(csv).toContain(submitted.id);expect(csv).not.toContain(otherRequest.id);
+    expect(csv).not.toContain(command.reason);expect(csv).not.toContain(input.description);expect(csv).not.toContain(input.subject);
+    const audit=await db.$queryRaw<{metadata:Record<string,unknown>}[]>`
+      SELECT "metadata" FROM "PlatformAuditEvent" WHERE "actorIdentityId"=${bob.platformIdentityId}::uuid AND "action"='billing.support.worklist.exported'
+    `;
+    expect(audit).toMatchObject([{metadata:{rowCount:1,status:"CLOSED",focus:"MINE",sha256:createHash("sha256").update(csv).digest("hex")}}]);
+    const events=await db.$queryRaw<{count:number}[]>`SELECT count(*)::int AS "count" FROM "PlatformAuditEvent"
+      WHERE "entityId"=${submitted.id}::uuid AND "action"='billing.support.followup.recorded'`;
+    expect(events[0].count).toBe(2);
+    await db.$executeRaw`INSERT INTO "HelpSupportRequest" ("id","organizationId","submittedByUserId","subject","description","category","priority",
+      "assignedToIdentityId","assignedAt") SELECT gen_random_uuid(),${tenant.organizationId}::uuid,${tenant.userId}::uuid,
+        'Synthetic pagination','Synthetic pagination fixture.','BILLING','NORMAL',${alice.platformIdentityId}::uuid,CURRENT_TIMESTAMP FROM generate_series(1,51)`;
+    const page1=await data<{items:Array<{id:string}>;total:number}>(await read("?focus=MINE&page=1"),200);
+    const page2=await data<{items:Array<{id:string}>;total:number}>(await read("?focus=MINE&page=2"),200);
+    expect(page1.total).toBe(51);expect(page1.items).toHaveLength(50);expect(page2.items).toHaveLength(1);
+    expect(page1.items.some(item=>item.id===page2.items[0].id)).toBe(false);
+  },15000);
 
   it("publishes one billing resolution atomically and exposes it only to the requester", async () => {
     const customerFixture = await customer();

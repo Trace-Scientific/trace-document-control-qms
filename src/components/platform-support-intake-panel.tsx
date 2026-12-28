@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import type { BillingWorklist, BillingWorklistItem, BillingFollowUpInput, FollowUpHistoryItem } from "@/lib/platform/billing-support-worklist";
 import type { HelpSupportBillingCustomer } from "@/lib/platform/help-support-queue";
 import styles from "./platform-administration-shell.module.css";
 
@@ -10,14 +11,16 @@ type Intake = {
   applicationVersion: string | null; pageContext: string | null; browserFamily: string | null;
   correlationId: string | null; submittedAt: string; acknowledgedAt: string | null; closedAt: string | null;
   assignedToIdentityId: string | null; assigneeName: string | null; assignedAt: string | null;
+  assignmentRevision: number;
   responseDueAt: string | null; closureDueAt: string | null;
-  responseSlaState: "NONE" | "ON_TRACK" | "OVERDUE" | "MET";
-  closureSlaState: "NONE" | "ON_TRACK" | "OVERDUE" | "MET";
+  responseSlaState: "NONE" | "ON_TRACK" | "OVERDUE" | "MET" | "LATE";
+  closureSlaState: "NONE" | "ON_TRACK" | "OVERDUE" | "MET" | "LATE";
   customerResolution: string | null;
   billingInvoiceNumber: string | null;
   linkedSupportCaseId: string | null; linkedSupportCaseNumber: string | null;
+  ownerEligible?: boolean; canFollowUp?: boolean; followUpSequence?: number; followUpOutcome?: BillingWorklistItem["followUpOutcome"]; nextFollowUpAt?: string | null; followUpDue?: boolean;
 };
-type Owner = { platformIdentityId: string; displayName: string };
+type Owner = { platformIdentityId: string; displayName: string; billingEligible: boolean };
 
 export function PlatformSupportIntakePanel({ onOpenBilling, canResolveBilling = false }: {
   canResolveBilling?: boolean;
@@ -26,10 +29,23 @@ export function PlatformSupportIntakePanel({ onOpenBilling, canResolveBilling = 
   const [items, setItems] = useState<Intake[] | null>(null);
   const [owners, setOwners] = useState<Owner[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [status, setStatus] = useState<"OPEN" | "ACKNOWLEDGED" | "CLOSED" | "ALL">("OPEN");
+  const [status, setStatus] = useState<"ACTIVE" | "OPEN" | "ACKNOWLEDGED" | "CLOSED" | "ALL">("OPEN");
   const [resolutionNotice, setResolutionNotice] = useState("");
   const [billingOnly, setBillingOnly] = useState(false);
-  const visibleItems = billingOnly ? items?.filter(item => item.category === "BILLING") : items;
+  const billingWorklist = billingOnly && canResolveBilling;
+  const [focus,setFocus]=useState("ALL");
+  const [page,setPage]=useState(1);
+  const [report,setReport]=useState<BillingWorklist|null>(null);
+  const [refresh,setRefresh]=useState(0);
+  const [loadedKey,setLoadedKey]=useState("");
+  const [exporting,setExporting]=useState(false);
+  const query=billingWorklist
+    ? "/api/platform/support/billing-worklist?"+new URLSearchParams({status,focus,page:String(page)})
+    : "/api/platform/support/intake"+(status==="ALL"||status==="ACTIVE"?"":"?status="+status);
+  const key=query+":"+refresh;
+  const visibleItems = loadedKey!==key?null:billingOnly?items?.filter(item=>item.category==="BILLING"):items;
+  const currentReport=loadedKey===key&&billingWorklist?report:null;
+  const reload=()=>setRefresh(n=>n+1);
   const [scanNotice, setScanNotice] = useState<string | null>(null);
   const [scanBusy, setScanBusy] = useState(false);
   const [openingBilling, setOpeningBilling] = useState<string | null>(null);
@@ -60,55 +76,59 @@ export function PlatformSupportIntakePanel({ onOpenBilling, canResolveBilling = 
     }
   }
 
-  const load = useCallback(async (nextStatus: typeof status) => {
-    setError(null);
-    const suffix = nextStatus === "ALL" ? "" : `?status=${nextStatus}`;
-    const response = await fetch(`/api/platform/support/intake${suffix}`, { cache: "no-store" });
-    if (!response.ok) throw new Error("Support intake queue could not be loaded.");
-    const body = await response.json() as { data: Intake[] };
-    setItems(body.data);
-  }, []);
+  useEffect(()=>{
+    const controller=new AbortController();
+    void (async()=>{
+      try {
+        const response=await fetch(query,{cache:"no-store",signal:controller.signal});
+        const body=await response.json();
+        if(!response.ok)throw new Error(body.error??"Support intake queue could not be loaded.");
+        if(!controller.signal.aborted){
+          setError(null);
+          if(billingWorklist){setReport(body.data);setItems(body.data.items);}
+          else {setReport(null);setItems(body.data);}
+          setLoadedKey(key);
+        }
+      }catch(problem){
+        if(!controller.signal.aborted){setError(problem instanceof Error?problem.message:"Support intake queue could not be loaded.");setItems(null);setReport(null);setLoadedKey(key);}
+      }
+    })();
+    return ()=>controller.abort();
+  },[query,key,billingWorklist]);
 
-  async function loadOwners() {
-    const response = await fetch("/api/platform/support/intake?view=owners", { cache: "no-store" });
-    if (!response.ok) throw new Error("Support owners could not be loaded.");
-    const body = await response.json() as { data: Owner[] };
-    setOwners(body.data);
+  useEffect(()=>{
+    const controller=new AbortController();
+    void fetch("/api/platform/support/intake?view="+(billingWorklist?"billing-owners":"owners"),{cache:"no-store",signal:controller.signal})
+      .then(async response=>{if(!response.ok)throw new Error("Support owners could not be loaded.");const body=await response.json();if(!controller.signal.aborted)setOwners(body.data);})
+      .catch(problem=>{if(!controller.signal.aborted)setError(problem instanceof Error?problem.message:"Support owners could not be loaded.");});
+    return ()=>controller.abort();
+  },[billingWorklist]);
+
+  async function exportWorklist(){
+    setExporting(true);setError(null);
+    try{
+      const response=await fetch("/api/platform/support/billing-worklist?"+new URLSearchParams({status,focus,format:"csv"}),{cache:"no-store"});
+      if(!response.ok)throw new Error((await response.json()).error??"Export failed.");
+      const url=URL.createObjectURL(await response.blob());
+      const a=document.createElement("a");a.href=url;a.download="trace-qms-billing-support-worklist.csv";
+      document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    }catch(problem){setError(problem instanceof Error?problem.message:"Export failed.");}
+    finally{setExporting(false);}
   }
-
-  useEffect(() => {
-    void Promise.resolve().then(() => Promise.all([load("OPEN"), loadOwners()])).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Support intake queue could not be loaded."));
-  }, [load]);
 
   async function post(item: Intake, body: Record<string, unknown>) {
-    const response = await fetch(`/api/platform/support/intake?id=${encodeURIComponent(item.id)}`, {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
-    });
-    if (!response.ok) { const payload = await response.json().catch(() => null); setError(payload?.error || "Support queue action failed."); return; }
-    await load(status);
+    try{
+      const response = await fetch(`/api/platform/support/intake?id=${encodeURIComponent(item.id)}`, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+      });
+      if(!response.ok){const payload=await response.json().catch(()=>null);throw new Error(payload?.error||"Support queue action failed.");}
+      reload();return true;
+    }catch(problem){setError(problem instanceof Error?problem.message:"Support queue action could not be confirmed.");return false;}
   }
-
   async function act(item: Intake, action: "ACKNOWLEDGE" | "CLOSE") {
     const reason = window.prompt(action === "ACKNOWLEDGE" ? "Reason for acknowledgement" : "Reason for closure");
     if (!reason?.trim()) return;
     await post(item, { action, reason });
-  }
-
-  async function assign(item: Intake) {
-    const defaultOwner = item.assignedToIdentityId ?? owners[0]?.platformIdentityId;
-    const ownerId = window.prompt("Platform identity ID to assign", defaultOwner ?? "");
-    if (!ownerId?.trim()) return;
-    if (!owners.some((owner) => owner.platformIdentityId === ownerId.trim())) { setError("Select an active platform support member."); return; }
-    const responseDueAt = window.prompt("Response due time (ISO 8601) — leave blank for no response SLA", item.responseDueAt ?? "");
-    if (responseDueAt === null) return;
-    const closureDueAt = window.prompt("Closure due time (ISO 8601) — leave blank for no closure SLA", item.closureDueAt ?? "");
-    if (closureDueAt === null) return;
-    const reason = window.prompt("Reason for assignment / SLA change");
-    if (!reason?.trim()) return;
-    await post(item, {
-      action: "ASSIGN", assignedToIdentityId: ownerId.trim(),
-      responseDueAt: responseDueAt.trim() || null, closureDueAt: closureDueAt.trim() || null, reason,
-    });
   }
 
   async function createControlledCase(item: Intake) {
@@ -122,7 +142,7 @@ export function PlatformSupportIntakePanel({ onOpenBilling, canResolveBilling = 
     const payload = await response.json().catch(() => null) as { data?: { supportCaseId?: string; caseNumber?: string }; error?: string } | null;
     if (!response.ok) { setError(payload?.error || "Controlled support case could not be created."); return; }
     setScanNotice(`Controlled support case ${payload?.data?.caseNumber ?? ""} created. Tenant access still requires a separate access request and approval.`);
-    await load(status);
+    reload();
   }
 
   async function scanOverdueSlas() {
@@ -132,12 +152,12 @@ export function PlatformSupportIntakePanel({ onOpenBilling, canResolveBilling = 
       const payload = await response.json().catch(() => null) as { data?: { evaluated?: number; notificationsCreated?: number }; error?: string } | null;
       if (!response.ok) throw new Error(payload?.error || "Support SLA escalation scan failed.");
       setScanNotice(`SLA scan complete: ${payload?.data?.evaluated ?? 0} overdue requests evaluated, ${payload?.data?.notificationsCreated ?? 0} new alerts created.`);
-      await load(status);
+      reload();
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Support SLA escalation scan failed."); }
     finally { setScanBusy(false); }
   }
 
-  function changeStatus(next: typeof status) { setStatus(next); void load(next).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Support intake queue could not be loaded.")); }
+  function changeStatus(next: typeof status) { setStatus(next);setPage(1); }
   function formatSla(label: string, state: Intake["responseSlaState"], dueAt: string | null) {
     return dueAt ? `${label}: ${state.replace("_", " ").toLowerCase()} · ${new Date(dueAt).toLocaleString()}` : `${label}: not set`;
   }
@@ -153,11 +173,21 @@ export function PlatformSupportIntakePanel({ onOpenBilling, canResolveBilling = 
     {resolutionNotice && <div className={styles.notice} role="status">{resolutionNotice}</div>}
     {scanNotice ? <div className={styles.notice} role="status">{scanNotice}</div> : null}
     <div className={styles.toolbar} aria-label="Support intake status filter">
-      {(["OPEN","ACKNOWLEDGED","CLOSED","ALL"] as const).map((value) => <button type="button" key={value} onClick={() => changeStatus(value)} disabled={status === value}>{value === "ALL" ? "All" : value.toLowerCase()}</button>)}
-      <label><input type="checkbox" checked={billingOnly} onChange={event => setBillingOnly(event.target.checked)} /> Billing requests only</label>
+      {(billingWorklist?["ACTIVE","OPEN","ACKNOWLEDGED","CLOSED","ALL"] as const:["OPEN","ACKNOWLEDGED","CLOSED","ALL"] as const).map((value) => <button type="button" key={value} onClick={() => changeStatus(value)} disabled={status === value}>{value === "ALL" ? "All" : value.toLowerCase()}</button>)}
+      <label><input type="checkbox" checked={billingOnly} onChange={event => {setBillingOnly(event.target.checked);setStatus(event.target.checked&&canResolveBilling?"ACTIVE":"OPEN");setPage(1);setFocus("ALL");}} /> Billing requests only</label>
     </div>
+    {billingWorklist&&<div className={styles.toolbar}>
+      <label>Follow-up filter <select value={focus} onChange={event=>{setFocus(event.target.value);setPage(1);}}>
+        <option value="ALL">All matching requests</option><option value="MINE">Assigned to me</option>
+        <option value="UNASSIGNED">Needs eligible billing owner</option><option value="OVERDUE">Overdue response or closure</option>
+        <option value="FOLLOW_UP_DUE">Internal follow-up due</option>
+      </select></label>
+      <button type="button" onClick={reload}>Refresh worklist</button>
+      <button type="button" disabled={exporting||!currentReport} onClick={()=>void exportWorklist()}>{exporting?"Downloading…":"Download audited billing worklist CSV"}</button>
+      {currentReport&&<p>{currentReport.total} matching requests · Snapshot {new Date(currentReport.asOf).toLocaleString()}</p>}
+    </div>}
     {error ? <div className={styles.error} role="alert">{error}</div> : null}
-    {!items ? <div className={styles.notice}>Loading customer support requests…</div> : null}
+    {loadedKey!==key ? <div className={styles.notice}>Loading customer support requests…</div> : null}
     {visibleItems?.length === 0 ? <div className={styles.notice}>No support requests match this filter.</div> : null}
     <div className={styles.grid}>
       {visibleItems?.map((item) => <article className={styles.card} key={item.id}>
@@ -173,6 +203,13 @@ export function PlatformSupportIntakePanel({ onOpenBilling, canResolveBilling = 
         <p><strong>Context:</strong> {item.pageContext ?? "Not provided"} · <strong>Browser:</strong> {item.browserFamily ?? "Not provided"}</p>
         <p><strong>App version:</strong> {item.applicationVersion ?? "Not provided"} · <strong>Correlation:</strong> {item.correlationId ?? "Not provided"}</p>
         <p><strong>Controlled support case:</strong> {item.linkedSupportCaseNumber ?? "Not created"}</p>
+        {billingWorklist&&<>
+          <p><strong>Billing follow-up:</strong> {item.followUpOutcome?followUpLabels[item.followUpOutcome]:"Not recorded for current assignment"}
+            {item.nextFollowUpAt&&" · Next "+new Date(item.nextFollowUpAt).toLocaleString()}{item.followUpDue&&" · Due"}</p>
+          {item.status!=="CLOSED"&&!item.ownerEligible&&<p role="status">Assign an eligible billing support owner to record internal follow-up.</p>}
+          <BillingFollowUpHistory key={item.id+":"+item.assignmentRevision+":"+item.followUpSequence+":"+refresh} requestId={item.id}/>
+          {item.canFollowUp&&<BillingFollowUpForm key={item.id+":"+item.assignmentRevision+":"+item.followUpSequence} item={item} onSaved={reload}/>}
+        </>}
         {item.customerResolution && <details>
           <summary>Published customer response</summary>
           <p style={{ whiteSpace: "pre-wrap" }}>{item.customerResolution}</p>
@@ -183,7 +220,7 @@ export function PlatformSupportIntakePanel({ onOpenBilling, canResolveBilling = 
               ? current.map(request => request.id === item.id ? { ...request, status: "CLOSED", customerResolution: message } : request)
               : current.filter(request => request.id !== item.id));
             setResolutionNotice("Customer response published and billing request closed.");
-            void load(status).catch(() => setError("The response was published. Refresh the queue to see the updated request."));
+            reload();
           }} />}
         {billingError?.requestId === item.id && <p role="alert">{billingError.message}</p>}
         <div className={styles.toolbar}>
@@ -191,7 +228,7 @@ export function PlatformSupportIntakePanel({ onOpenBilling, canResolveBilling = 
             <button type="button" id={`support-billing-${item.id}`} disabled={openingBilling !== null} onClick={() => void openBilling(item)}>
               {openingBilling === item.id ? "Opening…" : item.billingInvoiceNumber ? "Open linked invoice" : "Open customer billing"}
             </button>}
-          {item.status !== "CLOSED" ? <button type="button" onClick={() => void assign(item)}>{item.assignedToIdentityId ? "Reassign / SLA" : "Assign / SLA"}</button> : null}
+          {item.status !== "CLOSED" && <AssignmentForm key={item.id+":"+item.assignmentRevision} item={item} owners={item.category==="BILLING"?owners.filter(owner=>owner.billingEligible):owners} onSave={body=>post(item,body)}/>}
           {item.status !== "CLOSED" && !item.linkedSupportCaseId ? <button type="button" onClick={() => void createControlledCase(item)}>Create controlled support case</button> : null}
           {item.linkedSupportCaseId ? <a className={styles.cardLink} href="/support-access">Open controlled support access</a> : null}
           {item.status === "OPEN" ? <button type="button" onClick={() => void act(item, "ACKNOWLEDGE")}>Acknowledge</button> : null}
@@ -199,7 +236,114 @@ export function PlatformSupportIntakePanel({ onOpenBilling, canResolveBilling = 
         </div>
       </article>)}
     </div>
+    {currentReport&&(currentReport.total>currentReport.pageSize||page>1)&&<div className={styles.toolbar}>
+      <button type="button" disabled={page===1} onClick={()=>setPage(n=>n-1)}>Previous</button>
+      <span>Page {page} of {Math.max(1,Math.ceil(currentReport.total/currentReport.pageSize))}</span>
+      <button type="button" disabled={page*currentReport.pageSize>=currentReport.total} onClick={()=>setPage(n=>n+1)}>Next</button>
+    </div>}
   </div>;
+}
+
+const followUpLabels:Record<BillingFollowUpInput["outcome"],string>={
+  WAITING_CUSTOMER:"Waiting for customer",WAITING_INTERNAL:"Waiting for internal review",READY_TO_RESOLVE:"Ready to resolve",
+};
+function localInput(iso:string|null|undefined){
+  if(!iso)return "";
+  const date=new Date(iso);
+  return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,19);
+}
+function AssignmentForm({item,owners,onSave}:{item:Intake;owners:Owner[];onSave:(body:Record<string,unknown>)=>Promise<boolean>}){
+  const [owner,setOwner]=useState(item.assignedToIdentityId??"");
+  const [responseDue,setResponseDue]=useState(localInput(item.responseDueAt));
+  const [closureDue,setClosureDue]=useState(localInput(item.closureDueAt));
+  const [reason,setReason]=useState("");
+  const [busy,setBusy]=useState(false);
+  const pending=useRef(false);
+  const toIso=(value:string,previous:string|null)=>value===localInput(previous)?previous?new Date(previous).toISOString():null:value?new Date(value).toISOString():null;
+  async function submit(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(pending.current||!owners.some(o=>o.platformIdentityId===owner)||!reason.trim())return;
+    pending.current=true;setBusy(true);
+    try{
+      if(await onSave({action:"ASSIGN",assignedToIdentityId:owner,expectedAssignmentRevision:item.assignmentRevision,
+        responseDueAt:toIso(responseDue,item.responseDueAt),closureDueAt:toIso(closureDue,item.closureDueAt),reason:reason.trim()}))setReason("");
+    }finally{pending.current=false;setBusy(false);}
+  }
+  return <details><summary>{item.assignedToIdentityId?"Reassign / SLA":"Assign / SLA"}</summary>
+    <form onSubmit={submit}>
+      <label>Owner <select value={owner} required disabled={busy} onChange={e=>setOwner(e.target.value)}>
+        <option value="">Select active support owner</option>
+        {owners.map(o=><option key={o.platformIdentityId} value={o.platformIdentityId}>{o.displayName}</option>)}
+      </select></label>
+      <label>Response due (local time) <input type="datetime-local" step={1} value={responseDue} disabled={busy||(item.category==="BILLING"&&!!item.acknowledgedAt)} onChange={e=>setResponseDue(e.target.value)}/></label>
+      <label>Closure due (local time) <input type="datetime-local" step={1} value={closureDue} disabled={busy} onChange={e=>setClosureDue(e.target.value)}/></label>
+      <label>Reason <textarea required maxLength={1000} value={reason} disabled={busy} onChange={e=>setReason(e.target.value)}/></label>
+      <p>Leave a deadline unchanged to preserve it. Assignment changes start a new internal follow-up revision.</p>
+      <button type="submit" disabled={busy||!owners.some(o=>o.platformIdentityId===owner)||!reason.trim()}>{busy?"Saving…":"Save assignment"}</button>
+    </form>
+  </details>;
+}
+function BillingFollowUpHistory({requestId}:{requestId:string}){
+  const [history,setHistory]=useState<FollowUpHistoryItem[]|null>(null);
+  const [error,setError]=useState("");
+  const [loading,setLoading]=useState(false);
+  async function load(){
+    setLoading(true);setError("");
+    try{
+      const response=await fetch("/api/platform/support/billing-worklist?requestId="+encodeURIComponent(requestId),{cache:"no-store"});
+      const body=await response.json();if(!response.ok)throw new Error(body.error??"History unavailable");
+      setHistory(body.data);
+    }catch(problem){setError(problem instanceof Error?problem.message:"History unavailable");}
+    finally{setLoading(false);}
+  }
+  return <details><summary>Internal follow-up history</summary>
+    <button type="button" disabled={loading} onClick={()=>void load()}>{loading?"Loading…":"Load latest 20 follow-ups"}</button>
+    {error&&<p role="alert">{error}</p>}
+    {history?.length===0&&<p>No follow-up recorded.</p>}
+    {history?.map(h=><div key={h.id}>
+      <strong>{followUpLabels[h.outcome]} · Assignment revision {h.assignmentRevision}, follow-up {h.sequence}</strong>
+      <p>{h.actorName} · {new Date(h.recordedAt).toLocaleString()} · Next {new Date(h.nextFollowUpAt).toLocaleString()}</p>
+      <p>{h.reason}</p>
+    </div>)}
+  </details>;
+}
+function BillingFollowUpForm({item,onSaved}:{item:Intake;onSaved:()=>void}){
+  const [outcome,setOutcome]=useState<BillingFollowUpInput["outcome"]>("WAITING_INTERNAL");
+  const [due,setDue]=useState("");
+  const [reason,setReason]=useState("");
+  const [savedDraft,setSavedDraft]=useState<BillingFollowUpInput|null>(null);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState("");
+  const pending=useRef(false);
+  async function submit(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();if(pending.current||(!savedDraft&&(!due||!reason.trim())))return;
+    const parsed=new Date(due);
+    if(!savedDraft&&!Number.isFinite(parsed.getTime())){setError("Enter a valid next follow-up date.");return;}
+    const input=savedDraft??{requestId:item.id,assignmentRevision:item.assignmentRevision,expectedSequence:item.followUpSequence??0,
+      submissionKey:crypto.randomUUID(),outcome,nextFollowUpAt:parsed.toISOString(),reason:reason.trim()};
+    pending.current=true;setBusy(true);setError("");
+    try{
+      const response=await fetch("/api/platform/support/billing-worklist",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(input)});
+      const body=await response.json();
+      if(response.status>=400&&response.status<500&&response.status!==408){
+        setSavedDraft(null);setError(body.error??"Follow-up rejected. Refresh before retrying.");return;
+      }
+      if(!response.ok||!body.data?.id)throw new Error("Unconfirmed");
+      setSavedDraft(null);setReason("");setDue("");onSaved();
+    }catch{setSavedDraft(input);setError("Follow-up could not be confirmed. Retry the exact submission.");}
+    finally{pending.current=false;setBusy(false);}
+  }
+  return <details><summary>Record internal follow-up</summary>
+    <form onSubmit={submit}>
+      <label>Outcome <select value={outcome} disabled={busy||!!savedDraft} onChange={e=>setOutcome(e.target.value as BillingFollowUpInput["outcome"])}>
+        {Object.entries(followUpLabels).map(([value,label])=><option key={value} value={value}>{label}</option>)}
+      </select></label>
+      <label>Next follow-up (local time) <input type="datetime-local" required value={due} disabled={busy||!!savedDraft} onChange={e=>setDue(e.target.value)}/></label>
+      <label>Internal reason <textarea maxLength={1000} required value={reason} disabled={busy||!!savedDraft} onChange={e=>setReason(e.target.value)}/></label>
+      <p>Internal tracking only. No message, payment, or customer response is sent. Do not enter financial credentials or patient information.</p>
+      {error&&<p role="alert">{error}</p>}
+      <button type="submit" disabled={busy||(!savedDraft&&(!due||!reason.trim()))}>{busy?"Saving…":savedDraft?"Retry same follow-up":"Record follow-up"}</button>
+    </form>
+  </details>;
 }
 
 function BillingResolutionForm({ requestId, onResolved }: { requestId: string; onResolved: (message: string) => void }) {
