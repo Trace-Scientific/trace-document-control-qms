@@ -34,6 +34,7 @@ const controlLabels:Record<string,string>={
   LOCAL_ACCOUNTING_MAPPING_FLAGS:"Local accounting mapping exceptions",
   LOCAL_RECONCILIATION_FOLLOWUP_OUTSTANDING:"Local reconciliation reviews still outstanding or stale",
   CUSTOMER_OR_INVOICE_EXPORT_UNSETTLED:"Customer or invoice export jobs unsettled",
+  ACCOUNTING_CASE_FOLLOWUP_OUTSTANDING:"Assigned accounting cases awaiting follow-up",
   STATEMENT_REVIEW_FOLLOWUP_OUTSTANDING:"Unacknowledged historical statement exceptions",
   COMPLETE_STATEMENT_REQUIRED:"Complete mapped-customer statement required",
   LATEST_STATEMENT_NOT_COMPLETE:"Latest statement covers only supplied rows",
@@ -130,7 +131,7 @@ function EvidencePacket({snapshot,onOpenInvoice,refresh}:{
   const [exceptionPage,setExceptionPage]=useState(1);
   return <div>
     <p><strong>{snapshot.readiness==="READY"?"Ready for independent internal review":"Held for follow-up"}</strong> · {snapshot.start} through {snapshot.end} UTC · observed {time(snapshot.asOf)}</p>
-    <p>{snapshot.ledgerEventCount} ledger events checked · {snapshot.mappingExceptionCount} invoice mapping exceptions · {snapshot.unsettledJobs} unsettled export jobs · {snapshot.historicalOutstanding} outstanding statement reviews</p>
+    <p>{snapshot.ledgerEventCount} ledger events checked · {snapshot.mappingExceptionCount} invoice mapping exceptions · {snapshot.unsettledJobs} unsettled export jobs · {snapshot.historicalOutstanding} outstanding statement reviews{snapshot.openAccountingCases!==undefined&&" · "+snapshot.openAccountingCases+" open accounting cases"}</p>
     {snapshot.statement?<p>Latest manually supplied statement: {time(snapshot.statement.recordedAt)} · {label(snapshot.statement.coverage)} · {snapshot.statement.sourceCount} rows · {snapshot.statement.exceptionCount} original exceptions</p>:<p>No statement comparison recorded.</p>}
     {snapshot.blockers.length>0&&<div><h5>Closeout blockers</h5><ul>{snapshot.blockers.map(item=><li key={item.code}>{controlLabel(item.code)} ({item.count})</li>)}</ul></div>}
     {snapshot.warnings.length>0&&<div><h5>Closeout observations</h5><ul>{snapshot.warnings.map(item=><li key={item.code}>{controlLabel(item.code)} ({item.count})</li>)}</ul></div>}

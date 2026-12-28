@@ -4,14 +4,14 @@ const c="00000000-0000-4000-8000-000000000001",a="00000000-0000-4000-8000-000000
 const person="00000000-0000-4000-8000-000000000003",peer="00000000-0000-4000-8000-000000000004",id="00000000-0000-4000-8000-000000000005";
 const now=new Date("2026-12-27T00:00:00Z"), digest="a".repeat(64),changed="b".repeat(64);
 const clean=():Parameters<typeof evaluateCloseoutControls>[0]=>({
-  customerMapped:true,ledgerExceptionCount:0,mappingExceptionCount:0,localFollowUpCount:0,unsettledJobs:0,historicalOutstanding:0,
+  customerMapped:true,ledgerExceptionCount:0,mappingExceptionCount:0,localFollowUpCount:0,unsettledJobs:0,historicalOutstanding:0,openAccountingCases:0,
   statement:{id,coverage:"COMPLETE_MAPPED_CUSTOMER",recordedAt:new Date("2026-12-02"),comparisonDigest:changed,mappingDigest:digest,exceptionCount:0,sourceCount:1},
   mappingDigest:digest,periodEndExclusive:new Date("2026-12-01"),lateRecordedCount:0,periodEventCount:1,
 });
 const snapshot=(readiness:"READY"|"HELD"="READY",evidenceDigest=digest):CloseoutSnapshot=>({
   connectionId:c,customerAccountId:a,customerCode:"SYNTHETIC",month:"2026-11",start:"2026-11-01",end:"2026-11-30",asOf:now.toISOString(),
   currencies:[],ledgerExceptions:[],evidenceDigest,ledgerDigest:digest,mappingDigest:digest,reviewDigest:digest,jobDigest:digest,ledgerEventCount:1,
-  mappingExceptionCount:0,localFollowUpCount:0,unsettledJobs:0,historicalOutstanding:0,statement:clean().statement,customerMapped:true,
+  mappingExceptionCount:0,localFollowUpCount:0,unsettledJobs:0,historicalOutstanding:0,openAccountingCases:0,statement:clean().statement,customerMapped:true,
   blockers:readiness==="HELD"?[{code:"TEST",count:1}]:[],warnings:[],readiness,providerVerified:false,periodLocked:false,
 });
 const proposal=(readiness:"READY"|"HELD"="READY"):Parameters<typeof validateCloseoutDecision>[0]=>({
@@ -28,10 +28,10 @@ describe("monthly internal sandbox closeout",()=>{
   it("holds any ledger, mapping, outstanding review or unsettled job issues and does not treat late events as missing",()=>{
     expect(evaluateCloseoutControls(clean())).toEqual({readiness:"READY",blockers:[],warnings:[]});
     const result=evaluateCloseoutControls({...clean(),customerMapped:false,ledgerExceptionCount:1,mappingExceptionCount:2,localFollowUpCount:3,unsettledJobs:4,
-      historicalOutstanding:5,statement:null,lateRecordedCount:6,periodEventCount:0});
+      historicalOutstanding:5,openAccountingCases:2,statement:null,lateRecordedCount:6,periodEventCount:0});
     expect(result.readiness).toBe("HELD");
     expect(result.blockers.map(r=>r.code)).toEqual(["CUSTOMER_MAPPING_MISSING","LOCAL_LEDGER_VARIANCE","LOCAL_ACCOUNTING_MAPPING_FLAGS",
-      "LOCAL_RECONCILIATION_FOLLOWUP_OUTSTANDING","CUSTOMER_OR_INVOICE_EXPORT_UNSETTLED","STATEMENT_REVIEW_FOLLOWUP_OUTSTANDING","COMPLETE_STATEMENT_REQUIRED"]);
+      "LOCAL_RECONCILIATION_FOLLOWUP_OUTSTANDING","CUSTOMER_OR_INVOICE_EXPORT_UNSETTLED","STATEMENT_REVIEW_FOLLOWUP_OUTSTANDING","ACCOUNTING_CASE_FOLLOWUP_OUTSTANDING","COMPLETE_STATEMENT_REQUIRED"]);
     expect(result.warnings).toEqual([{code:"LATE_RECORDED_PERIOD_EVENTS_INCLUDED",count:6},{code:"NO_PERIOD_MOVEMENT",count:1}]);
   });
   it("holds partial, stale, pre-month-end, legacy and discrepant statement evidence",()=>{

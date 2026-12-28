@@ -8,6 +8,10 @@ import { GET as listAccountingStatements, POST as mutateAccountingStatements } f
 import type { StatementPreview, StatementDetail } from "./quickbooks-statement-comparison";
 import { GET as getPeriodCloseout, POST as postPeriodCloseout } from "@/app/api/platform/accounting/quickbooks/closeout/route";
 import type { CloseoutPreview, CloseoutRecord } from "./quickbooks-period-closeout";
+import { GET as getCases, POST as postCases } from "@/app/api/platform/accounting/quickbooks/cases/route";
+import { GET as getRehearsals, POST as postRehearsals } from "@/app/api/platform/accounting/quickbooks/rehearsals/route";
+import type { CaseDetail } from "./quickbooks-exception-cases";
+import type { CorrectionSnapshot } from "./quickbooks-correction-rehearsal";
 import { GET as readAccountingWorklist } from "@/app/api/platform/accounting/quickbooks/worklist/route";
 import type { AccountingEvent, AccountingEventCursor } from "./quickbooks-audit-events";
 import { registerQuickBooksSandboxConnection } from "./quickbooks-credentials";
@@ -2159,6 +2163,109 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const workText=await workCsv.text();expect(workText).toContain(failedJob);expect(workText).not.toContain(foreignJob);
     expect(await db.$queryRaw`SELECT "metadata" FROM "PlatformAuditEvent" WHERE "action"='accounting.exception.worklist.exported' AND "entityId"=${sandbox}::uuid`)
       .toEqual([{metadata:expect.objectContaining({rowCount:7,sha256:createHash("sha256").update(workText).digest("hex"),providerVerified:false})}]);
+  });
+
+  it("tracks assigned sandbox exceptions and independently reviews revision-bound correction simulations without changing the ledger",async()=>{
+    const first=await customer(),other=await customer();
+    const invoice=await service.createDraftInvoice(reviewer,{subscriptionId:first.subscriptionId,periodStartsAt:month(-2),reason});
+    await service.transitionInvoice(reviewer,{invoiceId:invoice.id,action:"ISSUE",expectedStatus:"DRAFT",dueAt:new Date(Date.now()+864000000),reason});
+    const pay=await service.recordInvoicePayment(reviewer,{invoiceId:invoice.id,amountCents:1500,method:"ACH",receivedAt:new Date(Date.now()-5000),reference:"PRIVATE-CASE-RECEIPT",reason});
+    const connectionId=randomUUID(),production=randomUUID();
+    for(const [conn,env] of [[connectionId,"SANDBOX"],[production,"PRODUCTION"]])
+      await db.$executeRaw`INSERT INTO "CommercialAccountingConnection" ("id","provider","environment","realmId") VALUES (${conn}::uuid,'QUICKBOOKS_ONLINE',${env},${randomUUID()})`;
+    const customerAccountId=first.customerAccountId,scope={connectionId,customerAccountId};
+    await db.$executeRaw`INSERT INTO "CommercialAccountingCustomerMap" ("connectionId","customerAccountId","externalCustomerId") VALUES (${connectionId}::uuid,${customerAccountId}::uuid,'PRIVATE-CASE-C')`;
+    await db.$executeRaw`INSERT INTO "CommercialAccountingInvoiceMap" ("connectionId","invoiceId","externalInvoiceId") VALUES (${connectionId}::uuid,${invoice.id}::uuid,'PRIVATE-CASE-I')`;
+    await db.$executeRaw`INSERT INTO "CommercialAccountingPaymentMap" ("connectionId","paymentId","externalPaymentId","externalInvoiceId") VALUES (${connectionId}::uuid,${pay.id}::uuid,'PRIVATE-CASE-P','PRIVATE-CASE-I')`;
+    const owner=await platformActor("case-owner",["platform.subscription.read","platform.subscription.manage"]);
+    const independent=await platformActor("case-independent",["platform.subscription.read","platform.subscription.manage"]);
+    for(const actor of [owner,independent]){
+      const roleId=randomUUID();
+      await db.$executeRaw`INSERT INTO "PlatformRole" ("id","name","updatedAt") VALUES (${roleId}::uuid,${roleId},CURRENT_TIMESTAMP)`;
+      await db.$executeRaw`INSERT INTO "PlatformMembershipRole" ("membershipId","roleId") VALUES (${actor.platformMembershipId}::uuid,${roleId}::uuid)`;
+      for(const permission of actor.grants)await db.$executeRaw`INSERT INTO "PlatformRolePermission" ("roleId","permissionId")
+        SELECT ${roleId}::uuid,"id" FROM "PlatformPermission" WHERE "key"=${permission}`;
+    }
+    const stmt="/api/platform/accounting/quickbooks/statements",cases="/api/platform/accounting/quickbooks/cases",sim="/api/platform/accounting/quickbooks/rehearsals";
+    const statementPost=(body:object,actor="case-owner")=>mutateAccountingStatements(req(stmt,actor,{...scope,...body}));
+    const csv=["kind,external_reference,invoice_reference,currency,amount_cents","INVOICE,PRIVATE-CASE-I,,USD,50000","PAYMENT,PRIVATE-CASE-P,PRIVATE-CASE-I,USD,1200"].join("\n");
+    const input={action:"PREVIEW",coverage:"COMPLETE_MAPPED_CUSTOMER",csv,sandboxConfirmed:true};
+    const before=await data<StatementPreview>(await statementPost(input),200);
+    expect(before.rows[1].flags).toEqual(["AMOUNT_MISMATCH"]);
+    const {id:comparisonId}=await data<{id:string}>(await statementPost({...input,action:"RECORD",sourceLabel:"Synthetic case inventory",expectedDigest:before.comparisonDigest,submissionKey:randomUUID(),reason}),200);
+    const dueAt=new Date(Date.now()+3600000).toISOString();
+    const proposal={action:"REVIEW",comparisonId,ordinal:2,expectedSequence:0,submissionKey:randomUUID(),decision:"PROPOSE_PLAN",reason,dueAt};
+    await data(await statementPost(proposal),200);
+    const approved=await data<{id:string}>(await statementPost({...proposal,expectedSequence:1,submissionKey:randomUUID(),decision:"APPROVE_PLAN"},"case-independent"),200);
+    const caseScope={...scope,sourceKind:"STATEMENT_EXCEPTION",sourceId:comparisonId,ordinal:2};
+    const caseQuery=new URLSearchParams({...caseScope,ordinal:"2",mode:"detail"}).toString();
+    const readCase=(actor="viewer",overrides:Record<string,string>={})=>getCases(req(cases+"?"+new URLSearchParams({...Object.fromEntries(new URLSearchParams(caseQuery)),...overrides}),actor));
+    const writeCase=(body:object,actor="case-owner",requestOrigin=origin)=>postCases(req(cases,actor,{...caseScope,...body},"POST",requestOrigin));
+    const initial=await data<CaseDetail>(await readCase(),200);
+    expect(initial).toMatchObject({latest:null,source:{active:true,reviewId:approved.id,flags:["AMOUNT_MISMATCH"]},sourceResolved:false});
+    expect((await readCase("viewer",{customerAccountId:other.customerAccountId})).status).toBe(404);
+    expect((await readCase("customer-viewer")).status).toBe(403);
+    expect((await readCase("viewer",{connectionId:production})).status).toBe(404);
+    const owners=await data<{identityId:string;membershipId:string}[]>(await getCases(req(cases+"?connectionId="+connectionId+"&mode=owners","case-owner")),200);
+    expect(owners).toEqual(expect.arrayContaining([expect.objectContaining({identityId:owner.platformIdentityId,membershipId:owner.platformMembershipId})]));
+    expect((await getCases(req(cases+"?connectionId="+connectionId+"&mode=owners","viewer"))).status).toBe(403);
+    const assign={action:"ASSIGN",expectedSequence:0,sourceDigest:initial.source.sourceDigest,submissionKey:randomUUID(),ownerIdentityId:owner.platformIdentityId,
+      ownerMembershipId:owner.platformMembershipId,priority:"NORMAL",dueAt,reason};
+    expect((await writeCase(assign,"viewer")).status).toBe(403);
+    expect((await writeCase(assign,"case-owner","https://wrong.example.test")).status).toBe(403);
+    const assigned=await data<{id:string}>(await writeCase(assign),200);
+    expect(await data(await writeCase(assign),200)).toEqual(assigned);
+    expect((await writeCase({...assign,submissionKey:randomUUID()})).status).toBe(409);
+    const follow={...assign,action:"FOLLOW_UP",expectedSequence:1,submissionKey:randomUUID()};
+    expect((await writeCase(follow,"case-independent")).status).toBe(409);
+    const register=await data(await getCases(req(cases+"?connectionId="+connectionId+"&mode=register&view=mine","case-owner")),200);
+    expect(register).toMatchObject({total:1,open:1,rows:[{eventId:assigned.id,ownerEligible:true}]});
+    const closeout=await data<CloseoutPreview>(await getPeriodCloseout(req("/api/platform/accounting/quickbooks/closeout?"+new URLSearchParams({...scope,month:month(-1).toISOString().slice(0,7),mode:"preview"}),"viewer")),200);
+    expect(closeout.snapshot.blockers).toContainEqual({code:"ACCOUNTING_CASE_FOLLOWUP_OUTSTANDING",count:1});
+    const rehearsalScope={...scope,comparisonId,ordinal:2};
+    const readSim=(extra:string,actor="viewer",overrides:Record<string,string>={})=>getRehearsals(req(sim+"?"+new URLSearchParams({...rehearsalScope,ordinal:"2",...overrides})+extra,actor));
+    const writeSim=(body:object,actor="case-owner")=>postRehearsals(req(sim,actor,{...rehearsalScope,...body}));
+    const simulationPreview=()=>readSim("&mode=preview&strategy=REHEARSE_REPLACEMENT").then(res=>data<CorrectionSnapshot>(res,200));
+    const snapshot=await simulationPreview();
+    expect(snapshot).toMatchObject({caseEventId:assigned.id,approvalId:approved.id,beforeCents:48500,afterCents:48800,deltaCents:300,
+      blockers:["PROVIDER_LINKED_ENTRY_REQUIRES_SEPARATE_CORRECTION"],executionEnabled:false,ledgerMutation:false,providerRequestsMade:false});
+    expect(JSON.stringify(snapshot)).not.toContain("PRIVATE-CASE");
+    expect((await readSim("&mode=preview&strategy=REVIEW_ONLY","viewer",{customerAccountId:other.customerAccountId})).status).toBe(404);
+    const prepare={action:"PREPARE",strategy:"REHEARSE_REPLACEMENT",evidenceDigest:snapshot.evidenceDigest,submissionKey:randomUUID(),reason,confirmed:true};
+    expect((await writeSim(prepare,"case-independent")).status).toBe(409);
+    const rehearsal=await data<{id:string}>(await writeSim(prepare),200);
+    expect(await data(await writeSim(prepare),200)).toEqual(rehearsal);
+    const ack={...assign,action:"ACKNOWLEDGE",expectedSequence:1,submissionKey:randomUUID(),dueAt:null};
+    expect((await writeCase(ack)).status).toBe(409);
+    const decide={action:"DECIDE",rehearsalId:rehearsal.id,evidenceDigest:snapshot.evidenceDigest,decision:"ACKNOWLEDGE_SIMULATION",submissionKey:randomUUID(),reason,confirmed:true};
+    expect((await writeSim(decide)).status).toBe(409);
+    await expect(db.$executeRaw`INSERT INTO "CommercialAccountingCorrectionRehearsalDecision" ("rehearsalId","submissionKey","evidenceDigest","decision","reason","actorIdentityId","actorMembershipId")
+      VALUES (${rehearsal.id}::uuid,${randomUUID()}::uuid,${snapshot.evidenceDigest},'ACKNOWLEDGE_SIMULATION','Self review',${owner.platformIdentityId}::uuid,${owner.platformMembershipId}::uuid)`).rejects.toThrow();
+    const decision=await data<{id:string}>(await writeSim(decide,"case-independent"),200);
+    expect(await data(await writeSim(decide,"case-independent"),200)).toEqual(decision);
+    const another=await data<{id:string}>(await writeSim({...prepare,submissionKey:randomUUID()}),200);
+    await data(await writeCase(follow),200);
+    expect((await writeSim({...decide,rehearsalId:another.id,submissionKey:randomUUID()},"case-independent")).status).toBe(409);
+    await data(await writeSim({...decide,rehearsalId:another.id,decision:"RETURN_FOR_FOLLOWUP",submissionKey:randomUUID()},"case-independent"),200);
+    const tracked=await data<{id:string}>(await writeCase({...ack,expectedSequence:2,submissionKey:randomUUID()}),200);
+    expect(await data(await readCase(),200)).toMatchObject({latest:{id:tracked.id,state:"ACKNOWLEDGED"},source:{active:true,flags:["AMOUNT_MISMATCH"]},sourceResolved:false});
+    const rehearsalCsv=await readSim("&mode=record&rehearsalId="+rehearsal.id+"&format=csv");
+    expect(rehearsalCsv.status).toBe(200);const packet=await rehearsalCsv.text();expect(packet).not.toContain("PRIVATE-CASE");
+    expect(await db.$queryRaw`SELECT "metadata" FROM "PlatformAuditEvent" WHERE "entityId"=${rehearsal.id}::uuid AND "action"='accounting.correction.rehearsal.exported'`)
+      .toEqual([{metadata:expect.objectContaining({sha256:createHash("sha256").update(packet).digest("hex"),executionEnabled:false})}]);
+    await expect(db.$executeRaw`DELETE FROM "CommercialAccountingExceptionCaseEvent" WHERE "id"=${tracked.id}::uuid`).rejects.toThrow();
+    await expect(db.$executeRaw`UPDATE "CommercialAccountingCorrectionRehearsal" SET "reason"='changed' WHERE "id"=${rehearsal.id}::uuid`).rejects.toThrow();
+    expect(await db.$queryRaw`SELECT commercial_invoice_remaining(${invoice.id}::uuid)::text AS balance`).toEqual([{balance:"48500"}]);
+    // A no-invoice customer-export case remains visible after the source job leaves the active queue.
+    const jobId=randomUUID();
+    await db.$executeRaw`INSERT INTO "CommercialAccountingSyncJob" ("id","connectionId","operation","sourceKey","status") VALUES (${jobId}::uuid,${connectionId}::uuid,'CUSTOMER_EXPORT',${other.customerAccountId},'FAILED')`;
+    const jobScope={connectionId,customerAccountId:other.customerAccountId,sourceKind:"CUSTOMER_EXPORT",sourceId:jobId,ordinal:0};
+    const job=await data<CaseDetail>(await getCases(req(cases+"?"+new URLSearchParams({...jobScope,ordinal:"0",mode:"detail"}),"viewer")),200);
+    await data(await postCases(req(cases,"case-owner",{...assign,...jobScope,sourceDigest:job.source.sourceDigest,submissionKey:randomUUID()})),200);
+    await db.$executeRaw`UPDATE "CommercialAccountingSyncJob" SET "status"='CANCELLED' WHERE "id"=${jobId}::uuid`;
+    expect(await data(await getCases(req(cases+"?connectionId="+connectionId+"&mode=register&view=open","viewer")),200)).toMatchObject({total:1,rows:[{sourceId:jobId,ordinal:0}]});
+    const caseCsv=await getCases(req(cases+"?connectionId="+connectionId+"&mode=register&view=all&format=csv","viewer"));
+    expect(caseCsv.status).toBe(200);expect(await caseCsv.text()).toContain(jobId);
   });
 
   it("ties out exact sandbox mappings, records revision-bound review history, rejects stale evidence and audits exports", async () => {

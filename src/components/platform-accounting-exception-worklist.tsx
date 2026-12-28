@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { AccountingCasePanel,AccountingCaseRegister } from "./platform-accounting-cases";
+import type { CaseScope } from "@/lib/platform/quickbooks-exception-cases";
 import type { AccountingWorklist } from "@/lib/platform/quickbooks-accounting-worklist";
 import { downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
 
@@ -8,10 +10,11 @@ const endpoint="/api/platform/accounting/quickbooks/worklist";
 const date=(value:Date|null)=>value?new Date(value).toLocaleString():"—";
 const label=(value:string)=>value.replaceAll("_"," ").toLowerCase();
 
-export function AccountingExceptionWorklist({connectionId,customerAccountId,disabled,onOpenComparison}:{
-  connectionId:string;customerAccountId?:string;disabled:boolean;
+export function AccountingExceptionWorklist({connectionId,customerAccountId,disabled,canManage,onOpenComparison}:{
+  connectionId:string;customerAccountId?:string;disabled:boolean;canManage:boolean;
   onOpenComparison:(customerId:string,comparisonId:string)=>void;
 }) {
+  const [selectedCase,setSelectedCase]=useState<CaseScope|null>(null);
   const [opened,setOpened]=useState(false);
   const [view,setView]=useState("attention");
   const [kind,setKind]=useState("all");
@@ -50,6 +53,8 @@ export function AccountingExceptionWorklist({connectionId,customerAccountId,disa
     <summary>Consolidated accounting exception worklist</summary>
     {opened&&<div className="workspace-disclosure-content">
       <p>Historical statement discrepancies and current customer-export exceptions for this sandbox. Repeated statement comparisons remain separate evidence. Observations and approvals do not resolve discrepancies.</p>
+      <AccountingCaseRegister key={connectionId+":"+(customerAccountId??"all")} connectionId={connectionId} customerAccountId={customerAccountId} version={refresh} onOpen={setSelectedCase}/>
+      {selectedCase&&selectedCase.connectionId===connectionId&&(!customerAccountId||selectedCase.customerAccountId===customerAccountId)&&<AccountingCasePanel key={selectedCase.sourceId+":"+selectedCase.ordinal} scope={selectedCase} disabled={disabled||!canManage} onChanged={()=>setRefresh(n=>n+1)} onClose={()=>setSelectedCase(null)}/>}
       <label>View <select disabled={downloading} value={view} onChange={event=>{setView(event.target.value);setPage(1);}}>
         <option value="attention">Needs follow-up or review</option><option value="overdue">Overdue deadlines</option><option value="plans">Pending correction plans</option><option value="all">All exceptions, including observed</option>
       </select></label>
@@ -68,6 +73,7 @@ export function AccountingExceptionWorklist({connectionId,customerAccountId,disa
           <p>{row.flags.map(label).join(" · ")}</p>
           <p>{label(row.state)}{row.overdue?" · overdue":""} · recorded or updated {date(row.observedAt)}{row.dueAt&&" · due "+date(row.dueAt)}</p>
           {row.comparisonId&&<button type="button" disabled={disabled} onClick={()=>onOpenComparison(row.customerAccountId,row.comparisonId!)}>Open recorded comparison</button>}
+          <button type="button" onClick={()=>setSelectedCase({connectionId,customerAccountId:row.customerAccountId,sourceKind:row.kind,sourceId:(row.comparisonId??row.jobId)!,ordinal:row.ordinal??0})}>{canManage?"Manage assigned case":"View assigned case"}</button>
           {row.jobId&&<p>Job {row.jobId} · Review in Operations and recovery. No automatic retry.</p>}
         </article>)}
         <button type="button" disabled={page===1||downloading} onClick={()=>setPage(n=>n-1)}>Previous</button>
