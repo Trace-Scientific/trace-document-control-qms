@@ -7,7 +7,7 @@ import { SubscriptionValidationError } from "./subscriptions";
 export const accountingWorklistInput = z.object({
   connectionId: z.string().uuid(), customerAccountId: z.string().uuid().optional(),
   kind: z.enum(["all", "statements", "customer-exports"]).default("all"),
-  view: z.enum(["attention", "overdue", "plans", "all"]).default("attention"),
+  view: z.enum(["attention", "unassigned", "overdue", "plans", "all"]).default("attention"),
   page: z.coerce.number().int().min(1).max(200).default(1), format: z.literal("csv").optional(),
 }).strict();
 type Input = z.infer<typeof accountingWorklistInput>;
@@ -16,6 +16,7 @@ type Raw = {
   comparisonId: string | null; ordinal: number | null; sourceLabel: string | null; jobId: string | null;
   invoiceId: string | null; invoiceNumber: string | null; flags: string[]; reviewId: string | null;
   state: string; observedAt: Date; dueAt: Date | null; overdue: boolean;
+  caseEventId:string|null; caseState:string|null; ownerName:string|null; caseOwnerEligible:boolean|null; caseDueAt:Date|null;
 };
 
 export async function readAccountingWorklist(tx: Prisma.TransactionClient, context: PlatformAuthorizationContext, input: Input) {
@@ -62,22 +63,32 @@ export async function readAccountingWorklist(tx: Prisma.TransactionClient, conte
           OR (j."status"='SUCCEEDED' AND m."customerAccountId" IS NULL))
         ${jobScope} ${input.kind==="statements" ? Prisma.sql`AND false` : Prisma.empty}
     )
-    SELECT * FROM exceptions
-    WHERE ${input.view==="attention" ? Prisma.sql`state<>'OBSERVED'` :
-      input.view==="overdue" ? Prisma.sql`overdue` : input.view==="plans" ? Prisma.sql`state='PLAN_PROPOSED'` : Prisma.sql`true`}
-    ORDER BY overdue DESC,CASE WHEN state='PLAN_PROPOSED' THEN 0 ELSE 1 END,"observedAt" DESC,
+    SELECT x.*,e."id" AS "caseEventId",e."state" AS "caseState",
+      CASE WHEN e."id" IS NULL THEN NULL ELSE COALESCE(NULLIF(CONCAT_WS(' ',u."firstName",u."lastName"),''),e."ownerIdentityId"::text) END AS "ownerName",
+      CASE WHEN e."id" IS NULL THEN NULL ELSE accounting_statement_reviewer_active(e."ownerIdentityId",e."ownerMembershipId") END AS "caseOwnerEligible",
+      e."dueAt" AS "caseDueAt"
+    FROM exceptions x LEFT JOIN LATERAL (
+      SELECT "id","state","ownerIdentityId","ownerMembershipId","dueAt" FROM "CommercialAccountingExceptionCaseEvent"
+      WHERE "connectionId"=${c}::uuid AND "customerAccountId"=x."customerAccountId" AND "sourceKind"=x.kind
+        AND "sourceId"=COALESCE(x."comparisonId",x."jobId") AND "rowOrdinal"=COALESCE(x.ordinal,0)
+      ORDER BY "sequence" DESC LIMIT 1
+    ) e ON true
+    LEFT JOIN "PlatformIdentity" pi ON pi."id"=e."ownerIdentityId" LEFT JOIN "User" u ON u."id"=pi."sourceUserId"
+    WHERE ${input.view==="attention" ? Prisma.sql`x.state<>'OBSERVED'` :
+      input.view==="unassigned" ? Prisma.sql`e."id" IS NULL` : input.view==="overdue" ? Prisma.sql`x.overdue` : input.view==="plans" ? Prisma.sql`x.state='PLAN_PROPOSED'` : Prisma.sql`true`}
+    ORDER BY overdue DESC,CASE WHEN x.state='PLAN_PROPOSED' THEN 0 ELSE 1 END,"observedAt" DESC,
       "comparisonId" NULLS LAST,ordinal NULLS LAST,"jobId" NULLS LAST LIMIT 10001`);
   if (rows.length>10000) throw new SubscriptionValidationError("More than 10,000 matching exceptions; narrow by customer, kind or view.");
   const [{asOf}] = await tx.$queryRaw<{asOf:Date}[]>`SELECT CURRENT_TIMESTAMP AS "asOf"`;
   return { asOf:asOf.toISOString(), providerVerified:false as const, connectionId:c, view:input.view, kind:input.kind,
-    total:rows.length, overdue:rows.filter(r=>r.overdue).length, pendingPlans:rows.filter(r=>r.state==="PLAN_PROPOSED").length,
+    total:rows.length, unassigned:rows.filter(r=>!r.caseEventId).length, overdue:rows.filter(r=>r.overdue).length, pendingPlans:rows.filter(r=>r.state==="PLAN_PROPOSED").length,
     statementExceptions:rows.filter(r=>r.kind==="STATEMENT_EXCEPTION").length, customerExportExceptions:rows.filter(r=>r.kind==="CUSTOMER_EXPORT").length,
     page:input.page,pageSize:50,rows:input.format?rows:rows.slice((input.page-1)*50,input.page*50) };
 }
 export type AccountingWorklist = Awaited<ReturnType<typeof readAccountingWorklist>>;
 export function accountingWorklistCsv(report: AccountingWorklist) {
   return [["Observed UTC","Sandbox connection","Kind","Customer account","Customer code","Comparison ID","Statement label","Statement row","Customer export job ID",
-    "Local invoice ID","Invoice number","Recorded or updated UTC","State","Overdue","Due UTC","Flags"],
+    "Local invoice ID","Invoice number","Recorded or updated UTC","Source review state","Source review overdue","Source review due UTC","Flags","Latest case event","Case tracking state","Case owner","Owner eligible","Case due UTC"],
     ...report.rows.map(row=>[report.asOf,report.connectionId,row.kind,row.customerAccountId,row.customerCode,row.comparisonId,row.sourceLabel,row.ordinal,row.jobId,
-      row.invoiceId,row.invoiceNumber,row.observedAt,row.state,row.overdue,row.dueAt,row.flags.join(";")])];
+      row.invoiceId,row.invoiceNumber,row.observedAt,row.state,row.overdue,row.dueAt,row.flags.join(";"),row.caseEventId,row.caseState??"UNASSIGNED",row.ownerName,row.caseOwnerEligible,row.caseDueAt])];
 }

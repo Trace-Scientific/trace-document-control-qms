@@ -2252,6 +2252,11 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const writeCase=(body:object,actor="case-owner",requestOrigin=origin)=>postCases(req(cases,actor,{...caseScope,...body},"POST",requestOrigin));
     const initial=await data<CaseDetail>(await readCase(),200);
     expect(initial).toMatchObject({latest:null,source:{active:true,reviewId:approved.id,flags:["AMOUNT_MISMATCH"]},sourceResolved:false});
+    const sourceUrl="/api/platform/accounting/quickbooks/worklist?"+new URLSearchParams(scope);
+    const controlUrl="/api/platform/accounting/quickbooks/financial-controls?"+new URLSearchParams(scope);
+    expect(await data(await readAccountingWorklist(req(sourceUrl+"&view=unassigned","viewer")),200)).toMatchObject({total:1,unassigned:1,
+      rows:[{comparisonId,ordinal:2,caseEventId:null,caseState:null,ownerName:null}]});
+
     expect((await readCase("viewer",{customerAccountId:other.customerAccountId})).status).toBe(404);
     expect((await readCase("customer-viewer")).status).toBe(403);
     expect((await readCase("viewer",{connectionId:production})).status).toBe(404);
@@ -2264,6 +2269,16 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect((await writeCase(assign,"case-owner","https://wrong.example.test")).status).toBe(403);
     const assigned=await data<{id:string}>(await writeCase(assign),200);
     expect(await data(await writeCase(assign),200)).toEqual(assigned);
+    expect(await data(await readCase("viewer"),200)).toMatchObject({latest:{id:assigned.id},owner:{eligible:true,name:expect.any(String)}});
+    expect(await data(await readAccountingWorklist(req(sourceUrl+"&view=unassigned","viewer")),200)).toMatchObject({total:0,unassigned:0});
+    expect(await data(await readAccountingWorklist(req(sourceUrl+"&view=all","viewer")),200)).toMatchObject({total:1,unassigned:0,
+      rows:[{comparisonId,ordinal:2,caseEventId:assigned.id,caseState:"OPEN",caseOwnerEligible:true,ownerName:expect.any(String)}]});
+    expect(await data(await getFinancialControls(req(controlUrl+"&view=mine","case-owner")),200)).toMatchObject({total:1,summary:{myOpenCases:1},
+      rows:[{eventId:assigned.id,ownerMembershipId:owner.platformMembershipId}]});
+    expect(await data(await getFinancialControls(req(controlUrl+"&view=mine","case-independent")),200)).toMatchObject({total:0,summary:{myOpenCases:0}});
+    expect((await readAccountingWorklist(req(sourceUrl+"&view=unassigned","customer-viewer"))).status).toBe(403);
+    expect((await getFinancialControls(req(controlUrl+"&view=mine","customer-viewer"))).status).toBe(403);
+
     expect((await writeCase({...assign,submissionKey:randomUUID()})).status).toBe(409);
     const follow={...assign,action:"FOLLOW_UP",expectedSequence:1,submissionKey:randomUUID()};
     expect((await writeCase(follow,"case-independent")).status).toBe(409);
@@ -2359,6 +2374,9 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const rechecked=await data<CloseoutPreview>(await getPeriodCloseout(req(closeoutUrl,"viewer")),200);
     expect(rechecked.snapshot).toMatchObject({readiness:"READY",historicalRemediated:1,historicalOutstanding:0,openAccountingCases:0,providerVerified:false,periodLocked:false});
     expect(await data(await readCase(),200)).toMatchObject({source:{active:true,flags:["AMOUNT_MISMATCH"]},sourceResolved:false});
+    expect(await data(await getFinancialControls(req(controlUrl+"&view=acknowledged","viewer")),200)).toMatchObject({total:1,rows:[{state:"ACKNOWLEDGED"}]});
+    expect(await data(await readAccountingWorklist(req(sourceUrl+"&view=unassigned","viewer")),200)).toMatchObject({total:0});
+    expect(await data(await readAccountingWorklist(req(sourceUrl+"&view=all","viewer")),200)).toMatchObject({total:1,rows:[{caseState:"ACKNOWLEDGED",flags:["AMOUNT_MISMATCH"]}]});
     const remCsv=await readRem("&mode=record&packetId="+packet.id+"&format=csv");
     expect(remCsv.status).toBe(200);const remText=await remCsv.text();expect(remText).not.toContain("PRIVATE-CASE");
     expect(await db.$queryRaw`SELECT "metadata" FROM "PlatformAuditEvent" WHERE "entityId"=${packet.id}::uuid AND "action"='accounting.remediation.exported'`)

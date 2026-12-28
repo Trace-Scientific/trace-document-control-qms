@@ -459,3 +459,35 @@ packets as cases. The existing case actions remain permission-checked and
 manual; owner-filtered CSV exports audit the exact filter, observed evidence
 and exported bytes. There is no new finance mutation, provider write, period
 lock, live payment, autopay, deployment or release audit.
+
+### Streamlined accounting workflow (batch 24)
+
+The consolidated accounting worklist has two work queues: **Source exceptions
+and assignment** (defaults to Needs assignment), and **Assigned cases and
+financial controls** (defaults to Open cases). The source list shows the
+current case tracking state and owner alongside the separate source review
+state. Needs assignment means no recorded case revision, including observed
+statement rows; acknowledged cases still retain their source discrepancies.
+The financial controls queue replaces the duplicate assigned case UI and
+retains personal, acknowledged, high-priority, overdue, recovery and
+remediation filters, exact owner membership filtering and audited CSV with
+case revision and timestamp. Financial totals and owner workloads are
+available on demand; the original case API and CSV remain available.
+Selecting an exception focuses its one case panel; changing queues retains
+the selected case and filters. Only the selected queue requests its report.
+Case operators can choose Assign to me when eligible, use deadline shortcuts,
+and start from a relevant default action; assignment and all consequential
+actions still require explicit submission and a reason. An inactive current
+owner is directed to reassignment. A lost case-action response retains the
+identical submission key and payload for explicit retry; other case actions
+and opening a different case are held until the operator resolves or clears
+the local retry control. This recovery state is in-memory, not durable
+across page reloads or scope changes; clearing it is not proof of failure.
+No permission, independent approval, immutable history, sandbox guard,
+ledger mutation, provider write or release restrictions are relaxed.
+
+The statement workspace opens the exceptions queue directly, without a
+second expandable panel. Select Statement comparisons to prepare or inspect
+evidence; an exception's recorded-comparison action switches to that exact
+customer and comparison without a second customer selection. Switching
+between the two workspaces keeps the selected case and existing filters.

@@ -66,7 +66,7 @@ export async function readCaseSource(tx:Prisma.TransactionClient,s:CaseScope):Pr
 const eventColumns=Prisma.sql`"id","sequence","sourceDigest","action","state","ownerIdentityId","ownerMembershipId","priority","dueAt","reason","actorIdentityId","actorMembershipId","recordedAt"`;
 function eventScope(s:CaseScope){return Prisma.sql`"connectionId"=${s.connectionId}::uuid AND "customerAccountId"=${s.customerAccountId}::uuid
   AND "sourceKind"=${s.sourceKind} AND "sourceId"=${s.sourceId}::uuid AND "rowOrdinal"=${s.ordinal}`;}
-export async function latestCaseEvent(tx:Prisma.TransactionClient,s:CaseScope){
+export async function latestCaseEvent(tx:Prisma.TransactionClient,s:CaseScope):Promise<CaseEvent|null>{
   const [event]=await tx.$queryRaw<CaseEvent[]>(Prisma.sql`SELECT ${eventColumns} FROM "CommercialAccountingExceptionCaseEvent"
     WHERE ${eventScope(s)} ORDER BY "sequence" DESC LIMIT 1`);
   return event??null;
@@ -153,10 +153,14 @@ export async function caseDetail(tx:Prisma.TransactionClient,context:PlatformAut
   requireAccountingRead(context);
   const source=await readCaseSource(tx,s);
   const latest=await latestCaseEvent(tx,s);
+  const ownerRows=latest?await tx.$queryRaw<{name:string;eligible:boolean}[]>`
+    SELECT COALESCE(NULLIF(CONCAT_WS(' ',u."firstName",u."lastName"),''),pi."id"::text) AS name,
+      accounting_statement_reviewer_active(pi."id",${latest.ownerMembershipId}::uuid) AS eligible
+    FROM "PlatformIdentity" pi LEFT JOIN "User" u ON u."id"=pi."sourceUserId" WHERE pi."id"=${latest.ownerIdentityId}::uuid`:[];
   const history=await tx.$queryRaw<CaseEvent[]>(Prisma.sql`SELECT ${eventColumns} FROM "CommercialAccountingExceptionCaseEvent"
     WHERE ${eventScope(s)} ${before?Prisma.sql`AND "sequence"<${before}`:Prisma.empty} ORDER BY "sequence" DESC LIMIT 51`);
   const [{asOf}]=await tx.$queryRaw<{asOf:Date}[]>`SELECT CURRENT_TIMESTAMP AS "asOf"`;
-  return {source,latest,rows:history.slice(0,50),nextBefore:history.length>50?history[49].sequence:null,
+  return {source,latest,owner:ownerRows.length?ownerRows[0]:null,rows:history.slice(0,50),nextBefore:history.length>50?history[49].sequence:null,
     actorIdentityId:context.platformIdentityId,actorMembershipId:context.platformMembershipId,asOf:asOf.toISOString(),sourceResolved:false as const};
 }
 export type CaseDetail=Awaited<ReturnType<typeof caseDetail>>;

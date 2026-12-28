@@ -39,23 +39,33 @@ export function AccountingStatementDisclosure({ connectionId, customerAccountId,
 }) {
   const [opened,setOpened] = useState(false);
   const [customer,setCustomer] = useState(customerAccountId ?? "");
+  const [workspace,setWorkspace]=useState<"exceptions"|"statements">("exceptions");
+  const sectionHeading=useRef<HTMLHeadingElement>(null),requestedFocus=useRef(false);
+  useEffect(()=>{if(workspace==="statements"&&requestedFocus.current){requestedFocus.current=false;sectionHeading.current?.focus();}},[workspace]);
   const [busy,setBusy] = useState(false);
   const [requested,setRequested] = useState<{ id:string; visit:number }|null>(null);
   return <details className="workspace-disclosure" onToggle={event=>{ if(event.currentTarget.open) setOpened(true); }}>
     <summary>Statement comparison and exception worklist</summary>
     {opened && <div className="workspace-disclosure-content">
-      <AccountingExceptionWorklist connectionId={connectionId} customerAccountId={customerAccountId} disabled={busy} canManage={canManage}
-        onOpenComparison={(customerId,id)=>{setCustomer(customerId);setRequested(previous=>({id,visit:(previous?.visit??0)+1}));}}/>
+      <div role="group" aria-label="Accounting statement workspace">
+        <button type="button" aria-pressed={workspace==="exceptions"} disabled={busy} onClick={()=>setWorkspace("exceptions")}>Exceptions and financial controls</button>
+        <button type="button" aria-pressed={workspace==="statements"} disabled={busy} onClick={()=>setWorkspace("statements")}>Statement comparisons</button>
+      </div>
+      <AccountingExceptionWorklist connectionId={connectionId} customerAccountId={customerAccountId} active={workspace==="exceptions"} disabled={busy} canManage={canManage}
+        onOpenComparison={(customerId,id)=>{setCustomer(customerId);setRequested(previous=>({id,visit:(previous?.visit??0)+1}));requestedFocus.current=true;setWorkspace("statements");}}/>
+      <section hidden={workspace!=="statements"} aria-label="Statement comparisons">
+      <h4 ref={sectionHeading} tabIndex={-1}>Statement comparisons</h4>
       {!customerAccountId && <label>Customer <select value={customer} disabled={busy} onChange={e=>{setCustomer(e.target.value);setRequested(null);}}>
         <option value="">Select a customer</option>{customers.map(c=><option key={c.id} value={c.id}>{c.displayName} · {c.accountCode}</option>)}
       </select></label>}
-      {customer && <StatementWorkspace key={connectionId+":"+customer+":"+(requested?.visit??0)} scope={{connectionId,customerAccountId:customer}} canManage={canManage}
+      {customer && <StatementWorkspace key={connectionId+":"+customer+":"+(requested?.visit??0)} scope={{connectionId,customerAccountId:customer}} canManage={canManage} active={workspace==="statements"}
         initialComparison={requested?.id??""} onOpenInvoice={onOpenInvoice} onBusy={setBusy}/>}
+      </section>
     </div>}
   </details>;
 }
 
-function StatementWorkspace({ scope, canManage, initialComparison, onOpenInvoice, onBusy }: { scope: Scope; canManage: boolean; initialComparison:string; onOpenInvoice: OpenInvoice; onBusy: (busy:boolean)=>void }) {
+function StatementWorkspace({ scope, canManage, initialComparison, onOpenInvoice, onBusy,active }: { scope: Scope; canManage: boolean; active:boolean;initialComparison:string; onOpenInvoice: OpenInvoice; onBusy: (busy:boolean)=>void }) {
   const [register,setRegister] = useState<StatementRegister|null>(null);
   const [selected,setSelected] = useState(initialComparison);
   const [page,setPage] = useState(1);
@@ -65,12 +75,13 @@ function StatementWorkspace({ scope, canManage, initialComparison, onOpenInvoice
   const [busy,setBusy] = useState(false);
   const query = params(scope,{page:String(page)});
   useEffect(()=>{
+    if(!active)return;
     const controller=new AbortController();
     void requestData<StatementRegister>(endpoint+"?"+query,{signal:controller.signal}).then(data=>{
       if(!controller.signal.aborted){setRegister(data);setError("");}
     }).catch(error=>{if(!controller.signal.aborted){setError(error instanceof Error?error.message:"Statement register unavailable");setRegister(null);}});
     return ()=>controller.abort();
-  },[query,refresh]);
+  },[query,refresh,active]);
   function changeBusy(value:boolean){setBusy(value);onBusy(value);}
   return <section aria-label="Statement comparison register">
     <h4>Recorded sandbox statement comparisons</h4>

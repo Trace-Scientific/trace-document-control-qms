@@ -7,7 +7,7 @@ import { readAccountingWorklist } from "./quickbooks-accounting-worklist";
 import { latestRemediationRegister } from "./quickbooks-remediation";
 import { SubscriptionValidationError } from "./subscriptions";
 export const financialControlsRead=z.object({connectionId:z.string().uuid(),customerAccountId:z.string().uuid().optional(),ownerMembershipId:z.string().uuid().optional(),
-  view:z.enum(["all","open","pending","verified","returned","overdue","corrections","handoff","recovery","escalation"]).default("all"),page:z.coerce.number().int().min(1).max(200).default(1),format:z.literal("csv").optional()}).strict();
+  view:z.enum(["all","open","mine","acknowledged","escalated","pending","verified","returned","overdue","corrections","handoff","recovery","escalation"]).default("all"),page:z.coerce.number().int().min(1).max(200).default(1),format:z.literal("csv").optional()}).strict();
 type Input=z.infer<typeof financialControlsRead>;
 export function financialControlCurrencies(rows:ReconciliationRow[]){
   const issued=rows.filter(r=>r.status==="ISSUED");
@@ -97,9 +97,12 @@ export function accountingOwnerWorkload(rows:ControlRow[]){
     (a.nextDueAt?.getTime()??Number.MAX_SAFE_INTEGER)-(b.nextDueAt?.getTime()??Number.MAX_SAFE_INTEGER)||
     a.ownerName.localeCompare(b.ownerName)||a.ownerMembershipId.localeCompare(b.ownerMembershipId));
 }
-function matches(r:ControlRow,view:Input["view"]){
+export function matchesFinancialCase(r:ControlRow,view:Input["view"],actor?:{identityId:string;membershipId:string}){
   if(view==="all")return true;
   if(view==="open")return r.state==="OPEN";
+  if(view==="mine")return !!actor&&r.state==="OPEN"&&r.ownerIdentityId===actor.identityId&&r.ownerMembershipId===actor.membershipId;
+  if(view==="acknowledged")return r.state==="ACKNOWLEDGED";
+  if(view==="escalated")return r.state==="OPEN"&&["HIGH","URGENT"].includes(r.priority);
   if(view==="overdue")return r.overdue;
   if(view==="pending")return !!r.remediation&&!r.remediation.decision||r.pendingSimulations>0;
   if(view==="corrections")return r.latestSimulation!==null;
@@ -134,27 +137,25 @@ export async function financialControls(tx:Prisma.TransactionClient,context:Plat
     WHERE s."connectionId"=${scope.connectionId}::uuid ${scope.customerAccountId?Prisma.sql`AND s."customerAccountId"=${scope.customerAccountId}::uuid`:Prisma.empty}
     ORDER BY r."comparisonId",r."rowOrdinal",r."recordedAt" DESC,r."id" DESC LIMIT 10001`);
   if(latestSimulations.length>10000)throw new SubscriptionValidationError("More than 10,000 correction observations; narrow by customer");
-  const currency=financialControlCurrencies(local.rows),all=mergeFinancialCases(cases.rows,remediations,pending,latestSimulations),filtered=all.filter(r=>(!input.ownerMembershipId||r.ownerMembershipId===input.ownerMembershipId)&&matches(r,input.view));
+  const currency=financialControlCurrencies(local.rows),all=mergeFinancialCases(cases.rows,remediations,pending,latestSimulations),filtered=all.filter(r=>(!input.ownerMembershipId||r.ownerMembershipId===input.ownerMembershipId)&&matchesFinancialCase(r,input.view,{identityId:context.platformIdentityId,membershipId:context.platformMembershipId}));
   const ownerWorkload=accountingOwnerWorkload(all);
   if(input.view==="recovery"||input.view==="escalation")filtered.sort((a,b)=>a.triage.rank-b.triage.rank||
     (a.dueAt?.getTime()??Number.MAX_SAFE_INTEGER)-(b.dueAt?.getTime()??Number.MAX_SAFE_INTEGER)||a.eventId.localeCompare(b.eventId));
-  const assigned=new Set(cases.rows.map(key));
-  const unassigned=work.rows.filter(r=>!assigned.has(key({sourceKind:r.kind,sourceId:(r.comparisonId??r.jobId)!,ordinal:r.ordinal??0}))).length;
   const summary={scopedInvoices:local.candidateCount,issuedInvoices:local.rows.filter(r=>r.status==="ISSUED").length,
     flaggedInvoices:local.attentionCount,flaggedNonIssued:local.rows.filter(r=>r.status!=="ISSUED"&&r.flags.length).length,
     localReviewFollowup:local.rows.filter(r=>["FOLLOW_UP","OVERDUE","STALE"].includes(r.reviewState)).length,
     statementExceptionObservations:work.statementExceptions,activeCustomerExportExceptions:work.customerExportExceptions,
-    unassignedExceptionObservations:unassigned,assignedCases:cases.total,openCases:cases.open,overdueCases:cases.overdue,ownerReassignment:cases.reassignmentRequired,
+    unassignedExceptionObservations:work.unassigned,assignedCases:cases.total,openCases:cases.open,myOpenCases:all.filter(r=>matchesFinancialCase(r,"mine",{identityId:context.platformIdentityId,membershipId:context.platformMembershipId})).length,overdueCases:cases.overdue,ownerReassignment:cases.reassignmentRequired,
     pendingSimulations:pending.reduce((n,r)=>n+r.pendingCount,0),pendingRemediations:remediations.filter(r=>!r.decision).length,
     escalationCases:all.filter(r=>r.triage.escalation).length,recoveryCases:all.filter(r=>r.triage.recovery).length,
     overdueReviewCases:all.filter(r=>r.overdue&&(r.pendingSimulations>0||r.remediation&&!r.remediation.decision)).length,
     urgentCases:all.filter(r=>r.state==="OPEN"&&r.priority==="URGENT").length,
     assignedCasesWithSimulations:all.filter(r=>r.latestSimulation).length,
     recordedAcknowledgedSimulations:all.filter(r=>r.latestSimulation?.decision==="ACKNOWLEDGE_SIMULATION").length,
-    correctionHandoffFollowup:all.filter(r=>matches(r,"handoff")).length,
+    correctionHandoffFollowup:all.filter(r=>matchesFinancialCase(r,"handoff")).length,
     recordedVerifiedRemediations:remediations.filter(r=>r.decision==="VERIFY_LOCAL_EVIDENCE").length,
     returnedOrWithdrawnRemediations:remediations.filter(r=>r.decision==="RETURN_FOR_FOLLOWUP"||r.decision==="WITHDRAW").length};
-  const basis=[scope,input.view,input.ownerMembershipId??null,summary,currency,ownerWorkload,local.rows.map(r=>[r.id,r.snapshotHash,r.latestReview?.id,r.reviewState]),work.rows.map(r=>[r.comparisonId,r.ordinal,r.jobId,r.reviewId,r.state,r.overdue]),
+  const basis=[scope,input.view,input.view==="mine"?[context.platformIdentityId,context.platformMembershipId]:null,input.ownerMembershipId??null,summary,currency,ownerWorkload,local.rows.map(r=>[r.id,r.snapshotHash,r.latestReview?.id,r.reviewState]),work.rows.map(r=>[r.comparisonId,r.ordinal,r.jobId,r.reviewId,r.state,r.overdue]),
     cases.rows.map(r=>[r.eventId,r.state,r.ownerEligible,r.overdue]),remediations,pending,latestSimulations,all.map(r=>[r.eventId,r.triage])];
   return {connectionId:input.connectionId,customerAccountId:input.customerAccountId??null,asOf:local.asOf,summary,currency,ownerMembershipId:input.ownerMembershipId??null,ownerWorkload,evidenceDigest:evidenceHash(basis),
     total:filtered.length,page:input.page,pageSize:50,view:input.view,rows:input.format?filtered:filtered.slice((input.page-1)*50,input.page*50),
@@ -171,9 +172,9 @@ export function financialControlsCsv(r:FinancialControls){
     ["Open case workload by owner (full scope)"],
     ["Owner name","Owner identity","Owner membership","Open cases","Overdue","Urgent","Recovery","Cases with pending reviews","Reassignment required","Earliest due UTC"],
     ...r.ownerWorkload.map(o=>[o.ownerName,o.ownerIdentityId,o.ownerMembershipId,o.open,o.overdue,o.urgent,o.recovery,o.pendingReviewCases,o.reassignmentRequired,o.nextDueAt]),
-    ["Customer","Customer code","Source kind","Source id","Ordinal","Case event","Tracking state","Owner identity","Owner membership","Owner eligible","Priority","Due UTC","Overdue",
+    ["Customer","Customer code","Source kind","Source id","Ordinal","Case event","Sequence","Case recorded UTC","Tracking state","Owner identity","Owner membership","Owner eligible","Priority","Due UTC","Overdue",
       "Pending simulations","Latest remediation packet","Recorded remediation decision","Decision UTC","Correction tracking","Latest simulation","Simulation strategy","Simulation decision","Simulation evidence SHA-256","Simulation currency","Recorded before cents","Hypothetical after cents","Hypothetical delta cents","Recovery / escalation flags","Suggested next action","Escalation required","Recovery follow-up required"],
-    ...r.rows.map(c=>[c.customerAccountId,c.customerCode,c.sourceKind,c.sourceId,c.ordinal,c.eventId,c.state,c.ownerIdentityId,c.ownerMembershipId,c.ownerEligible,c.priority,c.dueAt,c.overdue,
+    ...r.rows.map(c=>[c.customerAccountId,c.customerCode,c.sourceKind,c.sourceId,c.ordinal,c.eventId,c.sequence,c.recordedAt,c.state,c.ownerIdentityId,c.ownerMembershipId,c.ownerEligible,c.priority,c.dueAt,c.overdue,
       c.pendingSimulations,c.remediation?.id,c.remediation?.decision??(c.remediation?"PENDING":null),c.remediation?.decisionAt,c.correctionState,c.latestSimulation?.id,c.latestSimulation?.strategy,c.latestSimulation?.decision,c.latestSimulation?.evidenceDigest,
       c.latestSimulation?.currency,c.latestSimulation?.beforeCents,c.latestSimulation?.afterCents,c.latestSimulation?.deltaCents,c.triage.flags.join("; "),c.triage.recommendation,c.triage.escalation,c.triage.recovery])];
 }

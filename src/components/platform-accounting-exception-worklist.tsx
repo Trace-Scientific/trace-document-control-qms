@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { AccountingCaseIntent } from "@/lib/platform/quickbooks-financial-controls";
 import { AccountingFinancialControls } from "./platform-accounting-financial-controls";
-import { AccountingCasePanel,AccountingCaseRegister } from "./platform-accounting-cases";
+import { AccountingCasePanel } from "./platform-accounting-cases";
 import type { CaseScope } from "@/lib/platform/quickbooks-exception-cases";
 import type { AccountingWorklist } from "@/lib/platform/quickbooks-accounting-worklist";
 import { downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
@@ -12,15 +12,18 @@ const endpoint="/api/platform/accounting/quickbooks/worklist";
 const date=(value:Date|null)=>value?new Date(value).toLocaleString():"—";
 const label=(value:string)=>value.replaceAll("_"," ").toLowerCase();
 
-export function AccountingExceptionWorklist({connectionId,customerAccountId,disabled,canManage,onOpenComparison}:{
-  connectionId:string;customerAccountId?:string;disabled:boolean;canManage:boolean;
+export function AccountingExceptionWorklist({connectionId,customerAccountId,disabled,canManage,onOpenComparison,active}:{
+  connectionId:string;customerAccountId?:string;disabled:boolean;canManage:boolean;active:boolean;
   onOpenComparison:(customerId:string,comparisonId:string)=>void;
 }) {
   const [selectedCase,setSelectedCase]=useState<CaseScope|null>(null);
   const [caseIntent,setCaseIntent]=useState<AccountingCaseIntent|undefined>();
-  function openCase(s:CaseScope,intent?:AccountingCaseIntent){setCaseIntent(intent);setSelectedCase(s);}
-  const [opened,setOpened]=useState(false);
-  const [view,setView]=useState("attention");
+  const [queue,setQueue]=useState<"sources"|"assigned">("sources");
+  const [caseBlocked,setCaseBlocked]=useState(false);
+  const caseAnchor=useRef<HTMLDivElement>(null);
+  function openCase(s:CaseScope,intent?:AccountingCaseIntent){if(caseBlocked)return;setCaseIntent(intent);setSelectedCase(s);}
+  useEffect(()=>{if(selectedCase)caseAnchor.current?.focus();},[selectedCase]);
+  const [view,setView]=useState("unassigned");
   const [kind,setKind]=useState("all");
   const [page,setPage]=useState(1);
   const [refresh,setRefresh]=useState(0);
@@ -33,7 +36,7 @@ export function AccountingExceptionWorklist({connectionId,customerAccountId,disa
   const key=query+":"+refresh;
   const current=loaded===key?report:null;
   useEffect(()=>{
-    if(!opened)return;
+    if(!active||queue!=="sources")return;
     const controller=new AbortController();
     void (async()=>{
       try{
@@ -44,7 +47,7 @@ export function AccountingExceptionWorklist({connectionId,customerAccountId,disa
       }catch(error){if(!controller.signal.aborted){setReport(null);setLoaded(key);setError(error instanceof Error?error.message:"Worklist unavailable");}}
     })();
     return()=>controller.abort();
-  },[opened,query,key]);
+  },[active,queue,query,key]);
   async function download(){
     setDownloading(true);setError("");
     try{
@@ -53,15 +56,20 @@ export function AccountingExceptionWorklist({connectionId,customerAccountId,disa
       downloadCommercialCsvFile("trace-qms-accounting-exception-worklist.csv",await response.blob());
     }catch(error){setError(error instanceof Error?error.message:"Worklist download unavailable");}finally{setDownloading(false);}
   }
-  return <details className="workspace-disclosure" onToggle={event=>{if(event.currentTarget.open)setOpened(true);}}>
-    <summary>Consolidated accounting exception worklist</summary>
-    {opened&&<div className="workspace-disclosure-content">
+  return <section hidden={!active} aria-label="Consolidated accounting exception worklist">
+    <div className="workspace-disclosure-content">
       <p>Historical statement discrepancies and current customer-export exceptions for this sandbox. Repeated statement comparisons remain separate evidence. Observations and approvals do not resolve discrepancies.</p>
-      <AccountingFinancialControls key={"controls:"+connectionId+":"+(customerAccountId??"all")} connectionId={connectionId} customerAccountId={customerAccountId} version={refresh} onOpen={openCase}/>
-      <AccountingCaseRegister key={connectionId+":"+(customerAccountId??"all")} connectionId={connectionId} customerAccountId={customerAccountId} version={refresh} onOpen={openCase}/>
-      {selectedCase&&selectedCase.connectionId===connectionId&&(!customerAccountId||selectedCase.customerAccountId===customerAccountId)&&<AccountingCasePanel key={selectedCase.sourceId+":"+selectedCase.ordinal+":"+(caseIntent??"default")} scope={selectedCase} initialAction={caseIntent} disabled={disabled||!canManage} onChanged={()=>setRefresh(n=>n+1)} onClose={()=>setSelectedCase(null)}/>}
+      <div role="group" aria-label="Accounting work queue">
+        <button type="button" aria-pressed={queue==="sources"} disabled={downloading} onClick={()=>setQueue("sources")}>Source exceptions and assignment</button>
+        <button type="button" aria-pressed={queue==="assigned"} disabled={downloading} onClick={()=>setQueue("assigned")}>Assigned cases and financial controls</button>
+      </div>
+      {selectedCase&&selectedCase.connectionId===connectionId&&(!customerAccountId||selectedCase.customerAccountId===customerAccountId)&&<div ref={caseAnchor} tabIndex={-1}><AccountingCasePanel key={selectedCase.sourceId+":"+selectedCase.ordinal+":"+(caseIntent??"default")} scope={selectedCase} initialAction={caseIntent} onBlocked={setCaseBlocked} disabled={disabled||!canManage} onChanged={()=>setRefresh(n=>n+1)} onClose={()=>setSelectedCase(null)}/></div>}
+      {caseBlocked&&<p role="status">Finish or recover the open case action before opening another case.</p>}
+      <AccountingFinancialControls key={"controls:"+connectionId+":"+(customerAccountId??"all")} connectionId={connectionId} customerAccountId={customerAccountId} active={active&&queue==="assigned"} caseBlocked={caseBlocked} version={refresh} onOpen={openCase}
+        onUnassigned={()=>{setQueue("sources");setView("unassigned");setKind("all");setPage(1);}}/>
+      {queue==="sources"&&<>
       <label>View <select disabled={downloading} value={view} onChange={event=>{setView(event.target.value);setPage(1);}}>
-        <option value="attention">Needs follow-up or review</option><option value="overdue">Overdue deadlines</option><option value="plans">Pending correction plans</option><option value="all">All exceptions, including observed</option>
+        <option value="unassigned">Needs assignment</option><option value="attention">Needs follow-up or review</option><option value="overdue">Overdue deadlines</option><option value="plans">Pending correction plans</option><option value="all">All exceptions, including observed</option>
       </select></label>
       <label>Type <select disabled={downloading} value={kind} onChange={event=>{setKind(event.target.value);setPage(1);}}>
         <option value="all">All accounting exceptions</option><option value="statements">Recorded statement exceptions</option><option value="customer-exports">Customer export exceptions</option>
@@ -77,14 +85,16 @@ export function AccountingExceptionWorklist({connectionId,customerAccountId,disa
           <h5>{row.customerCode} · {row.kind==="STATEMENT_EXCEPTION"?row.sourceLabel+" · Row "+row.ordinal:"Customer export"}</h5>
           <p>{row.flags.map(label).join(" · ")}</p>
           <p>{label(row.state)}{row.overdue?" · overdue":""} · recorded or updated {date(row.observedAt)}{row.dueAt&&" · due "+date(row.dueAt)}</p>
-          {row.comparisonId&&<button type="button" disabled={disabled} onClick={()=>onOpenComparison(row.customerAccountId,row.comparisonId!)}>Open recorded comparison</button>}
-          <button type="button" onClick={()=>openCase({connectionId,customerAccountId:row.customerAccountId,sourceKind:row.kind,sourceId:(row.comparisonId??row.jobId)!,ordinal:row.ordinal??0})}>{canManage?"Manage assigned case":"View assigned case"}</button>
+          <p>{row.caseEventId?("Case "+label(row.caseState??"")+" · "+row.ownerName+(row.caseOwnerEligible===false?" · owner access inactive":"")+(row.caseDueAt?" · case due "+date(row.caseDueAt):"")):"No assigned case"}</p>
+          {row.comparisonId&&<button type="button" disabled={disabled||caseBlocked} onClick={()=>onOpenComparison(row.customerAccountId,row.comparisonId!)}>Open recorded comparison</button>}
+          <button type="button" disabled={caseBlocked} onClick={()=>openCase({connectionId,customerAccountId:row.customerAccountId,sourceKind:row.kind,sourceId:(row.comparisonId??row.jobId)!,ordinal:row.ordinal??0})}>{row.caseEventId?(canManage?"Manage case":"View case"):(canManage?"Assign exception":"View exception")}</button>
           {row.jobId&&<p>Job {row.jobId} · Review in Operations and recovery. No automatic retry.</p>}
         </article>)}
         <button type="button" disabled={page===1||downloading} onClick={()=>setPage(n=>n-1)}>Previous</button>
         <span> Page {page} of {Math.max(1,Math.ceil(current.total/50))} </span>
         <button type="button" disabled={page*50>=current.total||downloading} onClick={()=>setPage(n=>n+1)}>Next</button>
       </>}
-    </div>}
-  </details>;
+      </>}
+    </div>
+  </section>;
 }

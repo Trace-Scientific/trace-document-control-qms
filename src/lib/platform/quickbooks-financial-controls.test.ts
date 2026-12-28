@@ -1,5 +1,5 @@
 import { describe,expect,it } from "vitest";
-import { accountingOwnerWorkload,caseTriage,correctionRegisterState,financialControlCurrencies,financialControlsRead,mergeFinancialCases,type RecordedSimulation } from "./quickbooks-financial-controls";
+import { accountingOwnerWorkload,matchesFinancialCase,caseTriage,correctionRegisterState,financialControlCurrencies,financialControlsRead,mergeFinancialCases,type RecordedSimulation } from "./quickbooks-financial-controls";
 import type { ReconciliationRow } from "./quickbooks-local-reconciliation";
 import type { CaseRegister } from "./quickbooks-exception-cases";
 const id="11111111-1111-4111-8111-111111111111",other="22222222-2222-4222-8222-222222222222";
@@ -64,6 +64,17 @@ describe("financial control overview",()=>{
       expect.objectContaining({ownerMembershipId:other,open:1,reassignmentRequired:1}),
       expect.objectContaining({ownerMembershipId:id,open:3,overdue:1,urgent:1,pendingReviewCases:1,recovery:1,reassignmentRequired:0,nextDueAt:earliest})
     ]);
+  });
+  it("retains personal, acknowledged and high-priority queues without confusing membership or tracking with source resolution",()=>{
+    const base:CaseRegister["rows"][number]={customerAccountId:id,customerCode:"SYN",sourceKind:"STATEMENT_EXCEPTION",sourceId:id,ordinal:2,eventId:id,
+      sequence:1,state:"OPEN",ownerIdentityId:id,ownerMembershipId:id,ownerName:"Test",ownerEligible:true,priority:"HIGH",dueAt:null,overdue:false,recordedAt:new Date()};
+    const [mine,otherMembership,acknowledged]=mergeFinancialCases([base,{...base,ownerMembershipId:other},{...base,state:"ACKNOWLEDGED"}],[],[]);
+    expect(matchesFinancialCase(mine,"mine",{identityId:id,membershipId:id})).toBe(true);
+    expect(matchesFinancialCase(otherMembership,"mine",{identityId:id,membershipId:id})).toBe(false);
+    expect(matchesFinancialCase(acknowledged,"mine",{identityId:id,membershipId:id})).toBe(false);
+    expect(matchesFinancialCase(acknowledged,"acknowledged")).toBe(true);
+    expect(matchesFinancialCase(mine,"escalated")).toBe(true);
+    expect(matchesFinancialCase(acknowledged,"escalated")).toBe(false);
   });
   it("rejects out-of-bounds report queries",()=>{
     expect(financialControlsRead.safeParse({connectionId:id,view:"verified",page:"2"}).success).toBe(true);
