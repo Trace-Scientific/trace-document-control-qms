@@ -126,7 +126,7 @@ async function prepareFixture(db:PrismaClient,input:z.infer<typeof adjustmentPre
     }
     const s=actors.seed;
     await tx.$executeRaw`INSERT INTO "Product" ("id","code","name") VALUES (${product}::uuid,${product},${adjustmentReason})`;
-    await tx.$executeRaw`INSERT INTO "Plan" ("id","productId","code","name") VALUES (${plan}::uuid,${product},${plan},${adjustmentReason})`;
+    await tx.$executeRaw`INSERT INTO "Plan" ("id","productId","code","name") VALUES (${plan}::uuid,${product}::uuid,${plan},${adjustmentReason})`;
     await tx.$executeRaw`INSERT INTO "PlanVersion" ("id","planId","version","status","billingCadence","currency","baseAmountCents","includedFullUsers")
       VALUES (${version}::uuid,${plan}::uuid,1,'ACTIVE','MONTHLY','USD',1200,10)`;
     await tx.$executeRaw`INSERT INTO "Subscription" ("id","customerAccountId","planVersionId","status","startsAt","endsAt")
