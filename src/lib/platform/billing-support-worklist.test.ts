@@ -27,6 +27,9 @@ describe("billing support worklist",()=>{
     expect(billingWorklistInput.safeParse({page:"0"}).success).toBe(false);
     expect(billingWorklistInput.safeParse({page:"10000"}).success).toBe(false);
     expect(billingWorklistInput.safeParse({customerId:"unscoped"}).success).toBe(false);
+    expect(billingWorklistInput.safeParse({invoiceId:"bad-invoice"}).success).toBe(false);
+    const invoiceId="3cb194a0-6ede-4ca8-b517-d0bd1a91630d";
+    expect(billingWorklistInput.parse({invoiceId})).toEqual({status:"ACTIVE",focus:"ALL",page:1,invoiceId});
   });
   it("requires an explicit revision, sequence, idempotency key, outcome and next follow-up",()=>{
     const input={requestId:"56777836-bdd7-41a4-b1ad-0ebfef7ed3df",assignmentRevision:0,expectedSequence:0,

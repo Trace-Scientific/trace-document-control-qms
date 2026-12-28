@@ -9,6 +9,7 @@ export const billingWorklistInput = z.object({
   focus: z.enum(["ALL","MINE","UNASSIGNED","OVERDUE","FOLLOW_UP_DUE"]).default("ALL"),
   page: z.string().regex(/^[1-9]\d{0,3}$/).transform(Number).default(1),
   format: z.literal("csv").optional(),
+  invoiceId: z.string().uuid().optional(),
 }).strict();
 export const billingFollowUpInput = z.object({
   requestId: z.string().uuid(),
@@ -91,6 +92,7 @@ export async function readBillingWorklist(tx:Prisma.TransactionClient,context:Pl
         ORDER BY f."sequence" DESC LIMIT 1
       ) f ON true
       WHERE h."category"='BILLING'
+        ${input.invoiceId?Prisma.sql`AND i."id"=${input.invoiceId}::uuid`:Prisma.empty}
         AND (${input.status}='ALL' OR (${input.status}='ACTIVE' AND h."status"<>'CLOSED') OR h."status"::text=${input.status})
     ), filtered AS (
       SELECT q.*,COALESCE(q."status"<>'CLOSED' AND q."ownerEligible" AND q."assignedToIdentityId"=${context.platformIdentityId}::uuid,false) AS "canFollowUp"

@@ -15,6 +15,10 @@ export function billingInvoiceLink(invoiceId: string) {
   return "/billing?" + new URLSearchParams({ invoice: invoiceId });
 }
 
+export function billingSupportHistoryLink(invoiceId: string) {
+  return "/help?" + new URLSearchParams({ context: "billing", tab: "history", invoice: invoiceId });
+}
+
 export function billingSupportLink(topic: BillingSupportTopic, invoiceId?: string) {
   return "/help?" + new URLSearchParams({
     context: "billing", tab: "support", topic, ...(invoiceId ? { invoice: invoiceId } : {}),

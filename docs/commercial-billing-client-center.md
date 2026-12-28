@@ -615,3 +615,38 @@ history, settlement/reversal, and scoped export on disposable PostgreSQL.
 Local gated integration checks require the existing isolated integration
 database; this is not a release audit. Live payments, deployment, and release
 audit remain deferred.
+
+### Batch 28 — exact-invoice support handoff and personal CAPA
+
+From an issued or historically voided invoice, a customer with Billing read
+access may open **View my requests for this invoice**. Help history is
+restricted to the authenticated submitter and the exact issued invoice in
+their currently authorized customer account. An unauthorized or unavailable
+invoice does not fall back to organization-wide history. The existing general
+support history remains available and preserves its 100-record recent-history
+bound. The invoice view links back to the invoice and supports clearing the
+filter. No internal collection notes or other customers' requests are exposed.
+
+In platform collection review and focused invoice detail, operators with both
+Subscription read and Support request grants can expand **Linked customer
+billing requests**. This uses the existing billing support worklist, ownership,
+follow-up, response and closure services; no second case or collection workflow
+is created. The invoice filter is enforced by the server using the invoice's
+linked organization, so foreign or historical inconsistent bindings are
+excluded. Scoped worklist CSVs include only matching requests and audit the
+invoice filter and downloaded digest. Internal collection reviews, support
+requests and financial ledger records remain independent; no support action
+automatically changes the invoice, payments, entitlement or collection state.
+
+Laboratory users with the Quality Events entitlement (where applicable) and
+an organization-wide quality-event read grant may open **My CAPA actions** from
+My work. The existing quality worklist starts at the current user's pending
+actions; they can change the filter if authorized. Existing tenant isolation,
+CAPA management, evidence and closure requirements remain unchanged.
+
+Development risk: the new reads must not reveal invoice existence or support
+content outside authorized tenant scope; the scoped support interface must
+not fall back to a broad worklist. Tests cover restricted navigation, exact
+scope, stale binding exclusion, revoked grants, filter validation, and export
+audit. No schema migration, new provider execution, payment activation,
+deployment or release audit is involved.

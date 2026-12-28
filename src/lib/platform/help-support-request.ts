@@ -34,9 +34,16 @@ export function sanitizeHelpDiagnosticContext(input: { applicationVersion?: stri
 export async function listOwnHelpSupportRequests(
   context: Pick<AuthorizationContext, "organizationId" | "userId">,
   requestId?: string,
-  billing?: { tx: Prisma.TransactionClient; customerAccountId: string },
+  billing?: { tx: Prisma.TransactionClient; customerAccountId: string; invoiceId?: string },
 ): Promise<HelpSupportRequestHistoryRecord[]> {
   const client = billing?.tx ?? db;
+  if (billing?.invoiceId) {
+    const [invoice] = await client.$queryRaw<{ id: string }[]>`
+      SELECT "id" FROM "CommercialInvoice" WHERE "id"=${billing.invoiceId}::uuid
+        AND "customerAccountId"=${billing.customerAccountId}::uuid AND "issuedAt" IS NOT NULL AND "status" IN ('ISSUED','VOIDED')
+    `;
+    if (!invoice) throw new HelpSupportInvoiceUnavailable();
+  }
   const results = await client.$queryRaw<(Omit<HelpSupportRequestHistoryRecord, "billingInvoice"> & {
     billingInvoice?: HelpSupportBillingInvoice | null;
   })[]>(Prisma.sql`
@@ -53,6 +60,7 @@ export async function listOwnHelpSupportRequests(
     FROM "HelpSupportRequest" request
     WHERE "organizationId"=${context.organizationId}::uuid AND "submittedByUserId"=${context.userId}::uuid
     ${requestId ? Prisma.sql`AND request."id" = ${requestId}::uuid` : Prisma.empty}
+    ${billing?.invoiceId ? Prisma.sql`AND request."category" = 'BILLING' AND request."billingInvoiceId" = ${billing.invoiceId}::uuid` : Prisma.empty}
     ORDER BY "submittedAt" DESC, "id"
     LIMIT 100
   `);

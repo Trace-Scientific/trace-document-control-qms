@@ -38,7 +38,7 @@ import { canOpenClientBilling } from "@/lib/billing/client-authorization";
 
 export const dynamic = "force-dynamic";
 
-export default async function HomePage({ searchParams }: { searchParams: Promise<Partial<Record<"administration" | "qualityEvent" | "managementReview" | "managementReviewInput" | "managementReviewAction" | "reviewFollowUps" | "audit" | "validationProject" | "ptEvent", string | string[]>>> }) {
+export default async function HomePage({ searchParams }: { searchParams: Promise<Partial<Record<"administration" | "qualityEvent" | "capaWork" | "managementReview" | "managementReviewInput" | "managementReviewAction" | "reviewFollowUps" | "audit" | "validationProject" | "ptEvent", string | string[]>>> }) {
   const token = (await cookies()).get("qms_session")?.value;
   if (!token) redirect("/login");
   const session = await db.session.findUnique({
@@ -110,7 +110,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   ` : [];
   const accreditationReadPermissions = ["audit.read", "accreditation.read", "requirement_evidence.read"];
   const workspaceGrants = session.scope === "LABORATORY" &&
-    (permissionKeys.includes("administration.manage") || permissionKeys.includes("lab_test.read") || permissionKeys.includes("management_review.read") ||
+    (permissionKeys.includes("administration.manage") || permissionKeys.includes("lab_test.read") || permissionKeys.includes("management_review.read") || permissionKeys.includes("quality_event.read") ||
       accreditationReadPermissions.some(permission => permissionKeys.includes(permission)))
     ? await db.$queryRaw<{ key: string }[]>`
       SELECT DISTINCT p.key FROM "UserRole" ur
@@ -118,7 +118,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
       JOIN "Permission" p ON p.id = rp."permissionId"
       WHERE ur."userId" = ${session.userId}::uuid AND ur."organizationId" = ${session.organizationId}::uuid
         AND ur."scopeType" = 'ORGANIZATION' AND ur."scopeId" IS NULL
-        AND p.key IN ('administration.manage','lab_test.read', 'lab_test.manage', 'management_review.read', 'audit.read', 'accreditation.read', 'requirement_evidence.read')
+        AND p.key IN ('administration.manage','lab_test.read', 'lab_test.manage', 'management_review.read', 'quality_event.read', 'audit.read', 'accreditation.read', 'requirement_evidence.read')
     `
     : [];
   const canReadLabTests = laboratoryEntitled && workspaceGrants.some(grant => grant.key === "lab_test.read");
@@ -183,6 +183,8 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   const initialAdministration = workspaceGrants.some(grant=>grant.key==="administration.manage") &&
     (destination.administration==="organization"||destination.administration==="access") ? destination.administration : undefined;
   const linkedEvent = linkedId(destination.qualityEvent);
+  const canOpenMyCapa = visibility.qualityEventManagement && workspaceGrants.some(grant => grant.key === "quality_event.read");
+  const showMyCapa = canOpenMyCapa && !linkedEvent && destination.capaWork === "mine";
   const linkedReview = canReadManagementReviews ? linkedId(destination.managementReview) : undefined;
   const linkedReviewInput = linkedReview ? linkedId(destination.managementReviewInput) : undefined;
   const linkedReviewAction = linkedReview && !linkedReviewInput ? linkedId(destination.managementReviewAction) : undefined;
@@ -193,7 +195,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   const linkedValidation = canReadLabTests ? linkedId(destination.validationProject) : undefined;
   const linkedPt = canReadLabTests ? linkedId(destination.ptEvent) : undefined;
   const quality = visibility.qualityEventManagement ? (
-    <QualityEventWorkspace key={linkedEvent} initialEventId={linkedEvent}
+    <QualityEventWorkspace key={linkedEvent ?? (showMyCapa ? "my-capa" : undefined)} initialEventId={linkedEvent} initialMyCapa={showMyCapa}
       canManage={visibility.qualityEventManage} today={today} userId={session.user.id} />
   ) : null;
 
@@ -205,14 +207,14 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
     <ReportingWorkspace canManage={visibility.reportingManage} canExport={visibility.reportingExport} />
   ) : null;
 
-  const initialSection = linkedEvent && quality ? "quality-events" : openManagementReviews ? "management-review"
+  const initialSection = (linkedEvent || showMyCapa) && quality ? "quality-events" : openManagementReviews ? "management-review"
     : linkedAudit ? "audits-accreditation" : linkedPt ? "proficiency-testing" : linkedValidation ? "validation-projects" : undefined;
   const initialModule = initialSection === "proficiency-testing" || initialSection === "validation-projects"
     ? "laboratory" : initialSection ? "quality" : undefined;
 
   const operationalWorkspaces = (
     <QmsModuleShell
-      key={[initialSection, linkedEvent, linkedReview, linkedReviewInput, linkedReviewAction, showAssignedReviewActions,
+      key={[initialSection, linkedEvent, showMyCapa, linkedReview, linkedReviewInput, linkedReviewAction, showAssignedReviewActions,
         linkedAudit, linkedPt, linkedValidation].join(":")}
       initialModule={initialModule} initialSection={initialSection}
       modules={[
@@ -358,11 +360,12 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
         canOpenQa={qaGrants.length === 1}
         canReadManagementReviews={canReadManagementReviews}
         personalActions={(
-          session.scope === "LABORATORY" && (employee || visibility.acknowledgments || canReadManagementReviews)
+          session.scope === "LABORATORY" && (employee || visibility.acknowledgments || canReadManagementReviews || canOpenMyCapa)
         ) ? (
           <>
             {employee && <Link className="secondary-button" href="/my-training">My Training</Link>}
             {visibility.acknowledgments && <MyAcknowledgments organizationId={session.organizationId} />}
+            {canOpenMyCapa && <Link href="/?capaWork=mine#operational-workspaces" prefetch={false}>My CAPA actions</Link>}
             {canReadManagementReviews && <Link href="/?reviewFollowUps=mine#operational-workspaces"
               prefetch={false}>My review follow-ups</Link>}
           </>

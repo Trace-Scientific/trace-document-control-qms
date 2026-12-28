@@ -24,12 +24,16 @@ export async function GET(request: NextRequest) {
   const headers = { "Cache-Control": "no-store" };
   try {
     const context = await authenticateRequest(request);
-    const raw = request.nextUrl.searchParams.get("id");
-    const requestId = raw === null ? undefined : supportRequestIdInput.parse(raw);
+    const params = request.nextUrl.searchParams;
+    if ([...params.keys()].some(key => params.getAll(key).length !== 1))
+      return NextResponse.json({ error: "Invalid support request reference" }, { status: 400, headers });
+    const { id: requestId, invoiceId } = z.object({
+      id: supportRequestIdInput.optional(), invoiceId: z.string().uuid().optional(),
+    }).strict().refine(input => !input.id || !input.invoiceId).parse(Object.fromEntries(params));
     const data = await withAuthenticatedClientBillingScope(context, "billing.read", (tx, scope) =>
-      listOwnHelpSupportRequests(scope, requestId, { tx, customerAccountId: scope.customerAccountId }),
+      listOwnHelpSupportRequests(scope, requestId, { tx, customerAccountId: scope.customerAccountId, invoiceId }),
     ).catch(error => {
-      if (error instanceof ClientBillingAccessDenied) return listOwnHelpSupportRequests(context, requestId);
+      if (error instanceof ClientBillingAccessDenied && !invoiceId) return listOwnHelpSupportRequests(context, requestId);
       throw error;
     });
     if (requestId && data.length === 0) {
@@ -38,6 +42,8 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ data }, { headers });
   } catch (error) {
     if (error instanceof AuthenticationRequiredError) return NextResponse.json({ error: "Authentication required" }, { status: 401, headers });
+    if (error instanceof ClientBillingAccessDenied) return NextResponse.json({ error: "Billing access denied" }, { status: 403, headers });
+    if (error instanceof HelpSupportInvoiceUnavailable) return NextResponse.json({ error: "Invoice unavailable" }, { status: 404, headers });
     if (error instanceof z.ZodError) return NextResponse.json({ error: "Invalid support request reference" }, { status: 400, headers });
     return NextResponse.json({ error: "Support request history could not be loaded" }, { status: 500, headers });
   }

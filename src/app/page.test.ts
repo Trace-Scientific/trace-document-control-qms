@@ -224,3 +224,13 @@ it.each([
   if(expected)expect(markup).toContain(`data-admin-initial="${expected}"`);
   else expect(markup).not.toContain("data-admin-initial");
 });
+
+it.each([true,false])("shows CAPA personal shortcut only with the organization-wide quality grant (%s)", async (organizationGrant) => {
+  findSession.mockResolvedValue({...session,user:{...session.user,roles:[{role:{permissions:[{permission:{key:"quality_event.read"}}]}}]}});
+  findEmployee.mockImplementation(async (sql: TemplateStringsArray) => {
+    const query=sql.join("");
+    return organizationGrant && query.includes("SELECT DISTINCT p.key") ? [{key:"quality_event.read"}] : [];
+  });
+  const page=await HomePage({searchParams:Promise.resolve({capaWork:"mine"})});
+  expect(renderToStaticMarkup(page).includes("My CAPA actions")).toBe(organizationGrant);
+});

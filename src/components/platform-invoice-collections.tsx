@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import type { CollectionReport, CollectionHistory, CollectionRow } from "@/lib/platform/invoice-collections";
 import { AccountingSubmissionRecovery, useRecoverableAccountingSubmission } from "./recoverable-accounting-submission";
+import { InvoiceScopedBillingSupport } from "./platform-support-intake-panel";
 import { downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
 
 const path = "/api/platform/invoices/collections";
@@ -20,8 +21,8 @@ async function load<T>(url:string,signal:AbortSignal):Promise<T>{
   return (await response.json()).data;
 }
 
-export function PlatformInvoiceCollections({canManage,focusedCustomerId,ledgerRevision,onOpenInvoice}:{
-  canManage:boolean;focusedCustomerId?:string;ledgerRevision:number;
+export function PlatformInvoiceCollections({canManage,canReviewSupport=false,focusedCustomerId,ledgerRevision,onOpenInvoice}:{
+  canManage:boolean;canReviewSupport?:boolean;focusedCustomerId?:string;ledgerRevision:number;
   onOpenInvoice:(id:string,trigger:HTMLButtonElement,refresh?:()=>void)=>void;
 }){
   const [open,setOpen]=useState(false),[view,setView]=useState("attention"),[currency,setCurrency]=useState(""),[currencyInput,setCurrencyInput]=useState(""),[query,setQuery]=useState(""),[search,setSearch]=useState(""),[page,setPage]=useState(1);
@@ -75,11 +76,11 @@ export function PlatformInvoiceCollections({canManage,focusedCustomerId,ledgerRe
         <div className="module-action-row"><button type="button" disabled={!!selected||busy||page<=1} onClick={()=>{setBusy(true);setPage(v=>v-1);}}>Previous</button>
           <span>Page {page}</span><button type="button" disabled={!!selected||busy||page*report.pageSize>=report.total} onClick={()=>{setBusy(true);setPage(v=>v+1);}}>Next</button></div>
       </>}
-      {selected&&<CollectionEditor key={selected.id} id={selected.id} canManage={canManage} ledgerRevision={ledgerRevision} onSaved={reload} onClose={()=>setSelected(null)}/>}
+      {selected&&<CollectionEditor key={selected.id} id={selected.id} invoiceNumber={selected.invoiceNumber} canManage={canManage} canReviewSupport={canReviewSupport} ledgerRevision={ledgerRevision} onSaved={reload} onClose={()=>setSelected(null)}/>}
     </div>
   </details>;
 }
-function CollectionEditor({id,canManage,ledgerRevision,onSaved,onClose}:{id:string;canManage:boolean;ledgerRevision:number;onSaved:()=>void;onClose:()=>void}){
+function CollectionEditor({id,invoiceNumber,canManage,canReviewSupport,ledgerRevision,onSaved,onClose}:{id:string;invoiceNumber:string;canManage:boolean;canReviewSupport:boolean;ledgerRevision:number;onSaved:()=>void;onClose:()=>void}){
   const [data,setData]=useState<CollectionHistory|null>(null),[error,setError]=useState(""),[message,setMessage]=useState(""),[refresh,setRefresh]=useState(0),[before,setBefore]=useState<number|null>(null);
   const [disposition,setDisposition]=useState("CONTACT_PLANNED"),[followUp,setFollowUp]=useState(""),[reason,setReason]=useState("");
   const submission=useRecoverableAccountingSubmission(path,"Collection review could not be saved.");
@@ -120,5 +121,6 @@ function CollectionEditor({id,canManage,ledgerRevision,onSaved,onClose}:{id:stri
       {before&&<button type="button" disabled={submission.busy} onClick={reload}>Latest reviews</button>}
       {data.nextBefore&&<button type="button" disabled={submission.busy} onClick={()=>{setBefore(data.nextBefore);setData(null);}}>Older reviews</button>}
     </>}
+    {canReviewSupport&&<InvoiceScopedBillingSupport id={id} number={invoiceNumber}/>}
   </section>;
 }

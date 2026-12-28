@@ -1,5 +1,6 @@
 "use client";
 
+import { InvoiceScopedBillingSupport } from "./platform-support-intake-panel";
 import { PlatformInvoiceCollections } from "./platform-invoice-collections";
 import type { AccountingEvent, AccountingEventCursor } from "@/lib/platform/quickbooks-audit-events";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
@@ -72,13 +73,14 @@ function contractedTerms(form: FormData) {
   };
 }
 
-export function PlatformSubscriptionsPanel({ customers, canManage, canManageEntitlements, focusedCustomerId, onOpenBillingAudit, showBillingContacts = false }: {
+export function PlatformSubscriptionsPanel({ customers, canManage, canManageEntitlements, focusedCustomerId, onOpenBillingAudit, showBillingContacts = false, canReviewSupport = false }: {
   customers: Customer[];
   canManage: boolean;
   canManageEntitlements: boolean;
   focusedCustomerId?: string;
   onOpenBillingAudit?: (customerId: string, kind: BillingAuditKind) => void;
   showBillingContacts?: boolean;
+  canReviewSupport?: boolean;
 }) {
   const [plans,setPlans]=useState<Plan[]>([]);
   const [onboardingCatalogOpened, setOnboardingCatalogOpened] = useState(false);
@@ -586,7 +588,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
             onOpenInvoice={(id, trigger, refresh) => openBillingInvoice(id, "activity", trigger, refresh)} />
         </div>}
       </details>
-      <PlatformReceivablesWorkspace key={`receivables:${focusedCustomerId}`} canManage={canManage} customers={customers} focusedCustomerId={focusedCustomerId}
+      <PlatformReceivablesWorkspace canReviewSupport={canReviewSupport} key={`receivables:${focusedCustomerId}`} canManage={canManage} customers={customers} focusedCustomerId={focusedCustomerId}
         openedInvoice={openedInvoice} onCloseBillingInvoice={closeBillingInvoice} onOpenInvoice={(id, trigger, refresh) => openBillingInvoice(id, "collections", trigger, refresh)}
         ledgerRevision={ledgerRevision} onLedgerChanged={refreshLedgerViews} />
       {onOpenBillingAudit&&<div>
@@ -626,7 +628,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
       <details className="workspace-disclosure" ref={billingReceivablesDisclosure}>
         <summary>Billing dashboard and accounts receivable</summary>
         <div className="workspace-disclosure-content">
-          <PlatformReceivablesWorkspace canManage={canManage} customers={customers} openedInvoice={openedInvoice}
+          <PlatformReceivablesWorkspace canReviewSupport={canReviewSupport} canManage={canManage} customers={customers} openedInvoice={openedInvoice}
             onCloseBillingInvoice={closeBillingInvoice} onOpenInvoice={(id, trigger, refresh) => openBillingInvoice(id, "collections", trigger, refresh)} ledgerRevision={ledgerRevision} onLedgerChanged={refreshLedgerViews} />
         </div>
       </details>
@@ -1015,8 +1017,9 @@ type UpcomingSelection = {
 
 type OpenedBillingInvoice = { id: string; visit: number; source: "schedule" | "statement" | "activity" | "accounting" | "collections" };
 
-function PlatformReceivablesWorkspace({ canManage, customers, focusedCustomerId, openedInvoice, onCloseBillingInvoice, ledgerRevision, onLedgerChanged, onOpenInvoice }: {
+function PlatformReceivablesWorkspace({ canManage, canReviewSupport, customers, focusedCustomerId, openedInvoice, onCloseBillingInvoice, ledgerRevision, onLedgerChanged, onOpenInvoice }: {
   canManage: boolean;
+  canReviewSupport: boolean;
   focusedCustomerId?: string;
   customers: Array<{ id: string; displayName: string; accountCode: string }>;
   openedInvoice: OpenedBillingInvoice | null;
@@ -1045,8 +1048,9 @@ function PlatformReceivablesWorkspace({ canManage, customers, focusedCustomerId,
       onSelect={openRegister} />
     <AccountsReceivableAgingReport focusedCustomerId={focusedCustomerId} ledgerRevision={ledgerRevision}
       onSelect={(aging, button) => openRegister({ aging }, button)} />
-    <PlatformInvoiceCollections canManage={canManage} focusedCustomerId={focusedCustomerId} ledgerRevision={ledgerRevision} onOpenInvoice={onOpenInvoice} />
+    <PlatformInvoiceCollections canReviewSupport={canReviewSupport} canManage={canManage} focusedCustomerId={focusedCustomerId} ledgerRevision={ledgerRevision} onOpenInvoice={onOpenInvoice} />
     <CommercialInvoiceRegister
+      canReviewSupport={canReviewSupport}
       key={openedInvoice ? `invoice:${openedInvoice.visit}` : selection?.visit ?? 0}
       canManage={canManage}
       focusedCustomerId={focusedCustomerId}
@@ -1076,8 +1080,9 @@ type InvoiceRegisterNotice = {
   activity?: InvoiceActivityDocument & { invoiceId: string; invoiceNumber: string };
 };
 
-export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging, upcoming, invoiceId, backLabel, onBackToInvoiceSource, onClearAging, onBackToSummary, onLedgerChanged }: {
+export function CommercialInvoiceRegister({ canManage, canReviewSupport=false, focusedCustomerId, aging, upcoming, invoiceId, backLabel, onBackToInvoiceSource, onClearAging, onBackToSummary, onLedgerChanged }: {
   canManage: boolean;
+  canReviewSupport?: boolean;
   focusedCustomerId?: string;
   aging?: AgingSelection;
   upcoming?: UpcomingSelection;
@@ -1362,6 +1367,7 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
         {row.replacesInvoiceNumber && <p>Replaces voided draft {row.replacesInvoiceNumber}.</p>}
         {row.issuedAt && <PlatformInvoiceDownloads invoiceId={row.id} label="Invoice downloads"
           accessibleLabel={`Downloads for invoice ${row.invoiceNumber}`} />}
+        {canReviewSupport && invoiceId && row.issuedAt && <InvoiceScopedBillingSupport id={row.id} number={row.invoiceNumber}/>}
         {canManage && (row.status === "DRAFT" || row.status === "ISSUED") && (action?.id === row.id ?
           <form onSubmit={async event => {
             event.preventDefault();
@@ -1433,7 +1439,7 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
   </details>;
   return <>
     {register}
-    {reviewInvoiceId && <CommercialInvoiceRegister canManage={canManage} invoiceId={reviewInvoiceId}
+    {reviewInvoiceId && <CommercialInvoiceRegister canManage={canManage} canReviewSupport={canReviewSupport} invoiceId={reviewInvoiceId}
       focusedCustomerId={focusedCustomerId ?? aging?.customerAccountId ?? upcoming?.customerAccountId}
       backLabel="Back to invoice register" onBackToInvoiceSource={closeIssuedInvoice} onLedgerChanged={onLedgerChanged} />}
   </>;

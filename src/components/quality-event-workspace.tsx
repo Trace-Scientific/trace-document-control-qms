@@ -49,7 +49,7 @@ async function readRegister(canManage: boolean, signal?: AbortSignal) {
   return { eventsResponse, analyticsResponse, ownersResponse, eventsBody, analyticsBody, ownersBody };
 }
 
-export function QualityEventWorkspace({canManage,today,userId,initialEventId}:{canManage:boolean;today:string;userId:string;initialEventId?:string}){
+export function QualityEventWorkspace({canManage,today,userId,initialEventId,initialMyCapa=false}:{canManage:boolean;today:string;userId:string;initialEventId?:string;initialMyCapa?:boolean}){
   const [filters, setFilters] = useState(emptyFilters);
   const extraFilterCount = [filters.severity, filters.type, filters.sort !== emptyFilters.sort].filter(Boolean).length;
   const [registerState, setRegisterState] = useState<"loading" | "ready" | "failed">("loading");
@@ -58,10 +58,10 @@ export function QualityEventWorkspace({canManage,today,userId,initialEventId}:{c
   const [analytics,setAnalytics]=useState<Analytics|null>(null);
   const [selectedId,setSelectedId]=useState(initialEventId ?? "");
   const [capaSelection, setCapaSelection] = useState<CapaWorkItem | null>(null);
-  const [section,setSection]=useState<Section>(initialEventId ? "governed" : "register");
+  const [section,setSection]=useState<Section>(initialEventId ? "governed" : initialMyCapa ? "capa-worklist" : "register");
   const [closureRoute, setClosureRoute] = useState<"lifecycle" | "returning" | null>(null);
   const [returnList, setReturnList] = useState<EventList>("register");
-  const [worklistFilters, setWorklistFilters] = useState(defaultCapaWorklistFilters);
+  const [worklistFilters, setWorklistFilters] = useState(initialMyCapa ? {...defaultCapaWorklistFilters,owner:"mine" as const} : defaultCapaWorklistFilters);
   const eventHeading = useRef<HTMLHeadingElement>(null);
   const createHeading = useRef<HTMLHeadingElement>(null);
   const registerButton = useRef<HTMLButtonElement>(null);

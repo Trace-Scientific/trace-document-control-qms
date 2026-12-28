@@ -555,6 +555,28 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(afterStale.find(item => item.id === staleRequest)?.billingInvoiceNumber).toBeNull();
     const staleHistory = await data<Record<string, unknown>[]>(await ownRequest(other.customerAccountId, staleRequest), 200);
     expect(staleHistory[0]).not.toHaveProperty("billingInvoice");
+    // The collection review uses the same invoice-filtered support worklist.
+    const scoped = "/api/platform/support/billing-worklist?invoiceId="+fixture.id;
+    expect(await data(await readBillingWorklist(req(scoped,"invoice-support-billing")),200)).toMatchObject({total:1,items:[{id:submitted.id,billingInvoiceNumber:fixture.invoiceNumber}]});
+    expect((await readBillingWorklist(req(scoped,"invoice-support"))).status).toBe(403);
+    expect((await readBillingWorklist(req(scoped,"viewer"))).status).toBe(403);
+    expect((await readBillingWorklist(req(scoped+"&invoiceId="+draft.id,"invoice-support-billing"))).status).toBe(400);
+    const exported=await readBillingWorklist(req(scoped+"&format=csv","invoice-support-billing"));
+    expect(exported.status).toBe(200);
+    const csv=await exported.text();
+    expect(csv).toContain(submitted.id);
+    expect(csv).not.toContain(staleRequest);
+    expect(csv).not.toContain(input.description);
+    const audits=await db.$queryRaw<{metadata:Record<string,unknown>}[]>`SELECT "metadata" FROM "PlatformAuditEvent" WHERE "action"='billing.support.worklist.exported'
+      AND "metadata"->>'invoiceId'=${fixture.id}`;
+    expect(audits).toMatchObject([{metadata:{invoiceId:fixture.id,rowCount:1}}]);
+    const invoiceHistory=(actor:string,id=fixture.id)=>listHelpRequests(req("/api/help/support-requests?invoiceId="+id,actor));
+    expect(await data(await invoiceHistory(first.customerAccountId),200)).toMatchObject([{id:submitted.id,billingInvoice:{id:fixture.id}}]);
+    expect((await invoiceHistory(other.customerAccountId)).status).toBe(404);
+    expect((await invoiceHistory(colleague.id)).status).toBe(403);
+    expect((await invoiceHistory(first.customerAccountId,draft.id)).status).toBe(404);
+    expect((await invoiceHistory(first.customerAccountId,randomUUID())).status).toBe(404);
+    expect((await listHelpRequests(req("/api/help/support-requests?invoiceId="+fixture.id+"&id="+submitted.id,first.customerAccountId))).status).toBe(400);
     await db.$executeRaw`
       UPDATE "UserRole" SET "scopeType" = 'SITE', "scopeId" = ${randomUUID()}::uuid
       WHERE "organizationId" = ${tenant.organizationId}::uuid AND "userId" = ${tenant.userId}::uuid
@@ -562,6 +584,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const revokedHistory = await data<Record<string, unknown>[]>(await ownRequest(first.customerAccountId), 200);
     expect(revokedHistory[0]).toMatchObject({ id: submitted.id });
     expect(revokedHistory[0]).not.toHaveProperty("billingInvoice");
+    expect((await invoiceHistory(first.customerAccountId)).status).toBe(403);
   });
 
   it("deduplicates concurrent support submissions for the same requester and preserves the original audit", async () => {

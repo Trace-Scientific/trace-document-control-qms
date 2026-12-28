@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { billingSupportLink, billingSupportSubject, invoicePaymentReference, type ClientInvoicePaymentSnapshot } from "./client-billing-format";
+import { billingSupportHistoryLink, billingSupportLink, billingSupportSubject, invoicePaymentReference, type ClientInvoicePaymentSnapshot } from "./client-billing-format";
 
 const invoice: ClientInvoicePaymentSnapshot = {
   invoiceNumber: "INV-001",
@@ -42,4 +42,11 @@ describe("subscription support links", () => {
     expect(billingSupportSubject("constructor", null)).toBe("");
     expect(billingSupportSubject("invoice-question", null)).toBe("");
   });
+});
+
+it("links directly to the exact invoice's support history without customer-account data", () => {
+  const invoiceId="3cb194a0-6ede-4ca8-b517-d0bd1a91630d";
+  const url=new URL(billingSupportHistoryLink(invoiceId),"https://trace.example");
+  expect(url.pathname).toBe("/help");
+  expect(Object.fromEntries(url.searchParams)).toEqual({context:"billing",tab:"history",invoice:invoiceId});
 });

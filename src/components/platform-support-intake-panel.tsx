@@ -22,16 +22,26 @@ type Intake = {
 };
 type Owner = { platformIdentityId: string; displayName: string; billingEligible: boolean };
 
-export function PlatformSupportIntakePanel({ onOpenBilling, canResolveBilling = false }: {
+/** The same authorized support workflow, opened only when an operator needs it. */
+export function InvoiceScopedBillingSupport({id,number}:{id:string;number:string}) {
+  const [opened,setOpened]=useState(false);
+  return <details className="workspace-disclosure" onToggle={event=>{if(event.currentTarget.open)setOpened(true);}}>
+    <summary>Linked customer billing requests</summary>
+    {opened&&<div className="workspace-disclosure-content"><PlatformSupportIntakePanel canResolveBilling invoiceScope={{id,number}}/></div>}
+  </details>;
+}
+
+export function PlatformSupportIntakePanel({ onOpenBilling, canResolveBilling = false, invoiceScope }: {
   canResolveBilling?: boolean;
+  invoiceScope?: { id: string; number: string };
   onOpenBilling?: (customer: HelpSupportBillingCustomer, requestId: string) => void;
 } = {}) {
   const [items, setItems] = useState<Intake[] | null>(null);
   const [owners, setOwners] = useState<Owner[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [status, setStatus] = useState<"ACTIVE" | "OPEN" | "ACKNOWLEDGED" | "CLOSED" | "ALL">("OPEN");
+  const [status, setStatus] = useState<"ACTIVE" | "OPEN" | "ACKNOWLEDGED" | "CLOSED" | "ALL">(invoiceScope ? "ACTIVE" : "OPEN");
   const [resolutionNotice, setResolutionNotice] = useState("");
-  const [billingOnly, setBillingOnly] = useState(false);
+  const [billingOnly, setBillingOnly] = useState(Boolean(invoiceScope));
   const billingWorklist = billingOnly && canResolveBilling;
   const [focus,setFocus]=useState("ALL");
   const [page,setPage]=useState(1);
@@ -39,8 +49,9 @@ export function PlatformSupportIntakePanel({ onOpenBilling, canResolveBilling = 
   const [refresh,setRefresh]=useState(0);
   const [loadedKey,setLoadedKey]=useState("");
   const [exporting,setExporting]=useState(false);
-  const query=billingWorklist
-    ? "/api/platform/support/billing-worklist?"+new URLSearchParams({status,focus,page:String(page)})
+  const restricted=Boolean(invoiceScope&&!canResolveBilling);
+  const query=restricted ? "" : billingWorklist
+    ? "/api/platform/support/billing-worklist?"+new URLSearchParams({status,focus,page:String(page),...(invoiceScope?{invoiceId:invoiceScope.id}:{})})
     : "/api/platform/support/intake"+(status==="ALL"||status==="ACTIVE"?"":"?status="+status);
   const key=query+":"+refresh;
   const visibleItems = loadedKey!==key?null:billingOnly?items?.filter(item=>item.category==="BILLING"):items;
@@ -77,6 +88,7 @@ export function PlatformSupportIntakePanel({ onOpenBilling, canResolveBilling = 
   }
 
   useEffect(()=>{
+    if(!query)return;
     const controller=new AbortController();
     void (async()=>{
       try {
@@ -97,17 +109,18 @@ export function PlatformSupportIntakePanel({ onOpenBilling, canResolveBilling = 
   },[query,key,billingWorklist]);
 
   useEffect(()=>{
+    if(restricted)return;
     const controller=new AbortController();
     void fetch("/api/platform/support/intake?view="+(billingWorklist?"billing-owners":"owners"),{cache:"no-store",signal:controller.signal})
       .then(async response=>{if(!response.ok)throw new Error("Support owners could not be loaded.");const body=await response.json();if(!controller.signal.aborted)setOwners(body.data);})
       .catch(problem=>{if(!controller.signal.aborted)setError(problem instanceof Error?problem.message:"Support owners could not be loaded.");});
     return ()=>controller.abort();
-  },[billingWorklist]);
+  },[billingWorklist,restricted]);
 
   async function exportWorklist(){
     setExporting(true);setError(null);
     try{
-      const response=await fetch("/api/platform/support/billing-worklist?"+new URLSearchParams({status,focus,format:"csv"}),{cache:"no-store"});
+      const response=await fetch("/api/platform/support/billing-worklist?"+new URLSearchParams({status,focus,format:"csv",...(invoiceScope?{invoiceId:invoiceScope.id}:{})}),{cache:"no-store"});
       if(!response.ok)throw new Error((await response.json()).error??"Export failed.");
       const url=URL.createObjectURL(await response.blob());
       const a=document.createElement("a");a.href=url;a.download="trace-qms-billing-support-worklist.csv";
@@ -162,7 +175,9 @@ export function PlatformSupportIntakePanel({ onOpenBilling, canResolveBilling = 
     return dueAt ? `${label}: ${state.replace("_", " ").toLowerCase()} · ${new Date(dueAt).toLocaleString()}` : `${label}: not set`;
   }
 
+  if(restricted)return <p>Billing support access denied.</p>;
   return <div>
+    {invoiceScope ? <h3>Billing requests for invoice #{invoiceScope.number}</h3> : <>
     <div className={styles.grid}>
       <article className={styles.card}><h3>Customer support intake</h3><p>Review, assign, and track tenant-submitted Help requests without entering the tenant QMS or creating a support session.</p></article>
       <article className={styles.card}><h3>Controlled tenant access</h3><p>If troubleshooting later requires tenant access, use the separate case-bound approval workflow.</p><a className={styles.cardLink} href="/support-access">Open support access</a></article>
@@ -170,11 +185,12 @@ export function PlatformSupportIntakePanel({ onOpenBilling, canResolveBilling = 
     <div className={styles.toolbar}>
       <button type="button" disabled={scanBusy} onClick={() => void scanOverdueSlas()}>{scanBusy ? "Scanning…" : "Scan overdue SLAs"}</button>
     </div>
+    </>}
     {resolutionNotice && <div className={styles.notice} role="status">{resolutionNotice}</div>}
     {scanNotice ? <div className={styles.notice} role="status">{scanNotice}</div> : null}
     <div className={styles.toolbar} aria-label="Support intake status filter">
       {(billingWorklist?["ACTIVE","OPEN","ACKNOWLEDGED","CLOSED","ALL"] as const:["OPEN","ACKNOWLEDGED","CLOSED","ALL"] as const).map((value) => <button type="button" key={value} onClick={() => changeStatus(value)} disabled={status === value}>{value === "ALL" ? "All" : value.toLowerCase()}</button>)}
-      <label><input type="checkbox" checked={billingOnly} onChange={event => {setBillingOnly(event.target.checked);setStatus(event.target.checked&&canResolveBilling?"ACTIVE":"OPEN");setPage(1);setFocus("ALL");}} /> Billing requests only</label>
+      {!invoiceScope&&<label><input type="checkbox" checked={billingOnly} onChange={event => {setBillingOnly(event.target.checked);setStatus(event.target.checked&&canResolveBilling?"ACTIVE":"OPEN");setPage(1);setFocus("ALL");}} /> Billing requests only</label>}
     </div>
     {billingWorklist&&<div className={styles.toolbar}>
       <label>Follow-up filter <select value={focus} onChange={event=>{setFocus(event.target.value);setPage(1);}}>

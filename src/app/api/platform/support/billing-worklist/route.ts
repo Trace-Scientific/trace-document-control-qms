@@ -42,7 +42,7 @@ export async function GET(request:NextRequest) {
       const response=financialDownload("trace-qms-billing-support-worklist.csv",billingWorklistCsv(report,input));
       const sha256=createHash("sha256").update(new Uint8Array(await response.clone().arrayBuffer())).digest("hex");
       await writePlatformAudit(tx,context,"billing.support.worklist.exported","BillingSupportWorklistExport",randomUUID(),
-        "Export billing support worklist",{asOf:report.asOf,status:input.status,focus:input.focus,rowCount:report.total,sha256});
+        "Export billing support worklist",{asOf:report.asOf,status:input.status,focus:input.focus,invoiceId:input.invoiceId??null,rowCount:report.total,sha256});
       return response;
     },{isolationLevel:"RepeatableRead",timeout:15000});
   } catch(error){return fail(error);}

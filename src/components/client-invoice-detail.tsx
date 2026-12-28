@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ClientPaymentPanel } from "./client-billing-details";
 import type { ClientInvoiceHistoryRow } from "@/lib/billing/client-history";
-import { billingInvoiceLink, billingSupportLink, date, invoicePaymentReference, invoiceStatuses, money } from "./client-billing-format";
+import { billingInvoiceLink, billingSupportHistoryLink, billingSupportLink, date, invoicePaymentReference, invoiceStatuses, money } from "./client-billing-format";
 
 type InvoiceDetail = {
   [Key in keyof ClientInvoiceHistoryRow]: ClientInvoiceHistoryRow[Key] extends Date ? string
@@ -119,7 +119,7 @@ export function ClientInvoiceDetail({ invoiceId, invoiceNumber, returnLabel, onR
       {copyResult && (copyResult.text ? <label>{copyResult.kind === "link" ? "Copy this invoice link" : "Copy these payment details"}
         <textarea ref={manualCopy} rows={copyResult.kind === "link" ? 2 : 3} readOnly value={copyResult.text} />
       </label> : <p role="status">{copyLabel} copied.</p>)}
-      {showSupportActions && <p><a href={billingSupportLink("invoice-question", invoice.id)}>Ask about this invoice</a></p>}
+      {showSupportActions && <p><a href={billingSupportLink("invoice-question", invoice.id)}>Ask about this invoice</a> · <a href={billingSupportHistoryLink(invoice.id)}>View my requests for this invoice</a></p>}
       <p><a href={download}>Invoice CSV</a> · <a href={download + "&format=print"}>Print invoice</a> · <a href={download + "&format=pdf"}>Invoice PDF</a></p>
     </> : <p role="status">Loading invoice…</p>}
   </section>;

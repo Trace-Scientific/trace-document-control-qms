@@ -48,7 +48,7 @@ export function HelpCenter() {
   const [supportSubmitting, setSupportSubmitting] = useState(false);
   const [pendingSubmission, setPendingSubmission] = useState<string | null>(null);
   const supportInFlight = useRef(false);
-  const [historyQuery, setHistoryQuery] = useState<{ requestId: string | null } | null>(null);
+  const [historyQuery, setHistoryQuery] = useState<{ requestId: string | null; invoiceId: string | null } | null>(null);
   const historyHeading = useRef<HTMLHeadingElement>(null);
   const [historyInvoice, setHistoryInvoice] = useState<HelpSupportBillingInvoice | null>(null);
   const invoiceOrigin = useRef<HTMLButtonElement | null>(null);
@@ -75,7 +75,7 @@ export function HelpCenter() {
       if (context) setContextLabel(context.label);
       const requestId = params.get("request");
       const requestedTab = params.get("tab");
-      if (requestId !== null || requestedTab === "history") openHistory(requestId);
+      if (requestId !== null || requestedTab === "history") openHistory(requestId, requestId === null && rawContext === "billing" ? params.get("invoice") : null);
       else if (rawContext === "billing" && requestedTab === "support") {
         setTab("support");
         const invoiceId = params.get("invoice");
@@ -106,14 +106,14 @@ export function HelpCenter() {
     });
   }, []);
 
-  function openHistory(requestId: string | null = null) {
+  function openHistory(requestId: string | null = null, invoiceId: string | null = null) {
     setArticle(null);
     setManual(null);
     setSupportHistory(null);
     setHistoryInvoice(null);
     invoiceOrigin.current = null;
     setHistoryError(null);
-    setHistoryQuery({ requestId });
+    setHistoryQuery({ requestId, invoiceId });
     setTab("history");
   }
 
@@ -121,14 +121,16 @@ export function HelpCenter() {
     const url = new URL(window.location.href);
     url.searchParams.set("tab", "history");
     url.searchParams.set("request", id);
+    url.searchParams.delete("invoice");
     window.history.replaceState(window.history.state, "", url);
     openHistory(id);
   }
 
   function showAllSupportRequests() {
     const url = new URL(window.location.href);
-    if (url.searchParams.has("request")) {
+    if (url.searchParams.has("request") || url.searchParams.has("invoice")) {
       url.searchParams.delete("request");
+      url.searchParams.delete("invoice");
       url.searchParams.set("tab", "history");
       window.history.replaceState(window.history.state, "", url);
     }
@@ -145,11 +147,12 @@ export function HelpCenter() {
   useEffect(() => {
     if (tab !== "history" || !historyQuery) return;
     const controller = new AbortController();
-    const { requestId } = historyQuery;
-    const path = "/api/help/support-requests" + (requestId === null ? "" : "?" + new URLSearchParams({ id: requestId }));
+    const { requestId, invoiceId } = historyQuery;
+    const params = requestId !== null ? new URLSearchParams({ id: requestId }) : invoiceId !== null ? new URLSearchParams({ invoiceId }) : null;
+    const path = "/api/help/support-requests" + (params ? "?" + params : "");
     void fetch(path, { cache: "no-store", signal: controller.signal })
       .then(async response => {
-        if (response.status === 400 || response.status === 404) throw new Error("This support request is unavailable.");
+        if (response.status === 400 || response.status === 404) throw new Error(invoiceId ? "This invoice is unavailable." : "This support request is unavailable.");
         if (!response.ok) throw new Error("Support request history could not be loaded.");
         return response.json() as Promise<{ data: SupportHistoryItem[] }>;
       })
@@ -396,11 +399,12 @@ export function HelpCenter() {
         <section className={styles.detail} hidden={historyInvoice !== null}>
           <p className={styles.eyebrow}>SUPPORT HISTORY</p>
           <h2 ref={historyHeading} tabIndex={-1}>My support requests</h2>
-          <p className={styles.muted}>Only requests submitted by your account are shown. Internal Trace notes, platform audit details, and controlled support-access information are never displayed here.</p>
-          {historyQuery && historyQuery.requestId !== null && <button type="button" className={styles.tab} onClick={showAllSupportRequests}>View all support requests</button>}
+          <p className={styles.muted}>Up to 100 of the most recent requests submitted by your account are shown. Internal Trace notes, platform audit details, and controlled support-access information are never displayed here.</p>
+          {historyQuery && (historyQuery.requestId !== null || historyQuery.invoiceId !== null) && <button type="button" className={styles.tab} onClick={showAllSupportRequests}>View all support requests</button>}
+          {historyQuery?.invoiceId && <p><a href={billingInvoiceLink(historyQuery.invoiceId)}>Back to invoice</a> · Showing requests for this invoice only.</p>}
           {historyError && <div className={styles.notice} role="alert">{historyError}</div>}
           {supportHistory === null && !historyError ? <div className={styles.notice}>Loading your support requests…</div> : null}
-          {supportHistory?.length === 0 ? <div className={styles.notice}>You have not submitted any support requests.</div> : null}
+          {supportHistory?.length === 0 ? <div className={styles.notice}>{historyQuery?.invoiceId ? "You have not submitted any requests for this invoice." : "You have not submitted any support requests."}</div> : null}
           <div className={styles.historyList}>
             {supportHistory?.map((item) => (
               <article className={styles.historyItem} key={item.id}>
