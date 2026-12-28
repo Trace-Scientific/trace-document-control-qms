@@ -63,6 +63,43 @@ describe.runIf(enabled)("isolated synthetic local accounting adjustments",()=>{
     await expect(db.$executeRaw`DELETE FROM "CommercialSyntheticAdjustmentVerification" WHERE "id"=${verify.verificationId}::uuid`).rejects.toThrow();
     expect(await db.$queryRaw`SELECT count(*)::integer AS n FROM "PlatformAuditEvent" WHERE "action"='accounting.synthetic-adjustment.executed' AND "entityId"=${e.executionId}::uuid`).toEqual([{n:1}]);
   },30000);
+  it("recovers ambiguous execution response using immutable independent observations, not automatic retries",async()=>{
+    const x=await fixture("PAYMENT",500),p=x.proposal(0,250),d=x.decision(p.proposalId,"APPROVE"),e=x.execute(p.proposalId,d.decisionId);
+    const request={requestedExecutionId:e.executionId,requestedProposalId:e.proposalId,requestedDecisionId:e.decisionId,requestedRevision:e.revision,
+      requestedExecutorIdentityId:x.f.actors.execute.identityId,requestedExecutorMembershipId:x.f.actors.execute.membershipId,reason:"Independent recovery rehearsal",confirmed:true};
+    const recovery=(overrides:object={})=>({recoveryId:randomUUID(),...request,...overrides});
+    const inspect=(overrides:object={})=>x.call("recoverAdjustment","report",recovery(overrides));
+    expect(await inspect()).toMatchObject({kind:"ADJUSTMENT_RECOVERY_OBSERVED",observation:{disposition:"HELD_STALE_APPROVAL"},automaticRetry:false,ledgerMutation:false,authorizationGranted:false});
+    expect(await x.call("recoverAdjustment","execute",recovery())).toEqual({kind:"DENIED"});
+    expect(await x.call("proposeAdjustment","prepare",p)).toMatchObject({kind:"ADJUSTMENT_PROPOSED"});
+    expect(await x.call("decideAdjustment","review",d)).toMatchObject({kind:"ADJUSTMENT_DECIDED"});
+    await db.$executeRaw`UPDATE "PlatformMembership" SET "status"='INACTIVE' WHERE "id"=${x.f.actors.execute.membershipId}::uuid`;
+    expect(await inspect()).toMatchObject({kind:"ADJUSTMENT_RECOVERY_OBSERVED",observation:{disposition:"HELD_AUTHORIZATION"}});
+    await db.$executeRaw`UPDATE "PlatformMembership" SET "status"='ACTIVE' WHERE "id"=${x.f.actors.execute.membershipId}::uuid`;
+    const before=recovery();
+    expect(await x.call("recoverAdjustment","report",before)).toMatchObject({kind:"ADJUSTMENT_RECOVERY_OBSERVED",observation:{disposition:"NOT_RECORDED_IDENTICAL_RETRY_ONLY",balanceCents:700},historical:false});
+    expect(await x.call("recoverAdjustment","report",before)).toMatchObject({kind:"ADJUSTMENT_RECOVERY_OBSERVED",replayed:true,historical:true});
+    expect(await x.call("recoverAdjustment","report",{...before,reason:"Changed"})).toEqual({kind:"CONFLICT"});
+    expect(await x.preview()).toMatchObject({snapshot:{balanceCents:"700",reversalCount:0}});
+    // A forged receipt cannot commit, even when its financial evidence is otherwise exact.
+    await expect(db.$executeRaw`INSERT INTO "CommercialSyntheticAdjustmentRecoveryObservation"
+      ("id","fixtureId","requestedExecutionId","requestedProposalId","requestedDecisionId","requestedRevision","requestedExecutorIdentityId","requestedExecutorMembershipId","ledgerRevision","balanceCents","disposition","reason","actorIdentityId","actorMembershipId")
+      VALUES (${randomUUID()}::uuid,${x.f.fixtureId}::uuid,${e.executionId}::uuid,${p.proposalId}::uuid,${d.decisionId}::uuid,${e.revision},${x.f.actors.execute.identityId}::uuid,${x.f.actors.execute.membershipId}::uuid,
+       ${e.revision},700,'NOT_RECORDED_IDENTICAL_RETRY_ONLY','No audit',${x.f.actors.report.identityId}::uuid,${x.f.actors.report.membershipId}::uuid)`).rejects.toThrow();
+    // Exercise a committed response that the caller cannot use: recovery must report the recorded execution, not post again.
+    expect(await x.call("executeAdjustment","execute",e)).toMatchObject({kind:"ADJUSTMENT_EXECUTED"});
+    expect(await inspect()).toMatchObject({kind:"ADJUSTMENT_RECOVERY_OBSERVED",observation:{disposition:"COMMITTED_VERIFY_REQUIRED",balanceCents:950}});
+    expect(await inspect({requestedExecutionId:randomUUID()})).toMatchObject({kind:"ADJUSTMENT_RECOVERY_OBSERVED",observation:{disposition:"HELD_CONFLICT"}});
+    expect(await x.call("recoverAdjustment","report",before)).toMatchObject({kind:"ADJUSTMENT_RECOVERY_OBSERVED",historical:true,observation:{disposition:"NOT_RECORDED_IDENTICAL_RETRY_ONLY"}});
+    const after=await x.preview(),verificationId=randomUUID();
+    expect(await x.call("verifyAdjustment","verify",{executionId:e.executionId,verificationId,revision:after.snapshot.revision,reason:x.reason,confirmed:true})).toMatchObject({kind:"ADJUSTMENT_VERIFIED"});
+    const final=await inspect();
+    expect(final).toMatchObject({kind:"ADJUSTMENT_RECOVERY_OBSERVED",observation:{disposition:"COMMITTED_VERIFIED",balanceCents:950,verificationId}});
+    if(final.kind!=="ADJUSTMENT_RECOVERY_OBSERVED")throw Error("Expected recovery observation");
+    await expect(db.$executeRaw`UPDATE "CommercialSyntheticAdjustmentRecoveryObservation" SET "disposition"='HELD_LEDGER' WHERE "id"=${final.observation.id}::uuid`).rejects.toThrow();
+    expect(await db.$queryRaw`SELECT count(*)::integer AS n FROM "PlatformAuditEvent" WHERE "entityId"=${final.observation.id}::uuid AND "action"='accounting.synthetic-adjustment.recovery.observed'`).toEqual([{n:1}]);
+    expect(await x.call("reportAdjustment","report",{})).toMatchObject({kind:"ADJUSTMENT_REPORTED",snapshot:{paymentCount:2,reversalCount:1,balanceCents:"950"},recoveries:expect.arrayContaining([expect.objectContaining({id:final.observation.id,disposition:"COMMITTED_VERIFIED"})])});
+  },30000);
   it("supports credit reversal-only and replacement after withdrawn or returned proposals without overwriting the original",async()=>{
     for(const replacement of [0,700]){
       const x=await fixture("CREDIT",500),p=x.proposal(0,replacement);

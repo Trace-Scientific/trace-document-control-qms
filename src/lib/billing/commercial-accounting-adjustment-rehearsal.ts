@@ -27,6 +27,8 @@ export const adjustmentDecisionInput=z.object({proposalId:paymentUuid,decisionId
 export const adjustmentRevocationInput=z.object({decisionId:paymentUuid,revocationId:paymentUuid,reason,confirmed:confirmation}).strict();
 export const adjustmentExecuteInput=z.object({executionId:paymentUuid,proposalId:paymentUuid,decisionId:paymentUuid,revision,confirmed:confirmation}).strict();
 export const adjustmentVerifyInput=z.object({executionId:paymentUuid,verificationId:paymentUuid,revision,reason,confirmed:confirmation}).strict();
+export const adjustmentRecoveryInput=z.object({recoveryId:paymentUuid,requestedExecutionId:paymentUuid,requestedProposalId:paymentUuid,
+  requestedDecisionId:paymentUuid,requestedRevision:revision,requestedExecutorIdentityId:paymentUuid,requestedExecutorMembershipId:paymentUuid,reason,confirmed:confirmation}).strict();
 const empty=z.object({}).strict();
 export const adjustmentCommand=z.discriminatedUnion("action",[
   z.object({action:z.literal("prepareAdjustment"),attestation:z.literal(adjustmentAttestation),input:adjustmentPrepareFixture}).strict(),
@@ -36,6 +38,7 @@ export const adjustmentCommand=z.discriminatedUnion("action",[
   z.object({action:z.literal("revokeAdjustment"),attestation:z.literal(adjustmentAttestation),scope:adjustmentScope,input:adjustmentRevocationInput}).strict(),
   z.object({action:z.literal("executeAdjustment"),attestation:z.literal(adjustmentAttestation),scope:adjustmentScope,input:adjustmentExecuteInput}).strict(),
   z.object({action:z.literal("verifyAdjustment"),attestation:z.literal(adjustmentAttestation),scope:adjustmentScope,input:adjustmentVerifyInput}).strict(),
+  z.object({action:z.literal("recoverAdjustment"),attestation:z.literal(adjustmentAttestation),scope:adjustmentScope,input:adjustmentRecoveryInput}).strict(),
   z.object({action:z.literal("reportAdjustment"),attestation:z.literal(adjustmentAttestation),scope:adjustmentScope,input:empty}).strict(),
 ]);
 type Command=z.infer<typeof adjustmentCommand>;
@@ -51,6 +54,15 @@ type Revocation=Actor&{id:string;decisionId:string;reason:string;recordedAt:Date
 type Execution=Actor&{id:string;fixtureId:string;proposalId:string;decisionId:string;revision:string;beforeCents:number;afterCents:number;
   paymentReversalId:string|null;creditReversalId:string|null;replacementPaymentId:string|null;replacementCreditId:string|null;recordedAt:Date};
 type Verification=Actor&{id:string;executionId:string;revision:string;balanceCents:number;reason:string;recordedAt:Date};
+type RecoveryEvidence={ledgerRevision:string;balanceCents:number;disposition:"COMMITTED_VERIFIED"|"COMMITTED_VERIFY_REQUIRED"|"NOT_RECORDED_IDENTICAL_RETRY_ONLY"|"HELD_LEDGER"|"HELD_CONFLICT"|"HELD_STALE_APPROVAL"|"HELD_AUTHORIZATION";verificationId:string|null};
+type RecoveryInput=z.infer<typeof adjustmentRecoveryInput>;
+type RecoveryObservation=Actor&RecoveryEvidence&Omit<RecoveryInput,"recoveryId"|"confirmed">&{id:string;fixtureId:string;recordedAt:Date};
+const recoveryFlags={ledgerMutation:false as const,automaticRetry:false as const,authorizationGranted:false as const};
+export function matchesAdjustmentRecovery(row:RecoveryObservation,s:Scope,i:RecoveryInput){
+  return row.fixtureId===s.fixtureId&&isActor(row,s)&&row.id===i.recoveryId&&row.requestedExecutionId===i.requestedExecutionId&&
+    row.requestedProposalId===i.requestedProposalId&&row.requestedDecisionId===i.requestedDecisionId&&row.requestedRevision===i.requestedRevision&&
+    row.requestedExecutorIdentityId===i.requestedExecutorIdentityId&&row.requestedExecutorMembershipId===i.requestedExecutorMembershipId&&row.reason===i.reason;
+}
 const isActor=(row:Actor,s:Scope)=>row.actorIdentityId===s.identityId&&row.actorMembershipId===s.membershipId;
 const publicSnapshot=(snap:Snapshot)=>({...snap,balanceCents:snap.balanceCents.toString()});
 function currentBalance(s:Snapshot){return Number(s.balanceCents);}
@@ -145,7 +157,7 @@ async function prepareFixture(db:PrismaClient,input:z.infer<typeof adjustmentPre
 }
 function grantFor(c:Exclude<Command,{action:"prepareAdjustment"}>){
   switch(c.action){
-    case "previewAdjustment":case "reportAdjustment":return adjustmentGrants.report;
+    case "previewAdjustment":case "reportAdjustment":case "recoverAdjustment":return adjustmentGrants.report;
     case "proposeAdjustment":return adjustmentGrants.prepare;
     case "decideAdjustment":return c.input.decision==="WITHDRAW"?adjustmentGrants.prepare:adjustmentGrants.review;
     case "revokeAdjustment":return adjustmentGrants.review;
@@ -168,18 +180,38 @@ export async function runAccountingAdjustmentRehearsal(db:PrismaClient,input:unk
       const f=await fixture(tx,s),snap=await snapshot(tx,s);if(!f||!snap)return denied;
       const latest=await latestProposal(tx,s),d=latest?await decisionFor(tx,latest):null,r=d?await revocationFor(tx,d):null;
       const x=await executionFor(tx,s),v=x?await verificationFor(tx,x):null;
+      if(c.action==="recoverAdjustment"){
+        const i=c.input;
+        const [prior]=await tx.$queryRaw<RecoveryObservation[]>`SELECT * FROM "CommercialSyntheticAdjustmentRecoveryObservation" WHERE "id"=${i.recoveryId}::uuid`;
+        if(prior)return matchesAdjustmentRecovery(prior,s,i)?{kind:"ADJUSTMENT_RECOVERY_OBSERVED" as const,observation:prior,replayed:true,historical:true,...flags,...recoveryFlags}:conflict;
+        if([f.actorIdentityId,latest?.actorIdentityId,d?.actorIdentityId,x?.actorIdentityId,i.requestedExecutorIdentityId].includes(s.identityId))return denied;
+        const [e]=await tx.$queryRaw<RecoveryEvidence[]>`SELECT * FROM synthetic_adjustment_recovery_snapshot(${f.id}::uuid,${s.customerAccountId}::uuid,${s.invoiceId}::uuid,
+          ${i.requestedExecutionId}::uuid,${i.requestedProposalId}::uuid,${i.requestedDecisionId}::uuid,${i.requestedRevision},${i.requestedExecutorIdentityId}::uuid,${i.requestedExecutorMembershipId}::uuid)`;
+        if(!e)return held;
+        const [saved]=await tx.$queryRaw<RecoveryObservation[]>`INSERT INTO "CommercialSyntheticAdjustmentRecoveryObservation"
+          ("id","fixtureId","requestedExecutionId","requestedProposalId","requestedDecisionId","requestedRevision","requestedExecutorIdentityId","requestedExecutorMembershipId",
+           "ledgerRevision","balanceCents","disposition","verificationId","reason","actorIdentityId","actorMembershipId")
+          VALUES (${i.recoveryId}::uuid,${f.id}::uuid,${i.requestedExecutionId}::uuid,${i.requestedProposalId}::uuid,${i.requestedDecisionId}::uuid,${i.requestedRevision},
+            ${i.requestedExecutorIdentityId}::uuid,${i.requestedExecutorMembershipId}::uuid,${e.ledgerRevision},${e.balanceCents},${e.disposition},${e.verificationId}::uuid,${i.reason},${s.identityId}::uuid,${s.membershipId}::uuid)
+          RETURNING *`;
+        await audit(tx,s,"CommercialSyntheticAdjustmentRecoveryObservation",saved.id,"recovery.observed",{
+          requestedExecutionId:i.requestedExecutionId,requestedProposalId:i.requestedProposalId,requestedDecisionId:i.requestedDecisionId,requestedRevision:i.requestedRevision,
+          requestedExecutorIdentityId:i.requestedExecutorIdentityId,requestedExecutorMembershipId:i.requestedExecutorMembershipId,...e,...recoveryFlags},i.reason);
+        return {kind:"ADJUSTMENT_RECOVERY_OBSERVED" as const,observation:saved,replayed:false,historical:false,...flags,...recoveryFlags};
+      }
       if(c.action==="previewAdjustment"||c.action==="reportAdjustment"){
         const history=await tx.$queryRaw<(Proposal&{decision:string|null;decisionId:string|null;revocationId:string|null})[]>`
           SELECT p.*,d."decision",d."id" AS "decisionId",r."id" AS "revocationId" FROM "CommercialSyntheticAdjustmentProposal" p
           LEFT JOIN "CommercialSyntheticAdjustmentDecision" d ON d."proposalId"=p."id" LEFT JOIN "CommercialSyntheticAdjustmentRevocation" r ON r."decisionId"=d."id"
           WHERE p."fixtureId"=${s.fixtureId}::uuid ORDER BY p."sequence" DESC LIMIT 50`;
+        const recoveries=await tx.$queryRaw<RecoveryObservation[]>`SELECT * FROM "CommercialSyntheticAdjustmentRecoveryObservation" WHERE "fixtureId"=${s.fixtureId}::uuid ORDER BY "recordedAt" DESC,"id" DESC LIMIT 50`;
         if(c.action==="reportAdjustment"){
           const reportId=randomUUID();
           await audit(tx,s,"CommercialSyntheticAdjustmentFixture",f.id,"reported",{reportId,revision:snap.revision,state:snap.state,verificationId:v?.id??null,
             executionId:x?.id??null,balanceCents:currentBalance(snap)},adjustmentReason,reportId);
-          return {kind:"ADJUSTMENT_REPORTED" as const,...flags,reportId,scope:actorScope(s),snapshot:publicSnapshot(snap),latest,decision:d,revocation:r,execution:x,verification:v,verificationCurrent:v!==null&&v.revision===snap.revision&&snap.state==="EXECUTED",history};
+          return {kind:"ADJUSTMENT_REPORTED" as const,...flags,reportId,scope:actorScope(s),snapshot:publicSnapshot(snap),latest,decision:d,revocation:r,execution:x,verification:v,verificationCurrent:v!==null&&v.revision===snap.revision&&snap.state==="EXECUTED",history,recoveries};
         }
-        return {kind:"ADJUSTMENT_PREVIEW" as const,...flags,scope:actorScope(s),snapshot:publicSnapshot(snap),latest,decision:d,revocation:r,execution:x,verification:v,verificationCurrent:v!==null&&v.revision===snap.revision&&snap.state==="EXECUTED",history};
+        return {kind:"ADJUSTMENT_PREVIEW" as const,...flags,scope:actorScope(s),snapshot:publicSnapshot(snap),latest,decision:d,revocation:r,execution:x,verification:v,verificationCurrent:v!==null&&v.revision===snap.revision&&snap.state==="EXECUTED",history,recoveries};
       }
       if(c.action==="proposeAdjustment"){
         const i=c.input;

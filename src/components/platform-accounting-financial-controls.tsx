@@ -2,13 +2,13 @@
 
 import { useEffect,useState } from "react";
 import type { CaseScope } from "@/lib/platform/quickbooks-exception-cases";
-import type { FinancialControls } from "@/lib/platform/quickbooks-financial-controls";
+import type { AccountingCaseIntent,FinancialControls } from "@/lib/platform/quickbooks-financial-controls";
 import { downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
 import { formatReceivablesAmount } from "@/lib/platform/receivables-aging";
 const endpoint="/api/platform/accounting/quickbooks/financial-controls";
 const label=(v:string)=>v.replaceAll("_"," ").toLowerCase();
 const date=(v:Date|string|null)=>v?new Date(v).toLocaleString():"—";
-export function AccountingFinancialControls({connectionId,customerAccountId,version,onOpen}:{connectionId:string;customerAccountId?:string;version:number;onOpen:(s:CaseScope)=>void}){
+export function AccountingFinancialControls({connectionId,customerAccountId,version,onOpen}:{connectionId:string;customerAccountId?:string;version:number;onOpen:(s:CaseScope,intent?:AccountingCaseIntent)=>void}){
   const [opened,setOpened]=useState(false),[view,setView]=useState("all"),[page,setPage]=useState(1),[refresh,setRefresh]=useState(0),
     [loaded,setLoaded]=useState(""),[report,setReport]=useState<FinancialControls|null>(null),[error,setError]=useState(""),[busy,setBusy]=useState(false);
   const base=new URLSearchParams({connectionId,view,...(customerAccountId?{customerAccountId}:{})}).toString(),query=base+"&page="+page,key=query+":"+version+":"+refresh,current=key===loaded?report:null;
@@ -43,8 +43,11 @@ export function AccountingFinancialControls({connectionId,customerAccountId,vers
         <p>{current.summary.openCases} open assigned cases · {current.summary.overdueCases} overdue · {current.summary.ownerReassignment} need reassignment</p>
         <p>{current.summary.pendingSimulations} simulations awaiting review · {current.summary.pendingRemediations} remediation packets awaiting review · {current.summary.recordedVerifiedRemediations} recorded verified · {current.summary.returnedOrWithdrawnRemediations} returned/withdrawn</p>
         <p>{current.summary.assignedCasesWithSimulations} assigned cases with simulations · {current.summary.recordedAcknowledgedSimulations} recorded acknowledgments · {current.summary.correctionHandoffFollowup} handoff reviews or follow-ups</p>
+        <p><strong>{current.summary.escalationCases}</strong> escalations or owner issues · {current.summary.urgentCases} urgent · {current.summary.overdueReviewCases} overdue independent reviews · {current.summary.recoveryCases} recovery follow-ups</p>
+        <button type="button" disabled={busy} onClick={()=>{setView("escalation");setPage(1);}}>Open escalation queue</button>
+        <button type="button" disabled={busy} onClick={()=>{setView("recovery");setPage(1);}}>Open recovery queue</button>
         <label>Case register view <select value={view} disabled={busy} onChange={e=>{setView(e.target.value);setPage(1);}}>
-          <option value="all">All assigned cases</option><option value="open">Open cases</option><option value="pending">Pending review</option><option value="verified">Recorded verification</option><option value="returned">Returned or withdrawn</option><option value="overdue">Overdue</option><option value="corrections">Cases with correction simulations</option><option value="handoff">Correction handoff follow-up</option>
+          <option value="all">All assigned cases</option><option value="open">Open cases</option><option value="pending">Pending review</option><option value="verified">Recorded verification</option><option value="returned">Returned or withdrawn</option><option value="overdue">Overdue</option><option value="corrections">Cases with correction simulations</option><option value="handoff">Correction handoff follow-up</option><option value="recovery">Correction recovery</option><option value="escalation">Escalation and owner issues</option>
         </select></label>
         {!current.total&&<p>No assigned cases match this view.</p>}
         {current.rows.map(r=><article key={r.eventId}>
@@ -54,7 +57,9 @@ export function AccountingFinancialControls({connectionId,customerAccountId,vers
           {r.latestSimulation&&<div><p>Correction tracking: {label(r.correctionState)} · {label(r.latestSimulation.strategy)} · {r.latestSimulation.decision?label(r.latestSimulation.decision):"review pending"}</p>
             <p>Recorded {date(r.latestSimulation.recordedAt)}{r.latestSimulation.currency&&r.latestSimulation.beforeCents!==null&&r.latestSimulation.afterCents!==null
               ?` · ${r.latestSimulation.currency} ${formatReceivablesAmount(r.latestSimulation.beforeCents)} → ${formatReceivablesAmount(r.latestSimulation.afterCents)} (hypothetical)`:" · no financial projection"}</p></div>}
-          <button type="button" onClick={()=>onOpen({connectionId,customerAccountId:r.customerAccountId,sourceKind:r.sourceKind,sourceId:r.sourceId,ordinal:r.ordinal})}>Open accounting case</button>
+          {!!r.triage.flags.length&&<div><p>{r.triage.flags.map(label).join(" · ")}</p>{r.triage.recommendation&&<p>{r.triage.recommendation}</p>}</div>}
+          <button type="button" onClick={()=>onOpen({connectionId,customerAccountId:r.customerAccountId,sourceKind:r.sourceKind,sourceId:r.sourceId,ordinal:r.ordinal},r.triage.intent??undefined)}>
+            {r.triage.intent==="REASSIGN"?"Review reassignment":r.triage.intent==="ESCALATE"?"Review escalation":"Open accounting case"}</button>
         </article>)}
         <button type="button" disabled={busy||page===1} onClick={()=>setPage(n=>n-1)}>Previous</button> Page {page} of {Math.max(1,Math.ceil(current.total/50))} <button type="button" disabled={busy||page*50>=current.total} onClick={()=>setPage(n=>n+1)}>Next</button>
       </>}

@@ -59,8 +59,8 @@ export function AccountingCaseRegister({connectionId,customerAccountId,onOpen,ve
   </details>;
 }
 
-export function AccountingCasePanel({scope,disabled,onChanged,onClose}:{scope:CaseScope;disabled:boolean;onChanged:()=>void;onClose:()=>void}){
-  const [data,setData]=useState<CaseDetail|null>(null),[owners,setOwners]=useState<Owner[]>([]),[refresh,setRefresh]=useState(0),[error,setError]=useState(""),[message,setMessage]=useState("");
+export function AccountingCasePanel({scope,disabled,onChanged,onClose,initialAction}:{scope:CaseScope;disabled:boolean;onChanged:()=>void;onClose:()=>void;initialAction?:"REASSIGN"|"ESCALATE"|"FOLLOW_UP"}){
+  const [data,setData]=useState<CaseDetail|null>(null),[owners,setOwners]=useState<Owner[]>([]),[refresh,setRefresh]=useState(0),[childVersion,setChildVersion]=useState(0),[error,setError]=useState(""),[message,setMessage]=useState("");
   const [action,setAction]=useState<CaseMutation["action"]>("ASSIGN"),[owner,setOwner]=useState(""),[priority,setPriority]=useState<CaseMutation["priority"]>("NORMAL"),[dueAt,setDueAt]=useState(initialDue),[reason,setReason]=useState("");
   const [busy,setBusy]=useState(false),[before,setBefore]=useState<number|null>(null),[loaded,setLoaded]=useState("");
   const base=scopeQuery(scope),query=base+"&mode=detail"+(before?"&before="+before:""),key=query+":"+refresh,current=loaded===key?data:null;
@@ -68,12 +68,17 @@ export function AccountingCasePanel({scope,disabled,onChanged,onClose}:{scope:Ca
     const ac=new AbortController();
     void load<CaseDetail>(endpoint+"?"+query,ac.signal).then(d=>{
       if(ac.signal.aborted)return;setData(d);setLoaded(key);setError("");
-      if(!before){setAction(d.latest?.state==="ACKNOWLEDGED"?"REOPEN":d.latest?"REASSIGN":"ASSIGN");setOwner("");setPriority(d.latest?.priority??"NORMAL");}
+      if(!before){
+        const preferred=d.latest?.state==="OPEN"&&(initialAction==="REASSIGN"||
+          initialAction==="ESCALATE"&&d.latest.dueAt!==null&&new Date(d.latest.dueAt)<=new Date(d.asOf))?initialAction:null;
+        setAction(preferred??(d.latest?.state==="ACKNOWLEDGED"?"REOPEN":d.latest?"REASSIGN":"ASSIGN"));setOwner("");
+        setPriority(preferred==="ESCALATE"?(d.latest?.priority==="NORMAL"?"HIGH":d.latest?.priority??"HIGH"):d.latest?.priority??"NORMAL");
+      }
     },e=>{if(!ac.signal.aborted){setData(null);setLoaded(key);setError(e.message);}});
     if(!disabled)void load<Owner[]>(endpoint+"?"+new URLSearchParams({connectionId:scope.connectionId,mode:"owners"}),ac.signal)
       .then(o=>{if(!ac.signal.aborted)setOwners(o);},e=>{if(!ac.signal.aborted){setOwners([]);setError(e.message);}});
     return()=>ac.abort();
-  },[query,key,before,scope.connectionId,disabled]);
+  },[query,key,before,scope.connectionId,disabled,initialAction]);
   const latest=current?.latest;
   const own=!!latest&&latest.ownerIdentityId===current?.actorIdentityId&&latest.ownerMembershipId===current?.actorMembershipId;
   const actions:CaseMutation["action"][]=!latest?["ASSIGN"]:latest.state==="ACKNOWLEDGED"?["REOPEN"]:["REASSIGN","ESCALATE",...(own?["FOLLOW_UP","ACKNOWLEDGE"] as const:[])];
@@ -81,6 +86,7 @@ export function AccountingCasePanel({scope,disabled,onChanged,onClose}:{scope:Ca
   const selected=choose?owners.find(o=>ownerKey(o)===owner):latest?{identityId:latest.ownerIdentityId,membershipId:latest.ownerMembershipId}:undefined;
   const effectivePriority=action==="FOLLOW_UP"||action==="ACKNOWLEDGE"?latest?.priority??priority:priority;
   function reload(){setBefore(null);setRefresh(n=>n+1);}
+  function childChanged(){setChildVersion(n=>n+1);onChanged();}
   async function submit(){
     if(!current||!selected||busy||disabled)return;
     const dt=action==="ACKNOWLEDGE"?null:new Date(dueAt);
@@ -111,8 +117,8 @@ export function AccountingCasePanel({scope,disabled,onChanged,onClose}:{scope:Ca
       </form>}
       <h5>Append-only case history</h5>{current.rows.map(r=><article key={r.id}><p>#{r.sequence} · {label(r.action)} · {label(r.priority)} · {date(r.recordedAt)}</p><p>{r.reason} · owner {r.ownerIdentityId} · actor {r.actorIdentityId} · due {date(r.dueAt)}</p></article>)}
       {before&&<button type="button" onClick={()=>setBefore(null)}>Latest history</button>}{current.nextBefore&&<button type="button" onClick={()=>setBefore(current.nextBefore)}>Older history</button>}
-      {latest&&<AccountingRemediationPanel scope={scope} canPrepare={own&&latest.state==="OPEN"} disabled={disabled} version={refresh} onChanged={onChanged}/>}
-      {scope.sourceKind==="STATEMENT_EXCEPTION"&&latest&&<AccountingCorrectionPanel scope={scope} canPrepare={own&&latest.state==="OPEN"&&current.source.reviewAction==="APPROVE_PLAN"} disabled={disabled} version={refresh} onChanged={onChanged}/>}
+      {latest&&<AccountingRemediationPanel scope={scope} canPrepare={own&&latest.state==="OPEN"} disabled={disabled} version={refresh+childVersion} onChanged={childChanged}/>}
+      {scope.sourceKind==="STATEMENT_EXCEPTION"&&latest&&<AccountingCorrectionPanel scope={scope} canPrepare={own&&latest.state==="OPEN"&&current.source.reviewAction==="APPROVE_PLAN"} disabled={disabled} version={refresh+childVersion} onChanged={childChanged}/>}
     </>}
   </section>;
 }
@@ -128,19 +134,28 @@ function AccountingCorrectionPanel({scope,canPrepare,disabled,version,onChanged}
   const fields={connectionId:scope.connectionId,customerAccountId:scope.customerAccountId,comparisonId:scope.sourceId,ordinal:scope.ordinal};
   const base=new URLSearchParams({...fields,ordinal:String(fields.ordinal)}).toString(),key=base+":"+page+":"+refresh+":"+version;
   const current=loaded===key?history:null;
+  const [previewKey,setPreviewKey]=useState(""),[unconfirmed,setUnconfirmed]=useState<{scope:string;input:object}|null>(null);
+  const evidenceKey=base+":"+version+":"+refresh+":"+method+":"+page;
+  const freshSnapshot=previewKey===evidenceKey?snapshot:null;
+  const pending=unconfirmed?.scope===base?unconfirmed:null;
   useEffect(()=>{
     if(!opened)return;const ac=new AbortController();
     void load<RehearsalHistory>(simulation+"?"+base+"&mode=history&page="+page,ac.signal).then(d=>{if(!ac.signal.aborted){setHistory(d);setLoaded(key);}},
       e=>{if(!ac.signal.aborted){setHistory(null);setLoaded(key);setError(e.message);}});
     return()=>ac.abort();
   },[opened,base,key,page]);
-  async function preview(){setBusy(true);setError("");setSnapshot(null);setConfirmed(false);try{setSnapshot(await load<CorrectionSnapshot>(simulation+"?"+base+"&mode=preview&strategy="+method));}
+  async function preview(){setBusy(true);setError("");setSnapshot(null);setConfirmed(false);try{setSnapshot(await load<CorrectionSnapshot>(simulation+"?"+base+"&mode=preview&strategy="+method));setPreviewKey(evidenceKey);}
     catch(e){setError(e instanceof Error?e.message:"Preview unavailable");}finally{setBusy(false);}}
-  async function submit(payload:object){if(busy||disabled)return;setBusy(true);setError("");setMessage("");
-    const result=await submitWorkspaceChange(simulation,{...fields,...payload,submissionKey:crypto.randomUUID(),confirmed:true},"Simulation action not recorded");
+  async function submit(payload:object,retry=false){
+    if(busy||disabled||retry&&!pending||!retry&&pending)return;
+    const input=retry?pending!.input:{...fields,...payload,submissionKey:crypto.randomUUID(),confirmed:true};
+    setBusy(true);setError("");setMessage("");
+    const result=await submitWorkspaceChange(simulation,input,"Simulation action not recorded");
     setBusy(false);setSnapshot(null);setConfirmed(false);setRefresh(n=>n+1);setPage(1);
-    if(result.status==="saved"){setReason("");setReviewReason("");setMessage("Simulation evidence recorded. No accounting correction was executed.");onChanged();}
-    else setMessage(result.status==="rejected"?result.message:"Save could not be confirmed. Review refreshed history before retrying.");
+    if(result.status==="saved"){setUnconfirmed(null);setReason("");setReviewReason("");setMessage("Simulation evidence recorded. No accounting correction was executed.");onChanged();}
+    else if(result.status==="unconfirmed"||retry){
+      setUnconfirmed({scope:base,input});setMessage(result.status==="rejected"?"Identical request rejected: "+result.message+". The original outcome is not confirmed; review history.":"Save not confirmed. Review refreshed history before deciding whether to retry the identical request.");
+    }else setMessage(result.message);
   }
   async function exportRecord(id:string){setBusy(true);setError("");try{await download(simulation+"?"+base+"&mode=record&rehearsalId="+id+"&format=csv","trace-qms-accounting-correction-simulation.csv");}
     catch(e){setError(e instanceof Error?e.message:"Download unavailable");}finally{setBusy(false);}}
@@ -150,12 +165,16 @@ function AccountingCorrectionPanel({scope,canPrepare,disabled,version,onChanged}
       <p>Only the current assigned owner may prepare a simulation using an independently approved statement plan. The reviewer must be a different accounting manager.</p>
       {error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
       <button type="button" disabled={busy} onClick={()=>{setSnapshot(null);setRefresh(n=>n+1);setPage(1);}}>Refresh simulation history</button>
-      {canPrepare&&!disabled&&current&&page===1&&!current.rows.some(r=>!r.decision)&&<>
+      {pending&&<div role="status"><p>Unconfirmed simulation request retained in this panel. No new simulation or decision can be submitted until it is reviewed. Closing the case panel or reloading the page clears this temporary recovery control.</p>
+        <button type="button" disabled={busy||disabled||!current||page!==1} onClick={()=>void submit({},true)}>Retry identical request</button>
+        <button type="button" disabled={busy||!current||page!==1} onClick={()=>{setUnconfirmed(null);setMessage("Recovery request cleared after history review; this does not establish its outcome.");}}>Clear after reviewing history</button>
+      </div>}
+      {!pending&&canPrepare&&!disabled&&current&&page===1&&!current.rows.some(r=>!r.decision)&&<>
         <label>Strategy <select value={method} disabled={busy} onChange={e=>{setMethod(e.target.value);setSnapshot(null);setConfirmed(false);}}>
           <option value="REVIEW_ONLY">Review evidence only</option><option value="REHEARSE_REVERSAL">Hypothetical reversal</option><option value="REHEARSE_REPLACEMENT">Hypothetical reversal and replacement</option></select></label>
         <button type="button" disabled={busy} onClick={()=>void preview()}>Preview simulation</button>
-        {snapshot&&<form onSubmit={e=>{e.preventDefault();if(confirmed)void submit({action:"PREPARE",strategy:method,evidenceDigest:snapshot.evidenceDigest,reason});}}>
-          <Snapshot s={snapshot}/><label>Preparation reason <textarea required maxLength={1000} disabled={busy} value={reason} onChange={e=>setReason(e.target.value)}/></label>
+        {freshSnapshot&&<form onSubmit={e=>{e.preventDefault();if(confirmed)void submit({action:"PREPARE",strategy:method,evidenceDigest:freshSnapshot.evidenceDigest,reason});}}>
+          <Snapshot s={freshSnapshot}/><label>Preparation reason <textarea required maxLength={1000} disabled={busy} value={reason} onChange={e=>setReason(e.target.value)}/></label>
           <label><input type="checkbox" checked={confirmed} disabled={busy} onChange={e=>setConfirmed(e.target.checked)}/> I understand this does not authorize or execute a correction.</label>
           <button type="submit" disabled={busy||!confirmed||!reason.trim()}>Save immutable simulation</button>
         </form>}
@@ -164,7 +183,7 @@ function AccountingCorrectionPanel({scope,canPrepare,disabled,version,onChanged}
         {current.rows.map(r=><article key={r.id}><h5>{label(r.strategy)} · {r.decision?label(r.decision.decision):"awaiting independent review"}</h5><p>{date(r.recordedAt)} · {r.reason}</p><Snapshot s={r.snapshot}/>
           {r.decision&&<p>Reviewer {r.decision.actorIdentityId} · {r.decision.reason} · {date(r.decision.recordedAt)}</p>}
           <button type="button" disabled={busy} onClick={()=>void exportRecord(r.id)}>Download audited simulation</button>
-          {!disabled&&!r.decision&&r.actorIdentityId!==current.actorIdentityId&&<><label>Independent review reason <textarea maxLength={1000} value={reviewReason} disabled={busy} onChange={e=>setReviewReason(e.target.value)}/></label>
+          {!pending&&!disabled&&!r.decision&&r.actorIdentityId!==current.actorIdentityId&&<><label>Independent review reason <textarea maxLength={1000} value={reviewReason} disabled={busy} onChange={e=>setReviewReason(e.target.value)}/></label>
             <button type="button" disabled={busy||!reviewReason.trim()} onClick={()=>void submit({action:"DECIDE",rehearsalId:r.id,evidenceDigest:r.evidenceDigest,decision:"ACKNOWLEDGE_SIMULATION",reason:reviewReason})}>Acknowledge simulation only</button>
             <button type="button" disabled={busy||!reviewReason.trim()} onClick={()=>void submit({action:"DECIDE",rehearsalId:r.id,evidenceDigest:r.evidenceDigest,decision:"RETURN_FOR_FOLLOWUP",reason:reviewReason})}>Return for follow-up</button>
           </>}

@@ -172,3 +172,37 @@ attributable audit, and no external mappings, enrollment or sync jobs.
 A normal application database never enables this rail. The separate
 Billing Center correction tracking and hypothetical reporting do not
 expose the execution rail or authorize corrections on customer invoices.
+
+### Recovery after an ambiguous command response
+
+Never infer success or failure from a timeout or lost response. Retain the
+original synthetic execution UUID, proposal UUID, decision UUID, approved
+revision, and executor identity/membership. The independent report actor may
+record an observation with `recoverAdjustment` using the same adjustment
+attestation and scope. Input contains a new `recoveryId`, the exact
+`requestedExecutionId`, `requestedProposalId`, `requestedDecisionId`,
+`requestedRevision`, `requestedExecutorIdentityId`,
+`requestedExecutorMembershipId`, reason, and `confirmed: true`.
+
+- `COMMITTED_VERIFIED`: exact execution and independent verification are
+  recorded, and the ledger matches. Do not retry.
+- `COMMITTED_VERIFY_REQUIRED`: exact execution is recorded and reconciled,
+  but independent verification is required. Do not retry.
+- `NOT_RECORDED_IDENTICAL_RETRY_ONLY`: no execution is observed and the
+  exact authorization, actors, ledger and revision are still current.
+  This is an observation, neither approval nor a retry. If the authorized
+  executor elects to retry, use the identical original command; execution
+  rechecks every predicate in its own transaction.
+- `HELD_LEDGER`, `HELD_CONFLICT`, `HELD_STALE_APPROVAL`,
+  `HELD_AUTHORIZATION`: hold for fresh evidence and review; do not retry.
+
+Recovery records bind the exact attempted local command, observer, resulting
+ledger revision and balance, verification reference, timestamp and reason.
+An identical observation-ID retry returns the historical record explicitly
+marked historical; a new observation requires a new UUID. A conflicting
+replay is refused. Missing/unavailable database evidence never becomes a
+statement that a transaction failed. A database trigger independently
+checks the disposition under the fixture lock; a deferred audit guard
+rejects any unpaired observation. Preview and report list up to 50 recent
+observations. There is no external provider request, notification,
+automatic retry, or production execution path.

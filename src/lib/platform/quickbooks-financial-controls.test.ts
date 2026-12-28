@@ -1,5 +1,5 @@
 import { describe,expect,it } from "vitest";
-import { correctionRegisterState,financialControlCurrencies,financialControlsRead,mergeFinancialCases,type RecordedSimulation } from "./quickbooks-financial-controls";
+import { caseTriage,correctionRegisterState,financialControlCurrencies,financialControlsRead,mergeFinancialCases,type RecordedSimulation } from "./quickbooks-financial-controls";
 import type { ReconciliationRow } from "./quickbooks-local-reconciliation";
 import type { CaseRegister } from "./quickbooks-exception-cases";
 const id="11111111-1111-4111-8111-111111111111",other="22222222-2222-4222-8222-222222222222";
@@ -41,9 +41,21 @@ describe("financial control overview",()=>{
     expect(correctionRegisterState({...c,eventId:other},sim,packet)).toBe("HISTORICAL_CASE_REVISION");
     expect(mergeFinancialCases([c,{...c,ordinal:3}],[],[],[sim]).map(x=>x.correctionState)).toEqual(["HANDOFF_REVIEW_NEEDED","NO_SIMULATION"]);
   });
+  it("prioritizes inactive owners before overdue deadlines, separates recovery and escalations, and never reopens historical cases",()=>{
+    const c:CaseRegister["rows"][number]={customerAccountId:id,customerCode:"SYN",sourceKind:"STATEMENT_EXCEPTION",sourceId:id,ordinal:2,eventId:id,
+      sequence:1,state:"OPEN",ownerIdentityId:id,ownerMembershipId:id,ownerName:"Test",ownerEligible:true,priority:"NORMAL",dueAt:null,overdue:false,recordedAt:new Date()};
+    const sim:RecordedSimulation={id:other,sourceId:id,ordinal:2,caseEventId:other,strategy:"REHEARSE_REPLACEMENT",decision:null,evidenceDigest:"a".repeat(64),
+      currency:"USD",beforeCents:"800",afterCents:"950",deltaCents:"150",recordedAt:new Date(),decisionAt:null};
+    expect(caseTriage({...c,ownerEligible:false,overdue:true},sim,null,1)).toMatchObject({rank:0,intent:"REASSIGN",escalation:true,recovery:true,
+      flags:expect.arrayContaining(["OWNER_REASSIGNMENT_REQUIRED","CASE_OVERDUE","HISTORICAL_SIMULATION","SIMULATION_REVIEW_PENDING"])});
+    expect(caseTriage({...c,overdue:true},null,null,0)).toMatchObject({rank:1,intent:"ESCALATE",escalation:true,recovery:false});
+    expect(caseTriage(c,sim,null,1)).toMatchObject({escalation:false,recovery:true,intent:null});
+    expect(caseTriage({...c,state:"ACKNOWLEDGED",overdue:true,ownerEligible:false},sim,null,1)).toMatchObject({flags:[],recovery:false,escalation:false});
+    expect(caseTriage({...c,priority:"URGENT"},null,null,0)).toMatchObject({escalation:true,recovery:false,intent:null});
+  });
   it("rejects out-of-bounds report queries",()=>{
     expect(financialControlsRead.safeParse({connectionId:id,view:"verified",page:"2"}).success).toBe(true);
-    expect(financialControlsRead.safeParse({connectionId:id,view:"handoff"}).success).toBe(true);
+    for(const view of ["handoff","recovery","escalation"])expect(financialControlsRead.safeParse({connectionId:id,view}).success).toBe(true);
     expect(financialControlsRead.safeParse({connectionId:id,page:201}).success).toBe(false);
     expect(financialControlsRead.safeParse({connectionId:id,providerVerified:true}).success).toBe(false);
   });

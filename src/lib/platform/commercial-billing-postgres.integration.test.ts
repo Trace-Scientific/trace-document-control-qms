@@ -2226,6 +2226,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(register).toMatchObject({total:1,open:1,rows:[{eventId:assigned.id,ownerEligible:true}]});
     const closeout=await data<CloseoutPreview>(await getPeriodCloseout(req("/api/platform/accounting/quickbooks/closeout?"+new URLSearchParams({...scope,month:month(-1).toISOString().slice(0,7),mode:"preview"}),"viewer")),200);
     expect(closeout.snapshot.blockers).toContainEqual({code:"ACCOUNTING_CASE_FOLLOWUP_OUTSTANDING",count:1});
+    expect(closeout.snapshot.caseOversight).toEqual({overdue:0,urgent:0,reassignmentRequired:0});
     const rehearsalScope={...scope,comparisonId,ordinal:2};
     const readSim=(extra:string,actor="viewer",overrides:Record<string,string>={})=>getRehearsals(req(sim+"?"+new URLSearchParams({...rehearsalScope,ordinal:"2",...overrides})+extra,actor));
     const writeSim=(body:object,actor="case-owner")=>postRehearsals(req(sim,actor,{...rehearsalScope,...body}));
@@ -2279,6 +2280,8 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     }
     const handoffUrl="/api/platform/accounting/quickbooks/financial-controls?"+new URLSearchParams(scope)+"&view=handoff";
     expect(await data<FinancialControls>(await getFinancialControls(req(handoffUrl,"viewer")),200)).toMatchObject({total:1,executionEnabled:false,rows:[{correctionState:"HANDOFF_REVIEW_NEEDED",latestSimulation:{id:simAgain.id,decision:"ACKNOWLEDGE_SIMULATION",currency:"USD"}}]});
+    const recoveryUrl="/api/platform/accounting/quickbooks/financial-controls?"+new URLSearchParams(scope)+"&view=recovery";
+    expect(await data<FinancialControls>(await getFinancialControls(req(recoveryUrl,"viewer")),200)).toMatchObject({total:1,rows:[{triage:{recovery:true,escalation:false,flags:["HANDOFF_REVIEW_NEEDED"]}}]});
     const later=await recordCleanRecheck();
     const remPreview=await previewRem();
     expect(remPreview.snapshot).toMatchObject({ready:true,caseEventId:reopened.id,rehearsalId:simAgain.id,followupComparisonId:later.id,followupOrdinal:2,providerVerified:false,ledgerMutation:false,providerRequestsMade:false});
@@ -2335,6 +2338,17 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const jobScope={connectionId,customerAccountId:other.customerAccountId,sourceKind:"CUSTOMER_EXPORT",sourceId:jobId,ordinal:0};
     const job=await data<CaseDetail>(await getCases(req(cases+"?"+new URLSearchParams({...jobScope,ordinal:"0",mode:"detail"}),"viewer")),200);
     await data(await postCases(req(cases,"case-owner",{...assign,...jobScope,sourceDigest:job.source.sourceDigest,submissionKey:randomUUID()})),200);
+    const escalate={...assign,...jobScope,action:"ESCALATE",priority:"URGENT",expectedSequence:1,sourceDigest:job.source.sourceDigest,submissionKey:randomUUID()};
+    expect((await postCases(req(cases,"viewer",escalate))).status).toBe(403);
+    await data(await postCases(req(cases,"case-independent",escalate)),200);
+    const escalationUrl="/api/platform/accounting/quickbooks/financial-controls?"+new URLSearchParams({connectionId,customerAccountId:other.customerAccountId,view:"escalation"});
+    expect(await data<FinancialControls>(await getFinancialControls(req(escalationUrl,"viewer")),200)).toMatchObject({total:1,summary:{urgentCases:1,escalationCases:1},rows:[{sourceId:jobId,priority:"URGENT",triage:{escalation:true,flags:["HIGH_PRIORITY"]}}],ledgerMutation:false,executionEnabled:false});
+    await db.$executeRaw`UPDATE "PlatformMembership" SET "status"='INACTIVE' WHERE "id"=${owner.platformMembershipId}::uuid`;
+    try{
+      expect(await data<FinancialControls>(await getFinancialControls(req(escalationUrl,"viewer")),200)).toMatchObject({summary:{ownerReassignment:1},rows:[{sourceId:jobId,triage:{intent:"REASSIGN",rank:0}}]});
+    }finally{await db.$executeRaw`UPDATE "PlatformMembership" SET "status"='ACTIVE' WHERE "id"=${owner.platformMembershipId}::uuid`;}
+    const escalationCsv=await getFinancialControls(req(escalationUrl+"&format=csv","viewer"));
+    expect(escalationCsv.status).toBe(200);expect(await escalationCsv.text()).toContain("HIGH_PRIORITY");
     await db.$executeRaw`UPDATE "CommercialAccountingSyncJob" SET "status"='CANCELLED' WHERE "id"=${jobId}::uuid`;
     expect(await data(await getCases(req(cases+"?connectionId="+connectionId+"&mode=register&view=open","viewer")),200)).toMatchObject({total:1,rows:[{sourceId:jobId,ordinal:0}]});
     const caseCsv=await getCases(req(cases+"?connectionId="+connectionId+"&mode=register&view=all&format=csv","viewer"));
@@ -2350,7 +2364,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     await data(await postRemediation(req(rem,"case-independent",{...jobScope,...verify,packetId:jobPacket.id,evidenceDigest:jobReady.snapshot.evidenceDigest,submissionKey:randomUUID()})),200);
     const jobFresh=await data<CaseDetail>(await getCases(req(cases+"?"+new URLSearchParams({...jobScope,ordinal:"0",mode:"detail"}),"viewer")),200);
     expect(jobFresh.source.active).toBe(false);
-    await data(await postCases(req(cases,"case-owner",{...assign,...jobScope,action:"ACKNOWLEDGE",expectedSequence:1,dueAt:null,sourceDigest:jobFresh.source.sourceDigest,submissionKey:randomUUID()})),200);
+    await data(await postCases(req(cases,"case-owner",{...assign,...jobScope,action:"ACKNOWLEDGE",expectedSequence:2,priority:"URGENT",dueAt:null,sourceDigest:jobFresh.source.sourceDigest,submissionKey:randomUUID()})),200);
 
   });
 

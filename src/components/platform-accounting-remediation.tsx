@@ -38,6 +38,10 @@ export function AccountingRemediationPanel({scope,disabled,canPrepare,version,on
     [busy,setBusy]=useState(false),[error,setError]=useState(""),[message,setMessage]=useState("");
   const base=new URLSearchParams({...scope,ordinal:String(scope.ordinal)}).toString(),key=base+":"+version+":"+refresh+":"+page;
   const current=loaded===key?history:null;
+  const [previewKey,setPreviewKey]=useState(""),[unconfirmed,setUnconfirmed]=useState<{scope:string;input:object}|null>(null);
+  const evidenceKey=base+":"+version+":"+refresh+":"+method+":"+page;
+  const freshPreview=previewKey===evidenceKey?preview:null;
+  const pending=unconfirmed?.scope===base?unconfirmed:null;
   useEffect(()=>{
     if(!opened)return;const ac=new AbortController();
     void load<RemediationHistory>(endpoint+"?"+base+"&mode=history&page="+page,ac.signal).then(d=>{if(!ac.signal.aborted){setHistory(d);setLoaded(key);}},
@@ -46,15 +50,19 @@ export function AccountingRemediationPanel({scope,disabled,canPrepare,version,on
   },[opened,base,key,page]);
   async function previewEvidence(){
     setBusy(true);setPreview(null);setError("");setConfirmed(false);
-    try{setPreview(await load<RemediationPreview>(endpoint+"?"+base+"&mode=preview&method="+method));}
+    try{setPreview(await load<RemediationPreview>(endpoint+"?"+base+"&mode=preview&method="+method));setPreviewKey(evidenceKey);}
     catch(e){setError(e instanceof Error?e.message:"Preview unavailable");}finally{setBusy(false);}
   }
-  async function mutate(payload:object){
-    if(disabled||busy)return;setBusy(true);setError("");setMessage("");
-    const result=await submitWorkspaceChange(endpoint,{...scope,...payload,submissionKey:crypto.randomUUID(),confirmed:true},"Remediation action not recorded");
+  async function mutate(payload:object,retry=false){
+    if(disabled||busy||retry&&!pending||!retry&&pending)return;
+    const input=retry?pending!.input:{...scope,...payload,submissionKey:crypto.randomUUID(),confirmed:true};
+    setBusy(true);setError("");setMessage("");
+    const result=await submitWorkspaceChange(endpoint,input,"Remediation action not recorded");
     setBusy(false);setPreview(null);setConfirmed(false);setPage(1);setRefresh(r=>r+1);
-    if(result.status==="saved"){setReason("");setReviewReason("");setMessage("Remediation evidence recorded. Original records are unchanged.");onChanged();}
-    else setMessage(result.status==="rejected"?result.message:"Save could not be confirmed. Review the refreshed history before retrying.");
+    if(result.status==="saved"){setUnconfirmed(null);setReason("");setReviewReason("");setMessage("Remediation evidence recorded. Original records are unchanged.");onChanged();}
+    else if(result.status==="unconfirmed"||retry){
+      setUnconfirmed({scope:base,input});setMessage(result.status==="rejected"?"Identical request rejected: "+result.message+". The original outcome is not confirmed; review history.":"Save not confirmed. Review refreshed history before deciding whether to retry the identical request.");
+    }else setMessage(result.message);
   }
   async function exportPacket(id:string){
     setBusy(true);setError("");try{
@@ -69,12 +77,16 @@ export function AccountingRemediationPanel({scope,disabled,canPrepare,version,on
       <p>Capture a newer clean local recheck or successful mapped customer export, then ask a different accounting manager to verify it. A reviewed handoff does not prove a correction was executed in QuickBooks.</p>
       {error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
       <button type="button" disabled={busy} onClick={()=>{setPreview(null);setPage(1);setRefresh(n=>n+1);}}>Refresh remediation evidence</button>
-      {current&&page===1&&<>
+      {pending&&<div role="status"><p>Unconfirmed remediation request retained in this panel. Review history before submitting any new action. Closing the case panel or reloading the page clears this temporary recovery control.</p>
+        <button type="button" disabled={busy||disabled||!current||page!==1} onClick={()=>void mutate({},true)}>Retry identical request</button>
+        <button type="button" disabled={busy||!current||page!==1} onClick={()=>{setUnconfirmed(null);setMessage("Recovery request cleared after history review; this does not establish its outcome.");}}>Clear after reviewing history</button>
+      </div>}
+      {!pending&&current&&page===1&&<>
         {scope.sourceKind==="STATEMENT_EXCEPTION"&&<label>Evidence method <select value={method} disabled={busy} onChange={e=>{setMethod(e.target.value);setPreview(null);setConfirmed(false);}}><option value="STATEMENT_RECHECK">New complete statement recheck</option><option value="CORRECTION_HANDOFF">Recheck after reviewed correction simulation</option></select></label>}
         <button type="button" disabled={busy} onClick={()=>void previewEvidence()}>Evaluate current evidence</button>
-        {preview&&<><PacketSummary snapshot={preview.snapshot}/>
-          {canPrepare&&!disabled&&preview.snapshot.ready&&(!preview.latest||preview.latest.decisionId)&&!(preview.latest?.decision==="VERIFY_LOCAL_EVIDENCE"&&preview.latest.evidenceDigest===preview.snapshot.evidenceDigest)&&
-            <form onSubmit={e=>{e.preventDefault();if(confirmed)void mutate({action:"PREPARE",method,expectedSequence:preview.latest?.sequence??0,evidenceDigest:preview.snapshot.evidenceDigest,reason});}}>
+        {freshPreview&&<><PacketSummary snapshot={freshPreview.snapshot}/>
+          {canPrepare&&!disabled&&freshPreview.snapshot.ready&&(!freshPreview.latest||freshPreview.latest.decisionId)&&!(freshPreview.latest?.decision==="VERIFY_LOCAL_EVIDENCE"&&freshPreview.latest.evidenceDigest===freshPreview.snapshot.evidenceDigest)&&
+            <form onSubmit={e=>{e.preventDefault();if(confirmed)void mutate({action:"PREPARE",method,expectedSequence:freshPreview.latest?.sequence??0,evidenceDigest:freshPreview.snapshot.evidenceDigest,reason});}}>
               <label>Remediation documentation <textarea required maxLength={1000} value={reason} disabled={busy} onChange={e=>setReason(e.target.value)}/></label>
               <label><input type="checkbox" checked={confirmed} disabled={busy} onChange={e=>setConfirmed(e.target.checked)}/> I confirm this is local recheck evidence, not authorization to execute a correction.</label>
               <button type="submit" disabled={busy||!reason.trim()||!confirmed}>Prepare for independent review</button>
@@ -86,7 +98,7 @@ export function AccountingRemediationPanel({scope,disabled,canPrepare,version,on
         {current.rows.map(p=><article key={p.id}>
           <h5>Revision {p.sequence} · {p.decision?label(p.decision.decision):"awaiting independent review"}</h5>
           <p>{date(p.recordedAt)} · {p.reason}</p><PacketSummary snapshot={p.snapshot}/>
-          {p.decision?<p>Decision recorded {date(p.decision.recordedAt)} · {p.decision.reason}. Re-evaluate current evidence before relying on historical verification.</p>:!disabled&&<>
+          {p.decision?<p>Decision recorded {date(p.decision.recordedAt)} · {p.decision.reason}. Re-evaluate current evidence before relying on historical verification.</p>:!pending&&!disabled&&<>
             <label>Review reason <textarea maxLength={1000} value={reviewReason} disabled={busy} onChange={e=>setReviewReason(e.target.value)}/></label>
             {p.actorIdentityId!==current.actorIdentityId?
               <><button type="button" disabled={busy||!reviewReason.trim()} onClick={()=>void mutate({action:"DECIDE",packetId:p.id,evidenceDigest:p.evidenceDigest,decision:"VERIFY_LOCAL_EVIDENCE",reason:reviewReason})}>Verify current local evidence</button>

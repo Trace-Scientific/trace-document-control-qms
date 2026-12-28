@@ -404,3 +404,29 @@ external accounting evidence, or authorize ledger execution. Historical
 recorded decisions remain explicitly historical after the case changes.
 Live payments, autopay, provider writes, deployment and release audit remain
 outside this development milestone.
+
+### Correction recovery and escalation register
+
+Financial controls now offer dedicated recovery and escalation views and
+audited exports. Open-case recommendations prioritize inactive owners,
+overdue deadlines, urgent or high-priority cases, pending independent
+simulation/packet review, returned evidence, and historical revisions.
+The register keeps actionable flags, exact case and simulation history, and
+the responsible owner/due date together. Reassignment and overdue escalation
+open the existing authenticated case workflow with the appropriate action
+preselected where current evidence still allows it. The operator must
+select any replacement owner, enter the reason and future deadline, and
+submit; there is no automatic escalation, owner assignment or notification.
+Historical acknowledged cases are not silently reopened. Closeout packets
+report overdue, urgent and reassignment counts without duplicating blockers.
+These are local sandbox controls, not authorization to change the ledger or
+an external account. Detached synthetic correction recovery observations
+remain restricted to the separate disposable local ledger.
+
+The case, simulation and remediation panels invalidate previews after related
+case activity. An unconfirmed simulation or remediation submission retains
+its original request and submission key in the open panel; new actions are
+held until history is refreshed and the operator explicitly retries the
+identical request or clears the local recovery control. This in-memory
+control is not durable across panel close or page reload, and clearing it
+is not proof that a transaction did or did not commit.

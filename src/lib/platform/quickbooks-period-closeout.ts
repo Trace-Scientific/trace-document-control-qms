@@ -96,7 +96,7 @@ export type CloseoutSnapshot = {
   connectionId:string;customerAccountId:string;customerCode:string;month:string;start:string;end:string;asOf:string;
   currencies:ReconciliationCurrencyRow[];ledgerExceptions:ReconciliationException[];
   evidenceDigest:string;ledgerDigest:string;mappingDigest:string;reviewDigest:string;jobDigest:string;
-  ledgerEventCount:number;mappingExceptionCount:number;localFollowUpCount:number;unsettledJobs:number;historicalOutstanding:number;openAccountingCases?:number;historicalRemediated?:number;
+  ledgerEventCount:number;mappingExceptionCount:number;localFollowUpCount:number;unsettledJobs:number;historicalOutstanding:number;openAccountingCases?:number;historicalRemediated?:number;caseOversight?:{overdue:number;urgent:number;reassignmentRequired:number};
   statement:StatementEvidence|null;customerMapped:boolean;blockers:Control[];warnings:Control[];readiness:"HELD"|"READY";
   providerVerified:false;periodLocked:false;
 };
@@ -130,7 +130,7 @@ export async function previewCloseout(tx:Prisma.TransactionClient,context:Platfo
   const reviewDigest=hash([local.rows.map(r=>[r.id,r.snapshotHash,r.latestReview?.id??null,r.reviewState]),work.rows.map(r=>[r.comparisonId,r.ordinal,r.reviewId,r.state,r.dueAt,r.overdue]),cases.rows.map(r=>[r.eventId,r.state,r.ownerIdentityId,r.ownerMembershipId,r.ownerEligible,r.priority,r.dueAt,r.overdue]),verified]);
   const base={connectionId:scope.connectionId,customerAccountId:scope.customerAccountId,customerCode,month:scope.month,start,end,
     currencies:ledger.currencies,ledgerExceptions:ledger.exceptions,ledgerDigest,mappingDigest,reviewDigest,jobDigest,ledgerEventCount:events.length,
-    mappingExceptionCount:local.attentionCount,localFollowUpCount,unsettledJobs,historicalOutstanding,historicalRemediated,openAccountingCases:cases.open,statement:statement??null,customerMapped,
+    mappingExceptionCount:local.attentionCount,localFollowUpCount,unsettledJobs,historicalOutstanding,historicalRemediated,openAccountingCases:cases.open,caseOversight:{overdue:cases.overdue,urgent:cases.rows.filter(r=>r.state==="OPEN"&&r.priority==="URGENT").length,reassignmentRequired:cases.reassignmentRequired},statement:statement??null,customerMapped,
     ...controls,providerVerified:false as const,periodLocked:false as const};
   return {...base,asOf:asOf.toISOString(),evidenceDigest:hash(base)};
 }
@@ -334,6 +334,7 @@ export function closeoutPacketCsv(snapshot:CloseoutSnapshot,record?:CloseoutReco
     ["Evidence SHA-256",snapshot.evidenceDigest,"Ledger SHA-256",snapshot.ledgerDigest,"Mapping SHA-256",snapshot.mappingDigest],
     ["Review SHA-256",snapshot.reviewDigest,"Job evidence SHA-256",snapshot.jobDigest,"Statement comparison",snapshot.statement?.id],
     ["Open assigned accounting cases",snapshot.openAccountingCases??"Not evaluated in historical packet","Current verified historical remediations",snapshot.historicalRemediated??"Not evaluated in historical packet"],
+    ["Overdue accounting cases",snapshot.caseOversight?.overdue??"Not evaluated in historical packet","Urgent accounting cases",snapshot.caseOversight?.urgent??"Not evaluated in historical packet","Need owner reassignment",snapshot.caseOversight?.reassignmentRequired??"Not evaluated in historical packet"],
     ...(record?[["Recorded closeout",record.id,"Revision",record.sequence,"Prepared UTC",record.recordedAt,"Decision",record.decision?.decision??"AWAITING_REVIEW",
       "Decision UTC",record.decision?.recordedAt]]:[]),
     ["Currency","Opening cents","Issued cents","Voided cents","Payment cents","Payment reversal cents","Credit cents","Credit reversal cents","Period change cents","Closing cents",

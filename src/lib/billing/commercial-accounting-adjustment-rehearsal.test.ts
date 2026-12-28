@@ -1,6 +1,6 @@
 import type {PrismaClient} from "@prisma/client";
 import {describe,expect,it,vi} from "vitest";
-import {adjustmentAttestation,adjustmentCommand,adjustmentGrants,projectSyntheticAdjustment,runAccountingAdjustmentRehearsal} from "./commercial-accounting-adjustment-rehearsal";
+import {adjustmentAttestation,adjustmentCommand,adjustmentGrants,adjustmentRecoveryInput,projectSyntheticAdjustment,runAccountingAdjustmentRehearsal} from "./commercial-accounting-adjustment-rehearsal";
 import {commercialConsoleCommand,commercialConsoleDatabaseUrl,commercialConsoleMode} from "./commercial-settlement-rehearsal-console";
 const id="11111111-1111-4111-8111-111111111111",revision="a".repeat(64);
 const scope={fixtureId:id,customerAccountId:id,invoiceId:id,identityId:id,membershipId:id,attestation:adjustmentAttestation};
@@ -28,6 +28,15 @@ describe("isolated local accounting adjustment command",()=>{
     expect(await runAccountingAdjustmentRehearsal(db,{...prepare,input:{...prepare.input,originalCents:1201}})).toEqual({kind:"DENIED"});
     expect(transaction).not.toHaveBeenCalled();
     expect(commercialConsoleDatabaseUrl("postgresql://trace_qms_stripe_acceptance:test@127.0.0.1:5433/other")).toBeNull();
+  });
+  it("accepts only exact synthetic recovery identity, revision and confirmation; cannot request retries",()=>{
+    const input={recoveryId:id,requestedExecutionId:id,requestedProposalId:id,requestedDecisionId:id,requestedRevision:revision,
+      requestedExecutorIdentityId:id,requestedExecutorMembershipId:id,reason:"Synthetic recovery",confirmed:true};
+    expect(adjustmentRecoveryInput.safeParse(input).success).toBe(true);
+    expect(commercialConsoleCommand.safeParse({action:"recoverAdjustment",attestation:adjustmentAttestation,scope,input}).success).toBe(true);
+    for(const v of [{...input,automaticRetry:true},{...input,confirmed:false},{...input,requestedRevision:"stale"},{...input,requestedExecutorMembershipId:"bad"}]){
+      expect(adjustmentRecoveryInput.safeParse(v).success).toBe(false);
+    }
   });
   it("does not seed an ordinary database",async()=>{
     const query=vi.fn().mockResolvedValue([{ok:false}]),create=vi.fn();

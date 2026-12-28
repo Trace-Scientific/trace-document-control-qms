@@ -7,7 +7,7 @@ import { readAccountingWorklist } from "./quickbooks-accounting-worklist";
 import { latestRemediationRegister } from "./quickbooks-remediation";
 import { SubscriptionValidationError } from "./subscriptions";
 export const financialControlsRead=z.object({connectionId:z.string().uuid(),customerAccountId:z.string().uuid().optional(),
-  view:z.enum(["all","open","pending","verified","returned","overdue","corrections","handoff"]).default("all"),page:z.coerce.number().int().min(1).max(200).default(1),format:z.literal("csv").optional()}).strict();
+  view:z.enum(["all","open","pending","verified","returned","overdue","corrections","handoff","recovery","escalation"]).default("all"),page:z.coerce.number().int().min(1).max(200).default(1),format:z.literal("csv").optional()}).strict();
 type Input=z.infer<typeof financialControlsRead>;
 export function financialControlCurrencies(rows:ReconciliationRow[]){
   const issued=rows.filter(r=>r.status==="ISSUED");
@@ -34,13 +34,42 @@ export function correctionRegisterState(c:CaseRegister["rows"][number],simulatio
   }
   return "HANDOFF_REVIEW_NEEDED";
 }
+export type AccountingCaseIntent="REASSIGN"|"ESCALATE"|"FOLLOW_UP";
+type TriageFlag="OWNER_REASSIGNMENT_REQUIRED"|"CASE_OVERDUE"|"HIGH_PRIORITY"|"HISTORICAL_SIMULATION"|"SIMULATION_REVIEW_PENDING"|"SIMULATION_RETURNED"|
+  "HANDOFF_REVIEW_NEEDED"|"HANDOFF_REVIEW_PENDING"|"REMEDIATION_RETURNED"|"HISTORICAL_REMEDIATION"|"REMEDIATION_REVIEW_PENDING";
+export function caseTriage(c:CaseRegister["rows"][number],simulation:RecordedSimulation|null,remediation:RemediationRegister[number]|null,pendingSimulations:number){
+  const flags:TriageFlag[]=[];
+  if(c.state!=="OPEN")return {flags,rank:9,intent:null as AccountingCaseIntent|null,recommendation:null as string|null,escalation:false,recovery:false};
+  if(!c.ownerEligible)flags.push("OWNER_REASSIGNMENT_REQUIRED");
+  if(c.overdue)flags.push("CASE_OVERDUE");
+  if(["HIGH","URGENT"].includes(c.priority))flags.push("HIGH_PRIORITY");
+  const correction=correctionRegisterState(c,simulation,remediation);
+  if(correction==="HISTORICAL_CASE_REVISION")flags.push("HISTORICAL_SIMULATION");
+  if(pendingSimulations>0||correction==="SIMULATION_REVIEW_PENDING")flags.push("SIMULATION_REVIEW_PENDING");
+  if(correction==="SIMULATION_RETURNED")flags.push("SIMULATION_RETURNED");
+  if(correction==="HANDOFF_REVIEW_NEEDED")flags.push("HANDOFF_REVIEW_NEEDED");
+  if(correction==="HANDOFF_REVIEW_PENDING")flags.push("HANDOFF_REVIEW_PENDING");
+  if(remediation&&remediation.caseEventId!==c.eventId)flags.push("HISTORICAL_REMEDIATION");
+  if(remediation&&remediation.decision===null)flags.push("REMEDIATION_REVIEW_PENDING");
+  if(remediation&&["RETURN_FOR_FOLLOWUP","WITHDRAW"].includes(remediation.decision??""))flags.push("REMEDIATION_RETURNED");
+  const escalation=!c.ownerEligible||c.overdue||["HIGH","URGENT"].includes(c.priority);
+  const recovery=flags.some(f=>!["OWNER_REASSIGNMENT_REQUIRED","CASE_OVERDUE","HIGH_PRIORITY"].includes(f));
+  if(!c.ownerEligible)return {flags,rank:0,intent:"REASSIGN" as const,recommendation:"Select an active authorized owner before further case work.",escalation,recovery};
+  if(c.overdue)return {flags,rank:1,intent:"ESCALATE" as const,recommendation:"Renew the overdue deadline and review priority; record the follow-up reason.",escalation,recovery};
+  if(flags.includes("SIMULATION_REVIEW_PENDING"))return {flags,rank:c.priority==="URGENT"?2:3,intent:null,recommendation:"Independently review or return pending simulations before acknowledgment.",escalation,recovery};
+  if(flags.includes("REMEDIATION_REVIEW_PENDING"))return {flags,rank:c.priority==="URGENT"?2:3,intent:null,recommendation:"Independently review or withdraw the pending remediation packet.",escalation,recovery};
+  if(recovery)return {flags,rank:c.priority==="URGENT"?2:4,intent:null,recommendation:"Recheck current source evidence and prepare a current remediation or simulation; recorded history is not authorization.",escalation,recovery};
+  return {flags,rank:c.priority==="URGENT"?2:5,intent:null,recommendation:escalation?"Review the escalated case and confirm its owner and follow-up deadline.":null,escalation,recovery};
+}
 export function mergeFinancialCases(cases:CaseRegister["rows"],remediations:RemediationRegister,simulations:{sourceId:string;ordinal:number;pendingCount:number}[],latestSimulations:RecordedSimulation[]=[]){
   const byCase=new Map(remediations.map(r=>[key(r),r]));
   const pending=new Map(simulations.map(r=>[key({...r,sourceKind:"STATEMENT_EXCEPTION"}),r.pendingCount]));
   const latest=new Map(latestSimulations.map(r=>[key({...r,sourceKind:"STATEMENT_EXCEPTION"}),r]));
   return cases.map(c=>{
     const remediation=byCase.get(key(c))??null,latestSimulation=latest.get(key(c))??null;
-    return {...c,remediation,pendingSimulations:pending.get(key(c))??0,latestSimulation,correctionState:correctionRegisterState(c,latestSimulation,remediation)};
+    const pendingSimulations=pending.get(key(c))??0;
+    return {...c,remediation,pendingSimulations,latestSimulation,correctionState:correctionRegisterState(c,latestSimulation,remediation),
+      triage:caseTriage(c,latestSimulation,remediation,pendingSimulations)};
   });
 }
 type ControlRow=ReturnType<typeof mergeFinancialCases>[number];
@@ -51,6 +80,8 @@ function matches(r:ControlRow,view:Input["view"]){
   if(view==="pending")return !!r.remediation&&!r.remediation.decision||r.pendingSimulations>0;
   if(view==="corrections")return r.latestSimulation!==null;
   if(view==="handoff")return ["HANDOFF_REVIEW_NEEDED","HANDOFF_REVIEW_PENDING","HANDOFF_RETURNED_OR_WITHDRAWN"].includes(r.correctionState);
+  if(view==="recovery")return r.triage.recovery;
+  if(view==="escalation")return r.triage.escalation;
   if(view==="verified")return r.remediation?.decision==="VERIFY_LOCAL_EVIDENCE";
   return r.remediation?.decision==="RETURN_FOR_FOLLOWUP"||r.remediation?.decision==="WITHDRAW";
 }
@@ -80,6 +111,8 @@ export async function financialControls(tx:Prisma.TransactionClient,context:Plat
     ORDER BY r."comparisonId",r."rowOrdinal",r."recordedAt" DESC,r."id" DESC LIMIT 10001`);
   if(latestSimulations.length>10000)throw new SubscriptionValidationError("More than 10,000 correction observations; narrow by customer");
   const currency=financialControlCurrencies(local.rows),all=mergeFinancialCases(cases.rows,remediations,pending,latestSimulations),filtered=all.filter(r=>matches(r,input.view));
+  if(input.view==="recovery"||input.view==="escalation")filtered.sort((a,b)=>a.triage.rank-b.triage.rank||
+    (a.dueAt?.getTime()??Number.MAX_SAFE_INTEGER)-(b.dueAt?.getTime()??Number.MAX_SAFE_INTEGER)||a.eventId.localeCompare(b.eventId));
   const assigned=new Set(cases.rows.map(key));
   const unassigned=work.rows.filter(r=>!assigned.has(key({sourceKind:r.kind,sourceId:(r.comparisonId??r.jobId)!,ordinal:r.ordinal??0}))).length;
   const summary={scopedInvoices:local.candidateCount,issuedInvoices:local.rows.filter(r=>r.status==="ISSUED").length,
@@ -88,13 +121,16 @@ export async function financialControls(tx:Prisma.TransactionClient,context:Plat
     statementExceptionObservations:work.statementExceptions,activeCustomerExportExceptions:work.customerExportExceptions,
     unassignedExceptionObservations:unassigned,assignedCases:cases.total,openCases:cases.open,overdueCases:cases.overdue,ownerReassignment:cases.reassignmentRequired,
     pendingSimulations:pending.reduce((n,r)=>n+r.pendingCount,0),pendingRemediations:remediations.filter(r=>!r.decision).length,
+    escalationCases:all.filter(r=>r.triage.escalation).length,recoveryCases:all.filter(r=>r.triage.recovery).length,
+    overdueReviewCases:all.filter(r=>r.overdue&&(r.pendingSimulations>0||r.remediation&&!r.remediation.decision)).length,
+    urgentCases:all.filter(r=>r.state==="OPEN"&&r.priority==="URGENT").length,
     assignedCasesWithSimulations:all.filter(r=>r.latestSimulation).length,
     recordedAcknowledgedSimulations:all.filter(r=>r.latestSimulation?.decision==="ACKNOWLEDGE_SIMULATION").length,
     correctionHandoffFollowup:all.filter(r=>matches(r,"handoff")).length,
     recordedVerifiedRemediations:remediations.filter(r=>r.decision==="VERIFY_LOCAL_EVIDENCE").length,
     returnedOrWithdrawnRemediations:remediations.filter(r=>r.decision==="RETURN_FOR_FOLLOWUP"||r.decision==="WITHDRAW").length};
   const basis=[scope,summary,currency,local.rows.map(r=>[r.id,r.snapshotHash,r.latestReview?.id,r.reviewState]),work.rows.map(r=>[r.comparisonId,r.ordinal,r.jobId,r.reviewId,r.state,r.overdue]),
-    cases.rows.map(r=>[r.eventId,r.state,r.ownerEligible,r.overdue]),remediations,pending,latestSimulations];
+    cases.rows.map(r=>[r.eventId,r.state,r.ownerEligible,r.overdue]),remediations,pending,latestSimulations,all.map(r=>[r.eventId,r.triage])];
   return {connectionId:input.connectionId,customerAccountId:input.customerAccountId??null,asOf:local.asOf,summary,currency,evidenceDigest:evidenceHash(basis),
     total:filtered.length,page:input.page,pageSize:50,view:input.view,rows:input.format?filtered:filtered.slice((input.page-1)*50,input.page*50),
     providerVerified:false as const,ledgerMutation:false as const,executionEnabled:false as const};
@@ -108,8 +144,8 @@ export function financialControlsCsv(r:FinancialControls){
     ...r.currency.map(c=>[c.currency,c.invoices,c.invoiceCents,c.balanceCents,c.paymentCents,c.mappedPaymentCents,c.unmappedPaymentCents,c.creditCents,c.mappedCreditCents,
       c.unmappedCreditCents,c.flaggedInvoices,c.flaggedBalanceCents]),
     ["Customer","Customer code","Source kind","Source id","Ordinal","Case event","Tracking state","Owner identity","Owner eligible","Priority","Due UTC","Overdue",
-      "Pending simulations","Latest remediation packet","Recorded remediation decision","Decision UTC","Correction tracking","Latest simulation","Simulation strategy","Simulation decision","Simulation evidence SHA-256","Simulation currency","Recorded before cents","Hypothetical after cents","Hypothetical delta cents"],
+      "Pending simulations","Latest remediation packet","Recorded remediation decision","Decision UTC","Correction tracking","Latest simulation","Simulation strategy","Simulation decision","Simulation evidence SHA-256","Simulation currency","Recorded before cents","Hypothetical after cents","Hypothetical delta cents","Recovery / escalation flags","Suggested next action","Escalation required","Recovery follow-up required"],
     ...r.rows.map(c=>[c.customerAccountId,c.customerCode,c.sourceKind,c.sourceId,c.ordinal,c.eventId,c.state,c.ownerIdentityId,c.ownerEligible,c.priority,c.dueAt,c.overdue,
       c.pendingSimulations,c.remediation?.id,c.remediation?.decision??(c.remediation?"PENDING":null),c.remediation?.decisionAt,c.correctionState,c.latestSimulation?.id,c.latestSimulation?.strategy,c.latestSimulation?.decision,c.latestSimulation?.evidenceDigest,
-      c.latestSimulation?.currency,c.latestSimulation?.beforeCents,c.latestSimulation?.afterCents,c.latestSimulation?.deltaCents])];
+      c.latestSimulation?.currency,c.latestSimulation?.beforeCents,c.latestSimulation?.afterCents,c.latestSimulation?.deltaCents,c.triage.flags.join("; "),c.triage.recommendation,c.triage.escalation,c.triage.recovery])];
 }
