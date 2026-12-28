@@ -11,7 +11,16 @@ type SubscriptionView={
  contractedModules:Array<{key:string;name:string}>;
 };
 export async function getClientSubscription(request:NextRequest){
- return withClientBillingScope(request, "billing.read", readClientSubscription);
+ return withClientBillingScope(request, "billing.read", async (tx,scope)=>{
+  const snapshot=await readClientSubscription(tx,scope);
+  const [grant]=await tx.$queryRaw<{allowed:boolean}[]>`
+   SELECT EXISTS (SELECT 1 FROM "UserRole" ur JOIN "RolePermission" rp ON rp."roleId"=ur."roleId"
+     JOIN "Permission" p ON p."id"=rp."permissionId"
+     WHERE ur."organizationId"=${scope.organizationId}::uuid AND ur."userId"=${scope.userId}::uuid
+       AND ur."scopeType"='ORGANIZATION' AND ur."scopeId" IS NULL AND p."key"='administration.manage') AS allowed
+  `;
+  return {...snapshot,canManageOrganization:grant?.allowed===true};
+ });
 }
 
 export async function readClientSubscription(tx: Prisma.TransactionClient, scope: {
@@ -53,9 +62,10 @@ export async function readClientSubscription(tx: Prisma.TransactionClient, scope
  `;
  const {activeUsers,...licenseCounts}=counts[0];
  const activeSites=await tx.site.count({where:{organizationId:scope.organizationId,active:true}});
+ const activeDepartments=await tx.department.count({where:{organizationId:scope.organizationId,active:true}});
  const storage=await tx.fileObject.aggregate({where:{organizationId:scope.organizationId},_sum:{sizeBytes:true}});
  const recordedStorageBytes=(storage._sum.sizeBytes??0n).toString();
- const usage={recordedStorageBytes,storageCountBasis:"ALL_FILE_OBJECT_RECORDS",activeUsers,...licenseCounts,activeSites,siteCapacity:subscriptions.length===1?subscriptions[0].includedSites:null,userCountBasis:"ACTIVE_PENDING_LOCKED_ORGANIZATION_USERS"};
+ const usage={recordedStorageBytes,storageCountBasis:"ALL_FILE_OBJECT_RECORDS",activeUsers,...licenseCounts,activeSites,activeDepartments,siteCapacity:subscriptions.length===1?subscriptions[0].includedSites:null,userCountBasis:"ACTIVE_PENDING_LOCKED_ORGANIZATION_USERS"};
  const amendments=await tx.$queryRaw<Array<{id:string;currentAllowance:number;requestedAllowance:number;currentRecurringCents:number;revisedRecurringCents:number;currency:string;cadence:string;effectiveAt:Date;activatedAt:Date|null;cancelledAt:Date|null}>>`
  SELECT a."id",a."currentAllowance",a."requestedAllowance",a."currentRecurringCents",a."revisedRecurringCents",a."currency",a."cadence",a."effectiveAt",x."createdAt" AS "activatedAt",c."createdAt" AS "cancelledAt"
  FROM "SubscriptionSeatAmendment" a JOIN "Subscription" s ON s."id"=a."subscriptionId"

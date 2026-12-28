@@ -25,7 +25,7 @@ const snapshot = {
     renewalDate: new Date("2027-01-01T00:00:00Z"), renewalDateSource: "SUCCESSOR_CONTRACT",
     contractedModules: [{ key: "TRAINING", name: "Training" }],
   },
-  usage: { occupiedFullUsers: 11, occupiedLimitedUsers: 0, activeSites: 1, siteCapacity: null, recordedStorageBytes: "500", unclassifiedUsers: 2 },
+  usage: { occupiedFullUsers: 11, occupiedLimitedUsers: 0, activeSites: 1, activeDepartments: 3, siteCapacity: null, recordedStorageBytes: "500", unclassifiedUsers: 2 },
   effectiveModules: [{ key: "TRAINING", name: "Training", entitled: false, source: "OVERRIDE_DISABLE" }],
   amendments: [{
     effectiveAt: new Date("2027-02-01T00:00:00Z"), currentAllowance: 12, requestedAllowance: 15, currency: "USD",
@@ -58,6 +58,7 @@ describe("client subscription snapshot download", () => {
     const csv = await response.text();
     expect(csv).toContain('"Limited-user seats","0","0"');
     expect(csv).toContain('"Laboratory sites","1",""');
+    expect(csv).toContain('"Active laboratory departments","3",""');
     expect(csv).toContain('"TRAINING","Training","Yes","Disabled","OVERRIDE_DISABLE"');
     expect(csv).toContain('"Awaiting activation"');
   });

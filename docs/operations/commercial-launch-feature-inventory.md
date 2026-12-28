@@ -76,3 +76,17 @@ From a planned or in-progress management review, capture a module snapshot to re
 ### Accreditation source-record links
 
 Link an approved QA program or completed audit, PT event, validation project, management review, or Quality Event to an accreditation requirement. Record the reason the source supports the requirement. The source link is retained as an audited record and opens the original workspace. Both the requirement evidence grant and the source module grant are required to search or create a link. Viewers need both read grants to see an existing link. The inspection packet includes authorized source references and their recorded relevance. Existing file evidence requirements still apply to compliant internal assessments. Verify navigation and permission behavior with synthetic users in the release environment.
+
+### Customer readiness and organization setup handoff (development batch 26)
+
+The customer directory has a bounded and permission-scoped onboarding queue
+with next-action recommendations and direct navigation to existing governed
+setup operations. The client Billing Center shows aggregate laboratory setup
+counts and directs organization administrators to the exact site/department
+or user/access workspace. The Organization workspace has searchable current
+and historical site and department registers and reuses the selected site for
+department creation. The create commands serialize duplicate detection with
+organization-scoped creation, preserve historical records and audit new
+records only. The recommendations do not replace acceptance or activation
+requirements. See [Billing Center scope](../commercial-billing-client-center.md)
+for the details and limitations.

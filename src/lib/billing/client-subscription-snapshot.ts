@@ -29,6 +29,7 @@ export function formatClientSubscriptionSnapshot(snapshot: Snapshot) {
     ["Full-user seats", usage.occupiedFullUsers, subscription?.includedFullUsers ?? null],
     ["Limited-user seats", usage.occupiedLimitedUsers, subscription?.includedLimitedUsers ?? null],
     ["Laboratory sites", usage.activeSites, usage.siteCapacity],
+    ["Active laboratory departments", usage.activeDepartments, null],
     ["Recorded file storage (bytes)", usage.recordedStorageBytes, null],
     ["Contract storage allowance (GB)", null, subscription?.storageAllowanceGb ?? null],
     ["Unclassified users occupying full-user seats", usage.unclassifiedUsers],

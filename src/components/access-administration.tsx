@@ -44,7 +44,7 @@ function scopePayload(value: string) {
   return { scopeType, scopeId };
 }
 
-export function AccessAdministration() {
+export function AccessAdministration({initialSection="overview"}:{initialSection?:AdminSection}={}) {
   const [roleName, setRoleName] = useState(""), [rolePermissions, setRolePermissions] = useState<string[]>([]);
   const [rolePreset, setRolePreset] = useState("");
   const [assignmentUserId, setAssignmentUserId] = useState("");
@@ -53,8 +53,12 @@ export function AccessAdministration() {
   const [assignmentScope, setAssignmentScope] = useState("");
   const [showTemporaryPassword, setShowTemporaryPassword] = useState(false), [passwordMismatch, setPasswordMismatch] = useState(false);
   const [userSearch, setUserSearch] = useState("");
+  const [structureSearch,setStructureSearch]=useState(""),[structureSite,setStructureSite]=useState(""),[structureStatus,setStructureStatus]=useState("ACTIVE");
+  const [departmentSite,setDepartmentSite]=useState("");
+  const departmentName=useRef<HTMLInputElement>(null);
+  const siteName=useRef<HTMLInputElement>(null);
   const [pendingOperation, setPendingOperation] = useState<string | null>(null), [actionFeedback, setActionFeedback] = useState<{ kind: "success" | "error"; message: string } | null>(null);
-  const [data, setData] = useState<AdminData | null>(null), [error, setError] = useState(""), [notice, setNotice] = useState(""), [section, setSection] = useState<AdminSection>("overview"), [platformAccess, setPlatformAccess] = useState(false);
+  const [data, setData] = useState<AdminData | null>(null), [error, setError] = useState(""), [notice, setNotice] = useState(""), [section, setSection] = useState<AdminSection>(initialSection), [platformAccess, setPlatformAccess] = useState(false);
   async function load() { const response = await fetch("/api/admin"); const body = await response.json().catch(() => null); if (response.ok) setData(body.data); else setError(body?.error ?? "Administration could not be loaded."); }
   useEffect(() => { let active = true; fetch("/api/admin").then(async (response) => ({ response, body: await response.json().catch(() => null) })).then(({ response, body }) => { if (!active) return; if (response.ok) setData(body.data); else setError(body?.error ?? "Administration could not be loaded."); }); return () => { active = false; }; }, []);
   useEffect(() => { let active = true; fetch("/api/platform/me", { cache: "no-store" }).then((response) => { if (active) setPlatformAccess(response.ok); }).catch(() => { if (active) setPlatformAccess(false); }); return () => { active = false; }; }, []);
@@ -81,6 +85,8 @@ export function AccessAdministration() {
         setRoleName("");
         setRolePermissions([]);
       }
+      if(operation==="CREATE_DEPARTMENT"&&departmentName.current)departmentName.current.value="";
+      if(operation==="CREATE_SITE"&&siteName.current)siteName.current.value="";
       const label = operation.replaceAll("_", " ").toLowerCase();
       const message = operation === "CREATE_ROLE"
         ? "Role created. Choose a user in Assign role to grant access."
@@ -144,6 +150,13 @@ export function AccessAdministration() {
   const siteCapacityUnavailable = siteAllowance?.status === "UNAVAILABLE";
   const showSiteAllowance = siteAllowance?.status === "LIMITED" || siteCapacityUnavailable;
   const departments = data.departments;
+  const structureTerm=structureSearch.trim().toLowerCase();
+  const matchesStatus=(active:boolean)=>structureStatus==="ALL"||active===(structureStatus==="ACTIVE");
+  const visibleSites=sites.filter(site=>matchesStatus(site.active)&&(!structureSite||structureSite===site.id)&&
+    (site.name.toLowerCase().includes(structureTerm)||departments.some(d=>d.siteId===site.id&&d.name.toLowerCase().includes(structureTerm))));
+  const visibleDepartments=departments.filter(department=>matchesStatus(department.active)&&
+    (!structureSite||structureSite==="ORGANIZATION"&&department.siteId===null||department.siteId===structureSite)&&
+    `${department.name} ${sites.find(site=>site.id===department.siteId)?.name??"Organization-wide"}`.toLowerCase().includes(structureTerm));
   function scopeLabel(assignment: RoleAssignment) {
     if (assignment.scopeType === "ORGANIZATION") return "Entire organization";
     if (assignment.scopeType === "SITE") return `Site · ${sites.find((site) => site.id === assignment.scopeId)?.name ?? "Unknown site"}`;
@@ -173,12 +186,25 @@ export function AccessAdministration() {
               <button type="button" className="secondary-button" onClick={() => void load().catch(() => setError("Site allowance could not be refreshed."))}>Refresh site allowance</button>
             </>}
           </div>}
-          <label>Name<input name="name" required /></label>
+          <label>Name<input ref={siteName} name="name" required maxLength={120}/></label>
           <button type="submit" className="primary-button" aria-describedby={showSiteAllowance ? "site-capacity" : undefined}
             disabled={pendingOperation !== null || siteLimitReached || siteCapacityUnavailable}>Create site</button>
         </form>
-        <form className="template-form" onSubmit={form("CREATE_DEPARTMENT", (f) => ({ name: String(f.get("name")), siteId: String(f.get("siteId")) || null }))}><strong>Add department</strong><label>Name<input name="name" required /></label><label>Site<select name="siteId"><option value="">Organization-wide</option>{data.sites.map((site) => <option value={site.id} key={site.id}>{site.name}</option>)}</select></label><button type="submit" className="primary-button" disabled={pendingOperation !== null}>Create department</button></form>
-      </div></div>}
+        <form className="template-form" onSubmit={form("CREATE_DEPARTMENT", (f) => ({ name: String(f.get("name")), siteId: String(f.get("siteId")) || null }))}><strong>Add department</strong><label>Name<input ref={departmentName} name="name" required maxLength={120}/></label><label>Site<select name="siteId" value={departmentSite} onChange={e=>setDepartmentSite(e.target.value)}><option value="">Organization-wide</option>{data.sites.filter(site=>site.active).map((site) => <option value={site.id} key={site.id}>{site.name}</option>)}</select></label><button type="submit" className="primary-button" disabled={pendingOperation !== null}>Create department</button></form>
+      </div>
+      <section className="detail-section" aria-label="Site and department register">
+        <h3>Sites and departments</h3>
+        <div className="admin-form"><label>Search structure<input type="search" value={structureSearch} onChange={e=>setStructureSearch(e.target.value)} placeholder="Site or department name"/></label>
+          <label>Site<select value={structureSite} onChange={e=>setStructureSite(e.target.value)}><option value="">All sites</option><option value="ORGANIZATION">Organization-wide departments</option>{sites.map(site=><option key={site.id} value={site.id}>{site.name}</option>)}</select></label>
+          <label>Status<select value={structureStatus} onChange={e=>setStructureStatus(e.target.value)}><option value="ACTIVE">Active</option><option value="INACTIVE">Inactive</option><option value="ALL">All</option></select></label></div>
+        <p>{activeSiteCount} active sites · {departments.filter(d=>d.active).length} active departments</p>
+        <div className="table-wrap"><table><caption>Sites</caption><thead><tr><th>Site</th><th>Status</th><th>Active departments</th><th>Action</th></tr></thead><tbody>
+          {visibleSites.map(site=><tr key={site.id}><td>{site.name}</td><td>{site.active?"Active":"Inactive"}</td><td>{departments.filter(d=>d.active&&d.siteId===site.id).length}</td><td>{site.active&&<button type="button" disabled={pendingOperation!==null} onClick={()=>{setDepartmentSite(site.id);departmentName.current?.focus();}}>Add department here</button>}</td></tr>)}
+          {!visibleSites.length&&<tr><td colSpan={4}>No matching sites.</td></tr>}</tbody></table></div>
+        <div className="table-wrap"><table><caption>Departments</caption><thead><tr><th>Department</th><th>Site</th><th>Status</th></tr></thead><tbody>
+          {visibleDepartments.map(department=><tr key={department.id}><td>{department.name}</td><td>{department.siteId?sites.find(site=>site.id===department.siteId)?.name??"Unavailable":"Organization-wide"}</td><td>{department.active?"Active":"Inactive"}</td></tr>)}
+          {!visibleDepartments.length&&<tr><td colSpan={3}>No matching departments.</td></tr>}</tbody></table></div>
+      </section></div>}
 
       {section === "access" && <div className="admin-section-stack"><div className="section-heading"><h3>Users &amp; access</h3><p>Create accounts, define least-privilege roles, and assign scoped access.</p></div><div className="template-layout">
         <form method="post" className="template-form" onSubmit={(event) => {

@@ -38,7 +38,7 @@ import { canOpenClientBilling } from "@/lib/billing/client-authorization";
 
 export const dynamic = "force-dynamic";
 
-export default async function HomePage({ searchParams }: { searchParams: Promise<Partial<Record<"qualityEvent" | "managementReview" | "managementReviewInput" | "managementReviewAction" | "reviewFollowUps" | "audit" | "validationProject" | "ptEvent", string | string[]>>> }) {
+export default async function HomePage({ searchParams }: { searchParams: Promise<Partial<Record<"administration" | "qualityEvent" | "managementReview" | "managementReviewInput" | "managementReviewAction" | "reviewFollowUps" | "audit" | "validationProject" | "ptEvent", string | string[]>>> }) {
   const token = (await cookies()).get("qms_session")?.value;
   if (!token) redirect("/login");
   const session = await db.session.findUnique({
@@ -110,7 +110,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   ` : [];
   const accreditationReadPermissions = ["audit.read", "accreditation.read", "requirement_evidence.read"];
   const workspaceGrants = session.scope === "LABORATORY" &&
-    (permissionKeys.includes("lab_test.read") || permissionKeys.includes("management_review.read") ||
+    (permissionKeys.includes("administration.manage") || permissionKeys.includes("lab_test.read") || permissionKeys.includes("management_review.read") ||
       accreditationReadPermissions.some(permission => permissionKeys.includes(permission)))
     ? await db.$queryRaw<{ key: string }[]>`
       SELECT DISTINCT p.key FROM "UserRole" ur
@@ -118,7 +118,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
       JOIN "Permission" p ON p.id = rp."permissionId"
       WHERE ur."userId" = ${session.userId}::uuid AND ur."organizationId" = ${session.organizationId}::uuid
         AND ur."scopeType" = 'ORGANIZATION' AND ur."scopeId" IS NULL
-        AND p.key IN ('lab_test.read', 'lab_test.manage', 'management_review.read', 'audit.read', 'accreditation.read', 'requirement_evidence.read')
+        AND p.key IN ('administration.manage','lab_test.read', 'lab_test.manage', 'management_review.read', 'audit.read', 'accreditation.read', 'requirement_evidence.read')
     `
     : [];
   const canReadLabTests = laboratoryEntitled && workspaceGrants.some(grant => grant.key === "lab_test.read");
@@ -180,6 +180,8 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
 
   const destination = await searchParams;
   const linkedId = (value: string | string[] | undefined) => z.uuid().safeParse(value).data?.toLowerCase();
+  const initialAdministration = workspaceGrants.some(grant=>grant.key==="administration.manage") &&
+    (destination.administration==="organization"||destination.administration==="access") ? destination.administration : undefined;
   const linkedEvent = linkedId(destination.qualityEvent);
   const linkedReview = canReadManagementReviews ? linkedId(destination.managementReview) : undefined;
   const linkedReviewInput = linkedReview ? linkedId(destination.managementReviewInput) : undefined;
@@ -351,6 +353,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
       {securityNavigation}
       <DocumentControlDashboard
         developmentPreview={developmentPreview}
+        initialAdministration={initialAdministration}
         canOpenBilling={canOpenBilling}
         canOpenQa={qaGrants.length === 1}
         canReadManagementReviews={canReadManagementReviews}

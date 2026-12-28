@@ -287,8 +287,9 @@ export function DocumentControlDashboard({
   canReadManagementReviews = false,
   canOpenBilling = false,
   canOpenQa = false,
+  initialAdministration,
 }: Readonly<{ developmentPreview?: boolean; trainingHome?: boolean; operationalWorkspaces?: ReactNode; personalActions?: ReactNode;
-  canReadManagementReviews?: boolean; canOpenBilling?: boolean; canOpenQa?: boolean }>) {
+  canReadManagementReviews?: boolean; canOpenBilling?: boolean; canOpenQa?: boolean;initialAdministration?:"organization"|"access" }>) {
   const router = useRouter();
   const [documents, setDocuments] = useState(initialDocuments),
     [documentTypes, setDocumentTypes] = useState<DocumentTypeOption[]>([]),
@@ -303,7 +304,7 @@ export function DocumentControlDashboard({
     [submitting, setSubmitting] = useState(false),
     [mobileNav, setMobileNav] = useState(false),
     [notice, setNotice] = useState(""),
-    [view, setView] = useState<View>("Documents"),
+    [view, setView] = useState<View>(initialAdministration?"Administration":"Documents"),
     [live, setLive] = useState<LiveData | null>(null),
     [inboxOpen, setInboxOpen] = useState(false),
     [loading, setLoading] = useState(true),
@@ -1408,7 +1409,7 @@ export function DocumentControlDashboard({
           />
           {view === "Administration" && (
             <div className="admin-stack">
-            {live?.capabilities.canManageAccess && <AccessAdministration />}
+            {live?.capabilities.canManageAccess && <AccessAdministration initialSection={initialAdministration} />}
             {live?.capabilities.canManageReviews && (
               <section className="panel documents-panel">
                 <div className="panel-header">

@@ -1,4 +1,5 @@
 import { Prisma } from "@prisma/client";
+import { buildOnboardingQueue,type OnboardingQueue,type OnboardingQueueFilter } from "./customer-onboarding-readiness";
 import { countOccupiedSeats } from "../billing/occupied-seats";
 import { db } from "../db";
 import {
@@ -40,11 +41,14 @@ export interface CustomerOnboardingProgress {
   laboratoryActive: boolean | null;
   contractDateRecorded: boolean;
   administratorEnrollment: "PENDING" | "EXPIRED" | "COMPLETED" | "REVOKED" | null;
+  activationAdministratorReady: boolean | null;
   laboratorySignInRecorded: boolean;
   activeSites: number;
   activeDepartments: number;
   subscription: "ACTIVE" | "PENDING" | "SUSPENDED" | "CONFLICT" | "NONE" | null;
   fullUserCapacity: { occupied: number; allowance: number | null } | null;
+  limitedUserCapacity: { occupied: number; allowance: number | null } | null;
+  siteCapacity: { occupied: number; allowance: number | null } | null;
   billingContactsRecorded: boolean | null;
 }
 
@@ -140,65 +144,23 @@ export class CustomerAccountService {
   }
 
   async getOnboardingProgress(context: PlatformAuthorizationContext, customerAccountId: string): Promise<CustomerOnboardingProgress> {
-    requirePlatformAuthorization(context, { permission: "platform.organization.read" });
-    const canReadSubscriptions = evaluatePlatformAuthorization(context, { permission: "platform.subscription.read" }).allowed;
-    const [progress] = await db.$queryRaw<CustomerOnboardingProgress[]>`
-      SELECT ca."status"::text AS "customerStatus", o."active" AS "laboratoryActive",
-        (ca."contractAt" IS NOT NULL) AS "contractDateRecorded",
-        enrollment.status AS "administratorEnrollment",
-        EXISTS (
-          SELECT 1 FROM "User" u WHERE u."organizationId" = o."id" AND u."lastLoginAt" IS NOT NULL
-        ) AS "laboratorySignInRecorded",
-        (SELECT COUNT(*)::int FROM "Site" WHERE "organizationId" = o."id" AND "active") AS "activeSites",
-        (SELECT COUNT(*)::int FROM "Department" WHERE "organizationId" = o."id" AND "active") AS "activeDepartments",
-        CASE WHEN ${canReadSubscriptions} THEN
-          CASE WHEN current_contracts."activeCount" > 1 THEN 'CONFLICT'
-          WHEN current_contracts."activeCount" = 1 THEN 'ACTIVE'
-          WHEN current_contracts."suspendedCount" > 0 THEN 'SUSPENDED'
-          WHEN EXISTS (
-            SELECT 1 FROM "Subscription" s WHERE s."customerAccountId" = ca."id"
-              AND (s."status" = 'PENDING' OR (s."status" = 'ACTIVE' AND s."startsAt" > CURRENT_TIMESTAMP))
-              AND (s."endsAt" IS NULL OR s."endsAt" > CURRENT_TIMESTAMP)
-          ) THEN 'PENDING'
-          ELSE 'NONE' END
-        END AS subscription,
-        CASE WHEN ${canReadSubscriptions} AND current_contracts."activeCount" = 1 AND o."id" IS NOT NULL THEN
-          jsonb_build_object('allowance', current_contracts."fullUserAllowance", 'occupied', (
-            SELECT COUNT(*)::int FROM "User" u
-            WHERE u."organizationId" = o."id" AND u."status" IN ('ACTIVE','PENDING','LOCKED')
-              AND COALESCE(u."commercialLicenseClass", 'FULL') = 'FULL'
-          ))
-        END AS "fullUserCapacity",
-        CASE WHEN ${canReadSubscriptions} THEN EXISTS (
-          SELECT 1 FROM "ClientBillingContacts" c WHERE c."customerAccountId" = ca."id"
-            AND jsonb_array_length(c."contacts") > 0
-        ) END AS "billingContactsRecorded"
-      FROM "CustomerAccount" ca
-      LEFT JOIN "Organization" o ON o."id" = ca."organizationId"
-      LEFT JOIN LATERAL (
-        SELECT COUNT(*) FILTER (WHERE s."status" = 'ACTIVE') AS "activeCount",
-          COUNT(*) FILTER (WHERE s."status" = 'SUSPENDED') AS "suspendedCount",
-          MIN(COALESCE(s."contractIncludedFullUsers", pv."includedFullUsers"))
-            FILTER (WHERE s."status" = 'ACTIVE') AS "fullUserAllowance"
-        FROM "Subscription" s JOIN "PlanVersion" pv ON pv."id" = s."planVersionId"
-        WHERE ${canReadSubscriptions} AND s."customerAccountId" = ca."id"
-          AND s."status" IN ('ACTIVE','SUSPENDED') AND s."startsAt" <= CURRENT_TIMESTAMP
-          AND (s."endsAt" IS NULL OR s."endsAt" > CURRENT_TIMESTAMP)
-      ) current_contracts ON true
-      LEFT JOIN LATERAL (
-        SELECT CASE WHEN e."consumedAt" IS NOT NULL THEN 'COMPLETED'
-          WHEN e."revokedAt" IS NOT NULL THEN 'REVOKED'
-          WHEN e."expiresAt" <= CURRENT_TIMESTAMP THEN 'EXPIRED'
-          ELSE 'PENDING' END AS status
-        FROM "AdministratorEnrollment" e
-        WHERE e."customerAccountId" = ca."id" AND e."organizationId" = o."id"
-        ORDER BY e."issuedAt" DESC, e."id" DESC
-        LIMIT 1
-      ) enrollment ON TRUE
-      WHERE ca."id" = ${customerAccountId}::uuid
+    const [row] = await readOnboardingRows(context, Prisma.sql`ca."id" = ${customerAccountId}::uuid`, 1);
+    if (!row) throw new CustomerAccountNotFoundError();
+    return omitOnboardingIdentity(row);
+  }
+
+  async getOnboardingQueue(context: PlatformAuthorizationContext, filter: OnboardingQueueFilter): Promise<OnboardingQueue> {
+    const where = Prisma.sql`
+      ca."status" IN ('PROSPECT','ONBOARDING','ACTIVE')
+      AND (${filter.status} = 'ALL' OR ca."status"::text = ${filter.status})
+      AND (${filter.search} = '' OR POSITION(LOWER(${filter.search}) IN LOWER(ca."displayName")) > 0
+        OR POSITION(LOWER(${filter.search}) IN LOWER(ca."accountCode")) > 0
+        OR POSITION(LOWER(${filter.search}) IN LOWER(ca."legalName")) > 0)
     `;
-    if (!progress) throw new CustomerAccountNotFoundError();
-    return progress;
+    const rows = await readOnboardingRows(context, where, 1001);
+    if (rows.length > 1000) throw new CustomerAccountValidationError("Narrow the customer search or status to at most 1,000 accounts.");
+    return buildOnboardingQueue(rows.map(row=>({id:row.id,accountCode:row.accountCode,displayName:row.displayName,lockVersion:row.lockVersion,
+      progress:omitOnboardingIdentity(row)})), filter, (rows[0]?.observedAt??new Date()).toISOString());
   }
 
   async create(
@@ -455,18 +417,24 @@ export class CustomerAccountService {
   }
 }
 
-async function activateEnrolledLaboratory(
-  tx: Prisma.TransactionClient,
-  customerAccountId: string,
-  organizationId: string,
-): Promise<void> {
-  const [administrator] = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+type OnboardingRow = CustomerOnboardingProgress & { id:string; accountCode:string; displayName:string; lockVersion:number; observedAt:Date };
+function omitOnboardingIdentity(row:OnboardingRow): CustomerOnboardingProgress {
+  return {
+    customerStatus:row.customerStatus,laboratoryActive:row.laboratoryActive,contractDateRecorded:row.contractDateRecorded,
+    administratorEnrollment:row.administratorEnrollment,activationAdministratorReady:row.activationAdministratorReady,
+    laboratorySignInRecorded:row.laboratorySignInRecorded,activeSites:row.activeSites,activeDepartments:row.activeDepartments,
+    subscription:row.subscription,fullUserCapacity:row.fullUserCapacity,limitedUserCapacity:row.limitedUserCapacity,
+    siteCapacity:row.siteCapacity,billingContactsRecorded:row.billingContactsRecorded,
+  };
+}
+function eligibleEnrolledAdministratorSql(accountId:Prisma.Sql, organizationId:Prisma.Sql) {
+  return Prisma.sql`
     SELECT u."id" FROM "AdministratorEnrollment" e
     JOIN "User" u ON u."organizationId" = e."organizationId" AND u."email" = e."email"
     JOIN "Credential" c ON c."organizationId" = u."organizationId" AND c."userId" = u."id"
     JOIN "UserRole" ur ON ur."organizationId" = u."organizationId" AND ur."userId" = u."id"
     JOIN "Role" r ON r."organizationId" = ur."organizationId" AND r."id" = ur."roleId"
-    WHERE e."customerAccountId" = ${customerAccountId}::uuid AND e."organizationId" = ${organizationId}::uuid
+    WHERE e."customerAccountId" = ${accountId} AND e."organizationId" = ${organizationId}
       AND e."consumedAt" IS NOT NULL AND e."revokedAt" IS NULL
       AND u."status" = 'ACTIVE' AND c."disabledAt" IS NULL
       AND ur."scopeType" = 'ORGANIZATION' AND ur."scopeId" IS NULL
@@ -475,6 +443,95 @@ async function activateEnrolledLaboratory(
         SELECT 1 FROM "RolePermission" rp JOIN "Permission" p ON p."id" = rp."permissionId"
         WHERE rp."roleId" = r."id" AND p."key" = 'administration.manage'
       )
+  `;
+}
+async function readOnboardingRows(context:PlatformAuthorizationContext,where:Prisma.Sql,limit:number):Promise<OnboardingRow[]> {
+  requirePlatformAuthorization(context, { permission: "platform.organization.read" });
+  const canReadSubscriptions = evaluatePlatformAuthorization(context, { permission: "platform.subscription.read" }).allowed;
+  return db.$queryRaw<OnboardingRow[]>`
+      WITH candidates AS MATERIALIZED (
+        SELECT ca.* FROM "CustomerAccount" ca WHERE ${where}
+        ORDER BY ca."displayName", ca."id" LIMIT ${limit}
+      )
+      SELECT ca."id", ca."accountCode", ca."displayName", ca."lockVersion", CURRENT_TIMESTAMP AS "observedAt", ca."status"::text AS "customerStatus", o."active" AS "laboratoryActive",
+        (ca."contractAt" IS NOT NULL) AS "contractDateRecorded",
+        enrollment.status AS "administratorEnrollment",
+        CASE WHEN o."id" IS NOT NULL AND NOT o."active" THEN EXISTS (
+          ${eligibleEnrolledAdministratorSql(Prisma.sql`ca."id"`, Prisma.sql`o."id"`)}
+        ) END AS "activationAdministratorReady",
+        EXISTS (
+          SELECT 1 FROM "User" u WHERE u."organizationId" = o."id" AND u."lastLoginAt" IS NOT NULL
+        ) AS "laboratorySignInRecorded",
+        (SELECT COUNT(*)::int FROM "Site" WHERE "organizationId" = o."id" AND "active") AS "activeSites",
+        (SELECT COUNT(*)::int FROM "Department" WHERE "organizationId" = o."id" AND "active") AS "activeDepartments",
+        CASE WHEN ${canReadSubscriptions} THEN
+          CASE WHEN current_contracts."activeCount" + current_contracts."suspendedCount" > 1 THEN 'CONFLICT'
+          WHEN current_contracts."activeCount" = 1 THEN 'ACTIVE'
+          WHEN current_contracts."suspendedCount" > 0 THEN 'SUSPENDED'
+          WHEN EXISTS (
+            SELECT 1 FROM "Subscription" s WHERE s."customerAccountId" = ca."id"
+              AND (s."status" = 'PENDING' OR (s."status" = 'ACTIVE' AND s."startsAt" > CURRENT_TIMESTAMP))
+              AND (s."endsAt" IS NULL OR s."endsAt" > CURRENT_TIMESTAMP)
+          ) THEN 'PENDING'
+          ELSE 'NONE' END
+        END AS subscription,
+        CASE WHEN ${canReadSubscriptions} AND current_contracts."activeCount" = 1 AND current_contracts."suspendedCount" = 0 AND o."id" IS NOT NULL THEN
+          jsonb_build_object('allowance', current_contracts."fullUserAllowance", 'occupied', (
+            SELECT COUNT(*)::int FROM "User" u
+            WHERE u."organizationId" = o."id" AND u."status" IN ('ACTIVE','PENDING','LOCKED')
+              AND COALESCE(u."commercialLicenseClass", 'FULL') = 'FULL'
+          ))
+        END AS "fullUserCapacity",
+        CASE WHEN ${canReadSubscriptions} AND current_contracts."activeCount" = 1 AND current_contracts."suspendedCount" = 0 AND o."id" IS NOT NULL THEN
+          jsonb_build_object('allowance', current_contracts."limitedUserAllowance", 'occupied', (
+            SELECT COUNT(*)::int FROM "User" u WHERE u."organizationId" = o."id"
+              AND u."status" IN ('ACTIVE','PENDING','LOCKED') AND COALESCE(u."commercialLicenseClass", 'FULL') = 'LIMITED'
+          ))
+        END AS "limitedUserCapacity",
+        CASE WHEN ${canReadSubscriptions} AND current_contracts."activeCount" = 1 AND current_contracts."suspendedCount" = 0 AND o."id" IS NOT NULL THEN
+          jsonb_build_object('allowance', current_contracts."siteAllowance", 'occupied', (
+            SELECT COUNT(*)::int FROM "Site" WHERE "organizationId" = o."id" AND "active"
+          ))
+        END AS "siteCapacity",
+        CASE WHEN ${canReadSubscriptions} THEN EXISTS (
+          SELECT 1 FROM "ClientBillingContacts" c WHERE c."customerAccountId" = ca."id"
+            AND jsonb_array_length(c."contacts") > 0
+        ) END AS "billingContactsRecorded"
+      FROM candidates ca
+      LEFT JOIN "Organization" o ON o."id" = ca."organizationId"
+      LEFT JOIN LATERAL (
+        SELECT COUNT(*) FILTER (WHERE s."status" = 'ACTIVE') AS "activeCount",
+          COUNT(*) FILTER (WHERE s."status" = 'SUSPENDED') AS "suspendedCount",
+          MIN(COALESCE(s."contractIncludedFullUsers", pv."includedFullUsers"))
+            FILTER (WHERE s."status" = 'ACTIVE') AS "fullUserAllowance",
+          MIN(s."contractIncludedLimitedUsers") FILTER (WHERE s."status" = 'ACTIVE') AS "limitedUserAllowance",
+          MIN(s."contractIncludedSites") FILTER (WHERE s."status" = 'ACTIVE') AS "siteAllowance"
+        FROM "Subscription" s JOIN "PlanVersion" pv ON pv."id" = s."planVersionId"
+        WHERE ${canReadSubscriptions} AND s."customerAccountId" = ca."id"
+          AND s."status" IN ('ACTIVE','SUSPENDED') AND s."startsAt" <= CURRENT_TIMESTAMP
+          AND (s."endsAt" IS NULL OR s."endsAt" > CURRENT_TIMESTAMP)
+      ) current_contracts ON true
+      LEFT JOIN LATERAL (
+        SELECT CASE WHEN e."consumedAt" IS NOT NULL THEN 'COMPLETED'
+          WHEN e."revokedAt" IS NOT NULL THEN 'REVOKED'
+          WHEN e."expiresAt" <= CURRENT_TIMESTAMP THEN 'EXPIRED'
+          ELSE 'PENDING' END AS status
+        FROM "AdministratorEnrollment" e
+        WHERE e."customerAccountId" = ca."id" AND e."organizationId" = o."id"
+        ORDER BY e."issuedAt" DESC, e."id" DESC
+        LIMIT 1
+      ) enrollment ON TRUE
+      ORDER BY ca."displayName", ca."id"
+    `;
+}
+
+async function activateEnrolledLaboratory(
+  tx: Prisma.TransactionClient,
+  customerAccountId: string,
+  organizationId: string,
+): Promise<void> {
+  const [administrator] = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+    ${eligibleEnrolledAdministratorSql(Prisma.sql`${customerAccountId}::uuid`,Prisma.sql`${organizationId}::uuid`)}
     LIMIT 1 FOR UPDATE OF u, c, ur
   `);
   if (!administrator) {

@@ -48,9 +48,19 @@ export async function POST(request: NextRequest) {
         await tx.organization.update({ where: { id: context.organizationId }, data: { displayName: input.displayName } }); metadata = { ...metadata, displayName: input.displayName };
       } else if (input.operation === "CREATE_SITE") {
         await requireSiteCapacity(tx, context.organizationId);
+        const [duplicateSite]=await tx.$queryRaw<{id:string}[]>`SELECT "id" FROM "Site"
+          WHERE "organizationId"=${context.organizationId}::uuid AND LOWER("name")=LOWER(${input.name}) LIMIT 1`;
+        if(duplicateSite)throw new Error("Site already exists");
         const row = await tx.site.create({ data: { organizationId: context.organizationId, name: input.name } }); entityType = "Site"; entityId = row.id; metadata = { ...metadata, name: row.name };
       } else if (input.operation === "CREATE_DEPARTMENT") {
-        if (input.siteId && !await tx.site.findFirst({ where: { id: input.siteId, organizationId: context.organizationId } })) throw new Error("Access denied");
+        // Serialize against other structure creation and preserve exact site scope.
+        const [organization]=await tx.$queryRaw<{id:string}[]>`SELECT "id" FROM "Organization" WHERE "id"=${context.organizationId}::uuid AND "active" FOR UPDATE`;
+        if(!organization)throw new Error("Access denied");
+        if (input.siteId && !await tx.site.findFirst({ where: { id: input.siteId, organizationId: context.organizationId, active:true } })) throw new Error("Access denied");
+        const [duplicateDepartment]=await tx.$queryRaw<{id:string}[]>`SELECT "id" FROM "Department"
+          WHERE "organizationId"=${context.organizationId}::uuid AND "siteId" IS NOT DISTINCT FROM ${input.siteId}::uuid
+            AND LOWER("name")=LOWER(${input.name}) LIMIT 1`;
+        if(duplicateDepartment)throw new Error("Department already exists");
         const row = await tx.department.create({ data: { organizationId: context.organizationId, name: input.name, siteId: input.siteId } }); entityType = "Department"; entityId = row.id; metadata = { ...metadata, name: row.name };
       } else if (input.operation === "CREATE_USER") {
         // Serialize seat-consuming account creation for this tenant.
@@ -170,6 +180,7 @@ export async function POST(request: NextRequest) {
       const details = error.issues.map((issue) => ({ field: issue.path.join("."), message: issue.message }));
       return NextResponse.json({ error: "Invalid administration request", details }, { status: 400 });
     }
+    if (error instanceof Error && ["Site already exists","Department already exists"].includes(error.message)) return NextResponse.json({error:error.message+". Review the existing organization structure."},{status:409});
     if (error instanceof Error && error.message === "Document type already exists") return NextResponse.json({ error: "A document type with that code or name already exists." }, { status: 409 });
     if (error instanceof Error && error.message === "Organization-wide role scope required") return NextResponse.json({ error: "This role requires organization-wide scope." }, { status: 409 });
     if (error instanceof Error && error.message === "Invalid role scope") return NextResponse.json({ error: "The selected role scope is invalid or inactive." }, { status: 409 });

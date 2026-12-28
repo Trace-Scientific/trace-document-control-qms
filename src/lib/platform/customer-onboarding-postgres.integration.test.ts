@@ -27,6 +27,9 @@ import { POST as startMfaEnrollment } from "@/app/api/auth/mfa/enroll/start/rout
 import { POST as confirmMfaEnrollment } from "@/app/api/auth/mfa/enroll/confirm/route";
 import { POST as verifyMfa } from "@/app/api/auth/mfa/verify/route";
 import { POST as createCustomer } from "@/app/api/platform/customers/route";
+import { GET as getOnboardingQueue } from "@/app/api/platform/customers/onboarding-queue/route";
+import { CustomerAccountService } from "./customer-accounts";
+import type { OnboardingQueue } from "./customer-onboarding-readiness";
 import { GET as getOnboarding } from "@/app/api/platform/customers/[customerAccountId]/onboarding/route";
 import { POST as provision } from "@/app/api/platform/customers/[customerAccountId]/provision-organization/route";
 import { POST as changeStatus } from "@/app/api/platform/customers/[customerAccountId]/status/route";
@@ -164,6 +167,11 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
       customerStatus: "PROSPECT", laboratoryActive: null, administratorEnrollment: null,
       subscription: "NONE", laboratorySignInRecorded: false, billingContactsRecorded: false,
     });
+    const queuePath="/api/platform/customers/onboarding-queue?search="+encodeURIComponent(suffix);
+    expect((await getOnboardingQueue(request(queuePath,laboratorySession))).status).toBe(401);
+    expect((await getOnboardingQueue(request(queuePath+"&page=0",session))).status).toBe(422);
+    const queue=()=>getOnboardingQueue(request(queuePath+"&step=ALL",session)).then(response=>dataFrom<OnboardingQueue>(response,200));
+    expect(await queue()).toMatchObject({matched:1,total:1,counts:{CONTRACT:1},rows:[{id:customer.id,lockVersion:0,step:"CONTRACT",progress:{laboratoryActive:null}}]});
     const onboarding = await dataFrom<Customer>(await changeStatus(request(`${path}/status`, session, {
       toStatus: "ONBOARDING", expectedLockVersion: customer.lockVersion, reason,
     }), params), 200);
@@ -193,6 +201,10 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
     });
 
     const context = await authenticatePlatformRequest(platformRequest);
+    const restricted=await new CustomerAccountService().getOnboardingQueue(
+      {...context,grants:["platform.organization.read"]},{search:suffix,status:"ALL",step:"ALL",page:1});
+    expect(restricted.rows).toMatchObject([{id:customer.id,progress:{subscription:null,fullUserCapacity:null,limitedUserCapacity:null,siteCapacity:null,billingContactsRecorded:null}}]);
+    await expect(new CustomerAccountService().getOnboardingQueue({...context,grants:[]},{search:suffix,status:"ALL",step:"ALL",page:1})).rejects.toThrow("Platform access denied");
     const catalog = new SubscriptionCatalogService();
     const product = await catalog.createProduct(context, { code: prospect.accountCode, name: "Synthetic product", reason });
     const plan = await catalog.createPlan(context, { productId: product.id, code: prospect.accountCode, name: "Synthetic plan", reason });
@@ -228,9 +240,11 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
     });
     expect(await onboardingProgress()).toMatchObject({
       customerStatus: "ONBOARDING", laboratoryActive: false, administratorEnrollment: "PENDING",
-      subscription: "PENDING", laboratorySignInRecorded: false,
+      subscription: "PENDING", laboratorySignInRecorded: false, activationAdministratorReady:false,
     });
     expect(await redeemAdministratorEnrollment(invitation.token, administratorPassword)).toBe(true);
+    expect(await onboardingProgress()).toMatchObject({administratorEnrollment:"COMPLETED",activationAdministratorReady:true});
+    expect((await queue()).rows[0].progress.activationAdministratorReady).toBe(true);
     const administratorLogin = {
       organizationCode: linkedOrganization.loginCode, email: administratorEmail, password: administratorPassword,
     };
@@ -369,7 +383,12 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
     expect((await clientBilling(request("/api/billing/subscription", delegateSession))).status).toBe(403);
     expect((await billingPaymentSettings(request("/api/billing/payment", delegateSession))).status).toBe(403);
     await assignRole(billingViewer);
-    expect((await clientBilling(request("/api/billing/subscription", delegateSession))).status).toBe(200);
+    expect(await dataFrom(await clientBilling(request("/api/billing/subscription", delegateSession)),200))
+      .toMatchObject({canManageOrganization:false,usage:{activeSites:1,activeDepartments:1}});
+    await dataFrom(await adminCommand({operation:"ASSIGN_ROLE",userId:administrator.id,roleId:billingViewer,scopeType:"ORGANIZATION",scopeId:null}),201);
+    expect(await dataFrom(await clientBilling(request("/api/billing/subscription",administratorSession)),200))
+      .toMatchObject({canManageOrganization:true,usage:{activeSites:1,activeDepartments:1}});
+    expect((await getOnboardingQueue(request(queuePath,administratorSession))).status).toBe(401);
 
     const loadAssignments = async () => {
       const state = await dataFrom<{

@@ -21,14 +21,15 @@ vi.mock("next/navigation", () => ({
 vi.mock("@/lib/db", () => ({ db: { session: { findUnique: findSession }, $queryRaw: findEmployee, $transaction: transaction } }));
 vi.mock("@/lib/platform/subscriptions", () => ({ resolveCustomerEntitlement: resolveEntitlement }));
 vi.mock("@/components/document-control-dashboard", () => ({
-  DocumentControlDashboard: ({ trainingHome, operationalWorkspaces, personalActions, canOpenBilling, canOpenQa }: {
+  DocumentControlDashboard: ({ trainingHome, operationalWorkspaces, personalActions, canOpenBilling, canOpenQa, initialAdministration }: {
     trainingHome?: boolean;
     operationalWorkspaces: ReactNode;
     personalActions: ReactNode;
     canOpenBilling?: boolean;
     canOpenQa?: boolean;
+    initialAdministration?: string;
   }) => trainingHome ? operationalWorkspaces : React.createElement(React.Fragment, null,
-    React.createElement("h1", null, "Documents"),
+    React.createElement("h1", { "data-admin-initial": initialAdministration }, "Documents"),
     canOpenQa && React.createElement("a", { href: "/qa" }, "Quality assurance"),
     canOpenBilling && React.createElement("a", { href: "/billing" }, "Billing & subscription"),
     personalActions && React.createElement("nav", { "aria-label": "Personal assignments" }, personalActions)),
@@ -207,4 +208,19 @@ it("places the authorized QA link once in the main dashboard navigation", async 
   const navigation = markup.slice(markup.indexOf('<nav aria-label="Primary navigation">'), markup.indexOf("</nav>"));
   expect(navigation).toContain('href="/qa"');
   expect(markup.match(/href="\/qa"/g)).toHaveLength(1);
+});
+
+
+it.each([
+  {grant:true,destination:"organization",expected:"organization"},
+  {grant:true,destination:"access",expected:"access"},
+  {grant:false,destination:"access",expected:undefined},
+  {grant:true,destination:"unknown",expected:undefined},
+])("opens the exact authorized administration subsection ($destination, grant=$grant)",async ({grant,destination,expected})=>{
+  findSession.mockResolvedValue({...session,user:{...session.user,roles:[{role:{permissions:[{permission:{key:"administration.manage"}}]}}]}});
+  findEmployee.mockImplementation(async (sql:TemplateStringsArray)=>
+    sql.join("").includes("p.key IN ('administration.manage'")&&grant?[{key:"administration.manage"}]:[]);
+  const markup=renderToStaticMarkup(await HomePage({searchParams:Promise.resolve({administration:destination})}));
+  if(expected)expect(markup).toContain(`data-admin-initial="${expected}"`);
+  else expect(markup).not.toContain("data-admin-initial");
 });

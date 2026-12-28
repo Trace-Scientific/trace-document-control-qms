@@ -1565,6 +1565,28 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(await db.site.count({ where: { organizationId, active: true } })).toBe(2);
   });
 
+  it("prevents duplicate organization structure while retaining distinct site scopes",async()=>{
+    const {customerAccountId}=await customer(10,{includedSites:3});
+    const other=await customer(10,{includedSites:3});
+    const {organizationId}=labActors.get(customerAccountId)!;
+    const foreign=await db.site.create({data:{organizationId:labActors.get(other.customerAccountId)!.organizationId,name:"Foreign site"}});
+    const inactive=await db.site.create({data:{organizationId,name:"Inactive site",active:false}});
+    const command=(input:object)=>administer(req("/admin/commands",customerAccountId,input));
+    const sites=await Promise.all([command({operation:"CREATE_SITE",name:"Primary site"}),command({operation:"CREATE_SITE",name:"primary SITE"})]);
+    expect(sites.map(r=>r.status).sort()).toEqual([201,409]);
+    const site=await db.site.findFirstOrThrow({where:{organizationId,active:true}});
+    const department=(name:string,siteId:string|null)=>command({operation:"CREATE_DEPARTMENT",name,siteId});
+    const departments=await Promise.all([department("Quality",null),department("quality",null)]);
+    expect(departments.map(r=>r.status).sort()).toEqual([201,409]);
+    expect((await department("Quality",site.id)).status).toBe(201);
+    expect((await department("QUALITY",site.id)).status).toBe(409);
+    expect((await department("Other",foreign.id)).status).toBe(403);
+    expect((await department("Other",inactive.id)).status).toBe(403);
+    expect(await db.department.count({where:{organizationId}})).toBe(2);
+    expect(await db.auditEvent.count({where:{organizationId,action:"CREATE_DEPARTMENT"}})).toBe(2);
+    expect(await db.auditEvent.count({where:{organizationId,action:"CREATE_SITE"}})).toBe(1);
+  });
+
   it("allows baseline setup and distinguishes an unset commercial allowance from zero", async () => {
     const legacy = randomUUID();
     const organization = await db.organization.create({

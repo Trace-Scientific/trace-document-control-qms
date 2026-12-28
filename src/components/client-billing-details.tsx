@@ -7,7 +7,7 @@ import type { EffectiveCustomerModule } from "@/lib/platform/customer-module-ent
 import {capacityWarning,renewalWarning} from "@/lib/billing/capacity-warning";
 type Subscription={planName:string;status:string;startsAt:string;endsAt:string|null;cadence:string|null;currency:string|null;baseAmountCents:number|null;includedFullUsers:number|null;includedLimitedUsers:number|null;storageAllowanceGb:number|null;nextScheduledBillingDate:string|null;renewalDate:string|null;renewalDateSource:string|null;contractedModules:{key:string;name:string}[]};
 type Amendment={id:string;currentAllowance:number;requestedAllowance:number;currentRecurringCents:number;revisedRecurringCents:number;currency:string;cadence:string;effectiveAt:string;activatedAt:string|null;cancelledAt:string|null};
-type SubscriptionView={amendments:Amendment[];subscription:Subscription|null;usage:{recordedStorageBytes:string;activeUsers:number;occupiedFullUsers:number;occupiedLimitedUsers:number;fullUsers:number;limitedUsers:number;nonBillableUsers:number;unclassifiedUsers:number;activeSites:number;siteCapacity:number|null};effectiveModules:Pick<EffectiveCustomerModule,"key"|"name"|"entitled"|"source">[];availability:string;observedAt:string};
+type SubscriptionView={canManageOrganization:boolean;amendments:Amendment[];subscription:Subscription|null;usage:{recordedStorageBytes:string;activeUsers:number;occupiedFullUsers:number;occupiedLimitedUsers:number;fullUsers:number;limitedUsers:number;nonBillableUsers:number;unclassifiedUsers:number;activeSites:number;activeDepartments:number;siteCapacity:number|null};effectiveModules:Pick<EffectiveCustomerModule,"key"|"name"|"entitled"|"source">[];availability:string;observedAt:string};
 type PaymentSnapshot = Awaited<ReturnType<typeof getClientPaymentAvailability>>;
 type PaymentView = Omit<PaymentSnapshot, "invoice"> & {
   invoice: (Omit<NonNullable<PaymentSnapshot["invoice"]>, "dueAt"> & { dueAt: string }) | null;
@@ -90,7 +90,15 @@ export function ClientSubscriptionPanel() {
       </table>
     </div>
     {usage.unclassifiedUsers > 0 && <p role="status">Unclassified users count toward full-user capacity until classified.</p>}
-    <p><a href={billingSupportLink("subscription-capacity")}>Ask about capacity</a></p>
+    <p><a href={billingSupportLink("subscription-capacity")}>Ask about capacity</a>
+      {data.canManageOrganization&&<> · <a href="/?administration=access" target="_blank" rel="noopener noreferrer">Manage users and access (new tab)</a></>}
+    </p>
+    <section aria-label="Laboratory setup">
+      <h3>Laboratory setup</h3>
+      <p>{usage.activeSites} active {usage.activeSites===1?"site":"sites"} · {usage.activeDepartments} active {usage.activeDepartments===1?"department":"departments"}</p>
+      {(usage.activeSites===0||usage.activeDepartments===0)&&<p role="status">Site or department setup is still outstanding. {data.canManageOrganization?"Review the laboratory structure before assigning scoped access.":"Contact your laboratory administrator to review setup."}</p>}
+      {data.canManageOrganization&&<p><a href="/?administration=organization" target="_blank" rel="noopener noreferrer">Manage sites and departments (new tab)</a></p>}
+    </section>
     <details className="workspace-disclosure">
       <summary>Download subscription and capacity snapshot</summary>
       <div className="workspace-disclosure-content">

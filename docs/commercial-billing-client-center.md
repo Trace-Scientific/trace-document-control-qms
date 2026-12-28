@@ -522,3 +522,61 @@ workspace. Unsaved drafts may be discarded when an operator explicitly changes
 scope. No server authorization, append-only evidence, separation of duties,
 correction execution, live payments, autopay or provider-write controls change.
 Interactive browser acceptance and the release audit remain deferred.
+
+### Customer setup queue and laboratory administration handoff (batch 26)
+
+The platform Customer directory now has an Onboarding queue that reads one
+bounded, current database statement for the matching prospect, onboarding and
+active customer accounts. Search account code, display name or legal name and
+filter by status and recommended follow-up. The queue classifies all matched
+accounts before paginating 25 rows; summary counts describe the search/status
+scope, not merely the page. Narrow a scope above 1,000 accounts. Each page is a
+new observation, not a frozen historical snapshot. The customer row shows
+one recommended next action and opens the existing customer form, checklist,
+subscription workspace or billing contacts without manually reselecting the
+customer. Returning from the selected directory card retains the queue filters
+and reloads current evidence. An account revision/status mismatch requires a
+customer-directory refresh rather than acting on a stale row.
+
+The one-customer checklist and queue share the same read model: contract
+metadata, linked laboratory, enrollment and first sign-in, effective contract
+state, full and limited occupied seats, site allowance, contact existence and
+site/department counts. For inactive laboratories, the enrollment-readiness
+flag uses the same enrolled active administrator, enabled credential and
+organization-wide system-administrator role predicate as the transactional
+activation operation. An active existing linked laboratory does not require
+a historical invitation to be considered set up. Multiple effective active
+or suspended contracts are flagged for review rather than presenting an
+ambiguous allowance. Missing or zero site allowance is distinguished from
+capacity available. Subscription, capacity and billing-contact facts are
+withheld from callers without platform subscription read access. The
+recommendations are advisory; they neither replace existing activation
+requirements nor represent a release or regulatory readiness declaration.
+No new customer, subscription, invitation or tenant change is authorized by
+the queue or by navigating to another workspace.
+
+The client subscription screen and audited snapshot include the aggregate
+active department count. A client with both billing read and a persisted
+organization-scoped administration grant can open the exact Users & access
+or Organization subsection in a new tab, retaining the billing context.
+The landing page independently rechecks that grant, and the existing
+administration API still enforces organization authority. A billing-only
+viewer is not given administration links or user/site/department names.
+
+Organization administration now shows searchable active/inactive site and
+department registers, with a site-scope filter and Add department here
+shortcuts. Site and department creation reject case-insensitive duplicate
+names within their actual organization/site scope, including organization-wide
+departments with no site. The existing organization lock serializes site
+capacity and duplicate checks; department creation locks the active organization
+and rejects foreign or inactive site targets. Legitimate same-name departments
+at different sites remain separate. No old records are deleted or rewritten.
+A confirmed successful creation clears the name input; a lost response still
+requires inspecting the refreshed register, and duplicate requests cannot
+create another matching record through these commands. Existing role checks,
+capacity constraints and audit events are preserved.
+
+This is development functionality. No production data, provider request,
+live payment, automatic payment, deployment, merge, or release audit was
+authorized. Browser acceptance and the guarded migrated PostgreSQL checks
+remain separate evidence from the local unit suite.
