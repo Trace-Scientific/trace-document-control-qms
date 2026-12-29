@@ -8,7 +8,7 @@ import { PrismaQualityFollowUpStore } from "@/lib/quality/source-follow-up-store
 const service=new QualityFollowUpService(new PrismaQualityFollowUpStore());
 const base={source:z.enum(qualityFollowUpSources),sourceId:z.uuid(),reason:z.string().trim().min(1).max(2000)};
 const command=z.discriminatedUnion("operation",[
-  z.object({...base,operation:z.literal("CREATE")}).strict(),
+  z.object({...base,operation:z.literal("CREATE"),severity:z.enum(["LOW","MEDIUM","HIGH","CRITICAL"]).optional()}).strict(),
   z.object({...base,operation:z.literal("REUSE"),eventId:z.uuid()}).strict(),
 ]);
 const reply=(data:object,status=200)=>NextResponse.json(data,{status,headers:{"Cache-Control":"private, no-store",Vary:"Cookie"}});
@@ -30,6 +30,7 @@ export async function GET(request:NextRequest){
 export async function POST(request:NextRequest){
   try{
     if(!isSameOriginBrowserMutation(request))return reply({error:"Invalid request origin"},403);
+    if(request.headers.get("content-type")?.split(";")[0].trim().toLowerCase()!=="application/json")return reply({error:"JSON required"},415);
     const context=await authenticateRequest(request);
     const data=await service.link(context,command.parse(await request.json().catch(()=>null)));
     return reply({data},data.linked?201:200);

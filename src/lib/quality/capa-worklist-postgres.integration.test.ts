@@ -4,6 +4,7 @@ import { QualityFollowUpService } from "./source-follow-up";
 import { PrismaQualityFollowUpStore } from "./source-follow-up-store";
 import { linkRequirementSource, listRequirementSourceLinks, searchRequirementSources } from "../audits/requirement-source-links";
 import { exportAccreditationInspectionPacket } from "../audits/accreditation-inspection-packet";
+import { LaboratoryValidationService } from "../laboratory/validation";
 import { LaboratoryTestMethodService } from "../laboratory/test-methods";
 import { ProficiencyTestingService } from "../laboratory/proficiency-testing";
 import { escalatePtEvent } from "../laboratory/proficiency-testing-quality-event";
@@ -447,6 +448,20 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     expect(evidenceAudit?.metadata).toMatchObject({
       includeQuality: true, includeReviews: true, measurements: 1, sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
     });
+    const nextMeasurement=await recordQaMeasurement(context,indicator.id,{periodStart:"2020-02-01",periodEnd:"2020-02-29",numerator:5,denominator:null,sourceNote:"Another occurrence"});
+    const follow=new QualityFollowUpService(new PrismaQualityFollowUpStore());
+    await expect(follow.link(context,{source:"QA_MEASUREMENT",sourceId:nextMeasurement.id,operation:"REUSE",eventId:event.eventId,reason:"Same underlying cause"})).resolves.toMatchObject({created:false,followUp:{eventId:event.eventId}});
+    await expect(initiateQaMeasurementQualityEvent(context,nextMeasurement.id,{severity:"HIGH",reason:"Retry from previous client"})).resolves.toMatchObject({eventId:event.eventId,created:false});
+    await expect(listQaPerformance(context,null,"2026-12-08")).resolves.toMatchObject([{outsideLimit:2,quality:{openEvents:1,openActions:1,completedActions:1}}]);
+    const packet=await exportQaInspectionEvidence(evidenceContext,plan.id);
+    expect(packet?.html).toContain(nextMeasurement.id);
+    expect(packet?.html?.match(/Revise instructions/g)).toHaveLength(1);
+    const workspace=new QualityEventWorkspaceService(new PrismaQualityEventWorkspaceStore());
+    expect((await workspace.read(context,event.eventId))?.sources).toEqual(expect.arrayContaining([
+      expect.objectContaining({source:"QA_MEASUREMENT",sourceId:measurement.id,parentId:plan.id,secondaryId:indicator.id}),
+      expect.objectContaining({source:"QA_MEASUREMENT",sourceId:nextMeasurement.id,parentId:plan.id}),
+    ]));
+    expect((await workspace.read({...context,grants:context.grants.filter(g=>g.permission.startsWith("quality_event."))},event.eventId))?.sources).toEqual([]);
   });
 
   it("governs review inputs, decisions, and actions after review completion", async () => {
@@ -939,15 +954,67 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     const records = await Promise.all([escalatePtEvent(context, event.id, escalation), escalatePtEvent(context, event.id, escalation)]);
     expect(records[0].eventId).toBe(records[1].eventId);
     expect(records.map(record => record.created).sort()).toEqual([false, true]);
-    const actionId = await createAction({ organizationId, ownerId }, records[0].eventId, "Synthetic PT corrective action", null);
-    await expect(service.transitionEvent(context, { ...eventInput, toStatus: "CLOSED", reason: "Close" }))
-      .rejects.toThrow(/documented follow-up/);
-    await service.addFollowUp(context, { ...eventInput, description: "Synthetic corrective follow-up", evidenceFileId: file.id });
-    await service.transitionEvent(context, { ...eventInput, toStatus: "CLOSED", reason: "Follow-up recorded" });
+    const eventId=records[0].eventId,events=new PrismaQualityEventStore(),capa=new PrismaQualityCapaStore();
+    const life={organizationId,eventId,actorUserId:ownerId,reason:"Synthetic investigation"};
+    await events.updateLifecycle({...life,status:"INVESTIGATING",ownerUserId:ownerId,dueAt:new Date("2027-01-05"),expectedLifecycleRevision:0});
+    await new PrismaQualityInvestigationStore().create({organizationId,eventId,findings:"Synthetic finding",affectedScope:"Synthetic scope",evidenceSummary:null,evidenceFileId:null,
+      rootCauseMethod:"FIVE_WHYS",rootCause:"Shared cause",riskLikelihood:2,riskImpact:3,investigatorUserId:ownerId});
+    await events.updateLifecycle({...life,status:"ACTION_REQUIRED",expectedLifecycleRevision:3});
+    const {id:actionId}=await capa.create({organizationId,eventId,actionType:"CORRECTIVE",description:"Synthetic PT corrective action",ownerUserId:ownerId,dueAt:new Date("2027-01-05"),actorUserId:ownerId});
+    await expect(service.transitionEvent(context, { ...eventInput, toStatus: "CLOSED", reason: "Close" })).rejects.toThrow(/signed closure/);
+    await service.addFollowUp(context, { ...eventInput, description: "Optional PT evidence", evidenceFileId: file.id });
+    await expect(service.transitionEvent(labOnly, { ...eventInput, toStatus: "CLOSED", reason: "Close" })).rejects.toThrow(/signed closure/);
+    await expect(service.eventRecord(labOnly,event.id)).resolves.toMatchObject({closureReady:false,qualityEvent:null});
+
+    // A real failed validation result can reuse the same CAPA, but closure of
+    // the CAPA must never change a failed result into a passing validation.
+    const validation=new LaboratoryValidationService(),follow=new QualityFollowUpService(new PrismaQualityFollowUpStore());
+    const project=await validation.createProject(context,{organizationId,projectNumber:"VAL-PT",laboratoryMethodId:method.id,laboratoryMethodVersionId:version.id,title:"Repeat method validation",objective:"Investigate the failure"});
+    const projectInput={organizationId,validationProjectId:project.id};
+    const failed=await validation.addCriterion(context,{...projectInput,criterionCode:"FAIL-1",description:"Synthetic accuracy",acceptanceRule:"Required result"});
+    const passing=await validation.addCriterion(context,{...projectInput,criterionCode:"PASS-1",description:"Synthetic control",acceptanceRule:"Required control"});
+    await validation.transitionProject(context,{...projectInput,toStatus:"IN_PROGRESS",reason:"Start"});
+    const failedResult=await validation.recordResult(context,{...projectInput,validationCriterionId:failed.id,outcome:"FAIL",observedResult:"Outside acceptance"});
+    const passedResult=await validation.recordResult(context,{...projectInput,validationCriterionId:passing.id,outcome:"PASS",observedResult:"Within acceptance"});
+    await expect(follow.link(context,{source:"VALIDATION_RESULT",sourceId:passedResult.id,operation:"REUSE",eventId,reason:"Not eligible"})).rejects.toThrow("Only active");
+    await expect(follow.options(other,"VALIDATION_RESULT",failedResult.id)).resolves.toBeNull();
+    const link={source:"VALIDATION_RESULT",sourceId:failedResult.id,operation:"REUSE",eventId,reason:"Same failure cause"} as const;
+    await expect(follow.link(context,link)).resolves.toMatchObject({created:false,linked:true,followUp:{eventId,totalActions:1}});
+    await expect(follow.link(context,link)).resolves.toMatchObject({created:false,linked:false});
+    await expect(validation.detail(labOnly,project.id)).resolves.toMatchObject({canLinkQualityFollowUp:false,criteria:expect.arrayContaining([expect.objectContaining({result:expect.objectContaining({id:failedResult.id,qualityFollowUp:null})})])});
+    await expect(validation.detail(context,project.id)).resolves.toMatchObject({criteria:expect.arrayContaining([expect.objectContaining({result:expect.objectContaining({id:failedResult.id,qualityFollowUp:{eventId,totalActions:1}})})])});
+    const workspace=new QualityEventWorkspaceService(new PrismaQualityEventWorkspaceStore());
+    expect((await workspace.read(context,eventId))?.sources).toEqual(expect.arrayContaining([
+      expect.objectContaining({source:"PROFICIENCY_TESTING",sourceId:event.id}),
+      expect.objectContaining({source:"VALIDATION_RESULT",sourceId:failedResult.id,parentId:project.id}),
+    ]));
+    await capa.complete({organizationId,eventId,capaActionId:actionId,completionEvidence:"Synthetic corrective work complete",completionEvidenceFileId:null,expectedAssignmentVersion:0,actorUserId:ownerId});
+    await capa.verify({organizationId,eventId,capaActionId:actionId,result:"PASS",evidence:"Synthetic verification",evidenceFileId:null,actorUserId:ownerId});
+    await events.updateLifecycle({...life,status:"VERIFICATION",expectedLifecycleRevision:4});
+    await new PrismaQualityClosureStore().commitClosure({organizationId,eventId,eventNumber:records[0].eventNumber,signerUserId:ownerId,
+      closureReason:"Verified",payloadHash:"a".repeat(64),signedAt:new Date(),authenticationValidUntil:new Date(Date.now()+300000)});
+    await service.transitionEvent(context, { ...eventInput, toStatus: "CLOSED", reason: "Signed CAPA verified" });
+    await expect(validation.transitionProject(context,{...projectInput,toStatus:"COMPLETED",reason:"CAPA closed"})).rejects.toThrow(/failed criteria/);
+    await expect(validation.recordResult(context,{...projectInput,validationCriterionId:failed.id,outcome:"PASS",observedResult:"Attempt overwrite"})).rejects.toThrow(/already/);
+    await validation.transitionProject(context,{...projectInput,toStatus:"CANCELLED",reason:"Preserve failed validation; repeat separately"});
+    await expect(validation.activateValidatedMethod(context,{organizationId,laboratoryMethodId:method.id,reason:"Not passing"})).rejects.toThrow(/completed passing/);
+
+    // A second PT record links the signed event, with NO local investigation or
+    // corrective-action write-up. It may close using the central signed record.
+    const next=await service.createEvent(context,{organizationId,proficiencyTestingProgramId:program.id,eventCode:"PT-2",laboratoryMethodVersionId:version.id});
+    const nextFields={organizationId,proficiencyTestingEventId:next.id};
+    await service.transitionEvent(context,{...nextFields,toStatus:"OPEN",reason:"Start"});
+    await service.submitResult(context,{...nextFields,reportedResult:"Synthetic result",reason:"Submitted"});
+    await service.scoreEvent(context,{...nextFields,outcome:"UNSATISFACTORY",scoreSummary:"Same issue",reason:"Provider score"});
+    await follow.link(context,{source:"PROFICIENCY_TESTING",sourceId:next.id,operation:"REUSE",eventId,reason:"Same verified corrective action"});
+    await expect(service.eventRecord(labOnly,next.id)).resolves.toMatchObject({closureReady:true,followUps:[],qualityEvent:null});
+    await service.transitionEvent(labOnly,{...nextFields,toStatus:"CLOSED",reason:"Verified linked follow-up"});
+    await expect(service.eventRecord(context,next.id)).resolves.toMatchObject({status:"CLOSED",followUps:[],qualityEvent:{id:eventId,actions:[{id:actionId,status:"COMPLETED"}]}});
+
 
     const expectedFile = { id: file.id, name: file.originalName, available: true };
     await expect(service.eventRecord(context, event.id)).resolves.toMatchObject({
-      status: "CLOSED", qualityEvent: { id: records[0].eventId, actions: [{ id: actionId, status: "OPEN" }] },
+      status: "CLOSED", qualityEvent: { id: records[0].eventId, actions: [{ id: actionId, status: "COMPLETED" }] },
       submission: { evidence: expectedFile }, score: { evidence: expectedFile }, followUps: [{ evidence: expectedFile }],
     });
     await expect(service.eventRecord(labOnly, event.id)).resolves.toMatchObject({ qualityEvent: null, score: { evidence: expectedFile } });

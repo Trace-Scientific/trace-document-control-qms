@@ -33,11 +33,19 @@ describe("workspace access",()=>{
     const store:QualityEventWorkspaceStore={load:vi.fn().mockResolvedValue(null)};
     const service=new QualityEventWorkspaceService(store);
     await service.read(context,"event");
-    expect(store.load).toHaveBeenLastCalledWith("tenant","event",false);
+    expect(store.load).toHaveBeenLastCalledWith("tenant","event",false,["RISK_RECORD"]);
     await service.read({...context,grants:[...context.grants,{permission:"quality_event.manage",scopeType:"SITE",scopeId:"site"}]},"event");
-    expect(store.load).toHaveBeenLastCalledWith("tenant","event",false);
+    expect(store.load).toHaveBeenLastCalledWith("tenant","event",false,["RISK_RECORD"]);
     await service.read({...context,grants:[...context.grants,{permission:"quality_event.manage",scopeType:"ORGANIZATION",scopeId:null}]},"event");
-    expect(store.load).toHaveBeenLastCalledWith("tenant","event",true);
+    expect(store.load).toHaveBeenLastCalledWith("tenant","event",true,["RISK_RECORD"]);
+  });
+  it("includes only source types the user is authorized to read",async()=>{
+    const store:QualityEventWorkspaceStore={load:vi.fn().mockResolvedValue(null)};
+    const service=new QualityEventWorkspaceService(store);
+    await service.read({...context,grants:[...context.grants,
+      {permission:"qa.read",scopeType:"ORGANIZATION",scopeId:null},
+      {permission:"lab_test.read",scopeType:"SITE",scopeId:"site"}]},"event");
+    expect(store.load).toHaveBeenLastCalledWith("tenant","event",false,["RISK_RECORD","QA_MEASUREMENT"]);
   });
   it("denies missing, scoped-only and inactive read access without touching the store",()=>{
     const store:QualityEventWorkspaceStore={load:vi.fn()};

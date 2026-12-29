@@ -4,6 +4,8 @@ import { requireAuthorization } from "../security/authorization";
 import { db } from "../db";
 import { QmsNotificationRouter } from "../notifications/qms-router";
 
+import { canReadQualityFollowUp,canLinkQualityFollowUp } from "../quality/source-follow-up";
+import { qualitySourceFollowUpJson } from "../quality/source-follow-up-store";
 import { validationEvidenceAccess } from "./validation-evidence";
 import {
   validationTransitionError,
@@ -33,11 +35,13 @@ export class LaboratoryValidationService {
     const [project] = await db.$queryRaw<ValidationProjectDetail[]>(Prisma.sql`
       SELECT p.id, p."projectNumber", p.title, p.status, p.objective, m.id AS "methodId",
         m."methodCode", m.name AS "methodName", m.status AS "methodStatus", v."versionLabel",
+        ${canLinkQualityFollowUp(context,"VALIDATION_RESULT")} AS "canLinkQualityFollowUp",
         COALESCE((
           SELECT json_agg(json_build_object(
             'id', c.id, 'criterionCode', c."criterionCode", 'description', c.description,
             'acceptanceRule', c."acceptanceRule", 'result', CASE WHEN r.id IS NOT NULL THEN json_build_object(
               'id', r.id, 'outcome', r.outcome, 'observedResult', r."observedResult",
+              'qualityFollowUp', ${qualitySourceFollowUpJson("VALIDATION_RESULT",Prisma.sql`r`,canReadQualityFollowUp(context,"VALIDATION_RESULT"))},
               'recordedAt', r."recordedAt", 'evidence', CASE WHEN f.id IS NOT NULL THEN json_build_object(
                 'name', f."originalName", 'available', f.status = 'AVAILABLE'
               ) END

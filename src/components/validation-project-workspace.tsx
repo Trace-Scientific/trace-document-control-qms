@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
+import { QualitySourceFollowUpControl } from "./quality-source-follow-up";
 import { GovernedEvidenceFilePicker } from "@/components/governed-evidence-file-picker";
 import type { LaboratoryCatalog } from "@/lib/laboratory/catalog";
 import {
@@ -116,7 +117,7 @@ export function ValidationProjectWorkspace({ initialProjectId }: { initialProjec
           </label>}
       </section>
       {selected && <ProjectRecord key={selected.id + ":" + loadedRevision} id={selected.id}
-        canManage={Boolean(workspace.catalog)} locked={locked} save={save} />}
+        canManage={Boolean(workspace.catalog)} locked={locked} save={save} onFollowUpChanged={()=>setRevision(value=>value+1)} />}
       {workspace.catalog && <details className="workspace-disclosure">
         <summary>Create a validation project</summary>
         <div className="workspace-disclosure-content">
@@ -158,7 +159,7 @@ function CreateProject({ catalog, locked, save }: { catalog: LaboratoryCatalog; 
   </form>;
 }
 
-function ProjectRecord({ id, canManage, locked, save }: { id: string; canManage: boolean; locked: boolean; save: Save }) {
+function ProjectRecord({ id, canManage, locked, save,onFollowUpChanged }: { id: string; canManage: boolean; locked: boolean; save: Save;onFollowUpChanged:()=>void }) {
   const [project, setProject] = useState<ValidationProjectDetail | null>(null);
   const [error, setError] = useState("");
   const [resultCriterionId, setResultCriterionId] = useState("");
@@ -200,6 +201,12 @@ function ProjectRecord({ id, canManage, locked, save }: { id: string; canManage:
               Download {criterion.result.evidence.name}
             </a> : <>Evidence unavailable · {criterion.result.evidence.name}</>}
           </p>}
+          {criterion.result.outcome==="FAIL"&&<>
+            <p>Failed results remain part of the validation record, even after corrective action is verified.</p>
+            <QualitySourceFollowUpControl source="VALIDATION_RESULT" sourceId={criterion.result.id} followUp={criterion.result.qualityFollowUp}
+              canLink={Boolean(project.canLinkQualityFollowUp)&&(project.status==="IN_PROGRESS"||project.status==="CANCELLED")}
+              locked={locked} onChanged={onFollowUpChanged}/>
+          </>}
         </> : <>
           <p>Result pending</p>
           {canManage && project.status === "IN_PROGRESS" && <>

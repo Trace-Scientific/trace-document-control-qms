@@ -2,6 +2,8 @@
 
 import type { RootCauseMethod } from "@/lib/quality/investigations";
 import { canCreateCapaInStatus } from "@/lib/quality/capa";
+import Link from "next/link";
+import { qualitySourceOriginUrl } from "@/lib/quality/source-origins";
 import { nextQualityStep, type QualityEventWorkspaceData, type QualityEventStep, type QualityNextStep } from "@/lib/quality/event-workspace";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { GovernedEvidenceFilePicker } from "./governed-evidence-file-picker";
@@ -300,6 +302,10 @@ function QualityEventDetail({snapshot,canManage,initialActionId,refresh,onChange
       <p>{event.status.replaceAll("_", " ")} · {event.severity} · {event.ownerName || "Unassigned"}{event.dueAt && ` · Due ${event.dueAt.slice(0,10)}`}</p></div>
       <button type="button" className="secondary-button" disabled={busy} onClick={() => void refreshEvent()} title="Reload current records and clear unsaved entry fields">Refresh event</button>
     </div>
+    {!!snapshot.sources?.length&&<details className="workspace-disclosure">
+      <summary>Linked source records ({snapshot.sources.length})</summary>
+      <ul>{snapshot.sources.map(origin=><li key={origin.source+":"+origin.sourceId}><Link href={qualitySourceOriginUrl(origin)}>{origin.label}</Link></li>)}</ul>
+    </details>}
     {missingTarget && <p role="alert">The selected CAPA action is unavailable in this event. Review the event before choosing another action.</p>}
     {targetResolved && <p role="status">The selected CAPA is no longer pending. Its recorded evidence remains available.</p>}
     {nextButton && !missingTarget && <div className="notice">

@@ -1,0 +1,43 @@
+import { Prisma } from "@prisma/client";
+import type { QualityFollowUpSource } from "./source-follow-up";
+import type { QualitySourceOrigin } from "./source-origins";
+
+// Only permission-filtered source types are queried. All joins use the same
+// tenant and exact immutable source key; no labels are taken from client data.
+const queries:Record<QualityFollowUpSource,Prisma.Sql>={
+  AUDIT_FINDING:Prisma.sql`SELECT l."sourceSystem" AS source,f.id AS "sourceId",a.id AS "parentId",NULL::uuid AS "secondaryId",
+    'Audit '||a."auditNumber"||' · finding '||f."findingNumber" AS label FROM links l
+    JOIN "AuditFinding" f ON f."organizationId"=l."organizationId" AND f.id::text=l."sourceKey"
+    JOIN "Audit" a ON a."organizationId"=f."organizationId" AND a.id=f."auditId" WHERE l."sourceSystem"='AUDIT_FINDING'`,
+  MANAGEMENT_REVIEW_ACTION:Prisma.sql`SELECT l."sourceSystem",a.id,r.id,NULL::uuid,
+    'Management review '||r."reviewNumber"||' · action '||left(a.description,100) FROM links l
+    JOIN "ManagementReviewAction" a ON a."organizationId"=l."organizationId" AND a.id::text=l."sourceKey"
+    JOIN "ManagementReview" r ON r."organizationId"=a."organizationId" AND r.id=a."managementReviewId" WHERE l."sourceSystem"='MANAGEMENT_REVIEW_ACTION'`,
+  RISK_RECORD:Prisma.sql`SELECT l."sourceSystem",r.id,r.id,NULL::uuid,'Risk '||r."riskNumber"||' · '||r.title FROM links l
+    JOIN "RiskRecord" r ON r."organizationId"=l."organizationId" AND r.id::text=l."sourceKey" WHERE l."sourceSystem"='RISK_RECORD'`,
+  QA_MEASUREMENT:Prisma.sql`SELECT l."sourceSystem",m.id,i."planId",i.id,
+    'QA indicator '||i."indicatorNumber"||' · '||m."periodStart"::text||' to '||m."periodEnd"::text FROM links l
+    JOIN "QaMeasurement" m ON m."organizationId"=l."organizationId" AND m.id::text=l."sourceKey"
+    JOIN "QaIndicator" i ON i."organizationId"=m."organizationId" AND i.id=m."indicatorId" WHERE l."sourceSystem"='QA_MEASUREMENT'`,
+  PROFICIENCY_TESTING:Prisma.sql`SELECT l."sourceSystem",e.id,e.id,NULL::uuid,'PT '||p."programCode"||' · '||e."eventCode" FROM links l
+    JOIN "ProficiencyTestingEvent" e ON e."organizationId"=l."organizationId" AND e.id::text=l."sourceKey"
+    JOIN "ProficiencyTestingProgram" p ON p."organizationId"=e."organizationId" AND p.id=e."proficiencyTestingProgramId" WHERE l."sourceSystem"='PROFICIENCY_TESTING'`,
+  VALIDATION_RESULT:Prisma.sql`SELECT l."sourceSystem",r.id,p.id,c.id,'Validation '||p."projectNumber"||' · criterion '||c."criterionCode" FROM links l
+    JOIN "ValidationResult" r ON r."organizationId"=l."organizationId" AND r.id::text=l."sourceKey"
+    JOIN "ValidationProject" p ON p."organizationId"=r."organizationId" AND p.id=r."validationProjectId"
+    JOIN "ValidationCriterion" c ON c."organizationId"=r."organizationId" AND c.id=r."validationCriterionId" AND c."validationProjectId"=p.id
+    WHERE l."sourceSystem"='VALIDATION_RESULT'`,
+};
+export async function listQualitySourceOrigins(tx:Prisma.TransactionClient,organizationId:string,eventId:string,allowed:readonly QualityFollowUpSource[]){
+  if(!allowed.length)return [];
+  // Column aliases on the enclosing CTE are independent of the allowed set.
+  return tx.$queryRaw<QualitySourceOrigin[]>(Prisma.sql`
+    WITH links AS (
+      SELECT "organizationId","sourceSystem","sourceKey" FROM "QualityEventSystemTrigger"
+      WHERE "organizationId"=${organizationId}::uuid AND "eventId"=${eventId}::uuid AND "sourceSystem" IN (${Prisma.join(allowed)})
+    ), origins(source,"sourceId","parentId","secondaryId",label) AS (
+      ${Prisma.join(allowed.map(source=>queries[source])," UNION ALL ")}
+    )
+    SELECT * FROM origins ORDER BY source,label,"sourceId"
+  `);
+}

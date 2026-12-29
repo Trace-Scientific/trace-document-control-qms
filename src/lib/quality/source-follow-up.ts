@@ -1,7 +1,7 @@
 import { evaluateAuthorization, requireAuthorization, type AuthorizationContext } from "../security/authorization";
 import type { QualityEventStatus, QualityEventSeverity } from "./events";
 
-export const qualityFollowUpSources = ["AUDIT_FINDING", "MANAGEMENT_REVIEW_ACTION", "RISK_RECORD"] as const;
+export const qualityFollowUpSources = ["AUDIT_FINDING", "MANAGEMENT_REVIEW_ACTION", "RISK_RECORD", "QA_MEASUREMENT", "PROFICIENCY_TESTING", "VALIDATION_RESULT"] as const;
 export type QualityFollowUpSource = typeof qualityFollowUpSources[number];
 export type QualitySourceFollowUp = {
   eventId: string; eventNumber: string; status: QualityEventStatus; severity: QualityEventSeverity;
@@ -10,13 +10,17 @@ export type QualitySourceFollowUp = {
 export type QualityFollowUpCandidate = { id: string; eventNumber: string; summary: string; status: QualityEventStatus; signedClosed: boolean };
 export type QualityFollowUpOptions = { followUp: QualitySourceFollowUp | null; canLink: boolean; candidates: QualityFollowUpCandidate[] };
 export type QualityFollowUpCommand = { source: QualityFollowUpSource; sourceId: string; reason: string } &
-  ({ operation: "CREATE" } | { operation: "REUSE"; eventId: string });
+  ({ operation: "CREATE"; severity?: QualityEventSeverity } | { operation: "REUSE"; eventId: string });
 export type QualityFollowUpReceipt = { followUp: QualitySourceFollowUp; created: boolean; linked: boolean };
 export class QualityFollowUpError extends Error {}
 const sourcePermissions: Record<QualityFollowUpSource, [string,string]> = {
   AUDIT_FINDING:["audit.read","audit.manage"], MANAGEMENT_REVIEW_ACTION:["management_review.read","management_review.manage"],
   RISK_RECORD:["quality_event.read","quality_event.manage"],
+  QA_MEASUREMENT:["qa.read","qa.manage"], PROFICIENCY_TESTING:["lab_test.read","lab_test.manage"], VALIDATION_RESULT:["lab_test.read","lab_test.manage"],
 };
+export function requiresExplicitFollowUpSeverity(source:QualityFollowUpSource) {
+  return source==="QA_MEASUREMENT"||source==="PROFICIENCY_TESTING"||source==="VALIDATION_RESULT";
+}
 export function canReadQualityFollowUp(context: AuthorizationContext, source: QualityFollowUpSource) {
   return [sourcePermissions[source][0],"quality_event.read"].every(permission => evaluateAuthorization(context,{organizationId:context.organizationId,permission}).allowed);
 }
@@ -37,6 +41,11 @@ export class QualityFollowUpService {
   }
   link(context:AuthorizationContext,command:QualityFollowUpCommand) {
     if(!canLinkQualityFollowUp(context,command.source))throw new Error("Access denied");
+    if(command.operation==="CREATE"){
+      const explicit=requiresExplicitFollowUpSeverity(command.source);
+      if(explicit?!["LOW","MEDIUM","HIGH","CRITICAL"].includes(command.severity??""):command.severity!==undefined)
+        throw new QualityFollowUpError("Select a valid severity for this source, or use its established assessment.");
+    }
     const reason=command.reason.trim();
     if(!reason||reason.length>2000)throw new QualityFollowUpError("A reason for the quality follow-up is required.");
     return this.store.link(context.organizationId,context.userId,{...command,sourceId:command.sourceId.toLowerCase(),reason,...(command.operation==="REUSE"?{eventId:command.eventId.toLowerCase()}:{})});

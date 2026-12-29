@@ -5,9 +5,10 @@ import { db } from "../db";
 import { QmsNotificationRouter } from "../notifications/qms-router";
 
 import { LaboratoryTestMethodService } from "./test-methods";
+import { linkedQualityClosure } from "../quality/source-follow-up-store";
 import { qualityEventFollowUpColumn, qualityEventFollowUpJoins } from "../quality/system-follow-up";
 import { findAttachablePtFile, ptEvidenceColumn } from "./proficiency-testing-evidence";
-import { PT_QUALITY_EVENT_SOURCE, ptEventTransitions } from "./proficiency-testing-workspace";
+import { PT_QUALITY_EVENT_SOURCE, ptEventTransitions, ptClosureReady } from "./proficiency-testing-workspace";
 import type { PtEvent, PtEventRecord, PtProgram } from "./proficiency-testing-workspace";
 
 export class ProficiencyTestingError extends Error {}
@@ -33,7 +34,12 @@ export class ProficiencyTestingService {
 
   async eventRecord(context: AuthorizationContext, eventId: string) {
     requireAuthorization(context, { organizationId: context.organizationId, permission: "lab_test.read" });
-    return this.findEventRecord(db, context, eventId, true);
+    return db.$transaction(async tx=>{
+      const record=await this.findEventRecord(tx, context, eventId, true);
+      if(!record)return null;
+      const linked=await linkedQualityClosure(tx,context.organizationId,PT_QUALITY_EVENT_SOURCE,eventId,false);
+      return {...record,closureReady:record.status==="SCORED"&&ptClosureReady(record,linked)};
+    },{isolationLevel:Prisma.TransactionIsolationLevel.RepeatableRead});
   }
 
   private async findEventRecord(tx: Prisma.TransactionClient, context: AuthorizationContext, eventId: string, includeFollowUp = false) {
@@ -105,6 +111,11 @@ export class ProficiencyTestingService {
       const current=(await tx.$queryRaw<Array<{status:EventStatus}>>(Prisma.sql`SELECT status FROM "ProficiencyTestingEvent" WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.proficiencyTestingEventId}::uuid FOR UPDATE`))[0];
       if(!current)throw new ProficiencyTestingError("PT event not found");
       const record = await this.findEventRecord(tx, context, input.proficiencyTestingEventId);
+      if(record&&input.toStatus==="CLOSED"){
+        const linked=await linkedQualityClosure(tx,input.organizationId,PT_QUALITY_EVENT_SOURCE,input.proficiencyTestingEventId,true);
+        if(linked==="AWAITING_CLOSURE")throw new ProficiencyTestingError("The linked quality follow-up must have signed closure before this PT event can be closed.");
+        record.closureReady=ptClosureReady(record,linked);
+      }
       if (!record || !ptEventTransitions(current.status, record).some(status => status === input.toStatus)) {
         throw new ProficiencyTestingError("This event cannot move to the requested status. Unsatisfactory events require documented follow-up before closure.");
       }

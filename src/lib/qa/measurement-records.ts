@@ -22,7 +22,7 @@ export type QaMeasurementHistoryEntry = {
 const day=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(v=>{const d=new Date(v);return Number.isFinite(d.getTime())&&d.toISOString().slice(0,10)===v;});
 const input=z.object({periodStart:day,periodEnd:day,numerator:z.number().finite().min(0).max(999999999999),denominator:z.number().finite().min(0).max(999999999999).nullable(),sourceNote:z.string().trim().min(1).max(4000)}).strict().refine(v=>v.periodStart<=v.periodEnd);
 type Definition={measurementType:"COUNT"|"PERCENT"|"DURATION_MINUTES";target:string;warningThreshold:string;direction:"LOWER_IS_BETTER"|"HIGHER_IS_BETTER";periodStart:string;periodEnd:string;status:string};
-export async function listQaMeasurements(context:AuthorizationContext,indicatorId:string){
+export async function listQaMeasurements(context:AuthorizationContext,indicatorId:string,linkedMeasurementId?:string){
  authorizeQa(context,"qa.read");
  const canReadQualityEvents = evaluateAuthorization(context, {
    organizationId: context.organizationId, permission: "quality_event.read",
@@ -32,7 +32,7 @@ export async function listQaMeasurements(context:AuthorizationContext,indicatorI
    WITH recent AS (
      SELECT * FROM "QaMeasurement"
      WHERE "organizationId" = ${context.organizationId}::uuid AND "indicatorId" = ${indicatorId}::uuid
-     ORDER BY "periodStart" DESC, id
+     ORDER BY (id=${linkedMeasurementId??null}::uuid) DESC NULLS LAST,"periodStart" DESC, id
      LIMIT 500
    )
    SELECT measurement.id, measurement."periodStart"::text, measurement."periodEnd"::text,

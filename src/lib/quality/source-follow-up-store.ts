@@ -37,6 +37,45 @@ async function sourceRecord(client:Reader,organizationId:string,source:QualityFo
       WHERE a."organizationId"=${organizationId}::uuid AND a.id=${sourceId}::uuid
       ${lock?Prisma.sql`FOR UPDATE OF a`:Prisma.empty}
     `);
+  } else if(source==="QA_MEASUREMENT"){
+    rows=await client.$queryRaw<SourceRecord[]>(Prisma.sql`
+      SELECT 'QA indicator '||i."indicatorNumber"||' · '||m.classification AS title,
+        'QA measurement '||m.id::text||'; indicator '||i."indicatorNumber"||'; period '||m."periodStart"::text||' to '||m."periodEnd"::text||
+        '; classification '||m.classification||'; value '||COALESCE(m.value::text,'unavailable') AS description,
+        'MEDIUM'::text AS severity,(m.classification IN ('WARNING','OUTSIDE_LIMIT')) AS active,
+        NULL::uuid AS "ownerUserId",NULL::date AS "dueAt",m."createdAt"
+      FROM "QaMeasurement" m JOIN "QaIndicator" i ON i."organizationId"=m."organizationId" AND i.id=m."indicatorId"
+      WHERE m."organizationId"=${organizationId}::uuid AND m.id=${sourceId}::uuid
+      ${lock?Prisma.sql`FOR UPDATE OF m`:Prisma.empty}
+    `);
+  } else if(source==="PROFICIENCY_TESTING"){
+    // Same event lock as score, follow-up and closure transitions.
+    if(lock)await client.$queryRaw`SELECT id FROM "ProficiencyTestingEvent" WHERE "organizationId"=${organizationId}::uuid AND id=${sourceId}::uuid FOR UPDATE`;
+    rows=await client.$queryRaw<SourceRecord[]>(Prisma.sql`
+      SELECT 'Unsatisfactory proficiency testing: '||e."eventCode" AS title,
+        'Proficiency testing program '||p."programCode"||', event '||e."eventCode"||' ('||e.id::text||')' AS description,
+        'MEDIUM'::text AS severity,(e.status IN ('SCORED','CLOSED') AND COALESCE(s.outcome='UNSATISFACTORY',false)) AS active,
+        NULL::uuid AS "ownerUserId",NULL::date AS "dueAt",e."createdAt"
+      FROM "ProficiencyTestingEvent" e JOIN "ProficiencyTestingProgram" p ON p."organizationId"=e."organizationId" AND p.id=e."proficiencyTestingProgramId"
+      LEFT JOIN "ProficiencyTestingScore" s ON s."organizationId"=e."organizationId" AND s."proficiencyTestingEventId"=e.id
+      WHERE e."organizationId"=${organizationId}::uuid AND e.id=${sourceId}::uuid
+    `);
+  } else if(source==="VALIDATION_RESULT"){
+    // The failed result is immutable. The project lock serializes project changes.
+    if(lock)await client.$queryRaw`SELECT p.id FROM "ValidationProject" p JOIN "ValidationResult" r
+      ON r."organizationId"=p."organizationId" AND r."validationProjectId"=p.id
+      WHERE r."organizationId"=${organizationId}::uuid AND r.id=${sourceId}::uuid FOR UPDATE OF p`;
+    rows=await client.$queryRaw<SourceRecord[]>(Prisma.sql`
+      SELECT 'Validation '||p."projectNumber"||' · failed criterion '||c."criterionCode" AS title,
+        'Validation result '||r.id::text||'; project '||p."projectNumber"||'; criterion '||c."criterionCode"||
+        '; outcome '||r.outcome::text||'. Refer to the original validation result and acceptance rule.' AS description,
+        'MEDIUM'::text AS severity,(r.outcome='FAIL' AND p.status IN ('IN_PROGRESS','CANCELLED')) AS active,
+        NULL::uuid AS "ownerUserId",NULL::date AS "dueAt",r."recordedAt" AS "createdAt"
+      FROM "ValidationResult" r JOIN "ValidationProject" p ON p."organizationId"=r."organizationId" AND p.id=r."validationProjectId"
+      JOIN "ValidationCriterion" c ON c."organizationId"=r."organizationId" AND c.id=r."validationCriterionId" AND c."validationProjectId"=p.id
+      WHERE r."organizationId"=${organizationId}::uuid AND r.id=${sourceId}::uuid
+      ${lock?Prisma.sql`FOR UPDATE OF r`:Prisma.empty}
+    `);
   } else {
     // Read current assessment after acquiring its immutable identity lock.
     if(lock) await client.$queryRaw`SELECT id FROM "RiskRecord" WHERE "organizationId"=${organizationId}::uuid AND id=${sourceId}::uuid FOR UPDATE`;
@@ -81,14 +120,18 @@ async function readFollowUp(client:Reader,organizationId:string,source:QualityFo
   return row?.followUp??null;
 }
 
-export async function assertLinkedQualityClosed(tx:Reader,organizationId:string,source:QualityFollowUpSource,sourceId:string) {
-  const [linked]=await tx.$queryRaw<{status:string;signed:boolean}[]>`
+export async function linkedQualityClosure(tx:Reader,organizationId:string,source:QualityFollowUpSource,sourceId:string,lock:boolean) {
+  const [linked]=await tx.$queryRaw<{status:string;signed:boolean}[]>(Prisma.sql`
     SELECT e.status, EXISTS(SELECT 1 FROM "QualityEventClosure" c WHERE c."organizationId"=e."organizationId" AND c."eventId"=e.id) AS signed
     FROM "QualityEventSystemTrigger" t JOIN "QualityEvent" e ON e."organizationId"=t."organizationId" AND e.id=t."eventId"
     WHERE t."organizationId"=${organizationId}::uuid AND t."sourceSystem"=${source} AND t."sourceKey"=${sourceId.toLowerCase()}
-    FOR UPDATE OF e
-  `;
-  if(linked && (linked.status!=="CLOSED" || !linked.signed))throw new QualityFollowUpError("The linked quality follow-up must have signed closure before this record can be completed.");
+    ${lock?Prisma.sql`FOR UPDATE OF e`:Prisma.empty}
+  `);
+  return linked ? (linked.status==="CLOSED" && linked.signed ? "SIGNED_CLOSED" : "AWAITING_CLOSURE") : "UNLINKED";
+}
+
+export async function assertLinkedQualityClosed(tx:Reader,organizationId:string,source:QualityFollowUpSource,sourceId:string) {
+  if(await linkedQualityClosure(tx,organizationId,source,sourceId,true)==="AWAITING_CLOSURE")throw new QualityFollowUpError("The linked quality follow-up must have signed closure before this record can be completed.");
 }
 
 export class PrismaQualityFollowUpStore implements QualityFollowUpStore {
@@ -119,7 +162,7 @@ export class PrismaQualityFollowUpStore implements QualityFollowUpStore {
         return {followUp:existing,created:false,linked:false};
       }
       if(!record.active)throw new QualityFollowUpError("Only active source records can initiate quality follow-up.");
-      const digest=createHash("sha256").update(JSON.stringify({source:command.source,sourceId:command.sourceId,reason:command.reason,record})).digest("hex");
+      const digest=createHash("sha256").update(JSON.stringify({source:command.source,sourceId:command.sourceId,reason:command.reason,record,severity:command.operation==="CREATE"?command.severity:undefined})).digest("hex");
       let eventId:string,created=false;
       if(command.operation==="REUSE") {
         const [event]=await tx.$queryRaw<{id:string;status:string;signed:boolean}[]>`
@@ -135,7 +178,7 @@ export class PrismaQualityFollowUpStore implements QualityFollowUpStore {
         if(ownerUserId&&!await tx.user.findFirst({where:{organizationId,id:ownerUserId,status:"ACTIVE"},select:{id:true}}))ownerUserId=null;
         const result=await new PrismaQualityEventSystemIntakeStore().ingestInTransaction(tx,{
           organizationId,sourceSystem:command.source,sourceKey:command.sourceId,payloadHash:digest,reportedByUserId:actorUserId,ownerUserId,
-          type:command.source==="RISK_RECORD"?"DEVIATION":"NONCONFORMANCE",severity:record.severity,
+          type:command.source==="RISK_RECORD"||command.source==="VALIDATION_RESULT"?"DEVIATION":command.source==="PROFICIENCY_TESTING"?"PT_FAILURE":"NONCONFORMANCE",severity:command.severity??record.severity,
           summary:record.title.slice(0,240),description:(`Source ${command.source}: ${record.title}\nReason: ${command.reason}\n${record.description}`).slice(0,5000),
           discoveredAt:new Date(),dueAt:record.dueAt,
         });

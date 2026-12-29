@@ -14,7 +14,7 @@ function failure(e:unknown){
  console.error("QA indicator operation failed",e);return reply({error:"Unable to complete indicator operation"},500);
 }
 export async function GET(request:NextRequest,{params}:Params){
- try{const context=await authenticateRequest(request);return reply({data:await listQaIndicators(context,z.string().uuid().parse((await params).planId))});}catch(e){return failure(e);}
+ try{const context=await authenticateRequest(request);return reply({data:await listQaIndicators(context,z.string().uuid().parse((await params).planId),z.uuid().optional().parse(request.nextUrl.searchParams.get("indicatorId")??undefined))});}catch(e){return failure(e);}
 }
 export async function POST(request:NextRequest,{params}:Params){
  try{

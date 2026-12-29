@@ -14,7 +14,7 @@ beforeEach(()=>{vi.resetAllMocks();authenticate.mockResolvedValue(context);load.
 it("returns a private snapshot bound to the session tenant",async()=>{
   const response=await GET(request,params);
   expect(response.status).toBe(200); expect(response.headers.get("cache-control")).toBe("private, no-store");
-  expect(load).toHaveBeenCalledWith(organizationId,eventId,false);
+  expect(load).toHaveBeenCalledWith(organizationId,eventId,false,["RISK_RECORD"]);
 });
 it("fails closed for unknown or inaccessible records",async()=>{
   load.mockResolvedValue(null);expect((await GET(request,params)).status).toBe(404);

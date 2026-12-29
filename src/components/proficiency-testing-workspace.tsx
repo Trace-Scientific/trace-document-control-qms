@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { GovernedEvidenceFilePicker } from "@/components/governed-evidence-file-picker";
+import { QualitySourceFollowUpControl } from "./quality-source-follow-up";
 import { QaMeasurementFollowUp } from "@/components/qa-measurement-follow-up";
 import { ptEventTransitions } from "@/lib/laboratory/proficiency-testing-workspace";
 import type { LaboratoryCatalog } from "@/lib/laboratory/catalog";
@@ -148,7 +149,7 @@ export function ProficiencyTestingWorkspace({ canManage, initialEventId }: { can
             </select>
           </label>}
         {event && <EventWorkspace key={event.id + ":" + loadedRevision} event={event} catalog={data.catalog}
-          canManage={canManage} canEscalate={data.canEscalate} busy={locked} save={save} />}
+          canManage={canManage} canEscalate={data.canEscalate} busy={locked} save={save} onFollowUpChanged={()=>setRevision(value=>value+1)} />}
         {canManage && program.status === "ACTIVE" && <details className="workspace-disclosure">
           <summary>Schedule an event</summary>
           <div className="workspace-disclosure-content">
@@ -213,8 +214,8 @@ function ScheduleEvent({ program, catalog, save }: { program: PtProgram; catalog
   </form>;
 }
 
-function EventWorkspace({ event, catalog, canManage, canEscalate, busy, save }: {
-  event: PtEvent; catalog: LaboratoryCatalog; canManage: boolean; canEscalate: boolean; busy: boolean; save: Save;
+function EventWorkspace({ event, catalog, canManage, canEscalate, busy, save,onFollowUpChanged }: {
+  event: PtEvent; catalog: LaboratoryCatalog; canManage: boolean; canEscalate: boolean; busy: boolean; save: Save; onFollowUpChanged:()=>void;
 }) {
   const [record, setRecord] = useState<PtEventRecord | null>(null);
   const [error, setError] = useState("");
@@ -231,15 +232,15 @@ function EventWorkspace({ event, catalog, canManage, canEscalate, busy, save }: 
   const status = record?.status ?? event.status;
   const transitions = record ? ptEventTransitions(status, record) : [];
   const nextTransition = transitions.find(transition => transition !== "CANCELLED");
-  const needsFollowUp = status === "SCORED" && record?.score?.outcome === "UNSATISFACTORY" && record.followUps.length === 0;
-  const canAddOptionalFollowUp = canManage && status === "SCORED" && !needsFollowUp;
+  const needsFollowUp = status === "SCORED" && record?.score?.outcome === "UNSATISFACTORY" && !record.closureReady && !record.qualityEvent && record.followUps.length === 0;
+  const canAddOptionalFollowUp = canManage && status === "SCORED" && (!needsFollowUp || canEscalate);
   const canCancel = canManage && transitions.some(transition => transition === "CANCELLED");
   const canLinkQualityEvent = canEscalate && record?.score?.outcome === "UNSATISFACTORY" &&
     !record.qualityEvent && (status === "SCORED" || status === "CLOSED");
-  const followUpForm = <PtEvidenceForm busy={busy} legend="Document corrective follow-up" label="Save follow-up"
+  const followUpForm = <PtEvidenceForm busy={busy} legend={record?.qualityEvent?"PT-specific evidence or note":"Document corrective follow-up"} label="Save follow-up"
     onSubmit={form => save(form, "add_follow_up", "Corrective follow-up recorded.", fields)}>
-    {needsFollowUp && <p>Document corrective follow-up before closing this unsatisfactory event.</p>}
-    <Field name="description" maxLength={10000} multiline>Investigation and corrective follow-up</Field>
+    {needsFollowUp && <p>Document PT follow-up here only when it is not managed in a linked Quality Event.</p>}
+    <Field name="description" maxLength={10000} multiline>{record?.qualityEvent?"PT-specific note (do not duplicate CAPA)":"Investigation and corrective follow-up"}</Field>
   </PtEvidenceForm>;
 
   return <section>
@@ -269,7 +270,9 @@ function EventWorkspace({ event, catalog, canManage, canEscalate, busy, save }: 
         </PtEvidenceForm>
       </section>}
       {canManage && nextTransition && <EventTransition transition={nextTransition} eventId={event.id} busy={busy} save={save} />}
-      {canManage && needsFollowUp && followUpForm}
+      {canManage && needsFollowUp && !canEscalate && followUpForm}
+      {canLinkQualityEvent && <QualitySourceFollowUpControl source="PROFICIENCY_TESTING" sourceId={event.id} canLink={canLinkQualityEvent} locked={busy} onChanged={onFollowUpChanged}/>}
+      {status==="SCORED"&&record.qualityEvent&&!record.closureReady&&<p>Complete and verify the linked Quality Event before closing this PT event. No separate corrective-action write-up is required.</p>}
       {record.submission && <div><h5>Reported result</h5><p>{record.submission.reportedResult}</p>
         <time dateTime={record.submission.submittedAt}>{displayTime(record.submission.submittedAt)}</time><PtEvidenceLink eventId={event.id} evidence={record.submission.evidence} /></div>}
       {record.score && <div><h5>Provider score</h5>
@@ -289,7 +292,7 @@ function EventWorkspace({ event, catalog, canManage, canEscalate, busy, save }: 
       </ul></details>}
       {record.qualityEvent && <div><h5>Linked quality event</h5><QaMeasurementFollowUp event={record.qualityEvent} /></div>}
 
-      {(canCancel || canLinkQualityEvent || canAddOptionalFollowUp) && <details className="workspace-disclosure">
+      {(canCancel || canAddOptionalFollowUp) && <details className="workspace-disclosure">
         <summary>More event actions</summary>
         <div className="workspace-disclosure-content">
           {canAddOptionalFollowUp && <details className="workspace-disclosure">
@@ -297,22 +300,7 @@ function EventWorkspace({ event, catalog, canManage, canEscalate, busy, save }: 
             {followUpForm}
           </details>}
           {canCancel && <EventTransition transition="CANCELLED" eventId={event.id} busy={busy} save={save} />}
-          {canLinkQualityEvent && <details className="workspace-disclosure">
-            <summary>Escalate to a quality event</summary>
-            <form onSubmit={form => save(form, "escalate_event", "Quality event linked.", fields)}>
-              <fieldset disabled={busy}><legend>Escalate unsatisfactory proficiency testing</legend>
-                <label>Severity<select name="severity" required>
-                  <option value="">Select severity</option>
-                  <option value="LOW">Low</option>
-                  <option value="MEDIUM">Medium</option>
-                  <option value="HIGH">High</option>
-                  <option value="CRITICAL">Critical</option>
-                </select></label>
-                <Field name="reason" maxLength={2000} multiline>Escalation reason</Field>
-                <button>Create and link quality event</button>
-              </fieldset>
-            </form>
-          </details>}
+
         </div>
       </details>}
     </>}

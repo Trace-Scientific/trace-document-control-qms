@@ -2,9 +2,9 @@ import {db} from "../db";
 import type {AuthorizationContext} from "../security/authorization";
 import {authorizeQa,QaConflict} from "./plans";
 import {qaIndicatorInput} from "./indicator-input";
-export async function listQaIndicators(context:AuthorizationContext,planId:string){
+export async function listQaIndicators(context:AuthorizationContext,planId:string,linkedIndicatorId?:string){
  authorizeQa(context,"qa.read");
- return db.$queryRaw`SELECT id,"indicatorNumber",title,description,phase,"ownerUserId",frequency,"measurementType","numeratorDefinition","denominatorDefinition",direction,target::text,"warningThreshold"::text FROM "QaIndicator" WHERE "organizationId"=${context.organizationId}::uuid AND "planId"=${planId}::uuid ORDER BY "indicatorNumber",id LIMIT 500`;
+ return db.$queryRaw`SELECT id,"indicatorNumber",title,description,phase,"ownerUserId",frequency,"measurementType","numeratorDefinition","denominatorDefinition",direction,target::text,"warningThreshold"::text FROM "QaIndicator" WHERE "organizationId"=${context.organizationId}::uuid AND "planId"=${planId}::uuid ORDER BY (id=${linkedIndicatorId??null}::uuid) DESC NULLS LAST,"indicatorNumber",id LIMIT 500`;
 }
 export async function createQaIndicator(context:AuthorizationContext,planId:string,raw:unknown){
  authorizeQa(context,"qa.manage");const v=qaIndicatorInput.parse(raw);

@@ -1,3 +1,5 @@
+import type { QualitySourceFollowUp } from "../quality/source-follow-up";
+
 export type ValidationStatus = "DRAFT" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED";
 export type ValidationOutcome = "PASS" | "FAIL";
 export type ValidationTransition = Exclude<ValidationStatus, "DRAFT">;
@@ -11,6 +13,7 @@ export interface ValidationProjectSummary {
 
 export interface ValidationProjectDetail extends ValidationProjectSummary {
   objective: string;
+  canLinkQualityFollowUp?: boolean;
   methodId: string;
   methodCode: string;
   methodName: string;
@@ -25,6 +28,7 @@ export interface ValidationProjectDetail extends ValidationProjectSummary {
       id: string;
       outcome: ValidationOutcome;
       observedResult: string;
+      qualityFollowUp?: QualitySourceFollowUp|null;
       recordedAt: string;
       evidence: { name: string; available: boolean } | null;
     } | null;

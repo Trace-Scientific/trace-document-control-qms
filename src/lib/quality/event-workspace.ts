@@ -3,6 +3,8 @@ import { evaluateAuthorization, requireAuthorization } from "../security/authori
 import type { QualityEventIntake, QualityEventLifecycleChange, QualityEventOwnerOption, QualityEventRegisterEntry } from "./events";
 import type { CapaAssignmentChange, CapaEffectivenessHistoryEntry, CapaRecord } from "./capa";
 import type { QualityInvestigationHistoryEntry } from "./investigations";
+import { canReadQualityFollowUp,qualityFollowUpSources,type QualityFollowUpSource } from "./source-follow-up";
+import type { QualitySourceOrigin } from "./source-origins";
 import type { QualityClosureReadiness, QualityClosureRecord } from "./closure";
 
 export type QualityEventWorkspaceSnapshot = {
@@ -18,12 +20,13 @@ export type QualityEventWorkspaceSnapshot = {
   closure: QualityClosureRecord | null;
   owners: QualityEventOwnerOption[];
   canManage: boolean;
+  sources?:QualitySourceOrigin[];
 };
 
 export type JsonDates<T> = T extends Date ? string : T extends object ? { [K in keyof T]: JsonDates<T[K]> } : T;
 export type QualityEventWorkspaceData = JsonDates<QualityEventWorkspaceSnapshot>;
 export interface QualityEventWorkspaceStore {
-  load(organizationId: string, eventId: string, canManage: boolean): Promise<QualityEventWorkspaceSnapshot | null>;
+  load(organizationId: string, eventId: string, canManage: boolean, readableSources:readonly QualityFollowUpSource[]): Promise<QualityEventWorkspaceSnapshot | null>;
 }
 
 export class QualityEventWorkspaceService {
@@ -31,7 +34,7 @@ export class QualityEventWorkspaceService {
   read(context: AuthorizationContext, eventId: string) {
     requireAuthorization(context, { organizationId: context.organizationId, permission: "quality_event.read" });
     const canManage = evaluateAuthorization(context, { organizationId: context.organizationId, permission: "quality_event.manage" }).allowed;
-    return this.store.load(context.organizationId, eventId, canManage);
+    return this.store.load(context.organizationId, eventId, canManage,qualityFollowUpSources.filter(source=>canReadQualityFollowUp(context,source)));
   }
 }
 

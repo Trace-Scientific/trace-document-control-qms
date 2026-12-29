@@ -23,9 +23,11 @@ const labels: Record<string, string> = {
   DRAFT: "Draft", IN_REVIEW: "In review", APPROVED: "Approved", CANCELLED: "Cancelled", CLOSED: "Closed",
 };
 
-export function QaPlanWorkspace({ initialPlanId, initialSection = "objectives",
+export function QaPlanWorkspace({ initialPlanId, initialSection = "objectives", initialIndicatorId,initialMeasurementId,
   canExportReports, canAddManagementReviewInput, canOpenManagementReview }: {
   initialPlanId?: string;
+  initialIndicatorId?:string;
+  initialMeasurementId?:string;
   initialSection?: "objectives" | "indicators";
   canExportReports: boolean;
   canAddManagementReviewInput: boolean;
@@ -170,7 +172,7 @@ export function QaPlanWorkspace({ initialPlanId, initialSection = "objectives",
           canRecord={activePlan.canRecordObjectiveReviews} onSaved={() => setRevision(value => value + 1)} />
       </div>
       <div id="qa-plan-panel-indicators" className="qa-plan-panel" hidden={visibleSection !== "indicators"}>
-        {openedSections.includes("indicators") && <QaIndicators key={activePlan.id} plan={activePlan}
+        {openedSections.includes("indicators") && <QaIndicators key={activePlan.id} plan={activePlan} initialIndicatorId={activePlan.id===initialPlanId?initialIndicatorId:undefined} initialMeasurementId={activePlan.id===initialPlanId?initialMeasurementId:undefined}
           onSaved={() => setRevision(value => value + 1)} onPerformanceChanged={() => setPerformanceRevision(value => value + 1)} />}
       </div>
       {showReports && <div id="qa-plan-panel-reports" className="qa-plan-panel" hidden={visibleSection !== "reports"}>

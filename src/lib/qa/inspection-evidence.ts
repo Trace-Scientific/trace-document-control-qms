@@ -100,7 +100,14 @@ export async function exportQaInspectionEvidence(context: AuthorizationContext, 
       )
       ORDER BY a."occurredAt", a.id
     `;
-    const events = measurements.flatMap(row => row.qualityEvent ? [{ measurementId: row.id, ...row.qualityEvent }] : []);
+    const byEvent = new Map<string, MeasurementFollowUp & { measurementIds: string[] }>();
+    for(const row of measurements){
+      if(!row.qualityEvent)continue;
+      const existing=byEvent.get(row.qualityEvent.id);
+      if(existing)existing.measurementIds.push(row.id);
+      else byEvent.set(row.qualityEvent.id,{...row.qualityEvent,measurementIds:[row.id]});
+    }
+    const events=[...byEvent.values()];
     const sections = [
       table("Program", ["Status", "Period", "Dates", "Owner", "Annual parent ID", "Record version"], [[
         plan.status, plan.periodType, `${plan.periodStart} to ${plan.periodEnd}`, plan.owner, plan.annualPlanId, plan.lockVersion,
@@ -121,8 +128,8 @@ export async function exportQaInspectionEvidence(context: AuthorizationContext, 
         m.id, m.indicatorNumber, `${m.periodStart} to ${m.periodEnd}`, m.numerator, m.denominator, m.value,
         m.classification, m.sourceNote, m.recordedBy, m.recordedAt.toISOString(),
       ])),
-      includeQuality ? table("Linked Quality Events", ["Measurement ID", "Event", "Severity", "Status", "Owner", "Due", "Root cause", "Closed"],
-        events.map(e => [e.measurementId, e.eventNumber, e.severity, e.status, e.ownerName, e.dueAt,
+      includeQuality ? table("Linked Quality Events", ["Measurement IDs", "Event", "Severity", "Status", "Owner", "Due", "Root cause", "Closed"],
+        events.map(e => [e.measurementIds.join(", "), e.eventNumber, e.severity, e.status, e.ownerName, e.dueAt,
           e.investigation ? `${e.investigation.method}: ${e.investigation.rootCause}` : null, e.closedAt]))
         : "<section><h2>Linked Quality Events and CAPA</h2><p>Restricted by export permissions.</p></section>",
       includeQuality ? table("Corrective and preventive actions", ["Event", "Type", "Action", "Owner", "Due", "Status", "Effectiveness"],

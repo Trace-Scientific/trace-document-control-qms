@@ -28,14 +28,19 @@ export interface PtEventRecord {
   score: { outcome: "SATISFACTORY" | "UNSATISFACTORY"; scoreSummary: string; scoredAt: string; evidence?: PtEvidence | null } | null;
   followUps: { id: string; description: string; recordedAt: string; evidence?: PtEvidence | null }[];
   qualityEvent?: QualityEventFollowUp | null;
+  closureReady?: boolean;
   actions: { id: string; toStatus: PtEvent["status"]; reason: string; createdAt: string }[];
+}
+
+export function ptClosureReady(record:PtEventRecord, linked: "UNLINKED"|"AWAITING_CLOSURE"|"SIGNED_CLOSED") {
+  return !!record.score && (linked==="SIGNED_CLOSED" || (linked==="UNLINKED" && (record.score.outcome==="SATISFACTORY" || record.followUps.length>0)));
 }
 
 export function ptEventTransitions(status: PtEvent["status"], record: PtEventRecord) {
   if (status === "SCHEDULED") return ["OPEN", "CANCELLED"] as const;
   if (status === "OPEN") return ["CANCELLED"] as const;
   if (status === "SCORED" && record.score &&
-      (record.score.outcome === "SATISFACTORY" || record.followUps.length > 0)) {
+      (record.closureReady ?? ptClosureReady(record,record.qualityEvent?(record.qualityEvent.status==="CLOSED"&&record.qualityEvent.closedAt?"SIGNED_CLOSED":"AWAITING_CLOSURE"):"UNLINKED"))) {
     return ["CLOSED"] as const;
   }
   return [];

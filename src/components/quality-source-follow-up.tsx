@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { useRef,useState,type FormEvent } from "react";
-import { sourceFollowUpUrl,type QualityFollowUpSource,type QualitySourceFollowUp,type QualityFollowUpOptions,type QualityFollowUpReceipt } from "@/lib/quality/source-follow-up";
+import { sourceFollowUpUrl,requiresExplicitFollowUpSeverity,type QualityFollowUpSource,type QualitySourceFollowUp,type QualityFollowUpOptions,type QualityFollowUpReceipt } from "@/lib/quality/source-follow-up";
 
 export function QualitySourceFollowUpControl({source,sourceId,followUp,canLink,locked,onChanged}:{
   source:QualityFollowUpSource;sourceId:string;followUp?:QualitySourceFollowUp|null;canLink:boolean;locked:boolean;onChanged:()=>void;
@@ -9,6 +9,8 @@ export function QualitySourceFollowUpControl({source,sourceId,followUp,canLink,l
   const [saved,setSaved]=useState<QualitySourceFollowUp|null>(null);
   const [opened,setOpened]=useState(false),[options,setOptions]=useState<QualityFollowUpOptions|null>(null);
   const [query,setQuery]=useState(""),[eventId,setEventId]=useState(""),[mode,setMode]=useState<"REUSE"|"CREATE"|"">("");
+  const [severity,setSeverity]=useState("");
+  const explicitSeverity=requiresExplicitFollowUpSeverity(source);
   const [reason,setReason]=useState(""),[busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
   const [unconfirmed,setUnconfirmed]=useState(false);
   const lock=useRef(false);
@@ -20,7 +22,7 @@ export function QualitySourceFollowUpControl({source,sourceId,followUp,canLink,l
       const response=await fetch("/api/quality/follow-up?"+new URLSearchParams({source,sourceId,query:search}),{credentials:"same-origin",cache:"no-store"});
       const body=await response.json().catch(()=>null);
       if(!response.ok||!body?.data||!Array.isArray(body.data.candidates))throw new Error(body?.error??"Unable to load existing quality events.");
-      const value:QualityFollowUpOptions=body.data;setOptions(value);setEventId("");setMode("");setUnconfirmed(false);
+      const value:QualityFollowUpOptions=body.data;setOptions(value);setEventId("");setMode("");setSeverity("");setUnconfirmed(false);
       if(value.followUp){setSaved(value.followUp);onChanged();}
       else if(unconfirmed)setNotice("No existing link was found. Review the current events before linking again.");
     }catch(error){setError(error instanceof Error?error.message:"Unable to load existing quality events.");}
@@ -28,11 +30,11 @@ export function QualitySourceFollowUpControl({source,sourceId,followUp,canLink,l
   }
   async function save(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
-    if(lock.current||locked||unconfirmed||!options?.canLink||!mode||!reason.trim()||(mode==="REUSE"&&!eventId))return;
+    if(lock.current||locked||unconfirmed||!options?.canLink||!mode||!reason.trim()||(mode==="REUSE"&&!eventId)||(mode==="CREATE"&&explicitSeverity&&!severity))return;
     lock.current=true;setBusy(true);setError("");setNotice("");
     try{
       const response=await fetch("/api/quality/follow-up",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},
-        body:JSON.stringify({source,sourceId,operation:mode,reason,...(mode==="REUSE"?{eventId}:{})})});
+        body:JSON.stringify({source,sourceId,operation:mode,reason,...(mode==="REUSE"?{eventId}:explicitSeverity?{severity}:{})})});
       const body=await response.json().catch(()=>null);
       const receipt=body?.data as QualityFollowUpReceipt|undefined;
       if(!response.ok){
@@ -51,7 +53,7 @@ export function QualitySourceFollowUpControl({source,sourceId,followUp,canLink,l
     <strong>Linked quality follow-up</strong>
     <p><Link href={sourceFollowUpUrl(linked.eventId)}>{linked.eventNumber} · Open quality event &amp; CAPA</Link></p>
     <p>{linked.status.replaceAll("_"," ")} · {linked.openActions} open CAPA · {linked.awaitingEffectiveness} awaiting passing check · {linked.totalActions} total</p>
-    {linked.signedClosed?<p>Signed closure recorded.</p>:<p>Complete and verify corrective work in the linked event before completing this source record.</p>}
+    {linked.signedClosed?<p>Signed closure recorded.</p>:<p>{source==="VALIDATION_RESULT"||source==="QA_MEASUREMENT"?"Complete and verify corrective work in the linked event. The original measurement or result remains unchanged.":"Complete and verify corrective work in the linked event before completing this source record."}</p>}
     {notice&&<p role="status">{notice}</p>}
   </div>;
   if(!canLink)return null;
@@ -66,7 +68,7 @@ export function QualitySourceFollowUpControl({source,sourceId,followUp,canLink,l
       </form>
       {options&&!options.canLink&&<p>This source is no longer eligible for a new link.</p>}
       {options?.canLink&&!unconfirmed&&<form className="admin-form" onSubmit={save}><fieldset disabled={locked||busy}>
-        <label>Follow-up choice<select required value={mode} onChange={e=>{setMode(e.target.value as typeof mode);setEventId("");}}>
+        <label>Follow-up choice<select required value={mode} onChange={e=>{setMode(e.target.value as typeof mode);setEventId("");setSeverity("");}}>
           <option value="">Choose follow-up</option>
           {options.candidates.length>0&&<option value="REUSE">Link an existing event</option>}
           <option value="CREATE">Create a new linked event</option>
@@ -75,9 +77,12 @@ export function QualitySourceFollowUpControl({source,sourceId,followUp,canLink,l
         {mode==="REUSE"&&<label>Quality event<select required value={eventId} onChange={e=>setEventId(e.target.value)}>
           <option value="">Select the existing event</option>{options.candidates.map(event=><option key={event.id} value={event.id}>{event.eventNumber} · {event.summary} · {event.status.replaceAll("_"," ")}</option>)}
         </select></label>}
-        {mode==="CREATE"&&<p>The source description, owner/due date when available, and reason will be used to create one Quality Event. CAPA actions are recorded there.</p>}
+        {mode==="CREATE"&&<p>The source reference and reason will be used to create one Quality Event. CAPA actions are recorded there.</p>}
+        {mode==="CREATE"&&explicitSeverity&&<label>Severity<select required value={severity} onChange={e=>setSeverity(e.target.value)}>
+          <option value="">Select severity</option>{["LOW","MEDIUM","HIGH","CRITICAL"].map(value=><option key={value} value={value}>{value}</option>)}
+        </select></label>}
         <label>Reason for the link<textarea required maxLength={2000} rows={3} value={reason} onChange={e=>setReason(e.target.value)}/></label>
-        <button type="submit" disabled={!mode||!reason.trim()||(mode==="REUSE"&&!eventId)}>{mode==="CREATE"?"Create and link event":"Link selected event"}</button>
+        <button type="submit" disabled={!mode||!reason.trim()||(mode==="REUSE"&&!eventId)||(mode==="CREATE"&&explicitSeverity&&!severity)}>{mode==="CREATE"?"Create and link event":"Link selected event"}</button>
       </fieldset></form>}
       <button type="button" className="secondary-button" disabled={busy} onClick={()=>{setOpened(false);setOptions(null);setError("");}}>Close follow-up panel</button>
     </>}

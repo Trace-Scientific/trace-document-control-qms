@@ -1,6 +1,6 @@
 import { describe,expect,it,vi } from "vitest";
 import type { AuthorizationContext } from "../security/authorization";
-import { canLinkQualityFollowUp,canReadQualityFollowUp,linkedFollowUpAllowsCompletion,QualityFollowUpService,sourceFollowUpUrl,type QualityFollowUpStore,type QualitySourceFollowUp } from "./source-follow-up";
+import { canLinkQualityFollowUp,canReadQualityFollowUp,requiresExplicitFollowUpSeverity,linkedFollowUpAllowsCompletion,QualityFollowUpService,sourceFollowUpUrl,type QualityFollowUpStore,type QualitySourceFollowUp } from "./source-follow-up";
 import { canRecordRiskAssessment,riskAssessmentInput,riskSeverity,RiskRegisterService,type RiskRegisterStore } from "./risk-register";
 
 const org="tenant",actor="actor";
@@ -10,6 +10,24 @@ const quality=context("quality_event.read","quality_event.manage");
 const both=context("quality_event.read","quality_event.manage","audit.read","audit.manage");
 const followUp:QualitySourceFollowUp={eventId:"event",eventNumber:"QE-1",status:"OPEN",severity:"HIGH",totalActions:1,openActions:1,awaitingEffectiveness:0,signedClosed:false};
 describe("shared quality follow-up",()=>{
+  it("requires appropriate QA or lab-test permissions and explicit severity only when creating a lab/QA event",async()=>{
+    const store:QualityFollowUpStore={options:vi.fn(async()=>null),link:vi.fn(async()=>({followUp,created:true,linked:true}))};
+    const service=new QualityFollowUpService(store);
+    const qa=context("qa.read","qa.manage","quality_event.read","quality_event.manage");
+    const lab=context("lab_test.read","lab_test.manage","quality_event.read","quality_event.manage");
+    const command={source:"QA_MEASUREMENT",sourceId:"MEASURE",operation:"CREATE",reason:"Investigate"} as const;
+    expect(()=>service.link(quality,{...command,severity:"HIGH"})).toThrow("Access denied");
+    expect(()=>service.link(qa,command)).toThrow("severity");
+    await service.link(qa,{...command,severity:"HIGH"});
+    expect(store.link).toHaveBeenCalledWith(org,actor,{...command,sourceId:"measure",severity:"HIGH"});
+    expect(canLinkQualityFollowUp(qa,"VALIDATION_RESULT")).toBe(false);
+    expect(canLinkQualityFollowUp(lab,"VALIDATION_RESULT")).toBe(true);
+    expect(canLinkQualityFollowUp(lab,"PROFICIENCY_TESTING")).toBe(true);
+    expect(canReadQualityFollowUp(context("lab_test.read"),"VALIDATION_RESULT")).toBe(false);
+    expect(requiresExplicitFollowUpSeverity("RISK_RECORD")).toBe(false);
+    expect(()=>service.link(both,{...command,source:"AUDIT_FINDING",severity:"LOW"})).toThrow("severity");
+  });
+
   it("requires both source and quality read and manage grants for linking",()=>{
     expect(canReadQualityFollowUp(quality,"AUDIT_FINDING")).toBe(false);
     expect(canReadQualityFollowUp(context("audit.read","quality_event.read"),"AUDIT_FINDING")).toBe(true);
