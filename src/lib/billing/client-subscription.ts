@@ -2,6 +2,7 @@ import type { Prisma } from "@prisma/client";
 import type { NextRequest } from "next/server";
 import { withClientBillingScope } from "./client-authorization";
 import { readCustomerModuleEntitlements } from "../platform/customer-module-entitlements";
+import { readClientSeatAmendments } from "./client-seat-amendments";
 import { billingSchedule } from "../platform/billing-schedule";
 
 type SubscriptionView={
@@ -65,16 +66,10 @@ export async function readClientSubscription(tx: Prisma.TransactionClient, scope
  const storage=await tx.fileObject.aggregate({where:{organizationId:scope.organizationId},_sum:{sizeBytes:true}});
  const recordedStorageBytes=(storage._sum.sizeBytes??0n).toString();
  const usage={recordedStorageBytes,storageCountBasis:"ALL_FILE_OBJECT_RECORDS",activeUsers,...licenseCounts,activeSites,activeDepartments,siteCapacity:subscriptions.length===1?subscriptions[0].includedSites:null,userCountBasis:"ACTIVE_PENDING_LOCKED_ORGANIZATION_USERS"};
- const amendments=await tx.$queryRaw<Array<{id:string;currentAllowance:number;requestedAllowance:number;currentRecurringCents:number;revisedRecurringCents:number;currency:string;cadence:string;effectiveAt:Date;activatedAt:Date|null;cancelledAt:Date|null}>>`
- SELECT a."id",a."currentAllowance",a."requestedAllowance",a."currentRecurringCents",a."revisedRecurringCents",a."currency",a."cadence",a."effectiveAt",x."createdAt" AS "activatedAt",c."createdAt" AS "cancelledAt"
- FROM "SubscriptionSeatAmendment" a JOIN "Subscription" s ON s."id"=a."subscriptionId"
- JOIN "SubscriptionSeatAmendmentDecision" d ON d."amendmentId"=a."id" AND d."decision"='APPROVED'
- LEFT JOIN "SubscriptionSeatAmendmentActivation" x ON x."amendmentId"=a."id"
- LEFT JOIN "SubscriptionSeatAmendmentCancellation" c ON c."amendmentId"=a."id"
- WHERE s."customerAccountId"=${scope.customerAccountId}::uuid
- ORDER BY a."effectiveAt" DESC,a."id" LIMIT 100
- `;
- if(subscriptions.length!==1)return {subscription:null,usage,effectiveModules,amendments,availability:subscriptions.length?"AMBIGUOUS":"NO_CURRENT_CONTRACT",observedAt:at.toISOString()};
+ const amendmentPreview=await readClientSeatAmendments(tx,scope.customerAccountId,{status:"ALL",page:1},"preview");
+ const amendments=amendmentPreview.rows;
+ const amendmentSummary=amendmentPreview.summary;
+ if(subscriptions.length!==1)return {subscription:null,usage,effectiveModules,amendments,amendmentSummary,availability:subscriptions.length?"AMBIGUOUS":"NO_CURRENT_CONTRACT",observedAt:at.toISOString()};
  const {id,...subscription}=subscriptions[0];
  const schedule=billingSchedule({...subscription,startsAt:subscription.startsAt.toISOString(),endsAt:subscription.endsAt?.toISOString()??null});
  const next=subscription.status==="ACTIVE"?schedule.periods.find(p=>p.baseAmountCents!==null&&new Date(p.scheduledAt)>=at):undefined;
@@ -106,5 +101,5 @@ export async function readClientSubscription(tx: Prisma.TransactionClient, scope
  renewalContract,renewalContractAmbiguous:successor.length>1,
  renewalDate:renewalContract?.startsAt??(successor.length===0?account[0]?.renewalAt??null:null),
  renewalDateSource:successor.length===1?"SUCCESSOR_CONTRACT":successor.length===0&&account[0]?.renewalAt?"CUSTOMER_ACCOUNT":null,scheduleComplete:schedule.complete},
- usage,effectiveModules,amendments,availability:"CURRENT_CONTRACT",observedAt:at.toISOString()};
+ usage,effectiveModules,amendments,amendmentSummary,availability:"CURRENT_CONTRACT",observedAt:at.toISOString()};
 }

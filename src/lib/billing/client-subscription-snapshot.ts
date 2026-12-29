@@ -68,8 +68,10 @@ export function formatClientSubscriptionSnapshot(snapshot: Snapshot) {
       rows.push([key, module.name, contracted.has(key) ? "Included" : "Outside plan", nextModules.has(key) ? "Included" : "Outside plan"]);
     }
   }
+  if (snapshot.amendmentSummary) rows.push([], ["Approved seat amendment totals", "All recorded", "Awaiting activation", "Activated", "Cancelled"],
+    ["Count", snapshot.amendmentSummary.total, snapshot.amendmentSummary.pending, snapshot.amendmentSummary.activated, snapshot.amendmentSummary.cancelled]);
   if (amendments.length) {
-    rows.push([], ["Recent approved seat amendments"],
+    rows.push([], ["Recent approved seat amendments (up to 100; full history export available separately)"],
       ["Effective date (UTC)", "Previous full-user allowance", "Revised full-user allowance", "Currency",
         "Previous recurring amount (cents)", "Revised recurring amount (cents)", "Billing cadence", "Status",
         "Activated at (UTC)", "Cancelled at (UTC)"]);

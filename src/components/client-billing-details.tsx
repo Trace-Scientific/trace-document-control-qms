@@ -8,7 +8,7 @@ import {capacityWarning,renewalWarning} from "@/lib/billing/capacity-warning";
 type ContractTerms={planName:string;status:string;startsAt:string;endsAt:string|null;cadence:string|null;currency:string|null;baseAmountCents:number|null;includedFullUsers:number|null;includedLimitedUsers:number|null;storageAllowanceGb:number|null;includedSites:number|null;contractedModules:{key:string;name:string}[]};
 type Subscription=ContractTerms & {nextScheduledBillingDate:string|null;renewalDate:string|null;renewalDateSource:string|null;renewalContract:ContractTerms|null;renewalContractAmbiguous:boolean};
 type Amendment={id:string;currentAllowance:number;requestedAllowance:number;currentRecurringCents:number;revisedRecurringCents:number;currency:string;cadence:string;effectiveAt:string;activatedAt:string|null;cancelledAt:string|null};
-type SubscriptionView={canManageOrganization:boolean;amendments:Amendment[];subscription:Subscription|null;usage:{recordedStorageBytes:string;activeUsers:number;occupiedFullUsers:number;occupiedLimitedUsers:number;fullUsers:number;limitedUsers:number;nonBillableUsers:number;unclassifiedUsers:number;activeSites:number;activeDepartments:number;siteCapacity:number|null};effectiveModules:Pick<EffectiveCustomerModule,"key"|"name"|"entitled"|"source">[];availability:string;observedAt:string};
+type SubscriptionView={canManageOrganization:boolean;amendments:Amendment[];amendmentSummary:{total:number;pending:number;activated:number;cancelled:number};subscription:Subscription|null;usage:{recordedStorageBytes:string;activeUsers:number;occupiedFullUsers:number;occupiedLimitedUsers:number;fullUsers:number;limitedUsers:number;nonBillableUsers:number;unclassifiedUsers:number;activeSites:number;activeDepartments:number;siteCapacity:number|null};effectiveModules:Pick<EffectiveCustomerModule,"key"|"name"|"entitled"|"source">[];availability:string;observedAt:string};
 type PaymentSnapshot = Awaited<ReturnType<typeof getClientPaymentAvailability>>;
 type PaymentView = Omit<PaymentSnapshot, "invoice"> & {
   invoice: (Omit<NonNullable<PaymentSnapshot["invoice"]>, "dueAt"> & { dueAt: string }) | null;
@@ -49,7 +49,7 @@ export function ClientSubscriptionPanel() {
   const modulesByKey = new Map([...contractedByKey, ...effectiveByKey]);
   const modules = [...modulesByKey.values()].sort((first, second) => first.name.localeCompare(second.name));
   const snapshotDownload = "/api/billing/download?kind=subscription";
-  const pendingAmendments = amendments.filter(amendment => !amendment.activatedAt && !amendment.cancelledAt).length;
+  const amendmentSummary = data.amendmentSummary ?? {total:amendments.length,pending:amendments.filter(amendment=>!amendment.activatedAt&&!amendment.cancelledAt).length};
   const renewal = renewalWarning(subscription?.renewalDate ?? null, data.observedAt);
   const upcoming = subscription?.renewalContract;
   const capacity = [
@@ -186,24 +186,58 @@ export function ClientSubscriptionPanel() {
         </div>}
       </div>
     </details>
-    {amendments.length > 0 && <details className="workspace-disclosure">
-      <summary>Approved amendments ({amendments.length}){pendingAmendments > 0 && ` · ${pendingAmendments} awaiting activation`}</summary>
-      <div className="workspace-disclosure-content">
-        <p>Capacity and recurring charges change on activation.</p>
-        <div className="table-wrap"><table>
-          <thead><tr><th scope="col">Effective date (UTC)</th><th scope="col">Full-user allowance</th>
-            <th scope="col">Previous recurring amount</th><th scope="col">Revised recurring amount</th><th scope="col">Status</th></tr></thead>
-          <tbody>{amendments.map(amendment => <tr key={amendment.id}>
-            <td>{date(amendment.effectiveAt)}</td><td>{amendment.currentAllowance} → {amendment.requestedAllowance}</td>
-            <td>{price(amendment.currentRecurringCents, amendment.currency)}</td>
-            <td>{price(amendment.revisedRecurringCents, amendment.currency)} / {amendment.cadence === "ANNUAL" ? "year" : "month"}</td>
-            <td>{amendment.cancelledAt ? "Cancelled " + date(amendment.cancelledAt) : amendment.activatedAt
-              ? "Activated " + date(amendment.activatedAt) : "Approved · awaiting activation"}</td>
-          </tr>)}</tbody>
-        </table></div>
-      </div>
-    </details>}
+    <ClientSeatAmendmentHistory total={amendmentSummary.total} pending={amendmentSummary.pending} />
   </section>;
+}
+
+function ClientSeatAmendmentHistory({total,pending}:{total:number;pending:number}) {
+  const [opened,setOpened] = useState(false);
+  const [status,setStatus] = useState(pending>0?"PENDING":"ALL");
+  const [start,setStart] = useState("");
+  const [end,setEnd] = useState("");
+  const [applied,setApplied] = useState({status:pending>0?"PENDING":"ALL",start:"",end:""});
+  const [page,setPage] = useState(1);
+  const params = new URLSearchParams({status:applied.status});
+  if(applied.start)params.set("start",applied.start);
+  if(applied.end)params.set("end",applied.end);
+  const scope=params.toString();
+  return <details className="workspace-disclosure" onToggle={event=>setOpened(event.currentTarget.open)}>
+    <summary>Approved amendments ({total}){pending>0&&` · ${pending} awaiting activation`}</summary>
+    {opened&&<div className="workspace-disclosure-content">
+      <p>Capacity and recurring charges change on activation. Review approved amendments across the account, including cancelled and earlier contracts.</p>
+      <form className="admin-form" onSubmit={event=>{event.preventDefault();setApplied({status,start,end});setPage(1);}}>
+        <label>Status<select value={status} onChange={event=>setStatus(event.target.value)}><option value="ALL">All approved</option><option value="PENDING">Awaiting activation</option><option value="ACTIVATED">Activated</option><option value="CANCELLED">Cancelled</option></select></label>
+        <label>Effective from (UTC)<input type="date" value={start} max={end||undefined} onChange={event=>setStart(event.target.value)}/></label>
+        <label>Effective through (UTC)<input type="date" value={end} min={start||undefined} onChange={event=>setEnd(event.target.value)}/></label>
+        <button type="submit">Apply filters</button>
+        <button type="button" onClick={()=>{setStatus("ALL");setStart("");setEnd("");setApplied({status:"ALL",start:"",end:""});setPage(1);}}>Clear filters</button>
+      </form>
+      <ClientSeatAmendmentPage key={scope+":"+page} scope={scope} page={page} onPage={setPage}/>
+    </div>}
+  </details>;
+}
+
+function ClientSeatAmendmentPage({scope,page,onPage}:{scope:string;page:number;onPage:(page:number)=>void}) {
+  const endpoint="/api/billing/subscription/amendments?"+scope;
+  const {data,error,refresh}=useBillingData<{rows:Amendment[];total:number;pageSize:number;hasMore:boolean}>(endpoint+"&page="+page);
+  if(!data)return error?<p role="alert">{error} <button type="button" onClick={refresh}>Retry</button></p>:<p role="status">Loading approved amendments…</p>;
+  return <>
+    <p role="status">{data.total} matching approved amendments · Page {page} <a href={endpoint+"&format=csv"}>Export all matching amendments CSV</a></p>
+    <div className="table-wrap"><table>
+      <thead><tr><th scope="col">Effective date (UTC)</th><th scope="col">Full-user allowance</th><th scope="col">Previous recurring amount</th><th scope="col">Revised recurring amount</th><th scope="col">Status</th></tr></thead>
+      <tbody>{data.rows.map(amendment=><tr key={amendment.id}>
+        <td>{date(amendment.effectiveAt)}</td><td>{amendment.currentAllowance} → {amendment.requestedAllowance}</td>
+        <td>{price(amendment.currentRecurringCents,amendment.currency)}</td>
+        <td>{price(amendment.revisedRecurringCents,amendment.currency)} / {amendment.cadence==="ANNUAL"?"year":"month"}</td>
+        <td>{amendment.cancelledAt?"Cancelled "+date(amendment.cancelledAt):amendment.activatedAt?"Activated "+date(amendment.activatedAt):"Approved · awaiting activation"}</td>
+      </tr>)}{!data.rows.length&&<tr><td colSpan={5}>No amendments match the selected page and filters.</td></tr>}</tbody>
+    </table></div>
+    <div className="module-action-row">
+      <button type="button" disabled={page<=1} onClick={()=>onPage(page-1)}>Previous page</button>
+      <button type="button" disabled={!data.hasMore} onClick={()=>onPage(page+1)}>Next page</button>
+      <button type="button" onClick={refresh}>Refresh amendments</button>
+    </div>
+  </>;
 }
 
 export function ClientPaymentPanel({ embedded = false, invoiceId, onViewOutstanding }: {

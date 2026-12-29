@@ -6,13 +6,23 @@ import { GovernedEvidenceFilePicker } from "./governed-evidence-file-picker";
 
 type RecordType = { id: string; code: string; name: string; description: string | null; active: boolean };
 type QualityRecord = { id: string; recordTypeId: string; recordNumber: string; title: string; status: "ACTIVE" | "ARCHIVED"; occurredAt: string | null; fileId: string | null; createdAt: string };
+type RegisterFilters = {query:string;status:QualityRecord["status"]|"ALL";recordTypeId:string;start:string;end:string};
+const emptyFilters: RegisterFilters={query:"",status:"ALL",recordTypeId:"",start:"",end:""};
+type RegisterPage={rows:QualityRecord[];total:number;pageSize:number;hasMore:boolean};
 type Section = "library" | "create" | "types";
 
 export function RecordManagementWorkspace({ canCreate, canArchive, canExport, canConfigureTypes }: { canCreate: boolean; canArchive: boolean; canExport: boolean; canConfigureTypes: boolean }) {
   const [types, setTypes] = useState<RecordType[]>([]);
   const [records, setRecords] = useState<QualityRecord[]>([]);
-  const [query, setQuery] = useState("");
-  const [statusFilter, setStatusFilter] = useState<QualityRecord["status"] | "ALL">("ALL");
+  const [draftFilters,setDraftFilters]=useState(emptyFilters);
+  const [appliedFilters,setAppliedFilters]=useState(emptyFilters);
+  const [page,setPage]=useState(1);
+  const [total,setTotal]=useState(0);
+  const [hasMore,setHasMore]=useState(false);
+  const [exportOpen,setExportOpen]=useState(false);
+  const filtersEdited=JSON.stringify({...draftFilters,query:draftFilters.query.trim()})!==JSON.stringify(appliedFilters);
+  const scope=Object.fromEntries(Object.entries(appliedFilters).filter(([,value])=>value!==""));
+  const queryString=new URLSearchParams({...scope,page:String(page)}).toString();
   const [managedRecordId, setManagedRecordId] = useState("");
   const [recordAction, setRecordAction] = useState<"" | "archive" | "export">("");
   const libraryHeading = useRef<HTMLHeadingElement>(null);
@@ -33,16 +43,21 @@ export function RecordManagementWorkspace({ canCreate, canArchive, canExport, ca
 
   const load = useCallback((signal?: AbortSignal) => Promise.allSettled([
     loadWorkspaceRecords<RecordType>("/api/records/types", signal),
-    loadWorkspaceRecords<QualityRecord>("/api/records", signal),
+    fetch("/api/records/register?"+queryString,{cache:"no-store",signal}).then(async response=>{
+      if(!response.ok)throw new Error("Record register unavailable.");
+      const body=await response.json();
+      if(!Array.isArray(body?.data?.rows))throw new Error("Record register unavailable.");
+      return body.data as RegisterPage;
+    }),
   ]).then(([recordTypes, recordList]) => {
     if (signal?.aborted) return false;
     if (recordTypes.status === "fulfilled") setTypes(recordTypes.value);
-    if (recordList.status === "fulfilled") setRecords(recordList.value);
+    if (recordList.status === "fulfilled") {setRecords(recordList.value.rows);setTotal(recordList.value.total);setHasMore(recordList.value.hasMore);}
     const loaded = recordTypes.status === "fulfilled" && recordList.status === "fulfilled";
     setLoadError(!loaded);
     setLoading(false);
     return loaded;
-  }), []);
+  }), [queryString]);
 
   useEffect(() => {
     const request = new AbortController();
@@ -57,15 +72,13 @@ export function RecordManagementWorkspace({ canCreate, canArchive, canExport, ca
   }
 
   const typeById = useMemo(() => new Map(types.map((type) => [type.id, type])), [types]);
-  const visibleRecords = useMemo(() => {
-    const normalized = query.trim().toLowerCase();
-    return records.filter((record) => {
-      if (statusFilter !== "ALL" && record.status !== statusFilter) return false;
-      if (!normalized) return true;
-      const type = typeById.get(record.recordTypeId);
-      return [record.recordNumber, record.title, record.status, type?.code ?? "", type?.name ?? ""].some((value) => value.toLowerCase().includes(normalized));
-    });
-  }, [query, records, statusFilter, typeById]);
+  const visibleRecords = records;
+  function changeRegister(filters:RegisterFilters,nextPage:number) {
+    // A new applied request must never leave old-page records actionable.
+    if(JSON.stringify(filters)===JSON.stringify(appliedFilters)&&nextPage===page)return;
+    setLoading(true);setLoadError(false);setManagedRecordId("");setRecordAction("");setError("");setExportOpen(false);
+    setRecords([]);setAppliedFilters(filters);setPage(nextPage);
+  }
   const showActionError = section === "library" && visibleRecords.some(record => record.id === managedRecordId);
 
   useEffect(() => {
@@ -225,6 +238,25 @@ export function RecordManagementWorkspace({ canCreate, canArchive, canExport, ca
     }
   }
 
+  async function exportRegister(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if(!canExport||actionsDisabled||filtersEdited||operationInProgress.current)return;
+    const reason=String(new FormData(event.currentTarget).get("reason")??"").trim();
+    if(!reason){setError("Enter an export reason.");return;}
+    operationInProgress.current=true;setPending("Preparing audited register export…");setError("");setNotice("");
+    try {
+      const response=await fetch("/api/records/register",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({...scope,reason})});
+      if(!response.ok){const body=await response.json().catch(()=>null);setError(body?.error??"Record register export unavailable.");return;}
+      if(!response.headers.get("content-disposition")?.startsWith("attachment;")||!response.headers.has("x-content-sha256"))throw new Error("Verified attachment response missing.");
+      const url=URL.createObjectURL(await response.blob());
+      const link=document.createElement("a");
+      try{link.href=url;link.download="trace-qms-record-register.csv";document.body.appendChild(link);link.click();}
+      finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+      setExportOpen(false);setNotice("Audited register CSV sent to the browser for download.");
+    }catch{setError("The download could not be confirmed. Check browser downloads before retrying.");}
+    finally{operationInProgress.current=false;setPending("");}
+  }
+
   const activeTypes = types.filter((type) => type.active);
   const sections = [
     { id: "library" as const, label: "Record library", description: "Search, browse, and act on governed regulated records.", visible: true },
@@ -245,15 +277,26 @@ export function RecordManagementWorkspace({ canCreate, canArchive, canExport, ca
 
     {section === "library" && <div className="module-section-stack">
       <div className="section-heading"><h3 ref={libraryHeading} tabIndex={-1}>Record library</h3></div>
-      <div className="admin-form">
-        <label>Search records<input type="search" value={query} onChange={event => setQuery(event.target.value)}
-          placeholder="Number, title, or type" /></label>
-        <label>Record status<select value={statusFilter} onChange={event => setStatusFilter(event.target.value as typeof statusFilter)}>
-          <option value="ALL">All statuses</option>
-          <option value="ACTIVE">Active</option>
-          <option value="ARCHIVED">Archived</option>
+      <form className="admin-form" onSubmit={event=>{event.preventDefault();changeRegister({...draftFilters,query:draftFilters.query.trim()},1);}}>
+        <label>Search records<input type="search" maxLength={200} value={draftFilters.query} disabled={busy} onChange={event=>setDraftFilters({...draftFilters,query:event.target.value})} placeholder="Number, title, or type"/></label>
+        <label>Record status<select value={draftFilters.status} disabled={busy} onChange={event=>setDraftFilters({...draftFilters,status:event.target.value as RegisterFilters["status"]})}>
+          <option value="ALL">All statuses</option><option value="ACTIVE">Active</option><option value="ARCHIVED">Archived</option>
         </select></label>
-      </div>
+        <label>Record type<select value={draftFilters.recordTypeId} disabled={busy} onChange={event=>setDraftFilters({...draftFilters,recordTypeId:event.target.value})}>
+          <option value="">All types</option>{types.map(type=><option key={type.id} value={type.id}>{type.code} · {type.name}</option>)}
+        </select></label>
+        <label>Occurred from (UTC)<input type="date" value={draftFilters.start} max={draftFilters.end||undefined} disabled={busy} onChange={event=>setDraftFilters({...draftFilters,start:event.target.value})}/></label>
+        <label>Occurred through (UTC)<input type="date" value={draftFilters.end} min={draftFilters.start||undefined} disabled={busy} onChange={event=>setDraftFilters({...draftFilters,end:event.target.value})}/></label>
+        <button type="submit" disabled={busy||loading}>Apply filters</button>
+        <button type="button" disabled={busy||loading} onClick={()=>{setDraftFilters(emptyFilters);changeRegister(emptyFilters,1);}}>Clear filters</button>
+      </form>
+      {!loading&&!loadError&&<p role="status">{total} matching records · Page {page}{filtersEdited?" · Apply edited filters to update results and export.":""}</p>}
+      {canExport&&<div className="module-action-row"><button type="button" disabled={actionsDisabled||filtersEdited} onClick={()=>{setExportOpen(!exportOpen);setManagedRecordId("");setRecordAction("");setError("");}}>{exportOpen?"Cancel register export":"Export matching register CSV"}</button></div>}
+      {exportOpen&&canExport&&<form className="admin-form" onSubmit={exportRegister}>
+        <p>Export all matching record metadata, not the underlying files. The export is audited.</p>
+        <label>Reason for the audit record<textarea name="reason" required maxLength={500} disabled={actionsDisabled}/></label>
+        <button type="submit" disabled={actionsDisabled||filtersEdited}>Download register CSV</button>
+      </form>}
       <div className="table-wrap"><table>
         <thead><tr><th>Record</th><th>Title</th><th>Type</th><th>Status</th><th>Occurred</th><th>Created</th>{(canArchive || canExport) && <th>Actions</th>}</tr></thead>
         <tbody>
@@ -308,10 +351,15 @@ export function RecordManagementWorkspace({ canCreate, canArchive, canExport, ca
             </Fragment>;
           })}
           {!loading && !loadError && !visibleRecords.length && <tr><td colSpan={canArchive || canExport ? 7 : 6}>
-            {records.length ? "No records match the current filters." : "No regulated records have been created."}
+            {page>1?"No records on this page. Return to the previous page.":"No regulated records match the applied filters."}
           </td></tr>}
         </tbody>
       </table></div>
+      {!loadError&&<div className="module-action-row">
+        <button type="button" disabled={busy||loading||page<=1} onClick={()=>changeRegister(appliedFilters,page-1)}>Previous page</button>
+        <button type="button" disabled={busy||loading||!hasMore} onClick={()=>changeRegister(appliedFilters,page+1)}>Next page</button>
+        <button type="button" disabled={busy||loading} onClick={retryLoad}>Refresh register</button>
+      </div>}
     </div>}
 
     {section === "create" && canCreate && <div className="module-section-stack"><div className="section-heading"><div><h3>Create record</h3><p>Create a governed record using an active approved record type.</p></div></div>{!loading && !loadError && !activeTypes.length && <p>Configure an active record type before creating a regulated record.</p>}<form onSubmit={createRecord} className="admin-form">

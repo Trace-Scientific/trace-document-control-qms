@@ -62,6 +62,8 @@ import { GET as readHelpBaseline, POST as changeHelpBaseline } from "@/app/api/p
 import { GET as clientHistory } from "@/app/api/billing/history/route";
 import { GET as exportBillingHistory } from "@/app/api/billing/history/export/route";
 import { GET as clientInvoice } from "@/app/api/billing/invoices/[invoiceId]/route";
+import { GET as clientSeatAmendments } from "@/app/api/billing/subscription/amendments/route";
+import { readRecordRegister, exportRecordRegister, recordRegisterPage, recordRegisterExportInput } from "@/lib/records/register";
 import { GET as clientSubscription } from "@/app/api/billing/subscription/route";
 import { POST as activate } from "@/app/api/platform/subscriptions/[subscriptionId]/seat-amendments/activate/route";
 import { POST as cancel } from "@/app/api/platform/subscriptions/[subscriptionId]/seat-amendments/cancel/route";
@@ -219,6 +221,40 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     });
   });
   afterAll(() => db.$disconnect());
+
+  it("reads all matching regulated records beyond the old register limit and exports audited metadata only", async () => {
+    const mine=await customer(), other=await customer();
+    const actor=labActors.get(mine.customerAccountId)!, foreign=labActors.get(other.customerAccountId)!;
+    const type=randomUUID(), foreignType=randomUUID();
+    for(const [tenant,typeId] of [[actor,type],[foreign,foreignType]] as const) {
+      await db.$executeRaw`INSERT INTO "RecordType" ("id","organizationId","code","name")
+        VALUES (${typeId}::uuid,${tenant.organizationId}::uuid,'SYNTH','Synthetic register')`;
+      await db.$executeRaw`INSERT INTO "QualityRecord" ("organizationId","recordTypeId","recordNumber","title","createdByUserId","occurredAt","createdAt")
+        SELECT ${tenant.organizationId}::uuid,${typeId}::uuid,'REG-'||n,'=Synthetic 100% register',${tenant.userId}::uuid,
+          '2026-11-01T23:59:59Z'::timestamptz,'2026-11-02T12:00:00Z'::timestamptz
+        FROM generate_series(1,260) AS n`;
+    }
+    const context={...actor,userState:"ACTIVE" as const,grants:["record.read","record.export"].map(permission=>({permission,scopeType:"ORGANIZATION" as const,scopeId:null}))};
+    const filter={query:"100%",recordTypeId:type,status:"ACTIVE",start:"2026-11-01",end:"2026-11-01"};
+    const first=await readRecordRegister(context,recordRegisterPage.parse(filter));
+    expect(first).toMatchObject({total:260,page:1,pageSize:50,hasMore:true});
+    const last=await readRecordRegister(context,recordRegisterPage.parse({...filter,page:6}));
+    expect(last).toMatchObject({total:260,hasMore:false});
+    expect(last.rows).toHaveLength(10);
+    expect(last.rows.some(row=>first.rows.some(start=>start.id===row.id))).toBe(false);
+    expect((await readRecordRegister(context,recordRegisterPage.parse({...filter,recordTypeId:foreignType}))).total).toBe(0);
+    const input=recordRegisterExportInput.parse({...filter,reason:"Synthetic inspection preparation"});
+    await expect(exportRecordRegister({...context,grants:context.grants.slice(0,1)},input)).rejects.toThrow("Access denied");
+    const output=await exportRecordRegister(context,input);
+    expect(output.rowCount).toBe(260);
+    expect(output.csv).toContain("'=Synthetic 100% register");
+    expect(output.csv).not.toContain(actor.userId);
+    expect(output.csv).not.toContain(foreign.organizationId);
+    const [event]=await db.$queryRaw<{newHash:string;metadata:Record<string,unknown>}[]>
+      `SELECT "newHash","metadata" FROM "AuditEvent" WHERE "organizationId"=${actor.organizationId}::uuid AND "action"='QUALITY_RECORD_REGISTER_EXPORTED'`;
+    expect(event).toMatchObject({newHash:output.sha256,metadata:{rowCount:260,sha256:output.sha256,status:"ACTIVE"}});
+    expect(event.metadata).not.toHaveProperty("query");
+  });
 
   it("records billing questions in customer support history and the authorized platform intake queue", async () => {
     const first = await customer();
@@ -1346,6 +1382,25 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(mine.amendments.find(row => row.id === approved.id)).not.toHaveProperty("cancellationReason");
     const theirs = await data<{ amendments: unknown[] }>(await clientSubscription(req("/subscription", other.customerAccountId)), 200);
     expect(theirs.amendments).toEqual([]);
+    const endpoint="/api/billing/subscription/amendments";
+    const pending=await data<{rows:Record<string,unknown>[];total:number;summary:unknown}>(await clientSeatAmendments(req(endpoint+"?status=PENDING",customerAccountId)),200);
+    expect(pending).toMatchObject({total:1,summary:{total:2,pending:1,cancelled:1,activated:0},rows:[{id:waiting.id}]});
+    const cancelled=await data(await clientSeatAmendments(req(endpoint+"?status=CANCELLED",customerAccountId)),200);
+    expect(cancelled).toMatchObject({total:1,rows:[{id:approved.id}]});
+    expect(await data(await clientSeatAmendments(req(endpoint+"?status=ALL",other.customerAccountId)),200)).toMatchObject({total:0,rows:[]});
+    expect((await clientSeatAmendments(req(endpoint+"?status=PENDING&status=ALL",customerAccountId))).status).toBe(400);
+    expect((await clientSeatAmendments(req(endpoint+"?format=csv&page=1",customerAccountId))).status).toBe(400);
+    const csvResponse=await clientSeatAmendments(req(endpoint+"?status=CANCELLED&format=csv",customerAccountId));
+    expect(csvResponse.status).toBe(200);
+    const csv=await csvResponse.text();
+    expect(csv).toContain("Cancelled");
+    expect(csv).not.toContain(waiting.id);
+    expect(csv).not.toContain(reason);
+    const tenant=labActors.get(customerAccountId)!;
+    const [exportEvent]=await db.$queryRaw<{metadata:Record<string,unknown>}[]>`SELECT "metadata" FROM "AuditEvent"
+      WHERE "organizationId"=${tenant.organizationId}::uuid AND "action"='BILLING_DOCUMENT_EXPORTED' AND "metadata"->>'kind'='seat-amendments'`;
+    expect(exportEvent.metadata).toMatchObject({status:"CANCELLED",rowCount:1});
+
     await expect(db.$executeRaw`
       DELETE FROM "SubscriptionSeatAmendmentCancellation" WHERE "amendmentId"=${approved.id}::uuid
     `).rejects.toThrow("append-only");
