@@ -1147,6 +1147,15 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     vi.stubEnv("QBO_SANDBOX_KEY_VERSION","test-v1");
     vi.stubEnv("QBO_SANDBOX_CREDIT_IMPORT_ENABLED","false");
     try {
+      const preparer=await platformActor("credit-preparer",["platform.subscription.read","platform.subscription.manage"]);
+      const independent=await platformActor("credit-independent",["platform.subscription.read","platform.subscription.manage"]);
+      for(const actor of [preparer,independent]){
+        const roleId=randomUUID();
+        await db.$executeRaw`INSERT INTO "PlatformRole" ("id","name","updatedAt") VALUES (${roleId}::uuid,${roleId},CURRENT_TIMESTAMP)`;
+        await db.$executeRaw`INSERT INTO "PlatformMembershipRole" ("membershipId","roleId") VALUES (${actor.platformMembershipId}::uuid,${roleId}::uuid)`;
+        for(const permission of actor.grants)await db.$executeRaw`INSERT INTO "PlatformRolePermission" ("roleId","permissionId")
+          SELECT ${roleId}::uuid,"id" FROM "PlatformPermission" WHERE "key"=${permission}`;
+      }
       const {customerAccountId,subscriptionId}=await customer();
       const invoice=await service.createDraftInvoice(reviewer,{subscriptionId,periodStartsAt:month(-2),reason});
       await service.transitionInvoice(reviewer,{invoiceId:invoice.id,expectedStatus:"DRAFT",action:"ISSUE",dueAt:new Date(Date.now()+86400000),reason});
@@ -1172,14 +1181,15 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       vi.stubGlobal("fetch",providerFetch);
       const path="/accounting/quickbooks/credit-observations";
       const ids={connectionId,externalCreditMemoId:"33",externalApplicationId:"44"};
-      const request=(payload:object,actor="reviewer",requestOrigin=origin)=>mutateCreditObservations(req(path,actor,payload,"POST",requestOrigin));
+      const request=(payload:object,actor="credit-preparer",requestOrigin=origin)=>mutateCreditObservations(req(path,actor,payload,"POST",requestOrigin));
       const list=(view:string)=>readCreditObservations(req(path+"?connectionId="+connectionId+"&view="+view,"viewer",undefined,"GET"));
       const preview=async()=>data<{evidenceDigest:string;snapshot:object}>(await request({...ids,action:"PREVIEW"}),200);
       const first=await preview();
       expect(first.snapshot).toMatchObject({providerValidationRequired:true,preparationEligible:false,executionEnabled:false,local:{invoiceId:invoice.id,customerMatches:true},blockers:expect.arrayContaining(["PROVIDER_APPLICATION_VALIDATION_REQUIRED"])});
       const record={...ids,action:"RECORD",submissionId:randomUUID(),expectedDigest:first.evidenceDigest,reason,confirmed:true};
       expect((await request(record,"viewer")).status).toBe(403);
-      expect((await request(record,"reviewer","https://other.example.invalid")).status).toBe(403);
+      expect((await request(record,"credit-preparer","https://other.example.invalid")).status).toBe(403);
+      expect((await request(record,"reviewer")).status).toBe(403); // Mock-only grant is not a durable accounting role.
       const saved=await data<{id:string}>(await request(record),201);
       const calls=providerFetch.mock.calls.length;
       expect(await data(await request(record),200)).toMatchObject({id:saved.id,replayed:true});
@@ -1188,16 +1198,16 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       const decision={action:"DECIDE",connectionId,observationId:saved.id,expectedDigest:first.evidenceDigest,decision:"ACKNOWLEDGED",dueAt:null,reason,confirmed:true};
       expect((await request(decision)).status).toBe(409);
       version="2";
-      expect((await request(decision,"proposer")).status).toBe(409);
+      expect((await request(decision,"credit-independent")).status).toBe(409);
       const followUp={...decision,decision:"FOLLOW_UP_REQUIRED",dueAt:"2099-01-01"};
-      expect((await request(followUp,"proposer")).status).toBe(201);
+      expect((await request(followUp,"credit-independent")).status).toBe(201);
       expect(await data(await list("follow-up"),200)).toMatchObject({rows:[{id:saved.id,decision:"FOLLOW_UP_REQUIRED"}],executionEnabled:false});
       const second=await preview();
       const revised=await data<{id:string}>(await request({...record,submissionId:randomUUID(),expectedDigest:second.evidenceDigest}),201);
       const acknowledge={...decision,observationId:revised.id,expectedDigest:second.evidenceDigest};
-      expect((await request(acknowledge,"proposer")).status).toBe(201);
+      expect((await request(acknowledge,"credit-independent")).status).toBe(201);
       version="3";
-      expect((await request(acknowledge,"proposer")).status).toBe(200);
+      expect((await request(acknowledge,"credit-independent")).status).toBe(200);
       expect(await data(await list("all"),200)).toMatchObject({rows:[{id:revised.id,sequence:2,decision:"ACKNOWLEDGED"},{id:saved.id,sequence:1,decision:"FOLLOW_UP_REQUIRED"}],executionEnabled:false});
       expect(await data(await list("follow-up"),200)).toMatchObject({rows:[]});
       const [ledger]=await db.$queryRaw<{count:number}[]>`SELECT count(*)::int AS count FROM "CommercialInvoiceCredit" WHERE "invoiceId"=${invoice.id}::uuid`;

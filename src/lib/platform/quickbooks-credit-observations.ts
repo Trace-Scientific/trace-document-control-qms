@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { db } from "../db";
 import { sha256Json } from "../reporting/report-integrity";
-import { requirePlatformAuthorization, type PlatformAuthorizationContext } from "./authorization";
+import { PlatformAuthorizationError, requirePlatformAuthorization, type PlatformAuthorizationContext } from "./authorization";
 import { SubscriptionConflictError, SubscriptionNotFoundError } from "./subscriptions";
 import { inspectCreditApplicationEvidence } from "./quickbooks-credit-application";
 import type { Prisma } from "@prisma/client";
@@ -85,8 +85,16 @@ async function receipt(connectionId:string,submissionId:string){
   `;
   return row??null;
 }
-export async function recordCreditObservation(context:PlatformAuthorizationContext,input:unknown){
+async function requireActiveReviewer(context:PlatformAuthorizationContext){
   requirePlatformAuthorization(context,{permission:"platform.subscription.manage"});
+  requirePlatformAuthorization(context,{permission:"platform.subscription.read"});
+  const [row]=await db.$queryRaw<{active:boolean}[]>`
+    SELECT accounting_statement_reviewer_active(${context.platformIdentityId}::uuid,${context.platformMembershipId}::uuid) AS active
+  `;
+  if(!row?.active)throw new PlatformAuthorizationError("missing_permission");
+}
+export async function recordCreditObservation(context:PlatformAuthorizationContext,input:unknown){
+  await requireActiveReviewer(context);
   if(process.env.QBO_SANDBOX_AUTHORIZATION_ENABLED!=="true")throw new SubscriptionConflictError("Sandbox administration disabled");
   const v=creditObservationRecordInput.parse(input);
   const same=(row:NonNullable<Awaited<ReturnType<typeof receipt>>>)=>row.actorIdentityId===context.platformIdentityId&&row.actorMembershipId===context.platformMembershipId&&row.evidenceDigest===v.expectedDigest&&row.reason===v.reason&&row.externalCreditMemoId===v.externalCreditMemoId&&row.externalApplicationId===v.externalApplicationId;
@@ -124,7 +132,7 @@ async function audit(tx:Prisma.TransactionClient,c:PlatformAuthorizationContext,
   `;
 }
 export async function decideCreditObservation(context:PlatformAuthorizationContext,input:unknown){
-  requirePlatformAuthorization(context,{permission:"platform.subscription.manage"});
+  await requireActiveReviewer(context);
   if(process.env.QBO_SANDBOX_AUTHORIZATION_ENABLED!=="true")throw new SubscriptionConflictError("Sandbox administration disabled");
   const v=creditObservationDecisionInput.parse(input);
   const [row]=await db.$queryRaw<{id:string;externalCreditMemoId:string;externalApplicationId:string;evidenceDigest:string;actorIdentityId:string}[]>`
