@@ -6,7 +6,7 @@ import {
   type CompetencyRequirementScope,
   type CompetencyRequirementsView,
 } from "@/lib/training/competency-requirements";
-import { evaluateCompetencyRequirement } from "@/lib/training/competency-coverage";
+import { competencyRequirementNeedsAttention, prioritizeCompetencyRequirements } from "@/lib/training/competency-coverage";
 
 const scopeLabels: Record<CompetencyRequirementScope, string> = {
   EMPLOYEE: "Employee",
@@ -32,10 +32,11 @@ async function fetchRequirements(signal?: AbortSignal): Promise<CompetencyRequir
   return (await response.json()).data;
 }
 
-export function CompetencyRequirementsMatrix({ canManage, programs, today, onAssess }: {
+export function CompetencyRequirementsMatrix({ canManage, programs, today, onAssess, initialAttention=false }: {
   canManage: boolean;
   programs: { id: string; code: string; title: string; scopeLabel?: string | null }[];
   today: string;
+  initialAttention?: boolean;
   onAssess: (employeeId: string, programId: string) => void;
 }) {
   const [view, setView] = useState<CompetencyRequirementsView>();
@@ -46,7 +47,7 @@ export function CompetencyRequirementsMatrix({ canManage, programs, today, onAss
   const [retiringId, setRetiringId] = useState("");
   const [query, setQuery] = useState("");
   const [overdueOnly, setOverdueOnly] = useState(false);
-  const [filter, setFilter] = useState("ALL");
+  const [filter, setFilter] = useState(initialAttention?"ATTENTION":"ALL");
 
   useEffect(() => {
     const controller = new AbortController();
@@ -109,10 +110,10 @@ export function CompetencyRequirementsMatrix({ canManage, programs, today, onAss
     }
   }
 
-  const rows = view?.rows.map((row) => ({ ...row, ...evaluateCompetencyRequirement(row, today) })) ?? [];
+  const rows = prioritizeCompetencyRequirements(view?.rows??[],today);
   const searchWords = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const visibleRows = rows.filter((row) => {
-    const matchesStatus = filter === "ALL" || row.status === filter;
+    const matchesStatus = filter === "ATTENTION" ? competencyRequirementNeedsAttention(row) : filter === "ALL" || row.status === filter;
     const text = `${row.employeeLabel} ${row.programLabel}`.toLowerCase();
     return matchesStatus && (!overdueOnly || row.schedule?.overdue) && searchWords.every((word) => text.includes(word));
   });
@@ -127,12 +128,17 @@ export function CompetencyRequirementsMatrix({ canManage, programs, today, onAss
     {notice && <p role="status">{notice}</p>}
     {view && <>
       <p>{rows.length} required employee–program pairs · {rows.filter((row) => row.status === "MISSING_INITIAL").length} missing initial assessment · {rows.filter((row) => row.schedule?.overdue).length} past due</p>
+      <div className="module-action-row">
+        <button type="button" disabled={filter==="ATTENTION"&&!overdueOnly&&!query} onClick={()=>{setFilter("ATTENTION");setOverdueOnly(false);setQuery("");}}>Requires attention ({rows.filter(competencyRequirementNeedsAttention).length})</button>
+        <button type="button" disabled={overdueOnly&&filter==="ALL"&&!query} onClick={()=>{setFilter("ALL");setOverdueOnly(true);setQuery("");}}>Past due ({rows.filter(row=>row.schedule?.overdue).length})</button>
+        <button type="button" disabled={filter==="ALL"&&!overdueOnly&&!query} onClick={()=>{setFilter("ALL");setOverdueOnly(false);setQuery("");}}>Show all requirements</button>
+      </div>
       <label>Search requirements
         <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Employee or program" />
       </label>
       <label>Assessment status
         <select value={filter} onChange={(event) => setFilter(event.target.value)}>
-          <option value="ALL">All statuses</option>
+          <option value="ALL">All statuses</option><option value="ATTENTION">Requires attention</option>
           {Object.entries(statusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select>
       </label>
@@ -148,7 +154,7 @@ export function CompetencyRequirementsMatrix({ canManage, programs, today, onAss
                 return requirement ? <div key={id}>{scopeLabels[requirement.scope]} · {requirement.targetLabel}</div> : null;
               })}</td>
               <td>{statusLabels[row.status]}</td>
-              <td>{row.schedule ? <><time dateTime={row.schedule.dueOn}>{row.schedule.dueOn}</time>{row.schedule.overdue && <div>Past due</div>}</> : "—"}</td>
+              <td>{row.schedule ? <><time dateTime={row.schedule.dueOn}>{row.schedule.dueOn}</time>{row.schedule.overdue ? <div>Past due</div> : row.assessmentDueSoon ? <div>Due within 30 days</div> : null}</> : "—"}</td>
               <td>{row.assessment?.expiresAt ?? "—"}</td>
               {canManage && <td><button type="button" onClick={() => onAssess(row.employeeId, row.programId)}>
                 {row.assessment ? "Reassess" : "Record initial assessment"}

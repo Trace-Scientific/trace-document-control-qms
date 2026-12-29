@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeCollection, collectionMatches, collectionReview, collectionCsv, type CollectionFacts } from "./invoice-collections";
+import { describeCollection, collectionMatches, collectionOwnerMatches, collectionReview, collectionCsv, type CollectionFacts } from "./invoice-collections";
 import { financialCsv } from "@/lib/billing/financial-download";
 
 const now = new Date("2026-12-28T10:00:00Z");
@@ -9,7 +9,7 @@ const facts: CollectionFacts = { id:"invoice",customerAccountId:"customer",custo
 describe("internal collection follow-up",()=>{
   const initial=describeCollection(facts,now);
   const review={id:"review",sequence:1,snapshotHash:initial.snapshotHash,disposition:"DISPUTE_REVIEW" as const,
-    followUpAt:"2026-12-29T00:00:00Z",recordedAt:now};
+    followUpAt:"2026-12-29T00:00:00Z",recordedAt:now,ownerMembershipId:"owner",ownerName:"Reviewer",ownerEligible:true};
   it("uses exact integer balances and UTC overdue boundaries",()=>{
     expect(initial).toMatchObject({balanceCents:"30000",overdue:true,state:"NEEDS_REVIEW"});
     expect(collectionMatches(initial,"attention")).toBe(true);
@@ -24,6 +24,22 @@ describe("internal collection follow-up",()=>{
     expect(describeCollection({...facts,customerName:"Renamed",latestReview:review},now).state).toBe("SCHEDULED");
     expect(describeCollection({...facts,payments:{net:"15000",evidence:[["different",15000,null]]},latestReview:review},now).state).toBe("EVIDENCE_CHANGED");
     expect(describeCollection({...facts,payments:{net:"0",evidence:[["payment",15000,"reversal"]]},latestReview:review},now).state).toBe("EVIDENCE_CHANGED");
+  });
+  it("surfaces legacy and unavailable ownership and supports personal worklists without changing evidence",()=>{
+    const mine=describeCollection({...facts,latestReview:review},now);
+    expect(collectionOwnerMatches(mine,"mine","owner")).toBe(true);
+    expect(collectionOwnerMatches(mine,"mine","different")).toBe(false);
+    expect(collectionOwnerMatches(mine,"unassigned","owner")).toBe(false);
+    const unavailable=describeCollection({...facts,latestReview:{...review,ownerEligible:false}},now);
+    expect(unavailable.state).toBe("OWNER_UNAVAILABLE");
+    expect(unavailable.snapshotHash).toBe(mine.snapshotHash);
+    expect(collectionMatches(unavailable,"attention")).toBe(true);
+    expect(collectionOwnerMatches(unavailable,"mine","owner")).toBe(false);
+    expect(collectionOwnerMatches(unavailable,"unassigned","owner")).toBe(true);
+    const legacy=describeCollection({...facts,latestReview:{...review,ownerMembershipId:null,ownerName:null,ownerEligible:false}},now);
+    expect(legacy.state).toBe("OWNER_UNASSIGNED");
+    expect(collectionMatches(legacy,"scheduled")).toBe(false);
+    expect(collectionOwnerMatches(initial,"unassigned","owner")).toBe(true);
   });
   it("removes paid and voided invoices from attention while preserving reviewed history",()=>{
     for(const row of [describeCollection({...facts,credits:{net:"35000",evidence:[]},latestReview:review},now),

@@ -2500,6 +2500,8 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     await db.$executeRaw`INSERT INTO "PlatformRole" ("id","name","updatedAt") VALUES (${roleId}::uuid,${roleId},CURRENT_TIMESTAMP)`;
     await db.$executeRaw`INSERT INTO "PlatformMembershipRole" ("membershipId","roleId") VALUES (${operator.platformMembershipId}::uuid,${roleId}::uuid)`;
     for(const permission of operator.grants) await db.$executeRaw`INSERT INTO "PlatformRolePermission" ("roleId","permissionId") SELECT ${roleId}::uuid,"id" FROM "PlatformPermission" WHERE "key"=${permission}`;
+    const peer=await platformActor("collection-peer",["platform.subscription.read","platform.subscription.manage"]);
+    await db.$executeRaw`INSERT INTO "PlatformMembershipRole" ("membershipId","roleId") VALUES (${peer.platformMembershipId}::uuid,${roleId}::uuid)`;
     const base="/api/platform/invoices/collections",scope="customerAccountId="+first.customerAccountId;
     const read=(query=scope+"&view=outstanding",actor="viewer")=>readCollectionQueue(req(base+"?"+query,actor));
     const write=(body:object,actor="collection-reviewer",requestOrigin=origin)=>postCollectionReview(req(base,actor,body,"POST",requestOrigin));
@@ -2517,6 +2519,13 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect((await write(body,"viewer")).status).toBe(403);
     expect((await write(body,"collection-reviewer","https://wrong.example.test")).status).toBe(403);
     expect((await write({...body,followUpAt:new Date(Date.now()-1000).toISOString()})).status).toBe(409);
+    expect((await write({...body,ownerMembershipId:platformActors.get("viewer")!.platformMembershipId})).status).toBe(409);
+    await expect(db.$executeRaw`INSERT INTO "CommercialInvoiceCollectionReview"
+      ("invoiceId","sequence","snapshotHash","submissionKey","disposition","followUpAt","reason","actorIdentityId","actorMembershipId","ownerMembershipId")
+      VALUES (${inv.id}::uuid,1,${body.snapshotHash},${randomUUID()}::uuid,'DISPUTE_REVIEW',${new Date(body.followUpAt)},${body.reason},
+      ${operator.platformIdentityId}::uuid,${operator.platformMembershipId}::uuid,${platformActors.get("viewer")!.platformMembershipId}::uuid)`).rejects.toThrow("Eligible collection owner required");
+    const savingManager=await data<CollectionHistory>(await read("invoiceId="+inv.id,"collection-reviewer"),200);
+    expect(savingManager.ownerOptions).toEqual(expect.arrayContaining([expect.objectContaining({id:operator.platformMembershipId}),expect.objectContaining({id:peer.platformMembershipId})]));
     const saved=await data<{id:string;sequence:number}>(await write(body),200);
     expect(saved.sequence).toBe(1);
     expect(await data(await write(body),200)).toEqual(saved);
@@ -2524,7 +2533,12 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect((await write({...body,submissionKey:randomUUID()})).status).toBe(409);
     expect(await data(await read(scope+"&view=scheduled"),200)).toMatchObject({total:1,rows:[{state:"SCHEDULED"}]});
     const history=await data<CollectionHistory>(await read("invoiceId="+inv.id),200);
-    expect(history.rows).toMatchObject([{id:saved.id,actorMembershipId:operator.platformMembershipId,reason:body.reason}]);
+    expect(history.rows).toMatchObject([{id:saved.id,actorMembershipId:operator.platformMembershipId,ownerMembershipId:operator.platformMembershipId,ownerEligible:true,reason:body.reason}]);
+    expect(history.ownerOptions).toEqual([]);
+    expect(await data(await read(scope+"&view=scheduled&focus=mine","collection-reviewer"),200)).toMatchObject({total:1});
+    expect(await data(await read(scope+"&view=scheduled&focus=mine","collection-peer"),200)).toMatchObject({total:0});
+    expect(await data(await read(scope+"&view=outstanding&focus=unassigned"),200)).toMatchObject({total:0});
+    expect((await write({...body,ownerMembershipId:peer.platformMembershipId})).status).toBe(409);
     await expect(db.$executeRaw`UPDATE "CommercialInvoiceCollectionReview" SET "reason"='mutated' WHERE "id"=${saved.id}::uuid`).rejects.toThrow();
     await expect(db.$executeRaw`DELETE FROM "CommercialInvoiceCollectionReview" WHERE "id"=${saved.id}::uuid`).rejects.toThrow();
     const payment=await service.recordInvoicePayment(reviewer,{invoiceId:inv.id,amountCents:50000,method:"ACH",receivedAt:new Date(Date.now()-5000),reference:"collection-private-payment",reason});
@@ -2537,13 +2551,18 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(reopened).toMatchObject({total:1,rows:[{state:"EVIDENCE_CHANGED",balanceCents:"50000"}]});
     expect(reopened.rows[0].snapshotHash).not.toBe(initial.rows[0].snapshotHash);
     expect((await write({...body,expectedSequence:1,submissionKey:randomUUID()})).status).toBe(409);
-    expect(await data(await write({...body,expectedSequence:1,submissionKey:randomUUID(),snapshotHash:reopened.rows[0].snapshotHash}),200)).toMatchObject({sequence:2});
+    expect(await data(await write({...body,expectedSequence:1,submissionKey:randomUUID(),snapshotHash:reopened.rows[0].snapshotHash,ownerMembershipId:peer.platformMembershipId}),200)).toMatchObject({sequence:2});
+    expect(await data(await read(scope+"&view=scheduled&focus=mine","collection-peer"),200)).toMatchObject({total:1});
+    expect(await data(await read(scope+"&view=scheduled&focus=mine","collection-reviewer"),200)).toMatchObject({total:0});
+    await db.$executeRaw`DELETE FROM "PlatformMembershipRole" WHERE "membershipId"=${peer.platformMembershipId}::uuid AND "roleId"=${roleId}::uuid`;
+    expect(await data(await read(scope+"&view=attention&focus=unassigned"),200)).toMatchObject({total:1,rows:[{state:"OWNER_UNAVAILABLE",latestReview:{ownerMembershipId:peer.platformMembershipId,ownerEligible:false}}]});
     const older=await data<CollectionHistory>(await read("invoiceId="+inv.id+"&before=2"),200);
-    expect(older.rows).toMatchObject([{id:saved.id}]);
+    expect(older.rows).toMatchObject([{id:saved.id,ownerMembershipId:operator.platformMembershipId}]);
     const csvResponse=await read(scope+"&view=history&format=csv");
     expect(csvResponse.status).toBe(200);
     const csv=await csvResponse.text();
     expect(csv).toContain("DISPUTE_REVIEW");
+    expect(csv).toContain("collection-peer");
     expect(csv).not.toContain(body.reason);
     expect(csv).not.toContain("collection-private-payment");
     const audits=await db.$queryRaw<{action:string}[]>`SELECT "action" FROM "PlatformAuditEvent" WHERE ("entityId"=${inv.id}::uuid AND "action"='billing.invoice.collection_review.recorded') OR ("entityId"=${first.customerAccountId}::uuid AND "action"='billing.invoice.collection_export.downloaded')`;

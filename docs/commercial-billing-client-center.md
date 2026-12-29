@@ -650,3 +650,43 @@ not fall back to a broad worklist. Tests cover restricted navigation, exact
 scope, stale binding exclusion, revoked grants, filter validation, and export
 audit. No schema migration, new provider execution, payment activation,
 deployment or release audit is involved.
+
+### Batch 29 — accountable collection ownership and required competency triage
+
+The collection review form assigns a responsible active platform operator as
+part of the existing append-only follow-up revision. Operators need both
+Subscription read and Subscription manage grants to record or receive new
+responsibility; the actor and responsible membership remain separate audit
+facts. The editor preserves an eligible current owner by default and offers
+the signed-in operator for an initial review. Changing ownership means
+recording a new evidence-bound revision, not editing or duplicating a task.
+The same submission key confirms exactly the same owner; a different owner
+conflicts. Historical revisions from before ownership support remain intact
+and explicitly unassigned, including exact replay of those original requests.
+
+Filter any collection view to **Assigned to me** or **Needs eligible owner**.
+Outstanding reviews without owners, or whose assigned operators lose their
+eligibility, appear in the attention queue even if their follow-up date
+has not arrived. Balance and evidence-change precedence remains unchanged.
+Settlement still removes open work while retaining the owner history. The
+scoped CSV adds the current responsible operator and eligibility; the filter
+and download digest are audited. Billing support assignments are independent;
+ownership neither contacts the customer nor changes the ledger or their access.
+
+For competency management, **Review required competencies needing attention**
+opens the existing requirements matrix with the attention filter applied.
+Quick filters support all requirements, attention, and past-due assessments;
+the worklist puts overdue assessments first and orders equally urgent items
+by deadline. It includes qualification exceptions, missing initial
+assessments, qualification expirations, and scheduled assessments due within
+30 days, even when current qualification has not yet expired. Existing
+assessment, evaluator, signature, evidence, and permission rules are unchanged.
+
+Development risk: ownership must not obscure stale balance evidence or
+scheduled follow-up, and a revoked operator must not receive new assignments.
+Eligibility is checked by the existing platform scope and persisted grant
+records in the service and database trigger. Ownership does not authenticate
+or authorize collection execution. The additive migration does not modify
+existing history. Tests cover owner filtering, change, revocation, stale
+evidence, exact replay, direct database rejection, and competency prioritization.
+Live payments, autopay, deployment, and release audit remain deferred.

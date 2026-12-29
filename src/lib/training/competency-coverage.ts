@@ -9,6 +9,25 @@ export function evaluateCompetencyRequirement(row: CompetencyRequirementRow, tod
   };
 }
 
+export type EvaluatedCompetencyRequirement = CompetencyRequirementRow & ReturnType<typeof evaluateCompetencyRequirement> & { assessmentDueSoon: boolean };
+export function competencyRequirementNeedsAttention(row: EvaluatedCompetencyRequirement) {
+  return row.status !== "CURRENT" || Boolean(row.schedule?.overdue) || row.assessmentDueSoon;
+}
+export function prioritizeCompetencyRequirements(rows: readonly CompetencyRequirementRow[], today: string) {
+  const horizon=new Date(`${today}T00:00:00.000Z`);
+  horizon.setUTCDate(horizon.getUTCDate()+30);
+  const through=horizon.toISOString().slice(0,10);
+  return rows.map(row=>{
+    const evaluation=evaluateCompetencyRequirement(row,today);
+    return {...row,...evaluation,assessmentDueSoon:Boolean(evaluation.schedule && !evaluation.schedule.overdue && evaluation.schedule.dueOn<=through)};
+  }).sort((a,b)=>
+    Number(Boolean(b.schedule?.overdue))-Number(Boolean(a.schedule?.overdue)) ||
+    Number(competencyRequirementNeedsAttention(b))-Number(competencyRequirementNeedsAttention(a)) ||
+    (a.schedule?.dueOn??"9999").localeCompare(b.schedule?.dueOn??"9999") ||
+    a.employeeLabel.localeCompare(b.employeeLabel) || a.programLabel.localeCompare(b.programLabel) ||
+    a.employeeId.localeCompare(b.employeeId) || a.programId.localeCompare(b.programId));
+}
+
 export type CompetencyCoverage = {
   required: number;
   qualified: number;

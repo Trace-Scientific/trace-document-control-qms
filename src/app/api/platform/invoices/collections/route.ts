@@ -41,7 +41,7 @@ export async function GET(request: NextRequest) {
       const sha256 = createHash("sha256").update(new Uint8Array(await response.clone().arrayBuffer())).digest("hex");
       await writePlatformAudit(tx, context, "billing.invoice.collection_export.downloaded", filter.customerAccountId ? "CustomerAccount" : "PlatformMembership", filter.customerAccountId ?? context.platformMembershipId,
         "Export internal collection follow-up", { customerAccountId: filter.customerAccountId ?? null, currency: filter.currency ?? null,
-          view: filter.view, searchApplied: Boolean(filter.search), asOf: report.asOf, rowCount: report.total, sha256 });
+          view: filter.view, focus: filter.focus, searchApplied: Boolean(filter.search), asOf: report.asOf, rowCount: report.total, sha256 });
       return response;
     }, { isolationLevel: "RepeatableRead", timeout: 15000 });
   } catch (error) { return failure(error); }

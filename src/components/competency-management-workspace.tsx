@@ -46,6 +46,7 @@ export function CompetencyManagementWorkspace({ canManage, canManageEvaluators, 
   const [busy, setBusy] = useState(false);
   const [programFormVersion, setProgramFormVersion] = useState(0);
   const [section, setSection] = useState<Section>("status");
+  const [requirementsAttention,setRequirementsAttention]=useState(false);
   const [workspaceStatus, setWorkspaceStatus] = useState<"loading" | "ready" | "error">("loading");
   const [statusQuery, setStatusQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
@@ -302,12 +303,15 @@ export function CompetencyManagementWorkspace({ canManage, canManageEvaluators, 
   return <section className="workspace-section" aria-labelledby="competency-heading">
     <div className="section-heading"><div><p className="eyebrow">Training & competency</p><h2 id="competency-heading">Competency management</h2><p>Open one governed competency function at a time while preserving append-only assessment history and derived qualification status.</p></div></div>
     <nav className="module-subnav" aria-label="Competency management sections">
-      {sections.map((item) => <button key={item.id} type="button" className={section === item.id ? "active" : ""} onClick={() => setSection(item.id)}><strong>{item.label}</strong><span>{item.description}</span></button>)}
+      {sections.map((item) => <button key={item.id} type="button" className={section === item.id ? "active" : ""} onClick={() => {if(item.id==="requirements")setRequirementsAttention(false);setSection(item.id);}}><strong>{item.label}</strong><span>{item.description}</span></button>)}
     </nav>
     {notice && <p role="status">{notice}</p>}
 
     {section === "status" && <div className="module-section-stack">
-      <button type="button" disabled={busy || workspaceStatus === "loading"} onClick={() => void refreshStatus()}>Refresh competency status</button>
+      <div className="module-action-row">
+        <button type="button" onClick={()=>{setRequirementsAttention(true);setSection("requirements");}}>Review required competencies needing attention</button>
+        <button type="button" disabled={busy || workspaceStatus === "loading"} onClick={() => void refreshStatus()}>Refresh competency status</button>
+      </div>
       {workspaceStatus !== "ready" ? <p role="status">{workspaceStatus === "loading" ? "Loading competency records…" : "Competency status unavailable. Refresh to retry."}</p> : <>
       <p>Counts reflect recorded employee-program assessments only. Employees without assessments are not represented; these counts do not establish laboratory-wide compliance.</p>
       <label><input type="checkbox" checked={activeOnly} onChange={event => setActiveOnly(event.target.checked)} /> Active employees and programs only</label>
@@ -325,7 +329,7 @@ export function CompetencyManagementWorkspace({ canManage, canManageEvaluators, 
       </>}
     </div>}
 
-    {section === "requirements" && <CompetencyRequirementsMatrix
+    {section === "requirements" && <CompetencyRequirementsMatrix initialAttention={requirementsAttention}
       canManage={canManage}
       programs={programs.filter((program) => program.active)}
       today={today}

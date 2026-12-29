@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { CompetencyRequirementRow } from "./competency-requirements";
-import { competencyCoverageByEmployee } from "./competency-coverage";
+import { competencyCoverageByEmployee, competencyRequirementNeedsAttention, prioritizeCompetencyRequirements } from "./competency-coverage";
 
 const today = "2026-06-15";
 function requirement(programId: string, overrides: Partial<CompetencyRequirementRow> = {}): CompetencyRequirementRow {
@@ -37,4 +37,17 @@ it("counts a current qualification with a past-due reassessment in both applicab
   expect(competencyCoverageByEmployee([{
     ...row, lastQualifiedAt: "2026-06-02", firstReassessmentDays: 7,
   }], today)[0]).toMatchObject({ qualified: 1, pastDue: 1 });
+});
+
+it("prioritizes actual past-due requirements including current qualification, then other attention, without changing inputs",()=>{
+  const current=assessed("alphabetic-current","QUALIFIED",null);
+  const overdueCurrent={...assessed("z-overdue-current","QUALIFIED",null),lastQualifiedAt:"2026-06-02",firstReassessmentDays:7};
+  const missing=requirement("a-missing",{initialDueDays:null});
+  const dueSoonCurrent={...assessed("due-soon-current","QUALIFIED",null),lastQualifiedAt:"2026-06-02",firstReassessmentDays:25};
+  const rows=[current,missing,overdueCurrent,dueSoonCurrent];
+  const ordered=prioritizeCompetencyRequirements(rows,today);
+  expect(ordered.map(row=>row.programId)).toEqual(["z-overdue-current","due-soon-current","a-missing","alphabetic-current"]);
+  expect(ordered.filter(competencyRequirementNeedsAttention).map(row=>row.programId)).toEqual(["z-overdue-current","due-soon-current","a-missing"]);
+  expect(ordered[0]).toMatchObject({status:"CURRENT",schedule:{overdue:true}});
+  expect(rows.map(row=>row.programId)).toEqual(["alphabetic-current","a-missing","z-overdue-current","due-soon-current"]);
 });
