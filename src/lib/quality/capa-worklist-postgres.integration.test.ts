@@ -982,7 +982,7 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     await expect(follow.link(context,link)).resolves.toMatchObject({created:false,linked:true,followUp:{eventId,totalActions:1}});
     await expect(follow.link(context,link)).resolves.toMatchObject({created:false,linked:false});
     await expect(validation.detail(labOnly,project.id)).resolves.toMatchObject({canLinkQualityFollowUp:false,criteria:expect.arrayContaining([expect.objectContaining({result:expect.objectContaining({id:failedResult.id,qualityFollowUp:null})})])});
-    await expect(validation.detail(context,project.id)).resolves.toMatchObject({criteria:expect.arrayContaining([expect.objectContaining({result:expect.objectContaining({id:failedResult.id,qualityFollowUp:{eventId,totalActions:1}})})])});
+    await expect(validation.detail(context,project.id)).resolves.toMatchObject({criteria:expect.arrayContaining([expect.objectContaining({result:expect.objectContaining({id:failedResult.id,qualityFollowUp:expect.objectContaining({eventId,totalActions:1,openActions:1,status:"ACTION_REQUIRED",signedClosed:false})})})])});
     const workspace=new QualityEventWorkspaceService(new PrismaQualityEventWorkspaceStore());
     expect((await workspace.read(context,eventId))?.sources).toEqual(expect.arrayContaining([
       expect.objectContaining({source:"PROFICIENCY_TESTING",sourceId:event.id}),
