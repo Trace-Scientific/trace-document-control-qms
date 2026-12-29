@@ -13,12 +13,13 @@ type EquipmentItem={
   nextMaintenanceDueAt:string|null;
 };
 
-export function EquipmentComplianceEvidenceWorkspace({ today, initialEquipmentId, initialEvidenceType, headingRef, onReturnToHold }: {
+export function EquipmentComplianceEvidenceWorkspace({ today, initialEquipmentId, initialEvidenceType, headingRef, onReturnToHold, onReturnToRegister }: {
   today: string;
   initialEquipmentId?: string;
   initialEvidenceType?: EquipmentEvidenceType;
   headingRef?: Ref<HTMLHeadingElement>;
   onReturnToHold?: () => void;
+  onReturnToRegister?: () => void;
 }){
   const [equipment,setEquipment]=useState<EquipmentItem[]>([]);
   const [selected,setSelected]=useState("");
@@ -112,8 +113,12 @@ export function EquipmentComplianceEvidenceWorkspace({ today, initialEquipmentId
       {message&&<p className="equipment-form-span" role="status">{message}</p>}
       {error&&<p className="status-error equipment-form-span">{error}</p>}
     </form>
-    {onReturnToHold && <div>
-      <button type="button" className="secondary-button" disabled={saving} onClick={onReturnToHold}>Return to originating hold</button>
+    {(onReturnToHold || onReturnToRegister) && <div>
+      <button type="button" className="secondary-button" disabled={saving || evidencePending} onClick={() => {
+        if ((summary.trim() || evidenceFileId) && !window.confirm("Discard this unrecorded evidence draft and return?")) return;
+        setSummary(""); setEvidenceFileId(""); setEvidenceRevision(revision => revision + 1);
+        (onReturnToHold ?? onReturnToRegister)?.();
+      }}>{onReturnToHold ? "Return to originating hold" : "Return to equipment register"}</button>
     </div>}
   </section>;
 }

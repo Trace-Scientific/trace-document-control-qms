@@ -46,6 +46,28 @@ export function formatClientSubscriptionSnapshot(snapshot: Snapshot) {
       access ? access.entitled ? "Enabled" : "Disabled" : "Unavailable", access?.source ?? null,
     ]);
   }
+  if (subscription?.renewalContractAmbiguous) rows.push([], ["Renewal terms", "Multiple successor contracts require review"]);
+  const upcoming = subscription?.renewalContract;
+  if (upcoming && subscription) {
+    rows.push([], ["Recorded renewal terms — future contract, not current access or charges"],
+      ["Status", upcoming.status],
+      ["Starts (UTC)", upcoming.startsAt], ["Ends (UTC)", upcoming.endsAt],
+      ["Term", "Current", "Upcoming"],
+      ["Plan", subscription.planName, upcoming.planName],
+      ["Billing cadence", subscription.cadence, upcoming.cadence],
+      ["Currency", subscription.currency, upcoming.currency],
+      ["Contract base amount (cents)", subscription.baseAmountCents, upcoming.baseAmountCents],
+      ["Full-user seats", subscription.includedFullUsers, upcoming.includedFullUsers],
+      ["Limited-user seats", subscription.includedLimitedUsers, upcoming.includedLimitedUsers],
+      ["Laboratory sites", subscription.includedSites, upcoming.includedSites],
+      ["Storage allowance (GB)", subscription.storageAllowanceGb, upcoming.storageAllowanceGb],
+      ["Upcoming plan inclusion does not guarantee future access"],
+      ["Module key", "Module", "Current plan", "Upcoming plan"]);
+    const nextModules = new Map(upcoming.contractedModules.map(module => [module.key, module]));
+    for (const [key, module] of new Map([...contracted, ...nextModules])) {
+      rows.push([key, module.name, contracted.has(key) ? "Included" : "Outside plan", nextModules.has(key) ? "Included" : "Outside plan"]);
+    }
+  }
   if (amendments.length) {
     rows.push([], ["Recent approved seat amendments"],
       ["Effective date (UTC)", "Previous full-user allowance", "Revised full-user allowance", "Currency",

@@ -5,7 +5,8 @@ import { formatReceivablesAmount } from "@/lib/platform/receivables-aging";
 import { billingSupportLink } from "./client-billing-format";
 import type { EffectiveCustomerModule } from "@/lib/platform/customer-module-entitlements";
 import {capacityWarning,renewalWarning} from "@/lib/billing/capacity-warning";
-type Subscription={planName:string;status:string;startsAt:string;endsAt:string|null;cadence:string|null;currency:string|null;baseAmountCents:number|null;includedFullUsers:number|null;includedLimitedUsers:number|null;storageAllowanceGb:number|null;nextScheduledBillingDate:string|null;renewalDate:string|null;renewalDateSource:string|null;contractedModules:{key:string;name:string}[]};
+type ContractTerms={planName:string;status:string;startsAt:string;endsAt:string|null;cadence:string|null;currency:string|null;baseAmountCents:number|null;includedFullUsers:number|null;includedLimitedUsers:number|null;storageAllowanceGb:number|null;includedSites:number|null;contractedModules:{key:string;name:string}[]};
+type Subscription=ContractTerms & {nextScheduledBillingDate:string|null;renewalDate:string|null;renewalDateSource:string|null;renewalContract:ContractTerms|null;renewalContractAmbiguous:boolean};
 type Amendment={id:string;currentAllowance:number;requestedAllowance:number;currentRecurringCents:number;revisedRecurringCents:number;currency:string;cadence:string;effectiveAt:string;activatedAt:string|null;cancelledAt:string|null};
 type SubscriptionView={canManageOrganization:boolean;amendments:Amendment[];subscription:Subscription|null;usage:{recordedStorageBytes:string;activeUsers:number;occupiedFullUsers:number;occupiedLimitedUsers:number;fullUsers:number;limitedUsers:number;nonBillableUsers:number;unclassifiedUsers:number;activeSites:number;activeDepartments:number;siteCapacity:number|null};effectiveModules:Pick<EffectiveCustomerModule,"key"|"name"|"entitled"|"source">[];availability:string;observedAt:string};
 type PaymentSnapshot = Awaited<ReturnType<typeof getClientPaymentAvailability>>;
@@ -50,6 +51,7 @@ export function ClientSubscriptionPanel() {
   const snapshotDownload = "/api/billing/download?kind=subscription";
   const pendingAmendments = amendments.filter(amendment => !amendment.activatedAt && !amendment.cancelledAt).length;
   const renewal = renewalWarning(subscription?.renewalDate ?? null, data.observedAt);
+  const upcoming = subscription?.renewalContract;
   const capacity = [
     { label: "Full-user seats", used: usage.occupiedFullUsers, allowance: subscription?.includedFullUsers ?? null },
     { label: "Limited-user seats", used: usage.occupiedLimitedUsers, allowance: subscription?.includedLimitedUsers ?? null },
@@ -72,6 +74,33 @@ export function ClientSubscriptionPanel() {
       </dl>
       {renewal === "DUE_SOON" && <p role="status">Recorded renewal date is within 30 days.</p>}
       {renewal === "PAST" && <p role="status">Recorded renewal date has passed. Review contract status.</p>}
+      {subscription.renewalContractAmbiguous && <p role="status">Multiple successor contracts require review. Future terms are unavailable.</p>}
+      {upcoming && <details className="workspace-disclosure" open>
+        <summary>Recorded renewal terms · {date(upcoming.startsAt)}</summary>
+        <div className="workspace-disclosure-content">
+          <p>{upcoming.status === "PENDING" ? "Pending activation" : "Recorded future contract"} · Ends {date(upcoming.endsAt)} (UTC). These terms do not change current billing or access.</p>
+          <div className="table-wrap"><table>
+            <caption>Current and upcoming contract terms</caption>
+            <thead><tr><th scope="col">Term</th><th scope="col">Current</th><th scope="col">Upcoming</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Plan</th><td>{subscription.planName}</td><td>{upcoming.planName}</td></tr>
+              <tr><th scope="row">Contract base price</th><td>{subscription.baseAmountCents !== null && subscription.currency ? price(subscription.baseAmountCents, subscription.currency) : "Not recorded"} ({subscription.cadence ?? "cadence unavailable"})</td>
+                <td>{upcoming.baseAmountCents !== null && upcoming.currency ? price(upcoming.baseAmountCents, upcoming.currency) : "Not recorded"} ({upcoming.cadence ?? "cadence unavailable"})</td></tr>
+              {[
+                {label:"Full-user seats", current:subscription.includedFullUsers, next:upcoming.includedFullUsers, used:usage.occupiedFullUsers},
+                {label:"Limited-user seats", current:subscription.includedLimitedUsers, next:upcoming.includedLimitedUsers, used:usage.occupiedLimitedUsers},
+                {label:"Laboratory sites", current:subscription.includedSites, next:upcoming.includedSites, used:usage.activeSites},
+                {label:"Storage allowance (GB)", current:subscription.storageAllowanceGb, next:upcoming.storageAllowanceGb, used:Number(usage.recordedStorageBytes)/1e9},
+              ].map(row => <tr key={row.label}><th scope="row">{row.label}</th><td>{row.current ?? "Not recorded"}</td><td>{row.next ?? "Not recorded"}
+                {capacityWarning(row.used, row.next) === "OVER" && <strong> · Current usage exceeds upcoming allowance</strong>}</td></tr>)}
+            </tbody>
+          </table></div>
+          <h4>Upcoming plan modules</h4>
+          {upcoming.contractedModules.length ? <ul>{upcoming.contractedModules.map(module => <li key={module.key}>{module.name}{!contractedByKey.has(module.key) && " · Newly included"}</li>)}</ul> : <p>No included modules recorded.</p>}
+          {subscription.contractedModules.some(module => !upcoming.contractedModules.some(next => next.key === module.key)) && <p>Not included in the upcoming plan: {subscription.contractedModules.filter(module => !upcoming.contractedModules.some(next => next.key === module.key)).map(module => module.name).join(", ")}.</p>}
+          <p>Capacity comparisons use current recorded usage. Actual future access depends on activation, applicable overrides and laboratory roles.</p>
+        </div>
+      </details>}
       <p><a href={billingSupportLink("subscription-renewal")}>Ask about renewal</a></p>
     </> : <p>{data.availability === "AMBIGUOUS" ? "Contract information requires review." : "No current contract recorded."}</p>}
     <div className="table-wrap">

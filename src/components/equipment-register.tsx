@@ -1,7 +1,7 @@
 "use client";
 
 import type { EquipmentEvidenceType } from "@/lib/equipment/workspace-selection";
-import { useMemo, useState } from "react";
+import { type Ref, useMemo, useState } from "react";
 import { equipmentWorklist, filterEquipmentWorklist, type EquipmentWorklistItem, type EquipmentWorklistView } from "@/lib/equipment/worklist";
 
 const views: ReadonlyArray<{ value: EquipmentWorklistView; label: string }> = [
@@ -10,6 +10,8 @@ const views: ReadonlyArray<{ value: EquipmentWorklistView; label: string }> = [
   { value: "clearance-ready", label: "Holds ready for clearance review" },
   { value: "recalls", label: "Open recalls" },
   { value: "unavailable", label: "Not usable, excluding retired" },
+  { value: "calibration-attention", label: "Calibration needing attention" },
+  { value: "maintenance-attention", label: "Maintenance needing attention" },
   { value: "overdue", label: "Overdue calibration or maintenance" },
   { value: "due-soon", label: "Due within 30 days" },
   { value: "missing-date", label: "Missing required due date" },
@@ -25,8 +27,9 @@ const scheduleLabels = {
 
 const actionableSchedules = new Set(["overdue", "due-soon", "missing-date"]);
 
-export function EquipmentRegister({ equipment, today, selected, onSelect, selectionDisabled = false, onReviewHolds, onRecordEvidence, onReviewRecalls }: {
+export function EquipmentRegister({ equipment, today, selected, onSelect, selectionDisabled = false, onReviewHolds, onRecordEvidence, onReviewRecalls, headingRef }: {
   equipment: EquipmentWorklistItem[];
+  headingRef?: Ref<HTMLHeadingElement>;
   today: string;
   selected: string;
   onSelect: (id: string) => void;
@@ -47,7 +50,14 @@ export function EquipmentRegister({ equipment, today, selected, onSelect, select
   }
 
   return <div className="module-section-stack">
-    <h3>Equipment register</h3>
+    <h3 ref={headingRef} tabIndex={-1}>Equipment register</h3>
+    <div className="module-action-row">
+      {([{value:"calibration-attention",label:"Calibration needing attention"},{value:"maintenance-attention",label:"Maintenance needing attention"},{value:"holds",label:"Active compliance holds"}] as const).map(shortcut => <button type="button" key={shortcut.value}
+        disabled={view === shortcut.value && !query && !status}
+        onClick={() => { setView(shortcut.value); setQuery(""); setStatus(""); }}>
+        {shortcut.label} ({filterEquipmentWorklist(rows, {view:shortcut.value,query:"",status:""}).length})
+      </button>)}
+    </div>
     <div className="admin-form">
       <label>Search equipment
         <input type="search" placeholder="Equipment number or name" value={query} onChange={event => setQuery(event.target.value)} />

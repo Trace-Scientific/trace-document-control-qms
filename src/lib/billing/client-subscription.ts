@@ -26,8 +26,7 @@ export async function getClientSubscription(request:NextRequest){
 export async function readClientSubscription(tx: Prisma.TransactionClient, scope: {
  customerAccountId: string;
  organizationId: string;
-}) {
- const at=new Date();
+}, at = new Date()) {
  const subscriptions=await tx.$queryRaw<SubscriptionView[]>`
  SELECT s."id",p."name" AS "planName",s."status"::text AS status,s."startsAt",s."endsAt",
  COALESCE(s."contractBillingCadence",pv."billingCadence")::text AS cadence,
@@ -82,13 +81,30 @@ export async function readClientSubscription(tx: Prisma.TransactionClient, scope
  const account=await tx.$queryRaw<Array<{renewalAt:Date|null}>>`
  SELECT "renewalAt" FROM "CustomerAccount" WHERE "id"=${scope.customerAccountId}::uuid
  `;
- const successor=await tx.$queryRaw<Array<{startsAt:Date}>>`
- SELECT "startsAt" FROM "Subscription" WHERE "customerAccountId"=${scope.customerAccountId}::uuid
- AND "predecessorSubscriptionId"=${id}::uuid AND "status" IN ('PENDING','ACTIVE')
- ORDER BY "startsAt" LIMIT 2
+ // Preview only recorded, contiguous successor contracts of this same account.
+ // No proposal contents, internal identifiers or future entitlement decisions.
+ const successor=await tx.$queryRaw<Omit<SubscriptionView,"id">[]>`
+ SELECT p."name" AS "planName",s."status"::text AS status,s."startsAt",s."endsAt",
+ COALESCE(s."contractBillingCadence",pv."billingCadence")::text AS cadence,
+ COALESCE(s."contractCurrency",pv."currency") AS currency,
+ COALESCE(s."contractBaseAmountCents",pv."baseAmountCents") AS "baseAmountCents",
+ COALESCE(s."contractIncludedFullUsers",pv."includedFullUsers") AS "includedFullUsers",
+ s."contractIncludedSites" AS "includedSites",s."contractIncludedLimitedUsers" AS "includedLimitedUsers",
+ COALESCE(s."contractStorageAllowanceGb",pv."storageAllowanceGb") AS "storageAllowanceGb",
+ COALESCE((SELECT jsonb_agg(jsonb_build_object('key',f."key",'name',f."name") ORDER BY f."key")
+ FROM "PlanFeature" pf JOIN "Feature" f ON f."id"=pf."featureId"
+ WHERE pf."planVersionId"=pv."id" AND pf."enabled"=true),'[]'::jsonb) AS "contractedModules"
+ FROM "Subscription" s JOIN "PlanVersion" pv ON pv."id"=s."planVersionId"
+ JOIN "Plan" p ON p."id"=pv."planId"
+ WHERE s."customerAccountId"=${scope.customerAccountId}::uuid
+ AND s."predecessorSubscriptionId"=${id}::uuid AND s."status" IN ('PENDING','ACTIVE')
+ AND s."startsAt"=${subscription.endsAt} AND s."startsAt">${at}
+ ORDER BY s."startsAt",s."id" LIMIT 2
  `;
+ const renewalContract=successor.length===1?successor[0]:null;
  return {subscription:{...subscription,nextScheduledBillingDate:next?.scheduledAt??null,
- renewalDate:successor.length===1?successor[0].startsAt:successor.length===0?account[0]?.renewalAt??null:null,
+ renewalContract,renewalContractAmbiguous:successor.length>1,
+ renewalDate:renewalContract?.startsAt??(successor.length===0?account[0]?.renewalAt??null:null),
  renewalDateSource:successor.length===1?"SUCCESSOR_CONTRACT":successor.length===0&&account[0]?.renewalAt?"CUSTOMER_ACCOUNT":null,scheduleComplete:schedule.complete},
  usage,effectiveModules,amendments,availability:"CURRENT_CONTRACT",observedAt:at.toISOString()};
 }

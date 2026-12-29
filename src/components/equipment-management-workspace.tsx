@@ -1,5 +1,5 @@
 "use client";
-import { useEffect,useMemo,useRef,useState } from "react";
+import { type Ref,useEffect,useMemo,useRef,useState } from "react";
 import type { EquipmentEvidenceType } from "@/lib/equipment/workspace-selection";
 import type { EquipmentStatus } from "@/lib/equipment/equipment";
 import type { EquipmentWorklistItem } from "@/lib/equipment/worklist";
@@ -12,7 +12,8 @@ type Analytics={total:number;active:number;outOfService:number;retired:number;ac
 type HistoryEntry={id:string;kind:"EVENT"|"LIFECYCLE"|"SERVICE";occurredAt:string;label:string;summary:string;evidenceFileId:string|null};
 const transitions:Record<EquipmentStatus,EquipmentStatus[]>={PLANNED:["ACTIVE","RETIRED"],ACTIVE:["OUT_OF_SERVICE","RETIRED"],OUT_OF_SERVICE:["ACTIVE","RETIRED"],RETIRED:[]};
 
-export function EquipmentManagementWorkspace({ canManage, today, onReviewHolds, onRecordEvidence }: {
+export function EquipmentManagementWorkspace({ canManage, today, onReviewHolds, onRecordEvidence, registerHeadingRef }: {
+ registerHeadingRef?: Ref<HTMLHeadingElement>;
  canManage: boolean;
  today: string;
  onReviewHolds: (id: string, holdId?: string) => void;
@@ -165,7 +166,7 @@ export function EquipmentManagementWorkspace({ canManage, today, onReviewHolds, 
  return <section className="workspace-section">
    <div className="workspace-heading"><div><p className="eyebrow">Laboratory operations</p><h2>Equipment management</h2></div></div>
    {error && <p className="status-error" role="alert">{error}</p>}
-   {registerLoaded && <EquipmentRegister equipment={equipment} today={today} selected={selected}
+   {registerLoaded && <EquipmentRegister headingRef={registerHeadingRef} equipment={equipment} today={today} selected={selected}
      onSelect={openEquipment} selectionDisabled={serviceSaving} onReviewHolds={onReviewHolds} onRecordEvidence={onRecordEvidence}
      onReviewRecalls={id => openEquipment(id, true)} />}
    {!registerLoaded && !error && <p role="status">Loading equipment register…</p>}

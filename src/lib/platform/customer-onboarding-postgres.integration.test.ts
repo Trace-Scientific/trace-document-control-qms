@@ -38,6 +38,7 @@ import { GET as getPlatformContext } from "@/app/api/platform/me/route";
 import { GET as readLifecycle } from "@/app/api/platform/subscriptions/lifecycle/route";
 import { POST as createSubscription } from "@/app/api/platform/subscriptions/route";
 import { db } from "@/lib/db";
+import { readClientSubscription } from "@/lib/billing/client-subscription";
 import { hashPassword } from "@/lib/security/crypto";
 import { decryptTotpSecret } from "@/lib/security/mfa-totp-encryption";
 import { issueAdministratorEnrollment } from "./administrator-enrollment";
@@ -656,6 +657,17 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
       status: "PENDING", startsAt: renewalInput.startsAt, endsAt: "2030-02-28T12:00:00.000Z",
       contractBaseAmountCents: 23900,
     });
+    const renewalSnapshot = () => db.$transaction(tx => readClientSubscription(tx, {
+      customerAccountId: customer.id, organizationId: linkedOrganization.id,
+    }, new Date("2028-03-01T12:00:00Z")));
+    const upcoming = await renewalSnapshot();
+    expect(upcoming.subscription).toMatchObject({
+      status: "ACTIVE", baseAmountCents: 21510, renewalDateSource: "SUCCESSOR_CONTRACT",
+      renewalContract: { status: "PENDING", startsAt: new Date(renewalInput.startsAt),
+        baseAmountCents: 23900, includedFullUsers: 10, contractedModules: [{ key: "document_control" }] },
+    });
+    expect(JSON.stringify(upcoming.subscription?.renewalContract)).not.toContain(successor.id);
+    expect(JSON.stringify(upcoming.subscription?.renewalContract)).not.toContain(renewalProposal.id);
     const duplicateRenewal = await createSubscription(request("/api/platform/subscriptions", session, renewalInput));
     expect(duplicateRenewal.status).toBe(409);
     const [original] = await db.$queryRaw<{ status: string; contractBaseAmountCents: number; endsAt: Date }[]>`
@@ -684,6 +696,7 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
     const createReplacement = (body: object) => createSubscription(request("/api/platform/subscriptions", session, body));
     expect((await createReplacement(replacementInput)).status).toBe(409);
     await catalog.transitionSubscription(context, { subscriptionId: successor.id, toStatus: "CANCELLED", expectedLockVersion: 0, reason });
+    expect((await renewalSnapshot()).subscription?.renewalContract).toBeNull();
     const [eligibility] = await db.$queryRaw<{ replaceable: boolean }[]>`
       SELECT subscription_cancelled_successor_replaceable(${successor.id}::uuid) AS "replaceable"
     `;
@@ -696,6 +709,7 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
     const replacement=await dataFrom<{ id:string }>(attempts.find(r=>r.status===201)!,201);
     expect(replacement).toMatchObject({ status:"PENDING", predecessorSubscriptionId:approved.id,
       replacesCancelledSuccessorId:successor.id, commercialProposalId:newProposal });
+    expect((await renewalSnapshot()).subscription?.renewalContract).toMatchObject({ status: "PENDING", baseAmountCents: 23900 });
     const history=await db.$queryRaw<{ id:string;status:string }[]>`
       SELECT "id","status"::text FROM "Subscription" WHERE "predecessorSubscriptionId"=${approved.id}::uuid ORDER BY "createdAt"
     `;

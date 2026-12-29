@@ -13,6 +13,7 @@ type EvidenceShortcut = { id: string; evidenceType: EquipmentEvidenceType; holdI
 export function EquipmentOperationsWorkspace({ today, canManage }: { today: string; canManage: boolean }) {
   const [holdTarget, setHoldTarget] = useState<HoldShortcut | null>(null);
   const [evidenceTarget, setEvidenceTarget] = useState<EvidenceShortcut | null>(null);
+  const registerHeading = useRef<HTMLHeadingElement>(null);
   const holdHeading = useRef<HTMLHeadingElement>(null);
   const evidenceHeading = useRef<HTMLHeadingElement>(null);
   const holdPanel = useRef<HTMLDetailsElement>(null);
@@ -42,6 +43,7 @@ export function EquipmentOperationsWorkspace({ today, canManage }: { today: stri
   return <>
     <EquipmentManagementWorkspace
       today={today}
+      registerHeadingRef={registerHeading}
       canManage={canManage}
       onReviewHolds={reviewHolds}
       onRecordEvidence={canManage ? recordEvidence : undefined}
@@ -69,7 +71,14 @@ export function EquipmentOperationsWorkspace({ today, canManage }: { today: stri
             headingRef={evidenceHeading}
             initialEquipmentId={evidenceTarget?.id}
             initialEvidenceType={evidenceTarget?.evidenceType}
-            onReturnToHold={evidenceTarget?.holdId ? () => reviewHolds(evidenceTarget.id, evidenceTarget.holdId) : undefined}
+            onReturnToHold={evidenceTarget?.holdId ? () => {
+              if (evidencePanel.current) evidencePanel.current.open = false;
+              reviewHolds(evidenceTarget.id, evidenceTarget.holdId);
+            } : undefined}
+            onReturnToRegister={evidenceTarget && !evidenceTarget.holdId ? () => {
+              if (evidencePanel.current) evidencePanel.current.open = false;
+              registerHeading.current?.focus();
+            } : undefined}
           />
         </div>
       </details>

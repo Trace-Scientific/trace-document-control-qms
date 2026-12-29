@@ -24,6 +24,13 @@ const snapshot = {
     storageAllowanceGb: 0, baseAmountCents: 45000, currency: "USD", cadence: "MONTHLY",
     renewalDate: new Date("2027-01-01T00:00:00Z"), renewalDateSource: "SUCCESSOR_CONTRACT",
     contractedModules: [{ key: "TRAINING", name: "Training" }],
+    renewalContractAmbiguous: false,
+    renewalContract: {
+      planName: "Essential", status: "PENDING", startsAt: new Date("2027-01-01T00:00:00Z"),
+      endsAt: new Date("2028-01-01T00:00:00Z"), cadence: "ANNUAL", currency: "USD", baseAmountCents: 500000,
+      includedFullUsers: 10, includedLimitedUsers: 0, includedSites: 1, storageAllowanceGb: 5,
+      contractedModules: [{ key: "DOCUMENTS", name: "Document control" }],
+    },
   },
   usage: { occupiedFullUsers: 11, occupiedLimitedUsers: 0, activeSites: 1, activeDepartments: 3, siteCapacity: null, recordedStorageBytes: "500", unclassifiedUsers: 2 },
   effectiveModules: [{ key: "TRAINING", name: "Training", entitled: false, source: "OVERRIDE_DISABLE" }],
@@ -61,6 +68,22 @@ describe("client subscription snapshot download", () => {
     expect(csv).toContain('"Active laboratory departments","3",""');
     expect(csv).toContain('"TRAINING","Training","Yes","Disabled","OVERRIDE_DISABLE"');
     expect(csv).toContain('"Awaiting activation"');
+    expect(csv).toContain('"Recorded renewal terms — future contract, not current access or charges"');
+    expect(csv).toContain('"Contract base amount (cents)","45000","500000"');
+    expect(csv).toContain('"Full-user seats","12","10"');
+    expect(csv).toContain('"TRAINING","Training","Included","Outside plan"');
+    expect(csv).toContain('"DOCUMENTS","Document control","Outside plan","Included"');
+  });
+
+  it("does not invent future contract terms for an account renewal date or ambiguous successor", async () => {
+    readSnapshot.mockResolvedValue({ ...snapshot, subscription: {
+      ...snapshot.subscription, renewalContract: null, renewalContractAmbiguous: true,
+    } });
+    const response = await GET(request());
+    expect(response.status).toBe(200);
+    const csv = await response.text();
+    expect(csv).toContain("Multiple successor contracts require review");
+    expect(csv).not.toContain("500000");
   });
 
   it.each([["print", "text/html"], ["pdf", "application/pdf"]])("supports %s", async (format, contentType) => {
