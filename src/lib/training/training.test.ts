@@ -22,6 +22,7 @@ function store(): TrainingStore {
     async createCourse(input) { return { id: courseId, organizationId: input.organizationId, code: input.code, title: input.title, description: input.description, active: true, createdAt: new Date(), updatedAt: new Date() }; },
     async listAssignments() { return []; },
     async createAssignment(input) { return assignment(input); },
+    async createAssignmentBatch(input) { return { id: input.submissionId, createdCount: input.employeeIds.length, skippedCount: 0, createdAssignmentIds: [], skippedEmployeeIds: [], publishedVersionId: courseId, replayed: false }; },
     async cancelAssignment(input) { return { ...assignment({ assignedAt: new Date(), dueAt: null, actorUserId: input.actorUserId }), status: "CANCELLED" as const, cancelReason: input.reason, cancelledAt: new Date(), cancelledByUserId: input.actorUserId }; },
     async reassignAssignment(input) { return assignment(input); },
     async listCompletions() { return []; },
@@ -57,6 +58,17 @@ describe("training service", () => {
   it("rejects due dates before assignment date", () => {
     const service = new TrainingService(store());
     expect(() => service.createAssignment(context("training.manage"), { organizationId, employeeId, courseId, assignedAt: new Date("2026-09-07T00:00:00Z"), dueAt: new Date("2026-09-06T00:00:00Z") })).toThrow(TrainingValidationError);
+  });
+
+  it("validates group assignment authority, dates, size and distinct selections, normalizing the request", async () => {
+    const service = new TrainingService(store());
+    const input = { organizationId, submissionId: assignmentId, employeeIds: [employeeId, userId], courseId, assignedAt: new Date("2026-09-07T00:00:00Z") };
+    expect(() => service.createAssignmentBatch(context("training.read"), input)).toThrow("Access denied");
+    expect(() => service.createAssignmentBatch(context("training.manage"), { ...input, organizationId: "other-org" })).toThrow("Access denied");
+    expect(() => service.createAssignmentBatch(context("training.manage"), { ...input, employeeIds: [] })).toThrow(TrainingValidationError);
+    expect(() => service.createAssignmentBatch(context("training.manage"), { ...input, employeeIds: [employeeId, employeeId.toUpperCase()] })).toThrow(TrainingValidationError);
+    expect(() => service.createAssignmentBatch(context("training.manage"), { ...input, dueAt: new Date("2026-09-06T00:00:00Z") })).toThrow(TrainingValidationError);
+    await expect(service.createAssignmentBatch(context("training.manage"), input)).resolves.toMatchObject({createdCount:2,skippedCount:0,id:assignmentId});
   });
 
   it("requires a cancellation reason", () => {

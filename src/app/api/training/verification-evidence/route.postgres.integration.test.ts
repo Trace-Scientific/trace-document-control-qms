@@ -5,6 +5,7 @@ import { db } from "@/lib/db";
 import type { AuthorizationContext } from "@/lib/security/authorization";
 import { GET as getAssessmentReport } from "../assessment-report/route";
 import { GET } from "./route";
+import { POST as assignTraining } from "../assignments/route";
 
 const { authenticateRequest } = vi.hoisted(() => ({ authenticateRequest: vi.fn() }));
 vi.mock("@/lib/security/authenticated-request", async importOriginal => ({
@@ -97,6 +98,48 @@ describe.skipIf(!enabled)("training verification evidence in migrated PostgreSQL
     fixture = await createTenant();
   });
   afterAll(async () => db.$disconnect());
+
+  it("assigns a group atomically, skips existing open assignments and replays exactly once", async () => {
+    const own = await createTenant();
+    const outsider = await createTenant();
+    const {context,employeeId,courseId} = own;
+    const org = context.organizationId;
+    const [{id:second},{id:third}] = await db.$queryRaw<{id:string}[]>`
+      INSERT INTO "Employee" ("organizationId","employeeNumber","firstName","lastName")
+      VALUES (${org}::uuid,'BATCH-2','Synthetic','Second'),(${org}::uuid,'BATCH-3','Synthetic','Third') RETURNING id
+    `;
+    const prior = await addAssignment(own);
+    authenticateRequest.mockResolvedValue(context);
+    const endpoint="https://synthetic.example.invalid/api/training/assignments";
+    const submissionId=randomUUID();
+    const payload={submissionId,courseId,employeeIds:[employeeId,second,third],assignedAt:"2026-01-02",dueAt:"2026-02-01"};
+    const submit=(body:object,origin="https://synthetic.example.invalid")=>assignTraining(new NextRequest(endpoint,{
+      method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},body:JSON.stringify(body),
+    }));
+    expect((await submit(payload,"https://other.example.invalid")).status).toBe(403);
+    expect((await submit({...payload,employeeIds:[second,outsider.employeeId]})).status).toBe(403);
+    const competing=await Promise.all([submit(payload),submit(payload)]);
+    expect(competing.map(result=>result.status).sort()).toEqual([200,201]);
+    const response=competing.find(result=>result.status===201)!;
+    expect(response.status).toBe(201);
+    const receipt=(await response.json()).data;
+    expect(receipt).toMatchObject({id:submissionId,createdCount:2,skippedCount:1,skippedEmployeeIds:[employeeId],publishedVersionId:own.otherPublication,replayed:false});
+    expect(receipt.createdAssignmentIds).toHaveLength(2);
+    const replay=await submit({...payload,employeeIds:[third,employeeId,second]});
+    expect(replay.status).toBe(200);
+    expect((await replay.json()).data).toEqual({...receipt,replayed:true});
+    expect((await submit({...payload,dueAt:"2026-03-01"})).status).toBe(409);
+    const repeat=await submit({...payload,submissionId:randomUUID()});
+    expect(repeat.status).toBe(201);
+    expect((await repeat.json()).data).toMatchObject({createdCount:0,skippedCount:3});
+    const rows=await db.$queryRaw<{id:string;publishedVersionId:string}[]>`SELECT id,"publishedVersionId" FROM "TrainingAssignment" WHERE "organizationId"=${org}::uuid ORDER BY id`;
+    expect(rows).toHaveLength(3);
+    expect(rows.find(row=>row.id===prior)?.publishedVersionId).toBe(own.assignedPublication);
+    expect(rows.filter(row=>row.id!==prior).every(row=>row.publishedVersionId===own.otherPublication)).toBe(true);
+    const [audit]=await db.$queryRaw<{count:number}[]>`SELECT count(*)::int AS count FROM "AuditEvent" WHERE "organizationId"=${org}::uuid AND action='TRAINING_ASSIGNED'`;
+    expect(audit.count).toBe(2);
+    await expect(db.$executeRaw`DELETE FROM "TrainingAssignmentBatch" WHERE "organizationId"=${org}::uuid AND id=${submissionId}::uuid`).rejects.toThrow();
+  });
 
   it("finds the passing attempt outside the recent report and excludes other versions, closed items, and other tenants", async () => {
     const eligible = await addAssignment(fixture);

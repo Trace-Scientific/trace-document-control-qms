@@ -14,11 +14,14 @@ export type TrainingCompletionRecord = {
   id: string; organizationId: string; assignmentId: string; employeeId: string; courseId: string; completedAt: Date; result: string | null; fileId: string | null; createdByUserId: string; createdAt: Date; evidenceName?: string | null; evidenceStatus?: string | null;
 };
 
+export type TrainingBatchResult = { id: string; createdCount: number; skippedCount: number; createdAssignmentIds: string[]; skippedEmployeeIds: string[]; publishedVersionId: string; replayed: boolean };
+export type TrainingBatchInput = { organizationId: string; submissionId: string; employeeIds: string[]; courseId: string; assignedAt: Date; dueAt: Date | null; actorUserId: string };
 export interface TrainingStore {
   listCourses(organizationId: string): Promise<TrainingCourseRecord[]>;
   createCourse(input: { organizationId: string; code: string; title: string; description: string | null; actorUserId: string }): Promise<TrainingCourseRecord>;
   listAssignments(organizationId: string, employeeId?: string): Promise<TrainingAssignmentRecord[]>;
   createAssignment(input: { organizationId: string; employeeId: string; courseId: string; assignedAt: Date; dueAt: Date | null; actorUserId: string }): Promise<TrainingAssignmentRecord>;
+  createAssignmentBatch(input: TrainingBatchInput): Promise<TrainingBatchResult>;
   cancelAssignment(input: { organizationId: string; assignmentId: string; reason: string; actorUserId: string }): Promise<TrainingAssignmentRecord>;
   reassignAssignment(input: { organizationId: string; assignmentId: string; assignedAt: Date; dueAt: Date | null; reason: string; actorUserId: string }): Promise<TrainingAssignmentRecord>;
   listCompletions(organizationId: string, employeeId?: string): Promise<TrainingCompletionRecord[]>;
@@ -54,6 +57,16 @@ export class TrainingService {
     const dueAt = input.dueAt ?? null;
     validateAssignmentDates(input.assignedAt, dueAt);
     return this.store.createAssignment({ organizationId: input.organizationId, employeeId: input.employeeId, courseId: input.courseId, assignedAt: input.assignedAt, dueAt, actorUserId: context.userId });
+  }
+
+  createAssignmentBatch(context: AuthorizationContext, input: Omit<TrainingBatchInput, "actorUserId" | "dueAt"> & { dueAt?: Date | null }) {
+    requireAuthorization(context, { organizationId: input.organizationId, permission: "training.manage" });
+    const dueAt = input.dueAt ?? null;
+    validateAssignmentDates(input.assignedAt, dueAt);
+    const employeeIds = input.employeeIds.map(id => id.toLowerCase()).sort();
+    if (employeeIds.length < 1 || employeeIds.length > 100 || new Set(employeeIds).size !== employeeIds.length)
+      throw new TrainingValidationError("Select 1–100 distinct employees");
+    return this.store.createAssignmentBatch({ ...input, employeeIds, courseId: input.courseId.toLowerCase(), submissionId: input.submissionId.toLowerCase(), dueAt, actorUserId: context.userId });
   }
 
   cancelAssignment(context: AuthorizationContext, input: { organizationId: string; assignmentId: string; reason: string }) {

@@ -5,6 +5,7 @@ import { PrismaTrainingStore } from "@/lib/training/training-store";
 import { TrainingEligibilityError, TrainingService, TrainingValidationError } from "@/lib/training/training";
 
 const service = new TrainingService(new PrismaTrainingStore());
+const batchSchema = z.object({ employeeIds: z.array(z.string().uuid()).min(1).max(100), submissionId: z.string().uuid(), courseId: z.string().uuid(), assignedAt: z.string().date(), dueAt: z.string().date().nullish() }).strict();
 const createSchema = z.object({ employeeId: z.string().uuid(), courseId: z.string().uuid(), assignedAt: z.string().date(), dueAt: z.string().date().nullish() });
 
 export async function GET(request: NextRequest) {
@@ -19,7 +20,17 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   try {
     const context = await authenticateRequest(request);
-    const input = createSchema.parse(await request.json());
+    const body = await request.json();
+    if (body && typeof body === "object" && "employeeIds" in body) {
+      if (request.headers.get("origin") !== request.nextUrl.origin) return NextResponse.json({ error: "Invalid origin" }, { status: 403 });
+      const input = batchSchema.parse(body);
+      const result = await service.createAssignmentBatch(context, {
+        organizationId: context.organizationId, submissionId: input.submissionId, employeeIds: input.employeeIds, courseId: input.courseId,
+        assignedAt: new Date(input.assignedAt + "T00:00:00.000Z"), dueAt: input.dueAt ? new Date(input.dueAt + "T00:00:00.000Z") : null,
+      });
+      return NextResponse.json({ data: result }, { status: result.replayed ? 200 : 201, headers: { "Cache-Control": "private, no-store" } });
+    }
+    const input = createSchema.parse(body);
     return NextResponse.json({ data: await service.createAssignment(context, {
       organizationId: context.organizationId,
       employeeId: input.employeeId,

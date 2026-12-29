@@ -26,5 +26,8 @@ export async function verifyQuickBooksPayment(context:PlatformAuthorizationConte
  if(p.Id!==externalPaymentId)throw new Error("Payment identifier mismatch");
  const payment={externalPaymentId:p.Id,transactionDate:p.TxnDate,externalCustomerId:p.CustomerRef.value,currency:p.CurrencyRef?.value??null,totalAmount:p.TotalAmt,unappliedAmount:p.UnappliedAmt??null,lines:(p.Line??[]).map(l=>({amount:l.Amount,links:(l.LinkedTxn??[]).map(t=>({externalTransactionId:t.TxnId,transactionType:t.TxnType}))}))};
  const matching=await matchQuickBooksPayment(context,connectionId,payment);
- return {connectionId,payment,externalVersion:p.SyncToken,verifiedAt:new Date().toISOString(),matching};
+ const [latestApproval]=await db.$queryRaw<{id:string;revision:number;withdrawn:boolean}[]>`
+ SELECT "id","revision","withdrawn" FROM "CommercialAccountingPaymentApproval" WHERE "connectionId"=${connectionId}::uuid AND "externalPaymentId"=${externalPaymentId} ORDER BY "revision" DESC LIMIT 1
+ `;
+ return {connectionId,payment,latestApproval:latestApproval??null,externalVersion:p.SyncToken,verifiedAt:new Date().toISOString(),matching};
 }

@@ -1,6 +1,7 @@
+import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { db } from "../db";
-import type { TrainingAssignmentRecord, TrainingCompletionRecord, TrainingCourseRecord, TrainingStore } from "./training";
+import type { TrainingAssignmentRecord, TrainingCompletionRecord, TrainingCourseRecord, TrainingStore, TrainingBatchInput, TrainingBatchResult } from "./training";
 import { TrainingEligibilityError, TrainingValidationError } from "./training";
 
 export class PrismaTrainingStore implements TrainingStore {
@@ -33,6 +34,67 @@ export class PrismaTrainingStore implements TrainingStore {
 
   async createAssignment(input: { organizationId: string; employeeId: string; courseId: string; assignedAt: Date; dueAt: Date | null; actorUserId: string }): Promise<TrainingAssignmentRecord> {
     return db.$transaction(async (tx) => this.createAssignmentInTransaction(tx, input));
+  }
+
+  async createAssignmentBatch(input: TrainingBatchInput): Promise<TrainingBatchResult> {
+    const requestDigest = createHash("sha256").update(JSON.stringify({
+      courseId: input.courseId, employeeIds: input.employeeIds, assignedAt: input.assignedAt.toISOString(), dueAt: input.dueAt?.toISOString() ?? null,
+    })).digest("hex");
+    return db.$transaction(async tx => {
+      const key = "training-assignment-batch:" + input.organizationId + ":" + input.submissionId;
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${key},0)) IS NULL AS locked`;
+      const [receipt] = await tx.$queryRaw<{ actorUserId: string; requestDigest: string; result: TrainingBatchResult }[]>`
+        SELECT "actorUserId","requestDigest","result" FROM "TrainingAssignmentBatch"
+        WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.submissionId}::uuid
+      `;
+      if (receipt) {
+        if (receipt.actorUserId !== input.actorUserId || receipt.requestDigest !== requestDigest)
+          throw new TrainingValidationError("Submission already used for a different selection or actor");
+        return { ...receipt.result, replayed: true };
+      }
+      const [course] = await tx.$queryRaw<{ active: boolean }[]>`
+        SELECT active FROM "TrainingCourse" WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.courseId}::uuid FOR UPDATE
+      `;
+      if (!course) throw new Error("Access denied");
+      if (!course.active) throw new TrainingEligibilityError("Inactive training course cannot be assigned");
+      const [published] = await tx.$queryRaw<{ id: string; version: number }[]>`
+        SELECT id,version FROM "TrainingCoursePublishedVersion" WHERE "organizationId"=${input.organizationId}::uuid AND "courseId"=${input.courseId}::uuid ORDER BY version DESC LIMIT 1
+      `;
+      if (!published) throw new TrainingEligibilityError("Publish an approved course version before assigning this course.");
+      const employees = await tx.$queryRaw<{ id: string; status: string }[]>`
+        SELECT id,status::text FROM "Employee" WHERE "organizationId"=${input.organizationId}::uuid
+        AND id IN (SELECT value::uuid FROM jsonb_array_elements_text(${JSON.stringify(input.employeeIds)}::jsonb))
+        ORDER BY id FOR SHARE
+      `;
+      if (employees.length !== input.employeeIds.length) throw new Error("Access denied");
+      if (employees.some(employee => employee.status !== "ACTIVE"))
+        throw new TrainingEligibilityError("One or more selected employees are no longer active. Refresh and select again.");
+      const open = await tx.$queryRaw<{ employeeId: string }[]>`
+        SELECT DISTINCT "employeeId" FROM "TrainingAssignment"
+        WHERE "organizationId"=${input.organizationId}::uuid AND "courseId"=${input.courseId}::uuid AND status='ASSIGNED'
+        AND "employeeId" IN (SELECT value::uuid FROM jsonb_array_elements_text(${JSON.stringify(input.employeeIds)}::jsonb))
+      `;
+      const skipped = new Set(open.map(row => row.employeeId));
+      const missing = input.employeeIds.filter(id => !skipped.has(id));
+      const created = await tx.$queryRaw<{ id: string; employeeId: string }[]>`
+        INSERT INTO "TrainingAssignment" ("organizationId","employeeId","courseId","publishedVersionId","assignedAt","dueAt","createdByUserId")
+        SELECT ${input.organizationId}::uuid,value::uuid,${input.courseId}::uuid,${published.id}::uuid,${input.assignedAt}::date,${input.dueAt}::date,${input.actorUserId}::uuid
+        FROM jsonb_array_elements_text(${JSON.stringify(missing)}::jsonb) RETURNING id,"employeeId"
+      `;
+      if (created.length !== missing.length) throw new TrainingValidationError("Training batch could not be created");
+      if (created.length) await tx.auditEvent.createMany({ data: created.map(assignment => ({
+        organizationId: input.organizationId, actorUserId: input.actorUserId, action: "TRAINING_ASSIGNED", entityType: "TrainingAssignment", entityId: assignment.id,
+        metadata: { batchId: input.submissionId, employeeId: assignment.employeeId, courseId: input.courseId, publishedVersionId: published.id, publishedVersion: published.version, dueAt: input.dueAt?.toISOString() ?? null },
+      })) });
+      const result: TrainingBatchResult = { id: input.submissionId, createdCount: created.length, skippedCount: skipped.size, createdAssignmentIds: created.map(row => row.id), skippedEmployeeIds: [...skipped].sort(), publishedVersionId: published.id, replayed: false };
+      await tx.$executeRaw`
+        INSERT INTO "TrainingAssignmentBatch" ("organizationId",id,"courseId","actorUserId","requestDigest",result)
+        VALUES (${input.organizationId}::uuid,${input.submissionId}::uuid,${input.courseId}::uuid,${input.actorUserId}::uuid,${requestDigest},${JSON.stringify(result)}::jsonb)
+      `;
+      await tx.auditEvent.create({ data: { organizationId: input.organizationId, actorUserId: input.actorUserId, action: "TRAINING_ASSIGNMENT_BATCH_RECORDED",
+        entityType: "TrainingAssignmentBatch", entityId: input.submissionId, metadata: { courseId: input.courseId, requestDigest, assignedAt: input.assignedAt.toISOString(), dueAt: input.dueAt?.toISOString() ?? null, ...result } } });
+      return result;
+    }, { maxWait: 5000, timeout: 30000 });
   }
 
   async cancelAssignment(input: { organizationId: string; assignmentId: string; reason: string; actorUserId: string }): Promise<TrainingAssignmentRecord> {
@@ -157,7 +219,7 @@ export class PrismaTrainingStore implements TrainingStore {
     if (!employees[0]) throw new Error("Access denied");
     if (employees[0].status === "TERMINATED") throw new TrainingEligibilityError("Training cannot be assigned to a terminated employee");
     const courses = await tx.$queryRaw<Array<{ active: boolean }>>(Prisma.sql`
-      SELECT "active" FROM "TrainingCourse" WHERE "organizationId" = ${input.organizationId}::uuid AND "id" = ${input.courseId}::uuid
+      SELECT "active" FROM "TrainingCourse" WHERE "organizationId" = ${input.organizationId}::uuid AND "id" = ${input.courseId}::uuid FOR UPDATE
     `);
     if (!courses[0]) throw new Error("Access denied");
     if (!courses[0].active) throw new TrainingEligibilityError("Inactive training course cannot be assigned");
@@ -178,10 +240,6 @@ export class PrismaTrainingStore implements TrainingStore {
 
     // New assignments must reference an approved, immutable publication.
     // The course lock serializes this lookup with publication creation and prevents version drift.
-    await tx.$queryRaw(Prisma.sql`
-      SELECT "id" FROM "TrainingCourse"
-      WHERE "organizationId" = ${input.organizationId}::uuid AND "id" = ${input.courseId}::uuid FOR UPDATE
-    `);
     const published = await tx.$queryRaw<Array<{ id: string; version: number }>>(Prisma.sql`
       SELECT "id", "version" FROM "TrainingCoursePublishedVersion"
       WHERE "organizationId" = ${input.organizationId}::uuid AND "courseId" = ${input.courseId}::uuid

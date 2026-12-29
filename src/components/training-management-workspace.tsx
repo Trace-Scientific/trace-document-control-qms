@@ -79,6 +79,9 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
   const submissionLock = useRef(false);
   const [assignmentFeedback, setAssignmentFeedback] = useState("");
   const [assignmentFormVersion, setAssignmentFormVersion] = useState(0);
+  const [assignmentEmployeeQuery, setAssignmentEmployeeQuery] = useState("");
+  const [selectedAssignmentEmployees, setSelectedAssignmentEmployees] = useState<string[]>([]);
+  const assignmentSubmission = useRef<{ signature: string; submissionId: string } | null>(null);
   const [renewalForecastOpened, setRenewalForecastOpened] = useState(false);
   const [assessmentReportOpened, setAssessmentReportOpened] = useState(false);
   const [section, setSection] = useState<Section>("assignments");
@@ -302,6 +305,9 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
     return courseQuery.trim().toLowerCase().split(/\s+/).filter(Boolean).every((word) => `${course.code} ${course.title}`.toLowerCase().includes(word));
   });
   const eligibleEmployees = employees.filter((employee) => employee.status === "ACTIVE");
+  const matchingEligibleEmployees = eligibleEmployees.filter(employee => assignmentEmployeeQuery.trim().toLowerCase().split(/\s+/).filter(Boolean).every(word =>
+    (employee.employeeNumber + " " + employee.firstName + " " + employee.lastName).toLowerCase().includes(word)));
+  const matchingSelection = [...new Set([...selectedAssignmentEmployees, ...matchingEligibleEmployees.map(employee => employee.id)])];
   const completionAssignment = activeAssignments.find((assignment) => assignment.id === completionAssignmentId);
   const completionEmployee = completionAssignment && employeeById.get(completionAssignment.employeeId);
   const completionCourse = completionAssignment && courseById.get(completionAssignment.courseId);
@@ -614,7 +620,13 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
       if (assigning) {
         setPreselectedCourseId("");
         setAssignmentFormVersion(version => version + 1);
-        setAssignmentFeedback("Training successfully assigned.");
+        const result = body?.data;
+        if (typeof result?.createdCount === "number" && typeof result?.skippedCount === "number") {
+          setAssignmentFeedback(`${result.replayed ? "Original submission confirmed. " : ""}${result.createdCount} assignment${result.createdCount === 1 ? "" : "s"} created; ${result.skippedCount} already had open training and were left unchanged.`);
+          setSelectedAssignmentEmployees([]);
+          setAssignmentEmployeeQuery("");
+          assignmentSubmission.current = null;
+        } else setAssignmentFeedback("Training successfully assigned.");
       } else setNotice("Training operation recorded with audit evidence.");
       const refreshed = await load(true);
       if (!refreshed) {
@@ -638,7 +650,11 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
 
   async function createAssignment(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); const form = new FormData(event.currentTarget);
-    await submit("/api/training/assignments", { employeeId: String(form.get("employeeId")), courseId: String(form.get("courseId")), assignedAt: String(form.get("assignedAt")), dueAt: String(form.get("dueAt")) || null }, event.currentTarget);
+    if (selectedAssignmentEmployees.length < 1 || selectedAssignmentEmployees.length > 100) return;
+    const payload = { employeeIds: [...selectedAssignmentEmployees].sort(), courseId: String(form.get("courseId")), assignedAt: String(form.get("assignedAt")), dueAt: String(form.get("dueAt")) || null };
+    const signature = JSON.stringify(payload);
+    if (assignmentSubmission.current?.signature !== signature) assignmentSubmission.current = { signature, submissionId: crypto.randomUUID() };
+    await submit("/api/training/assignments", { ...payload, submissionId: assignmentSubmission.current.submissionId }, event.currentTarget);
   }
 
   async function lifecycle(event: FormEvent<HTMLFormElement>) {
@@ -843,18 +859,32 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
     </div>}
 
     {section === "assign" && canManage && <div className="module-section-stack">
-      <div className="section-heading"><div><h3 ref={assignmentFormHeading} tabIndex={-1}>Assign training</h3><p>Assign an active course to an eligible employee with governed dates.</p></div></div>
+      <div className="section-heading"><div><h3 ref={assignmentFormHeading} tabIndex={-1}>Assign training</h3><p>Assign one approved course to up to 100 active employees at once. Existing open assignments are left unchanged.</p></div></div>
       {!eligibleEmployees.length && <p>No eligible employees are available. Check Personnel and your access to employee records.</p>}
       <form key={assignmentFormVersion} onSubmit={createAssignment} className="admin-form" aria-busy={busy}>
-        <label>Employee<select disabled={busy} name="employeeId" defaultValue="" required><option value="" disabled>Select employee</option>{eligibleEmployees.map((employee) => (
-          <option key={employee.id} value={employee.id}>{employee.employeeNumber} · {employee.lastName}, {employee.firstName}</option>
-        ))}</select></label>
+        <fieldset disabled={busy}>
+          <legend>Employees ({selectedAssignmentEmployees.length} selected)</legend>
+          <label>Find employees<input type="search" value={assignmentEmployeeQuery} onChange={event => setAssignmentEmployeeQuery(event.target.value)} placeholder="Name or employee number" /></label>
+          <div className="workspace-actions">
+            <button type="button" className="secondary-button" disabled={!matchingEligibleEmployees.length || matchingSelection.length > 100} onClick={() => setSelectedAssignmentEmployees(matchingSelection)}>Select all matching</button>
+            <button type="button" className="secondary-button" disabled={!selectedAssignmentEmployees.length} onClick={() => setSelectedAssignmentEmployees([])}>Clear selection</button>
+          </div>
+          {matchingSelection.length > 100 && <p>Narrow the search to select no more than 100 employees per batch.</p>}
+          <div style={{ maxHeight: "18rem", overflowY: "auto" }}>
+            {matchingEligibleEmployees.map(employee => <label key={employee.id} style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+              <input type="checkbox" checked={selectedAssignmentEmployees.includes(employee.id)} disabled={selectedAssignmentEmployees.length >= 100 && !selectedAssignmentEmployees.includes(employee.id)}
+                onChange={event => setSelectedAssignmentEmployees(previous => event.target.checked ? [...previous, employee.id] : previous.filter(id => id !== employee.id))} />
+              {employee.employeeNumber} · {employee.lastName}, {employee.firstName}
+            </label>)}
+            {!matchingEligibleEmployees.length && <p>No matching active employees.</p>}
+          </div>
+        </fieldset>
         <label>Course<select disabled={busy} name="courseId" defaultValue={preselectedCourseId} required><option value="" disabled>Select course</option>{activeCourses.map((course) => (
           <option key={course.id} value={course.id}>{course.code} · {course.title}</option>
         ))}</select></label>
         <label>Assigned date<input disabled={busy} name="assignedAt" type="date" defaultValue={today.slice(0, 10)} required /></label>
         <label>Due date<input disabled={busy} name="dueAt" type="date" /></label>
-        <button type="submit" disabled={busy || overviewStatus !== "ready" || !eligibleEmployees.length || !activeCourses.length}>{busy ? "Assigning training…" : "Assign training"}</button>
+        <button type="submit" disabled={busy || overviewStatus !== "ready" || !selectedAssignmentEmployees.length || !activeCourses.length}>{busy ? "Assigning training…" : `Assign training to ${selectedAssignmentEmployees.length || 0}`}</button>
       </form>
       <p role="status" aria-live="polite" style={assignmentFeedback ? undefined : { position: "absolute", width: 1, height: 1, overflow: "hidden", clipPath: "inset(50%)", padding: 0, border: 0, margin: 0 }}>{assignmentFeedback}</p>
     </div>}

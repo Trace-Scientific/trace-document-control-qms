@@ -24,6 +24,7 @@ import { registerQuickBooksSandboxConnection } from "./quickbooks-credentials";
 import { saveQuickBooksTaxConfiguration } from "./quickbooks-tax-configuration";
 import { GET as readTaxRevisions, POST as recordTaxRevision } from "@/app/api/platform/accounting/quickbooks/tax-revisions/route";
 import { inspectQuickBooksInvoiceExport } from "./quickbooks-invoice-preparation";
+import { GET as readPaymentApprovals, POST as approveOrVerifyPayment, PATCH as mutatePaymentApproval } from "@/app/api/platform/accounting/quickbooks/payments/route";
 import { queueQuickBooksInvoiceExport } from "./quickbooks-invoice-export";
 import { executeInvoiceAdoption } from "./quickbooks-invoice-adoption-execution";
 import { GET as readCustomerBillingContacts } from "@/app/api/platform/customers/[customerAccountId]/billing-contacts/route";
@@ -1136,6 +1137,78 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const otherPage = await data<{ events: AccountingEvent[] }>(await read(other, "viewer"), 200);
     expect(otherPage.events).toMatchObject([{ entityId: other }]);
     expect(otherPage.events).toHaveLength(1);
+  });
+
+  it("withdraws only unposted sandbox payment approvals and requires a new verified snapshot", async () => {
+    vi.stubEnv("QBO_SANDBOX_AUTHORIZATION_ENABLED", "true");
+    vi.stubEnv("QBO_SANDBOX_REDIRECT_URI", origin + "/oauth");
+    vi.stubEnv("QBO_SANDBOX_ENCRYPTION_KEY", randomBytes(32).toString("base64"));
+    vi.stubEnv("QBO_SANDBOX_KEY_VERSION", "test-v1");
+    vi.stubEnv("QBO_SANDBOX_PAYMENT_IMPORT_ENABLED", "false");
+    try {
+      const { customerAccountId, subscriptionId } = await customer();
+      const invoice = await service.createDraftInvoice(reviewer, { subscriptionId, periodStartsAt: month(-2), reason });
+      await service.transitionInvoice(reviewer, { invoiceId: invoice.id, expectedStatus: "DRAFT", action: "ISSUE", dueAt: new Date(Date.now()+86400000), reason });
+      const realm = BigInt("0x" + randomUUID().replaceAll("-", "")).toString();
+      const now = Date.now();
+      const { id: connectionId } = await registerQuickBooksSandboxConnection(reviewer, realm, {
+        accessToken: randomUUID(), refreshToken: randomUUID(), accessExpiresAt: new Date(now+3600000), refreshExpiresAt: new Date(now+86400000),
+      });
+      await db.$executeRaw`INSERT INTO "CommercialAccountingCustomerMap" ("connectionId","customerAccountId","externalCustomerId") VALUES (${connectionId}::uuid,${customerAccountId}::uuid,'11')`;
+      await db.$executeRaw`INSERT INTO "CommercialAccountingInvoiceMap" ("connectionId","invoiceId","externalInvoiceId") VALUES (${connectionId}::uuid,${invoice.id}::uuid,'22')`;
+      const transactionDate = new Date(now).toISOString().slice(0,10);
+      let version = "1";
+      const providerFetch = vi.fn<typeof fetch>().mockImplementation(async input => {
+        const url = new URL(String(input));
+        expect(url.origin).toBe("https://sandbox-quickbooks.api.intuit.com");
+        expect(url.pathname).toBe("/v3/company/" + realm + "/payment/33");
+        return Response.json({ Payment: { Id: "33", SyncToken: version, TxnDate: transactionDate, TotalAmt: 100, UnappliedAmt: 0,
+          CustomerRef: {value:"11"}, CurrencyRef:{value:"USD"}, Line:[{Amount:100,LinkedTxn:[{TxnId:"22",TxnType:"Invoice"}]}] } });
+      });
+      vi.stubGlobal("fetch",providerFetch);
+      const path="/accounting/quickbooks/payments";
+      const approve = (expectedPreviousApprovalId: string|null = null, expectedVersion = version) => approveOrVerifyPayment(req(path,"reviewer",{
+        action:"APPROVE",connectionId,externalPaymentId:"33",expectedPreviousApprovalId,expectedVersion,expectedCustomerId:"11",expectedDate:transactionDate,
+        expectedAmountCents:10000,expectedAllocations:[{externalInvoiceId:"22",invoiceId:invoice.id,amountCents:10000}],approvalReason:reason,confirmed:true,
+      }));
+      const withdraw = (approvalId: string, actor="reviewer", requestOrigin=origin, c=connectionId) =>
+        mutatePaymentApproval(req(path,actor,{action:"WITHDRAW",connectionId:c,approvalId,reason,confirmed:true},"PATCH",requestOrigin));
+      const read = () => readPaymentApprovals(req(path+"?connectionId="+connectionId,"viewer",undefined,"GET"));
+      const {id: first} = await data<{id:string}>(await approve(),201);
+      const calls = providerFetch.mock.calls.length;
+      expect((await withdraw(first,"viewer")).status).toBe(403);
+      expect((await withdraw(first,"reviewer","https://other.example.test")).status).toBe(403);
+      expect((await withdraw(first,"reviewer",origin,randomUUID())).status).toBe(404);
+      expect(await data(await withdraw(first),200)).toMatchObject({id:first,status:"WITHDRAWN"});
+      expect(await data(await withdraw(first),200)).toMatchObject({id:first,status:"WITHDRAWN"});
+      expect(providerFetch.mock.calls.length).toBe(calls);
+      await expect(db.$executeRaw`UPDATE "CommercialAccountingPaymentApproval" SET withdrawn=false WHERE id=${first}::uuid`).rejects.toThrow();
+      await expect(db.$executeRaw`DELETE FROM "CommercialAccountingPaymentApprovalWithdrawal" WHERE "approvalId"=${first}::uuid`).rejects.toThrow();
+      // Execution remains disabled in normal operation. Enable only inside this disposable
+      // test with a fake provider and verify that the old snapshot cannot post.
+      const execute = (approvalId:string) => mutatePaymentApproval(req(path,"reviewer",{action:"EXECUTE",approvalId,confirmed:true},"PATCH"));
+      expect((await execute(first)).status).toBe(403);
+      vi.stubEnv("QBO_SANDBOX_PAYMENT_IMPORT_ENABLED","true");
+      expect((await execute(first)).status).toBe(409);
+      expect(providerFetch.mock.calls.length).toBe(calls);
+      await expect(db.$executeRaw`INSERT INTO "CommercialPayment" ("invoiceId","amountCents","receivedAt","method","reference","reason","createdByIdentityId")
+        VALUES (${invoice.id}::uuid,10000,CURRENT_TIMESTAMP,'OTHER','QBO:'||${first}::text,${reason},${reviewer.platformIdentityId}::uuid)`).rejects.toThrow();
+      version="2";
+      expect((await approve()).status).toBe(409);
+      const {id: second} = await data<{id:string}>(await approve(first),201);
+      expect((await approve(first)).status).toBe(409);
+      expect(await data(await read(),200)).toMatchObject([
+        {id:second,revision:2,previousApprovalId:first,status:"APPROVED",canWithdraw:true,postedCount:0},
+        {id:first,revision:1,status:"WITHDRAWN",canWithdraw:false,postedCount:0,withdrawalReason:reason},
+      ]);
+      expect(await data(await execute(second),200)).toMatchObject({id:second,status:"SUCCEEDED",allocationCount:1});
+      expect((await withdraw(second)).status).toBe(409);
+      expect(await data(await read(),200)).toMatchObject([
+        {id:second,status:"SUCCEEDED",postedCount:1,canWithdraw:false},{id:first,status:"WITHDRAWN",postedCount:0},
+      ]);
+      const [audit] = await db.$queryRaw<{count:number}[]>`SELECT count(*)::int AS count FROM "PlatformAuditEvent" WHERE "entityId"=${first}::uuid AND action='accounting.payment.reconciliation.withdrawn'`;
+      expect(audit.count).toBe(1);
+    } finally { vi.unstubAllGlobals(); vi.unstubAllEnvs(); }
   });
 
   it("revises sandbox tax setup before evidence and binds invoice approval to the immutable revision", async () => {

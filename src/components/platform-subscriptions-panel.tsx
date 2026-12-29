@@ -1860,7 +1860,7 @@ function QuickBooksConnectionPanel({canManage,customers,onOpenInvoice,ledgerRevi
     </div></details>}
     {row.environment==="SANDBOX"&&<details className="workspace-disclosure"><summary>Invoice, payment and credit synchronization</summary><div className="workspace-disclosure-content">
 {row.environment==="SANDBOX"&&<QuickBooksInvoiceExportRegister key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
-{row.environment==="SANDBOX"&&<QuickBooksPaymentPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
+{row.environment==="SANDBOX"&&<QuickBooksPaymentPanel key={row.id} connectionId={row.id} canWithdraw={canManage&&enabled&&!busy&&selected===""} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
 {row.environment==="SANDBOX"&&<QuickBooksCreditPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     </div></details>}
     {row.environment==="SANDBOX"&&<AccountingWorkspace connectionId={row.id} customers={customers} canManage={canManage&&!busy} onOpenInvoice={onOpenInvoice} ledgerRevision={ledgerRevision}/>}
@@ -2345,9 +2345,9 @@ function QuickBooksTaxPanel({connectionId,canManage}:{connectionId:string;canMan
 }
 
 type PaymentCandidate={externalPaymentId:string;transactionDate:string;externalCustomerId:string;currency:string|null;totalAmount:number};
-type VerifiedPayment={payment:PaymentCandidate;externalVersion:string;matching:{preparationEligible:boolean;blockers:string[];matches:Array<{externalInvoiceId:string;invoiceId:string|null;amountCents:number;remainingCents:number|null;issues:string[]}>}};
-type PaymentApprovalRow={id:string;externalPaymentId:string;amountCents:number;currency:string;transactionDate:string;status:string;allocationCount:number;postedCount:number};
-function QuickBooksPaymentPanel({connectionId,canManage}:{connectionId:string;canManage:boolean}){
+type VerifiedPayment={payment:PaymentCandidate;externalVersion:string;latestApproval:{id:string;revision:number;withdrawn:boolean}|null;matching:{preparationEligible:boolean;blockers:string[];matches:Array<{externalInvoiceId:string;invoiceId:string|null;amountCents:number;remainingCents:number|null;issues:string[]}>}};
+type PaymentApprovalRow={id:string;externalPaymentId:string;amountCents:number;currency:string;transactionDate:string;status:string;allocationCount:number;postedCount:number;revision:number;previousApprovalId:string|null;canWithdraw:boolean;withdrawalReason:string|null;withdrawnAt:string|null};
+function QuickBooksPaymentPanel({connectionId,canManage,canWithdraw}:{connectionId:string;canManage:boolean;canWithdraw:boolean}){
  const endpoint="/api/platform/accounting/quickbooks/payments";
  const [candidates,setCandidates]=useState<PaymentCandidate[]>([]);
  const [next,setNext]=useState<number|null>(1);
@@ -2358,28 +2358,33 @@ function QuickBooksPaymentPanel({connectionId,canManage}:{connectionId:string;ca
  const [confirmed,setConfirmed]=useState(false);
  const [selected,setSelected]=useState("");
  const [executeConfirmed,setExecuteConfirmed]=useState(false);
+ const [withdrawId,setWithdrawId]=useState("");
+ const [withdrawReason,setWithdrawReason]=useState("");
+ const [withdrawConfirmed,setWithdrawConfirmed]=useState(false);
  const [busy,setBusy]=useState(false);
  const [notice,setNotice]=useState("");
  const [truncated,setTruncated]=useState(false);
  const lock=useRef(false);
- function clearReview(){setVerified(null);setReason("");setConfirmed(false);setSelected("");setExecuteConfirmed(false);}
+ function clearReview(){setVerified(null);setReason("");setConfirmed(false);setSelected("");setExecuteConfirmed(false);setWithdrawId("");setWithdrawReason("");setWithdrawConfirmed(false);}
  async function request(method:string,input?:object){
  const response=await fetch(endpoint+(method==="GET"?"?"+new URLSearchParams({connectionId}):""),{method,credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},...(input?{body:JSON.stringify(input)}:{})});
- const body=await response.json();if(!response.ok)throw new Error("Request unavailable");return body;
+ const body=await response.json();if(!response.ok)throw new Error(body.error??"Request unavailable");return body;
  }
- async function run(action:"DISCOVER"|"VERIFY"|"APPROVE"|"EXECUTE"|"REGISTER",paymentId?:string,position=1){
- if(lock.current||(action!=="REGISTER"&&!canManage))return;
- const review=verified;const approvalId=selected;
- if(action==="APPROVE"&&(!review?.matching.preparationEligible||!confirmed||!reason.trim()))return;
+ async function run(action:"DISCOVER"|"VERIFY"|"APPROVE"|"EXECUTE"|"WITHDRAW"|"REGISTER",paymentId?:string,position=1){
+ if(lock.current||(action==="WITHDRAW"?!canWithdraw:action!=="REGISTER"&&!canManage))return;
+ const review=verified;const approvalId=selected;const withdrawal={id:withdrawId,reason:withdrawReason.trim(),confirmed:withdrawConfirmed};
+ if(action==="APPROVE"&&(!review?.matching.preparationEligible||review.latestApproval&&!review.latestApproval.withdrawn||!confirmed||!reason.trim()))return;
  if(action==="EXECUTE"&&(!enabled||!executeConfirmed||!rows?.some(r=>r.id===approvalId&&r.status==="APPROVED")))return;
+ if(action==="WITHDRAW"&&(!withdrawal.confirmed||!withdrawal.reason||!rows?.some(r=>r.id===withdrawal.id&&r.canWithdraw)))return;
  lock.current=true;setBusy(true);setNotice("");clearReview();
  try{
  if(action==="DISCOVER"){setCandidates([]);setNext(null);const body=await request("POST",{action,connectionId,startPosition:position});setCandidates(body.data);setNext(body.nextPosition);}
  if(action==="VERIFY"){const body=await request("POST",{action,connectionId,externalPaymentId:paymentId});setVerified(body.data);}
- if(action==="APPROVE"&&review){const body=await request("POST",{action,connectionId,externalPaymentId:review.payment.externalPaymentId,expectedVersion:review.externalVersion,expectedCustomerId:review.payment.externalCustomerId,expectedDate:review.payment.transactionDate,expectedAmountCents:Math.round(review.payment.totalAmount*100),expectedAllocations:review.matching.matches.map(m=>({externalInvoiceId:m.externalInvoiceId,invoiceId:m.invoiceId,amountCents:m.amountCents})),approvalReason:reason,confirmed:true});setNotice(body.data?.status==="APPROVED"?"Payment approved. No ledger posting yet.":"Approval outcome unconfirmed. Refresh register.");}
+ if(action==="APPROVE"&&review){const body=await request("POST",{action,connectionId,externalPaymentId:review.payment.externalPaymentId,expectedPreviousApprovalId:review.latestApproval?.id??null,expectedVersion:review.externalVersion,expectedCustomerId:review.payment.externalCustomerId,expectedDate:review.payment.transactionDate,expectedAmountCents:Math.round(review.payment.totalAmount*100),expectedAllocations:review.matching.matches.map(m=>({externalInvoiceId:m.externalInvoiceId,invoiceId:m.invoiceId,amountCents:m.amountCents})),approvalReason:reason,confirmed:true});setNotice(body.data?.status==="APPROVED"?"Payment approved. No ledger posting yet.":"Approval outcome unconfirmed. Refresh register.");}
  if(action==="EXECUTE"){const body=await request("PATCH",{action,approvalId,confirmed:true});setNotice(body.data?.status==="SUCCEEDED"?"Payment allocations posted to the local ledger.":"Posting outcome unconfirmed. Refresh register before further action.");}
- if(action==="REGISTER"||action==="APPROVE"||action==="EXECUTE"){setRows(null);setEnabled(false);const body=await request("GET");setRows(body.data);setEnabled(body.executionEnabled===true);setTruncated(body.truncated===true);}
- }catch{setNotice("Operation not confirmed. Refresh the register and verify payment status before further action.");setRows(null);setEnabled(false);}
+ if(action==="WITHDRAW"){const body=await request("PATCH",{action,connectionId,approvalId:withdrawal.id,reason:withdrawal.reason,confirmed:true});setNotice(body.data?.status==="WITHDRAWN"?"Unposted approval withdrawn. Verify the payment again to create a replacement approval. No ledger changes.":"Withdrawal unconfirmed. Refresh approval history.");}
+ if(action==="REGISTER"||action==="APPROVE"||action==="EXECUTE"||action==="WITHDRAW"){setRows(null);setEnabled(false);const body=await request("GET");setRows(body.data);setEnabled(body.executionEnabled===true);setTruncated(body.truncated===true);}
+ }catch(error){setNotice(error instanceof Error?error.message+" Refresh the register before further action.":"Operation not confirmed. Refresh the register and verify payment status before further action.");setRows(null);setEnabled(false);}
  finally{lock.current=false;setBusy(false);}
  }
  return <details><summary>QuickBooks payment reconciliation</summary>
@@ -2391,12 +2396,20 @@ function QuickBooksPaymentPanel({connectionId,canManage}:{connectionId:string;ca
  {verified&&<div><strong>Verified payment {verified.payment.externalPaymentId}</strong><p>Version {verified.externalVersion} · {verified.payment.transactionDate} · Customer {verified.payment.externalCustomerId} · {money(verified.payment.currency,Math.round(verified.payment.totalAmount*100))}</p>
  {verified.matching.blockers.map(b=><p key={b}>{b}</p>)}
  {verified.matching.matches.map(m=><div key={m.externalInvoiceId}><p>QuickBooks invoice {m.externalInvoiceId} · Local invoice {m.invoiceId??"Not mapped"} · Allocation {money("USD",m.amountCents)} · Remaining {money("USD",m.remainingCents)}</p><p>{m.issues.join(", ")}</p></div>)}
- {verified.matching.preparationEligible&&<div><label>Approval justification <textarea value={reason} maxLength={1000} disabled={busy} onChange={e=>setReason(e.target.value)}/></label><label><input type="checkbox" checked={confirmed} disabled={busy} onChange={e=>setConfirmed(e.target.checked)}/> I approve these verified payment allocations.</label><button type="button" disabled={busy||!confirmed||!reason.trim()} onClick={()=>void run("APPROVE")}>Approve payment</button></div>}
+ {verified.latestApproval&&!verified.latestApproval.withdrawn&&<p>A current approval already exists (revision {verified.latestApproval.revision}). Review the approval register before proceeding.</p>}
+ {verified.latestApproval?.withdrawn&&<p>Previous revision {verified.latestApproval.revision} is withdrawn. A new approval will preserve its history.</p>}
+ {verified.matching.preparationEligible&&(!verified.latestApproval||verified.latestApproval.withdrawn)&&<div><label>Approval justification <textarea value={reason} maxLength={1000} disabled={busy} onChange={e=>setReason(e.target.value)}/></label><label><input type="checkbox" checked={confirmed} disabled={busy} onChange={e=>setConfirmed(e.target.checked)}/> I approve these verified payment allocations.</label><button type="button" disabled={busy||!confirmed||!reason.trim()} onClick={()=>void run("APPROVE")}>Approve payment</button></div>}
  <button type="button" disabled={busy} onClick={clearReview}>Cancel review</button></div>}</div>}
  <button type="button" disabled={busy} onClick={()=>void run("REGISTER")}>Refresh payment approval register</button>
  <p>{enabled?"Sandbox ledger posting enabled.":"Ledger posting disabled or status not loaded."}</p>
- {truncated&&<p>Showing latest 500 approvals.</p>}
- {rows?.map(r=><div key={r.id}><strong>Payment {r.externalPaymentId} · {r.status}</strong><p>{money(r.currency,r.amountCents)} · {r.transactionDate} · {r.postedCount} of {r.allocationCount} allocations posted</p>
+ {truncated&&<p>Showing up to 500 current and historical approvals, current first.</p>}
+ {rows?.map(r=><div key={r.id}><strong>Payment {r.externalPaymentId} · Revision {r.revision} · {r.status}</strong><p>{money(r.currency,r.amountCents)} · {r.transactionDate} · {r.postedCount} of {r.allocationCount} allocations posted</p>
+ {r.withdrawnAt&&<p>Withdrawn: {new Date(r.withdrawnAt).toLocaleString()} · {r.withdrawalReason}</p>}
+ {canManage&&r.status==="WITHDRAWN"&&!rows?.some(other=>other.externalPaymentId===r.externalPaymentId&&other.revision>r.revision)&&<button type="button" disabled={busy} onClick={()=>void run("VERIFY",r.externalPaymentId)}>Verify for replacement approval</button>}
+ {canWithdraw&&r.canWithdraw&&<div><button type="button" disabled={busy} onClick={()=>{clearReview();setWithdrawId(r.id);}}>Withdraw unposted approval</button>
+ {withdrawId===r.id&&<div><label>Withdrawal reason <textarea required maxLength={1000} value={withdrawReason} disabled={busy} onChange={e=>{setWithdrawReason(e.target.value);setWithdrawConfirmed(false);}}/></label>
+ <label><input type="checkbox" checked={withdrawConfirmed} disabled={busy} onChange={e=>setWithdrawConfirmed(e.target.checked)}/> Confirm withdrawal without reversing or changing the ledger.</label>
+ <button type="button" disabled={busy||!withdrawReason.trim()||!withdrawConfirmed} onClick={()=>void run("WITHDRAW")}>Confirm withdrawal</button><button type="button" disabled={busy} onClick={clearReview}>Cancel</button></div>}</div>}
  {canManage&&enabled&&r.status==="APPROVED"&&<div><button type="button" disabled={busy} onClick={()=>{clearReview();setSelected(r.id);}}>Review ledger posting</button>
  {selected===r.id&&<div><label><input type="checkbox" checked={executeConfirmed} disabled={busy} onChange={e=>setExecuteConfirmed(e.target.checked)}/> Confirm posting this approved payment to the local ledger.</label><button type="button" disabled={busy||!executeConfirmed} onClick={()=>void run("EXECUTE")}>Post approved payment</button><button type="button" disabled={busy} onClick={clearReview}>Cancel</button></div>}</div>}</div>)}
  </details>;

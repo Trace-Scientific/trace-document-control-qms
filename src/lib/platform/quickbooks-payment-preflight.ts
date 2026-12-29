@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { db } from "../db";
+import { SubscriptionConflictError } from "./subscriptions";
 import { requirePlatformAuthorization, type PlatformAuthorizationContext } from "./authorization";
 import { verifyQuickBooksPayment } from "./quickbooks-payment-verification";
 
@@ -15,10 +16,10 @@ export async function verifyApprovedPaymentForExecution(context:PlatformAuthoriz
  const rows=await db.$queryRaw<Array<{id:string;connectionId:string;externalPaymentId:string;externalVersion:string;externalCustomerId:string;currency:string;amountCents:number;transactionDate:string;allocations:unknown}>>`
  SELECT p."id",p."connectionId",p."externalPaymentId",p."externalVersion",p."externalCustomerId",p."currency",p."amountCents",p."transactionDate"::text,p."allocations"
  FROM "CommercialAccountingPaymentApproval" p JOIN "CommercialAccountingConnection" a ON a."id"=p."connectionId"
- WHERE p."id"=${approvalId}::uuid AND a."environment"='SANDBOX' AND a."provider"='QUICKBOOKS_ONLINE'
+ WHERE NOT p."withdrawn" AND p."id"=${approvalId}::uuid AND a."environment"='SANDBOX' AND a."provider"='QUICKBOOKS_ONLINE'
  AND NOT EXISTS (SELECT 1 FROM "CommercialAccountingPaymentMap" m WHERE m."connectionId"=p."connectionId" AND m."externalPaymentId"=p."externalPaymentId")
  `;
- const approved=rows[0];if(!approved)throw new Error("Unposted sandbox approval required");
+ const approved=rows[0];if(!approved)throw new SubscriptionConflictError("Current unposted sandbox approval required");
  const verified=await verifyQuickBooksPayment(context,approved.connectionId,approved.externalPaymentId);
  const p=verified.payment;
  if(!verified.matching.preparationEligible||verified.externalVersion!==approved.externalVersion||p.externalCustomerId!==approved.externalCustomerId||p.currency!==approved.currency||p.transactionDate!==approved.transactionDate||Math.abs(p.totalAmount*100-approved.amountCents)>0.000001)throw new Error("Approved payment changed or requires review");
