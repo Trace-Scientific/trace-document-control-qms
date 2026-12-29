@@ -17,6 +17,7 @@ import { diffLines } from "@/lib/documents/diff";
 import { AccessAdministration } from "./access-administration";
 import { ControlledFiles } from "./controlled-files";
 import { DocumentsContentTabs, type DocumentContentSection } from "./documents-content-tabs";
+import { AcknowledgmentDistribution } from "./acknowledgment-distribution";
 import { ReviewQueueWorkspace, type PersonalReviewJump, type ReviewQueueSection } from "./review-queue-workspace";
 import { DashboardVisibilityGate } from "./dashboard-visibility-gate";
 import { supportRequestNotificationUrl } from "@/lib/help/support-request-notification";
@@ -130,6 +131,7 @@ type LiveData = {
   user: { firstName: string; lastName: string; email: string };
   capabilities: {
     canReadDocuments: boolean;
+    canDistributeDocuments?: boolean;
     canCreateDocuments: boolean;
     canSubmitDocuments: boolean;
     canReviewDocuments: boolean;
@@ -1727,7 +1729,7 @@ export function DocumentControlDashboard({
                 </div>}
               </section>
               {detail.selected.status === "APPROVED" && <div className="notice"><strong>{detail.selected.effectiveAt ? "Scheduled for release" : "Approved — awaiting controlled release"}</strong><p>{detail.selected.effectiveAt ? `Scheduled effective date: ${new Date(detail.selected.effectiveAt).toLocaleString()}` : "Making this revision effective releases it for operational use and supersedes any prior current revision. Employee acknowledgment distribution is a separate action."}</p></div>}
-              {detail.selected.status === "EFFECTIVE" && <div className="notice"><strong>Effective controlled revision</strong><p>Effective: {detail.selected.effectiveAt ? new Date(detail.selected.effectiveAt).toLocaleString() : "Date not recorded"}. Use acknowledgment distribution for required employee read-and-understand assignments.</p></div>}
+              {detail.selected.status === "EFFECTIVE" && <div className="notice"><strong>Effective controlled revision</strong><p>Effective: {detail.selected.effectiveAt ? new Date(detail.selected.effectiveAt).toLocaleString() : "Date not recorded"}. Use acknowledgment distribution for required employee read-and-understand assignments.</p>{live?.capabilities.canDistributeDocuments && <AcknowledgmentDistribution key={detail.selected.id} fixedVersionId={detail.selected.id} />}</div>}
               <div className="detail-actions">
                 <span>
                   Only actions valid for this state and your permissions are

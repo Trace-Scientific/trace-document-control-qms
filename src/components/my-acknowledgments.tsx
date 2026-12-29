@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { selectAcknowledgments } from "@/lib/acknowledgments/worklist";
 
 type Assignment = {
   assignmentId: string;
@@ -182,10 +183,11 @@ export function MyAcknowledgments({ organizationId }: { organizationId: string }
     const body = await response?.json().catch(() => null);
     setBusy(false);
     formElement.reset();
-    if (!response || response.status >= 500 || (response.ok && !body?.data)) {
+    if (!response || response.status >= 500 || response.status === 408 || (response.ok && typeof body?.data?.completionId !== "string")) {
       setSelected(null);
       await loadQueue();
-      setError("Acknowledgment outcome could not be confirmed. Check the refreshed queue before retrying.");
+      setHistoryLoaded(false); setHistory([]); setHistoryCursor(null);
+      setError("Acknowledgment outcome could not be confirmed. Check the refreshed queue and completed history before retrying.");
       return;
     }
     if (!response.ok) {
@@ -201,7 +203,7 @@ export function MyAcknowledgments({ organizationId }: { organizationId: string }
     setHistoryError("");
   }
 
-  const visible = items.length < 2 ? items : items.filter(item => (filter === "ALL" || item.dueState === filter) && `${item.documentNumber} ${item.title} v${item.revisionLabel}`.toLowerCase().includes(query.trim().toLowerCase()));
+  const visible = selectAcknowledgments(items, query, filter);
   return (
     <>
       <button ref={launcher} type="button" className="secondary-button" onClick={openPanel}>
@@ -254,11 +256,12 @@ export function MyAcknowledgments({ organizationId }: { organizationId: string }
           {tab === "outstanding" && items.length > 0 && !selected && (
             <div className="review-list">
               <p>{items.length} outstanding · {items.filter(item => item.dueState === "OVERDUE").length} overdue</p>
-              {items.length > 1 && <>
+              {(items.length > 1 || query || filter !== "ALL") && <>
               <label>Search assignments<input value={query} onChange={event => setQuery(event.target.value)} placeholder="Document number, title or revision" /></label>
-              <label>Due status<select value={filter} onChange={event => setFilter(event.target.value as typeof filter)}><option value="ALL">All outstanding</option><option value="OVERDUE">Overdue</option><option value="DUE">Due</option><option value="UPCOMING">Upcoming</option></select></label>
+              <label>Due status<select value={filter} onChange={event => setFilter(event.target.value as typeof filter)}><option value="ALL">All outstanding</option><option value="OVERDUE">Overdue</option><option value="DUE">Due within 24 hours</option><option value="UPCOMING">Upcoming</option></select></label>
               </>}
-              {!visible.length && <p>No assignments match your search or filter.</p>}
+              {!visible.length && <div><p>No assignments match your search or filter.</p><button type="button" className="secondary-button" disabled={busy} onClick={() => { setQuery(""); setFilter("ALL"); }}>Show all outstanding</button></div>}
+              {visible.length > 0 && <button type="button" className="secondary-button" disabled={busy} onClick={() => void selectAssignment(visible[0])}>Open next acknowledgment</button>}
               {visible.map((item) => (
                 <button key={item.assignmentId} type="button" className="review-row" disabled={busy} onClick={() => void selectAssignment(item)}>
                   <span>
@@ -266,7 +269,7 @@ export function MyAcknowledgments({ organizationId }: { organizationId: string }
                     <small>{item.title}</small>
                   </span>
                   <span>
-                    <strong>{item.dueState}</strong>
+                    <strong>{item.dueState === "DUE" ? "Due within 24 hours" : item.dueState}</strong>
                     <small>{item.dueAt ? new Date(item.dueAt).toLocaleDateString() : "No due date"}</small>
                   </span>
                 </button>
@@ -281,7 +284,7 @@ export function MyAcknowledgments({ organizationId }: { organizationId: string }
                 <p>{selected.title}</p>
               </div>
               <dl>
-                <dt>Status</dt><dd>{selected.dueState}</dd>
+                <dt>Status</dt><dd>{selected.dueState === "DUE" ? "Due within 24 hours" : selected.dueState}</dd>
                 <dt>Assigned</dt><dd>{new Date(selected.assignedAt).toLocaleString()}</dd>
                 <dt>Due</dt><dd>{selected.dueAt ? new Date(selected.dueAt).toLocaleString() : "No due date"}</dd>
               </dl>

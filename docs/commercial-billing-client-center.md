@@ -783,3 +783,37 @@ migration is needed. Tests cover priority, filters, invalid replacement
 choices, scope, concurrent competing assignments, return-to-prior-assignee,
 audit/notification uniqueness and stale signer rejection. No live payments,
 external provider calls, deployment, merge, or release audit is included.
+
+### Batch 38 — Unified document distribution and personal acknowledgment queue
+
+Document control now uses a single distribution dialog for roles, sites and
+departments, including a shortcut preselecting the effective version from
+its detail view. Choose multiple audiences, one due date, and preview the
+distinct eligible recipients, overlapping memberships, existing assignments,
+and new assignments before confirming. Deadline presets (7, 14 and 30 days,
+5 PM browser-local time) remain editable. An all-existing preview needs no
+save. Only active tenant members with organization-wide acknowledgment
+permission qualify for audience distribution; no other scope is widened.
+
+Confirmation binds the actor, tenant, effective revision and content hash,
+due date, exact audience membership and existing recipients to the preview
+digest. A shared version lock serializes the new and legacy assignment paths;
+changed previews require explicit review, and existing assignments, deadlines
+and completion records are left intact. New assignments and the append-only
+audit receipt commit together. An uncertain result can be checked using the
+same submission reference and exact payload, or the actor's most recent
+20 receipts. No automatic replay or second assignment is initiated. The
+legacy role/site/department API response and audit formats remain available,
+using the shared eligibility query and assignment lock.
+
+My acknowledgments prioritizes overdue tasks, then tasks due within 24 hours,
+then upcoming assignments. Status filters and a next-assignment shortcut
+reuse the same review/download and password-confirmed signature workflow.
+An uncertain completion checks the exact recorded completion rather than
+silently moving to the next assignment.
+
+Development risks: stale previews, overlapping membership, scope expansion,
+duplicate assignments and ambiguous saves. The new service tests and guarded
+migration-faithful PostgreSQL scenario cover those conditions. Browser
+acceptance and release audit remain deferred. No schema migration, provider
+calls, live payment enablement, merge or deployment is required for this batch.

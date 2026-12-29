@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createHash, createHmac, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { login } from "../security/login";
 import { verifyMfaLogin } from "../security/mfa-login-service";
 import { encryptTotpSecret } from "../security/mfa-totp-encryption";
@@ -20,11 +20,102 @@ import { DocumentReviewService, ReviewConflictError } from "../reviews/service";
 import { PrismaReviewStore } from "../reviews/prisma-store";
 import type { AuthorizationContext } from "../security/authorization";
 
+import { AudienceDistributionService, AudienceDistributionConflictError, AudienceDistributionValidationError, DISTRIBUTION_ACTION } from "../acknowledgments/audience-distribution";
+import { PrismaAudienceDistributionStore, assignLegacyAudience } from "../acknowledgments/audience-distribution-store";
+
 const expected = "postgresql://trace_qms_test:local_integration_test_only@127.0.0.1:5433/trace_qms_integration_test?schema=public";
 const enabled = process.env.RUN_DEMO_FIXTURE_INTEGRATION === "1";
 const fixtureRoot = resolve(process.cwd(), "fixtures/demo");
 
 describe.skipIf(!enabled)("demo fixtures through real service and migrated PostgreSQL", () => {
+  it("deduplicates mixed acknowledgment audiences, rejects stale previews and recovers exact receipts", async () => {
+    expect(process.env.DATABASE_URL).toBe(expected);
+    const [identity] = await db.$queryRaw<{ name: string; username: string }[]>`
+      SELECT current_database() AS name, current_user AS username
+    `;
+    expect(identity).toEqual({ name: "trace_qms_integration_test", username: "trace_qms_test" });
+    const suffix = randomBytes(8).toString("hex");
+    const tenant = (key: string) => db.organization.create({ data: {
+      loginCode: `distribution-${key}-${suffix}`, legalName: "Synthetic distribution lab", displayName: "Synthetic distribution lab",
+    } });
+    const org = await tenant("main");
+    const outside = await tenant("off");
+    const organizationId = org.id;
+    const user = (key: string) => db.user.create({ data: { organizationId,
+      email: `dist-${key}-${suffix}@example.invalid`, firstName: "Synthetic", lastName: key, status: "ACTIVE",
+    } });
+    const [manager, overlap, existing, siteOnly, deptOnly, scoped, inactive, late, otherManager] = await Promise.all(
+      ["manager", "overlap", "existing", "site", "department", "scoped", "inactive", "late", "other-manager"].map(user));
+    await db.user.update({ where: { id: inactive.id }, data: { status: "INACTIVE" } });
+    const permission = await db.permission.upsert({ where: { key: "document.acknowledge" },
+      create: { key: "document.acknowledge" }, update: {} });
+    const role = (name: string) => db.role.create({ data: { organizationId, name,
+      permissions: { create: { permissionId: permission.id } } } });
+    const a = await role("Synthetic audience");
+    const b = await role("Synthetic generic recipient");
+    await db.userRole.createMany({ data: [
+      ...[overlap, existing, scoped, inactive].map(u => ({ organizationId, userId: u.id, roleId: a.id })),
+      ...[siteOnly, deptOnly, late].map(u => ({ organizationId, userId: u.id, roleId: b.id })),
+    ] });
+    const site = await db.site.create({ data: { organizationId, name: "Synthetic site" } });
+    const dept = await db.department.create({ data: { organizationId, siteId: site.id, name: "Synthetic department" } });
+    const outsideSite = await db.site.create({ data: { organizationId: outside.id, name: "Outside site" } });
+    await db.$executeRaw`UPDATE "UserRole" SET "scopeType"='SITE', "scopeId"=${site.id}::uuid
+      WHERE "organizationId"=${organizationId}::uuid AND "userId"=${scoped.id}::uuid`;
+    const addSiteMember = (id: string) => db.$executeRaw`INSERT INTO "UserSiteMembership" ("organizationId","userId","siteId")
+      VALUES (${organizationId}::uuid,${id}::uuid,${site.id}::uuid)`;
+    for (const u of [overlap, siteOnly, scoped, inactive]) await addSiteMember(u.id);
+    for (const u of [overlap, deptOnly]) await db.$executeRaw`INSERT INTO "UserDepartmentMembership" ("organizationId","userId","departmentId")
+      VALUES (${organizationId}::uuid,${u.id}::uuid,${dept.id}::uuid)`;
+    const type = await db.documentType.create({ data: { organizationId, code: "DIST", name: "Synthetic SOP" } });
+    const document = await db.document.create({ data: { organizationId, documentTypeId: type.id, documentNumber: "DIST-001", title: "Synthetic distribution" } });
+    const version = await db.documentVersion.create({ data: {
+      organizationId, documentId: document.id, status: "EFFECTIVE", versionNumber: 1, revisionLabel: "1.0",
+      authoredByUserId: manager.id, effectiveAt: new Date("2026-01-01"), contentHash: "d".repeat(64), changeSummary: "Synthetic",
+    } });
+    await db.document.update({ where: { id: document.id }, data: { currentVersionId: version.id } });
+    const oldDue = new Date("2026-02-05T12:00:00Z");
+    const prior = await db.acknowledgmentAssignment.create({ data: {
+      organizationId, documentId: document.id, documentVersionId: version.id, assignedToUserId: existing.id,
+      assignedByUserId: manager.id, dueAt: oldDue,
+    } });
+    const context: AuthorizationContext = { organizationId, userId: manager.id, userState: "ACTIVE",
+      grants: [{ permission: "document.distribute", scopeType: "ORGANIZATION", scopeId: null }] };
+    const service = new AudienceDistributionService(new PrismaAudienceDistributionStore(), () => new Date("2026-02-01T00:00:00Z"));
+    const command = { organizationId, versionId: version.id, dueAt: new Date("2026-02-10T12:00:00Z"),
+      audiences: [{ type: "ROLE" as const, id: a.id }, { type: "SITE" as const, id: site.id }, { type: "DEPARTMENT" as const, id: dept.id }] };
+    const options = await service.listOptions(context);
+    expect(options.documents).toMatchObject([{ versionId: version.id }]);
+    for (const audience of command.audiences) expect(options.audiences.find(row => row.id === audience.id)?.memberCount).toBe(2);
+    expect(options.audiences.some(row => row.id === outsideSite.id)).toBe(false);
+    await expect(service.preview(context, { ...command, audiences: [{ type: "SITE", id: outsideSite.id }] })).rejects.toThrow(AudienceDistributionValidationError);
+    const preview = await service.preview(context, command);
+    expect(preview).toMatchObject({ uniqueRecipients: 4, overlappingMemberships: 2, skippedExisting: 1, newAssignments: 3 });
+    await addSiteMember(late.id);
+    await expect(service.assign(context, { ...command, previewDigest: preview.previewDigest, submissionId: randomUUID() })).rejects.toThrow(AudienceDistributionConflictError);
+    const assignments = () => db.acknowledgmentAssignment.findMany({ where: { organizationId, documentVersionId: version.id } });
+    expect(await assignments()).toHaveLength(1);
+    const fresh = await service.preview(context, command);
+    expect(fresh).toMatchObject({ uniqueRecipients: 5, overlappingMemberships: 2, skippedExisting: 1, newAssignments: 4 });
+    const confirmation = { ...command, previewDigest: fresh.previewDigest, submissionId: randomUUID() };
+    const results = await Promise.all([service.assign(context, confirmation), service.assign(context, confirmation)]);
+    expect(results.map(r => r.replayed).sort()).toEqual([false, true]);
+    for (const receipt of results) expect(receipt).toMatchObject({ submissionId: confirmation.submissionId, created: 4, skippedExisting: 1 });
+    expect((await assignments()).map(row => row.assignedToUserId).sort()).toEqual([overlap, existing, siteOnly, deptOnly, late].map(u => u.id).sort());
+    expect(await db.acknowledgmentAssignment.findUniqueOrThrow({ where: { id: prior.id } })).toMatchObject({ dueAt: oldDue });
+    expect(await db.auditEvent.count({ where: { organizationId, action: DISTRIBUTION_ACTION, entityId: version.id } })).toBe(1);
+    await expect(service.assign(context, { ...confirmation, dueAt: new Date("2026-02-11") })).rejects.toThrow(AudienceDistributionConflictError);
+    await expect(service.assign({ ...context, userId: otherManager.id }, confirmation)).rejects.toThrow(AudienceDistributionConflictError);
+    await expect(service.assign(context, { ...confirmation, submissionId: randomUUID() })).rejects.toThrow(AudienceDistributionConflictError);
+    const laterService = new AudienceDistributionService(new PrismaAudienceDistributionStore(), () => new Date("2026-02-12"));
+    await expect(laterService.assign(context, confirmation)).resolves.toMatchObject({ replayed: true, created: 4 });
+    expect((await service.listOptions(context)).recentReceipts).toMatchObject([{ submissionId: confirmation.submissionId, created: 4 }]);
+    expect((await service.listOptions({ ...context, userId: otherManager.id })).recentReceipts).toEqual([]);
+    await expect(assignLegacyAudience({ organizationId, audience: command.audiences[0], versionId: version.id,
+      dueAt: command.dueAt, assignedAt: new Date("2026-02-01"), assignedByUserId: manager.id })).resolves.toMatchObject({ created: 0, skippedExisting: 2 });
+    expect(await assignments()).toHaveLength(5);
+  }, 60000);
+
   it("lists only the signed-in reviewer's pending periodic reviews and saves an authorized outcome", async () => {
     expect(process.env.DATABASE_URL).toBe(expected);
     const [identity] = await db.$queryRaw<{ name: string; username: string }[]>`
