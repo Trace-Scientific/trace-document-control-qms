@@ -17,15 +17,15 @@ export async function lockInvoiceExecutionSnapshot(tx:Prisma.TransactionClient,j
  `;
  if(!invoices.length)return null;
  const rows=await tx.$queryRaw<InvoiceExecutionSnapshot[]>`
- SELECT a."realmId",i."id" AS "invoiceId",p."invoiceNumber"::text,j."requestId",p."externalCustomerId" AS "customerId",p."externalItemId" AS "itemId",p."externalTaxCodeId" AS "taxCodeId",tc."externalTaxCodeName" AS "taxCodeName",p."amountCents",p."issuedAt",p."dueAt"
+ SELECT a."realmId",i."id" AS "invoiceId",p."invoiceNumber"::text,j."requestId",p."externalCustomerId" AS "customerId",p."externalItemId" AS "itemId",p."externalTaxCodeId" AS "taxCodeId",t."externalTaxCodeName" AS "taxCodeName",p."amountCents",p."issuedAt",p."dueAt"
  FROM "CommercialAccountingSyncJob" j
  JOIN "CommercialAccountingInvoiceExportApproval" p ON p."jobId"=j."id"
  JOIN "CommercialInvoice" i ON i."id"=p."invoiceId"
  JOIN "CommercialAccountingConnection" a ON a."id"=j."connectionId"
  JOIN "CommercialAccountingCustomerMap" cm ON cm."connectionId"=a."id" AND cm."customerAccountId"=i."customerAccountId" AND cm."externalCustomerId"=p."externalCustomerId"
  JOIN "CommercialAccountingItemMap" im ON im."connectionId"=a."id" AND im."purpose"='SUBSCRIPTION_SERVICE' AND im."externalItemId"=p."externalItemId"
- JOIN "CommercialAccountingInvoiceTaxConfiguration" t ON t."connectionId"=a."id" AND t."treatment"='NON_TAXABLE_CONFIRMED'
- JOIN "CommercialAccountingTaxCodeMap" tc ON tc."connectionId"=a."id" AND tc."externalTaxCodeId"=p."externalTaxCodeId"
+ JOIN "CommercialAccountingEffectiveTaxConfiguration" t ON t."connectionId"=a."id" AND t."treatment"='NON_TAXABLE_CONFIRMED'
+ AND t."externalTaxCodeId"=p."externalTaxCodeId" AND t."revision"=p."taxConfigurationRevision"
  WHERE j."id"=${jobId}::uuid AND j."connectionId"=${credentials[0].connectionId}::uuid AND j."operation"='INVOICE_EXPORT' AND j."status"='PROCESSING' AND j."attemptCount"=${attemptCount} AND j."leaseExpiresAt">clock_timestamp()+interval '60 seconds'
  AND a."environment"='SANDBOX' AND a."provider"='QUICKBOOKS_ONLINE'
  AND j."sourceKey"=i."id"::text AND i."status"='ISSUED' AND i."currency"='USD' AND p."currency"=i."currency" AND p."taxTreatment"='NON_TAXABLE_CONFIRMED'

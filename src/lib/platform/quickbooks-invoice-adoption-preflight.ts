@@ -15,7 +15,7 @@ export async function lockLocalAdoptionSnapshot(tx:Prisma.TransactionClient,v:z.
  JOIN "CommercialInvoice" i ON i."id"=p."invoiceId"
  JOIN "CommercialAccountingCustomerMap" c ON c."connectionId"=j."connectionId" AND c."customerAccountId"=i."customerAccountId" AND c."externalCustomerId"=p."externalCustomerId"
  JOIN "CommercialAccountingItemMap" m ON m."connectionId"=j."connectionId" AND m."purpose"='SUBSCRIPTION_SERVICE' AND m."externalItemId"=p."externalItemId"
- JOIN "CommercialAccountingTaxCodeMap" t ON t."connectionId"=j."connectionId" AND t."externalTaxCodeId"=p."externalTaxCodeId"
+ JOIN "CommercialAccountingEffectiveTaxConfiguration" t ON t."connectionId"=j."connectionId" AND t."externalTaxCodeId"=p."externalTaxCodeId" AND t."revision"=p."taxConfigurationRevision" AND t."treatment"='NON_TAXABLE_CONFIRMED'
  WHERE r."id"=${v.reviewId}::uuid AND j."id"=${v.jobId}::uuid AND j."connectionId"=${v.connectionId}::uuid
  AND r."externalInvoiceId"=${externalInvoiceId} AND r."externalVersion"=${externalVersion}
  AND r."decision"='MATCH_RECORDED_NO_ADOPTION'

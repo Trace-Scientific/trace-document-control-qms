@@ -22,6 +22,8 @@ import { GET as readAccountingWorklist } from "@/app/api/platform/accounting/qui
 import type { AccountingEvent, AccountingEventCursor } from "./quickbooks-audit-events";
 import { registerQuickBooksSandboxConnection } from "./quickbooks-credentials";
 import { saveQuickBooksTaxConfiguration } from "./quickbooks-tax-configuration";
+import { GET as readTaxRevisions, POST as recordTaxRevision } from "@/app/api/platform/accounting/quickbooks/tax-revisions/route";
+import { inspectQuickBooksInvoiceExport } from "./quickbooks-invoice-preparation";
 import { queueQuickBooksInvoiceExport } from "./quickbooks-invoice-export";
 import { executeInvoiceAdoption } from "./quickbooks-invoice-adoption-execution";
 import { GET as readCustomerBillingContacts } from "@/app/api/platform/customers/[customerAccountId]/billing-contacts/route";
@@ -1134,6 +1136,89 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const otherPage = await data<{ events: AccountingEvent[] }>(await read(other, "viewer"), 200);
     expect(otherPage.events).toMatchObject([{ entityId: other }]);
     expect(otherPage.events).toHaveLength(1);
+  });
+
+  it("revises sandbox tax setup before evidence and binds invoice approval to the immutable revision", async () => {
+    vi.stubEnv("QBO_SANDBOX_AUTHORIZATION_ENABLED", "true");
+    vi.stubEnv("QBO_SANDBOX_REDIRECT_URI", origin + "/oauth");
+    vi.stubEnv("QBO_SANDBOX_ENCRYPTION_KEY", randomBytes(32).toString("base64"));
+    vi.stubEnv("QBO_SANDBOX_KEY_VERSION", "test-v1");
+    try {
+      const realm = BigInt("0x" + randomUUID().replaceAll("-", "")).toString();
+      const now = Date.now();
+      const { id: connectionId } = await registerQuickBooksSandboxConnection(reviewer, realm, {
+        accessToken: randomUUID(), refreshToken: randomUUID(),
+        accessExpiresAt: new Date(now + 3_600_000), refreshExpiresAt: new Date(now + 86_400_000),
+      });
+      const path = "/accounting/quickbooks/tax-revisions";
+      const code = { id: "33", name: "Synthetic non-taxable" };
+      const providerFetch = vi.fn<typeof fetch>().mockImplementation(async input => {
+        const url = new URL(String(input));
+        expect(url.origin).toBe("https://sandbox-quickbooks.api.intuit.com");
+        expect(url.pathname).toBe("/v3/company/" + realm + "/query");
+        return Response.json({ QueryResponse: { TaxCode: [
+          { Id: code.id, Name: code.name, Active: true, Taxable: false },
+          { Id: "44", Name: "Taxable test", Active: true, Taxable: true },
+          { Id: "55", Name: "Second non-taxable", Active: true, Taxable: false },
+        ] } });
+      });
+      vi.stubGlobal("fetch", providerFetch);
+      const initial = { connectionId, expectedRevision: null, expectedTaxCodeId: null,
+        treatment: "NON_TAXABLE_CONFIRMED", code, reason, confirmed: true };
+      const record = (body: object, actor = "reviewer", requestOrigin = origin) =>
+        recordTaxRevision(req(path, actor, body, "POST", requestOrigin));
+      expect((await record(initial, "viewer")).status).toBe(403);
+      expect((await record(initial, "reviewer", "https://other.example.test")).status).toBe(403);
+      expect((await record({ ...initial, code: { id: "44", name: "Taxable test" } })).status).toBe(409);
+      expect(await data(await record(initial), 201)).toMatchObject({ id: connectionId, revision: 0 });
+      const read = (actor = "viewer") => readTaxRevisions(req(path + "?connectionId=" + connectionId, actor, undefined, "GET"));
+      expect(await data(await read(), 200)).toMatchObject({
+        locked: false, canChange: true, history: [{ revision: 0, externalTaxCodeId: "33" }],
+      });
+      const hold = { ...initial, expectedRevision: 0, expectedTaxCodeId: "33", treatment: "TAX_REVIEW_REQUIRED", code: null };
+      const calls = providerFetch.mock.calls.length;
+      const competing = await Promise.all([record(hold), record(hold)]);
+      expect(competing.map(result => result.status).sort()).toEqual([201, 409]);
+      expect(await data(competing.find(result => result.status === 201)!, 201)).toMatchObject({ revision: 1 });
+      expect(providerFetch.mock.calls.length).toBe(calls);
+      expect((await record(hold)).status).toBe(409);
+      expect(await data(await read(), 200)).toMatchObject({
+        history: [{ revision: 1, externalTaxCodeId: null }, { revision: 0, externalTaxCodeId: "33" }],
+      });
+      const { customerAccountId, subscriptionId } = await customer();
+      const invoice = await service.createDraftInvoice(reviewer, { subscriptionId, periodStartsAt: month(-2), reason });
+      await service.transitionInvoice(reviewer, { invoiceId: invoice.id, expectedStatus: "DRAFT", action: "ISSUE",
+        dueAt: new Date(now + 86400000), reason });
+      await db.$executeRaw`INSERT INTO "CommercialAccountingCustomerMap" ("connectionId","customerAccountId","externalCustomerId") VALUES (${connectionId}::uuid,${customerAccountId}::uuid,'11')`;
+      await db.$executeRaw`INSERT INTO "CommercialAccountingItemMap" ("connectionId","purpose","externalItemId","externalItemName","createdByIdentityId") VALUES (${connectionId}::uuid,'SUBSCRIPTION_SERVICE','22','Synthetic item',${reviewer.platformIdentityId}::uuid)`;
+      expect(await inspectQuickBooksInvoiceExport(reviewer, connectionId, invoice.id)).toMatchObject({
+        preparationEligible: false, blockers: expect.arrayContaining(["TAX_REVIEW_REQUIRED","TAX_CODE_MAPPING_REQUIRED"]),
+      });
+      const recover = { ...initial, expectedRevision: 1, expectedTaxCodeId: null };
+      expect(await data(await record(recover), 201)).toMatchObject({ revision: 2 });
+      expect(await inspectQuickBooksInvoiceExport(reviewer, connectionId, invoice.id)).toMatchObject({
+        preparationEligible: true, invoice: { externalTaxCodeId: "33", taxConfigurationRevision: 2 },
+      });
+      const approval = { connectionId, invoiceId: invoice.id, expectedInvoiceNumber: invoice.invoiceNumber,
+        expectedAmountCents: 50000, expectedCustomerId: "11", expectedItemId: "22", expectedTaxCodeId: "33", taxVerificationReason: reason, approvalReason: reason };
+      await expect(queueQuickBooksInvoiceExport(reviewer, approval)).rejects.toThrow(/Tax configuration changed/);
+      expect(await data(await read(), 200)).toMatchObject({ locked: false });
+      const { id: jobId } = await queueQuickBooksInvoiceExport(reviewer, { ...approval, expectedTaxConfigurationRevision: 2 });
+      const [snapshot] = await db.$queryRaw<{ taxConfigurationRevision: number }[]>`SELECT "taxConfigurationRevision" FROM "CommercialAccountingInvoiceExportApproval" WHERE "jobId"=${jobId}::uuid`;
+      expect(snapshot.taxConfigurationRevision).toBe(2);
+      await db.$executeRaw`UPDATE "CommercialAccountingSyncJob" SET status='CANCELLED' WHERE id=${jobId}::uuid`;
+      expect(await data(await read(), 200)).toMatchObject({ locked: true, canChange: false });
+      expect((await record({ ...hold, expectedRevision: 2 })).status).toBe(409);
+      await expect(db.$executeRaw`UPDATE "CommercialAccountingTaxRevisionFence" SET locked=false WHERE "connectionId"=${connectionId}::uuid`).rejects.toThrow();
+      await expect(db.$executeRaw`DELETE FROM "CommercialAccountingTaxConfigurationRevision" WHERE "connectionId"=${connectionId}::uuid`).rejects.toThrow();
+      await expect(db.$executeRaw`INSERT INTO "CommercialAccountingTaxConfigurationRevision" ("connectionId","revision","previousTaxCodeId","treatment","reason","createdByIdentityId")
+        VALUES (${connectionId}::uuid,3,'33','TAX_REVIEW_REQUIRED',${reason},${reviewer.platformIdentityId}::uuid)`).rejects.toThrow();
+      const [audit] = await db.$queryRaw<{ count: number }[]>`SELECT COUNT(*)::int AS count FROM "PlatformAuditEvent" WHERE "entityId"=${connectionId}::uuid AND action='accounting.tax.configuration.revised'`;
+      expect(audit.count).toBe(2);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
   });
 
   it("requires current evidence, limits each export to one adoption intent, and permits a replacement after withdrawal", async () => {

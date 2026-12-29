@@ -229,6 +229,51 @@ export class ManagementReviewService {
     });
   }
 
+  async reviseActionAssignment(context: AuthorizationContext, input: {
+    organizationId: string; managementReviewId: string; managementReviewActionId: string;
+    expectedAssignmentVersion: number; ownerUserId: string; dueAt: string | null; reason: string;
+  }) {
+    requireAuthorization(context, { organizationId: input.organizationId, permission: "management_review.manage" });
+    const reason = input.reason.trim();
+    const nextDueAt = input.dueAt === null ? null : new Date(input.dueAt);
+    if (!reason || reason.length > 1000 || !Number.isInteger(input.expectedAssignmentVersion) ||
+        input.expectedAssignmentVersion < 0 || input.expectedAssignmentVersion >= 2147483647 ||
+        (nextDueAt && !Number.isFinite(nextDueAt.getTime()))) throw new ManagementReviewError("Valid assignment revision and reason required");
+    return db.$transaction(async tx => {
+      const [review] = await tx.$queryRaw<{ status: ReviewStatus }[]>`
+        SELECT status FROM "ManagementReview" WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.managementReviewId}::uuid FOR UPDATE
+      `;
+      if (!review || !["IN_PROGRESS", "COMPLETED"].includes(review.status)) throw new ManagementReviewError("Review does not permit reassignment");
+      const [action] = await tx.$queryRaw<{ status: ReviewActionStatus; ownerUserId: string; dueAt: Date | null; assignmentVersion: number }[]>`
+        SELECT status,"ownerUserId","dueAt","assignmentVersion" FROM "ManagementReviewAction"
+        WHERE "organizationId"=${input.organizationId}::uuid AND "managementReviewId"=${input.managementReviewId}::uuid
+          AND id=${input.managementReviewActionId}::uuid FOR UPDATE
+      `;
+      if (!action || !["OPEN", "IN_PROGRESS"].includes(action.status) || action.assignmentVersion !== input.expectedAssignmentVersion)
+        throw new ManagementReviewError("Action assignment changed or is no longer open. Refresh the review.");
+      const [owner] = await tx.$queryRaw<{ id: string }[]>`
+        SELECT id FROM "User" WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.ownerUserId}::uuid AND status='ACTIVE' FOR SHARE
+      `;
+      if (!owner) throw new ManagementReviewError("Action owner must be an active user in the organization");
+      if (action.ownerUserId === owner.id && (action.dueAt?.getTime() ?? null) === (nextDueAt?.getTime() ?? null))
+        throw new ManagementReviewError("Change the owner or due date before saving");
+      const version = action.assignmentVersion + 1;
+      const [change] = await tx.$queryRaw<{ id: string }[]>`
+        INSERT INTO "ManagementReviewActionAssignmentChange" ("organizationId","managementReviewId","managementReviewActionId","version",
+          "previousOwnerUserId","nextOwnerUserId","previousDueAt","nextDueAt","actorUserId","reason")
+        VALUES (${input.organizationId}::uuid,${input.managementReviewId}::uuid,${input.managementReviewActionId}::uuid,${version},
+          ${action.ownerUserId}::uuid,${owner.id}::uuid,${action.dueAt},${nextDueAt},${context.userId}::uuid,${reason})
+        RETURNING id
+      `;
+      if (!change) throw new ManagementReviewError("Assignment revision could not be recorded");
+      await tx.auditEvent.create({ data: { organizationId: input.organizationId, actorUserId: context.userId,
+        action: "MANAGEMENT_REVIEW_ACTION_ASSIGNMENT_REVISED", entityType: "ManagementReviewAction", entityId: input.managementReviewActionId, reason,
+        metadata: { reviewId: input.managementReviewId, changeId: change.id, version, previousOwnerUserId: action.ownerUserId, nextOwnerUserId: owner.id,
+          previousDueAt: action.dueAt?.toISOString() ?? null, nextDueAt: nextDueAt?.toISOString() ?? null } } });
+      return { id: change.id, version };
+    });
+  }
+
   async transitionAction(context:AuthorizationContext,input:{organizationId:string;managementReviewActionId:string;toStatus:"IN_PROGRESS"|"COMPLETED"|"CANCELLED";reason:string}){
     requireAuthorization(context,{organizationId:input.organizationId,permission:"management_review.manage"});
     const reason=input.reason.trim(); if(!reason)throw new ManagementReviewError("Transition reason is required");

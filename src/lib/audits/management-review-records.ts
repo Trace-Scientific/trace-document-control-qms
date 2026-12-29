@@ -89,6 +89,18 @@ export async function getManagementReview(context: AuthorizationContext, reviewI
       COALESCE((
         SELECT json_agg(json_build_object('id', a.id, 'description', a.description, 'status', a.status,
           'ownerName', concat_ws(' ', u."firstName", u."lastName"), 'dueAt', a."dueAt",
+          'ownerUserId', a."ownerUserId", 'assignmentVersion', a."assignmentVersion",
+          'assignmentHistory', COALESCE((
+            SELECT json_agg(json_build_object('id', h.id, 'version', h.version,
+              'previousOwnerName', concat_ws(' ', p."firstName", p."lastName"),
+              'nextOwnerName', concat_ws(' ', n."firstName", n."lastName"),
+              'previousDueAt', h."previousDueAt", 'nextDueAt', h."nextDueAt",
+              'reason', h.reason, 'createdAt', h."createdAt") ORDER BY h.version DESC)
+            FROM "ManagementReviewActionAssignmentChange" h
+            JOIN "User" p ON p."organizationId"=h."organizationId" AND p.id=h."previousOwnerUserId"
+            JOIN "User" n ON n."organizationId"=h."organizationId" AND n.id=h."nextOwnerUserId"
+            WHERE h."organizationId"=a."organizationId" AND h."managementReviewActionId"=a.id
+          ), '[]'::json),
           'overdue', COALESCE(a."dueAt" < CURRENT_TIMESTAMP AND a.status IN ('OPEN', 'IN_PROGRESS'), false),
           'history', COALESCE((
             SELECT json_agg(json_build_object('id', h.id, 'toStatus', h."toStatus", 'reason', h.reason,

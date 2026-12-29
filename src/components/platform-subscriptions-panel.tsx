@@ -1856,7 +1856,6 @@ function QuickBooksConnectionPanel({canManage,customers,onOpenInvoice,ledgerRevi
     </div></details>}
     {row.environment==="SANDBOX"&&<details className="workspace-disclosure"><summary>Invoice and tax configuration</summary><div className="workspace-disclosure-content">
 {row.environment==="SANDBOX"&&<QuickBooksInvoiceReadinessPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
-{row.environment==="SANDBOX"&&<QuickBooksTaxCodePanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
 {row.environment==="SANDBOX"&&<QuickBooksTaxPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     </div></details>}
     {row.environment==="SANDBOX"&&<details className="workspace-disclosure"><summary>Invoice, payment and credit synchronization</summary><div className="workspace-disclosure-content">
@@ -2096,7 +2095,7 @@ function QuickBooksItemPanel({connectionId,canManage}:{connectionId:string;canMa
  </details>;
 }
 
-type InvoiceExportReadiness={id:string;preparationEligible:boolean;blockers:string[];executionEnabled:boolean;executionBlockers:string[];invoice:{invoiceNumber:string;externalInvoiceId:string|null;jobStatus:string|null;baseAmountCents:number;currency:string;externalCustomerId:string|null;externalItemId:string|null;externalTaxCodeId:string|null}};
+type InvoiceExportReadiness={id:string;preparationEligible:boolean;blockers:string[];executionEnabled:boolean;executionBlockers:string[];invoice:{invoiceNumber:string;externalInvoiceId:string|null;jobStatus:string|null;baseAmountCents:number;currency:string;externalCustomerId:string|null;externalItemId:string|null;externalTaxCodeId:string|null;taxConfigurationRevision:number|null}};
 function QuickBooksInvoiceReadinessPanel({connectionId,canManage}:{connectionId:string;canManage:boolean}){
  const [search,setSearch]=useState("");
  const [applied,setApplied]=useState("");
@@ -2163,62 +2162,6 @@ function QuickBooksInvoiceReadinessPanel({connectionId,canManage}:{connectionId:
  </details>;
 }
 
-type QuickBooksTaxRecord={treatment:string;reason:string;createdAt:string};
-function QuickBooksTaxPanel({connectionId,canManage}:{connectionId:string;canManage:boolean}){
- const [records,setRecords]=useState<QuickBooksTaxRecord[]|null>(null);
- const [treatment,setTreatment]=useState("");
- const [reason,setReason]=useState("");
- const [confirmed,setConfirmed]=useState(false);
- const [busy,setBusy]=useState(false);
- const [notice,setNotice]=useState("");
- const inFlight=useRef(false);
- const endpoint="/api/platform/accounting/quickbooks/tax-configuration";
- const labels:Record<string,string>={NON_TAXABLE_CONFIRMED:"Non-taxable confirmed for sandbox",TAX_REVIEW_REQUIRED:"Tax review required"};
- function clear(){setTreatment("");setReason("");setConfirmed(false);}
- async function load(){
-  setRecords(null);clear();
-  const response=await fetch(endpoint+"?"+new URLSearchParams({connectionId}),{credentials:"same-origin",cache:"no-store"});
-  const body=await response.json();
-  if(!response.ok||!Array.isArray(body.data))throw new Error("Unavailable");
-  setRecords(body.data);
- }
- async function run(save:boolean){
-  if(inFlight.current||save&&(!canManage||records?.length!==0||!labels[treatment]||!reason.trim()||!confirmed))return;
-  inFlight.current=true;setBusy(true);setNotice("");
-  try{
-   if(save){
-    const result=await submitWorkspaceChange(endpoint,{connectionId,treatment,reason:reason.trim()},"Tax configuration not confirmed.");
-    setNotice(result.status==="saved"?"Sandbox tax configuration saved.":"Save not confirmed. Review saved configuration before retrying.");
-   }
-   await load();
-  }catch{setRecords(null);clear();setNotice("Tax configuration unavailable or unconfirmed. Refresh before retrying.");}
-  finally{inFlight.current=false;setBusy(false);}
- }
- return <details>
-  <summary>Invoice tax configuration</summary>
-  <p>Sandbox only. A recorded decision does not establish legal tax treatment or authorize invoice export. Verify applicable tax rules before production use.</p>
-  <button type="button" disabled={busy} onClick={()=>void run(false)}>Refresh tax configuration</button>
-  {notice&&<p role="status">{notice}</p>}
-  {records&&<div>
-   {records.length===0?<p>No tax decision recorded.</p>:records.map(record=><div key={record.createdAt}><strong>{labels[record.treatment]??record.treatment}</strong><p>Reason: {record.reason}</p><p>Recorded: {new Date(record.createdAt).toLocaleString()}</p><p>Replacement is not yet available.</p></div>)}
-   {canManage&&records.length===0&&<form onSubmit={event=>{event.preventDefault();void run(true);}}>
-    <fieldset disabled={busy}>
-     <legend>Record sandbox tax decision</legend>
-     <label>Tax treatment <select required value={treatment} onChange={event=>{setTreatment(event.target.value);setConfirmed(false);setReason("");}}>
-      <option value="">Select tax treatment</option>
-      <option value="TAX_REVIEW_REQUIRED">Tax review required</option>
-      <option value="NON_TAXABLE_CONFIRMED">Non-taxable confirmed for sandbox</option>
-     </select></label>
-     <label>Decision reason and supporting basis <textarea required maxLength={1000} value={reason} onChange={event=>{setReason(event.target.value);setConfirmed(false);}}/></label>
-     <label><input type="checkbox" checked={confirmed} onChange={event=>setConfirmed(event.target.checked)}/> I confirm this sandbox decision and understand it cannot currently be replaced.</label>
-     <button type="submit" disabled={!treatment||!reason.trim()||!confirmed}>Save tax configuration</button>
-     <button type="button" onClick={clear}>Cancel</button>
-    </fieldset>
-   </form>}
-  </div>}
- </details>;
-}
-
 function QuickBooksInvoiceApproval({connectionId,readiness,disabled,onRefresh}:{connectionId:string;readiness:InvoiceExportReadiness;disabled:boolean;onRefresh:()=>Promise<void>}){
  const [tax,setTax]=useState("");
  const [reason,setReason]=useState("");
@@ -2230,10 +2173,10 @@ function QuickBooksInvoiceApproval({connectionId,readiness,disabled,onRefresh}:{
  const i=readiness.invoice;
  return <form onSubmit={async event=>{
   event.preventDefault();
-  if(disabled||inFlight.current||submitted||!confirmed||!tax.trim()||!reason.trim()||!i.externalCustomerId||!i.externalItemId||!i.externalTaxCodeId)return;
+  if(disabled||inFlight.current||submitted||!confirmed||!tax.trim()||!reason.trim()||!i.externalCustomerId||!i.externalItemId||!i.externalTaxCodeId||i.taxConfigurationRevision===null)return;
   inFlight.current=true;setBusy(true);setNotice("");
   try{
-   const result=await submitWorkspaceChange("/api/platform/accounting/quickbooks/invoice-exports",{connectionId,invoiceId:readiness.id,expectedInvoiceNumber:i.invoiceNumber,expectedAmountCents:i.baseAmountCents,expectedCustomerId:i.externalCustomerId,expectedItemId:i.externalItemId,expectedTaxCodeId:i.externalTaxCodeId,taxVerificationReason:tax.trim(),approvalReason:reason.trim()},"Export approval not confirmed.");
+   const result=await submitWorkspaceChange("/api/platform/accounting/quickbooks/invoice-exports",{connectionId,invoiceId:readiness.id,expectedInvoiceNumber:i.invoiceNumber,expectedAmountCents:i.baseAmountCents,expectedCustomerId:i.externalCustomerId,expectedItemId:i.externalItemId,expectedTaxCodeId:i.externalTaxCodeId,expectedTaxConfigurationRevision:i.taxConfigurationRevision,taxVerificationReason:tax.trim(),approvalReason:reason.trim()},"Export approval not confirmed.");
    setSubmitted(true);
    setNotice(result.status==="saved"?"Export request queued. No external invoice created.":"Approval not confirmed. Inspect readiness and the export register before retrying.");
   }catch{setSubmitted(true);setNotice("Approval outcome unconfirmed. Inspect readiness before retrying.");}
@@ -2241,7 +2184,7 @@ function QuickBooksInvoiceApproval({connectionId,readiness,disabled,onRefresh}:{
  }}>
   <fieldset disabled={disabled||busy||submitted}>
    <legend>Approve sandbox invoice export</legend>
-   <p>Invoice {i.invoiceNumber} · {money(i.currency,i.baseAmountCents)} · Customer {i.externalCustomerId} · Service item {i.externalItemId} · Tax code {i.externalTaxCodeId??"Not mapped"}</p>
+   <p>Invoice {i.invoiceNumber} · {money(i.currency,i.baseAmountCents)} · Customer {i.externalCustomerId} · Service item {i.externalItemId} · Tax code {i.externalTaxCodeId??"Not mapped"} · Tax revision {i.taxConfigurationRevision??"Not configured"}</p>
    <label>Invoice-level non-taxable verification and supporting basis <textarea required maxLength={1000} value={tax} onChange={e=>{setTax(e.target.value);setConfirmed(false);}}/></label>
    <label>Approval reason <textarea required maxLength={1000} value={reason} onChange={e=>{setReason(e.target.value);setConfirmed(false);}}/></label>
    <label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I confirm the invoice details and sandbox tax verification.</label>
@@ -2251,7 +2194,7 @@ function QuickBooksInvoiceApproval({connectionId,readiness,disabled,onRefresh}:{
   {submitted&&<button type="button" disabled={disabled||busy} onClick={()=>void onRefresh()}>Refresh invoice readiness</button>}
  </form>;
 }
-type InvoiceExportRegisterRow={id:string;requestId:string;invoiceNumber:string;amountCents:number;currency:string;externalCustomerId:string;externalItemId:string;externalTaxCodeId:string|null;status:string;approvedAt:string;updatedAt:string;lastErrorCode:string|null;externalInvoiceId:string|null};
+type InvoiceExportRegisterRow={id:string;requestId:string;invoiceNumber:string;amountCents:number;currency:string;externalCustomerId:string;externalItemId:string;externalTaxCodeId:string|null;taxConfigurationRevision:number;status:string;approvedAt:string;updatedAt:string;lastErrorCode:string|null;externalInvoiceId:string|null};
 function QuickBooksInvoiceExportRegister({connectionId,canManage}:{connectionId:string;canManage:boolean}){
  const [rows,setRows]=useState<InvoiceExportRegisterRow[]|null>(null);
  const [busy,setBusy]=useState(false);
@@ -2293,7 +2236,7 @@ function QuickBooksInvoiceExportRegister({connectionId,canManage}:{connectionId:
   {truncated&&<p>Showing the latest 500 requests.</p>}
   {rows&&<div>{rows.length===0?<p>No approved requests.</p>:rows.map(row=><div key={row.id}>
    <strong>Invoice {row.invoiceNumber} · {row.status}</strong>
-   <p>{money(row.currency,row.amountCents)} · Customer {row.externalCustomerId} · Service item {row.externalItemId} · Approved tax code {row.externalTaxCodeId??"Missing — review required"}</p>
+   <p>{money(row.currency,row.amountCents)} · Customer {row.externalCustomerId} · Service item {row.externalItemId} · Approved tax code {row.externalTaxCodeId??"Missing — review required"} · Tax revision {row.taxConfigurationRevision}</p>
    <p>Approved: {row.approvedAt} · Updated: {row.updatedAt}</p>
    <p>Request: {row.requestId}{row.lastErrorCode?" · "+row.lastErrorCode:""}</p>
    {row.externalInvoiceId&&<p>QuickBooks invoice ID: {row.externalInvoiceId}</p>}
@@ -2309,71 +2252,94 @@ function QuickBooksInvoiceExportRegister({connectionId,canManage}:{connectionId:
 }
 
 type TaxCodeCandidate={id:string;name:string;taxable:boolean|null;nonTaxableCandidate:boolean};
-type TaxCodeMapping={externalTaxCodeId:string;externalTaxCodeName:string;reason:string;createdAt:string};
-function QuickBooksTaxCodePanel({connectionId,canManage}:{connectionId:string;canManage:boolean}){
- const [mapping,setMapping]=useState<TaxCodeMapping[]|null>(null);
+type TaxRevision={revision:number;treatment:string;externalTaxCodeId:string|null;externalTaxCodeName:string|null;reason:string;mappingReason:string|null;createdAt:string;mappedAt:string|null};
+type TaxRevisionRegister={locked:boolean;authorized:boolean;canChange:boolean;history:TaxRevision[]};
+function QuickBooksTaxPanel({connectionId,canManage}:{connectionId:string;canManage:boolean}){
+ const [register,setRegister]=useState<TaxRevisionRegister|null>(null);
+ const [editing,setEditing]=useState(false);
+ const [treatment,setTreatment]=useState("");
  const [codes,setCodes]=useState<TaxCodeCandidate[]>([]);
  const [selected,setSelected]=useState("");
  const [reason,setReason]=useState("");
  const [confirmed,setConfirmed]=useState(false);
- const [truncated,setTruncated]=useState(false);
  const [busy,setBusy]=useState(false);
  const [notice,setNotice]=useState("");
+ const [truncated,setTruncated]=useState(false);
  const inFlight=useRef(false);
- const endpoint="/api/platform/accounting/quickbooks/tax-codes";
+ const endpoint="/api/platform/accounting/quickbooks/tax-revisions";
+ const labels:Record<string,string>={NON_TAXABLE_CONFIRMED:"Non-taxable confirmed for sandbox",TAX_REVIEW_REQUIRED:"Tax review required"};
+ const active=register?.history[0];
  const chosen=codes.find(c=>c.id===selected&&c.taxable===false);
- function clear(){setCodes([]);setSelected("");setReason("");setConfirmed(false);setTruncated(false);}
+ const writable=canManage&&register?.canChange===true;
+ function clear(){setEditing(false);setTreatment("");setReason("");setConfirmed(false);setCodes([]);setSelected("");setTruncated(false);}
  async function load(){
-  setMapping(null);clear();
+  setRegister(null);clear();
   const response=await fetch(endpoint+"?"+new URLSearchParams({connectionId}),{credentials:"same-origin",cache:"no-store"});
   const body=await response.json();
-  if(!response.ok||!Array.isArray(body.data))throw new Error("Unavailable");
-  setMapping(body.data);
+  if(!response.ok||!Array.isArray(body.data?.history))throw new Error("Unavailable");
+  setRegister(body.data);
  }
  async function run(action:"load"|"discover"|"save"){
-  if(inFlight.current||action!=="load"&&(!canManage||mapping?.length!==0))return;
+  if(inFlight.current||action!=="load"&&!writable)return;
+  if(action==="save"&&(!editing||!confirmed||!reason.trim()||!labels[treatment]||treatment==="NON_TAXABLE_CONFIRMED"&&!chosen))return;
   inFlight.current=true;setBusy(true);setNotice("");
   try{
    if(action==="load")await load();
    if(action==="discover"){
-    clear();
-    const response=await fetch(endpoint+"?"+new URLSearchParams({connectionId,discover:"true"}),{credentials:"same-origin",cache:"no-store"});
+    setCodes([]);setSelected("");setConfirmed(false);setTruncated(false);
+    const response=await fetch("/api/platform/accounting/quickbooks/tax-codes?"+new URLSearchParams({connectionId,discover:"true"}),{credentials:"same-origin",cache:"no-store"});
     const body=await response.json();
     if(!response.ok||!Array.isArray(body.data))throw new Error("Unavailable");
     const candidates=(body.data as TaxCodeCandidate[]).filter(c=>c.taxable===false&&c.nonTaxableCandidate===true);
     setCodes(candidates);setTruncated(body.truncated===true);
     if(!candidates.length)setNotice("No explicitly non-taxable active codes found.");
    }
-   if(action==="save"&&chosen&&confirmed&&reason.trim()){
-    const result=await submitWorkspaceChange(endpoint,{connectionId,externalTaxCodeId:chosen.id,expectedName:chosen.name,reason:reason.trim()},"Tax code mapping not confirmed.");
-    setNotice(result.status==="saved"?"Sandbox tax code mapping saved.":"Mapping not confirmed. Review saved configuration before retrying.");
+   if(action==="save"){
+    const result=await submitWorkspaceChange(endpoint,{connectionId,expectedRevision:active?.revision??null,expectedTaxCodeId:active?.externalTaxCodeId??null,treatment,code:treatment==="NON_TAXABLE_CONFIRMED"&&chosen?{id:chosen.id,name:chosen.name}:null,reason:reason.trim(),confirmed:true},"Tax configuration not confirmed.");
+    if(result.status==="rejected"){setNotice(result.message);return;}
+    setNotice(result.status==="saved"?"Sandbox tax configuration saved. Refresh invoice readiness before approval.":"Save not confirmed. Refresh the saved configuration before retrying.");
     await load();
    }
-  }catch{setMapping(null);clear();setNotice("Tax code configuration unavailable or unconfirmed. Refresh before retrying.");}
+  }catch{setRegister(null);clear();setNotice("Tax configuration unavailable or unconfirmed. Refresh before retrying.");}
   finally{inFlight.current=false;setBusy(false);}
  }
  return <details>
-  <summary>QuickBooks tax code mapping</summary>
-  <p>Requires a confirmed non-taxable sandbox tax decision. Code selection does not establish legal tax treatment.</p>
-  <button type="button" disabled={busy} onClick={()=>void run("load")}>Refresh tax code mapping</button>
+  <summary>Sandbox invoice tax setup and history</summary>
+  <p>Record the tax decision and verified code together. This does not establish legal tax treatment or authorize an external invoice.</p>
+  <button type="button" disabled={busy} onClick={()=>void run("load")}>Refresh tax setup</button>
   {notice&&<p role="status">{notice}</p>}
-  {mapping&&<div>
-   {mapping.length===0?<p>No tax code mapped.</p>:mapping.map(m=><div key={m.externalTaxCodeId}><strong>{m.externalTaxCodeName} · Code {m.externalTaxCodeId}</strong><p>Reason: {m.reason}</p><p>Recorded: {m.createdAt}. Replacement is not yet available.</p></div>)}
-   {canManage&&mapping.length===0&&<div>
-    <button type="button" disabled={busy} onClick={()=>void run("discover")}>Discover non-taxable codes</button>
-    {truncated&&<p>Discovery limited to the first 500 tax codes.</p>}
-    {codes.length>0&&<form onSubmit={e=>{e.preventDefault();void run("save");}}>
-     <fieldset disabled={busy}>
-      <label>Non-taxable code <select required value={selected} onChange={e=>{setSelected(e.target.value);setReason("");setConfirmed(false);}}>
-       <option value="">Select code</option>
-       {codes.map(c=><option key={c.id} value={c.id}>{c.name} · Code {c.id}</option>)}
-      </select></label>
-      {chosen&&<><label>Mapping justification <textarea required maxLength={1000} value={reason} onChange={e=>{setReason(e.target.value);setConfirmed(false);}}/></label>
-       <label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> Confirm this sandbox mapping and understand replacement is not yet available.</label>
-       <button type="submit" disabled={!confirmed||!reason.trim()}>Save tax code mapping</button></>}
-     </fieldset>
-    </form>}
-   </div>}
+  {register&&<div>
+   {active?<div><strong>{labels[active.treatment]??active.treatment} · Revision {active.revision}</strong>
+    <p>{active.externalTaxCodeId?active.externalTaxCodeName+" · Code "+active.externalTaxCodeId:"No active tax code. Invoice export cannot be approved."}</p>
+    <p>Reason: {active.reason} · {new Date(active.createdAt).toLocaleString()}</p>
+    {active.mappingReason&&active.mappingReason!==active.reason&&<p>Mapping reason: {active.mappingReason}</p>}
+   </div>:<p>No tax decision recorded.</p>}
+   {register.locked?<p>Tax setup permanently locked by invoice-export or mapping evidence. Further changes require a governed financial recovery process.</p>:!register.authorized?<p>Sandbox authorization required before recording a decision.</p>:!register.canChange?<p>Sandbox configuration changes are disabled.</p>:null}
+   {writable&&!editing&&<button type="button" disabled={busy} onClick={()=>{clear();setEditing(true);}}> {active?"Revise tax setup":"Set up invoice tax"} </button>}
+   {writable&&editing&&<form onSubmit={event=>{event.preventDefault();void run("save");}}>
+    <fieldset disabled={busy}>
+     <legend>{active?"Record a replacement decision":"Record initial decision"}</legend>
+     <label>Tax treatment <select required value={treatment} onChange={e=>{setTreatment(e.target.value);setCodes([]);setSelected("");setConfirmed(false);setTruncated(false);}}>
+      <option value="">Select tax treatment</option>
+      <option value="TAX_REVIEW_REQUIRED">Tax review required — block invoice preparation</option>
+      <option value="NON_TAXABLE_CONFIRMED">Non-taxable confirmed for sandbox</option>
+     </select></label>
+     {treatment==="NON_TAXABLE_CONFIRMED"&&<>
+      <button type="button" disabled={busy} onClick={()=>void run("discover")}>Discover verified non-taxable codes</button>
+      {truncated&&<p>Discovery limited to the first 500 tax codes.</p>}
+      {codes.length>0&&<label>Non-taxable code <select required value={selected} onChange={e=>{setSelected(e.target.value);setConfirmed(false);}}><option value="">Select code</option>{codes.map(c=><option key={c.id} value={c.id}>{c.name} · Code {c.id}</option>)}</select></label>}
+     </>}
+     <label>Decision reason and supporting basis <textarea required maxLength={1000} value={reason} onChange={e=>{setReason(e.target.value);setConfirmed(false);}}/></label>
+     <label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> Confirm this sandbox decision. Previous decisions remain in history; invoice evidence locks further changes.</label>
+     <button type="submit" disabled={!labels[treatment]||!reason.trim()||!confirmed||treatment==="NON_TAXABLE_CONFIRMED"&&!chosen}>Save tax setup</button>
+     <button type="button" onClick={clear}>Cancel</button>
+    </fieldset>
+   </form>}
+   {register.history.length>1&&<details><summary>Previous tax decisions ({register.history.length-1})</summary>{register.history.slice(1).map(record=><div key={record.revision}>
+    <strong>Revision {record.revision} · {labels[record.treatment]??record.treatment}</strong>
+    <p>{record.externalTaxCodeId?record.externalTaxCodeName+" · Code "+record.externalTaxCodeId:"No active code"} · {new Date(record.createdAt).toLocaleString()}</p>
+    <p>{record.reason}</p>{record.mappingReason&&record.mappingReason!==record.reason&&<p>Mapping reason: {record.mappingReason}</p>}
+   </div>)}</details>}
   </div>}
  </details>;
 }

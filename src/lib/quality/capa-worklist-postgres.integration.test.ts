@@ -385,9 +385,31 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
       inputs: [{ id: input.id, evidence: { name: file.originalName, available: true } }],
       actions: [{ id: action.id, status: "OPEN", overdue: true }],
     });
+    const assignment = { ...fields, managementReviewActionId: action.id, expectedAssignmentVersion: 0,
+      ownerUserId: coworker.id, dueAt: "2099-01-01T12:00:00Z", reason: "Synthetic reassignment after review" };
+    await expect(service.reviseActionAssignment({ ...context, grants: [{ permission: "management_review.read", ...scope }] }, assignment)).rejects.toThrow();
+    await expect(service.reviseActionAssignment(context, { ...assignment, ownerUserId: other.ownerId })).rejects.toThrow(/active user/);
+    const change = await service.reviseActionAssignment(context, assignment);
+    expect(change.version).toBe(1);
+    await expect(listAssignedReviewActions(context)).resolves.toEqual([]);
+    await expect(listAssignedReviewActions({ ...context, userId: coworker.id })).resolves.toMatchObject([{ id: action.id, overdue: false }]);
+    await expect(service.reviseActionAssignment(context, assignment)).rejects.toThrow(/changed/);
+    await expect(db.$executeRaw`UPDATE "ManagementReviewAction" SET "ownerUserId"=${tenant.ownerId}::uuid WHERE id=${action.id}::uuid`).rejects.toThrow();
+    await expect(db.$executeRaw`DELETE FROM "ManagementReviewActionAssignmentChange" WHERE id=${change.id}::uuid`).rejects.toThrow();
+    await expect(getManagementReview(context, review.id)).resolves.toMatchObject({
+      actions: [{ id: action.id, ownerUserId: coworker.id, assignmentVersion: 1, assignmentHistory: [
+        { id: change.id, previousOwnerName: expect.any(String), nextOwnerName: "Review Coworker", previousDueAt: expect.any(String), reason: assignment.reason },
+      ] }],
+    });
+    const dueChange = await service.reviseActionAssignment(context, { ...assignment, expectedAssignmentVersion: 1, dueAt: null });
+    expect(dueChange.version).toBe(2);
+    await expect(getManagementReview(context, review.id)).resolves.toMatchObject({ actions: [{ id: action.id, dueAt: null, assignmentVersion: 2 }] });
     await service.transitionAction(context, {
       organizationId, managementReviewActionId: action.id, toStatus: "COMPLETED", reason: "Follow-up confirmed",
     });
+    await expect(service.reviseActionAssignment(context, { ...assignment, expectedAssignmentVersion: 2 })).rejects.toThrow(/no longer open/);
+    await expect(listAssignedReviewActions({ ...context, userId: coworker.id })).resolves.toEqual([]);
+
     await expect(listAssignedReviewActions(context)).resolves.toEqual([]);
     await expect(getManagementReview(context, review.id)).resolves.toMatchObject({
       actions: [{ id: action.id, status: "COMPLETED", overdue: false, history: [{ reason: "Follow-up confirmed" }] }],

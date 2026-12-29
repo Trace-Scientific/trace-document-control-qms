@@ -67,6 +67,10 @@ export type ReviewDetail = ReviewSummary & {
     description: string;
     status: ReviewActionStatus;
     ownerName: string;
+    ownerUserId: string;
+    assignmentVersion: number;
+    assignmentHistory: { id: string; version: number; previousOwnerName: string; nextOwnerName: string;
+      previousDueAt: string | null; nextDueAt: string | null; reason: string; createdAt: string }[];
     dueAt: string | null;
     overdue: boolean;
     history: HistoryEntry<ReviewActionStatus>[];
