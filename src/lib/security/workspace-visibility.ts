@@ -1,6 +1,5 @@
 export type WorkspaceVisibility = {
   controlledSubmission: boolean;
-  approvalOperations: boolean;
   lifecycleOperations: boolean;
   acknowledgments: boolean;
   acknowledgmentDistribution: boolean;
@@ -33,7 +32,6 @@ export function workspaceVisibility(permissionKeys: Iterable<string>): Workspace
   const has = (key: string) => permissions.has(key);
   return {
     controlledSubmission: has("document.submit") && has("document.review.manage"),
-    approvalOperations: has("document.approve"),
     lifecycleOperations:
       has("document.make_effective") || has("document.retire") || has("document.revise"),
     acknowledgments: has("document.acknowledge"),

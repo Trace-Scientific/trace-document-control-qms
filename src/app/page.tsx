@@ -6,7 +6,6 @@ import { ProficiencyTestingWorkspace } from "@/components/proficiency-testing-wo
 import { InventoryLotWorkspace } from "@/components/inventory-lot-workspace";
 import { DocumentControlDashboard } from "@/components/document-control-dashboard";
 import { LifecycleOperations } from "@/components/lifecycle-operations";
-import { ApprovalOperations } from "@/components/approval-operations";
 import { ControlledSubmission } from "@/components/controlled-submission";
 import { MyAcknowledgments } from "@/components/my-acknowledgments";
 import { AcknowledgmentDistribution } from "@/components/acknowledgment-distribution";
@@ -154,21 +153,6 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
     </section>
   ) : null;
 
-  const reviewManagement = visibility.approvalOperations ? (
-    <section className="document-operation-launcher-panel" aria-labelledby="review-management-heading">
-      <div className="section-heading">
-        <div>
-          <p className="eyebrow">REVIEW MANAGEMENT</p>
-          <h3 id="review-management-heading">Review tools</h3>
-          <p>Manage approval assignments from the review domain instead of the document-operations workspace.</p>
-        </div>
-      </div>
-      <div className="document-operation-launchers">
-        <ApprovalOperations />
-      </div>
-    </section>
-  ) : null;
-
   const records = visibility.recordManagement ? (
     <RecordManagementWorkspace
       canCreate={visibility.recordCreate}
@@ -236,12 +220,6 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
               content: visibility.controlledCopies ? <ControlledCopyAdministration /> : null,
             },
           ],
-        },
-        {
-          id: "reviews",
-          label: "Review management",
-          description: "Approval assignments and governed review actions.",
-          content: reviewManagement,
         },
         {
           id: "records",

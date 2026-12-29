@@ -44,10 +44,15 @@ function fixture(changed = true) {
             title: "Controlled SOP",
             revisionLabel: "1.0",
             assigneeUserId: null,
+            authoredByUserId: "author-1",
+            assignmentRevision: 0,
           },
         ],
         approvers: [{ id: "approver-1", name: "Approver One" }],
       };
+    },
+    async listApprovers() {
+      return [{ id: "approver-1", name: "Approver One" }];
     },
     async assign(input) {
       calls.push(input);
@@ -64,6 +69,7 @@ describe("controlled approval assignment", () => {
     ).resolves.toMatchObject({
       tasks: [{ id: "task-1" }],
       approvers: [{ id: "approver-1" }],
+      assigningUserId: "manager-1",
     });
   });
 
@@ -87,6 +93,8 @@ describe("controlled approval assignment", () => {
       ).assign(context, {
         organizationId: "org-1",
         workflowTaskId: "task-1",
+        expectedAssigneeUserId: null,
+        expectedAssignmentRevision: 0,
         approverUserId: "approver-1",
         reason: " Final approval coverage ",
       }),
@@ -95,6 +103,7 @@ describe("controlled approval assignment", () => {
       actorUserId: "manager-1",
       approverUserId: "approver-1",
       reason: "Final approval coverage",
+      expectedAssigneeUserId: null, expectedAssignmentRevision: 0,
     });
   });
 
@@ -104,6 +113,8 @@ describe("controlled approval assignment", () => {
       service.assign(context, {
         organizationId: "org-1",
         workflowTaskId: "task-1",
+        expectedAssigneeUserId: null,
+        expectedAssignmentRevision: 0,
         approverUserId: "manager-1",
         reason: "Valid",
       }),
@@ -112,10 +123,25 @@ describe("controlled approval assignment", () => {
       service.assign(context, {
         organizationId: "org-1",
         workflowTaskId: "task-1",
+        expectedAssigneeUserId: null,
+        expectedAssignmentRevision: 0,
         approverUserId: "approver-1",
         reason: " ",
       }),
     ).rejects.toThrow("reason");
+  });
+
+  it("does not allow no-op reassignment, invalid revisions, or unauthorized requests", async () => {
+    const f = fixture();
+    const service = new ApprovalAssignmentService(f.store);
+    const input = { organizationId: "org-1", workflowTaskId: "task-1",
+      approverUserId: "approver-1", expectedAssigneeUserId: "approver-1",
+      expectedAssignmentRevision: 2, reason: "Duplicate request" };
+    await expect(service.assign(context, input)).rejects.toThrow("different approver");
+    await expect(service.assign(context, { ...input, expectedAssigneeUserId: null, expectedAssignmentRevision: -1 })).rejects.toThrow();
+    await expect(service.assign(submitterContext, { ...input, expectedAssigneeUserId: null })).rejects.toThrow("Access denied");
+    await expect(service.list(context, "other-tenant")).rejects.toThrow("Access denied");
+    expect(f.calls).toHaveLength(0);
   });
 
   it("rejects stale or ineligible approval tasks", async () => {
@@ -123,6 +149,8 @@ describe("controlled approval assignment", () => {
       new ApprovalAssignmentService(fixture(false).store).assign(context, {
         organizationId: "org-1",
         workflowTaskId: "task-1",
+        expectedAssigneeUserId: null,
+        expectedAssignmentRevision: 0,
         approverUserId: "approver-1",
         reason: "Controlled assignment",
       }),

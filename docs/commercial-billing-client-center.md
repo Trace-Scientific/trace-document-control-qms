@@ -743,3 +743,43 @@ Development risks: reject stale settlement approvals and any evidence of posting
 The sandbox credit workspace supports a digest-bound, read-only inspection of the credit memo, its proposed application and candidate local invoice. Managers can record a reasoned observation for independent review; repeated receipt submissions return the existing observation. A preparer can withdraw a pending observation; a different reviewer may return it with a deadline or acknowledge it after an unchanged re-observation. Pending, current follow-up and all-history views preserve every revision, and the candidate invoice can be opened directly. Acknowledgement is evidence review only: provider application semantics remain unvalidated, preparation and execution remain blocked, and neither local ledger entries nor provider transactions are created. The register stores normalized evidence and source digests, not raw provider payloads or credentials.
 
 Training managers can change or clear an open assignment deadline in its existing lifecycle workspace. The reason, actor, prior and new date and revision are retained in immutable tenant-scoped history; the assignment ID, published course version, attempts and status are preserved. A stale revision cannot overwrite a newer change, nor can a direct deadline update bypass the history. The assignment register links to the deadline history and returns managers to the register after saving. No live payment, deployment, production provider synchronization or release audit is included.
+
+### Batch 37 — unified document review and governed final-approver handoff
+
+Document Control now uses a single **Review queue → Approval assignments**
+workspace instead of a second operational Review management module and floating
+launcher. The assignment register loads automatically, offers title/number/
+revision search and needs-eligible-approver, assigned and all-active views,
+links to the precise governed document when document-read access permits, and
+shows only valid replacement choices (not the manager, author or current
+approver). The current eligible assignee remains visible. A failed or uncertain
+save reloads the register rather than automatically repeating the assignment.
+
+Each final-approver change carries the observed current assignee and workflow
+revision. The server checks persisted active same-organization,
+organization-wide approval grants, excludes self/author/no-op changes, and
+atomically claims the pending/current task, advances the workflow revision,
+enqueues the existing in-app notification and records the previous/new
+assignment and revision in the audit event. A stale edit must reload, even if
+the assignee has changed away and back. Distinct revision-bound notification
+keys allow a legitimate return to a previous approver without colliding with
+earlier notification evidence. The final signature transaction also claims
+the exact current assigned task conditionally, so a superseded approver
+cannot complete that task after a competing reassignment.
+
+My periodic reviews now includes status filters and an urgent-first
+next-assigned-review shortcut using the same outcome/comment form. The
+organization queue also filters for missing or no-longer-eligible owners,
+without inferring eligibility before the directory loads. A notification
+link to a missing assigned review does not silently broaden into other work.
+Review outcomes, approval signatures, independent role boundaries and
+controlled document versions are unchanged.
+
+Development risks: a stale assignment or replaced approver must not write
+over the current task; eligibility and tenant identity must remain enforced
+server-side. Concurrency compare-and-swap and exact conditional signature
+claim are within existing atomic audited transactions, and no schema
+migration is needed. Tests cover priority, filters, invalid replacement
+choices, scope, concurrent competing assignments, return-to-prior-assignee,
+audit/notification uniqueness and stale signer rejection. No live payments,
+external provider calls, deployment, merge, or release audit is included.

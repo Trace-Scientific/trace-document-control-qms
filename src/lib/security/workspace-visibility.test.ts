@@ -5,7 +5,6 @@ describe("workspace visibility", () => {
   it("keeps read-only users on document browsing without management surfaces", () => {
     expect(workspaceVisibility(["document.read"])).toEqual({
       controlledSubmission: false,
-      approvalOperations: false,
       lifecycleOperations: false,
       acknowledgments: false,
       acknowledgmentDistribution: false,

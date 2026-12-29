@@ -8,6 +8,8 @@ import { resolve } from "node:path";
 import { db } from "../db";
 import { DocumentCommandService } from "./service";
 import { PrismaDocumentLifecycleStore } from "./prisma-store";
+import { ApprovalAssignmentConflictError, ApprovalAssignmentService } from "./approval-assignment";
+import { PrismaApprovalAssignmentStore } from "./approval-assignment-store";
 import { WorkflowReviewService } from "./workflow-review";
 import { PrismaWorkflowReviewStore } from "./workflow-review-store";
 import { PrismaApprovalSignatureStore } from "../signatures/prisma-store";
@@ -112,6 +114,116 @@ describe.skipIf(!enabled)("demo fixtures through real service and migrated Postg
     await expect(service.assign(manager, { ...assignment, assignedToUserId: other.id })).rejects.toThrow(ReviewConflictError);
     await expect(service.listMine(context)).resolves.toMatchObject([{ id: otherTask.id }]);
     expect(await db.auditEvent.count({ where: { organizationId: organization.id, entityId: otherTask.id, reason: assignment.reason } })).toBe(1);
+  });
+
+  it("guards final approval reassignment revisions, eligible scope, audit and signature handoff", async () => {
+    expect(process.env.DATABASE_URL).toBe(expected);
+    const [identity] = await db.$queryRaw<{ name: string; username: string }[]>`
+      SELECT current_database() AS name, current_user AS username
+    `;
+    expect(identity).toEqual({ name: "trace_qms_integration_test", username: "trace_qms_test" });
+    const suffix = randomBytes(8).toString("hex");
+    const organization = await db.organization.create({ data: {
+      loginCode: `approval-reassign-${suffix}`, legalName: "Synthetic approval lab", displayName: "Synthetic approval lab",
+    } });
+    const outsider = await db.organization.create({ data: {
+      loginCode: `approval-outside-${suffix}`, legalName: "Other synthetic lab", displayName: "Other synthetic lab",
+    } });
+    const organizationId = organization.id;
+    const makeUser = (key: string, orgId = organizationId) => db.user.create({ data: {
+      organizationId: orgId, email: `${key}-${suffix}@example.invalid`,
+      firstName: "Synthetic", lastName: key, status: "ACTIVE",
+    } });
+    const [manager, author, first, second, third, scoped, external] = await Promise.all([
+      makeUser("Manager"), makeUser("Author"), makeUser("First"), makeUser("Second"),
+      makeUser("Third"), makeUser("Scoped"), makeUser("External", outsider.id),
+    ]);
+    const permission = await db.permission.upsert({
+      where: { key: "document.approve" }, update: {}, create: { key: "document.approve" },
+    });
+    const role = await db.role.create({ data: {
+      organizationId, name: "Synthetic approver", permissions: { create: { permissionId: permission.id } },
+    } });
+    await db.userRole.createMany({ data: [manager, author, first, second, third, scoped].map(user => ({
+      organizationId, userId: user.id, roleId: role.id,
+    })) });
+    const site = await db.site.create({ data: { organizationId, name: "Synthetic site" } });
+    await db.$executeRaw`UPDATE "UserRole" SET "scopeType"='SITE', "scopeId"=${site.id}::uuid
+      WHERE "organizationId"=${organizationId}::uuid AND "userId"=${scoped.id}::uuid`;
+    const type = await db.documentType.create({ data: {
+      organizationId, code: "SOP", name: "Synthetic SOP", reviewMonths: 12,
+    } });
+    const document = await db.document.create({ data: {
+      organizationId, documentTypeId: type.id, documentNumber: "SOP-001", title: "Synthetic approval workflow",
+    } });
+    const version = await db.documentVersion.create({ data: {
+      organizationId, documentId: document.id, status: "IN_REVIEW", versionNumber: 1, revisionLabel: "1.0",
+      authoredByUserId: author.id, contentHash: "c".repeat(64), changeSummary: "Synthetic",
+    } });
+    const definition = await db.workflowDefinition.create({ data: {
+      organizationId, key: "document-approval", version: 1, name: "Synthetic workflow", active: true, definition: {},
+    } });
+    const workflow = await db.workflowInstance.create({ data: {
+      organizationId, workflowDefinitionId: definition.id, entityType: "DocumentVersion", entityId: version.id,
+      state: "APPROVAL", status: "ACTIVE",
+    } });
+    const task = await db.workflowTask.create({ data: {
+      organizationId, workflowInstanceId: workflow.id, stepKey: "APPROVAL", status: "IN_PROGRESS", assigneeUserId: first.id,
+    } });
+    const context: AuthorizationContext = { organizationId, userId: manager.id, userState: "ACTIVE",
+      grants: [{ permission: "document.review.manage", scopeType: "ORGANIZATION", scopeId: null }] };
+    const service = new ApprovalAssignmentService(new PrismaApprovalAssignmentStore());
+    const initial = await service.list(context, organizationId);
+    expect(initial.tasks).toMatchObject([{ id: task.id, authoredByUserId: author.id, assigneeUserId: first.id, assignmentRevision: 0 }]);
+    expect(initial.approvers.map(user => user.id).sort()).toEqual([manager, author, first, second, third].map(user => user.id).sort());
+    const command = { organizationId, workflowTaskId: task.id, expectedAssigneeUserId: first.id,
+      expectedAssignmentRevision: 0, reason: "Synthetic controlled reassignment" };
+    for (const ineligible of [scoped.id, external.id, author.id]) {
+      await expect(service.assign(context, { ...command, approverUserId: ineligible })).rejects.toBeInstanceOf(ApprovalAssignmentConflictError);
+    }
+    await expect(service.list({ ...context, organizationId: outsider.id }, outsider.id)).resolves.toMatchObject({ tasks: [] });
+    await expect(service.assign(context, { ...command, organizationId: outsider.id, approverUserId: second.id })).rejects.toThrow("Access denied");
+    const attempts = await Promise.allSettled([
+      service.assign(context, { ...command, approverUserId: second.id }),
+      service.assign(context, { ...command, approverUserId: third.id }),
+    ]);
+    expect(attempts.filter(result => result.status === "fulfilled")).toHaveLength(1);
+    const changed = (await service.list(context, organizationId)).tasks[0];
+    expect(changed.assignmentRevision).toBe(1);
+    expect([second.id, third.id]).toContain(changed.assigneeUserId);
+    await expect(service.assign(context, { ...command, approverUserId: second.id })).rejects.toBeInstanceOf(ApprovalAssignmentConflictError);
+    await expect(service.assign(context, { ...command, expectedAssigneeUserId: changed.assigneeUserId,
+      expectedAssignmentRevision: 1, approverUserId: first.id })).resolves.toEqual({ assigned: true });
+    // A → B → A must not make the initial revision valid again.
+    await expect(service.assign(context, { ...command, approverUserId: second.id })).rejects.toBeInstanceOf(ApprovalAssignmentConflictError);
+    await expect(service.assign(context, { ...command, expectedAssignmentRevision: 2,
+      approverUserId: changed.assigneeUserId! })).resolves.toEqual({ assigned: true });
+    const row = (await service.list(context, organizationId)).tasks[0];
+    expect(row.assignmentRevision).toBe(3);
+    const history = await db.auditEvent.findMany({ where: {
+      organizationId, entityId: task.id, action: "DOCUMENT_APPROVAL_ASSIGNED",
+    } });
+    expect(history).toHaveLength(3);
+    expect(history.map(event => event.metadata)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ previousAssignmentRevision: 0, assignmentRevision: 1, previousAssigneeUserId: first.id }),
+      expect.objectContaining({ previousAssignmentRevision: 1, assignmentRevision: 2, approverUserId: first.id }),
+      expect.objectContaining({ previousAssignmentRevision: 2, assignmentRevision: 3, approverUserId: changed.assigneeUserId }),
+    ]));
+    expect(history.every(event => event.actorUserId === manager.id && event.reason === command.reason)).toBe(true);
+    expect(await db.notificationOutbox.count({ where: { organizationId,
+      templateKey: "DOCUMENT_APPROVAL_ASSIGNED", recipientUserId: changed.assigneeUserId } })).toBe(2);
+
+    // The replaced approver cannot sign and the failure rolls back the version.
+    const signedAt = new Date();
+    const payload = { organizationId, signerUserId: first.id, documentId: document.id,
+      documentVersionId: version.id, revisionLabel: version.revisionLabel, contentHash: version.contentHash!, signedAt };
+    await expect(new PrismaApprovalSignatureStore().commitApproval({
+      ...payload, expectedLockVersion: version.lockVersion, payloadHash: hashApprovalPayload(payload),
+      authenticationValidUntil: new Date(signedAt.getTime() + 300_000),
+    })).rejects.toThrow("Signer is not eligible for the active workflow task");
+    expect(await db.documentVersion.findUniqueOrThrow({ where: { id: version.id }, select: { status: true, lockVersion: true } }))
+      .toEqual({ status: "IN_REVIEW", lockVersion: version.lockVersion });
+    expect(await db.electronicSignature.count({ where: { organizationId } })).toBe(0);
   });
 
   it("completes password-to-TOTP-to-session login against disposable migrated PostgreSQL", async () => {

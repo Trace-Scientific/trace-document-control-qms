@@ -14,17 +14,22 @@ export type ApprovalAssignmentTask = {
   title: string;
   revisionLabel: string;
   assigneeUserId: string | null;
+  authoredByUserId: string;
+  assignmentRevision: number;
 };
 export interface ApprovalAssignmentStore {
   list(organizationId: string): Promise<{
     tasks: ApprovalAssignmentTask[];
     approvers: ApprovalAssignmentOption[];
   }>;
+  listApprovers(organizationId: string): Promise<ApprovalAssignmentOption[]>;
   assign(input: {
     organizationId: string;
     workflowTaskId: string;
     actorUserId: string;
     approverUserId: string;
+    expectedAssigneeUserId: string | null;
+    expectedAssignmentRevision: number;
     reason: string;
     occurredAt: Date;
   }): Promise<boolean>;
@@ -36,12 +41,12 @@ export class ApprovalAssignmentService {
     private readonly clock: () => Date = () => new Date(),
   ) {}
 
-  list(context: AuthorizationContext, organizationId: string) {
+  async list(context: AuthorizationContext, organizationId: string) {
     requireAuthorization(context, {
       organizationId,
       permission: "document.review.manage",
     });
-    return this.store.list(organizationId);
+    return { ...await this.store.list(organizationId), assigningUserId: context.userId };
   }
 
   async listApprovers(context: AuthorizationContext, organizationId: string) {
@@ -49,8 +54,7 @@ export class ApprovalAssignmentService {
       organizationId,
       permission: "document.submit",
     });
-    const result = await this.store.list(organizationId);
-    return { approvers: result.approvers };
+    return { approvers: await this.store.listApprovers(organizationId) };
   }
 
   async assign(
@@ -59,6 +63,8 @@ export class ApprovalAssignmentService {
       organizationId: string;
       workflowTaskId: string;
       approverUserId: string;
+      expectedAssigneeUserId: string | null;
+      expectedAssignmentRevision: number;
       reason: string;
     },
   ) {
@@ -66,7 +72,9 @@ export class ApprovalAssignmentService {
       organizationId: input.organizationId,
       permission: "document.review.manage",
     });
-    if (!input.reason.trim() || input.approverUserId === context.userId)
+    if (!input.reason.trim() || input.approverUserId === context.userId ||
+        input.approverUserId === input.expectedAssigneeUserId ||
+        !Number.isSafeInteger(input.expectedAssignmentRevision) || input.expectedAssignmentRevision < 0)
       throw new ApprovalAssignmentValidationError(
         "A different approver and controlled reason are required",
       );
@@ -84,6 +92,6 @@ export class ApprovalAssignmentService {
 export class ApprovalAssignmentValidationError extends Error {}
 export class ApprovalAssignmentConflictError extends Error {
   constructor() {
-    super("The approval task is no longer assignable");
+    super("The approval assignment changed or is no longer eligible; refresh the queue before retrying");
   }
 }
