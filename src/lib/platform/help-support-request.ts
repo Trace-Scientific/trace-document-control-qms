@@ -35,7 +35,8 @@ export async function listOwnHelpSupportRequests(
   context: Pick<AuthorizationContext, "organizationId" | "userId">,
   requestId?: string,
   billing?: { tx: Prisma.TransactionClient; customerAccountId: string; invoiceId?: string },
-): Promise<HelpSupportRequestHistoryRecord[]> {
+  before?: string,
+): Promise<{ data: HelpSupportRequestHistoryRecord[]; nextBefore: string | null }> {
   const client = billing?.tx ?? db;
   if (billing?.invoiceId) {
     const [invoice] = await client.$queryRaw<{ id: string }[]>`
@@ -43,6 +44,15 @@ export async function listOwnHelpSupportRequests(
         AND "customerAccountId"=${billing.customerAccountId}::uuid AND "issuedAt" IS NOT NULL AND "status" IN ('ISSUED','VOIDED')
     `;
     if (!invoice) throw new HelpSupportInvoiceUnavailable();
+  }
+  // Resolve the cursor only inside the same requester and invoice scope.
+  const scope = Prisma.sql`"organizationId"=${context.organizationId}::uuid AND "submittedByUserId"=${context.userId}::uuid
+    ${billing?.invoiceId ? Prisma.sql`AND request."category" = 'BILLING' AND request."billingInvoiceId" = ${billing.invoiceId}::uuid` : Prisma.empty}`;
+  if (before) {
+    const [anchor] = await client.$queryRaw<{ id: string }[]>(Prisma.sql`
+      SELECT request."id" FROM "HelpSupportRequest" request WHERE ${scope} AND request."id" = ${before}::uuid
+    `);
+    if (!anchor) throw new HelpSupportHistoryCursorUnavailable();
   }
   const results = await client.$queryRaw<(Omit<HelpSupportRequestHistoryRecord, "billingInvoice"> & {
     billingInvoice?: HelpSupportBillingInvoice | null;
@@ -58,13 +68,24 @@ export async function listOwnHelpSupportRequests(
          AND invoice."issuedAt" IS NOT NULL AND invoice."status" IN ('ISSUED', 'VOIDED')) AS "billingInvoice"
     ` : Prisma.empty}
     FROM "HelpSupportRequest" request
-    WHERE "organizationId"=${context.organizationId}::uuid AND "submittedByUserId"=${context.userId}::uuid
+    WHERE ${scope}
     ${requestId ? Prisma.sql`AND request."id" = ${requestId}::uuid` : Prisma.empty}
-    ${billing?.invoiceId ? Prisma.sql`AND request."category" = 'BILLING' AND request."billingInvoiceId" = ${billing.invoiceId}::uuid` : Prisma.empty}
+    ${before ? Prisma.sql`AND EXISTS (
+      SELECT 1 FROM "HelpSupportRequest" anchor
+      WHERE anchor."id" = ${before}::uuid
+        AND anchor."organizationId" = request."organizationId" AND anchor."submittedByUserId" = request."submittedByUserId"
+        ${billing?.invoiceId ? Prisma.sql`AND anchor."category" = 'BILLING' AND anchor."billingInvoiceId" = ${billing.invoiceId}::uuid` : Prisma.empty}
+        AND (request."submittedAt" < anchor."submittedAt" OR
+          (request."submittedAt" = anchor."submittedAt" AND request."id" > anchor."id"))
+    )` : Prisma.empty}
     ORDER BY "submittedAt" DESC, "id"
-    LIMIT 100
+    LIMIT 101
   `);
-  return results.map(({ billingInvoice, ...item }) => billingInvoice ? { ...item, billingInvoice } : item);
+  const page = results.slice(0, 100);
+  return {
+    data: page.map(({ billingInvoice, ...item }) => billingInvoice ? { ...item, billingInvoice } : item),
+    nextBefore: results.length > 100 ? page[page.length - 1].id : null,
+  };
 }
 
 export async function createHelpSupportRequest(
@@ -163,3 +184,5 @@ export class HelpSupportRequestValidationError extends Error {
 export class HelpSupportInvoiceUnavailable extends Error {}
 
 export class HelpSupportSubmissionConflict extends Error {}
+
+export class HelpSupportHistoryCursorUnavailable extends Error {}

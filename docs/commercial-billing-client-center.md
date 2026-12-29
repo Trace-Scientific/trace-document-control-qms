@@ -690,3 +690,8 @@ or authorize collection execution. The additive migration does not modify
 existing history. Tests cover owner filtering, change, revocation, stale
 evidence, exact replay, direct database rejection, and competency prioritization.
 Live payments, autopay, deployment, and release audit remain deferred.
+
+### Customer support history continuation (Batch 30)
+Customer support history retains the existing customer-safe `data` array and adds a nullable `nextBefore` cursor. Each page contains at most 100 requester-owned records; the cursor resolves only in the authenticated organization/requester scope and, when specified, the authorized issued/voided invoice scope. The stable submitted-time/UUID ordering supports older/newer navigation without exposing another user's requests, internal notes, or inaccessible invoices. Direct request references cannot be combined with paging. No payment, accounting-provider write, or notification behavior changes.
+
+Competency managers now return to their filtered requirements, qualification status, or assessment history worklist after a confirmed assessment save; exiting an unsaved assessment through the return action requires confirmation. The server-side competency requirements, independent element decisions, signature requirements and append-only assessment evidence remain unchanged.

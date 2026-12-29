@@ -5,7 +5,7 @@ import { supportRequestIdInput } from "@/lib/help/support-request-notification";
 import { isSameOriginBrowserMutation } from "@/lib/security/browser-mutation-origin";
 import { ClientBillingAccessDenied, withAuthenticatedClientBillingScope, withClientBillingScope } from "@/lib/billing/client-authorization";
 import { authenticateRequest, AuthenticationRequiredError } from "@/lib/security/authenticated-request";
-import { createHelpSupportRequest, HELP_SUPPORT_CATEGORIES, HELP_SUPPORT_PRIORITIES, HelpSupportInvoiceUnavailable, HelpSupportRequestValidationError, HelpSupportSubmissionConflict, listOwnHelpSupportRequests } from "@/lib/platform/help-support-request";
+import { createHelpSupportRequest, HELP_SUPPORT_CATEGORIES, HELP_SUPPORT_PRIORITIES, HelpSupportInvoiceUnavailable, HelpSupportHistoryCursorUnavailable, HelpSupportRequestValidationError, HelpSupportSubmissionConflict, listOwnHelpSupportRequests } from "@/lib/platform/help-support-request";
 
 const schema = z.object({
   subject: z.string().min(3).max(200),
@@ -27,22 +27,23 @@ export async function GET(request: NextRequest) {
     const params = request.nextUrl.searchParams;
     if ([...params.keys()].some(key => params.getAll(key).length !== 1))
       return NextResponse.json({ error: "Invalid support request reference" }, { status: 400, headers });
-    const { id: requestId, invoiceId } = z.object({
-      id: supportRequestIdInput.optional(), invoiceId: z.string().uuid().optional(),
-    }).strict().refine(input => !input.id || !input.invoiceId).parse(Object.fromEntries(params));
-    const data = await withAuthenticatedClientBillingScope(context, "billing.read", (tx, scope) =>
-      listOwnHelpSupportRequests(scope, requestId, { tx, customerAccountId: scope.customerAccountId, invoiceId }),
+    const { id: requestId, invoiceId, before } = z.object({
+      id: supportRequestIdInput.optional(), invoiceId: z.string().uuid().optional(), before: z.string().uuid().optional(),
+    }).strict().refine(input => !input.id || (!input.invoiceId && !input.before)).parse(Object.fromEntries(params));
+    const page = await withAuthenticatedClientBillingScope(context, "billing.read", (tx, scope) =>
+      listOwnHelpSupportRequests(scope, requestId, { tx, customerAccountId: scope.customerAccountId, invoiceId }, before),
     ).catch(error => {
-      if (error instanceof ClientBillingAccessDenied && !invoiceId) return listOwnHelpSupportRequests(context, requestId);
+      if (error instanceof ClientBillingAccessDenied && !invoiceId) return listOwnHelpSupportRequests(context, requestId, undefined, before);
       throw error;
     });
-    if (requestId && data.length === 0) {
+    if (requestId && page.data.length === 0) {
       return NextResponse.json({ error: "Support request not found" }, { status: 404, headers });
     }
-    return NextResponse.json({ data }, { headers });
+    return NextResponse.json(page, { headers });
   } catch (error) {
     if (error instanceof AuthenticationRequiredError) return NextResponse.json({ error: "Authentication required" }, { status: 401, headers });
     if (error instanceof ClientBillingAccessDenied) return NextResponse.json({ error: "Billing access denied" }, { status: 403, headers });
+    if (error instanceof HelpSupportHistoryCursorUnavailable) return NextResponse.json({ error: "Support request history reference unavailable" }, { status: 404, headers });
     if (error instanceof HelpSupportInvoiceUnavailable) return NextResponse.json({ error: "Invoice unavailable" }, { status: 404, headers });
     if (error instanceof z.ZodError) return NextResponse.json({ error: "Invalid support request reference" }, { status: 400, headers });
     return NextResponse.json({ error: "Support request history could not be loaded" }, { status: 500, headers });

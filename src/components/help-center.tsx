@@ -48,7 +48,9 @@ export function HelpCenter() {
   const [supportSubmitting, setSupportSubmitting] = useState(false);
   const [pendingSubmission, setPendingSubmission] = useState<string | null>(null);
   const supportInFlight = useRef(false);
-  const [historyQuery, setHistoryQuery] = useState<{ requestId: string | null; invoiceId: string | null } | null>(null);
+  const [historyQuery, setHistoryQuery] = useState<{ requestId: string | null; invoiceId: string | null; before: string | null } | null>(null);
+  const [historyCursors, setHistoryCursors] = useState<(string | null)[]>([]);
+  const [nextHistoryCursor, setNextHistoryCursor] = useState<string | null>(null);
   const historyHeading = useRef<HTMLHeadingElement>(null);
   const [historyInvoice, setHistoryInvoice] = useState<HelpSupportBillingInvoice | null>(null);
   const invoiceOrigin = useRef<HTMLButtonElement | null>(null);
@@ -113,8 +115,20 @@ export function HelpCenter() {
     setHistoryInvoice(null);
     invoiceOrigin.current = null;
     setHistoryError(null);
-    setHistoryQuery({ requestId, invoiceId });
+    setHistoryCursors([]);
+    setNextHistoryCursor(null);
+    setHistoryQuery({ requestId, invoiceId, before: null });
     setTab("history");
+  }
+
+  function navigateHistory(before: string | null, cursors: (string | null)[]) {
+    if (!historyQuery) return;
+    setSupportHistory(null);
+    setHistoryError(null);
+    setNextHistoryCursor(null);
+    setHistoryCursors(cursors);
+    setHistoryQuery({ ...historyQuery, before });
+    historyHeading.current?.focus();
   }
 
   function openSubmittedRequest(id: string) {
@@ -147,16 +161,17 @@ export function HelpCenter() {
   useEffect(() => {
     if (tab !== "history" || !historyQuery) return;
     const controller = new AbortController();
-    const { requestId, invoiceId } = historyQuery;
-    const params = requestId !== null ? new URLSearchParams({ id: requestId }) : invoiceId !== null ? new URLSearchParams({ invoiceId }) : null;
-    const path = "/api/help/support-requests" + (params ? "?" + params : "");
+    const { requestId, invoiceId, before } = historyQuery;
+    const params = requestId !== null ? new URLSearchParams({ id: requestId }) : invoiceId !== null ? new URLSearchParams({ invoiceId }) : new URLSearchParams();
+    if (before) params.set("before", before);
+    const path = "/api/help/support-requests" + (params.size ? "?" + params : "");
     void fetch(path, { cache: "no-store", signal: controller.signal })
       .then(async response => {
-        if (response.status === 400 || response.status === 404) throw new Error(invoiceId ? "This invoice is unavailable." : "This support request is unavailable.");
+        if (response.status === 400 || response.status === 404) throw new Error(before ? "This history page is unavailable. Return to the previous page or restart history." : invoiceId ? "This invoice is unavailable." : "This support request is unavailable.");
         if (!response.ok) throw new Error("Support request history could not be loaded.");
-        return response.json() as Promise<{ data: SupportHistoryItem[] }>;
+        return response.json() as Promise<{ data: SupportHistoryItem[]; nextBefore: string | null }>;
       })
-      .then(payload => { if (!controller.signal.aborted) setSupportHistory(payload.data); })
+      .then(payload => { if (!controller.signal.aborted) { setSupportHistory(payload.data); setNextHistoryCursor(payload.nextBefore ?? null); } })
       .catch((cause: unknown) => {
         if (!controller.signal.aborted) setHistoryError(cause instanceof Error ? cause.message : "Support request history could not be loaded.");
       });
@@ -399,10 +414,10 @@ export function HelpCenter() {
         <section className={styles.detail} hidden={historyInvoice !== null}>
           <p className={styles.eyebrow}>SUPPORT HISTORY</p>
           <h2 ref={historyHeading} tabIndex={-1}>My support requests</h2>
-          <p className={styles.muted}>Up to 100 of the most recent requests submitted by your account are shown. Internal Trace notes, platform audit details, and controlled support-access information are never displayed here.</p>
+          <p className={styles.muted}>Requests submitted by your account are shown newest first, up to 100 per page. Internal Trace notes, platform audit details, and controlled support-access information are never displayed here.</p>
           {historyQuery && (historyQuery.requestId !== null || historyQuery.invoiceId !== null) && <button type="button" className={styles.tab} onClick={showAllSupportRequests}>View all support requests</button>}
           {historyQuery?.invoiceId && <p><a href={billingInvoiceLink(historyQuery.invoiceId)}>Back to invoice</a> · Showing requests for this invoice only.</p>}
-          {historyError && <div className={styles.notice} role="alert">{historyError}</div>}
+          {historyError && <div className={styles.notice} role="alert">{historyError} <button type="button" className={styles.tab} onClick={() => navigateHistory(historyQuery?.before ?? null, historyCursors)}>Retry</button></div>}
           {supportHistory === null && !historyError ? <div className={styles.notice}>Loading your support requests…</div> : null}
           {supportHistory?.length === 0 ? <div className={styles.notice}>{historyQuery?.invoiceId ? "You have not submitted any requests for this invoice." : "You have not submitted any support requests."}</div> : null}
           <div className={styles.historyList}>
@@ -425,6 +440,13 @@ export function HelpCenter() {
               </article>
             ))}
           </div>
+          {(historyCursors.length > 0 || nextHistoryCursor) && <nav aria-label="Support history pages">
+            <button type="button" className={styles.tab} disabled={!historyCursors.length || (supportHistory === null && !historyError)}
+              onClick={() => navigateHistory(historyCursors.at(-1) ?? null, historyCursors.slice(0, -1))}>Newer requests</button>
+            <span> Page {historyCursors.length + 1} </span>
+            <button type="button" className={styles.tab} disabled={!nextHistoryCursor || supportHistory === null}
+              onClick={() => { if (nextHistoryCursor && historyQuery) navigateHistory(nextHistoryCursor, [...historyCursors, historyQuery.before]); }}>Older requests</button>
+          </nav>}
         </section>
       ) : null}
 

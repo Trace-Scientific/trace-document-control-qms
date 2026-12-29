@@ -587,6 +587,50 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect((await invoiceHistory(first.customerAccountId)).status).toBe(403);
   });
 
+  it("paginates requester-owned invoice history without losing tied timestamps or crossing scope", async () => {
+    const first = await customer();
+    const other = await customer();
+    const tenant = labActors.get(first.customerAccountId)!;
+    const invoice = await service.createDraftInvoice(reviewer, { subscriptionId: first.subscriptionId, periodStartsAt: month(-2), reason });
+    await service.transitionInvoice(reviewer, {
+      invoiceId: invoice.id, action: "ISSUE", expectedStatus: "DRAFT", dueAt: new Date(Date.now() + 864000000), reason,
+    });
+    const ids = Array.from({ length: 103 }, () => randomUUID()).sort();
+    // Equal timestamps force the UUID tie-breaker across page boundaries.
+    await db.$executeRaw`
+      INSERT INTO "HelpSupportRequest" ("id","organizationId","submittedByUserId","subject","description","category","priority","billingInvoiceId","submittedAt")
+      SELECT id::uuid,${tenant.organizationId}::uuid,${tenant.userId}::uuid,'Synthetic invoice question',
+        'Synthetic pagination history fixture.','BILLING','NORMAL',${invoice.id}::uuid,'2026-12-01T12:00:00Z'::timestamptz
+      FROM unnest(${ids}::text[]) AS id
+    `;
+    const unrelated = randomUUID();
+    await db.$executeRaw`
+      INSERT INTO "HelpSupportRequest" ("id","organizationId","submittedByUserId","subject","description","category","priority","submittedAt")
+      VALUES (${unrelated}::uuid,${tenant.organizationId}::uuid,${tenant.userId}::uuid,'Synthetic general question','Synthetic separate history fixture.','GENERAL','NORMAL','2026-12-02T12:00:00Z'::timestamptz)
+    `;
+    const path = "/api/help/support-requests?invoiceId=" + invoice.id;
+    const firstPage = await listHelpRequests(req(path, first.customerAccountId));
+    expect(firstPage.status).toBe(200);
+    const page = await firstPage.json();
+    expect(page.data.map((item: { id: string }) => item.id)).toEqual(ids.slice(0, 100));
+    expect(page.nextBefore).toBe(ids[99]);
+    const lastPage = await listHelpRequests(req(path + "&before=" + page.nextBefore, first.customerAccountId));
+    expect(lastPage.status).toBe(200);
+    const last = await lastPage.json();
+    expect(last.data.map((item: { id: string }) => item.id)).toEqual(ids.slice(100));
+    expect(last.nextBefore).toBeNull();
+    expect((await listHelpRequests(req(path + "&before=" + unrelated, first.customerAccountId))).status).toBe(404);
+    expect((await listHelpRequests(req("/api/help/support-requests?before=" + page.nextBefore, other.customerAccountId))).status).toBe(404);
+    expect((await listHelpRequests(req("/api/help/support-requests?before=" + page.nextBefore + "&id=" + ids[0], first.customerAccountId))).status).toBe(400);
+    expect((await listHelpRequests(req(path + "&before=invalid", first.customerAccountId))).status).toBe(400);
+    const all = await listHelpRequests(req("/api/help/support-requests", first.customerAccountId));
+    expect(all.status).toBe(200);
+    const allPage = await all.json();
+    expect(allPage.data).toHaveLength(100);
+    expect(allPage.data[0].id).toBe(unrelated);
+    expect(allPage.nextBefore).toBe(ids[98]);
+  });
+
   it("deduplicates concurrent support submissions for the same requester and preserves the original audit", async () => {
     const first = await customer();
     const other = await customer();

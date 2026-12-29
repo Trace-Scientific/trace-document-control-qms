@@ -32,11 +32,15 @@ async function fetchRequirements(signal?: AbortSignal): Promise<CompetencyRequir
   return (await response.json()).data;
 }
 
-export function CompetencyRequirementsMatrix({ canManage, programs, today, onAssess, initialAttention=false }: {
+export type CompetencyRequirementFilters = { query: string; overdueOnly: boolean; filter: string };
+export const defaultCompetencyRequirementFilters: CompetencyRequirementFilters = { query: "", overdueOnly: false, filter: "ALL" };
+
+export function CompetencyRequirementsMatrix({ canManage, programs, today, onAssess, filters, onFiltersChange }: {
   canManage: boolean;
   programs: { id: string; code: string; title: string; scopeLabel?: string | null }[];
   today: string;
-  initialAttention?: boolean;
+  filters: CompetencyRequirementFilters;
+  onFiltersChange: (filters: CompetencyRequirementFilters) => void;
   onAssess: (employeeId: string, programId: string) => void;
 }) {
   const [view, setView] = useState<CompetencyRequirementsView>();
@@ -45,9 +49,7 @@ export function CompetencyRequirementsMatrix({ canManage, programs, today, onAss
   const [notice, setNotice] = useState("");
   const [scope, setScope] = useState<CompetencyRequirementScope>("EMPLOYEE");
   const [retiringId, setRetiringId] = useState("");
-  const [query, setQuery] = useState("");
-  const [overdueOnly, setOverdueOnly] = useState(false);
-  const [filter, setFilter] = useState(initialAttention?"ATTENTION":"ALL");
+  const { query, overdueOnly, filter } = filters;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -129,20 +131,20 @@ export function CompetencyRequirementsMatrix({ canManage, programs, today, onAss
     {view && <>
       <p>{rows.length} required employee–program pairs · {rows.filter((row) => row.status === "MISSING_INITIAL").length} missing initial assessment · {rows.filter((row) => row.schedule?.overdue).length} past due</p>
       <div className="module-action-row">
-        <button type="button" disabled={filter==="ATTENTION"&&!overdueOnly&&!query} onClick={()=>{setFilter("ATTENTION");setOverdueOnly(false);setQuery("");}}>Requires attention ({rows.filter(competencyRequirementNeedsAttention).length})</button>
-        <button type="button" disabled={overdueOnly&&filter==="ALL"&&!query} onClick={()=>{setFilter("ALL");setOverdueOnly(true);setQuery("");}}>Past due ({rows.filter(row=>row.schedule?.overdue).length})</button>
-        <button type="button" disabled={filter==="ALL"&&!overdueOnly&&!query} onClick={()=>{setFilter("ALL");setOverdueOnly(false);setQuery("");}}>Show all requirements</button>
+        <button type="button" disabled={filter==="ATTENTION"&&!overdueOnly&&!query} onClick={()=>onFiltersChange({ query: "", overdueOnly: false, filter: "ATTENTION" })}>Requires attention ({rows.filter(competencyRequirementNeedsAttention).length})</button>
+        <button type="button" disabled={overdueOnly&&filter==="ALL"&&!query} onClick={()=>onFiltersChange({ query: "", overdueOnly: true, filter: "ALL" })}>Past due ({rows.filter(row=>row.schedule?.overdue).length})</button>
+        <button type="button" disabled={filter==="ALL"&&!overdueOnly&&!query} onClick={()=>onFiltersChange(defaultCompetencyRequirementFilters)}>Show all requirements</button>
       </div>
       <label>Search requirements
-        <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Employee or program" />
+        <input type="search" value={query} onChange={(event) => onFiltersChange({ ...filters, query: event.target.value })} placeholder="Employee or program" />
       </label>
       <label>Assessment status
-        <select value={filter} onChange={(event) => setFilter(event.target.value)}>
+        <select value={filter} onChange={(event) => onFiltersChange({ ...filters, filter: event.target.value })}>
           <option value="ALL">All statuses</option><option value="ATTENTION">Requires attention</option>
           {Object.entries(statusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select>
       </label>
-      <label><input type="checkbox" checked={overdueOnly} onChange={(event) => setOverdueOnly(event.target.checked)} /> Past-due assessments only</label>
+      <label><input type="checkbox" checked={overdueOnly} onChange={(event) => onFiltersChange({ ...filters, overdueOnly: event.target.checked })} /> Past-due assessments only</label>
       <div className="table-wrap">
         <table>
           <thead><tr><th>Employee</th><th>Program</th><th>Required by</th><th>Status</th><th>Assessment due</th><th>Qualification expires</th>{canManage && <th>Action</th>}</tr></thead>
@@ -156,7 +158,7 @@ export function CompetencyRequirementsMatrix({ canManage, programs, today, onAss
               <td>{statusLabels[row.status]}</td>
               <td>{row.schedule ? <><time dateTime={row.schedule.dueOn}>{row.schedule.dueOn}</time>{row.schedule.overdue ? <div>Past due</div> : row.assessmentDueSoon ? <div>Due within 30 days</div> : null}</> : "—"}</td>
               <td>{row.assessment?.expiresAt ?? "—"}</td>
-              {canManage && <td><button type="button" onClick={() => onAssess(row.employeeId, row.programId)}>
+              {canManage && <td><button type="button" disabled={loading || saving} onClick={() => onAssess(row.employeeId, row.programId)}>
                 {row.assessment ? "Reassess" : "Record initial assessment"}
               </button></td>}
             </tr>)}
