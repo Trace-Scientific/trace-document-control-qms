@@ -1,7 +1,7 @@
 "use client";
 
 import type { RootCauseMethod } from "@/lib/quality/investigations";
-import { canCreateCapaInStatus, type CapaEffectivenessHistoryEntry } from "@/lib/quality/capa";
+import { canCreateCapaInStatus, type CapaEffectivenessHistoryEntry, type CapaAssignmentChange } from "@/lib/quality/capa";
 import type { QualityEventStatus } from "@/lib/quality/events";
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { GovernedEvidenceFilePicker } from "./governed-evidence-file-picker";
@@ -11,8 +11,9 @@ import { QualityClosureReadiness } from "./quality-closure-readiness";
 import { QualityInvestigationHistory, rootCauseMethodLabels, type Investigation } from "./quality-investigation-history";
 
 type EventRef={id:string;eventNumber:string;status:QualityEventStatus};
-type Capa={id:string;actionType:"CORRECTIVE"|"PREVENTIVE";description:string;ownerUserId:string;dueAt:string;status:"OPEN"|"COMPLETED";completionEvidence:string|null;completionEvidenceFileId:string|null;completedAt:string|null};
+type Capa={id:string;actionType:"CORRECTIVE"|"PREVENTIVE";description:string;ownerUserId:string;ownerName?:string;dueAt:string;assignmentVersion:number;status:"OPEN"|"COMPLETED";completionEvidence:string|null;completionEvidenceFileId:string|null;completedAt:string|null};
 type EffectivenessCheck = Omit<CapaEffectivenessHistoryEntry, "checkedAt"> & { checkedAt: string };
+type AssignmentChange=Omit<CapaAssignmentChange,"previousDueAt"|"nextDueAt"|"createdAt"> & {previousDueAt:string;nextDueAt:string;createdAt:string};
 type OwnerOption={id:string;email:string;firstName:string;lastName:string};
 type Section="investigation"|"capa"|"closure";
 type Attachment = { fileId: string; pending: boolean };
@@ -32,6 +33,7 @@ async function json(response:Response){return response.json().catch(()=>null);}
 export function QualityEventGovernedActions({event,canManage,onChanged,onOpenLifecycle,initialActionId,openClosureInitially = false}:{event:EventRef;canManage:boolean;onChanged:()=>Promise<void>;onOpenLifecycle:()=>void;initialActionId?:string;openClosureInitially?:boolean}){
   const [investigations,setInvestigations]=useState<Investigation[] | null>(null);
   const [capas,setCapas]=useState<Capa[]>([]);
+  const [assignmentChanges,setAssignmentChanges]=useState<AssignmentChange[]>([]);
   const [effectivenessChecks, setEffectivenessChecks] = useState<EffectivenessCheck[]>([]);
   const [owners,setOwners]=useState<OwnerOption[]>([]);
   const [section,setSection]=useState<Section>(openClosureInitially ? "closure" : initialActionId ? "capa" : "investigation");
@@ -124,16 +126,16 @@ export function QualityEventGovernedActions({event,canManage,onChanged,onOpenLif
     if(canManage)requests.push(fetch("/api/quality/events/owners",{credentials:"same-origin"}));
     const responses=await Promise.all(requests);const [i,c,o]=responses;const ib=await json(i!);const cb=await json(c!);
     if(i!.ok)setInvestigations(ib?.data??[]);else { setInvestigations(null); setError(ib?.error??"Unable to load investigations"); }
-    if(c!.ok){setCapas(cb?.data??[]);setEffectivenessChecks(cb?.effectivenessChecks??[]);}else setError(cb?.error??"Unable to load CAPA actions");
+    if(c!.ok){setCapas(cb?.data??[]);setEffectivenessChecks(cb?.effectivenessChecks??[]);setAssignmentChanges(cb?.assignmentChanges??[]);}else setError(cb?.error??"Unable to load CAPA actions");
     if(o){const ob=await json(o);if(o.ok)setOwners(ob?.data??[]);}
     return Boolean(i?.ok && c?.ok && (!o || o.ok));
   }
-  useEffect(()=>{let active=true;const requests=[fetch(`/api/quality/events/${event.id}/investigations`,{credentials:"same-origin"}),fetch(`/api/quality/events/${event.id}/capa`,{credentials:"same-origin"})];if(canManage)requests.push(fetch("/api/quality/events/owners",{credentials:"same-origin"}));Promise.all(requests).then(async responses=>({i:responses[0],c:responses[1],o:responses[2],ib:await json(responses[0]!),cb:await json(responses[1]!),ob:responses[2]?await json(responses[2]):null})).then(({i,c,o,ib,cb,ob})=>{if(!active)return;if(i!.ok)setInvestigations(ib?.data??[]);else { setInvestigations(null); setError(ib?.error??"Unable to load investigations"); }if(c!.ok){setCapas(cb?.data??[]);setEffectivenessChecks(cb?.effectivenessChecks??[]);}else setError(cb?.error??"Unable to load CAPA actions");if(o?.ok)setOwners(ob?.data??[]);});return()=>{active=false;};},[event.id,canManage]);
-  async function submit(url:string,body:unknown,success:string){
+  useEffect(()=>{let active=true;const requests=[fetch(`/api/quality/events/${event.id}/investigations`,{credentials:"same-origin"}),fetch(`/api/quality/events/${event.id}/capa`,{credentials:"same-origin"})];if(canManage)requests.push(fetch("/api/quality/events/owners",{credentials:"same-origin"}));Promise.all(requests).then(async responses=>({i:responses[0],c:responses[1],o:responses[2],ib:await json(responses[0]!),cb:await json(responses[1]!),ob:responses[2]?await json(responses[2]):null})).then(({i,c,o,ib,cb,ob})=>{if(!active)return;if(i!.ok)setInvestigations(ib?.data??[]);else { setInvestigations(null); setError(ib?.error??"Unable to load investigations"); }if(c!.ok){setCapas(cb?.data??[]);setEffectivenessChecks(cb?.effectivenessChecks??[]);setAssignmentChanges(cb?.assignmentChanges??[]);}else setError(cb?.error??"Unable to load CAPA actions");if(o?.ok)setOwners(ob?.data??[]);});return()=>{active=false;};},[event.id,canManage]);
+  async function submit(url:string,body:unknown,success:string,method:"POST"|"PATCH"="POST"){
     if(submissionLock.current || busy || refreshRequired)return false;
     submissionLock.current=true;setBusy(true);setError("");setNotice("");
     try {
-      const response=await fetch(url,{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify(body)});
+      const response=await fetch(url,{method,credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify(body)});
       const result=await json(response);
       if(!response.ok){setError(result?.error??"Quality event action failed");return false;}
       setNotice(success);
@@ -261,16 +263,16 @@ export function QualityEventGovernedActions({event,canManage,onChanged,onOpenLif
           const detailsId = `capa-details-${action.id}`;
           const stage = !completed ? "Action open" : passing ? "Effectiveness verified"
             : failed ? "Effectiveness check failed" : "Awaiting effectiveness check";
-          const actionLabel = !canChangeCapa ? "View evidence"
-            : !completed ? "Open completion" : passing ? "View evidence and checks" : "Open effectiveness check";
+          const actionLabel = !canChangeCapa ? "View details"
+            : !completed ? "Open action" : passing ? "View evidence and checks" : "Open effectiveness check";
 
           return <li key={action.id} id={`capa-action-${action.id}`} tabIndex={-1}>
             <div className="quality-capa-action-heading">
               <div>
                 <strong>{action.description}</strong>
-                <p>{action.actionType === "CORRECTIVE" ? "Corrective" : "Preventive"} · {stage} · Due {action.dueAt.slice(0, 10)}</p>
+                <p>{action.actionType === "CORRECTIVE" ? "Corrective" : "Preventive"} · {stage} · Due {action.dueAt.slice(0, 10)}{action.ownerName&&` · ${action.ownerName}`}</p>
               </div>
-              {(canChangeCapa || completed) && <button type="button" className="secondary-button" disabled={busy}
+              {(canChangeCapa || completed || assignmentChanges.some(change=>change.capaActionId===action.id)) && <button type="button" className="secondary-button" disabled={busy}
                 aria-expanded={expanded} aria-controls={detailsId} onClick={() => {
                   setExpandedActionId(expanded ? "" : action.id);
                   rememberOpenedAction(action.id);
@@ -280,6 +282,30 @@ export function QualityEventGovernedActions({event,canManage,onChanged,onOpenLif
             </div>
             <div id={detailsId} hidden={!expanded}>
               {expanded && completed && <CapaRecordedEvidence eventId={event.id} action={action} checks={checks} />}
+              {expanded && assignmentChanges.some(change=>change.capaActionId===action.id) && <details className="workspace-disclosure">
+                <summary>Assignment change history</summary>
+                <div className="workspace-disclosure-content">{assignmentChanges.filter(change=>change.capaActionId===action.id).map(change=><article key={change.id}>
+                  <strong>Revision {change.version}</strong><p>{change.previousOwnerName} → {change.nextOwnerName} · Due {change.previousDueAt.slice(0,10)} → {change.nextDueAt.slice(0,10)}</p>
+                  <p>{change.reason}</p><p>Changed by {change.actorName} · {new Date(change.createdAt).toLocaleString()}</p>
+                </article>)}</div>
+              </details>}
+              {expanded && canChangeCapa && !completed && <details key={action.assignmentVersion} className="workspace-disclosure">
+                <summary>Change owner or due date</summary>
+                <form className="admin-form" onSubmit={async eventForm=>{
+                  eventForm.preventDefault();const form=eventForm.currentTarget;const values=new FormData(form);
+                  if(await submit(`/api/quality/events/${event.id}/capa`,{capaActionId:action.id,expectedVersion:action.assignmentVersion,
+                    ownerUserId:String(values.get("ownerUserId")),dueAt:String(values.get("dueAt")),reason:String(values.get("reason"))},
+                    "CAPA assignment changed with audit history.","PATCH"))form.reset();
+                }}>
+                  <label>Responsible owner<select name="ownerUserId" defaultValue={owners.some(owner=>owner.id===action.ownerUserId)?action.ownerUserId:""} disabled={busy||refreshRequired} required>
+                    {!owners.some(owner=>owner.id===action.ownerUserId)&&<option value="" disabled>Current owner unavailable — choose an active owner</option>}
+                    {owners.map(owner=><option key={owner.id} value={owner.id}>{owner.firstName} {owner.lastName} · {owner.email}</option>)}
+                  </select></label>
+                  <label>Due date (UTC)<input type="date" name="dueAt" defaultValue={action.dueAt.slice(0,10)} disabled={busy||refreshRequired} required/></label>
+                  <label>Reason<textarea name="reason" rows={2} maxLength={1000} required disabled={busy||refreshRequired}/></label>
+                  <button type="submit" disabled={busy||refreshRequired||!owners.length}>Save assignment change</button>
+                </form>
+              </details>}
               {canChangeCapa && openedActionIds.has(action.id) && (completed ? <div className="quality-capa-evidence-entry">
                 <label>Effectiveness result
                   <select value={verificationResult[action.id] ?? "PASS"} disabled={busy || refreshRequired}

@@ -86,6 +86,33 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     `;
   }
 
+  it("reassigns an open CAPA through immutable versioned history and rejects stale, closed, or foreign changes", async () => {
+    const store=new PrismaQualityCapaStore(),tenant=await createTenant(),foreign=await createTenant();
+    const eventId=await createEvent(tenant,"QE-ASSIGN"),actionId=await createAction(tenant,eventId,"Synthetic reassignment",null);
+    const owner=await db.user.create({data:{organizationId:tenant.organizationId,email:"new-owner@example.invalid",firstName:"Synthetic",lastName:"Replacement",status:"ACTIVE"}});
+    const input={organizationId:tenant.organizationId,eventId,capaActionId:actionId,expectedVersion:0,ownerUserId:owner.id,
+      dueAt:new Date("2026-12-15T00:00:00Z"),reason:"Synthetic owner transfer",actorUserId:tenant.ownerId};
+    await expect(store.changeAssignment({...input,ownerUserId:foreign.ownerId})).rejects.toThrow("active owner");
+    const attempts=await Promise.allSettled([store.changeAssignment(input),store.changeAssignment(input)]);
+    expect(attempts.filter(result=>result.status==="fulfilled")).toHaveLength(1);
+    expect(attempts.filter(result=>result.status==="rejected")).toHaveLength(1);
+    expect(await store.list(tenant.organizationId,eventId)).toMatchObject([{id:actionId,ownerUserId:owner.id,assignmentVersion:1,dueAt:new Date("2026-12-15T00:00:00Z")}]);
+    expect(await store.listAssignmentHistory(tenant.organizationId,eventId)).toMatchObject([{version:1,capaActionId:actionId,
+      previousOwnerName:"Synthetic Owner",nextOwnerName:"Synthetic Replacement",reason:input.reason}]);
+    expect(await store.listAssignmentHistory(foreign.organizationId,eventId)).toEqual([]);
+    expect(await store.listWorklist(tenant.organizationId)).toMatchObject([{id:actionId,ownerUserId:owner.id,dueAt:"2026-12-15"}]);
+    await expect(store.changeAssignment({...input,expectedVersion:1})).rejects.toThrow("different owner or due date");
+    await expect(db.$executeRaw`UPDATE "QualityCapaAction" SET "dueAt"='2027-01-01' WHERE "id"=${actionId}::uuid`).rejects.toThrow("governed history");
+    await expect(db.$executeRaw`DELETE FROM "QualityCapaAssignmentChange" WHERE "capaActionId"=${actionId}::uuid`).rejects.toThrow("append-only");
+    const [audit]=await db.$queryRaw<{metadata:Record<string,unknown>}[]>`SELECT "metadata" FROM "AuditEvent" WHERE "entityId"=${actionId}::uuid AND "action"='QUALITY_CAPA_ASSIGNMENT_CHANGED'`;
+    expect(audit.metadata).toMatchObject({version:1,previousOwnerUserId:tenant.ownerId,nextOwnerUserId:owner.id});
+    const completed=await createAction(tenant,eventId,"Completed",new Date());
+    await expect(store.changeAssignment({...input,capaActionId:completed})).rejects.toThrow("Only open CAPA");
+    const closed=await createEvent(tenant,"QE-CLOSED-ASSIGN",true);
+    const closedAction=await createAction(tenant,closed,"Closed",null);
+    await expect(store.changeAssignment({...input,eventId:closed,capaActionId:closedAction})).rejects.toThrow("after quality event closure");
+  });
+
   it("lists only pending work from its tenant and follows the closure rule for effectiveness", async () => {
     const store = new PrismaQualityCapaStore();
     const tenant = await createTenant();

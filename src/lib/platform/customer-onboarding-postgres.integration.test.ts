@@ -12,6 +12,7 @@ import { GET as billingOverview } from "@/app/api/billing/overview/route";
 import { GET as billingPaymentSettings } from "@/app/api/billing/payment/route";
 import { GET as readAdministration } from "@/app/api/admin/route";
 import { POST as administer } from "@/app/api/admin/commands/route";
+import { GET as readBillingContactHistory } from "@/app/api/billing/contacts/history/route";
 import { GET as readBillingContacts, PUT as saveBillingContacts } from "@/app/api/billing/contacts/route";
 import { POST as submitQaPlan } from "@/app/api/qa/plans/route";
 import { GET as readQaPlan } from "@/app/api/qa/plans/[planId]/route";
@@ -358,6 +359,7 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
     const saveContacts = (actor = delegateSession, list = contacts, expectedVersion = 0) =>
       saveBillingContacts(request("/api/billing/contacts", actor, { contacts: list, expectedVersion }, "PUT"));
     expect((await saveContacts()).status).toBe(403);
+    expect((await readBillingContactHistory(request("/api/billing/contacts/history", delegateSession))).status).toBe(403);
     await assignRole(billingContactsOnly);
     const duplicateSaves = await Promise.all([saveContacts(), saveContacts()]);
     for (const response of duplicateSaves) {
@@ -420,6 +422,21 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
       .toEqual({ contacts: changedContacts, version: 2 });
     expect(await dataFrom(await saveContacts(delegateSession, contacts, 2), 200)).toEqual({ contacts, version: 3 });
     expect((await saveContacts()).status).toBe(409);
+    const historyPath="/api/billing/contacts/history";
+    const historyPage=await dataFrom<{rows:Record<string,unknown>[];nextBeforeVersion:number|null}>(await readBillingContactHistory(request(historyPath,delegateSession)),200);
+    expect(historyPage).toMatchObject({rows:[
+      {version:3,changedByYou:true,previousContacts:changedContacts,nextContacts:contacts},
+      {version:2,changedByYou:false,previousContacts:contacts,nextContacts:changedContacts},
+      {version:1,changedByYou:true,previousContacts:[],nextContacts:contacts},
+    ],nextBeforeVersion:null});
+    expect(JSON.stringify(historyPage)).not.toContain(delegateId);
+    expect(JSON.stringify(historyPage)).not.toContain(administrator.id);
+    expect(await dataFrom(await readBillingContactHistory(request(historyPath+"?before=2",delegateSession)),200)).toMatchObject({rows:[{version:1}],nextBeforeVersion:null});
+    expect((await readBillingContactHistory(request(historyPath+"?customerAccountId="+customer.id,delegateSession))).status).toBe(400);
+    expect((await readBillingContactHistory(request(historyPath+"?before=2&before=3",delegateSession))).status).toBe(400);
+    expect((await readBillingContactHistory(request(historyPath,laboratorySession))).status).toBe(403);
+    await expect(db.$executeRaw`UPDATE "ClientBillingContactChange" SET "version"=100 WHERE "customerAccountId"=${customer.id}::uuid AND "version"=1`).rejects.toThrow("append-only");
+
     expect(await contactHistory()).toEqual([
       { actorUserId: delegateId, version: 1, previousContacts: [], nextContacts: contacts },
       { actorUserId: administrator.id, version: 2, previousContacts: contacts, nextContacts: changedContacts },

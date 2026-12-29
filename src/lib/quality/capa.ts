@@ -10,7 +10,7 @@ export function canCreateCapaInStatus(status: string): boolean {
 export type CapaActionType="CORRECTIVE"|"PREVENTIVE";
 export type CapaActionStatus="OPEN"|"COMPLETED";
 export type EffectivenessResult="PASS"|"FAIL";
-export type CapaRecord={id:string;organizationId:string;eventId:string;actionType:CapaActionType;description:string;ownerUserId:string;dueAt:Date;status:CapaActionStatus;completedAt:Date|null;completionEvidence:string|null;completionEvidenceFileId:string|null;createdByUserId:string;createdAt:Date};
+export type CapaRecord={id:string;organizationId:string;eventId:string;actionType:CapaActionType;description:string;ownerUserId:string;dueAt:Date;assignmentVersion:number;status:CapaActionStatus;completedAt:Date|null;completionEvidence:string|null;completionEvidenceFileId:string|null;createdByUserId:string;createdAt:Date};
 export type EffectivenessCheckRecord={id:string;organizationId:string;eventId:string;capaActionId:string;result:EffectivenessResult;evidence:string;evidenceFileId:string|null;checkedByUserId:string;checkedAt:Date};
 
 export type CapaEffectivenessHistoryEntry = Pick<EffectivenessCheckRecord,
@@ -31,7 +31,15 @@ export type CapaWorkItem = {
   stage: "OPEN" | "NEEDS_CHECK" | "FAILED_CHECK";
 };
 
+export type CapaAssignmentChange = {
+  id:string;capaActionId:string;version:number;previousOwnerName:string;nextOwnerName:string;
+  previousDueAt:Date;nextDueAt:Date;actorName:string;reason:string;createdAt:Date;
+};
+export type CapaAssignmentInput = {organizationId:string;eventId:string;capaActionId:string;expectedVersion:number;ownerUserId:string;dueAt:Date;reason:string};
+
 export interface QualityCapaStore{
+  listAssignmentHistory(organizationId:string,eventId:string):Promise<CapaAssignmentChange[]>;
+  changeAssignment(input:CapaAssignmentInput & {actorUserId:string}):Promise<CapaRecord>;
   listEffectivenessHistory(organizationId: string, eventId: string): Promise<CapaEffectivenessHistoryEntry[]>;
   listWorklist(organizationId: string): Promise<CapaWorkItem[]>;
   list(organizationId:string,eventId:string):Promise<CapaRecord[]>;
@@ -42,6 +50,18 @@ export interface QualityCapaStore{
 
 export class QualityCapaService{
   constructor(private readonly store:QualityCapaStore){}
+  listAssignmentHistory(context:AuthorizationContext,eventId:string){
+    requireAuthorization(context,{organizationId:context.organizationId,permission:"quality_event.read"});
+    return this.store.listAssignmentHistory(context.organizationId,eventId);
+  }
+  changeAssignment(context:AuthorizationContext,input:CapaAssignmentInput){
+    requireAuthorization(context,{organizationId:input.organizationId,permission:"quality_event.manage"});
+    const reason=input.reason.trim();
+    if(!reason||reason.length>1000)throw new QualityCapaValidationError("Assignment change reason is required and must not exceed 1000 characters");
+    if(!input.ownerUserId||!Number.isInteger(input.expectedVersion)||input.expectedVersion<0||Number.isNaN(input.dueAt.getTime()))
+      throw new QualityCapaValidationError("Invalid CAPA assignment or due date");
+    return this.store.changeAssignment({...input,reason,actorUserId:context.userId});
+  }
   listWorklist(context: AuthorizationContext) {
     requireAuthorization(context, { organizationId: context.organizationId, permission: "quality_event.read" });
     return this.store.listWorklist(context.organizationId);
