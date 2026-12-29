@@ -3,8 +3,9 @@ import { db } from "../db";
 import { QualityInvestigationValidationError,type QualityInvestigationHistoryEntry,type QualityInvestigationRecord,type QualityInvestigationStore } from "./investigations";
 
 export class PrismaQualityInvestigationStore implements QualityInvestigationStore {
+  constructor(private readonly reader: Prisma.TransactionClient = db) {}
   list(organizationId: string, eventId: string) {
-    return db.$queryRaw<QualityInvestigationHistoryEntry[]>(Prisma.sql`
+    return this.reader.$queryRaw<QualityInvestigationHistoryEntry[]>(Prisma.sql`
       SELECT i.*, TRIM(CONCAT(u."firstName", ' ', u."lastName")) AS "investigatorName"
       FROM "QualityEventInvestigation" i
       JOIN "User" u ON u."organizationId" = i."organizationId" AND u."id" = i."investigatorUserId"

@@ -10,7 +10,8 @@ const updateSchema=z.object({
   status:z.enum(["OPEN","INVESTIGATING","ACTION_REQUIRED","VERIFICATION","CLOSED"]).optional(),
   ownerUserId:z.string().uuid().nullable().optional(),
   dueAt:z.coerce.date().nullable().optional(),
-});
+  expectedLifecycleRevision:z.number().int().min(0).max(2147483647).optional(),
+}).strict();
 
 const eventIdSchema = z.uuid();
 const readHeaders = { "Cache-Control": "private, no-store", Vary: "Cookie" };
@@ -39,8 +40,8 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
 export async function PATCH(request:NextRequest,{params}:{params:Promise<{eventId:string}>}){
   try{
     const context=await authenticateRequest(request);
-    const {eventId}=await params;
-    const input=updateSchema.parse(await request.json());
+    const eventId=eventIdSchema.parse((await params).eventId);
+    const input=updateSchema.parse(await request.json().catch(()=>null));
     return NextResponse.json({data:await service.updateLifecycle(context,{organizationId:context.organizationId,eventId,...input})});
   }catch(error){return respond(error);}
 }

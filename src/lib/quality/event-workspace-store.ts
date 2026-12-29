@@ -1,0 +1,36 @@
+import { Prisma } from "@prisma/client";
+import { db } from "../db";
+import { PrismaQualityEventStore } from "./events-store";
+import { PrismaQualityInvestigationStore } from "./investigations-store";
+import { PrismaQualityCapaStore } from "./capa-store";
+import { PrismaQualityClosureStore } from "./closure-store";
+import type { QualityEventWorkspaceStore } from "./event-workspace";
+
+export class PrismaQualityEventWorkspaceStore implements QualityEventWorkspaceStore {
+  async load(organizationId: string, eventId: string, canManage: boolean) {
+    // All displayed stages and closure gates come from the same read-only
+    // tenant snapshot, not independently refreshed or partially loaded panels.
+    return db.$transaction(async tx => {
+      const events = new PrismaQualityEventStore(tx);
+      const event = await events.getEvent(organizationId, eventId);
+      if (!event) return null;
+      const investigationsStore = new PrismaQualityInvestigationStore(tx);
+      const capa = new PrismaQualityCapaStore(tx);
+      const closureStore = new PrismaQualityClosureStore(tx);
+      const [intake, lifecycle, investigations, actions, effectivenessChecks, assignmentChanges, readiness, closure, owners] = await Promise.all([
+        events.getIntake(organizationId, eventId),
+        events.listLifecycleHistory(organizationId, eventId),
+        investigationsStore.list(organizationId, eventId),
+        capa.list(organizationId, eventId),
+        capa.listEffectivenessHistory(organizationId, eventId),
+        capa.listAssignmentHistory(organizationId, eventId),
+        closureStore.loadReadiness(organizationId, eventId),
+        event.status === "CLOSED" ? closureStore.loadClosure(organizationId, eventId) : Promise.resolve(null),
+        canManage && event.status !== "CLOSED" ? events.listAssignableOwners(organizationId) : Promise.resolve([]),
+      ]);
+      if (!intake || !readiness) throw new Error("Incomplete quality event snapshot");
+      return { event, intake, lifecycle, lifecycleRevision: lifecycle.length, investigations, actions, effectivenessChecks, assignmentChanges,
+        readiness, closure, owners, canManage };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+  }
+}

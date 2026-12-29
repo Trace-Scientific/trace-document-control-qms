@@ -30,6 +30,9 @@ import { PrismaQualityEventStore } from "./events-store";
 import { PrismaQualityClosureStore } from "./closure-store";
 import { PrismaQualityInvestigationStore } from "./investigations-store";
 
+import { PrismaQualityEventWorkspaceStore } from "./event-workspace-store";
+import { QualityEventWorkspaceService, nextQualityStep } from "./event-workspace";
+
 const enabled = process.env.RUN_DEMO_FIXTURE_INTEGRATION === "1";
 const disposableUrl = "postgresql://trace_qms_test:local_integration_test_only@127.0.0.1:5433/trace_qms_integration_test?schema=public";
 
@@ -85,6 +88,58 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
               'Synthetic effectiveness evidence', ${ownerId}::uuid, ${checkedAt})
     `;
   }
+
+  it("loads one exact quality workspace, saves combined lifecycle changes and rejects stale lifecycle and CAPA revisions", async () => {
+    const tenant=await createTenant(),foreign=await createTenant();
+    const {organizationId,ownerId}=tenant;
+    const events=new PrismaQualityEventStore(),capa=new PrismaQualityCapaStore(),investigations=new PrismaQualityInvestigationStore();
+    const service=new QualityEventWorkspaceService(new PrismaQualityEventWorkspaceStore());
+    const context:AuthorizationContext={organizationId,userId:ownerId,userState:"ACTIVE",grants:[
+      {permission:"quality_event.read",scopeType:"ORGANIZATION",scopeId:null},
+      {permission:"quality_event.manage",scopeType:"ORGANIZATION",scopeId:null},
+    ]};
+    const event=await events.createEvent({organizationId,type:"NONCONFORMANCE",severity:"HIGH",source:"MANUAL",summary:"Synthetic guided workflow",
+      description:"Synthetic report",discoveredAt:new Date("2026-12-01"),ownerUserId:null,dueAt:null,actorUserId:ownerId});
+    const eventId=event.id,scope={organizationId,eventId,actorUserId:ownerId,reason:"Synthetic assigned investigation"};
+    let snapshot=await service.read(context,eventId);
+    expect(snapshot).toMatchObject({event:{status:"OPEN"},lifecycleRevision:0,investigations:[],actions:[],canManage:true});
+    expect(snapshot!.owners.map(owner=>owner.id)).toEqual([ownerId]);
+    expect(nextQualityStep(snapshot!.readiness)).toMatchObject({step:"lifecycle",advance:true});
+    expect(await service.read({...context,organizationId:foreign.organizationId,userId:foreign.ownerId},eventId)).toBeNull();
+    expect(await service.read({...context,grants:context.grants.slice(0,1)},eventId)).toMatchObject({owners:[],canManage:false});
+    await events.updateLifecycle({...scope,status:"INVESTIGATING",ownerUserId:ownerId,dueAt:new Date("2026-12-15"),expectedLifecycleRevision:0});
+    snapshot=await service.read(context,eventId);
+    expect(snapshot).toMatchObject({event:{status:"INVESTIGATING",ownerUserId:ownerId,dueAt:new Date("2026-12-15")},lifecycleRevision:3});
+    expect(snapshot!.lifecycle.map(row=>row.kind).sort()).toEqual(["DUE_DATE","OWNER","STATUS"]);
+    await expect(events.updateLifecycle({...scope,dueAt:new Date("2026-12-25"),expectedLifecycleRevision:0})).rejects.toThrow("lifecycle changed");
+    const attempts=await Promise.allSettled([
+      events.updateLifecycle({...scope,dueAt:new Date("2026-12-20"),expectedLifecycleRevision:3}),
+      events.updateLifecycle({...scope,dueAt:new Date("2026-12-21"),expectedLifecycleRevision:3}),
+    ]);
+    expect(attempts.filter(result=>result.status==="fulfilled")).toHaveLength(1);
+    expect(attempts.filter(result=>result.status==="rejected")).toHaveLength(1);
+    expect(await db.auditEvent.count({where:{organizationId,entityId:eventId,action:"QUALITY_EVENT_LIFECYCLE_UPDATED"}})).toBe(2);
+    await investigations.create({organizationId,eventId,findings:"Synthetic finding",affectedScope:"Synthetic scope",evidenceSummary:null,evidenceFileId:null,rootCauseMethod:"FIVE_WHYS",rootCause:"Synthetic cause",riskLikelihood:2,riskImpact:3,investigatorUserId:ownerId});
+    snapshot=await service.read(context,eventId);
+    expect(nextQualityStep(snapshot!.readiness)).toMatchObject({step:"lifecycle",advance:true});
+    await events.updateLifecycle({...scope,status:"ACTION_REQUIRED",expectedLifecycleRevision:snapshot!.lifecycleRevision});
+    const action=await capa.create({organizationId,eventId,actionType:"CORRECTIVE",description:"Synthetic corrective action",ownerUserId:ownerId,dueAt:new Date("2026-12-29"),actorUserId:ownerId});
+    snapshot=await service.read(context,eventId);
+    expect(nextQualityStep(snapshot!.readiness)).toMatchObject({step:"capa",actionId:action.id});
+    await capa.changeAssignment({organizationId,eventId,capaActionId:action.id,ownerUserId:ownerId,dueAt:new Date("2027-01-04"),reason:"Synthetic due change",expectedVersion:0,actorUserId:ownerId});
+    const complete={organizationId,eventId,capaActionId:action.id,completionEvidence:"Synthetic completion",completionEvidenceFileId:null,actorUserId:ownerId};
+    await expect(capa.complete({...complete,expectedAssignmentVersion:0})).rejects.toThrow("Assignment changed");
+    await capa.complete({...complete,expectedAssignmentVersion:1});
+    snapshot=await service.read(context,eventId);
+    expect(snapshot).toMatchObject({readiness:{completedWithoutPass:1,openActions:0},assignmentChanges:[{version:1}]});
+    expect(nextQualityStep(snapshot!.readiness)).toMatchObject({step:"capa",actionId:action.id});
+    await capa.verify({organizationId,eventId,capaActionId:action.id,result:"PASS",evidence:"Synthetic verified outcome",evidenceFileId:null,actorUserId:ownerId});
+    await events.updateLifecycle({...scope,status:"VERIFICATION",expectedLifecycleRevision:snapshot!.lifecycleRevision});
+    snapshot=await service.read(context,eventId);
+    expect(snapshot).toMatchObject({event:{status:"VERIFICATION"},readiness:{hasInvestigation:true,totalActions:1,openActions:0,completedWithoutPass:0},closure:null});
+    expect(nextQualityStep(snapshot!.readiness)).toMatchObject({step:"closure"});
+    expect(await db.auditEvent.count({where:{organizationId,entityId:action.id,action:"QUALITY_CAPA_ACTION_COMPLETED"}})).toBe(1);
+  },60000);
 
   it("reassigns an open CAPA through immutable versioned history and rejects stale, closed, or foreign changes", async () => {
     const store=new PrismaQualityCapaStore(),tenant=await createTenant(),foreign=await createTenant();

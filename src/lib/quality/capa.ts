@@ -44,7 +44,7 @@ export interface QualityCapaStore{
   listWorklist(organizationId: string): Promise<CapaWorkItem[]>;
   list(organizationId:string,eventId:string):Promise<CapaRecord[]>;
   create(input:{organizationId:string;eventId:string;actionType:CapaActionType;description:string;ownerUserId:string;dueAt:Date;actorUserId:string}):Promise<CapaRecord>;
-  complete(input:{organizationId:string;eventId:string;capaActionId:string;completionEvidence:string;completionEvidenceFileId:string|null;actorUserId:string}):Promise<CapaRecord>;
+  complete(input:{organizationId:string;eventId:string;capaActionId:string;completionEvidence:string;completionEvidenceFileId:string|null;expectedAssignmentVersion?:number;actorUserId:string}):Promise<CapaRecord>;
   verify(input:{organizationId:string;eventId:string;capaActionId:string;result:EffectivenessResult;evidence:string;evidenceFileId:string|null;actorUserId:string}):Promise<EffectivenessCheckRecord>;
 }
 
@@ -81,8 +81,9 @@ export class QualityCapaService{
     if(Number.isNaN(input.dueAt.getTime()))throw new QualityCapaValidationError("CAPA action due date is invalid");
     return this.store.create({...input,description,actorUserId:context.userId});
   }
-  complete(context:AuthorizationContext,input:{organizationId:string;eventId:string;capaActionId:string;completionEvidence:string;completionEvidenceFileId?:string|null}){
+  complete(context:AuthorizationContext,input:{organizationId:string;eventId:string;capaActionId:string;completionEvidence:string;completionEvidenceFileId?:string|null;expectedAssignmentVersion?:number}){
     requireAuthorization(context,{organizationId:input.organizationId,permission:"quality_event.manage"});
+    if(input.expectedAssignmentVersion!==undefined && (!Number.isSafeInteger(input.expectedAssignmentVersion)||input.expectedAssignmentVersion<0))throw new QualityCapaValidationError("Invalid assignment revision");
     const completionEvidence=input.completionEvidence.trim();
     if(!completionEvidence||completionEvidence.length>5000)throw new QualityCapaValidationError("CAPA completion evidence is required and must not exceed 5000 characters");
     return this.store.complete({...input,completionEvidence,completionEvidenceFileId:input.completionEvidenceFileId||null,actorUserId:context.userId});

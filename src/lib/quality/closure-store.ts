@@ -35,8 +35,9 @@ async function readReadiness(client: Prisma.TransactionClient, organizationId: s
 }
 
 export class PrismaQualityClosureStore implements QualityClosureStore{
+  constructor(private readonly reader: Prisma.TransactionClient = db) {}
   loadReadiness(organizationId: string, eventId: string) {
-    return readReadiness(db, organizationId, eventId);
+    return readReadiness(this.reader, organizationId, eventId);
   }
   recentFailedReauthentications(organizationId:string,userId:string,since:Date){return db.authenticationEvent.count({where:{organizationId,userId,eventType:"REAUTHENTICATION",outcome:"FAILURE",occurredAt:{gte:since},metadata:{path:["purpose"],equals:"QUALITY_EVENT_CLOSURE"}}});}
   async loadEvidence(organizationId:string,userId:string,eventId:string):Promise<QualityClosureEvidence|null>{
@@ -45,7 +46,7 @@ export class PrismaQualityClosureStore implements QualityClosureStore{
     return {organizationId,userId,passwordHash:user.credential.passwordHash,eventId:event.id,eventNumber:event.eventNumber,status:event.status};
   }
   async loadClosure(organizationId:string,eventId:string):Promise<QualityClosureRecord|null>{
-    const rows=await db.$queryRaw<QualityClosureRecord[]>(Prisma.sql`SELECT c."id" AS "closureId",c."eventId",q."eventNumber",c."closureReason",c."closedAt",c."closedByUserId" AS "signerUserId",TRIM(CONCAT(u."firstName",' ',u."lastName")) AS "signerName",u."email" AS "signerEmail",s."id" AS "signatureId",s."meaning"::text AS "meaning",s."meaningText",s."signedAt",s."authenticationEventId",a."method"::text AS "authenticationMethod",a."outcome"::text AS "authenticationOutcome",s."payloadHash" FROM "QualityEventClosure" c JOIN "QualityEvent" q ON q."organizationId"=c."organizationId" AND q."id"=c."eventId" JOIN "ElectronicSignature" s ON s."organizationId"=c."organizationId" AND s."id"=c."signatureId" JOIN "AuthenticationEvent" a ON a."organizationId"=c."organizationId" AND a."id"=s."authenticationEventId" JOIN "User" u ON u."organizationId"=c."organizationId" AND u."id"=c."closedByUserId" WHERE c."organizationId"=${organizationId}::uuid AND c."eventId"=${eventId}::uuid LIMIT 1`);
+    const rows=await this.reader.$queryRaw<QualityClosureRecord[]>(Prisma.sql`SELECT c."id" AS "closureId",c."eventId",q."eventNumber",c."closureReason",c."closedAt",c."closedByUserId" AS "signerUserId",TRIM(CONCAT(u."firstName",' ',u."lastName")) AS "signerName",u."email" AS "signerEmail",s."id" AS "signatureId",s."meaning"::text AS "meaning",s."meaningText",s."signedAt",s."authenticationEventId",a."method"::text AS "authenticationMethod",a."outcome"::text AS "authenticationOutcome",s."payloadHash" FROM "QualityEventClosure" c JOIN "QualityEvent" q ON q."organizationId"=c."organizationId" AND q."id"=c."eventId" JOIN "ElectronicSignature" s ON s."organizationId"=c."organizationId" AND s."id"=c."signatureId" JOIN "AuthenticationEvent" a ON a."organizationId"=c."organizationId" AND a."id"=s."authenticationEventId" JOIN "User" u ON u."organizationId"=c."organizationId" AND u."id"=c."closedByUserId" WHERE c."organizationId"=${organizationId}::uuid AND c."eventId"=${eventId}::uuid LIMIT 1`);
     return rows[0]??null;
   }
   async recordFailedReauthentication(evidence:QualityClosureEvidence,occurredAt:Date){await db.$transaction([db.authenticationEvent.create({data:{organizationId:evidence.organizationId,userId:evidence.userId,eventType:"REAUTHENTICATION",outcome:"FAILURE",method:"PASSWORD",occurredAt,metadata:{purpose:"QUALITY_EVENT_CLOSURE"}}}),db.auditEvent.create({data:{organizationId:evidence.organizationId,actorUserId:evidence.userId,action:"QUALITY_EVENT_CLOSURE_REAUTHENTICATION_FAILED",entityType:"QualityEvent",entityId:evidence.eventId,occurredAt,metadata:{eventNumber:evidence.eventNumber}}})]);}

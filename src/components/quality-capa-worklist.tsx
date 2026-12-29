@@ -2,19 +2,14 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { CapaWorkItem } from "@/lib/quality/capa";
+import { filterCapaWorklist, isCapaOverdue, defaultCapaWorklistFilters, type CapaWorklistFilters } from "@/lib/quality/capa-worklist";
+export { defaultCapaWorklistFilters };
 
 const stages = {
   OPEN: "Action open",
   NEEDS_CHECK: "Awaiting effectiveness check",
   FAILED_CHECK: "Failed effectiveness check",
 };
-
-export type CapaWorklistFilters = { query: string; owner: "all" | "mine"; stage: "" | "OVERDUE" | CapaWorkItem["stage"] };
-export const defaultCapaWorklistFilters: CapaWorklistFilters = { query: "", owner: "all", stage: "" };
-
-function isOverdue(item: CapaWorkItem, today: string) {
-  return item.stage === "OPEN" && item.dueAt < today;
-}
 
 export function QualityCapaWorklist({ userId, today, filters, onFiltersChange, onOpen }: {
   userId: string;
@@ -28,7 +23,6 @@ export function QualityCapaWorklist({ userId, today, filters, onFiltersChange, o
   const [revision, setRevision] = useState(0);
   const searchInput = useRef<HTMLInputElement>(null);
   const { owner, stage, query } = filters;
-  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -45,12 +39,7 @@ export function QualityCapaWorklist({ userId, today, filters, onFiltersChange, o
     return () => controller.abort();
   }, [revision]);
 
-  const visibleItems = items?.filter(item => {
-    if (owner === "mine" && item.ownerUserId !== userId) return false;
-    if (stage && (stage === "OVERDUE" ? !isOverdue(item, today) : item.stage !== stage)) return false;
-    const searchable = `${item.eventNumber} ${item.eventSummary} ${item.description} ${item.ownerName}`.toLowerCase();
-    return words.every(word => searchable.includes(word));
-  });
+  const visibleItems = items && filterCapaWorklist(items, filters, userId, today);
 
   function refresh() {
     setItems(null);
@@ -78,18 +67,20 @@ export function QualityCapaWorklist({ userId, today, filters, onFiltersChange, o
         onChange={event => onFiltersChange({ ...filters, stage: event.target.value as CapaWorklistFilters["stage"] })}>
         <option value="">All pending work</option>
         <option value="OVERDUE">Overdue open actions</option>
+        <option value="DUE_TODAY">Open actions due today</option>
         {Object.entries(stages).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </select></label>
       <button type="button" className="secondary-button" onClick={refresh} disabled={!items && !error}>Refresh worklist</button>
-      {(query || owner !== "all" || stage) && <button type="button" className="secondary-button" onClick={() => {
-        onFiltersChange(defaultCapaWorklistFilters);
+      {(query || stage) && <button type="button" className="secondary-button" onClick={() => {
+        onFiltersChange({ ...defaultCapaWorklistFilters, owner });
         searchInput.current?.focus();
-      }}>Clear filters</button>}
+      }}>Clear search and status</button>}
     </div>
     {error && <p role="alert">{error}</p>}
     {!items && !error && <p role="status">Loading CAPA worklist…</p>}
     {items && visibleItems && <>
-      <p role="status">Showing {visibleItems.length} of {items.length} pending CAPA actions</p>
+      <p role="status">Showing {visibleItems.length} of {items.length} pending CAPA actions · {visibleItems.filter(item=>isCapaOverdue(item,today)).length} overdue · {visibleItems.filter(item=>item.stage==="FAILED_CHECK").length} failed checks</p>
+      {visibleItems.length > 0 && <button type="button" className="primary-button" onClick={() => onOpen(visibleItems[0])}>Open next pending CAPA</button>}
       <div className="table-wrap"><table>
         <thead><tr><th>Quality event</th><th>CAPA action</th><th>Action owner</th><th>Work status</th><th>Action due</th><th>Completed</th><th>Open</th></tr></thead>
         <tbody>
@@ -97,11 +88,11 @@ export function QualityCapaWorklist({ userId, today, filters, onFiltersChange, o
             <td><strong>{item.eventNumber}</strong><br />{item.eventSummary}</td>
             <td>{item.description}</td>
             <td>{item.ownerName || "Assigned user"}</td>
-            <td>{stages[item.stage]}{isOverdue(item, today) ? " · Overdue" : ""}</td>
+            <td>{stages[item.stage]}{isCapaOverdue(item, today) ? " · Overdue" : ""}</td>
             <td>{item.dueAt}</td>
             <td>{item.completedAt ?? "—"}</td>
             <td><button type="button" className="secondary-button" onClick={() => onOpen(item)}
-              aria-label={`Open CAPA for ${item.eventNumber}: ${item.description}`}>Open CAPA</button></td>
+              aria-label={`Open CAPA for ${item.eventNumber}: ${item.description}`}>{item.stage === "OPEN" ? "Open action" : "Open check"}</button></td>
           </tr>)}
           {!visibleItems.length && <tr><td colSpan={7}>{items.length
             ? "No pending CAPA actions match these filters."

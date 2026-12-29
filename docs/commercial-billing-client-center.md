@@ -817,3 +817,54 @@ duplicate assignments and ambiguous saves. The new service tests and guarded
 migration-faithful PostgreSQL scenario cover those conditions. Browser
 acceptance and release audit remain deferred. No schema migration, provider
 calls, live payment enablement, merge or deployment is required for this batch.
+
+### Batch 39 — Guided Quality Events and CAPA workspace
+
+Quality Events now opens one selected-event workspace from the register,
+QA links and CAPA worklist rather than separate Lifecycle and governed
+navigation layers. The four stages share one private, no-store,
+tenant-scoped repeatable-read snapshot of the event, original report,
+lifecycle revision/history, investigations, CAPA actions, assignment
+changes, effectiveness checks, closure readiness and signed closure (when
+present). The owner directory is included only for authorized managers of
+active events. Register and owner reads are on demand rather than required
+before opening a targeted event.
+
+The recommended next step follows the recorded state: start investigation,
+record investigation, advance status, add/complete CAPA, record effectiveness,
+advance to verification or review/sign closure. It opens the exact stage
+and action, never auto-submits a status, evidence record or signature.
+Status/owner/due changes can share one explicit reason and audited
+transaction; the new workspace sends the observed lifecycle history count,
+rechecked under the existing event row lock. CAPA completion similarly
+carries the observed assignment version. Stale updates are refused;
+existing assignment history and controlled closure prerequisites remain
+unchanged. Legacy API callers may omit the new optional revision fields
+for compatibility; upgraded screens always send them.
+
+Event intake can optionally assign an active owner at creation. A CAPA
+author can explicitly reuse the event owner and due date rather than
+reselecting both. The personal worklist sorts overdue, failed checks,
+due-today, awaiting checks, then future work, with the next-item shortcut
+restricted to the selected filters. Clearing search/status preserves the
+owner filter. Existing evidence remains available, and additional
+investigation/effectiveness entries open on demand. Effectiveness result
+requires an explicit Pass or Fail selection; no pass is preselected.
+
+One event refresh reconciles all stages after a save; a stale or uncertain
+save blocks further writing until refreshed. Manual refresh clears unsaved
+entries and pending form references to avoid inadvertently repeating an
+ambiguous write. Original records, governed file availability checks,
+append-only records, audit events, password/signature statement and the
+server-side verification/closure transaction remain in force. An
+incorrect closure password does not require re-entering the closure reason.
+No live payment, provider call, migration, deployment, merge or release
+audit is part of this batch.
+
+Development risks: concurrent lifecycle/assignment changes, stale
+readiness, duplicate submissions, accidental automatic advancement and
+scope expansion. The combined read, revision checks, explicit confirmation,
+refresh gating and service tests mitigate these risks. Migration-faithful
+synthetic PostgreSQL coverage exercises tenant boundaries, combined audit
+history, competing revisions, stale CAPA completion and the recommended
+handoff. Browser acceptance and final release audit remain deferred.
