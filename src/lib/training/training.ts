@@ -8,12 +8,14 @@ export type TrainingCourseRecord = {
   id: string; organizationId: string; code: string; title: string; description: string | null; active: boolean; createdAt: Date; updatedAt: Date;
 };
 export type TrainingAssignmentRecord = {
-  id: string; organizationId: string; employeeId: string; courseId: string; publishedVersionId?: string | null; assignedAt: Date; dueAt: Date | null; status: "ASSIGNED" | "COMPLETED" | "CANCELLED"; createdByUserId: string; createdAt: Date; updatedAt: Date; cancelledAt?: Date | null; cancelReason?: string | null; cancelledByUserId?: string | null;
+  id: string; organizationId: string; employeeId: string; courseId: string; publishedVersionId?: string | null; dueDateVersion?: number; assignedAt: Date; dueAt: Date | null; status: "ASSIGNED" | "COMPLETED" | "CANCELLED"; createdByUserId: string; createdAt: Date; updatedAt: Date; cancelledAt?: Date | null; cancelReason?: string | null; cancelledByUserId?: string | null;
 };
 export type TrainingCompletionRecord = {
   id: string; organizationId: string; assignmentId: string; employeeId: string; courseId: string; completedAt: Date; result: string | null; fileId: string | null; createdByUserId: string; createdAt: Date; evidenceName?: string | null; evidenceStatus?: string | null;
 };
 
+export type TrainingDueDateChange = { id:string; version:number; previousDueAt:Date|null; nextDueAt:Date|null; reason:string; actorName:string; createdAt:Date };
+export type TrainingDueDateInput = { organizationId:string; assignmentId:string; expectedVersion:number; dueAt:Date|null; reason:string; actorUserId:string };
 export type TrainingBatchResult = { id: string; createdCount: number; skippedCount: number; createdAssignmentIds: string[]; skippedEmployeeIds: string[]; publishedVersionId: string; replayed: boolean };
 export type TrainingBatchInput = { organizationId: string; submissionId: string; employeeIds: string[]; courseId: string; assignedAt: Date; dueAt: Date | null; actorUserId: string };
 export interface TrainingStore {
@@ -22,6 +24,8 @@ export interface TrainingStore {
   listAssignments(organizationId: string, employeeId?: string): Promise<TrainingAssignmentRecord[]>;
   createAssignment(input: { organizationId: string; employeeId: string; courseId: string; assignedAt: Date; dueAt: Date | null; actorUserId: string }): Promise<TrainingAssignmentRecord>;
   createAssignmentBatch(input: TrainingBatchInput): Promise<TrainingBatchResult>;
+  amendDueDate(input:TrainingDueDateInput):Promise<{id:string;version:number}>;
+  listDueDateHistory(organizationId:string,assignmentId:string):Promise<TrainingDueDateChange[]>;
   cancelAssignment(input: { organizationId: string; assignmentId: string; reason: string; actorUserId: string }): Promise<TrainingAssignmentRecord>;
   reassignAssignment(input: { organizationId: string; assignmentId: string; assignedAt: Date; dueAt: Date | null; reason: string; actorUserId: string }): Promise<TrainingAssignmentRecord>;
   listCompletions(organizationId: string, employeeId?: string): Promise<TrainingCompletionRecord[]>;
@@ -67,6 +71,19 @@ export class TrainingService {
     if (employeeIds.length < 1 || employeeIds.length > 100 || new Set(employeeIds).size !== employeeIds.length)
       throw new TrainingValidationError("Select 1–100 distinct employees");
     return this.store.createAssignmentBatch({ ...input, employeeIds, courseId: input.courseId.toLowerCase(), submissionId: input.submissionId.toLowerCase(), dueAt, actorUserId: context.userId });
+  }
+
+  amendDueDate(context:AuthorizationContext,input:Omit<TrainingDueDateInput,"actorUserId">){
+    requireAuthorization(context,{organizationId:input.organizationId,permission:"training.manage"});
+    const reason=input.reason.trim();
+    if(!reason||reason.length>500||!Number.isInteger(input.expectedVersion)||input.expectedVersion<0||input.expectedVersion>=2147483647||
+      input.dueAt!==null&&!Number.isFinite(input.dueAt.getTime()))throw new TrainingValidationError("Valid due date revision and reason required");
+    return this.store.amendDueDate({...input,reason,actorUserId:context.userId});
+  }
+
+  listDueDateHistory(context:AuthorizationContext,organizationId:string,assignmentId:string){
+    requireAuthorization(context,{organizationId,permission:"training.read"});
+    return this.store.listDueDateHistory(organizationId,assignmentId);
   }
 
   cancelAssignment(context: AuthorizationContext, input: { organizationId: string; assignmentId: string; reason: string }) {

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { db } from "../db";
-import type { TrainingAssignmentRecord, TrainingCompletionRecord, TrainingCourseRecord, TrainingStore, TrainingBatchInput, TrainingBatchResult } from "./training";
+import type { TrainingAssignmentRecord, TrainingCompletionRecord, TrainingCourseRecord, TrainingStore, TrainingBatchInput, TrainingBatchResult, TrainingDueDateChange, TrainingDueDateInput } from "./training";
 import { TrainingEligibilityError, TrainingValidationError } from "./training";
 
 export class PrismaTrainingStore implements TrainingStore {
@@ -95,6 +95,42 @@ export class PrismaTrainingStore implements TrainingStore {
         entityType: "TrainingAssignmentBatch", entityId: input.submissionId, metadata: { courseId: input.courseId, requestDigest, assignedAt: input.assignedAt.toISOString(), dueAt: input.dueAt?.toISOString() ?? null, ...result } } });
       return result;
     }, { maxWait: 5000, timeout: 30000 });
+  }
+
+  async listDueDateHistory(organizationId:string,assignmentId:string):Promise<TrainingDueDateChange[]>{
+    const [row]=await db.$queryRaw<{id:string}[]>`SELECT id FROM "TrainingAssignment" WHERE "organizationId"=${organizationId}::uuid AND id=${assignmentId}::uuid`;
+    if(!row)throw new Error("Access denied");
+    return db.$queryRaw<TrainingDueDateChange[]>`
+      SELECT c."id",c."version",c."previousDueAt",c."nextDueAt",c."reason",c."createdAt",concat_ws(' ',u."firstName",u."lastName") AS "actorName"
+      FROM "TrainingAssignmentDueDateChange" c JOIN "User" u ON u."organizationId"=c."organizationId" AND u.id=c."actorUserId"
+      WHERE c."organizationId"=${organizationId}::uuid AND c."assignmentId"=${assignmentId}::uuid ORDER BY c."version" DESC
+    `;
+  }
+
+  async amendDueDate(input:TrainingDueDateInput):Promise<{id:string;version:number}>{
+    return db.$transaction(async tx=>{
+      const [assignment]=await tx.$queryRaw<TrainingAssignmentRecord[]>`
+        SELECT * FROM "TrainingAssignment" WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.assignmentId}::uuid FOR UPDATE
+      `;
+      if(!assignment)throw new Error("Access denied");
+      // Confirm an exact replay even if the assignment has since been completed.
+      const [prior]=await tx.$queryRaw<{id:string;version:number;matches:boolean}[]>`
+        SELECT id,version,("actorUserId"=${input.actorUserId}::uuid AND "nextDueAt" IS NOT DISTINCT FROM ${input.dueAt}::date AND reason=${input.reason}) AS matches
+        FROM "TrainingAssignmentDueDateChange" WHERE "organizationId"=${input.organizationId}::uuid AND "assignmentId"=${input.assignmentId}::uuid AND version=${input.expectedVersion+1}
+      `;
+      if(prior?.matches&&assignment.dueDateVersion===prior.version)return {id:prior.id,version:prior.version};
+      if(assignment.status!=="ASSIGNED"||assignment.dueDateVersion!==input.expectedVersion)throw new TrainingEligibilityError("Assignment changed or is no longer open. Refresh training.");
+      if(input.dueAt&&input.dueAt<assignment.assignedAt)throw new TrainingValidationError("Training due date cannot precede assignment date");
+      if((assignment.dueAt?.getTime()??null)===(input.dueAt?.getTime()??null))throw new TrainingValidationError("Choose a changed due date");
+      const version=input.expectedVersion+1;
+      const [change]=await tx.$queryRaw<{id:string}[]>`
+        INSERT INTO "TrainingAssignmentDueDateChange" ("organizationId","assignmentId","version","previousDueAt","nextDueAt","actorUserId","reason")
+        VALUES (${input.organizationId}::uuid,${assignment.id}::uuid,${version},${assignment.dueAt}::date,${input.dueAt}::date,${input.actorUserId}::uuid,${input.reason}) RETURNING id
+      `;
+      await tx.auditEvent.create({data:{organizationId:input.organizationId,actorUserId:input.actorUserId,action:"TRAINING_DUE_DATE_AMENDED",entityType:"TrainingAssignment",entityId:assignment.id,reason:input.reason,
+        metadata:{changeId:change.id,version,previousDueAt:assignment.dueAt?.toISOString().slice(0,10)??null,nextDueAt:input.dueAt?.toISOString().slice(0,10)??null,publishedVersionId:assignment.publishedVersionId??null}}});
+      return {id:change.id,version};
+    });
   }
 
   async cancelAssignment(input: { organizationId: string; assignmentId: string; reason: string; actorUserId: string }): Promise<TrainingAssignmentRecord> {

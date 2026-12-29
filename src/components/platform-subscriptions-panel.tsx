@@ -1861,7 +1861,7 @@ function QuickBooksConnectionPanel({canManage,customers,onOpenInvoice,ledgerRevi
     {row.environment==="SANDBOX"&&<details className="workspace-disclosure"><summary>Invoice, payment and credit synchronization</summary><div className="workspace-disclosure-content">
 {row.environment==="SANDBOX"&&<QuickBooksInvoiceExportRegister key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
 {row.environment==="SANDBOX"&&<QuickBooksPaymentPanel key={row.id} connectionId={row.id} canWithdraw={canManage&&enabled&&!busy&&selected===""} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
-{row.environment==="SANDBOX"&&<QuickBooksCreditPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
+{row.environment==="SANDBOX"&&<QuickBooksCreditPanel key={row.id} connectionId={row.id} onOpenInvoice={onOpenInvoice} canReview={canManage&&enabled&&!busy&&selected===""} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     </div></details>}
     {row.environment==="SANDBOX"&&<AccountingWorkspace connectionId={row.id} customers={customers} canManage={canManage&&!busy} onOpenInvoice={onOpenInvoice} ledgerRevision={ledgerRevision}/>}
     {row.environment==="SANDBOX"&&<details className="workspace-disclosure"><summary>Operations and recovery</summary><div className="workspace-disclosure-content">
@@ -2417,59 +2417,130 @@ function QuickBooksPaymentPanel({connectionId,canManage,canWithdraw}:{connection
 
 type CreditCandidate={externalCreditMemoId:string;externalVersion:string;externalCustomerId:string;transactionDate:string;currency:string|null;totalAmount:number;remainingCredit:number|null};
 type CreditInspection={memo:CreditCandidate;invoice:{invoiceId:string;remainingCents:number}|null;externalInvoiceId:string|null;blockers:string[]};
-type CreditEvidence={memo:CreditCandidate;application:{externalPaymentId:string;externalVersion:string;links:Array<{type:string;id:string;amount:number}>};candidateInvoiceId:string|null;blockers:string[]};
+type CreditObservationSnapshot={externalCreditMemoId:string;externalApplicationId:string;memo:{version:string;transactionDate:string;currency:string|null;totalAmount:number;remainingCredit:number|null};application:{version:string;totalAmount:number;linkCount:number;links:Array<{type:string;id:string;amount:number}>};candidateInvoiceId:string|null;local:{invoiceId:string;invoiceNumber:string;remainingCents:string;currency:string}|null;blockers:string[]};
+type CreditObservationPreview={snapshot:CreditObservationSnapshot;evidenceDigest:string;observedAt:string};
+type CreditObservationRow={id:string;sequence:number;snapshot:CreditObservationSnapshot;evidenceDigest:string;observedAt:string;reason:string;decision:string|null;decisionReason:string|null;decisionAt:string|null;dueAt:string|null;overdue:boolean;canWithdraw:boolean;canReview:boolean};
+type CreditObservationRegister={rows:CreditObservationRow[];page:number;hasMore:boolean};
 type CreditRegisterRow={id:string;externalCreditMemoId:string;externalApplicationId:string;amountCents:number;currency:string;transactionDate:string;status:string};
-function QuickBooksCreditPanel({connectionId,canManage}:{connectionId:string;canManage:boolean}){
+function CreditObservationFacts({snapshot,onOpenInvoice,onRefresh}:{snapshot:CreditObservationSnapshot;onOpenInvoice:(id:string,trigger:HTMLButtonElement,refresh:()=>void)=>void;onRefresh:()=>void}){
+ return <div>
+  <p>Credit memo {snapshot.externalCreditMemoId} · Version {snapshot.memo.version} · {money(snapshot.memo.currency,Math.round(snapshot.memo.totalAmount*100))} · {snapshot.memo.transactionDate}</p>
+  <p>Application {snapshot.externalApplicationId} · Version {snapshot.application.version} · {snapshot.application.linkCount} observed links.</p>
+  <p>Candidate invoice: {snapshot.candidateInvoiceId??"Unverified"} · {snapshot.local?<><button type="button" onClick={event=>onOpenInvoice(snapshot.local!.invoiceId,event.currentTarget,onRefresh)}>Local invoice {snapshot.local.invoiceNumber}</button> · Outstanding {money(snapshot.local.currency,Number(snapshot.local.remainingCents))}</>:"No local mapping"}</p>
+  {snapshot.application.links.length>0&&<details><summary>Observed application links</summary>{snapshot.application.links.map((link,index)=><p key={index}>{link.type} {link.id} · {money(snapshot.memo.currency,Math.round(link.amount*100))}</p>)}{snapshot.application.linkCount>snapshot.application.links.length&&<p>Showing first {snapshot.application.links.length} links; full normalized source is digest-bound.</p>}</details>}
+  <ul>{snapshot.blockers.map(blocker=><li key={blocker}>{blocker.replaceAll("_"," ")}</li>)}</ul>
+ </div>;
+}
+function QuickBooksCreditPanel({connectionId,canManage,canReview,onOpenInvoice}:{connectionId:string;canManage:boolean;canReview:boolean;onOpenInvoice:(id:string,trigger:HTMLButtonElement,refresh:()=>void)=>void}){
  const endpoint="/api/platform/accounting/quickbooks/credits";
+ const observationEndpoint="/api/platform/accounting/quickbooks/credit-observations";
  const [candidates,setCandidates]=useState<CreditCandidate[]>([]);
  const [next,setNext]=useState<number|null>(null);
  const [inspection,setInspection]=useState<CreditInspection|null>(null);
- const [evidence,setEvidence]=useState<CreditEvidence|null>(null);
+ const [memoId,setMemoId]=useState("");
  const [application,setApplication]=useState("");
+ const [preview,setPreview]=useState<CreditObservationPreview|null>(null);
+ const [recordReason,setRecordReason]=useState("");
+ const [recordConfirmed,setRecordConfirmed]=useState(false);
+ const recordSubmission=useRef<{key:string;id:string}|null>(null);
+ const [register,setRegister]=useState<CreditObservationRegister|null>(null);
+ const [view,setView]=useState<"pending"|"follow-up"|"all">("pending");
+ const [selected,setSelected]=useState("");
+ const [decision,setDecision]=useState<"ACKNOWLEDGED"|"FOLLOW_UP_REQUIRED"|"WITHDRAWN"|"">("");
+ const [decisionReason,setDecisionReason]=useState("");
+ const [dueAt,setDueAt]=useState("");
+ const [decisionConfirmed,setDecisionConfirmed]=useState(false);
  const [rows,setRows]=useState<CreditRegisterRow[]|null>(null);
  const [truncated,setTruncated]=useState(false);
  const [busy,setBusy]=useState(false);
  const [notice,setNotice]=useState("");
  const lock=useRef(false);
- async function run(action:"DISCOVER"|"INSPECT"|"EVIDENCE"|"REGISTER",memoId?:string,position=1){
- if(lock.current||(action!=="REGISTER"&&!canManage))return;
- if(action==="EVIDENCE"&&(!inspection||!memoId||!/^[0-9]{1,200}$/.test(application)))return;
- lock.current=true;setBusy(true);setNotice("");setEvidence(null);
- if(action==="DISCOVER"||action==="INSPECT"){setInspection(null);setApplication("");}
- if(action==="DISCOVER"){setCandidates([]);setNext(null);}
- if(action==="REGISTER"){setRows(null);setTruncated(false);}
- try{
- const response=await fetch(endpoint+(action==="REGISTER"?"?"+new URLSearchParams({connectionId}):""),{method:action==="REGISTER"?"GET":"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},...(action==="REGISTER"?{}:{body:JSON.stringify({action,connectionId,...(action==="DISCOVER"?{startPosition:position}:{externalCreditMemoId:memoId}),...(action==="EVIDENCE"?{externalApplicationId:application}:{})})})});
- const body=await response.json();if(!response.ok)throw new Error("Unavailable");
- if(action==="DISCOVER"){setCandidates(body.data);setNext(body.nextPosition);if(body.data.length===0)setNotice("No credit memos found on this page.");}
- if(action==="INSPECT")setInspection(body.data);
- if(action==="EVIDENCE")setEvidence(body.data);
- if(action==="REGISTER"){setRows(body.data);setTruncated(body.truncated===true);}
- }catch{setNotice("Credit reconciliation information unavailable. Refresh or repeat inspection.");}
- finally{lock.current=false;setBusy(false);}
+ const idValid=(id:string)=>/^[0-9]{1,200}$/.test(id);
+ function clearDecision(){setSelected("");setDecision("");setDecisionReason("");setDueAt("");setDecisionConfirmed(false);}
+ function clearPreview(){setPreview(null);setRecordReason("");setRecordConfirmed(false);}
+ async function request(path:string,input?:object){
+  const response=await fetch(path,{method:input?"POST":"GET",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},...(input?{body:JSON.stringify(input)}:{})});
+  const body=await response.json();if(!response.ok)throw new Error(body.error??"Request unavailable");return body;
  }
- return <details><summary>QuickBooks credit reconciliation</summary>
- <p>Sandbox inspection only. Approval and posting remain disabled pending provider application validation.</p>
+ async function loadRegister(nextView=view,page=1){
+  const body=await request(observationEndpoint+"?"+new URLSearchParams({connectionId,view:nextView,page:String(page)}));
+  setRegister(body.data);
+ }
+ async function run(action:"DISCOVER"|"INSPECT"|"PREVIEW"|"RECORD"|"REGISTER"|"DECIDE"|"APPROVALS",target?:string,position=1,nextView=view,followUp?:CreditObservationSnapshot){
+  if(lock.current||(["DISCOVER","INSPECT","PREVIEW","RECORD"].includes(action)&&!canManage)||action==="DECIDE"&&!canReview)return;
+  const previewMemo=followUp?.externalCreditMemoId??memoId,previewApplication=followUp?.externalApplicationId??application;
+  if(action==="PREVIEW"&&(!idValid(previewMemo)||!idValid(previewApplication)))return;
+  if(action==="RECORD"&&(!preview||!recordReason.trim()||!recordConfirmed))return;
+  const chosen=register?.rows.find(row=>row.id===selected);
+  if(action==="DECIDE"&&(!chosen||!decision||!decisionReason.trim()||!decisionConfirmed||decision==="FOLLOW_UP_REQUIRED"&&!dueAt||decision==="ACKNOWLEDGED"&&!canManage))return;
+  lock.current=true;setBusy(true);setNotice("");
+  try{
+   if(action==="DISCOVER"){setCandidates([]);const body=await request(endpoint,{action,connectionId,startPosition:position});setCandidates(body.data);setNext(body.nextPosition);if(!body.data.length)setNotice("No credit memos found.");}
+   if(action==="INSPECT"){setMemoId(target??memoId);setApplication("");clearPreview();setInspection(null);const body=await request(endpoint,{action,connectionId,externalCreditMemoId:target??memoId});setInspection(body.data);}
+   if(action==="PREVIEW"){clearPreview();if(followUp){setMemoId(previewMemo);setApplication(previewApplication);setInspection(null);}const body=await request(observationEndpoint,{action,connectionId,externalCreditMemoId:previewMemo,externalApplicationId:previewApplication});setPreview(body.data);}
+   if(action==="RECORD"&&preview){
+    const body={action,connectionId,externalCreditMemoId:preview.snapshot.externalCreditMemoId,externalApplicationId:preview.snapshot.externalApplicationId,expectedDigest:preview.evidenceDigest,reason:recordReason.trim(),confirmed:true};
+    const key=JSON.stringify(body);
+    if(recordSubmission.current?.key!==key)recordSubmission.current={key,id:crypto.randomUUID()};
+    await request(observationEndpoint,{...body,submissionId:recordSubmission.current.id});
+    clearPreview();recordSubmission.current=null;setView("pending");await loadRegister("pending");setNotice("Credit observation saved for independent review. No approval or ledger posting.");
+   }
+   if(action==="REGISTER"){clearDecision();await loadRegister(nextView,position);setView(nextView);}
+   if(action==="DECIDE"&&chosen){
+    await request(observationEndpoint,{action,connectionId,observationId:chosen.id,expectedDigest:chosen.evidenceDigest,decision,reason:decisionReason.trim(),dueAt:decision==="FOLLOW_UP_REQUIRED"?dueAt:null,confirmed:true});
+    clearDecision();await loadRegister(view,register?.page??1);setNotice("Review decision recorded. Provider validation and posting remain disabled.");
+   }
+   if(action==="APPROVALS"){const body=await request(endpoint+"?"+new URLSearchParams({connectionId}));setRows(body.data);setTruncated(body.truncated===true);}
+  }catch(error){setNotice(error instanceof Error?error.message:"Credit reconciliation information unavailable. Refresh before retrying.");}
+  finally{lock.current=false;setBusy(false);}
+ }
+ const refresh=()=>void run("REGISTER",undefined,register?.page??1);
+ return <details onToggle={event=>{if(event.currentTarget.open&&!register&&!lock.current)refresh();}}><summary>QuickBooks credit reconciliation</summary>
+ <p>Inspect and document sandbox credit application evidence. Neither observations nor review decisions authorize credit approval or posting.</p>
  {notice&&<p role="status">{notice}</p>}
- {canManage&&<div><button type="button" disabled={busy} onClick={()=>void run("DISCOVER")}>Discover credit memos</button>
- {next!==null&&<button type="button" disabled={busy} onClick={()=>void run("DISCOVER",undefined,next)}>Next credit memo page</button>}
- {candidates.map(c=><div key={c.externalCreditMemoId}><p>Credit memo {c.externalCreditMemoId} · {c.transactionDate} · {money(c.currency,Math.round(c.totalAmount*100))} · Customer {c.externalCustomerId}</p><button type="button" disabled={busy} onClick={()=>void run("INSPECT",c.externalCreditMemoId)}>Inspect credit memo</button></div>)}
- {inspection&&<div><strong>Credit memo {inspection.memo.externalCreditMemoId} · Version {inspection.memo.externalVersion}</strong>
- <p>Remaining credit: {money(inspection.memo.currency,inspection.memo.remainingCredit===null?null:Math.round(inspection.memo.remainingCredit*100))}</p>
- <p>Candidate invoice: {inspection.externalInvoiceId??"Unverified"} · Local invoice: {inspection.invoice?.invoiceId??"Unverified"} · Outstanding: {money("USD",inspection.invoice?.remainingCents??null)}</p>
- {inspection.blockers.map(b=><p key={b}>{b}</p>)}
- <label>QuickBooks application payment ID <input value={application} maxLength={200} disabled={busy} onChange={e=>{setApplication(e.target.value);setEvidence(null);}}/></label>
- <button type="button" disabled={busy||!/^[0-9]{1,200}$/.test(application)} onClick={()=>void run("EVIDENCE",inspection.memo.externalCreditMemoId)}>Inspect application evidence</button>
- {evidence&&<div><strong>Application {evidence.application.externalPaymentId} · Version {evidence.application.externalVersion}</strong>
- <p>Candidate invoice: {evidence.candidateInvoiceId??"Unverified"}</p>
- {evidence.application.links.map((l,i)=><p key={i}>{l.type} {l.id} · {money(evidence.memo.currency,Math.round(l.amount*100))}</p>)}
- {evidence.blockers.map(b=><p key={b}>{b}</p>)}
- <p>Provider validation required. No approval or posting is available.</p></div>}
- <button type="button" disabled={busy} onClick={()=>{setInspection(null);setEvidence(null);setApplication("");}}>Close inspection</button></div>}</div>}
- <button type="button" disabled={busy} onClick={()=>void run("REGISTER")}>Refresh credit approval register</button>
- {truncated&&<p>Showing latest 500 approvals.</p>}
- {rows?.length===0&&<p>No credit approvals recorded.</p>}
- {rows?.map(r=><div key={r.id}><strong>Credit memo {r.externalCreditMemoId} · {r.status}</strong><p>{money(r.currency,r.amountCents)} · {r.transactionDate} · Application {r.externalApplicationId}</p></div>)}
+ {canManage&&<div>
+  <button type="button" disabled={busy} onClick={()=>void run("DISCOVER")}>Discover credit memos</button>
+  {next!==null&&<button type="button" disabled={busy} onClick={()=>void run("DISCOVER",undefined,next)}>Next credit memo page</button>}
+  {candidates.map(c=><div key={c.externalCreditMemoId}><p>Credit memo {c.externalCreditMemoId} · {c.transactionDate} · {money(c.currency,Math.round(c.totalAmount*100))}</p><button type="button" disabled={busy} onClick={()=>void run("INSPECT",c.externalCreditMemoId)}>Inspect credit memo</button></div>)}
+  <label>Credit memo ID <input value={memoId} maxLength={200} disabled={busy} onChange={e=>{setMemoId(e.target.value);setInspection(null);clearPreview();}}/></label>
+  <button type="button" disabled={busy||!idValid(memoId)} onClick={()=>void run("INSPECT")}>Inspect memo</button>
+  {inspection&&<div><p>Remaining credit: {money(inspection.memo.currency,inspection.memo.remainingCredit===null?null:Math.round(inspection.memo.remainingCredit*100))}</p><p>{inspection.blockers.map(b=>b.replaceAll("_"," ")).join(" · ")}</p></div>}
+  <label>Application payment ID <input value={application} maxLength={200} disabled={busy} onChange={e=>{setApplication(e.target.value);clearPreview();}}/></label>
+  <button type="button" disabled={busy||!idValid(memoId)||!idValid(application)} onClick={()=>void run("PREVIEW")}>Inspect application evidence</button>
+  {preview&&<div><CreditObservationFacts snapshot={preview.snapshot} onOpenInvoice={onOpenInvoice} onRefresh={refresh}/>
+   <label>Observation reason <textarea maxLength={1000} value={recordReason} disabled={busy} onChange={e=>{setRecordReason(e.target.value);setRecordConfirmed(false);}}/></label>
+   <label><input type="checkbox" checked={recordConfirmed} disabled={busy} onChange={e=>setRecordConfirmed(e.target.checked)}/> Record this inspection only; no approval or posting.</label>
+   <button type="button" disabled={busy||!recordReason.trim()||!recordConfirmed} onClick={()=>void run("RECORD")}>Record observation for review</button>
+   <button type="button" disabled={busy} onClick={clearPreview}>Close inspection</button>
+  </div>}
+ </div>}
+ <h4>Credit observation worklist</h4>
+ <label>View <select value={view} disabled={busy} onChange={e=>void run("REGISTER",undefined,1,e.target.value as typeof view)}><option value="pending">Awaiting independent review</option><option value="follow-up">Follow-up required</option><option value="all">All observations</option></select></label>
+ <button type="button" disabled={busy} onClick={refresh}>Refresh observations</button>
+ {register&&<>
+  {!register.rows.length&&<p>No observations in this view.</p>}
+  {register.rows.map(row=><details key={row.id}><summary>Credit {row.snapshot.externalCreditMemoId} · Revision {row.sequence} · {row.decision?.replaceAll("_"," ")??"AWAITING REVIEW"}{row.dueAt?" · Due "+row.dueAt:""}{row.overdue?" · Overdue":""}</summary>
+   <CreditObservationFacts snapshot={row.snapshot} onOpenInvoice={onOpenInvoice} onRefresh={refresh}/>
+   <p>Observed {new Date(row.observedAt).toLocaleString()} · {row.reason}</p>
+   {row.decisionReason&&<p>Decision: {row.decisionReason}</p>}
+   {canManage&&row.decision==="FOLLOW_UP_REQUIRED"&&<button type="button" disabled={busy} onClick={()=>void run("PREVIEW",undefined,1,view,row.snapshot)}>Inspect follow-up evidence</button>}
+   {canReview&&(row.canReview||row.canWithdraw)&&<div>
+    <button type="button" disabled={busy} onClick={()=>{clearDecision();setSelected(row.id);setDecision(row.canWithdraw?"WITHDRAWN":"");}}>{row.canWithdraw?"Withdraw observation":"Review observation"}</button>
+    {selected===row.id&&<fieldset disabled={busy}>
+     {row.canReview&&<label>Decision <select value={decision} onChange={e=>{setDecision(e.target.value as typeof decision);setDecisionConfirmed(false);}}><option value="">Select decision</option>{canManage&&<option value="ACKNOWLEDGED">Acknowledge independently re-observed evidence</option>}<option value="FOLLOW_UP_REQUIRED">Return for follow-up</option></select></label>}
+     {decision==="FOLLOW_UP_REQUIRED"&&<label>Follow-up deadline (UTC) <input type="date" value={dueAt} onChange={e=>{setDueAt(e.target.value);setDecisionConfirmed(false);}}/></label>}
+     <label>Decision reason <textarea value={decisionReason} maxLength={1000} onChange={e=>{setDecisionReason(e.target.value);setDecisionConfirmed(false);}}/></label>
+     <label><input type="checkbox" checked={decisionConfirmed} onChange={e=>setDecisionConfirmed(e.target.checked)}/> Confirm inspection-only decision.</label>
+     <button type="button" disabled={!decision||!decisionReason.trim()||!decisionConfirmed||decision==="FOLLOW_UP_REQUIRED"&&!dueAt} onClick={()=>void run("DECIDE")}>Record decision</button>
+     <button type="button" onClick={clearDecision}>Cancel</button>
+    </fieldset>}
+   </div>}
+  </details>)}
+  <p>Page {register.page}</p><button type="button" disabled={busy||register.page<=1} onClick={()=>void run("REGISTER",undefined,register.page-1)}>Previous</button><button type="button" disabled={busy||!register.hasMore} onClick={()=>void run("REGISTER",undefined,register.page+1)}>Next</button>
+ </>}
+ <details><summary>Historical credit approval register</summary><button type="button" disabled={busy} onClick={()=>void run("APPROVALS")}>Refresh historical approvals</button>
+ {truncated&&<p>Showing latest 500 approvals.</p>}{rows?.length===0&&<p>No credit approvals recorded.</p>}
+ {rows?.map(r=><div key={r.id}><strong>Credit memo {r.externalCreditMemoId} · {r.status}</strong><p>{money(r.currency,r.amountCents)} · {r.transactionDate} · Application {r.externalApplicationId}</p></div>)}</details>
  </details>;
 }
 

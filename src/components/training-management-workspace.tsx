@@ -12,7 +12,7 @@ import { TrainingRenewalForecast } from "./training-renewal-forecast";
 type Employee = { id: string; employeeNumber: string; firstName: string; lastName: string; status: "ACTIVE" | "INACTIVE" | "TERMINATED" };
 type Course = { id: string; code: string; title: string; active: boolean };
 type RenewalPolicy = { courseId: string; intervalMonths: number };
-type Assignment = { id: string; employeeId: string; courseId: string; assignedAt: string; dueAt: string | null; status: "ASSIGNED" | "COMPLETED" | "CANCELLED"; cancelReason?: string | null; publishedVersionId?: string | null };
+type Assignment = { id: string; employeeId: string; courseId: string; assignedAt: string; dueAt: string | null; status: "ASSIGNED" | "COMPLETED" | "CANCELLED"; cancelReason?: string | null; publishedVersionId?: string | null; dueDateVersion?: number };
 type LearnerCourseContent = { publicationId: string; version: number; lessons: { heading: string; content: string }[]; assessment: { passingScorePercent: number; questions: { prompt: string; choices: string[] }[] } };
 type ReviewContent = { lessons: { heading: string; content: string }[]; assessment: { passingScorePercent: number; questions: { prompt: string; choices: string[]; correctIndex: number; explanation: string }[] } };
 type CourseReview = { id: string; courseId: string; draftRevision: number; status: string; submittedAt: string; submittedByUserId?: string };
@@ -38,7 +38,7 @@ const sections = [
 const trainingActions = [
   { id: "assign", label: "Assign training" },
   { id: "complete", label: "Record completion" },
-  { id: "lifecycle", label: "Cancel or reassign" },
+  { id: "lifecycle", label: "Manage assignments" },
 ] as const;
 
 function formatDateOnly(value: string | null) {
@@ -47,6 +47,33 @@ function formatDateOnly(value: string | null) {
   const [year, month, day] = calendar.split("-").map(Number);
   if (!year || !month || !day) return calendar;
   return `${month}/${day}/${year}`;
+}
+
+function TrainingDueDateHistory({ assignmentId }: { assignmentId: string }) {
+  type Change = { id:string; version:number; previousDueAt:string|null; nextDueAt:string|null; reason:string; actorName:string; createdAt:string };
+  const [changes,setChanges] = useState<Change[] | null>(null);
+  const [open,setOpen] = useState(false);
+  const [loading,setLoading] = useState(false);
+  const [error,setError] = useState("");
+  async function toggle() {
+    if (open) { setOpen(false); return; }
+    setOpen(true);
+    if (changes || loading) return;
+    setLoading(true); setError("");
+    try {
+      const response = await fetch("/api/training/lifecycle?assignmentId="+encodeURIComponent(assignmentId));
+      const body = await response.json();
+      if (!response.ok || !Array.isArray(body.data)) throw new Error("Unavailable");
+      setChanges(body.data);
+    } catch { setError("Unable to load deadline history. Close and reopen to retry."); }
+    finally { setLoading(false); }
+  }
+  return <div>
+    <button type="button" aria-expanded={open} onClick={() => void toggle()}>{open ? "Hide due-date history" : "View due-date history"}</button>
+    {open && <div>{loading ? "Loading deadline history…" : error ? <p role="alert">{error}</p> :
+      <ul>{changes?.map(change => <li key={change.id}>{formatDateOnly(change.previousDueAt)} → {formatDateOnly(change.nextDueAt)} · {change.actorName} · {formatDateOnly(change.createdAt)}<div>{change.reason}</div></li>)}</ul>}
+    </div>}
+  </div>;
 }
 
 function localDateTimeInputValue(date: Date) {
@@ -109,7 +136,7 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
   const [assignmentQuery, setAssignmentQuery] = useState("");
   const [assignmentStatus, setAssignmentStatus] = useState("ALL");
   const [lifecycleAssignmentId, setLifecycleAssignmentId] = useState("");
-  const [lifecycleAction, setLifecycleAction] = useState<"" | "cancel" | "reassign">("");
+  const [lifecycleAction, setLifecycleAction] = useState<"" | "cancel" | "reassign" | "amend-due-date">("");
   const lifecycleHeading = useRef<HTMLHeadingElement>(null);
   const [completionQuery, setCompletionQuery] = useState("");
   const [completionEvidence, setCompletionEvidence] = useState("ALL");
@@ -669,8 +696,10 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
     }
     const assignmentId = lifecycleAssignment.id;
     const payload = action === "cancel" ? { action, assignmentId, reason }
+      : action === "amend-due-date" ? { action, assignmentId, reason, expectedVersion: lifecycleAssignment.dueDateVersion ?? 0, dueAt: String(form.get("dueAt")) || null }
       : { action, assignmentId, reason, assignedAt: String(form.get("assignedAt")), dueAt: String(form.get("dueAt")) || null };
-    await submit("/api/training/lifecycle", payload, event.currentTarget);
+    const saved = await submit("/api/training/lifecycle", payload, event.currentTarget);
+    if (saved && action === "amend-due-date") backToTrainingAssignments();
   }
 
   async function complete(event: FormEvent<HTMLFormElement>) {
@@ -770,7 +799,7 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
               </div>}{["DEMO-HIPAA", "DEMO-BBP"].includes(courseById.get(assignment.courseId)?.code ?? "") && <div className="training-assignment-preview-action"><button type="button" className="training-lesson-button" aria-expanded={previewAssignmentId === assignment.id} onClick={() => setPreviewAssignmentId(previewAssignmentId === assignment.id ? "" : assignment.id)}>{previewAssignmentId === assignment.id ? "Hide lessons" : "Open practice lessons"}</button></div>}</td>
               <td>{formatDateOnly(assignment.assignedAt)}</td><td>{formatDateOnly(assignment.dueAt)}</td>
               <td>{status}{canManage && assignment.status === "ASSIGNED" && passingIds.has(assignment.id) &&
-                <div>Passed · awaiting verification</div>}</td><td>{assignment.cancelReason ?? "—"}</td>
+                <div>Passed · awaiting verification</div>}</td><td>{assignment.cancelReason ?? "—"}{(assignment.dueDateVersion ?? 0) > 0 && <TrainingDueDateHistory key={assignment.id+":"+assignment.dueDateVersion} assignmentId={assignment.id} />}</td>
               {canManage && <td>{assignment.status === "ASSIGNED" && <>
                 <button type="button" disabled={busy}
                   aria-label={`${passingIds.has(assignment.id) ? "Verify" : "Record"} completion for ${courseLabel} assigned to ${employeeLabel}`}
@@ -778,7 +807,7 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
                 <details className="workspace-disclosure">
                   <summary>More actions</summary>
                   <button type="button" className="secondary-button" disabled={busy}
-                    onClick={() => startLifecycle(assignment)}>Cancel or reassign</button>
+                    onClick={() => startLifecycle(assignment)}>Manage assignment</button>
                 </details>
               </>}</td>}
             </tr>
@@ -932,7 +961,7 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
     })}{!visibleCompletions.length && <tr><td colSpan={5}>{completions.length ? "No completion records match the selected filters." : "No training completions have been recorded."}</td></tr>}</tbody></table></div></div>}
 
     {section === "lifecycle" && canManage && <div className="module-section-stack">
-      <div className="section-heading"><h3 ref={lifecycleHeading} tabIndex={-1}>Cancel or reassign training</h3></div>
+      <div className="section-heading"><h3 ref={lifecycleHeading} tabIndex={-1}>Manage training assignment</h3></div>
       <form onSubmit={lifecycle} className="admin-form">
         <label>Assignment<select name="assignmentId" value={lifecycleAssignment?.id ?? ""} required
           onChange={event => { setLifecycleAssignmentId(event.target.value); setLifecycleAction(""); }} disabled={busy}>
@@ -944,16 +973,21 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
         <label>Action<select name="action" value={lifecycleAction} required disabled={busy || !lifecycleAssignment}
           onChange={event => setLifecycleAction(event.target.value as typeof lifecycleAction)}>
           <option value="" disabled>Choose an action</option>
+          <option value="amend-due-date">Change due date (keep assignment)</option>
           <option value="cancel">Cancel assignment</option>
           <option value="reassign">Reassign training</option>
         </select></label>
         {lifecycleAssignment && lifecycleAction && <label>Reason<input key={lifecycleAction} name="reason" maxLength={500} disabled={busy} required /></label>}
+        {lifecycleAssignment && lifecycleAction === "amend-due-date" && <>
+          <label>New due date<input key={lifecycleAssignment.id+":"+lifecycleAssignment.dueDateVersion} name="dueAt" type="date" min={lifecycleAssignment.assignedAt.slice(0,10)} defaultValue={lifecycleAssignment.dueAt?.slice(0,10) ?? ""} disabled={busy} /></label>
+          <p>Leave blank to remove the deadline. The assigned course version, assessment attempts and assignment history remain unchanged.</p>
+        </>}
         {lifecycleAssignment && lifecycleAction === "reassign" && <>
           <label>New assigned date<input name="assignedAt" type="date" disabled={busy} required /></label>
           <label>New due date<input name="dueAt" type="date" disabled={busy} /></label>
         </>}
         <button type="submit" disabled={busy || !lifecycleAssignment || !lifecycleAction}>
-          {lifecycleAction === "cancel" ? "Cancel assignment" : lifecycleAction === "reassign" ? "Reassign training" : "Apply action"}
+          {lifecycleAction === "cancel" ? "Cancel assignment" : lifecycleAction === "reassign" ? "Reassign training" : lifecycleAction === "amend-due-date" ? "Save due date" : "Apply action"}
         </button>
       </form>
     </div>}

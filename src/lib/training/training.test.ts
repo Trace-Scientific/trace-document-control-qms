@@ -23,6 +23,8 @@ function store(): TrainingStore {
     async listAssignments() { return []; },
     async createAssignment(input) { return assignment(input); },
     async createAssignmentBatch(input) { return { id: input.submissionId, createdCount: input.employeeIds.length, skippedCount: 0, createdAssignmentIds: [], skippedEmployeeIds: [], publishedVersionId: courseId, replayed: false }; },
+    async amendDueDate(input) {return {id:assignmentId,version:input.expectedVersion+1};},
+    async listDueDateHistory() {return [];},
     async cancelAssignment(input) { return { ...assignment({ assignedAt: new Date(), dueAt: null, actorUserId: input.actorUserId }), status: "CANCELLED" as const, cancelReason: input.reason, cancelledAt: new Date(), cancelledByUserId: input.actorUserId }; },
     async reassignAssignment(input) { return assignment(input); },
     async listCompletions() { return []; },
@@ -31,6 +33,26 @@ function store(): TrainingStore {
 }
 
 describe("training service", () => {
+  it("authorizes, validates and identifies a due-date amendment before persisting", async () => {
+    let calls=0;
+    const service=new TrainingService({...store(),async amendDueDate(input){
+      calls++;
+      expect(input.actorUserId).toBe(userId);
+      expect(input.reason).toBe("Reschedule");
+      return {id:assignmentId,version:input.expectedVersion+1};
+    }});
+    const input={organizationId,assignmentId,expectedVersion:0,dueAt:null,reason:" Reschedule "};
+    expect(()=>service.amendDueDate(context("training.read"),input)).toThrow("Access denied");
+    expect(()=>service.amendDueDate(context("training.manage"),{...input,organizationId:"other"})).toThrow("Access denied");
+    expect(()=>service.amendDueDate(context("training.manage"),{...input,reason:" "})).toThrow(TrainingValidationError);
+    expect(()=>service.amendDueDate(context("training.manage"),{...input,expectedVersion:-1})).toThrow(TrainingValidationError);
+    expect(calls).toBe(0);
+    expect(await service.amendDueDate(context("training.manage"),input)).toEqual({id:assignmentId,version:1});
+    expect(calls).toBe(1);
+    expect(await service.listDueDateHistory(context("training.read"),organizationId,assignmentId)).toEqual([]);
+    expect(()=>service.listDueDateHistory(context("training.read"),"other",assignmentId)).toThrow("Access denied");
+  });
+
   it("requires training.read for listings", () => {
     const service = new TrainingService(store());
     expect(() => service.listCourses({ ...context("training.read"), grants: [] }, organizationId)).toThrow("Access denied");

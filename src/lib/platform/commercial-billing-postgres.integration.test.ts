@@ -20,6 +20,7 @@ import type { RemediationPreview } from "./quickbooks-remediation";
 import type { FinancialControls } from "./quickbooks-financial-controls";
 import { GET as readAccountingWorklist } from "@/app/api/platform/accounting/quickbooks/worklist/route";
 import type { AccountingEvent, AccountingEventCursor } from "./quickbooks-audit-events";
+import { GET as readCreditObservations, POST as mutateCreditObservations } from "@/app/api/platform/accounting/quickbooks/credit-observations/route";
 import { registerQuickBooksSandboxConnection } from "./quickbooks-credentials";
 import { saveQuickBooksTaxConfiguration } from "./quickbooks-tax-configuration";
 import { GET as readTaxRevisions, POST as recordTaxRevision } from "@/app/api/platform/accounting/quickbooks/tax-revisions/route";
@@ -1137,6 +1138,72 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const otherPage = await data<{ events: AccountingEvent[] }>(await read(other, "viewer"), 200);
     expect(otherPage.events).toMatchObject([{ entityId: other }]);
     expect(otherPage.events).toHaveLength(1);
+  });
+
+  it("preserves credit observations, separates review, and never treats acknowledgement as execution approval", async () => {
+    vi.stubEnv("QBO_SANDBOX_AUTHORIZATION_ENABLED","true");
+    vi.stubEnv("QBO_SANDBOX_REDIRECT_URI",origin+"/oauth");
+    vi.stubEnv("QBO_SANDBOX_ENCRYPTION_KEY",randomBytes(32).toString("base64"));
+    vi.stubEnv("QBO_SANDBOX_KEY_VERSION","test-v1");
+    vi.stubEnv("QBO_SANDBOX_CREDIT_IMPORT_ENABLED","false");
+    try {
+      const {customerAccountId,subscriptionId}=await customer();
+      const invoice=await service.createDraftInvoice(reviewer,{subscriptionId,periodStartsAt:month(-2),reason});
+      await service.transitionInvoice(reviewer,{invoiceId:invoice.id,expectedStatus:"DRAFT",action:"ISSUE",dueAt:new Date(Date.now()+86400000),reason});
+      const realm=BigInt("0x"+randomUUID().replaceAll("-","")).toString();
+      const now=Date.now();
+      const {id:connectionId}=await registerQuickBooksSandboxConnection(reviewer,realm,{
+        accessToken:randomUUID(),refreshToken:randomUUID(),accessExpiresAt:new Date(now+3600000),refreshExpiresAt:new Date(now+86400000),
+      });
+      await db.$executeRaw`INSERT INTO "CommercialAccountingCustomerMap" ("connectionId","customerAccountId","externalCustomerId") VALUES (${connectionId}::uuid,${customerAccountId}::uuid,'11')`;
+      await db.$executeRaw`INSERT INTO "CommercialAccountingInvoiceMap" ("connectionId","invoiceId","externalInvoiceId") VALUES (${connectionId}::uuid,${invoice.id}::uuid,'22')`;
+      let version="1";
+      const providerFetch=vi.fn<typeof fetch>().mockImplementation(async input=>{
+        const url=new URL(String(input));
+        expect(url.origin).toBe("https://sandbox-quickbooks.api.intuit.com");
+        if(url.pathname==="/v3/company/"+realm+"/creditmemo/33")return Response.json({CreditMemo:{
+          Id:"33",SyncToken:version,TxnDate:new Date(now).toISOString().slice(0,10),TotalAmt:100,Balance:0,RemainingCredit:0,
+          CustomerRef:{value:"11"},CurrencyRef:{value:"USD"},LinkedTxn:[{TxnId:"22",TxnType:"Invoice"}],Line:[],
+        }});
+        expect(url.pathname).toBe("/v3/company/"+realm+"/payment/44");
+        return Response.json({Payment:{Id:"44",SyncToken:"1",CustomerRef:{value:"11"},CurrencyRef:{value:"USD"},TotalAmt:0,UnappliedAmt:0,
+          Line:[{Amount:100,LinkedTxn:[{TxnId:"33",TxnType:"CreditMemo"}]},{Amount:100,LinkedTxn:[{TxnId:"22",TxnType:"Invoice"}]}]}});
+      });
+      vi.stubGlobal("fetch",providerFetch);
+      const path="/accounting/quickbooks/credit-observations";
+      const ids={connectionId,externalCreditMemoId:"33",externalApplicationId:"44"};
+      const request=(payload:object,actor="reviewer",requestOrigin=origin)=>mutateCreditObservations(req(path,actor,payload,"POST",requestOrigin));
+      const list=(view:string)=>readCreditObservations(req(path+"?connectionId="+connectionId+"&view="+view,"viewer",undefined,"GET"));
+      const preview=async()=>data<{evidenceDigest:string;snapshot:object}>(await request({...ids,action:"PREVIEW"}),200);
+      const first=await preview();
+      expect(first.snapshot).toMatchObject({providerValidationRequired:true,preparationEligible:false,executionEnabled:false,local:{invoiceId:invoice.id,customerMatches:true},blockers:expect.arrayContaining(["PROVIDER_APPLICATION_VALIDATION_REQUIRED"])});
+      const record={...ids,action:"RECORD",submissionId:randomUUID(),expectedDigest:first.evidenceDigest,reason,confirmed:true};
+      expect((await request(record,"viewer")).status).toBe(403);
+      expect((await request(record,"reviewer","https://other.example.invalid")).status).toBe(403);
+      const saved=await data<{id:string}>(await request(record),201);
+      const calls=providerFetch.mock.calls.length;
+      expect(await data(await request(record),200)).toMatchObject({id:saved.id,replayed:true});
+      expect(providerFetch.mock.calls.length).toBe(calls);
+      expect((await request({...record,submissionId:randomUUID()})).status).toBe(409);
+      const decision={action:"DECIDE",connectionId,observationId:saved.id,expectedDigest:first.evidenceDigest,decision:"ACKNOWLEDGED",dueAt:null,reason,confirmed:true};
+      expect((await request(decision)).status).toBe(409);
+      version="2";
+      expect((await request(decision,"proposer")).status).toBe(409);
+      const followUp={...decision,decision:"FOLLOW_UP_REQUIRED",dueAt:"2099-01-01"};
+      expect((await request(followUp,"proposer")).status).toBe(201);
+      expect(await data(await list("follow-up"),200)).toMatchObject({rows:[{id:saved.id,decision:"FOLLOW_UP_REQUIRED"}],executionEnabled:false});
+      const second=await preview();
+      const revised=await data<{id:string}>(await request({...record,submissionId:randomUUID(),expectedDigest:second.evidenceDigest}),201);
+      const acknowledge={...decision,observationId:revised.id,expectedDigest:second.evidenceDigest};
+      expect((await request(acknowledge,"proposer")).status).toBe(201);
+      version="3";
+      expect((await request(acknowledge,"proposer")).status).toBe(200);
+      expect(await data(await list("all"),200)).toMatchObject({rows:[{id:revised.id,sequence:2,decision:"ACKNOWLEDGED"},{id:saved.id,sequence:1,decision:"FOLLOW_UP_REQUIRED"}],executionEnabled:false});
+      expect(await data(await list("follow-up"),200)).toMatchObject({rows:[]});
+      const [ledger]=await db.$queryRaw<{count:number}[]>`SELECT count(*)::int AS count FROM "CommercialInvoiceCredit" WHERE "invoiceId"=${invoice.id}::uuid`;
+      expect(ledger.count).toBe(0);
+      await expect(db.$executeRaw`DELETE FROM "CommercialAccountingCreditObservationDecision" WHERE "observationId"=${saved.id}::uuid`).rejects.toThrow();
+    } finally {vi.unstubAllGlobals();vi.unstubAllEnvs();}
   });
 
   it("withdraws only unposted sandbox payment approvals and requires a new verified snapshot", async () => {
