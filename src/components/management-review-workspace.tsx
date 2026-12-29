@@ -1,6 +1,8 @@
 "use client";
 
 import Link from "next/link";
+import { QualitySourceFollowUpControl } from "./quality-source-follow-up";
+import { linkedFollowUpAllowsCompletion } from "@/lib/quality/source-follow-up";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { GovernedEvidenceFilePicker } from "@/components/governed-evidence-file-picker";
 import { requirementSourceUrl } from "@/lib/audits/requirement-source-types";
@@ -224,7 +226,7 @@ export function ManagementReviewWorkspace({ initialReviewId, initialInputId, ini
           setAssignedActionOpen("");
         }}>Back to my review follow-ups</button>}
         {showAssignedActions && !loading && reviewId && !selected && <p role="status">The selected review is unavailable.</p>}
-        {selected && <ReviewRecord key={selected.id} reviewId={selected.id} revision={loaded}
+        {selected && <ReviewRecord key={selected.id} reviewId={selected.id} revision={loaded} onFollowUpChanged={()=>setRevision(v=>v+1)}
           owners={worklist.owners} canManage={worklist.canManage} snapshotSources={worklist.snapshotSources} workspaceLocked={locked}
           followUpFilter={followUpFilter} onFollowUpFilterChange={setFollowUpFilter}
           section={section} onSectionChange={setSection} linkedInputId={linkedInputId} linkedActionId={linkedActionId}
@@ -248,12 +250,12 @@ export function ManagementReviewWorkspace({ initialReviewId, initialInputId, ini
 }
 
 function ReviewRecord({ reviewId, revision, owners, canManage, snapshotSources, workspaceLocked, followUpFilter, onFollowUpFilterChange,
-  section, onSectionChange, linkedInputId, linkedActionId, onInputOpened, onActionOpened, save }: {
+  section, onSectionChange, linkedInputId, linkedActionId, onInputOpened, onActionOpened, save,onFollowUpChanged }: {
   reviewId: string; revision: number; owners: Owner[]; canManage: boolean;
   snapshotSources: ReviewSnapshotSource[]; workspaceLocked: boolean;
   followUpFilter: FollowUpFilter; onFollowUpFilterChange: (filter: FollowUpFilter) => void;
   section: ReviewSection; onSectionChange: (section: ReviewSection) => void;
-  linkedInputId?: string; linkedActionId?: string; onInputOpened: () => void; onActionOpened: () => void; save: Save;
+  linkedInputId?: string; linkedActionId?: string; onInputOpened: () => void; onActionOpened: () => void; save: Save; onFollowUpChanged:()=>void;
 }) {
   const [review, setReview] = useState<ReviewDetail | null>(null);
   const [loadedRevision, setLoadedRevision] = useState(-1);
@@ -382,13 +384,13 @@ function ReviewRecord({ reviewId, revision, owners, canManage, snapshotSources, 
             ? `Showing ${visibleActionCount} of ${openActions.length} open actions`
             : "No open actions match these filters."}</p>
           <ul>{followUps.map(({ action, visible }) =>
-            <FollowUpAction key={action.id} action={action} hidden={!visible} canManage={canManage} locked={locked} save={save} reviewId={review.id} owners={owners} canRevise={review.status === "IN_PROGRESS" || review.status === "COMPLETED"} />,
+            <FollowUpAction key={action.id} action={action} hidden={!visible} canManage={canManage} locked={locked} save={save} reviewId={review.id} owners={owners} canRevise={review.status === "IN_PROGRESS" || review.status === "COMPLETED"} canLinkFollowUp={Boolean(review.canLinkQualityFollowUp)&&(review.status==="IN_PROGRESS"||review.status==="COMPLETED")} onFollowUpChanged={onFollowUpChanged} />,
           )}</ul>
         </> : <p>No open follow-up actions.</p>}
         {closedActions.length > 0 && <details className="workspace-disclosure">
           <summary>Completed and cancelled actions ({closedActions.length})</summary>
           <div className="workspace-disclosure-content"><ul>{closedActions.map(action =>
-            <FollowUpAction key={action.id} action={action} canManage={canManage} locked={locked} save={save} reviewId={review.id} owners={owners} canRevise={false} />,
+            <FollowUpAction key={action.id} action={action} canManage={canManage} locked={locked} save={save} reviewId={review.id} owners={owners} canRevise={false} canLinkFollowUp={false} onFollowUpChanged={onFollowUpChanged} />,
           )}</ul></div>
         </details>}
       </section>
@@ -501,11 +503,11 @@ function RecordedReviewInputs({ review, linkedInputId, onInputOpened }: {
 
 const actionTransitionLabels = { IN_PROGRESS: "Start action", COMPLETED: "Complete action", CANCELLED: "Cancel action" };
 
-function FollowUpAction({ action, hidden, canManage, locked, save, reviewId, owners, canRevise }: {
+function FollowUpAction({ action, hidden, canManage, locked, save, reviewId, owners, canRevise,canLinkFollowUp,onFollowUpChanged }: {
   action: ReviewDetail["actions"][number]; hidden?: boolean; canManage: boolean; locked: boolean; save: Save;
-  reviewId: string; owners: Owner[]; canRevise: boolean;
+  reviewId: string; owners: Owner[]; canRevise: boolean; canLinkFollowUp:boolean;onFollowUpChanged:()=>void;
 }) {
-  const transitions = availableReviewActionTransitions(action.status);
+  const transitions = availableReviewActionTransitions(action.status).filter(status=>status!=="COMPLETED"||linkedFollowUpAllowsCompletion(action.qualityFollowUp));
   const currentDue = action.dueAt ? new Date(action.dueAt) : null;
   const localDue = currentDue ? new Date(currentDue.getTime() - currentDue.getTimezoneOffset() * 60000).toISOString().slice(0, 23) : "";
   return <li id={`review-action-${action.id}`} tabIndex={-1} hidden={hidden}>
@@ -514,6 +516,7 @@ function FollowUpAction({ action, hidden, canManage, locked, save, reviewId, own
       {action.dueAt && <> · Due <time dateTime={action.dueAt}>{displayTime(action.dueAt)}</time></>}
       {action.overdue && <> · <strong>Overdue</strong></>}
     </p>
+    <QualitySourceFollowUpControl source="MANAGEMENT_REVIEW_ACTION" sourceId={action.id} followUp={action.qualityFollowUp} canLink={canLinkFollowUp&&["OPEN","IN_PROGRESS"].includes(action.status)} locked={locked} onChanged={onFollowUpChanged}/>
     {canManage && transitions.length > 0 && <details className="workspace-disclosure">
       <summary>Update action</summary>
       <div className="workspace-disclosure-content">

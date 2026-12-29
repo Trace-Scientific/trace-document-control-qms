@@ -1,0 +1,67 @@
+import { describe,expect,it,vi } from "vitest";
+import type { AuthorizationContext } from "../security/authorization";
+import { canLinkQualityFollowUp,canReadQualityFollowUp,linkedFollowUpAllowsCompletion,QualityFollowUpService,sourceFollowUpUrl,type QualityFollowUpStore,type QualitySourceFollowUp } from "./source-follow-up";
+import { canRecordRiskAssessment,riskAssessmentInput,riskSeverity,RiskRegisterService,type RiskRegisterStore } from "./risk-register";
+
+const org="tenant",actor="actor";
+const context=(...permissions:string[]):AuthorizationContext=>({organizationId:org,userId:actor,userState:"ACTIVE",
+  grants:permissions.map(permission=>({permission,scopeType:"ORGANIZATION",scopeId:null}))});
+const quality=context("quality_event.read","quality_event.manage");
+const both=context("quality_event.read","quality_event.manage","audit.read","audit.manage");
+const followUp:QualitySourceFollowUp={eventId:"event",eventNumber:"QE-1",status:"OPEN",severity:"HIGH",totalActions:1,openActions:1,awaitingEffectiveness:0,signedClosed:false};
+describe("shared quality follow-up",()=>{
+  it("requires both source and quality read and manage grants for linking",()=>{
+    expect(canReadQualityFollowUp(quality,"AUDIT_FINDING")).toBe(false);
+    expect(canReadQualityFollowUp(context("audit.read","quality_event.read"),"AUDIT_FINDING")).toBe(true);
+    expect(canLinkQualityFollowUp(context("audit.read","quality_event.read","audit.manage"),"AUDIT_FINDING")).toBe(false);
+    expect(canLinkQualityFollowUp(both,"AUDIT_FINDING")).toBe(true);
+    expect(canLinkQualityFollowUp(quality,"RISK_RECORD")).toBe(true);
+    expect(canLinkQualityFollowUp(both,"MANAGEMENT_REVIEW_ACTION")).toBe(false);
+    expect(canLinkQualityFollowUp({...both,grants:both.grants.map(g=>({...g,scopeType:"SITE",scopeId:"site"}))},"AUDIT_FINDING")).toBe(false);
+  });
+  it("uses session scope and normalizes source key and reason; rejects missing grants and blank reasons",async()=>{
+    const store:QualityFollowUpStore={options:vi.fn(async()=>null),link:vi.fn(async()=>({followUp,created:false,linked:true}))};
+    const service=new QualityFollowUpService(store);
+    expect(()=>service.options(quality,"AUDIT_FINDING","ABC")).toThrow("Access denied");
+    await service.options(both,"AUDIT_FINDING","ABC","  QE ");
+    expect(store.options).toHaveBeenCalledWith(org,"AUDIT_FINDING","abc",true,"QE");
+    const command={source:"AUDIT_FINDING",sourceId:"ABC",operation:"REUSE",eventId:"DEF",reason:"  Same root cause  "} as const;
+    expect(()=>service.link(quality,command)).toThrow("Access denied");
+    expect(()=>service.link(both,{...command,reason:" "})).toThrow("reason");
+    await service.link(both,command);
+    expect(store.link).toHaveBeenCalledWith(org,actor,{...command,sourceId:"abc",eventId:"def",reason:"Same root cause"});
+  });
+  it("uses signed closure rather than a closed label alone",()=>{
+    expect(linkedFollowUpAllowsCompletion(null)).toBe(true);
+    expect(linkedFollowUpAllowsCompletion({...followUp,status:"CLOSED"})).toBe(false);
+    expect(linkedFollowUpAllowsCompletion({...followUp,status:"CLOSED",signedClosed:true})).toBe(true);
+    expect(sourceFollowUpUrl("a/b")).toBe("/?qualityEvent=a%2Fb#operational-workspaces");
+  });
+});
+describe("versioned risk register",()=>{
+  const assessment={disposition:"OPEN",likelihood:4,impact:4,controls:"  Current controls ",rationale:" Rationale ",ownerUserId:"owner",reviewDueAt:"2027-01-05"} as const;
+  it("validates scoring, calendar dates and explicit rationale",()=>{
+    expect([1,4,5,9,10,16,17,25].map(riskSeverity)).toEqual(["LOW","LOW","MEDIUM","MEDIUM","HIGH","HIGH","CRITICAL","CRITICAL"]);
+    expect(riskAssessmentInput(assessment)).toMatchObject({controls:"Current controls",rationale:"Rationale"});
+    for(const patch of [{likelihood:0},{impact:6},{likelihood:1.5},{reviewDueAt:"2027-02-30"},{rationale:" "},{controls:" "}]){
+      expect(()=>riskAssessmentInput({...assessment,...patch})).toThrow("valid assessment");
+    }
+    expect(canRecordRiskAssessment("OPEN","ACCEPTED",followUp)).toBe(false);
+    expect(canRecordRiskAssessment("MITIGATING","MONITORING",followUp)).toBe(true);
+    expect(canRecordRiskAssessment("MONITORING","RETIRED",{...followUp,status:"CLOSED",signedClosed:true})).toBe(true);
+    expect(canRecordRiskAssessment("RETIRED","OPEN",null)).toBe(false);
+  });
+  it("uses session-derived organization and actor and enforces permissions and revision bounds", async()=>{
+    const store:RiskRegisterStore={list:vi.fn(async()=>({risks:[],owners:[],canManage:false})),detail:vi.fn(async()=>null),
+      create:vi.fn(async()=>({id:"risk",revision:1})),revise:vi.fn(async()=>({id:"risk",revision:2}))};
+    const service=new RiskRegisterService(store),reader=context("quality_event.read");
+    const create={...assessment,riskNumber:" R-1 ",title:" Test ",process:" Lab ",description:"Risk"};
+    expect(()=>service.create(reader,create)).toThrow("Access denied");
+    await service.list(reader);expect(store.list).toHaveBeenCalledWith(org,false);
+    await service.create(quality,create);
+    expect(store.create).toHaveBeenCalledWith(org,actor,expect.objectContaining({riskNumber:"R-1",title:"Test",controls:"Current controls"}));
+    expect(()=>service.revise(quality,{...assessment,riskId:"risk",expectedRevision:0})).toThrow("revision");
+    await service.revise(quality,{...assessment,riskId:"risk",expectedRevision:1});
+    expect(store.revise).toHaveBeenCalledWith(org,actor,expect.objectContaining({riskId:"risk",expectedRevision:1}));
+  });
+});

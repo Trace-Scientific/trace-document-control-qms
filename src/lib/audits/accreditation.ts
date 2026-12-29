@@ -2,6 +2,8 @@ import { Prisma } from "@prisma/client";
 import { db } from "../db";
 import type { AuthorizationContext } from "../security/authorization";
 import { requireAuthorization } from "../security/authorization";
+import { assertLinkedQualityClosed } from "../quality/source-follow-up-store";
+import { QualityFollowUpError } from "../quality/source-follow-up";
 import { QmsNotificationRouter } from "../notifications/qms-router";
 
 import { allowedAuditTransitions, allowedFindingTransitions, type AuditStatus, type FindingStatus } from "./accreditation-workspace";
@@ -99,6 +101,10 @@ export class AuditAccreditationService {
       const current=(await tx.$queryRaw<Array<{status:FindingStatus}>>(Prisma.sql`SELECT status FROM "AuditFinding" WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.auditFindingId}::uuid FOR UPDATE`))[0];
       if(!current)throw new AuditAccreditationError("Audit finding not found");
       if (!allowedFindingTransitions(current.status).includes(input.toStatus)) throw new AuditAccreditationError("That status change is unavailable for this finding.");
+      if(input.toStatus==="CLOSED"){
+        try{await assertLinkedQualityClosed(tx,input.organizationId,"AUDIT_FINDING",input.auditFindingId);}
+        catch(error){if(error instanceof QualityFollowUpError)throw new AuditAccreditationError(error.message);throw error;}
+      }
       const closed=input.toStatus==="CLOSED"?Prisma.sql`,"closedAt"=CURRENT_TIMESTAMP`:Prisma.empty;
       await tx.$executeRaw(Prisma.sql`UPDATE "AuditFinding" SET status=${input.toStatus}::"AuditFindingStatus" ${closed} WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.auditFindingId}::uuid`);
       await tx.$executeRaw(Prisma.sql`INSERT INTO "AuditFindingStatusChange" ("organizationId","auditFindingId","fromStatus","toStatus",reason,"actorUserId") VALUES (${input.organizationId}::uuid,${input.auditFindingId}::uuid,${current.status}::"AuditFindingStatus",${input.toStatus}::"AuditFindingStatus",${reason},${context.userId}::uuid)`);

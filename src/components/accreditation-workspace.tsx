@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { QualitySourceFollowUpControl } from "./quality-source-follow-up";
+import { linkedFollowUpAllowsCompletion } from "@/lib/quality/source-follow-up";
 import { EvidenceDownloadButton } from "@/components/evidence-download-button";
 import { RequirementSourceRecords } from "@/components/requirement-source-records";
 import { GovernedEvidenceFilePicker } from "@/components/governed-evidence-file-picker";
@@ -225,7 +227,7 @@ export function AccreditationWorkspace({ initialAuditId }: { initialAuditId?: st
           </label>}
         </> : <p>No audits have been scheduled.</p>}
         {!work.loading && auditId && !selectedAudit && <p role="status">The selected audit is unavailable.</p>}
-        {selectedAudit && <AuditDetails key={selectedAudit.id} auditId={selectedAudit.id} revision={revision}
+        {selectedAudit && <AuditDetails key={selectedAudit.id} auditId={selectedAudit.id} revision={revision} onFollowUpChanged={()=>setRevision(v=>v+1)}
           locked={locked} canManage={permissions.auditManage}
           openRequirement={permissions.programRead ? (targetProgramId, jump) => {
             setProgramId(targetProgramId);
@@ -498,8 +500,8 @@ function MappedEvidence({ requirementId, evidence }: {
   </>;
 }
 
-function AuditDetails({ auditId, revision, locked, canManage, openRequirement, save }: {
-  auditId: string; revision: number; locked: boolean; canManage: boolean; save: Save;
+function AuditDetails({ auditId, revision, locked, canManage, openRequirement, save,onFollowUpChanged }: {
+  auditId: string; revision: number; locked: boolean; canManage: boolean; save: Save; onFollowUpChanged:()=>void;
   openRequirement?: (programId: string, jump: FindingJump) => void;
 }) {
   const [view, setView] = useState<"overview" | "findings">("overview");
@@ -591,14 +593,14 @@ function AuditDetails({ auditId, revision, locked, canManage, openRequirement, s
           : "No open findings match these filters."}</p>
         <ul>{findings.map(({ finding, visible }) => (
           <AuditFinding key={finding.id} finding={finding} hidden={!visible} canManage={canManage}
-            locked={disabled} viewRequirement={viewRequirement} save={save} />
+            locked={disabled} viewRequirement={viewRequirement} save={save} canLinkFollowUp={Boolean(audit.canLinkQualityFollowUp)&&audit.status==="IN_PROGRESS"} onFollowUpChanged={onFollowUpChanged} />
         ))}</ul>
       </> : <p>{closedFindings.length > 0 ? "No open findings." : "No findings have been recorded."}</p>}
       {closedFindings.length > 0 && <details className="workspace-disclosure">
         <summary>Closed findings ({closedFindings.length})</summary>
         <div className="workspace-disclosure-content"><ul>{closedFindings.map(finding => (
           <AuditFinding key={finding.id} finding={finding} canManage={canManage} locked={disabled}
-            viewRequirement={viewRequirement} save={save} />
+            viewRequirement={viewRequirement} save={save} canLinkFollowUp={false} onFollowUpChanged={onFollowUpChanged} />
         ))}</ul></div>
       </details>}
     </div>
@@ -607,11 +609,11 @@ function AuditDetails({ auditId, revision, locked, canManage, openRequirement, s
 
 const findingTransitionLabels = { OPEN: "Return to open", UNDER_REVIEW: "Begin finding review", CLOSED: "Close finding" };
 
-function AuditFinding({ finding, hidden, canManage, locked, viewRequirement, save }: {
-  finding: AuditRecord["findings"][number]; hidden?: boolean; canManage: boolean; locked: boolean; save: Save;
+function AuditFinding({ finding, hidden, canManage, locked, viewRequirement, save,canLinkFollowUp,onFollowUpChanged }: {
+  finding: AuditRecord["findings"][number]; hidden?: boolean; canManage: boolean; locked: boolean; save: Save; canLinkFollowUp:boolean;onFollowUpChanged:()=>void;
   viewRequirement?: (jump: FindingJump) => void;
 }) {
-  const transitions = allowedFindingTransitions(finding.status);
+  const transitions = allowedFindingTransitions(finding.status).filter(status=>status!=="CLOSED"||linkedFollowUpAllowsCompletion(finding.qualityFollowUp));
   const requirementId = finding.requirementId;
   return <li id={`audit-finding-${finding.id}`} tabIndex={-1} hidden={hidden}>
     <strong>{finding.findingNumber} · {severities[finding.severity]} · {statuses[finding.status]}</strong>
@@ -620,6 +622,7 @@ function AuditFinding({ finding, hidden, canManage, locked, viewRequirement, sav
         onClick={() => viewRequirement({ requirementId, findingId: finding.id })}>Open requirement {finding.requirementCode}</button>
       : <>Requirement {finding.requirementCode}</>}</p>}
     <p>{finding.description}</p>
+    <QualitySourceFollowUpControl source="AUDIT_FINDING" sourceId={finding.id} followUp={finding.qualityFollowUp} canLink={canLinkFollowUp&&finding.status!=="CLOSED"} locked={locked} onChanged={onFollowUpChanged}/>
     {canManage && transitions.length > 0 && <details className="workspace-disclosure">
       <summary>Update finding status</summary>
       <div className="workspace-disclosure-content">

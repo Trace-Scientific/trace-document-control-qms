@@ -1,3 +1,4 @@
+import { RiskRegisterWorkspace } from "@/components/risk-register-workspace";
 import { AccreditationWorkspace } from "@/components/accreditation-workspace";
 import { ManagementReviewWorkspace } from "@/components/management-review-workspace";
 import { EquipmentOperationsWorkspace } from "@/components/equipment-operations-workspace";
@@ -36,7 +37,7 @@ import { canOpenClientBilling } from "@/lib/billing/client-authorization";
 
 export const dynamic = "force-dynamic";
 
-export default async function HomePage({ searchParams }: { searchParams: Promise<Partial<Record<"administration" | "qualityEvent" | "capaWork" | "managementReview" | "managementReviewInput" | "managementReviewAction" | "reviewFollowUps" | "audit" | "validationProject" | "ptEvent", string | string[]>>> }) {
+export default async function HomePage({ searchParams }: { searchParams: Promise<Partial<Record<"administration" | "qualityEvent" | "riskRecord" | "capaWork" | "managementReview" | "managementReviewInput" | "managementReviewAction" | "reviewFollowUps" | "audit" | "validationProject" | "ptEvent", string | string[]>>> }) {
   const token = (await cookies()).get("qms_session")?.value;
   if (!token) redirect("/login");
   const session = await db.session.findUnique({
@@ -165,6 +166,8 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   const initialAdministration = workspaceGrants.some(grant=>grant.key==="administration.manage") &&
     (destination.administration==="organization"||destination.administration==="access") ? destination.administration : undefined;
   const linkedEvent = linkedId(destination.qualityEvent);
+  const canReadRisk = visibility.qualityEventManagement && workspaceGrants.some(grant=>grant.key==="quality_event.read");
+  const linkedRisk = canReadRisk ? linkedId(destination.riskRecord) : undefined;
   const canOpenMyCapa = visibility.qualityEventManagement && workspaceGrants.some(grant => grant.key === "quality_event.read");
   const showMyCapa = canOpenMyCapa && !linkedEvent && destination.capaWork === "mine";
   const linkedReview = canReadManagementReviews ? linkedId(destination.managementReview) : undefined;
@@ -190,14 +193,14 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   ) : null;
 
   const initialSection = (linkedEvent || showMyCapa) && quality ? "quality-events" : openManagementReviews ? "management-review"
-    : linkedAudit ? "audits-accreditation" : linkedPt ? "proficiency-testing" : linkedValidation ? "validation-projects" : undefined;
+    : linkedRisk ? "risk-management" : linkedAudit ? "audits-accreditation" : linkedPt ? "proficiency-testing" : linkedValidation ? "validation-projects" : undefined;
   const initialModule = initialSection === "proficiency-testing" || initialSection === "validation-projects"
     ? "laboratory" : initialSection ? "quality" : undefined;
 
   const operationalWorkspaces = (
     <QmsModuleShell
       key={[initialSection, linkedEvent, showMyCapa, linkedReview, linkedReviewInput, linkedReviewAction, showAssignedReviewActions,
-        linkedAudit, linkedPt, linkedValidation].join(":")}
+        linkedAudit, linkedRisk, linkedPt, linkedValidation].join(":")}
       initialModule={initialModule} initialSection={initialSection}
       modules={[
         {
@@ -272,9 +275,10 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
         {
           id: "quality",
           label: "Quality",
-          description: "Quality events, management reviews, audits, and accreditation evidence.",
+          description: "Quality events, risk management, management reviews, audits, and accreditation evidence.",
           sections: [
             { id: "quality-events", label: "Quality events", description: "Quality-event management and trending.", content: quality },
+            { id:"risk-management",label:"Risk management",description:"Risk assessments, controls, review dates and linked CAPA.",content:canReadRisk?<RiskRegisterWorkspace today={today} initialRiskId={linkedRisk}/>:null },
             {
               id: "management-review",
               label: "Management review",

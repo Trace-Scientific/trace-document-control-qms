@@ -1,4 +1,7 @@
 import { db } from "../db";
+import { Prisma } from "@prisma/client";
+import { canReadQualityFollowUp,canLinkQualityFollowUp } from "../quality/source-follow-up";
+import { qualitySourceFollowUpJson } from "../quality/source-follow-up-store";
 import { evaluateAuthorization, requireAuthorization, type AuthorizationContext } from "../security/authorization";
 import type { AccreditationProgram, AuditRecord, AuditSummary, Requirement } from "./accreditation-workspace";
 
@@ -45,9 +48,11 @@ export async function getAuditRecord(context: AuthorizationContext, auditId: str
   const { organizationId } = context;
   requireAuthorization(context, { organizationId, permission: "audit.read" });
   const { programRead } = accreditationPermissions(context);
+  const canReadFollowUp=canReadQualityFollowUp(context,"AUDIT_FINDING");
+  const canLinkFollowUp=canLinkQualityFollowUp(context,"AUDIT_FINDING");
   const [audit] = await db.$queryRaw<AuditRecord[]>`
     SELECT a.id, a."auditNumber", a.title, a.status, a.scope, a."scheduledStartAt", p.name AS "programName",
-      p.id AS "programId",
+      p.id AS "programId", ${canLinkFollowUp} AS "canLinkQualityFollowUp",
       COALESCE((
         SELECT json_agg(json_build_object('id', r.id, 'requirementCode', r."requirementCode", 'title', r.title)
           ORDER BY r."requirementCode", r.id)
@@ -56,7 +61,7 @@ export async function getAuditRecord(context: AuthorizationContext, auditId: str
       ), '[]'::json) AS requirements,
       COALESCE((
         SELECT json_agg(json_build_object('id', f.id, 'findingNumber', f."findingNumber", 'description', f.description,
-          'severity', f.severity, 'status', f.status, 'requirementCode', r."requirementCode", 'requirementId', r.id, 'history', COALESCE((
+          'severity', f.severity, 'status', f.status, 'qualityFollowUp', ${qualitySourceFollowUpJson("AUDIT_FINDING",Prisma.sql`f`,canReadFollowUp)}, 'requirementCode', r."requirementCode", 'requirementId', r.id, 'history', COALESCE((
             SELECT json_agg(json_build_object('id', h.id, 'status', h."toStatus", 'reason', h.reason,
               'recordedAt', h."createdAt") ORDER BY h."createdAt" DESC, h.id DESC)
             FROM "AuditFindingStatusChange" h WHERE h."organizationId" = f."organizationId" AND h."auditFindingId" = f.id

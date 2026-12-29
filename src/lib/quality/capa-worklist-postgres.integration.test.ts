@@ -1,3 +1,7 @@
+import { RiskRegisterService } from "./risk-register";
+import { PrismaRiskRegisterStore } from "./risk-register-store";
+import { QualityFollowUpService } from "./source-follow-up";
+import { PrismaQualityFollowUpStore } from "./source-follow-up-store";
 import { linkRequirementSource, listRequirementSourceLinks, searchRequirementSources } from "../audits/requirement-source-links";
 import { exportAccreditationInspectionPacket } from "../audits/accreditation-inspection-packet";
 import { LaboratoryTestMethodService } from "../laboratory/test-methods";
@@ -88,6 +92,77 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
               'Synthetic effectiveness evidence', ${ownerId}::uuid, ${checkedAt})
     `;
   }
+
+  it("shares one quality event and one CAPA across risk, audit and review, preserves assessment history and gates completion on signed closure",async()=>{
+    const tenant=await createTenant(),foreign=await createTenant(),{organizationId,ownerId}=tenant;
+    const scope={scopeType:"ORGANIZATION",scopeId:null} as const;
+    const context:AuthorizationContext={organizationId,userId:ownerId,userState:"ACTIVE",grants:[
+      "quality_event.read","quality_event.manage","audit.read","audit.manage","management_review.read","management_review.manage",
+    ].map(permission=>({...scope,permission}))};
+    const other={...context,organizationId:foreign.organizationId,userId:foreign.ownerId};
+    const risks=new RiskRegisterService(new PrismaRiskRegisterStore()),follow=new QualityFollowUpService(new PrismaQualityFollowUpStore());
+    const audits=new AuditAccreditationService(),reviews=new ManagementReviewService();
+    const assessment={likelihood:4,impact:4,controls:"Synthetic controls",rationale:"Synthetic assessment",ownerUserId:ownerId,reviewDueAt:"2027-01-05"};
+    const risk=await risks.create(context,{...assessment,riskNumber:"R-1",title:"Sample handling",process:"Laboratory",description:"Synthetic risk"});
+    await expect(risks.detail(context,risk.id)).resolves.toMatchObject({assessment:{score:16,revision:1,disposition:"OPEN"},history:[{revision:1}]});
+    await expect(risks.detail(other,risk.id)).resolves.toBeNull();
+    await expect(risks.create(context,{...assessment,riskNumber:"R-1",title:"Duplicate",process:"Lab",description:"Duplicate"})).rejects.toThrow("already in use");
+    await expect(db.$executeRaw`UPDATE "RiskAssessment" SET likelihood=1 WHERE "riskId"=${risk.id}::uuid`).rejects.toThrow("append-only");
+    const attempts=await Promise.all([1,2].map(()=>follow.link(context,{source:"RISK_RECORD",sourceId:risk.id,operation:"CREATE",reason:"Investigate shared cause"})));
+    expect(attempts.map(a=>a.created).sort()).toEqual([false,true]);
+    const eventId=attempts[0].followUp.eventId,eventNumber=attempts[0].followUp.eventNumber;
+    expect(attempts[1].followUp.eventId).toBe(eventId);
+    await expect(follow.options(other,"RISK_RECORD",risk.id)).resolves.toBeNull();
+    const audit=await audits.createAudit(context,{organizationId,auditNumber:"AUD-LINK",title:"Synthetic audit",scope:"Synthetic scope"});
+    await audits.transitionAudit(context,{organizationId,auditId:audit.id,toStatus:"IN_PROGRESS",reason:"Begin audit"});
+    const finding=await audits.addFinding(context,{organizationId,auditId:audit.id,findingNumber:"F-LINK",severity:"MAJOR",description:"Shared issue"});
+    const foreignEvent=await createEvent(foreign,"QE-FOREIGN");
+    await expect(follow.link(context,{source:"AUDIT_FINDING",sourceId:finding.id,operation:"REUSE",eventId:foreignEvent,reason:"Invalid foreign event"})).rejects.toThrow("available quality event");
+    await expect(follow.link(context,{source:"AUDIT_FINDING",sourceId:finding.id,operation:"REUSE",eventId,reason:"Same root cause"})).resolves.toMatchObject({created:false,linked:true,followUp:{eventId}});
+    const review=await reviews.createReview(context,{organizationId,reviewNumber:"MR-LINK",title:"Synthetic review"});
+    await reviews.transitionReview(context,{organizationId,managementReviewId:review.id,toStatus:"IN_PROGRESS",reason:"Begin review"});
+    const action=await reviews.addAction(context,{organizationId,managementReviewId:review.id,ownerUserId:ownerId,description:"Shared corrective action"});
+    await expect(follow.link(context,{source:"MANAGEMENT_REVIEW_ACTION",sourceId:action.id,operation:"REUSE",eventId,reason:"Same root cause"})).resolves.toMatchObject({created:false,linked:true,followUp:{eventId}});
+    const [counts]=await db.$queryRaw<{events:number;links:number}[]>`SELECT
+      (SELECT count(*)::int FROM "QualityEvent" WHERE "organizationId"=${organizationId}::uuid) AS events,
+      (SELECT count(*)::int FROM "QualityEventSystemTrigger" WHERE "organizationId"=${organizationId}::uuid AND "eventId"=${eventId}::uuid) AS links`;
+    expect(counts).toEqual({events:1,links:3});
+    await audits.transitionFinding(context,{organizationId,auditFindingId:finding.id,toStatus:"UNDER_REVIEW",reason:"Begin finding review"});
+    const closeFinding={organizationId,auditFindingId:finding.id,toStatus:"CLOSED" as const,reason:"Verified evidence"};
+    const completeAction={organizationId,managementReviewActionId:action.id,toStatus:"COMPLETED" as const,reason:"Verified evidence"};
+    const accept={...assessment,riskId:risk.id,expectedRevision:1,disposition:"ACCEPTED" as const};
+    await expect(audits.transitionFinding(context,closeFinding)).rejects.toThrow("signed closure");
+    await expect(reviews.transitionAction(context,completeAction)).rejects.toThrow("signed closure");
+    await expect(risks.revise(context,accept)).rejects.toThrow("signed closure");
+    const events=new PrismaQualityEventStore(),capa=new PrismaQualityCapaStore(),investigations=new PrismaQualityInvestigationStore();
+    const lifecycle={organizationId,eventId,actorUserId:ownerId,reason:"Synthetic review"};
+    await events.updateLifecycle({...lifecycle,status:"INVESTIGATING",expectedLifecycleRevision:0});
+    await investigations.create({organizationId,eventId,findings:"Synthetic finding",affectedScope:"Scope",evidenceSummary:null,evidenceFileId:null,
+      rootCauseMethod:"FIVE_WHYS",rootCause:"Shared cause",riskLikelihood:4,riskImpact:4,investigatorUserId:ownerId});
+    await events.updateLifecycle({...lifecycle,status:"ACTION_REQUIRED",expectedLifecycleRevision:1});
+    const capaAction=await capa.create({organizationId,eventId,actionType:"CORRECTIVE",description:"One shared CAPA",ownerUserId:ownerId,dueAt:new Date("2027-01-05"),actorUserId:ownerId});
+    await expect(getAuditRecord(context,audit.id)).resolves.toMatchObject({findings:[{id:finding.id,qualityFollowUp:{eventId,totalActions:1,openActions:1}}]});
+    await expect(getManagementReview(context,review.id)).resolves.toMatchObject({actions:[{id:action.id,qualityFollowUp:{eventId,totalActions:1}}]});
+    const auditReader={...context,grants:[{...scope,permission:"audit.read"}]};
+    await expect(getAuditRecord(auditReader,audit.id)).resolves.toMatchObject({findings:[{qualityFollowUp:null}],canLinkQualityFollowUp:false});
+    const snapshots=await Promise.all([reviews.addSourceSnapshot(context,{managementReviewId:review.id,source:"QUALITY_CAPA"}),reviews.addSourceSnapshot(context,{managementReviewId:review.id,source:"QUALITY_CAPA"})]);
+    expect(snapshots[0].id).toBe(snapshots[1].id);
+    await reviews.addSourceSnapshot(context,{managementReviewId:review.id,source:"RISK"});
+    expect((await getManagementReview(context,review.id))?.inputs).toEqual(expect.arrayContaining([
+      expect.objectContaining({snapshotSource:"QUALITY_CAPA",summary:expect.stringContaining("Open CAPA actions: 1")}),
+      expect.objectContaining({snapshotSource:"RISK",summary:expect.stringContaining("Current high or critical scores: 1")}),
+    ]));
+    await capa.complete({organizationId,eventId,capaActionId:capaAction.id,completionEvidence:"Synthetic completion",completionEvidenceFileId:null,expectedAssignmentVersion:0,actorUserId:ownerId});
+    await capa.verify({organizationId,eventId,capaActionId:capaAction.id,result:"PASS",evidence:"Synthetic verified outcome",evidenceFileId:null,actorUserId:ownerId});
+    await events.updateLifecycle({...lifecycle,status:"VERIFICATION",expectedLifecycleRevision:2});
+    await new PrismaQualityClosureStore().commitClosure({organizationId,eventId,eventNumber,signerUserId:ownerId,closureReason:"Synthetic closure",
+      payloadHash:"a".repeat(64),signedAt:new Date(),authenticationValidUntil:new Date(Date.now()+300000)});
+    await audits.transitionFinding(context,closeFinding);
+    await reviews.transitionAction(context,completeAction);
+    await expect(risks.revise(context,accept)).resolves.toMatchObject({revision:2});
+    await expect(risks.revise(context,accept)).rejects.toThrow("changed");
+    await expect(risks.detail(context,risk.id)).resolves.toMatchObject({assessment:{revision:2,disposition:"ACCEPTED"},history:[{revision:2},{revision:1}],qualityFollowUp:{signedClosed:true,totalActions:1}});
+  },60000);
 
   it("loads one exact quality workspace, saves combined lifecycle changes and rejects stale lifecycle and CAPA revisions", async () => {
     const tenant=await createTenant(),foreign=await createTenant();

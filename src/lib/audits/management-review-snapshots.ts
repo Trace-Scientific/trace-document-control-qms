@@ -9,6 +9,8 @@ const permissions: Record<ReviewSnapshotSource, string[]> = {
   EQUIPMENT: ["equipment.read"],
   DOCUMENTS: ["document.read", "document.review.manage"],
   AUDITS: ["audit.read"],
+  RISK:["quality_event.read"],
+  QUALITY_CAPA:["quality_event.read"],
 };
 
 export function readableReviewSnapshotSources(context: AuthorizationContext) {
@@ -87,12 +89,40 @@ async function auditMetrics(client: Prisma.TransactionClient, organizationId: st
   return metrics;
 }
 
+async function riskMetrics(client:Prisma.TransactionClient,organizationId:string,asOf:Date):Promise<Metrics>{
+  const [metrics]=await client.$queryRaw<Metrics[]>`
+    SELECT count(*) FILTER(WHERE a.disposition<>'RETIRED')::int AS "Current risks",
+      count(*) FILTER(WHERE a.disposition<>'RETIRED' AND a.score>=10)::int AS "Current high or critical scores",
+      count(*) FILTER(WHERE a.disposition<>'RETIRED' AND a."reviewDueAt"<${asOf.toISOString().slice(0,10)}::date)::int AS "Overdue risk reviews",
+      count(*) FILTER(WHERE a.disposition='MITIGATING')::int AS "Risks under mitigation",
+      count(*) FILTER(WHERE a.disposition='ACCEPTED')::int AS "Accepted risks"
+    FROM "RiskRecord" r JOIN LATERAL(SELECT * FROM "RiskAssessment" a WHERE a."organizationId"=r."organizationId" AND a."riskId"=r.id ORDER BY revision DESC LIMIT 1) a ON TRUE
+    WHERE r."organizationId"=${organizationId}::uuid
+  `;
+  return metrics;
+}
+async function qualityMetrics(client:Prisma.TransactionClient,organizationId:string,asOf:Date):Promise<Metrics>{
+  const [metrics]=await client.$queryRaw<Metrics[]>`
+    SELECT count(DISTINCT q.id) FILTER(WHERE q.status<>'CLOSED')::int AS "Open quality events",
+      count(DISTINCT q.id) FILTER(WHERE q.status='CLOSED')::int AS "Closed quality events",
+      count(a.id) FILTER(WHERE q.status<>'CLOSED' AND a.status='OPEN')::int AS "Open CAPA actions",
+      count(a.id) FILTER(WHERE q.status<>'CLOSED' AND a.status='OPEN' AND a."dueAt"<${asOf.toISOString().slice(0,10)}::date)::int AS "Overdue CAPA actions",
+      count(a.id) FILTER(WHERE q.status<>'CLOSED' AND a.status='COMPLETED' AND NOT EXISTS(
+        SELECT 1 FROM "QualityEffectivenessCheck" c WHERE c."organizationId"=a."organizationId" AND c."eventId"=a."eventId" AND c."capaActionId"=a.id AND c.result='PASS'
+      ))::int AS "Completed CAPA awaiting passing effectiveness"
+    FROM "QualityEvent" q LEFT JOIN "QualityCapaAction" a ON a."organizationId"=q."organizationId" AND a."eventId"=q.id
+    WHERE q."organizationId"=${organizationId}::uuid
+  `;
+  return metrics;
+}
 const readMetrics: Record<ReviewSnapshotSource, (client: Prisma.TransactionClient, organizationId: string, asOf: Date) => Promise<Metrics>> = {
   PT: ptMetrics,
   TRAINING: trainingMetrics,
   EQUIPMENT: equipmentMetrics,
   DOCUMENTS: documentMetrics,
   AUDITS: auditMetrics,
+  RISK:riskMetrics,
+  QUALITY_CAPA:qualityMetrics,
 };
 
 export async function collectReviewSnapshot(client: Prisma.TransactionClient, context: AuthorizationContext, source: ReviewSnapshotSource) {

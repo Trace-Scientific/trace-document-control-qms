@@ -5,6 +5,8 @@ import { requireAuthorization } from "../security/authorization";
 import { authorizeQa } from "../qa/plans";
 import { listQaPerformance } from "../qa/performance";
 import { sha256Json } from "../reporting/report-integrity";
+import { assertLinkedQualityClosed } from "../quality/source-follow-up-store";
+import { QualityFollowUpError } from "../quality/source-follow-up";
 import { QmsNotificationRouter } from "../notifications/qms-router";
 import { collectReviewSnapshot, readableReviewSnapshotSources } from "./management-review-snapshots";
 import { reviewEvidenceAccess } from "./management-review-evidence";
@@ -162,7 +164,7 @@ export class ManagementReviewService {
       ].join("\n");
       const record = await this.writeInput(tx, context, {
         managementReviewId: input.managementReviewId,
-        inputType: input.source === "AUDITS" ? "AUDIT_SUMMARY" : "QUALITY_METRICS",
+        inputType: input.source === "AUDITS" ? "AUDIT_SUMMARY" : input.source==="RISK" ? "RISK_TRENDS" : input.source==="QUALITY_CAPA" ? "CAPA_STATUS" : "QUALITY_METRICS",
         summary,
         sourceSnapshot: { source: input.source, capturedAt, digest },
       });
@@ -282,6 +284,10 @@ export class ManagementReviewService {
       if(!current)throw new ManagementReviewError("Management review action not found");
       if (!availableReviewActionTransitions(current.status).includes(input.toStatus)) {
         throw new ManagementReviewError("That status change is unavailable for this follow-up action.");
+      }
+      if(input.toStatus==="COMPLETED"){
+        try{await assertLinkedQualityClosed(tx,input.organizationId,"MANAGEMENT_REVIEW_ACTION",input.managementReviewActionId);}
+        catch(error){if(error instanceof QualityFollowUpError)throw new ManagementReviewError(error.message);throw error;}
       }
       const completed=input.toStatus==="COMPLETED"?Prisma.sql`,"completedAt"=CURRENT_TIMESTAMP`:Prisma.empty;
       await tx.$executeRaw(Prisma.sql`UPDATE "ManagementReviewAction" SET status=${input.toStatus}::"ManagementReviewActionStatus" ${completed} WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.managementReviewActionId}::uuid`);
