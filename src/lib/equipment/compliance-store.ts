@@ -20,7 +20,7 @@ export class PrismaEquipmentComplianceStore implements EquipmentComplianceStore{
     return db.$queryRaw<EquipmentImpactHistoryEntry[]>(Prisma.sql`
       SELECT a."id", a."holdId", a."disposition", a."scopeSummary", a."rationale", a."assessedAt",
              TRIM(CONCAT(u."firstName", ' ', u."lastName")) AS "assessorName",
-             q."eventNumber" AS "qualityEventNumber"
+             q."eventNumber" AS "qualityEventNumber", q.id AS "qualityEventId"
       FROM "EquipmentImpactAssessment" a
       JOIN "User" u ON u."organizationId" = a."organizationId" AND u."id" = a."assessedByUserId"
       LEFT JOIN "QualityEvent" q ON ${includeQualityEvent} AND q."organizationId" = a."organizationId"
