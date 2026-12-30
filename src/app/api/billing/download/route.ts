@@ -29,7 +29,9 @@ const inputSchema = z.discriminatedUnion("kind", [
 export async function GET(request: NextRequest) {
   const headers = { "Cache-Control": "private, no-store" };
   try {
-    const params = Object.fromEntries(request.nextUrl.searchParams.entries());
+    const query=request.nextUrl.searchParams;
+    if(new Set(query.keys()).size!==query.size)return NextResponse.json({error:"Invalid document request"},{status:400,headers});
+    const params = Object.fromEntries(query);
     const format = z.enum(["csv", "print", "pdf"]).default("csv").parse(params.format);
     delete params.format;
     const input = inputSchema.parse(params);

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { getStatementPeriodDates, statementPeriodOptions, type StatementPeriod } from "@/lib/billing/client-statement-period";
+import { billingStatementPageCount,recoverStatementPage } from "./client-billing-format";
 import { BillingReconciliationPanel } from "./billing-reconciliation-panel";
 import type { getClientBillingStatement } from "@/lib/billing/client-statement";
 
@@ -53,6 +54,7 @@ export function ClientStatementPanel({ currencies, onOpenInvoice, onOpenPeriodIn
   const focusResult = useRef(false);
   const currentResponse = response?.request === request ? response : null;
   const statement = currentResponse?.statement;
+  const lastPage=statement?billingStatementPageCount(statement.matchingTransactions,statement.pageSize):1;
   const settled = currentResponse?.revision === ledgerRevision;
   const error = settled ? currentResponse?.error : undefined;
   const pending = Boolean(request && !settled);
@@ -77,6 +79,11 @@ export function ClientStatementPanel({ currencies, onOpenInvoice, onOpenPeriodIn
               response.status === 404 ? "Customer account not found." : "Unable to load the statement.");
         const { data, currencies } = await response.json() as { data: Statement; currencies?: string[] };
         if (!controller.signal.aborted) {
+          const finalPage=recoverStatementPage(request.page,data.matchingTransactions,data.pageSize,data.transactions.length);
+          if(request.page!==finalPage){
+            setRequest({...request,page:finalPage});
+            return;
+          }
           setResponse({ request, revision: ledgerRevision, statement: data });
           if (currencies) setPlatformCurrencies(currencies);
         }
@@ -168,6 +175,7 @@ export function ClientStatementPanel({ currencies, onOpenInvoice, onOpenPeriodIn
           </tr>)}</tbody>
         </table>
       </div>}
+      <p>{statement.matchingTransactions} matching transactions in the applied period{BigInt(statement.matchingTransactions)>10000n?" · first 10,000 available; shorten the date range to view or export the rest":""}.</p>
       {statement.transactions.length === 0 ? <p>{statement.page === 1 ? "No transactions in this period." : "No transactions on this page."}</p> :
         <div className="table-wrap"><table>
           <caption>Statement transactions</caption>
@@ -214,7 +222,7 @@ export function ClientStatementPanel({ currencies, onOpenInvoice, onOpenPeriodIn
             focusResult.current = true;
             load({ start: statement.start, end: statement.end, currency: statement.currency, page: statement.page - 1 });
           }}>Previous</button>
-        <p>Page {statement.page}</p>
+        <p>Page {statement.page} of {lastPage}</p>
         <button type="button" disabled={pending || !statement.hasMore || statement.page >= 100}
           onClick={() => {
             focusResult.current = true;

@@ -3,7 +3,7 @@ import { readAcknowledgmentOversight } from "../acknowledgments/oversight";
 import { myWorkSources, type MyWorkFilter } from "../workspace/my-work";
 import { listInspectionReadiness } from "../reporting/inspection-readiness-store";
 import { captureInspectionReadinessPacket,exportInspectionReadinessPacket,listInspectionReadinessPackets } from "../reporting/inspection-readiness-packet";
-import { readinessSources,readinessSourceInfo } from "../reporting/inspection-readiness";
+import { readinessSources,readinessSourceInfo,readinessItemUrl } from "../reporting/inspection-readiness";
 import { sha256Json } from "../reporting/report-integrity";
 import { collectReviewSnapshot } from "../audits/management-review-snapshots";
 import { InventoryService } from "../inventory/inventory";
@@ -269,7 +269,21 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     const audits=new AuditAccreditationService();
     const program=await audits.createProgram(context,{organizationId,programCode:"ACC-READINESS",name:"Synthetic program",authorityName:"Internal"});
     const requirement=await audits.addRequirement(context,{organizationId,accreditationProgramId:program.id,requirementCode:"R-READINESS",title:"Synthetic requirement",requirementText:"Private synthetic requirement text"});
+    const audit=await audits.createAudit(context,{organizationId,auditNumber:"AUD-READINESS",title:"Synthetic audit",scope:"Synthetic scope"});
+    await audits.transitionAudit(context,{organizationId,auditId:audit.id,toStatus:"IN_PROGRESS",reason:"Begin audit"});
+    const finding=await audits.addFinding(context,{organizationId,auditId:audit.id,findingNumber:"F-READINESS",severity:"MAJOR",description:"Private synthetic finding"});
     const view=await listInspectionReadiness(context);
+    expect(view.sections.find(s=>s.source==="AUDITS")?.items).toMatchObject([{id:finding.id,parentId:audit.id}]);
+    const auditItem=view.sections.find(s=>s.source==="AUDITS")!.items[0];
+    expect(readinessItemUrl("AUDITS",auditItem)).toContain("audit="+audit.id+"&auditFinding="+finding.id);
+    expect(await getAuditRecord(context,audit.id)).toMatchObject({findings:[{id:finding.id}]});
+    expect(await getAuditRecord(other,audit.id)).toBeNull();
+    const supplierItem=view.sections.find(s=>s.source==="SUPPLIERS")!.items[0];
+    expect(readinessItemUrl("SUPPLIERS",supplierItem)).toContain("supplierRecord="+supplier.id);
+    expect((await listSupplierQuality(context,"",supplier.id,1)).selected?.id).toBe(supplier.id);
+    expect((await listSupplierQuality(other,"",supplier.id,1)).selected).toBeNull();
+    const capaItem=view.sections.find(s=>s.source==="QUALITY_CAPA")!.items.find(r=>r.id===open)!;
+    expect(readinessItemUrl("QUALITY_CAPA",capaItem)).toContain("qualityEvent="+eventId+"&capaAction="+open);
     expect(view.sections.find(s=>s.source==="QUALITY_CAPA")).toMatchObject({total:55,overdue:2,items:expect.arrayContaining([
       expect.objectContaining({id:eventId,issue:"Open quality event"}),
       expect.objectContaining({id:open,issue:"Open CAPA action"}),

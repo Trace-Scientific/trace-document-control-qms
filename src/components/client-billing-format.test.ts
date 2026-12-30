@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { billingHistoryPageCount, billingSupportHistoryLink, billingSupportLink, billingSupportSubject, invoicePaymentReference, type ClientInvoicePaymentSnapshot } from "./client-billing-format";
+import { billingStatementPageCount,recoverStatementPage,billingHistoryPageCount, billingSupportHistoryLink, billingSupportLink, billingSupportSubject, invoicePaymentReference, type ClientInvoicePaymentSnapshot } from "./client-billing-format";
 
 const invoice: ClientInvoicePaymentSnapshot = {
   invoiceNumber: "INV-001",
@@ -55,4 +55,14 @@ describe("billing history page recovery",()=>{
   it.each([["0",50,1],["1",50,1],["50",50,1],["51",50,2],["100",50,2],["101",50,3],["900719925474099312345",50,10000]] as const)("bounds the page count for %s rows",(rows,size,pages)=>{
     expect(billingHistoryPageCount(rows,size)).toBe(pages);
   });
+});
+
+it("bounds statement pagination and recovers only empty out-of-range pages",()=>{
+  expect(billingStatementPageCount("0",100)).toBe(1);
+  expect(billingStatementPageCount("106",100)).toBe(2);
+  expect(billingStatementPageCount("900719925474099300000",100)).toBe(100);
+  expect(recoverStatementPage(3,"106",100,0)).toBe(2);
+  expect(recoverStatementPage(2,"0",100,0)).toBe(1);
+  expect(recoverStatementPage(2,"106",100,6)).toBe(2);
+  expect(recoverStatementPage(2,"106",100,0)).toBe(2);
 });

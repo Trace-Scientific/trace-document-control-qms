@@ -1,12 +1,19 @@
 "use client";
-import { useEffect,useState,type FormEvent } from "react";
+import { useEffect,useRef,useState,type FormEvent } from "react";
 import type { SupplierAssessment,SupplierQualityRow } from "@/lib/inventory/supplier-quality";
 import { QualitySourceFollowUpControl } from "./quality-source-follow-up";
 
 type View={suppliers:SupplierQualityRow[];hasNext:boolean;selected:Pick<SupplierQualityRow,"id"|"supplierNumber"|"name"|"status">|null;history:SupplierAssessment[];canManage:boolean;canLink:boolean};
-export function SupplierQualityWorkspace({today}:{today:string}){
-  const [search,setSearch]=useState(""),[query,setQuery]=useState(""),[page,setPage]=useState(1),[selected,setSelected]=useState("");
+export function SupplierQualityWorkspace({today,initialSupplierId}:{today:string;initialSupplierId?:string}){
+  const [search,setSearch]=useState(""),[query,setQuery]=useState(""),[page,setPage]=useState(1),[selected,setSelected]=useState(initialSupplierId??"");
   const [view,setView]=useState<View>(),[revision,setRevision]=useState(0),[loading,setLoading]=useState(true),[saving,setSaving]=useState(false),[notice,setNotice]=useState(""),[error,setError]=useState("");
+  const detailHeading=useRef<HTMLHeadingElement>(null),lastFocused=useRef("");
+  useEffect(()=>{
+    if(!selected){lastFocused.current="";return;}
+    if(view?.selected?.id===selected&&!loading&&!error&&lastFocused.current!==selected){
+      lastFocused.current=selected;detailHeading.current?.focus();
+    }
+  },[selected,view,loading,error]);
   const refresh=()=>{setLoading(true);setError("");setRevision(v=>v+1);};
   useEffect(()=>{
     const controller=new AbortController();
@@ -49,8 +56,9 @@ export function SupplierQualityWorkspace({today}:{today:string}){
       {view.canManage&&<details className="workspace-disclosure"><summary>Register supplier</summary><form className="admin-form" onSubmit={e=>void submit(e,"REGISTER")}>
         <fieldset disabled={disabled}><label>Supplier number<input name="supplierNumber" required maxLength={80}/></label><label>Name<input name="name" required maxLength={240}/></label>
           <button type="submit">Register supplier</button></fieldset></form></details>}
-      {view.selected&&!loading&&!error&&<section className="module-section-stack" key={view.selected.id}>
-        <h4>{view.selected.supplierNumber} · {view.selected.name}</h4>
+      {selected&&!loading&&!error&&(!view?.selected||view.selected.id!==selected)&&<p role="status">The selected supplier is unavailable. Select another supplier explicitly.</p>}
+      {view.selected?.id===selected&&!loading&&!error&&<section className="module-section-stack" key={view.selected.id}>
+        <h4 ref={detailHeading} tabIndex={-1}>{view.selected.supplierNumber} · {view.selected.name}</h4><button type="button" className="secondary-button" disabled={disabled} onClick={()=>{setSelected("");refresh();}}>Close selected supplier</button>
         {view.canManage&&view.selected.status==="ACTIVE"&&<form className="admin-form" onSubmit={e=>void submit(e,"ASSESS")}>
           <fieldset disabled={disabled}><legend>Record new qualification revision</legend>
             <label>Disposition<select name="disposition" required defaultValue=""><option value="">Select disposition</option><option value="QUALIFIED">Qualified</option><option value="CONDITIONAL">Conditional</option><option value="NOT_QUALIFIED">Not qualified</option></select></label>

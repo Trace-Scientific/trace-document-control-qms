@@ -61,16 +61,19 @@ const home=(parameters:Record<string,string>)=>"/?"+new URLSearchParams(paramete
 export function readinessItemUrl(source:ReadinessSource,item:ReadinessItem){
   const parent=item.parentId??item.id;
   switch(source){
-    case "QUALITY_CAPA":return home({qualityEvent:parent});
+    case "DOCUMENTS":return "/?"+new URLSearchParams({supervisorPeriodicReview:item.id});
+    case "TRAINING":return home({inspectionTarget:"training",trainingAssignment:item.id});
+    case "QUALITY_CAPA":return home({qualityEvent:parent,...(item.id!==parent?{capaAction:item.id}:{})});
     case "RISK":return home({riskRecord:item.id});
     case "MANAGEMENT_REVIEW":return home({managementReview:parent,managementReviewAction:item.id});
-    case "AUDITS":return home({audit:parent});
+    case "AUDITS":return home({audit:parent,auditFinding:item.id});
     case "ACCREDITATION":return home({accreditationProgram:parent,accreditationRequirement:item.id});
     case "PT":return home({ptEvent:item.id});
     case "VALIDATION":return home({validationProject:parent});
     case "QA":return "/qa?"+new URLSearchParams({planId:parent,section:"indicators",indicatorId:item.secondaryId??"",measurementId:item.id});
-    case "COMPETENCY":return home({inspectionTarget:"competency"});
+    case "COMPETENCY":return home({inspectionTarget:"competency",competencyAssessment:item.id});
+    case "EQUIPMENT":return home({inspectionTarget:"equipment",equipmentRecord:parent,...(item.issue==="Uncleared equipment compliance hold"?{equipmentHold:item.id}:{})});
+    case "SUPPLIERS":return home({inspectionTarget:"suppliers",supplierRecord:item.id});
     case "INVENTORY_QUALITY":return item.issue==="Open recall impact"?home({operationalSource:"MATERIAL_RECALL_IMPACT",sourceId:item.id}):home({inspectionTarget:"inventory",inventoryLot:item.id});
-    default:return home({inspectionTarget:readinessSourceInfo[source].workspace});
   }
 }

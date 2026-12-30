@@ -65,3 +65,12 @@ export function billingHistoryPageCount(matchingRows:string,pageSize:number):num
   const pages=count<=0n?1n:(count+size-1n)/size;
   return Number(pages>10000n?10000n:pages);
 }
+
+// Statements retain the existing 100-page, 10,000-transaction viewing bound.
+export function billingStatementPageCount(matchingRows:string,pageSize:number){
+  return Math.min(100,billingHistoryPageCount(matchingRows,pageSize));
+}
+export function recoverStatementPage(page:number,matchingRows:string,pageSize:number,rowsOnPage:number){
+  const last=billingStatementPageCount(matchingRows,pageSize);
+  return rowsOnPage===0&&page>last?last:page;
+}

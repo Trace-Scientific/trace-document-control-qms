@@ -773,7 +773,7 @@ export function TrainingManagementWorkspace({ canManage, today, initialAssignmen
       <div ref={assignmentListHeading} id="training-assignment-list" tabIndex={-1} className="section-heading"><div><h3>Training assignments</h3><p>Browse governed training assignments and their current lifecycle state.</p></div></div>
       {unscheduledCount > 0 && <p>{unscheduledCount} open assignment{unscheduledCount === 1 ? "" : "s"} without a due date.</p>}
       <div className="admin-form">
-        {targetAssignmentId&&<p>Showing the selected supervisor assignment. <button type="button" onClick={()=>setTargetAssignmentId("")}>Show all assignments</button></p>}
+        {targetAssignmentId&&<p>{overviewStatus==="ready"&&!assignments.some(a=>a.id===targetAssignmentId)?"The selected training assignment is unavailable.":"Showing the selected training assignment."} <button type="button" onClick={()=>setTargetAssignmentId("")}>Show all assignments</button></p>}
         {assignmentEmployeeId && <p>Filtered to {employeeById.get(assignmentEmployeeId)?.employeeNumber ?? assignmentEmployeeId} <button type="button" onClick={() => setAssignmentEmployeeId("")}>Clear employee filter</button></p>}
         <label>Search assignments<input type="search" value={assignmentQuery} onChange={(event) => setAssignmentQuery(event.target.value)} placeholder="Employee name, number, or course" /></label>
         <label>Assignment status<select value={assignmentStatus} onChange={(event) => setAssignmentStatus(event.target.value)}>

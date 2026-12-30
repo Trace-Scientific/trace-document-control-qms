@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useEffect, useMemo, useState, type FormEvent } from "react";
+import { Fragment, useCallback,useEffect, useMemo, useState, type FormEvent } from "react";
 import { competencyDashboard, competencyRollups, type CompetencyAssessmentSummary } from "@/lib/training/competency-rollup";
 import { COMPETENCY_SIGNATURE_MEANING } from "@/lib/training/competency";
 import { competencyScheduleMaxDays } from "@/lib/training/competency-schedule";
@@ -33,8 +33,9 @@ function localDateTimeInputValue(date: Date) {
   return local.toISOString().slice(0, 16);
 }
 
-export function CompetencyManagementWorkspace({ canManage, canManageEvaluators, today }: { canManage: boolean; canManageEvaluators: boolean; today: string }) {
+export function CompetencyManagementWorkspace({ canManage, canManageEvaluators, today, initialAssessmentId }: { canManage: boolean; canManageEvaluators: boolean; today: string; initialAssessmentId?:string }) {
   const [employees, setEmployees] = useState<Employee[]>([]);
+  const [directoryReadable,setDirectoryReadable]=useState(true);
   const [programs, setPrograms] = useState<Program[]>([]);
   const [elements, setElements] = useState<Element[]>([]);
   const [assessments, setAssessments] = useState<Assessment[]>([]);
@@ -45,7 +46,7 @@ export function CompetencyManagementWorkspace({ canManage, canManageEvaluators, 
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [programFormVersion, setProgramFormVersion] = useState(0);
-  const [section, setSection] = useState<Section>("status");
+  const [section, setSection] = useState<Section>(initialAssessmentId?"history":"status");
   const [requirementsFilters, setRequirementsFilters] = useState(defaultCompetencyRequirementFilters);
   const [assessmentReturn, setAssessmentReturn] = useState<"status" | "requirements" | "history" | null>(null);
   const [workspaceStatus, setWorkspaceStatus] = useState<"loading" | "ready" | "error">("loading");
@@ -57,7 +58,8 @@ export function CompetencyManagementWorkspace({ canManage, canManageEvaluators, 
   const [elementMethod, setElementMethod] = useState("");
   const [elementOrder, setElementOrder] = useState(0);
   const [elementRequired, setElementRequired] = useState(true);
-  const [expandedAssessmentId, setExpandedAssessmentId] = useState("");
+  const [expandedAssessmentId, setExpandedAssessmentId] = useState(initialAssessmentId??"");
+  const [targetAssessmentId,setTargetAssessmentId]=useState(initialAssessmentId??"");
   const [historyQuery, setHistoryQuery] = useState("");
   const [historyEmployeeId, setHistoryEmployeeId] = useState("");
   const [historyFromDate, setHistoryFromDate] = useState("");
@@ -65,26 +67,27 @@ export function CompetencyManagementWorkspace({ canManage, canManageEvaluators, 
   const [historyEvidenceFilter, setHistoryEvidenceFilter] = useState<"ALL" | "ATTACHED" | "MISSING">("ALL");
   const [historyOutcomeFilter, setHistoryOutcomeFilter] = useState<"ALL" | "QUALIFIED" | "CONDITIONAL" | "NOT_QUALIFIED">("ALL");
 
-  async function fetchWorkspaceData() {
+  const fetchWorkspaceData=useCallback(async()=>{
     const responses = await Promise.all([
       fetch("/api/personnel", { credentials: "same-origin" }),
       fetch("/api/training/competency/programs", { credentials: "same-origin" }),
       fetch("/api/training/competency/assessments", { credentials: "same-origin" }),
     ]);
-    if (responses.some((response) => !response.ok)) throw new Error("Unable to load competency records. Retry to refresh.");
-    const [employeeBody, programBody, assessmentBody] = await Promise.all(responses.map((response) => response.json()));
+    if ((!responses[0].ok && responses[0].status!==403)||responses.slice(1).some(response=>!response.ok)) throw new Error("Unable to load competency records. Retry to refresh.");
+    const [employeeBody, programBody, assessmentBody] = await Promise.all(responses.map((response,index) => index===0&&response.status===403?Promise.resolve({data:[]}):response.json()));
     if (!Array.isArray(employeeBody?.data) || !Array.isArray(programBody?.data) || !Array.isArray(assessmentBody?.data)) {
       throw new Error("Competency records could not be read. Retry to refresh.");
     }
-    return { employees: employeeBody.data as Employee[], programs: programBody.data as Program[], assessments: assessmentBody.data as Assessment[] };
-  }
+    return { employees: employeeBody.data as Employee[], directoryReadable:responses[0].ok, programs: programBody.data as Program[], assessments: assessmentBody.data as Assessment[] };
+  },[]);
 
-  function applyWorkspaceData(data: Awaited<ReturnType<typeof fetchWorkspaceData>>) {
+  const applyWorkspaceData=useCallback((data:Awaited<ReturnType<typeof fetchWorkspaceData>>)=>{
     setEmployees(data.employees);
+    setDirectoryReadable(data.directoryReadable);
     setPrograms(data.programs);
     setAssessments(data.assessments);
     setWorkspaceStatus("ready");
-  }
+  },[]);
 
   async function load() {
     const data = await fetchWorkspaceData();
@@ -105,7 +108,7 @@ export function CompetencyManagementWorkspace({ canManage, canManageEvaluators, 
       .then((data) => { if (!cancelled) applyWorkspaceData(data); })
       .catch(() => { if (!cancelled) { setWorkspaceStatus("error"); setNotice("Unable to load competency records. Refresh to retry."); } });
     return () => { cancelled = true; };
-  }, []);
+  }, [fetchWorkspaceData,applyWorkspaceData]);
 
   useEffect(() => {
     let cancelled = false;
@@ -135,13 +138,13 @@ export function CompetencyManagementWorkspace({ canManage, canManageEvaluators, 
   const programById = useMemo(() => new Map(programs.map((program) => [program.id, program])), [programs]);
   const evidenceById = useMemo(() => new Map(evidenceFiles.map((file) => [file.id, file])), [evidenceFiles]);
   const rollups = useMemo(() => competencyRollups(assessments, today), [assessments, today]);
-  const scopedRollups = rollups.filter(row => !activeOnly || (employeeById.get(row.employeeId)?.status === "ACTIVE" && programById.get(row.programId)?.active));
+  const scopedRollups = rollups.filter(row => !directoryReadable || !activeOnly || (employeeById.get(row.employeeId)?.status === "ACTIVE" && programById.get(row.programId)?.active));
   const dashboard = competencyDashboard(scopedRollups);
   const visibleRollups = scopedRollups.filter(row => {
     if (statusFilter === "ATTENTION" ? row.status === "CURRENT" : statusFilter !== "ALL" && row.status !== statusFilter) return false;
     const employee = employeeById.get(row.employeeId);
     const program = programById.get(row.programId);
-    const search = [employee?.employeeNumber, employee?.firstName, employee?.lastName, program?.code, program?.title].filter(Boolean).join(" ").toLowerCase();
+    const search = [employee?.employeeNumber, employee?.firstName, employee?.lastName, employee ? null : row.employeeId, program?.code, program?.title].filter(Boolean).join(" ").toLowerCase();
     return statusQuery.trim().toLowerCase().split(/\s+/).filter(Boolean).every(word => search.includes(word));
   });
   async function refreshStatus() {
@@ -150,6 +153,7 @@ export function CompetencyManagementWorkspace({ canManage, canManageEvaluators, 
   }
   const historyWords = historyQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const visibleHistory = [...assessments].filter((assessment) => {
+    if(targetAssessmentId&&assessment.id!==targetAssessmentId)return false;
     if (historyEmployeeId && assessment.employeeId !== historyEmployeeId) return false;
     const assessmentDate = assessment.assessedAt.slice(0, 10);
     if (historyFromDate && assessmentDate < historyFromDate) return false;
@@ -160,7 +164,7 @@ export function CompetencyManagementWorkspace({ canManage, canManageEvaluators, 
     const employee = employeeById.get(assessment.employeeId);
     const program = programById.get(assessment.programId);
     const searchText = [
-      employee?.employeeNumber, employee?.firstName, employee?.lastName,
+      employee?.employeeNumber, employee?.firstName, employee?.lastName, employee ? null : assessment.employeeId,
       program?.code, program?.title, assessment.outcome, assessment.assessorUserId, assessment.notes, assessment.fileId, assessment.fileId ? evidenceById.get(assessment.fileId)?.originalName : null,
     ].filter(Boolean).join(" ").toLowerCase();
     return historyWords.every((word) => searchText.includes(word));
@@ -315,6 +319,7 @@ export function CompetencyManagementWorkspace({ canManage, canManageEvaluators, 
       {sections.map((item) => <button key={item.id} type="button" className={section === item.id ? "active" : ""} disabled={busy} onClick={() => {if (item.id !== section) { setAssessmentReturn(null); setSection(item.id); }}}><strong>{item.label}</strong><span>{item.description}</span></button>)}
     </nav>
     {notice && <p role="status">{notice}</p>}
+    {workspaceStatus==="ready"&&!directoryReadable&&<p role="status">Personnel directory access is unavailable. Assessment history uses employee identifiers; active-only employee and program filtering is not applied.</p>}
 
     {section === "status" && <div className="module-section-stack">
       <div className="module-action-row">
@@ -323,7 +328,7 @@ export function CompetencyManagementWorkspace({ canManage, canManageEvaluators, 
       </div>
       {workspaceStatus !== "ready" ? <p role="status">{workspaceStatus === "loading" ? "Loading competency records…" : "Competency status unavailable. Refresh to retry."}</p> : <>
       <p>Counts reflect recorded employee-program assessments only. Employees without assessments are not represented; these counts do not establish laboratory-wide compliance.</p>
-      <label><input type="checkbox" checked={activeOnly} onChange={event => setActiveOnly(event.target.checked)} /> Active employees and programs only</label>
+      <label><input type="checkbox" checked={directoryReadable&&activeOnly} disabled={!directoryReadable} onChange={event => setActiveOnly(event.target.checked)} /> Active employees and programs only</label>
       <div className="stat-grid">
         <article><strong>{dashboard.total}</strong><span>Tracked</span></article>
         <article><strong>{dashboard.current}</strong><span>Current</span></article>
@@ -347,6 +352,7 @@ export function CompetencyManagementWorkspace({ canManage, canManageEvaluators, 
 
     {section === "history" && <div className="module-section-stack">
       <div className="section-heading"><div><h3>Competency assessment history</h3><p>Review recorded assessments in newest-first order. Historical decisions remain unchanged when reassessments are added. The assessor account identifier, evidence file reference, and recorded notes are shown for audit traceability. An attached file reference alone does not establish competency.</p></div></div>
+      {targetAssessmentId&&<p role="status">{workspaceStatus==="ready"&&!assessments.some(a=>a.id===targetAssessmentId)?"The selected assessment is unavailable.":"Showing the selected competency assessment."} <button type="button" onClick={()=>{setTargetAssessmentId("");setExpandedAssessmentId("");}}>Show all assessments</button></p>}
       <label>Search assessment history<input type="search" value={historyQuery} onChange={(event) => setHistoryQuery(event.target.value)} placeholder="Employee, program, assessor, notes, or evidence filename" /></label>
       <label>Employee<select value={historyEmployeeId} onChange={(event) => setHistoryEmployeeId(event.target.value)}><option value="">All employees</option>{employees.map((employee) => <option key={employee.id} value={employee.id}>{employee.employeeNumber} · {employee.lastName}, {employee.firstName}</option>)}</select></label>
       <label>Evidence status<select value={historyEvidenceFilter} onChange={(event) => setHistoryEvidenceFilter(event.target.value as "ALL" | "ATTACHED" | "MISSING")}><option value="ALL">All assessments</option><option value="ATTACHED">Evidence attached</option><option value="MISSING">Missing evidence attachment</option></select></label>

@@ -2148,7 +2148,15 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(audit).toMatchObject([{
       actorUserId: actor.userId, entityId: customerAccountId, metadata: { start: today, end: today, transactionCount: 106 },
     }]);
-    expect((await statementPreview(req(`/statement?start=${today}&end=${today}`, customerAccountId))).status).toBe(200);
+    const statementPath=`/statement?start=${today}&end=${today}`;
+    expect(await data(await statementPreview(req(statementPath,customerAccountId)),200)).toMatchObject({matchingTransactions:"106",page:1,pageSize:100,hasMore:true});
+    const secondPage=await data<{transactions:unknown[];matchingTransactions:string;hasMore:boolean}>(await statementPreview(req(statementPath+"&page=2",customerAccountId)),200);
+    expect(secondPage).toMatchObject({matchingTransactions:"106",hasMore:false});expect(secondPage.transactions).toHaveLength(6);
+    expect(await data(await statementPreview(req(statementPath+"&page=3",customerAccountId)),200)).toMatchObject({matchingTransactions:"106",page:3,transactions:[]});
+    expect(await data(await statementPreview(req(statementPath,other.customerAccountId)),200)).toMatchObject({matchingTransactions:"0",transactions:[]});
+    expect((await statementPreview(req(statementPath+"&page=1&page=2",customerAccountId))).status).toBe(400);
+    expect((await download(req(path+"&format=csv&format=pdf",customerAccountId))).status).toBe(400);
+    expect((await download(req(path+"&currency=USD&currency=EUR",customerAccountId))).status).toBe(400);
     expect(await db.auditEvent.findMany({
       where: { organizationId: actor.organizationId, action: "BILLING_DOCUMENT_EXPORTED" },
     })).toMatchObject([{
@@ -2180,6 +2188,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const client = await data(await statementPreview(req("/statement?" + range, customerAccountId)), 200);
     expect(platform).toEqual({ ...(client as object), generatedAt: expect.any(String) });
     expect(platform.transactions).toHaveLength(1);
+    expect(platform).toMatchObject({matchingTransactions:"1",pageSize:100,page:1});
     expect(platform.transactions[0]).toMatchObject({ invoiceId: invoice.id, kind: "INVOICE_ISSUED" });
     const invoiceRegister = (id: string, actor = "viewer") => platformInvoiceRegister(req(
       `/api/platform/invoices?customerAccountId=${id}&invoiceId=${platform.transactions[0].invoiceId}`, actor,
@@ -2192,6 +2201,8 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(await data(await statement("viewer", range + "&currency=EUR"), 200)).toMatchObject({ transactions: [], currencyTotals: [] });
     expect((await statement("viewer", range, randomUUID())).status).toBe(404);
     expect((await statement("viewer", range + "&currency=usd")).status).toBe(422);
+    expect((await statement("viewer", range + "&currency=USD&currency=EUR")).status).toBe(422);
+    expect((await statement("viewer", range + "&format=csv&format=print")).status).toBe(422);
     expect((await statement("viewer", range + "&scope=period&format=print")).status).toBe(422);
     expect((await statement("viewer", range + "&scope=period&format=csv&page=1")).status).toBe(422);
     expect((await statement("customer-viewer", range + "&format=csv")).status).toBe(403);

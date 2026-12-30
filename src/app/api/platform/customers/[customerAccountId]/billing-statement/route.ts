@@ -21,7 +21,9 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     const context = await authenticatePlatformRequest(request);
     requirePlatformAuthorization(context, { permission: "platform.subscription.read" });
     const id = z.string().uuid().parse((await params).customerAccountId);
-    const { format, scope, ...filters } = Object.fromEntries(request.nextUrl.searchParams);
+    const query=request.nextUrl.searchParams;
+    if(new Set(query.keys()).size!==query.size)return NextResponse.json({error:"Invalid statement filter"},{status:422,headers});
+    const { format, scope, ...filters } = Object.fromEntries(query);
     const exportFormat = formatInput.parse(format);
     const exportScope = scopeInput.parse(scope);
     if (exportScope && (exportFormat !== "csv" || filters.page !== undefined)) {

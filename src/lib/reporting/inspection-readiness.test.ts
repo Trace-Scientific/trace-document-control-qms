@@ -34,7 +34,16 @@ describe("inspection readiness scope and reference integrity",()=>{
     expect(readinessItemUrl("ACCREDITATION",item)).toContain("accreditationRequirement="+id);
     expect(readinessItemUrl("QA",item)).toContain("measurementId="+id);
     expect(readinessItemUrl("INVENTORY_QUALITY",{...item,issue:"Quarantine awaiting disposition"})).toContain("inventoryLot="+id);
-    expect(readinessItemUrl("TRAINING",item)).toContain("inspectionTarget=training");
+    expect(readinessItemUrl("TRAINING",item)).toContain("inspectionTarget=training&trainingAssignment="+id);
+    expect(readinessItemUrl("DOCUMENTS",item)).toBe("/?supervisorPeriodicReview="+id);
+    expect(readinessItemUrl("COMPETENCY",item)).toContain("inspectionTarget=competency&competencyAssessment="+id);
+    expect(readinessItemUrl("EQUIPMENT",{...item,issue:"Uncleared equipment compliance hold"})).toContain("equipmentRecord="+parentId+"&equipmentHold="+id);
+    const schedule=readinessItemUrl("EQUIPMENT",{...item,id:parentId,issue:"Required calibration missing or overdue"});
+    expect(schedule).toContain("equipmentRecord="+parentId);expect(schedule).not.toContain("equipmentHold");
+    expect(readinessItemUrl("SUPPLIERS",item)).toContain("supplierRecord="+id);
+    expect(readinessItemUrl("AUDITS",item)).toContain("audit="+parentId+"&auditFinding="+id);
+    expect(readinessItemUrl("QUALITY_CAPA",item)).toContain("capaAction="+id);
+    expect(readinessItemUrl("QUALITY_CAPA",{...item,id:parentId})).not.toContain("capaAction");
   });
   it("escapes source identifiers in printable evidence and includes omission counts and digest",()=>{
     const packet:ReadinessPacket={schemaVersion:1,id,organizationId:randomUUID(),organizationName:"<img src=x onerror=alert(1)>",

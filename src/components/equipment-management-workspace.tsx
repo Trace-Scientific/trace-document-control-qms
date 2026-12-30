@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { type Ref,useEffect,useMemo,useRef,useState } from "react";
-import type { EquipmentEvidenceType } from "@/lib/equipment/workspace-selection";
+import { initialEquipmentSelection,type EquipmentEvidenceType } from "@/lib/equipment/workspace-selection";
 import type { EquipmentStatus } from "@/lib/equipment/equipment";
 import type { EquipmentWorklistItem } from "@/lib/equipment/worklist";
 import { submitWorkspaceChange } from "@/lib/workspace-submission";
@@ -13,8 +13,10 @@ type Analytics={total:number;active:number;outOfService:number;retired:number;ac
 type HistoryEntry={id:string;kind:"EVENT"|"LIFECYCLE"|"SERVICE";occurredAt:string;label:string;summary:string;evidenceFileId:string|null};
 const transitions:Record<EquipmentStatus,EquipmentStatus[]>={PLANNED:["ACTIVE","RETIRED"],ACTIVE:["OUT_OF_SERVICE","RETIRED"],OUT_OF_SERVICE:["ACTIVE","RETIRED"],RETIRED:[]};
 
-export function EquipmentManagementWorkspace({ canManage, today, onReviewHolds, onRecordEvidence, registerHeadingRef }: {
+export function EquipmentManagementWorkspace({ canManage, today, onReviewHolds, onRecordEvidence, registerHeadingRef,initialEquipmentId,focusRecord=true }: {
  registerHeadingRef?: Ref<HTMLHeadingElement>;
+ initialEquipmentId?:string;
+ focusRecord?:boolean;
  canManage: boolean;
  today: string;
  onReviewHolds: (id: string, holdId?: string) => void;
@@ -30,6 +32,8 @@ export function EquipmentManagementWorkspace({ canManage, today, onReviewHolds, 
  const [historyRevision, setHistoryRevision] = useState(0);
  const [qualificationSummary,setQualificationSummary]=useState(""),[qualificationFileId,setQualificationFileId]=useState(""),[operationsMessage,setOperationsMessage]=useState("");
  const [targetStatus,setTargetStatus]=useState<EquipmentStatus|"">(""),[lifecycleReason,setLifecycleReason]=useState("");
+ const preferredEquipment=useRef(initialEquipmentId);
+ const [selectionUnavailable,setSelectionUnavailable]=useState(false);
  const [registerLoaded, setRegisterLoaded] = useState(false);
  const [serviceSaving, setServiceSaving] = useState(false);
  const [serviceEvidencePending, setServiceEvidencePending] = useState(false);
@@ -46,7 +50,10 @@ export function EquipmentManagementWorkspace({ canManage, today, onReviewHolds, 
      setAnalytics(data.analytics);
      setEquipment(data.equipment);
      setRegisterLoaded(true);
-     setSelected(current => current && data.equipment.some(item => item.id === current) ? current : data.equipment[0]?.id ?? "");
+     const next=initialEquipmentSelection(data.equipment,preferredEquipment.current);
+     setSelectionUnavailable(Boolean(preferredEquipment.current&&!next));
+     if(!preferredEquipment.current&&next)preferredEquipment.current=next;
+     setSelected(next);
    } catch {
      setError("Unable to load equipment operations");
    }
@@ -54,7 +61,7 @@ export function EquipmentManagementWorkspace({ canManage, today, onReviewHolds, 
  const recordHeading = useRef<HTMLHeadingElement>(null);
  const recallHeading = useRef<HTMLHeadingElement>(null);
  const recallPanel = useRef<HTMLDetailsElement>(null);
- const [recordTarget, setRecordTarget] = useState<{ id: string; recalls: boolean } | null>(null);
+ const [recordTarget, setRecordTarget] = useState<{ id: string; recalls: boolean } | null>(initialEquipmentId&&focusRecord?{id:initialEquipmentId,recalls:false}:null);
  useEffect(() => {
    if (recordTarget?.id !== selected) return;
    if (recordTarget.recalls && recallPanel.current) {
@@ -72,6 +79,8 @@ export function EquipmentManagementWorkspace({ canManage, today, onReviewHolds, 
  const history = historyResult?.id === selected ? historyResult : null;
  function selectEquipment(equipmentId: string) {
    if (equipmentId === selected) return;
+   preferredEquipment.current=equipmentId||undefined;
+   setSelectionUnavailable(false);
    setSelected(equipmentId);
    setOperationsMessage("");
    setLifecycleReason("");
@@ -96,14 +105,17 @@ export function EquipmentManagementWorkspace({ canManage, today, onReviewHolds, 
        setAnalytics(data.analytics);
        setEquipment(data.equipment);
        setRegisterLoaded(true);
-       setSelected(data.equipment[0]?.id ?? "");
+       const next=initialEquipmentSelection(data.equipment,initialEquipmentId);
+       setSelectionUnavailable(Boolean(initialEquipmentId&&!next));
+       if(next)preferredEquipment.current=next;
+       setSelected(next);
      } catch {
        if (!cancelled) setError("Unable to load equipment operations");
      }
    }
    void initialLoad();
    return () => { cancelled = true; };
- }, []);
+ }, [initialEquipmentId]);
  useEffect(() => {
    if (!selected) return;
    const controller = new AbortController();
@@ -171,6 +183,7 @@ export function EquipmentManagementWorkspace({ canManage, today, onReviewHolds, 
      onSelect={openEquipment} selectionDisabled={serviceSaving} onReviewHolds={onReviewHolds} onRecordEvidence={onRecordEvidence}
      onReviewRecalls={id => openEquipment(id, true)} />}
    {!registerLoaded && !error && <p role="status">Loading equipment register…</p>}
+   {registerLoaded&&selectionUnavailable&&!selected&&<p role="status">The selected equipment record is unavailable. Choose another instrument explicitly.</p>}
 
    {canManage && <details className="workspace-disclosure">
      <summary>Register equipment</summary>

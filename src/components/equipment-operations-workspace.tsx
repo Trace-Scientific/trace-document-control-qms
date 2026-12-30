@@ -10,8 +10,8 @@ import { EquipmentComplianceWorkspace } from "./equipment-compliance-workspace";
 type HoldShortcut = { id: string; holdId?: string; revision: number };
 type EvidenceShortcut = { id: string; evidenceType: EquipmentEvidenceType; holdId?: string; revision: number };
 
-export function EquipmentOperationsWorkspace({ today, canManage }: { today: string; canManage: boolean }) {
-  const [holdTarget, setHoldTarget] = useState<HoldShortcut | null>(null);
+export function EquipmentOperationsWorkspace({ today, canManage,initialEquipmentId,initialHoldId }: { today: string; canManage: boolean;initialEquipmentId?:string;initialHoldId?:string }) {
+  const [holdTarget, setHoldTarget] = useState<HoldShortcut | null>(initialEquipmentId&&initialHoldId?{id:initialEquipmentId,holdId:initialHoldId,revision:1}:null);
   const [evidenceTarget, setEvidenceTarget] = useState<EvidenceShortcut | null>(null);
   const registerHeading = useRef<HTMLHeadingElement>(null);
   const holdHeading = useRef<HTMLHeadingElement>(null);
@@ -43,6 +43,8 @@ export function EquipmentOperationsWorkspace({ today, canManage }: { today: stri
   return <>
     <EquipmentManagementWorkspace
       today={today}
+      initialEquipmentId={initialEquipmentId}
+      focusRecord={!initialHoldId}
       registerHeadingRef={registerHeading}
       canManage={canManage}
       onReviewHolds={reviewHolds}

@@ -96,15 +96,19 @@ export async function readClientBillingStatement(
   const limit = scope === "period" ? maxExportTransactions : pageSize;
   const offset = scope === "period" ? 0 : (v.page - 1) * pageSize;
   const events=ledgerEvents(customerAccountId, v.currency);
-  const totals=await tx.$queryRaw<TotalsRow[]>(Prisma.sql`
+  const rawTotals=await tx.$queryRaw<(TotalsRow&{transactionCount:string})[]>(Prisma.sql`
     WITH events AS (${events})
     SELECT "currency",
       COALESCE(SUM(amount) FILTER (WHERE "effectiveAt"<${start}),0)::text AS "openingCents",
       COALESCE(SUM(amount) FILTER (WHERE "effectiveAt"<${endExclusive}),0)::text AS "closingCents",
-      COALESCE(SUM(amount) FILTER (WHERE "effectiveAt">=${start} AND "effectiveAt"<${endExclusive}),0)::text AS "periodChangeCents"
+      COALESCE(SUM(amount) FILTER (WHERE "effectiveAt">=${start} AND "effectiveAt"<${endExclusive}),0)::text AS "periodChangeCents",
+      COUNT(*) FILTER (WHERE "effectiveAt">=${start} AND "effectiveAt"<${endExclusive})::text AS "transactionCount"
     FROM events WHERE "effectiveAt"<${endExclusive}
     GROUP BY "currency" ORDER BY "currency"
   `);
+  const matchingTransactions=rawTotals.reduce((sum,row)=>sum+BigInt(row.transactionCount),0n).toString();
+  const totals=rawTotals.map(({currency,openingCents,closingCents,periodChangeCents})=>({currency,openingCents,closingCents,periodChangeCents}));
+  if(scope==="period"&&BigInt(matchingTransactions)>BigInt(maxExportTransactions))throw new StatementExportLimitExceeded();
   const rows=await tx.$queryRaw<StatementRow[]>(Prisma.sql`
     WITH events AS (${events}),
     ordered AS (
@@ -119,7 +123,7 @@ export async function readClientBillingStatement(
   `);
   if (scope === "period" && rows.length > limit) throw new StatementExportLimitExceeded();
   return {
-    start:v.start,end:v.end,currency:v.currency ?? null,page:v.page,hasMore:rows.length>limit,
+    start:v.start,end:v.end,currency:v.currency ?? null,page:v.page,pageSize,matchingTransactions,hasMore:rows.length>limit,
     currencyTotals:totals,transactions:rows.slice(0,limit),
     accountingBasis:"EFFECTIVE_DATE_UTC",
     recordedDatePolicy:"CURRENTLY_RECORDED_EVENTS",
@@ -141,7 +145,7 @@ export function formatBillingStatement(
     ...(customer ? [["Customer", customer.displayName, "Account code", customer.accountCode]] : []),
     ["Start", start, "End", end, ...(scope === "period"
       ? ["Transactions", data.transactions.length]
-      : ["Page", page, "More pages", data.hasMore ? "Yes" : "No"])],
+      : ["Page", page, "More pages", data.hasMore ? "Yes" : "No", "Period transactions", data.matchingTransactions])],
     ["Generated", data.generatedAt, "Basis", data.accountingBasis],
     ...(currency ? [["Currency filter", currency]] : []),
     ["Currency", "Period opening", "Period closing", "Period change"],

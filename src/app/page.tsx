@@ -41,7 +41,7 @@ import { canOpenClientBilling } from "@/lib/billing/client-authorization";
 
 export const dynamic = "force-dynamic";
 
-export default async function HomePage({ searchParams }: { searchParams: Promise<Partial<Record<"administration" | "qualityEvent" | "riskRecord" | "capaWork" | "managementReview" | "managementReviewInput" | "managementReviewAction" | "reviewFollowUps" | "audit" | "validationProject" | "ptEvent" | "operationalSource" | "sourceId" | "qualityWork" | "inspectionTarget" | "inventoryLot" | "periodicReviewTask" | "supervisorTraining" | "supervisorPeriodicReview" | "supervisorAcknowledgment" | "capaAction" | "accreditationProgram" | "accreditationRequirement", string | string[]>>> }) {
+export default async function HomePage({ searchParams }: { searchParams: Promise<Partial<Record<"administration" | "qualityEvent" | "riskRecord" | "capaWork" | "managementReview" | "managementReviewInput" | "managementReviewAction" | "reviewFollowUps" | "audit" | "validationProject" | "ptEvent" | "operationalSource" | "sourceId" | "qualityWork" | "inspectionTarget" | "inventoryLot" | "periodicReviewTask" | "supervisorTraining" | "supervisorPeriodicReview" | "supervisorAcknowledgment" | "capaAction" | "accreditationProgram" | "accreditationRequirement" | "trainingAssignment" | "competencyAssessment" | "equipmentRecord" | "equipmentHold" | "supplierRecord" | "auditFinding", string | string[]>>> }) {
   const token = (await cookies()).get("qms_session")?.value;
   if (!token) redirect("/login");
   const session = await db.session.findUnique({
@@ -179,6 +179,10 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   const supervisorPeriodicReview=canOpenSupervisorReview?linkedId(destination.supervisorPeriodicReview):undefined;
   const supervisorAcknowledgment=workspaceGrants.some(g=>g.key==="document.read")&&workspaceGrants.some(g=>g.key==="document.distribute")
     ?linkedId(destination.supervisorAcknowledgment):undefined;
+  const linkedTrainingAssignment=visibility.trainingManagement?linkedId(destination.trainingAssignment):undefined;
+  const linkedCompetencyAssessment=visibility.trainingManagement&&competencyEntitled?linkedId(destination.competencyAssessment):undefined;
+  const linkedEquipment=visibility.equipmentManagement?linkedId(destination.equipmentRecord):undefined;
+  const linkedEquipmentHold=linkedEquipment?linkedId(destination.equipmentHold):undefined;
   const linkedCapaAction=canOpenMyCapa&&linkedEvent?linkedId(destination.capaAction):undefined;
   const showMyCapa = canOpenMyCapa && !linkedEvent && destination.capaWork === "mine";
   const linkedReview = canReadManagementReviews ? linkedId(destination.managementReview) : undefined;
@@ -191,6 +195,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   const linkedRequirement=linkedProgram?linkedId(destination.accreditationRequirement):undefined;
   const linkedInventoryLot=visibility.inventoryRead?linkedId(destination.inventoryLot):undefined;
   const linkedAudit = canReadAccreditation && workspaceGrants.some(grant => grant.key === "audit.read") ? linkedId(destination.audit) : undefined;
+  const linkedFinding=linkedAudit?linkedId(destination.auditFinding):undefined;
   const linkedValidation = canReadLabTests ? linkedId(destination.validationProject) : undefined;
   const linkedPt = canReadLabTests ? linkedId(destination.ptEvent) : undefined;
   const quality = visibility.qualityEventManagement ? (
@@ -199,7 +204,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   ) : null;
 
   const laboratory = visibility.equipmentManagement ? (
-    <EquipmentOperationsWorkspace canManage={visibility.equipmentManage} today={today} />
+    <EquipmentOperationsWorkspace canManage={visibility.equipmentManage} today={today} initialEquipmentId={linkedEquipment} initialHoldId={linkedEquipmentHold}/>
   ) : null;
 
   const reporting = visibility.reportingManagement ? (
@@ -208,6 +213,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
 
   const orgGrant=(key:string)=>permissionKeys.includes(key)&&workspaceGrants.some(g=>g.key===key);
   const canReadProcurement=laboratoryEntitled&&orgGrant("procurement.read");
+  const linkedSupplier=canReadProcurement?linkedId(destination.supplierRecord):undefined;
   const allowedOperational=orgGrant("quality_event.read")&&qualityEntitled
     ? operationalSources.filter(source=>source==="COMPETENCY_ASSESSMENT"?competencyEntitled&&orgGrant("training.read"):source==="SUPPLIER_QUALIFICATION"?canReadProcurement:source==="MATERIAL_LOT_DISPOSITION"||source==="MATERIAL_RECALL_IMPACT"?laboratoryEntitled&&orgGrant("inventory.read"):orgGrant("equipment.read")):[];
   const requestedOperational=z.enum(operationalSources).safeParse(destination.operationalSource).data;
@@ -237,7 +243,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   const operationalWorkspaces = (
     <QmsModuleShell
       key={[initialSection, linkedEvent, linkedCapaAction, showMyCapa, linkedReview, linkedReviewInput, linkedReviewAction, showAssignedReviewActions,
-        linkedAudit, linkedRisk, linkedPt, linkedValidation,linkedOperational,linkedOperationalId,linkedProgram,linkedRequirement,linkedInventoryLot,supervisorTraining].join(":")}
+        linkedAudit, linkedFinding, linkedRisk, linkedPt, linkedValidation,linkedOperational,linkedOperationalId,linkedProgram,linkedRequirement,linkedInventoryLot,supervisorTraining,linkedTrainingAssignment,linkedCompetencyAssessment,linkedEquipment,linkedEquipmentHold,linkedSupplier].join(":")}
       initialModule={initialModule} initialSection={initialSection}
       modules={[
         {
@@ -299,13 +305,13 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
               id: "training",
               label: "Training",
               description: "Courses, assignments, completions, and lifecycle evidence.",
-              content: visibility.trainingManagement ? <TrainingManagementWorkspace canManage={visibility.trainingManage} today={today} initialAssignmentId={supervisorTraining}/> : null,
+              content: visibility.trainingManagement ? <TrainingManagementWorkspace canManage={visibility.trainingManage} today={today} initialAssignmentId={supervisorTraining??linkedTrainingAssignment}/> : null,
             },
             {
               id: "competency",
               label: "Competency",
               description: "Programs, assessments, qualification status, and reassessment tracking.",
-              content: competencyEntitled && visibility.trainingManagement ? <CompetencyManagementWorkspace canManage={visibility.trainingManage} canManageEvaluators={visibility.trainingManage && visibility.personnelManage} today={today} /> : null,
+              content: competencyEntitled && visibility.trainingManagement ? <CompetencyManagementWorkspace canManage={visibility.trainingManage} canManageEvaluators={visibility.trainingManage && visibility.personnelManage} today={today} initialAssessmentId={linkedCompetencyAssessment}/> : null,
             },
           ],
         },
@@ -328,7 +334,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
               id: "audits-accreditation",
               label: "Audits & accreditation evidence",
               description: "Audit findings, mapped evidence, and requirement coverage.",
-              content: canReadAccreditation ? <AccreditationWorkspace initialAuditId={linkedAudit} initialProgramId={linkedProgram} initialRequirementId={linkedRequirement}/> : null,
+              content: canReadAccreditation ? <AccreditationWorkspace initialAuditId={linkedAudit} initialFindingId={linkedFinding} initialProgramId={linkedProgram} initialRequirementId={linkedRequirement}/> : null,
             },
           ],
         },
@@ -338,7 +344,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
           description: "Equipment, inventory, proficiency testing, and validation.",
           sections: [
             { id: "equipment", label: "Equipment", description: "Instrument status, evidence, and recalls.", content: laboratory },
-            { id:"supplier-quality",label:"Supplier qualification",description:"Supplier evidence, qualification reviews and quality follow-up.",content:canReadProcurement?<SupplierQualityWorkspace today={today}/>:null },
+            { id:"supplier-quality",label:"Supplier qualification",description:"Supplier evidence, qualification reviews and quality follow-up.",content:canReadProcurement?<SupplierQualityWorkspace today={today} initialSupplierId={linkedSupplier}/>:null },
             {
               id: "proficiency-testing",
               label: "Proficiency testing",
