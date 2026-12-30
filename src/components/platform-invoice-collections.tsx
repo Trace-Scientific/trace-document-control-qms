@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import type { CollectionReport, CollectionHistory, CollectionRow } from "@/lib/platform/invoice-collections";
 import { AccountingSubmissionRecovery, useRecoverableAccountingSubmission } from "./recoverable-accounting-submission";
 import { InvoiceScopedBillingSupport } from "./platform-support-intake-panel";
+import { boundedBillingPageCount,recoverBoundedBillingPage } from "./client-billing-format";
 import { downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
 
 const path = "/api/platform/invoices/collections";
@@ -26,23 +27,28 @@ export function PlatformInvoiceCollections({canManage,canReviewSupport=false,foc
   onOpenInvoice:(id:string,trigger:HTMLButtonElement,refresh?:()=>void)=>void;
 }){
   const [open,setOpen]=useState(false),[view,setView]=useState("attention"),[focus,setFocus]=useState("all"),[currency,setCurrency]=useState(""),[currencyInput,setCurrencyInput]=useState(""),[query,setQuery]=useState(""),[search,setSearch]=useState(""),[page,setPage]=useState(1);
-  const [refresh,setRefresh]=useState(0),[report,setReport]=useState<CollectionReport|null>(null),[error,setError]=useState(""),[busy,setBusy]=useState(false),[exporting,setExporting]=useState(false);
+  const [refresh,setRefresh]=useState(0),[result,setResult]=useState<{key:string;data:CollectionReport}|null>(null),[error,setError]=useState(""),[busy,setBusy]=useState(false),[exporting,setExporting]=useState(false);
   const [selected,setSelected]=useState<CollectionRow|null>(null);
   const params=new URLSearchParams({view,focus});
   if(focusedCustomerId)params.set("customerAccountId",focusedCustomerId);
   if(currency)params.set("currency",currency);
   if(search)params.set("search",search);
   const filter=params.toString(), url=path+"?"+filter+"&page="+page;
+  const requestKey=url+":"+refresh+":"+ledgerRevision;
+  const report=result?.key===requestKey?result.data:null;
   const reload=()=>setRefresh(v=>v+1);
   useEffect(()=>{
     if(!open)return;
     const controller=new AbortController();
-    void load<CollectionReport>(url,controller.signal).then(data=>{if(!controller.signal.aborted){setReport(data);setError("");}})
-      .catch((e:Error)=>{if(!controller.signal.aborted){setReport(null);setError(e.message);}})
+    void load<CollectionReport>(url,controller.signal).then(data=>{if(!controller.signal.aborted){
+      const target=recoverBoundedBillingPage(data.page,data.total,data.pageSize,200);
+      if(target!==data.page){setResult(null);setPage(target);return;}
+      setResult({key:requestKey,data});setError("");}})
+      .catch((e:Error)=>{if(!controller.signal.aborted){setResult(null);setError(e.message);}})
       .finally(()=>{if(!controller.signal.aborted)setBusy(false);});
     return()=>controller.abort();
-  },[open,url,refresh,ledgerRevision]);
-  const change=(action:()=>void)=>{setBusy(true);setReport(null);setPage(1);action();};
+  },[open,url,requestKey]);
+  const change=(action:()=>void)=>{setBusy(true);setResult(null);setPage(1);action();};
   async function download(){
     setExporting(true);
     try{
@@ -63,7 +69,7 @@ export function PlatformInvoiceCollections({canManage,canReviewSupport=false,foc
         <label>Search <input type="search" value={query} disabled={!!selected} maxLength={120} onChange={e=>setQuery(e.target.value)} placeholder="Invoice or customer"/></label>
         <button type="submit" disabled={!!selected||busy||!!currencyInput&&currencyInput.length!==3}>Apply filters</button>
         <button type="button" disabled={busy||!!selected||!!currencyInput&&currencyInput.length!==3} onClick={()=>{setBusy(true);reload();}}>Refresh</button>
-        <button type="button" disabled={exporting||busy||!!selected||!!currencyInput&&currencyInput.length!==3} onClick={()=>void download()}>{exporting?"Exporting…":"Export CSV"}</button>
+        <button type="button" disabled={!report||exporting||busy||!!selected||!!currencyInput&&currencyInput.length!==3} onClick={()=>void download()}>{exporting?"Exporting…":"Export CSV"}</button>
       </form>
       {error&&<p role="alert">{error}</p>}
       {!report&&!error&&open&&<p role="status">Loading collection follow-up…</p>}
@@ -76,7 +82,7 @@ export function PlatformInvoiceCollections({canManage,canReviewSupport=false,foc
             <button type="button" disabled={!!selected} onClick={e=>onOpenInvoice(row.id,e.currentTarget,reload)}>Open invoice</button></td></tr>)}</tbody></table></div>
         {!report.rows.length&&<p>No matching invoices.</p>}
         <div className="module-action-row"><button type="button" disabled={!!selected||busy||page<=1} onClick={()=>{setBusy(true);setPage(v=>v-1);}}>Previous</button>
-          <span>Page {page}</span><button type="button" disabled={!!selected||busy||page*report.pageSize>=report.total} onClick={()=>{setBusy(true);setPage(v=>v+1);}}>Next</button></div>
+          <span>Page {page} of {boundedBillingPageCount(report.total,report.pageSize,200)}</span><button type="button" disabled={!!selected||busy||page>=boundedBillingPageCount(report.total,report.pageSize,200)} onClick={()=>{setBusy(true);setPage(v=>v+1);}}>Next</button></div>
       </>}
       {selected&&<CollectionEditor key={selected.id} id={selected.id} invoiceNumber={selected.invoiceNumber} canManage={canManage} canReviewSupport={canReviewSupport} ledgerRevision={ledgerRevision} onSaved={reload} onClose={()=>setSelected(null)}/>}
     </div>

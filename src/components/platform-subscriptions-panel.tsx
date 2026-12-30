@@ -1048,7 +1048,7 @@ function PlatformReceivablesWorkspace({ canManage, canReviewSupport, customers, 
       onSelect={openRegister} />
     <AccountsReceivableAgingReport focusedCustomerId={focusedCustomerId} ledgerRevision={ledgerRevision}
       onSelect={(aging, button) => openRegister({ aging }, button)} />
-    <PlatformInvoiceCollections canReviewSupport={canReviewSupport} canManage={canManage} focusedCustomerId={focusedCustomerId} ledgerRevision={ledgerRevision} onOpenInvoice={onOpenInvoice} />
+    <PlatformInvoiceCollections key={focusedCustomerId??"all-customers"} canReviewSupport={canReviewSupport} canManage={canManage} focusedCustomerId={focusedCustomerId} ledgerRevision={ledgerRevision} onOpenInvoice={onOpenInvoice} />
     <CommercialInvoiceRegister
       canReviewSupport={canReviewSupport}
       key={openedInvoice ? `invoice:${openedInvoice.visit}` : selection?.visit ?? 0}

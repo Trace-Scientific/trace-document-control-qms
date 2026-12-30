@@ -3114,7 +3114,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
         { params: Promise.resolve({ customerAccountId }) });
     const all = await read("kind=PAYMENTS");
     expect(all.headers.get("cache-control")).toBe("private, no-store");
-    expect(await all.json()).toMatchObject({ currencies: ["USD"], data: { rows: expect.arrayContaining([
+    expect(await all.json()).toMatchObject({ currencies: ["USD"], data: { matchingRows:"2",pageSize:50,rows: expect.arrayContaining([
       expect.objectContaining({ id: payment.id, invoiceId: invoice.id, reference: "=ACH_%_1789", netAmountCents: 0, reversedAt: expect.any(String) }),
       expect.objectContaining({ id: otherPayment.id, invoiceId: anotherInvoice.id, netAmountCents: 2200, reversedAt: null }),
     ]) } });
@@ -3137,7 +3137,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const filtered = await read(query);
     expect(filtered.status).toBe(200);
     expect(await filtered.json()).toMatchObject({
-      data: { rows: [{ id: payment.id, amountCents: 1400, netAmountCents: 0 }] },
+      data: { matchingRows:"1",pageSize:50,rows: [{ id: payment.id, amountCents: 1400, netAmountCents: 0 }] },
       totals: [{ currency: "USD", transactionCount: "1", originalCents: "1400", reversedCents: "1400", netCents: "0" }],
     });
     for (const empty of [await read(query.replaceAll(receivedDay, today)), await read(query, "viewer", other.customerAccountId)]) {
@@ -3147,6 +3147,9 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect((await read(query, account.customerAccountId)).status).toBe(401);
     expect((await read(query, "viewer", randomUUID())).status).toBe(404);
     expect((await read(query + "&page=1&format=csv")).status).toBe(422);
+    expect((await read(query + "&currency=CAD")).status).toBe(422);
+    expect((await read(query + "&format=csv&format=totals-csv")).status).toBe(422);
+    expect(await data(await read(query+"&page=100"),200)).toMatchObject({page:100,pageSize:50,matchingRows:"1",rows:[]});
 
     const audit = () => db.$queryRaw`
       SELECT "actorIdentityId", "metadata" FROM "PlatformAuditEvent"

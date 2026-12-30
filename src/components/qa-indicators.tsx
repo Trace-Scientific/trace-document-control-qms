@@ -7,7 +7,7 @@ import { QaMeasurementFollowUp } from "./qa-measurement-follow-up";
 import {useEffect,useRef,useState,type FormEvent} from "react";
 type Indicator={id:string;indicatorNumber:string;title:string;measurementType:string;target:string;warningThreshold:string;frequency:string;direction:string};
 type Person={id:string;firstName:string;lastName:string};
-export function QaIndicators({plan,onSaved,onPerformanceChanged,initialIndicatorId,initialMeasurementId}:{initialIndicatorId?:string;initialMeasurementId?:string;plan:{id:string;status:string;lockVersion:number;periodStart:string;periodEnd:string};onSaved:()=>void;onPerformanceChanged:()=>void}){
+export function QaIndicators({plan,onSaved,onPerformanceChanged,initialIndicatorId,initialMeasurementId,initialWindowEnd}:{initialWindowEnd?:string;initialIndicatorId?:string;initialMeasurementId?:string;plan:{id:string;status:string;lockVersion:number;periodStart:string;periodEnd:string};onSaved:()=>void;onPerformanceChanged:()=>void}){
  const [items,setItems]=useState<Indicator[]>([]),[people,setPeople]=useState<Person[]>([]),[canManage,setCanManage]=useState(false),[canEscalate,setCanEscalate]=useState(false),[selected,setSelected]=useState(initialIndicatorId??""),[measurements,setMeasurements]=useState<QaMeasurementHistoryEntry[]>([]),[kind,setKind]=useState("PERCENT"),[notice,setNotice]=useState(""),[busy,setBusy]=useState(false),[revision,setRevision]=useState(0);
  const [measurementsLoading,setMeasurementsLoading]=useState(Boolean(initialIndicatorId));
  const [measurementsFailed,setMeasurementsFailed]=useState(false);
@@ -16,7 +16,8 @@ export function QaIndicators({plan,onSaved,onPerformanceChanged,initialIndicator
  const measurementEntry=useRef<HTMLDetailsElement>(null);
  const periodStartInput=useRef<HTMLInputElement>(null);
  const indicator=items.find(i=>i.id===selected);
- useEffect(()=>{const c=new AbortController();async function load(){try{const r=await fetch("/api/qa/plans/"+plan.id+"/indicators"+(initialIndicatorId?"?indicatorId="+encodeURIComponent(initialIndicatorId):""),{signal:c.signal,cache:"no-store"});if(!r.ok)throw Error("Unable to load indicators");const b=await r.json();if(!c.signal.aborted)setItems(b.data);const cap=await fetch("/api/qa/capabilities",{signal:c.signal,cache:"no-store"});if(!cap.ok)return;const a=await cap.json();if(c.signal.aborted)return;setCanManage(a.data.canManage===true);setCanEscalate(a.data.canEscalate===true);if(a.data.canManage){const p=await fetch("/api/qa/personnel",{signal:c.signal,cache:"no-store"});if(p.ok){const b=await p.json();if(!c.signal.aborted)setPeople(b.data);}}}catch{if(!c.signal.aborted)setNotice("Unable to load QA indicator workspace");}}void load();return()=>c.abort();},[plan.id,revision,initialIndicatorId]);
+ const [indicatorsLoaded,setIndicatorsLoaded]=useState(false);
+ useEffect(()=>{const c=new AbortController();async function load(){try{const r=await fetch("/api/qa/plans/"+plan.id+"/indicators"+(initialIndicatorId?"?indicatorId="+encodeURIComponent(initialIndicatorId):""),{signal:c.signal,cache:"no-store"});if(!r.ok)throw Error("Unable to load indicators");const b=await r.json();if(!c.signal.aborted){setItems(b.data);setIndicatorsLoaded(true);}const cap=await fetch("/api/qa/capabilities",{signal:c.signal,cache:"no-store"});if(!cap.ok)return;const a=await cap.json();if(c.signal.aborted)return;setCanManage(a.data.canManage===true);setCanEscalate(a.data.canEscalate===true);if(a.data.canManage){const p=await fetch("/api/qa/personnel",{signal:c.signal,cache:"no-store"});if(p.ok){const b=await p.json();if(!c.signal.aborted)setPeople(b.data);}}}catch{if(!c.signal.aborted){setItems([]);setCanManage(false);setCanEscalate(false);setNotice("Unable to load QA indicator workspace");}}}void load();return()=>c.abort();},[plan.id,revision,initialIndicatorId]);
  useEffect(()=>{if(!selected)return;const c=new AbortController();fetch("/api/qa/indicators/"+selected+"/measurements"+(selected===initialIndicatorId&&initialMeasurementId?"?measurementId="+encodeURIComponent(initialMeasurementId):""),{signal:c.signal,cache:"no-store"}).then(async r=>{if(!r.ok)throw Error();const b=await r.json();if(!c.signal.aborted){setMeasurements(b.data);setMeasurementsFailed(false);}}).catch(()=>{if(!c.signal.aborted){setMeasurements([]);setMeasurementsFailed(true);}}).finally(()=>{if(!c.signal.aborted)setMeasurementsLoading(false);});return()=>c.abort();},[selected,revision,initialIndicatorId,initialMeasurementId]);
  async function save(e:FormEvent<HTMLFormElement>,measurement:boolean){e.preventDefault();if(busy)return;const form=e.currentTarget;const d=Object.fromEntries(new FormData(form));const body=measurement?{...d,numerator:Number(d.numerator),denominator:indicator?.measurementType==="PERCENT"?Number(d.denominator):null}:{...d,target:Number(d.target),warningThreshold:Number(d.warningThreshold),denominatorDefinition:kind==="PERCENT"?d.denominatorDefinition:null,expectedLockVersion:plan.lockVersion};setBusy(true);setNotice("");try{const r=await fetch(measurement?"/api/qa/indicators/"+selected+"/measurements":"/api/qa/plans/"+plan.id+"/indicators",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});const b=await r.json();if(!r.ok){setNotice(b.error??"Save rejected");return;}form.reset();setKind("PERCENT");if(measurement){setPeriodStart("");setPeriodEnd("");}setNotice("Saved successfully");setRevision(v=>v+1);if(measurement)onPerformanceChanged();else onSaved();}catch{setNotice("Unable to confirm save; refresh before retrying");}finally{setBusy(false);}}
  function selectIndicator(id: string) {
@@ -34,11 +35,13 @@ export function QaIndicators({plan,onSaved,onPerformanceChanged,initialIndicator
    <label>Indicator
      <select value={selected} disabled={busy} onChange={event => selectIndicator(event.target.value)}>
        <option value="">Select an indicator</option>
+       {selected&&!indicator&&<option value={selected}>Selected indicator</option>}
        {items.map(item => <option key={item.id} value={item.id}>
          {item.indicatorNumber} — {item.title}
        </option>)}
      </select>
    </label>
+   {selected&&!indicator&&indicatorsLoaded&&<p role="alert">Selected indicator is unavailable on this plan.</p>}
    {items.length === 500 && <p>Showing up to 500 indicators.</p>}
    {indicator && <>
      <p>Target: {indicator.target} · Warning: {indicator.warningThreshold} · {indicator.direction} · {indicator.frequency} · {indicator.measurementType.replaceAll("_", " ")}</p>
@@ -69,10 +72,10 @@ export function QaIndicators({plan,onSaved,onPerformanceChanged,initialIndicator
          </form>
        </div>
      </details>}
-     {["APPROVED", "CLOSED"].includes(plan.status) && <details className="workspace-disclosure" key={selected + "-schedule"}>
+     {["APPROVED", "CLOSED"].includes(plan.status) && <details className="workspace-disclosure" key={selected + "-schedule"} open={selected===initialIndicatorId&&Boolean(initialWindowEnd)||undefined}>
        <summary>Measurement schedule</summary>
        <div className="workspace-disclosure-content">
-         <QaIndicatorSchedule indicatorId={selected} plan={plan} revision={revision}
+         <QaIndicatorSchedule initialWindowEnd={selected===initialIndicatorId?initialWindowEnd:undefined} indicatorId={selected} plan={plan} revision={revision}
            canRecord={canManage && !busy && plan.status === "APPROVED"}
            onUseWindow={window => {
              setPeriodStart(window.start);
@@ -82,7 +85,7 @@ export function QaIndicators({plan,onSaved,onPerformanceChanged,initialIndicator
            }} />
        </div>
      </details>}
- <details className="workspace-disclosure" key={selected} open={selected===initialIndicatorId||undefined}>
+ <details className="workspace-disclosure" key={selected} open={selected===initialIndicatorId&&(!initialWindowEnd||Boolean(initialMeasurementId))||undefined}>
    <summary>Measurement trends and history</summary>
    <div className="workspace-disclosure-content">
      {measurementsLoading ? <p role="status">Loading measurements…</p> : measurementsFailed ? <p role="alert">Unable to load measurements.</p> : <QaMeasurementTrends key={selected} measurements={measurements} initialMeasurementId={selected===initialIndicatorId?initialMeasurementId:undefined} renderFollowUp={m => m.qualityEvent

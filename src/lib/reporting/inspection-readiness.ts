@@ -3,7 +3,7 @@ import { evaluateAuthorization,requireAuthorization,type AuthorizationContext } 
 
 // Each category requires its own organization-level source grants in addition
 // to reporting access. Do not infer inspection readiness from role names.
-export const readinessSources=["DOCUMENTS","TRAINING","COMPETENCY","QUALITY_CAPA","RISK","QA","MANAGEMENT_REVIEW","AUDITS","ACCREDITATION","PT","VALIDATION","EQUIPMENT","INVENTORY_QUALITY","SUPPLIERS","PERSONNEL","COMPETENCY_COVERAGE"] as const;
+export const readinessSources=["DOCUMENTS","TRAINING","COMPETENCY","QUALITY_CAPA","RISK","QA","MANAGEMENT_REVIEW","AUDITS","ACCREDITATION","PT","VALIDATION","EQUIPMENT","INVENTORY_QUALITY","SUPPLIERS","PERSONNEL","COMPETENCY_COVERAGE","QA_SCHEDULE"] as const;
 export type ReadinessSource=typeof readinessSources[number];
 export const readinessSourceInfo:Record<ReadinessSource,{label:string;permissions:string[];workspace:string;description:string}>={
   DOCUMENTS:{label:"Document control",permissions:["document.read","document.review.manage"],workspace:"governed-reporting",description:"Pending periodic reviews of current effective versions."},
@@ -12,6 +12,7 @@ export const readinessSourceInfo:Record<ReadinessSource,{label:string;permission
   QUALITY_CAPA:{label:"Quality events & CAPA",permissions:["quality_event.read"],workspace:"quality",description:"Open events, open corrective actions, and completed actions awaiting a passing effectiveness check."},
   RISK:{label:"Risk register",permissions:["quality_event.read"],workspace:"risk",description:"Current risks with overdue review or high/critical active scores."},
   QA:{label:"QA indicators",permissions:["qa.read","quality_event.read"],workspace:"qa",description:"Warning or outside-limit measurement records without signed linked quality closure. Review whether corrective follow-up is warranted."},
+  QA_SCHEDULE:{label:"QA schedule coverage",permissions:["qa.read"],workspace:"qa",description:"Due or overdue unrecorded objective reviews and each approved indicator’s earliest incomplete measurement window, including prior years. No-data records count as recorded coverage, not satisfactory performance."},
   MANAGEMENT_REVIEW:{label:"Management review",permissions:["management_review.read"],workspace:"management-review",description:"Uncompleted follow-up actions for in-progress or completed management reviews."},
   AUDITS:{label:"Internal audits",permissions:["audit.read"],workspace:"audits",description:"Open and under-review audit findings."},
   ACCREDITATION:{label:"Accreditation evidence",permissions:["accreditation.read","requirement_evidence.read"],workspace:"audits",description:"Active-program requirements lacking current available mapped evidence or recorded internal compliant assessment."},
@@ -72,6 +73,7 @@ export function readinessItemUrl(source:ReadinessSource,item:ReadinessItem){
     case "ACCREDITATION":return home({accreditationProgram:parent,accreditationRequirement:item.id});
     case "PT":return home({ptEvent:item.id});
     case "VALIDATION":return home({validationProject:parent});
+    case "QA_SCHEDULE":return "/qa?"+new URLSearchParams(item.secondaryId?{planId:parent,section:"indicators",indicatorId:item.secondaryId,...(item.dueOn?{windowEnd:item.dueOn}:{})}:{planId:parent,section:"objectives",objectiveId:item.id});
     case "QA":return "/qa?"+new URLSearchParams({planId:parent,section:"indicators",indicatorId:item.secondaryId??"",measurementId:item.id});
     case "COMPETENCY_COVERAGE":return home({inspectionTarget:"competency-requirements",competencyProgram:item.id,competencyEmployee:parent});
     case "COMPETENCY":return home({inspectionTarget:"competency",competencyAssessment:item.id});

@@ -5,13 +5,15 @@ import type { BillingSettlementHistoryRow, BillingSettlementTotals } from "@/lib
 import { BillingDatePreset } from "./billing-date-preset";
 import { BillingSettlementTotalsTable } from "./billing-settlement-totals-table";
 import { downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
-import { date, money } from "./client-billing-format";
+import { billingHistoryPageCount, date, money } from "./client-billing-format";
 
 type ActivityKind = "PAYMENTS" | "CREDITS";
 type ActivityResult = {
   kind: ActivityKind;
   page: number;
   hasMore: boolean;
+  pageSize: number;
+  matchingRows: string;
   rows: (Omit<BillingSettlementHistoryRow, "transactionAt" | "reversedAt"> & {
     transactionAt: string;
     reversedAt: string | null;
@@ -23,7 +25,7 @@ export function PlatformBillingActivity({ customerAccountId, onOpenInvoice }: {
   onOpenInvoice: (id: string, trigger: HTMLButtonElement, refresh: () => void) => void;
 }) {
   const endpoint = "/api/platform/customers/" + encodeURIComponent(customerAccountId) + "/billing-activity?";
-  const [request, setRequest] = useState({ query: "kind=PAYMENTS", page: 1, recoverPage: false });
+  const [request, setRequest] = useState({ query: "kind=PAYMENTS", page: 1 });
   const [result, setResult] = useState<{ data: ActivityResult; totals: BillingSettlementTotals[] } | null>(null);
   const [currencies, setCurrencies] = useState<string[]>([]);
   const [error, setError] = useState("");
@@ -47,12 +49,12 @@ export function PlatformBillingActivity({ customerAccountId, onOpenInvoice }: {
       return await response.json() as { data: ActivityResult; totals: BillingSettlementTotals[]; currencies: string[] };
     }
     async function fetchActivity() {
+      let recovering=false;
       try {
-        let body = await fetchPage(request.page);
-        if (request.recoverPage && request.page > 1 && body.data.rows.length === 0 && !controller.signal.aborted) {
-          body = await fetchPage(request.page - 1);
-        }
+        const body = await fetchPage(request.page);
         if (controller.signal.aborted) return;
+        const last = billingHistoryPageCount(body.data.matchingRows,body.data.pageSize);
+        if(body.data.page>last){recovering=true;setResult(null);setRequest(current=>({...current,page:last}));return;}
         setResult(body);
         setCurrencies(body.currencies);
       } catch {
@@ -60,7 +62,7 @@ export function PlatformBillingActivity({ customerAccountId, onOpenInvoice }: {
         setResult(null);
         setError("Payment and credit history could not be loaded.");
       } finally {
-        if (!controller.signal.aborted) setRefreshing(false);
+        if (!controller.signal.aborted&&!recovering) setRefreshing(false);
       }
     }
     void fetchActivity();
@@ -77,7 +79,7 @@ export function PlatformBillingActivity({ customerAccountId, onOpenInvoice }: {
     setError("");
     setExportError("");
     setResult(null);
-    setRequest({ query, page, recoverPage: false });
+    setRequest({ query, page });
   }
 
   function refreshAfterInvoice(trigger: HTMLButtonElement) {
@@ -88,7 +90,6 @@ export function PlatformBillingActivity({ customerAccountId, onOpenInvoice }: {
     setRequest(current => ({
       ...current,
       page: current === request ? activity?.page ?? current.page : current.page,
-      recoverPage: true,
     }));
   }
 
@@ -150,7 +151,7 @@ export function PlatformBillingActivity({ customerAccountId, onOpenInvoice }: {
     </form>
     <p role={error ? "alert" : "status"} ref={status} tabIndex={-1}>
       {refreshing ? "Refreshing payment and credit history…" : pending ? "Loading payment and credit history…"
-        : error || (activity?.rows.length ? `${activity.kind === "PAYMENTS" ? "Payments" : "Credits"} · Page ${activity.page}`
+        : error || (activity?.rows.length ? `${activity.kind === "PAYMENTS" ? "Payments" : "Credits"} · ${activity.matchingRows} matching · Page ${activity.page} of ${billingHistoryPageCount(activity.matchingRows,activity.pageSize)}`
           : activity && `No ${activity.kind.toLowerCase()} match the applied filters.`)}
     </p>
     {error && <button type="button" onClick={() => load(request.query, request.page)}>Retry activity</button>}

@@ -66,6 +66,14 @@ export function billingHistoryPageCount(matchingRows:string,pageSize:number):num
   return Number(pages>10000n?10000n:pages);
 }
 
+// Reuse exact counts from the selected worklist snapshot, honoring its API maximum.
+export function boundedBillingPageCount(total:number,pageSize:number,maxPage:number){
+  return Math.max(1,Math.min(maxPage,Math.ceil(total/pageSize)));
+}
+export function recoverBoundedBillingPage(page:number,total:number,pageSize:number,maxPage:number){
+  return Math.min(page,boundedBillingPageCount(total,pageSize,maxPage));
+}
+
 // Statements retain the existing 100-page, 10,000-transaction viewing bound.
 export function billingStatementPageCount(matchingRows:string,pageSize:number){
   return Math.min(100,billingHistoryPageCount(matchingRows,pageSize));

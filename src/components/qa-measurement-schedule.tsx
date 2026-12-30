@@ -8,14 +8,17 @@ const statusLabels: Record<MeasurementWindow["status"], string> = {
   RECORDED: "Recorded", UNRECORDED: "Unrecorded",
 };
 
-export function QaIndicatorSchedule({ indicatorId, plan, revision, canRecord, onUseWindow }: {
+export function QaIndicatorSchedule({ indicatorId, plan, revision, canRecord, onUseWindow, initialWindowEnd }: {
   indicatorId: string;
+  initialWindowEnd?: string;
   plan: { periodStart: string; periodEnd: string; status: string };
   revision: number;
   canRecord: boolean;
   onUseWindow: (window: ScheduleWindow) => void;
 }) {
-  const [year, setYear] = useState<number | null>(null);
+  const initialYear=initialWindowEnd?Number(initialWindowEnd.slice(0,4)):null;
+  const [year, setYear] = useState<number | null>(initialYear);
+  const [focusedEnd,setFocusedEnd]=useState(initialWindowEnd??"");
   const [showAllWindows, setShowAllWindows] = useState(false);
   const [result, setResult] = useState<QaMeasurementSchedule | null>(null);
   const [error, setError] = useState("");
@@ -51,11 +54,12 @@ export function QaIndicatorSchedule({ indicatorId, plan, revision, canRecord, on
     setResult(null);
     setError("");
     setYear(value);
+    setFocusedEnd("");
   }
 
   const activePlan = plan.status === "APPROVED";
   const windows = (result?.windows ?? []).filter(window =>
-    !activePlan || showAllWindows || window.status === "DUE" || window.status === "OVERDUE",
+    focusedEnd ? window.end===focusedEnd : !activePlan || showAllWindows || window.status === "DUE" || window.status === "OVERDUE",
   );
 
   return <section>
@@ -69,13 +73,14 @@ export function QaIndicatorSchedule({ indicatorId, plan, revision, canRecord, on
         <button>Show year</button>
       </form>}
       <p>Window dates are in UTC. Each measurement is due on the window’s final day.</p>
-      {activePlan && result.windows.length > 0 && <label>
+      {focusedEnd && <div><p role="status">{windows.length?"Showing the selected measurement window from the readiness report.":"Selected measurement window is unavailable on this schedule."}</p><button type="button" onClick={()=>{setFocusedEnd("");setShowAllWindows(true);}}>Show all windows in this year</button></div>}
+      {!focusedEnd && activePlan && result.windows.length > 0 && <label>
         <input type="checkbox" checked={showAllWindows} onChange={event => setShowAllWindows(event.target.checked)} /> Show all windows
       </label>}
       {result.windows.length === 0 ? <p>No measurement windows end in {result.year}.</p> :
-        windows.length === 0 ? <p>No measurement windows are due or overdue in {result.year}.</p> :
+        windows.length === 0 ? <p>{focusedEnd?"No matching measurement window.":`No measurement windows are due or overdue in ${result.year}.`}</p> :
         <div className="table-wrap"><table>
-          <caption>{activePlan && !showAllWindows ? "Due and overdue windows" : "Measurement windows"} ending in {result.year} · As of {result.asOf} UTC</caption>
+          <caption>{focusedEnd ? "Selected measurement window" : activePlan && !showAllWindows ? "Due and overdue windows" : "Measurement windows"} ending in {result.year} · As of {result.asOf} UTC</caption>
           <thead><tr><th scope="col">Window</th><th scope="col">Status</th><th scope="col">Unrecorded days</th>
             {canRecord && <th scope="col">Measurement entry</th>}</tr></thead>
           <tbody>{windows.map(window => <tr key={window.start}>

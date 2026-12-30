@@ -942,3 +942,17 @@ The existing client/platform commercial ledger reconciliation preview uses exact
 ### Batch 52 — billing support continuation and competency workflow consolidation
 
 In the existing platform Billing requests worklist and invoice-scoped intake, Internal follow-up history now supports newer/older navigation through every recorded assignment revision, not just the latest 20. Each page rechecks platform support and subscription read permissions; the cursor is resolved only against the selected billing request. Existing customer visibility, immutable follow-up events, approval boundaries, audited worklist export and no-provider-write behavior are unchanged. The worklist recovers to a valid page after intervening resolution/reassignment and stops at its existing API page bound. General support users without subscription access retain the general intake but no longer see an approximate billing-only filter. Inspection Readiness and Management Review also share the competency matrix's current required-pair projection. No live payments, actual autopay, production accounting synchronization, real notification delivery, merge or deployment.
+
+### Batch 53 — platform financial worklist consistency
+
+Platform customer payment and credit activity shares the existing exact matching
+count from the scoped settlement totals. The display shows current page / bounded
+page count and recovers directly from an empty out-of-range observation after
+reversals or filter changes; duplicate filter keys are rejected for history and
+audited exports. Collection and local sandbox QuickBooks comparison queues
+honor their 200-page API limit and recover using the current filtered count.
+Collection customer changes reset the scope and selection; stale filter results
+are not treated as current. These are read-only navigation refinements. Ledger
+amounts, exports, review histories and provider/notification safety gates are
+unchanged; no live payments, actual autopay, production accounting sync or
+deployment are enabled.

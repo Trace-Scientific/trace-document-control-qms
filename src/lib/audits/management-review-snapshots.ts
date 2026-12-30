@@ -1,3 +1,4 @@
+import { qaScheduleAttentionQuery } from "../qa/schedule-attention-query";
 import { Prisma } from "@prisma/client";
 import { evaluatedCompetencyRequirementQuery } from "../training/competency-requirement-query";
 import { materialLotQualityProjection,materialRecallQualityProjection } from "../inventory/quality-follow-up-projections";
@@ -15,6 +16,7 @@ const permissions: Record<ReviewSnapshotSource, string[]> = {
   QUALITY_CAPA:["quality_event.read"],
   INVENTORY_QUALITY:["inventory.read","quality_event.read"],
   COMPETENCY_COVERAGE:["training.read","personnel.read"],
+  QA_SCHEDULE:["qa.read"],
 };
 
 export function readableReviewSnapshotSources(context: AuthorizationContext) {
@@ -161,6 +163,17 @@ async function competencyCoverageMetrics(client:Prisma.TransactionClient,organiz
   `);
   return metrics;
 }
+async function qaScheduleMetrics(client:Prisma.TransactionClient,organizationId:string,asOf:Date):Promise<Metrics>{
+  const today=asOf.toISOString().slice(0,10);
+  const [metrics]=await client.$queryRaw<Metrics[]>(Prisma.sql`
+    SELECT count(*) FILTER(WHERE kind='OBJECTIVE' AND "dueOn"<${today}::date)::int AS "Overdue unrecorded objective reviews",
+      count(*) FILTER(WHERE kind='OBJECTIVE' AND "dueOn"=${today}::date)::int AS "Objective reviews due today and unrecorded",
+      count(*) FILTER(WHERE kind='MEASUREMENT' AND "dueOn"<${today}::date)::int AS "Indicators with overdue incomplete measurement windows",
+      count(*) FILTER(WHERE kind='MEASUREMENT' AND "dueOn"=${today}::date)::int AS "Indicators with earliest incomplete window due today"
+    FROM (${qaScheduleAttentionQuery(organizationId,today)}) schedule
+  `);
+  return metrics;
+}
 const readMetrics: Record<ReviewSnapshotSource, (client: Prisma.TransactionClient, organizationId: string, asOf: Date) => Promise<Metrics>> = {
   PT: ptMetrics,
   TRAINING: trainingMetrics,
@@ -171,6 +184,7 @@ const readMetrics: Record<ReviewSnapshotSource, (client: Prisma.TransactionClien
   QUALITY_CAPA:qualityMetrics,
   INVENTORY_QUALITY:inventoryQualityMetrics,
   COMPETENCY_COVERAGE:competencyCoverageMetrics,
+  QA_SCHEDULE:qaScheduleMetrics,
 };
 
 export async function collectReviewSnapshot(client: Prisma.TransactionClient, context: AuthorizationContext, source: ReviewSnapshotSource) {

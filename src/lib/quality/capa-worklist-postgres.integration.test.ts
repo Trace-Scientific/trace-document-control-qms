@@ -32,6 +32,9 @@ import { LaboratoryTestMethodService } from "../laboratory/test-methods";
 import { ProficiencyTestingService } from "../laboratory/proficiency-testing";
 import { escalatePtEvent } from "../laboratory/proficiency-testing-quality-event";
 import { findLinkedPtFile, listPtEvidenceFiles } from "../laboratory/proficiency-testing-evidence";
+import { Prisma } from "@prisma/client";
+import { qaScheduleAttentionQuery } from "../qa/schedule-attention-query";
+import { expectedQaWindows,reviewQaMeasurementWindows,type QaFrequency } from "../qa/measurement-schedule";
 import { getQaMeasurementSchedule } from "../qa/schedule-records";
 import { listQaObjectiveRecords, recordQaObjectiveReview } from "../qa/objective-reviews";
 import { AuditAccreditationService } from "../audits/accreditation";
@@ -1324,7 +1327,7 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     const { organizationId, ownerId } = await createTenant();
     const other = await createTenant();
     const context: AuthorizationContext = { organizationId, userId: ownerId, userState: "ACTIVE",
-      grants: ["qa.read", "qa.manage", "report.export"].map(permission => ({
+      grants: ["qa.read", "qa.manage", "report.read", "report.export", "management_review.read", "management_review.manage"].map(permission => ({
         permission, scopeType: "ORGANIZATION", scopeId: null,
       })) };
     const [plan] = await db.$queryRaw<{ id: string }[]>`
@@ -1346,6 +1349,7 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     const notes = { notes: "Trend reviewed <script>example</script>" };
     await expect(getQaMeasurementSchedule(context, indicator.id)).resolves.toBeNull();
     await expect(recordQaObjectiveReview(context, plan.id, objective.id, notes)).rejects.toThrow(/approved plans/);
+    expect((await listInspectionReadiness(context,"QA_SCHEDULE")).sections[0].total).toBe(0);
     await db.$executeRaw`UPDATE "QaPlan" SET status = 'APPROVED' WHERE id = ${plan.id}::uuid`;
     await expect(listQaPerformance(context, null, "2020-02-29")).resolves.toMatchObject([{ overdueObjectiveReviews: 0 }]);
     await expect(listQaPerformance(context, null, "2020-03-01")).resolves.toMatchObject([{ overdueObjectiveReviews: 1 }]);
@@ -1361,6 +1365,26 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     });
     await expect(getQaMeasurementSchedule(context, indicator.id, 2020))
       .resolves.toMatchObject({ windows: [{ status: "RECORDED", missingDays: 0 }, { status: "OVERDUE" }] });
+    const section=(await listInspectionReadiness(context,"QA_SCHEDULE")).sections[0];
+    expect(section).toMatchObject({total:2,overdue:2,items:expect.arrayContaining([
+      expect.objectContaining({id:objective.id,parentId:plan.id,secondaryId:null,dueOn:"2020-02-29"}),
+      expect.objectContaining({id:indicator.id,parentId:plan.id,secondaryId:indicator.id,dueOn:"2020-03-31"}),
+    ])});
+    expect(JSON.stringify(section)).not.toContain("Sample objective");
+    expect(JSON.stringify(section)).not.toContain("Remaining days");
+    const packet=await captureInspectionReadinessPacket(context,randomUUID(),["QA_SCHEDULE"]);
+    const bytes=(await exportInspectionReadinessPacket(context,packet.id))!.bytes;
+    const noQa={...context,grants:context.grants.filter(g=>g.permission!=="qa.read")};
+    await expect(listInspectionReadiness(noQa,"QA_SCHEDULE")).rejects.toThrow("Access denied");
+    await expect(exportInspectionReadinessPacket(noQa,packet.id)).resolves.toBeNull();
+    expect((await listInspectionReadiness({...context,organizationId:other.organizationId,userId:other.ownerId},"QA_SCHEDULE")).sections[0].total).toBe(0);
+    const service=new ManagementReviewService();
+    const review=await service.createReview(context,{organizationId,reviewNumber:"QA-SCHEDULE",title:"Synthetic review"});
+    const snapshots=await Promise.all([service.addSourceSnapshot(context,{managementReviewId:review.id,source:"QA_SCHEDULE"}),service.addSourceSnapshot(context,{managementReviewId:review.id,source:"QA_SCHEDULE"})]);
+    expect(snapshots.map(r=>r.created).sort()).toEqual([false,true]);
+    expect((await getManagementReview(context,review.id))?.inputs).toMatchObject([{snapshotSource:"QA_SCHEDULE",summary:expect.stringContaining("Overdue unrecorded objective reviews: 1")}]);
+    expect((await getManagementReview(noQa,review.id))?.inputs).toEqual([]);
+    await expect(service.addSourceSnapshot(noQa,{managementReviewId:review.id,source:"QA_SCHEDULE"})).rejects.toThrow("Access denied");
     const readOnly = { ...context, grants: context.grants.filter(grant => grant.permission === "qa.read") };
     await expect(recordQaObjectiveReview(readOnly, plan.id, objective.id, notes)).rejects.toThrow();
     const outsider = { ...context, organizationId: other.organizationId, userId: other.ownerId };
@@ -1380,7 +1404,42 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     await expect(db.$executeRaw`UPDATE "QaObjectiveReview" SET notes = 'Altered' WHERE "objectiveId" = ${objective.id}::uuid`)
       .rejects.toThrow(/append-only/);
     expect((await exportQaInspectionEvidence(context, plan.id))?.html).toContain("Trend reviewed &lt;script&gt;example&lt;/script&gt;");
+    expect((await listInspectionReadiness(context,"QA_SCHEDULE")).sections[0].total).toBe(1);
+    await recordQaMeasurement(context,indicator.id,{periodStart:"2020-03-01",periodEnd:"2020-03-31",numerator:0,denominator:null,sourceNote:"Complete remaining window"});
+    expect((await listInspectionReadiness(context,"QA_SCHEDULE")).sections[0].total).toBe(0);
+    expect((await exportInspectionReadinessPacket(context,packet.id))?.bytes.equals(bytes)).toBe(true);
+    expect(await service.addSourceSnapshot(context,{managementReviewId:review.id,source:"QA_SCHEDULE"})).toMatchObject({created:true});
   });
+
+  it("matches the existing QA schedule calendar for all frequencies, partial coverage and prior-year gaps",async()=>{
+    const {organizationId,ownerId}=await createTenant();
+    const context:AuthorizationContext={organizationId,userId:ownerId,userState:"ACTIVE",grants:["qa.read","qa.manage"].map(permission=>({permission,scopeType:"ORGANIZATION",scopeId:null}))};
+    const period={start:"2023-12-27",end:"2024-04-02"};
+    const [plan]=await db.$queryRaw<{id:string}[]>`
+      INSERT INTO "QaPlan"("organizationId","planNumber",title,"periodStart","periodEnd","ownerUserId","createdByUserId",status)
+      VALUES(${organizationId}::uuid,'PARITY','QA calendar parity',${period.start}::date,${period.end}::date,${ownerId}::uuid,${ownerId}::uuid,'DRAFT') RETURNING id`;
+    const frequencies:QaFrequency[]=["WEEKLY","MONTHLY","QUARTERLY","ANNUAL"];
+    const indicators=await Promise.all(frequencies.map(async frequency=>{
+      const [row]=await db.$queryRaw<{id:string}[]>`
+        INSERT INTO "QaIndicator"("organizationId","planId","indicatorNumber",title,description,phase,"ownerUserId",frequency,
+          "measurementType","numeratorDefinition","denominatorDefinition",direction,target,"warningThreshold")
+        VALUES(${organizationId}::uuid,${plan.id}::uuid,${frequency},'Synthetic rate','Synthetic rate','SYSTEM',${ownerId}::uuid,
+          ${frequency},'PERCENT','Exceptions','Events','LOWER_IS_BETTER',1,3) RETURNING id`;
+      return {frequency,id:row.id};
+    }));
+    await db.$executeRaw`UPDATE "QaPlan" SET status='APPROVED' WHERE id=${plan.id}::uuid`;
+    const ranges=[{start:"2023-12-27",end:"2023-12-31",classification:"NO_DATA"},{start:"2024-01-02",end:"2024-02-29",classification:"MEETS_TARGET"}];
+    for(const i of indicators)for(const r of ranges)await recordQaMeasurement(context,i.id,{periodStart:r.start,periodEnd:r.end,numerator:0,denominator:r.classification==="NO_DATA"?0:100,sourceNote:"Synthetic coverage"});
+    for(const today of ["2023-12-29","2023-12-31","2024-01-01","2024-01-07","2024-01-31","2024-02-29","2024-03-31","2024-04-02","2024-05-01"]){
+      const expected=indicators.flatMap(i=>{
+        const windows=[2023,2024].flatMap(year=>expectedQaWindows(period,i.frequency,year));
+        const first=reviewQaMeasurementWindows(windows,ranges,today,false).find(w=>w.status==="DUE"||w.status==="OVERDUE");
+        return first?[{id:i.id,dueOn:first.end}]:[];
+      }).sort((a,b)=>a.id.localeCompare(b.id));
+      const actual=await db.$queryRaw<{id:string;dueOn:string}[]>(Prisma.sql`SELECT id,"dueOn"::text FROM (${qaScheduleAttentionQuery(organizationId,today)}) x ORDER BY id`);
+      expect(actual, today).toEqual(expected);
+    }
+  },60000);
 
   it("checks PT evidence authorization and links one quality event per unsatisfactory score", async () => {
     const { organizationId, ownerId } = await createTenant();

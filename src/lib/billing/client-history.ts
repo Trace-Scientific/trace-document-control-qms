@@ -30,7 +30,7 @@ export const historyInput = historyExportInput.safeExtend({
  page: z.coerce.number().int().min(1).max(10000).default(1),
 });
 
-const historyPageSize = 50;
+export const historyPageSize = 50;
 export const historyExportLimit = 10_000;
 
 export type ClientSettlementHistoryRow = {

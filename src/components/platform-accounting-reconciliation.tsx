@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { ReconciliationReport, readReconciliationHistory } from "@/lib/platform/quickbooks-local-reconciliation";
+import { boundedBillingPageCount,recoverBoundedBillingPage } from "./client-billing-format";
 import { downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
 import { formatReceivablesAmount } from "@/lib/platform/receivables-aging";
 import { AccountingSubmissionRecovery,useRecoverableAccountingSubmission,type AccountingSubmissionInput } from "./recoverable-accounting-submission";
@@ -60,7 +61,12 @@ export function PlatformAccountingReconciliation({ connectionId, customers, cust
         const response = await fetch(endpoint + "?" + query, { cache: "no-store", signal: controller.signal });
         const body = await response.json();
         if (!response.ok) throw new Error(body.error ?? "Reconciliation unavailable");
-        if (!controller.signal.aborted) { setReport(body.data); setError(""); setLoaded(key); }
+        if (!controller.signal.aborted) {
+          const data=body.data as ReconciliationReport;
+          const target=recoverBoundedBillingPage(data.page,data.total,data.pageSize,200);
+          if(target!==data.page){setReport(null);setPage(target);return;}
+          setReport(data); setError(""); setLoaded(key);
+        }
       } catch (error) {
         if (!controller.signal.aborted) { setReport(null); setError(error instanceof Error ? error.message : "Reconciliation unavailable"); setLoaded(key); }
       }
@@ -110,8 +116,8 @@ export function PlatformAccountingReconciliation({ connectionId, customers, cust
       </article>)}
       <div>
         <button type="button" disabled={page === 1 || !!reviewId || downloading} onClick={() => setPage(n => n - 1)}>Previous</button>
-        <span> Page {page} of {Math.max(1, Math.ceil(current.total / current.pageSize))} </span>
-        <button type="button" disabled={page * current.pageSize >= current.total || !!reviewId || downloading} onClick={() => setPage(n => n + 1)}>Next</button>
+        <span> Page {page} of {boundedBillingPageCount(current.total,current.pageSize,200)} </span>
+        <button type="button" disabled={page >= boundedBillingPageCount(current.total,current.pageSize,200) || !!reviewId || downloading} onClick={() => setPage(n => n + 1)}>Next</button>
       </div>
     </>}
   </section>;

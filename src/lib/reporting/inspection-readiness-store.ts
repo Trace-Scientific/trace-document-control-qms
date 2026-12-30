@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { evaluatedCompetencyRequirementQuery } from "../training/competency-requirement-query";
+import { qaScheduleAttentionQuery } from "../qa/schedule-attention-query";
 import { db } from "../db";
 import type { AuthorizationContext } from "../security/authorization";
 import { allowedReadinessSources,canCaptureReadiness,requireReadinessSources,readinessPreviewLimit,readinessPageSize,readinessSources,type ReadinessSource,type ReadinessItem,type ReadinessSection } from "./inspection-readiness";
@@ -58,6 +59,11 @@ const projections:Record<ReadinessSource,Projection>={
       AND NOT EXISTS(SELECT 1 FROM "QualityEventSystemTrigger" t JOIN "QualityEvent" e ON e."organizationId"=t."organizationId" AND e.id=t."eventId"
         JOIN "QualityEventClosure" c ON c."organizationId"=e."organizationId" AND c."eventId"=e.id
         WHERE t."organizationId"=m."organizationId" AND t."sourceSystem"='QA_MEASUREMENT' AND t."sourceKey"=m.id::text AND e.status='CLOSED')`,
+  QA_SCHEDULE:(org,today)=>Prisma.sql`
+    SELECT id,"planId","indicatorId",reference,
+      CASE WHEN kind='OBJECTIVE' THEN 'Unrecorded objective review' ELSE 'Incomplete measurement window' END,
+      "dueOn"::text,"dueOn"<${today}::date
+    FROM (${qaScheduleAttentionQuery(org,today)}) schedule`,
   MANAGEMENT_REVIEW:(org)=>Prisma.sql`
     SELECT a.id,r.id,${noId},r."reviewNumber",'Open review follow-up',(a."dueAt" AT TIME ZONE 'UTC')::date::text,false
     FROM "ManagementReviewAction" a JOIN "ManagementReview" r ON r."organizationId"=a."organizationId" AND r.id=a."managementReviewId"

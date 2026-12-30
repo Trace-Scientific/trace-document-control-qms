@@ -23,11 +23,13 @@ const labels: Record<string, string> = {
   DRAFT: "Draft", IN_REVIEW: "In review", APPROVED: "Approved", CANCELLED: "Cancelled", CLOSED: "Closed",
 };
 
-export function QaPlanWorkspace({ initialPlanId, initialSection = "objectives", initialIndicatorId,initialMeasurementId,
+export function QaPlanWorkspace({ initialPlanId, initialSection = "objectives", initialIndicatorId,initialMeasurementId,initialObjectiveId,initialWindowEnd,
   canExportReports, canAddManagementReviewInput, canOpenManagementReview }: {
   initialPlanId?: string;
   initialIndicatorId?:string;
   initialMeasurementId?:string;
+  initialObjectiveId?:string;
+  initialWindowEnd?:string;
   initialSection?: "objectives" | "indicators";
   canExportReports: boolean;
   canAddManagementReviewInput: boolean;
@@ -83,7 +85,7 @@ export function QaPlanWorkspace({ initialPlanId, initialSection = "objectives", 
         setDetail(body.data);
         setDetailError("");
       }).catch(problem => {
-        if (!controller.signal.aborted) setDetailError(problem.message);
+        if (!controller.signal.aborted) { setDetail(null); setDetailError(problem.message); }
       });
     return () => controller.abort();
   }, [selected, revision]);
@@ -169,10 +171,10 @@ export function QaPlanWorkspace({ initialPlanId, initialSection = "objectives", 
       </nav>
       <div id="qa-plan-panel-objectives" className="qa-plan-panel" hidden={visibleSection !== "objectives"}>
         <QaObjectiveReviews key={activePlan.id} planId={activePlan.id} objectives={activePlan.objectives}
-          canRecord={activePlan.canRecordObjectiveReviews} onSaved={() => setRevision(value => value + 1)} />
+          initialObjectiveId={activePlan.id===initialPlanId?initialObjectiveId:undefined} canRecord={activePlan.canRecordObjectiveReviews} onSaved={() => setRevision(value => value + 1)} />
       </div>
       <div id="qa-plan-panel-indicators" className="qa-plan-panel" hidden={visibleSection !== "indicators"}>
-        {openedSections.includes("indicators") && <QaIndicators key={activePlan.id} plan={activePlan} initialIndicatorId={activePlan.id===initialPlanId?initialIndicatorId:undefined} initialMeasurementId={activePlan.id===initialPlanId?initialMeasurementId:undefined}
+        {openedSections.includes("indicators") && <QaIndicators key={activePlan.id} plan={activePlan} initialIndicatorId={activePlan.id===initialPlanId?initialIndicatorId:undefined} initialMeasurementId={activePlan.id===initialPlanId?initialMeasurementId:undefined} initialWindowEnd={activePlan.id===initialPlanId?initialWindowEnd:undefined}
           onSaved={() => setRevision(value => value + 1)} onPerformanceChanged={() => setPerformanceRevision(value => value + 1)} />}
       </div>
       {showReports && <div id="qa-plan-panel-reports" className="qa-plan-panel" hidden={visibleSection !== "reports"}>

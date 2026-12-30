@@ -22,6 +22,8 @@ describe("inspection readiness scope and reference integrity",()=>{
   it("filters the competency entitlement and forbids duplicate or unknown category selection",()=>{
     const full=context("report.read",...readinessSources.flatMap(key=>readinessSourceInfo[key].permissions));
     expect(allowedReadinessSources(full)).toEqual([...readinessSources]);
+    expect(allowedReadinessSources(context("report.read","qa.read"))).toEqual(["QA_SCHEDULE"]);
+    expect(allowedReadinessSources(context("report.read","qa.read","quality_event.read"))).toContain("QA");
     expect(allowedReadinessSources(context("report.read","personnel.read"))).toEqual(["PERSONNEL"]);
     expect(allowedReadinessSources(context("report.read","personnel.manage"))).toEqual([]);
     expect(allowedReadinessSources({...full,competencyEntitled:false})).not.toContain("COMPETENCY");
@@ -38,6 +40,8 @@ describe("inspection readiness scope and reference integrity",()=>{
     expect(readinessItemUrl("INVENTORY_QUALITY",item)).toContain("operationalSource=MATERIAL_RECALL_IMPACT&sourceId="+id);
     expect(readinessItemUrl("ACCREDITATION",item)).toContain("accreditationRequirement="+id);
     expect(readinessItemUrl("QA",item)).toContain("measurementId="+id);
+    expect(readinessItemUrl("QA_SCHEDULE",{...item,secondaryId:null})).toBe("/qa?planId="+parentId+"&section=objectives&objectiveId="+id);
+    expect(readinessItemUrl("QA_SCHEDULE",{...item,secondaryId:id,dueOn:"2024-12-31"})).toBe("/qa?planId="+parentId+"&section=indicators&indicatorId="+id+"&windowEnd=2024-12-31");
     expect(readinessItemUrl("INVENTORY_QUALITY",{...item,issue:"Quarantine awaiting disposition"})).toContain("inventoryLot="+id);
     expect(readinessItemUrl("TRAINING",item)).toContain("inspectionTarget=training&trainingAssignment="+id);
     expect(readinessItemUrl("DOCUMENTS",item)).toBe("/?supervisorPeriodicReview="+id);

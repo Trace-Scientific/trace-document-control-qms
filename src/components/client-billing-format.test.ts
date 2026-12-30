@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { billingStatementPageCount,recoverStatementPage,billingHistoryPageCount, billingSupportHistoryLink, billingSupportLink, billingSupportSubject, invoicePaymentReference, type ClientInvoicePaymentSnapshot } from "./client-billing-format";
+import { boundedBillingPageCount,recoverBoundedBillingPage,billingStatementPageCount,recoverStatementPage,billingHistoryPageCount, billingSupportHistoryLink, billingSupportLink, billingSupportSubject, invoicePaymentReference, type ClientInvoicePaymentSnapshot } from "./client-billing-format";
 
 const invoice: ClientInvoicePaymentSnapshot = {
   invoiceNumber: "INV-001",
@@ -65,4 +65,11 @@ it("bounds statement pagination and recovers only empty out-of-range pages",()=>
   expect(recoverStatementPage(2,"0",100,0)).toBe(1);
   expect(recoverStatementPage(2,"106",100,6)).toBe(2);
   expect(recoverStatementPage(2,"106",100,0)).toBe(2);
+});
+
+it("recovers the exact last available collection or accounting comparison page within the API bound",()=>{
+  expect(recoverBoundedBillingPage(9,55,50,200)).toBe(2);
+  expect(recoverBoundedBillingPage(4,0,50,200)).toBe(1);
+  expect(recoverBoundedBillingPage(2,104,50,200)).toBe(2);
+  expect(boundedBillingPageCount(1_000_000,50,200)).toBe(200);
 });
