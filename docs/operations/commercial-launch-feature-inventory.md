@@ -110,3 +110,17 @@ Capture the permission-scoped Inventory quality and recall readiness snapshot
 in Management Review before and after verified closure. This is lab-specific
 readiness evidence, not automatic compliance certification. Deployment and
 browser release acceptance remain deferred.
+
+### Consolidated inspection readiness (development batch 44)
+
+Open Reporting & Analytics > Inspection readiness. Verify authorized categories
+and use a second tenant, a report-only user, a site-scoped user and a user whose
+source grant is revoked. Review exact source links where provided and register
+navigation for other categories. Capture a packet with an explicitly chosen
+scope and download the ZIP; inspect the print-ready HTML, snapshot JSON and
+manifest hashes. Repeat the capture request and verify immutable historical
+results after underlying records change. Confirm omitted reference counts for
+large registers and that neither current counts nor historical packets represent
+a compliance determination. Original module-specific attachments, signatures,
+and other controlled records are not copied into this consolidated packet.
+Browser acceptance and final release audit remain separate.

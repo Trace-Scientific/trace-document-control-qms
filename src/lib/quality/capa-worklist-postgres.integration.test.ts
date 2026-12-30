@@ -1,3 +1,7 @@
+import { listInspectionReadiness } from "../reporting/inspection-readiness-store";
+import { captureInspectionReadinessPacket,exportInspectionReadinessPacket,listInspectionReadinessPackets } from "../reporting/inspection-readiness-packet";
+import { readinessSources,readinessSourceInfo } from "../reporting/inspection-readiness";
+import { sha256Json } from "../reporting/report-integrity";
 import { collectReviewSnapshot } from "../audits/management-review-snapshots";
 import { InventoryService } from "../inventory/inventory";
 import { PrismaInventoryStore } from "../inventory/inventory-store";
@@ -105,6 +109,88 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
               'Synthetic effectiveness evidence', ${ownerId}::uuid, ${checkedAt})
     `;
   }
+
+  it("captures permission-scoped inspection references across all categories, verifies immutable packets, and preserves source authority",async()=>{
+    const tenant=await createTenant(),foreign=await createTenant(),{organizationId,ownerId}=tenant;
+    const grants=[...new Set(["report.read","report.export","inventory.manage","accreditation.manage","audit.manage","requirement_evidence.manage","procurement.manage",
+      ...readinessSources.flatMap(key=>readinessSourceInfo[key].permissions)])];
+    const context:AuthorizationContext={organizationId,userId:ownerId,userState:"ACTIVE",competencyEntitled:true,
+      grants:grants.map(permission=>({permission,scopeType:"ORGANIZATION",scopeId:null}))};
+    const other={...context,organizationId:foreign.organizationId,userId:foreign.ownerId};
+    const empty=await listInspectionReadiness(context);
+    expect(empty.sections.map(section=>section.source)).toEqual([...readinessSources]);
+    expect(empty.sections.every(section=>section.total===0&&section.items.length===0)).toBe(true);
+    const eventId=await createEvent(tenant,"QE-INSPECTION");
+    await createEvent(foreign,"FOREIGN-INSPECTION");
+    const open=await createAction(tenant,eventId,"Private synthetic action narrative",null);
+    const complete=await createAction(tenant,eventId,"Private completed action",new Date("2026-01-01"));
+    await db.$executeRaw`UPDATE "QualityEvent" SET "dueAt"='2000-01-01' WHERE "organizationId"=${organizationId}::uuid AND id=${eventId}::uuid`;
+    // Fifty-two additional canonical event records demonstrate explicit
+    // truncation in captured packages and an independently paged live register.
+    await db.$executeRaw`INSERT INTO "QualityEvent" ("organizationId","eventNumber","type","severity","summary","discoveredAt","reportedByUserId")
+      SELECT ${organizationId}::uuid,'QE-PAGE-'||n,'NONCONFORMANCE','LOW','Synthetic reference',CURRENT_TIMESTAMP,${ownerId}::uuid
+      FROM generate_series(1,52) n`;
+    const inventory=new InventoryService(new PrismaInventoryStore());
+    const material=await inventory.createMaterial(context,{organizationId,materialNumber:"MAT-READINESS",name:"Synthetic material"});
+    const lot=await inventory.receiveLot(context,{organizationId,materialId:material.id,lotNumber:"L-READINESS",receivedAt:new Date("2026-01-01")});
+    await inventory.transitionLot(context,{organizationId,lotId:lot.id,status:"QUARANTINED",reason:"Private synthetic disposition"});
+    const [supplier]=await db.$queryRaw<{id:string}[]>`INSERT INTO "Supplier" ("organizationId","supplierNumber",name,"createdByUserId")
+      VALUES(${organizationId}::uuid,'SUP-READINESS','Synthetic supplier',${ownerId}::uuid) RETURNING id`;
+    const audits=new AuditAccreditationService();
+    const program=await audits.createProgram(context,{organizationId,programCode:"ACC-READINESS",name:"Synthetic program",authorityName:"Internal"});
+    const requirement=await audits.addRequirement(context,{organizationId,accreditationProgramId:program.id,requirementCode:"R-READINESS",title:"Synthetic requirement",requirementText:"Private synthetic requirement text"});
+    const view=await listInspectionReadiness(context);
+    expect(view.sections.find(s=>s.source==="QUALITY_CAPA")).toMatchObject({total:55,overdue:2,items:expect.arrayContaining([
+      expect.objectContaining({id:eventId,issue:"Open quality event"}),
+      expect.objectContaining({id:open,issue:"Open CAPA action"}),
+      expect.objectContaining({id:complete,issue:"Awaiting passing effectiveness"})])});
+    expect(view.sections.find(s=>s.source==="INVENTORY_QUALITY")?.items).toMatchObject([{id:lot.id,issue:"Quarantine awaiting disposition"}]);
+    expect(view.sections.find(s=>s.source==="ACCREDITATION")?.items).toMatchObject([{id:requirement.id,parentId:program.id,issue:"No current available mapped evidence"}]);
+    expect(view.sections.find(s=>s.source==="SUPPLIERS")?.items).toMatchObject([{id:supplier.id,issue:"Supplier not assessed"}]);
+    const first=(await listInspectionReadiness(context,"QUALITY_CAPA",1)).sections[0],second=(await listInspectionReadiness(context,"QUALITY_CAPA",2)).sections[0];
+    expect([first.items.length,second.items.length]).toEqual([50,5]);
+    expect(new Set([...first.items,...second.items].map(r=>r.id)).size).toBe(55);
+    expect((await listInspectionReadiness(other,"QUALITY_CAPA")).sections[0].items).toMatchObject([{reference:"FOREIGN-INSPECTION"}]);
+    const restricted={...context,grants:context.grants.filter(g=>!g.permission.startsWith("inventory."))};
+    const noExport={...context,grants:context.grants.filter(g=>g.permission!=="report.export")};
+    expect((await listInspectionReadiness(noExport)).canCapture).toBe(false);
+    expect((await listInspectionReadiness(restricted)).sections.some(s=>s.source==="INVENTORY_QUALITY")).toBe(false);
+    await expect(listInspectionReadiness(restricted,"INVENTORY_QUALITY")).rejects.toThrow("Access denied");
+    await expect(captureInspectionReadinessPacket(noExport,randomUUID(),["QUALITY_CAPA"])).rejects.toThrow("Access denied");
+    await expect(captureInspectionReadinessPacket(restricted,randomUUID(),["QUALITY_CAPA","INVENTORY_QUALITY"])).rejects.toThrow("Access denied");
+    const requestId=randomUUID();
+    const [one,two]=await Promise.all([captureInspectionReadinessPacket(context,requestId,[...readinessSources]),captureInspectionReadinessPacket(context,requestId,[...readinessSources])]);
+    expect([one.created,two.created].sort()).toEqual([false,true]);
+    expect(one.payloadSha256).toBe(two.payloadSha256);
+    await expect(captureInspectionReadinessPacket(context,requestId,["QUALITY_CAPA"])).rejects.toThrow("already in use");
+    const [row]=await db.$queryRaw<{payload:{sections:{source:string;total:number;items:unknown[]}[]};payloadSha256:string}[]>`SELECT payload,"payloadSha256" FROM "InspectionReadinessPacket" WHERE "organizationId"=${organizationId}::uuid AND id=${requestId}::uuid`;
+    expect(sha256Json(row.payload)).toBe(row.payloadSha256);
+    expect(row.payload.sections.find(s=>s.source==="QUALITY_CAPA")).toMatchObject({total:55,items:expect.any(Array)});
+    expect(row.payload.sections.find(s=>s.source==="QUALITY_CAPA")?.items).toHaveLength(50);
+    expect(JSON.stringify(row.payload)).not.toContain("Private");
+    expect(JSON.stringify(row.payload)).not.toContain("FOREIGN-INSPECTION");
+    const original=await exportInspectionReadinessPacket(context,requestId);
+    expect(original?.filename).toBe(`inspection-readiness-${requestId}.zip`);
+    expect(original?.bytes.readUInt32LE(0)).toBe(0x04034b50);
+    expect(original?.bytes.toString("utf8")).toContain("5 references omitted by packet limit");
+    expect(original?.bytes.toString("utf8")).toContain("snapshot.json");
+    await recordCheck(tenant,eventId,complete,"PASS");
+    expect((await listInspectionReadiness(context,"QUALITY_CAPA")).sections[0].total).toBe(54);
+    const later=await exportInspectionReadinessPacket(context,requestId);expect(later?.bytes.equals(original!.bytes)).toBe(true);
+    expect((await listInspectionReadinessPackets(context)).rows.map(r=>r.id)).toEqual([requestId]);
+    expect((await listInspectionReadinessPackets(restricted)).rows).toEqual([]);
+    expect((await listInspectionReadinessPackets(other)).rows).toEqual([]);
+    await expect(exportInspectionReadinessPacket(restricted,requestId)).resolves.toBeNull();
+    await expect(exportInspectionReadinessPacket(other,requestId)).resolves.toBeNull();
+    // A client-selected request identifier is scoped by organization, not a cross-tenant existence oracle.
+    await expect(captureInspectionReadinessPacket(other,requestId,["QUALITY_CAPA"])).resolves.toMatchObject({created:true});
+    expect((await exportInspectionReadinessPacket(other,requestId))?.payloadSha256).not.toBe(one.payloadSha256);
+    await expect(exportInspectionReadinessPacket(noExport,requestId)).rejects.toThrow("Access denied");
+    await expect(db.$executeRaw`UPDATE "InspectionReadinessPacket" SET "payloadSha256"=${"b".repeat(64)} WHERE "organizationId"=${organizationId}::uuid AND id=${requestId}::uuid`).rejects.toThrow("append-only");
+    await expect(db.$executeRaw`DELETE FROM "InspectionReadinessPacket" WHERE "organizationId"=${organizationId}::uuid AND id=${requestId}::uuid`).rejects.toThrow("append-only");
+    const events=await db.auditEvent.findMany({where:{organizationId,entityType:"InspectionReadinessPacket",entityId:requestId}});
+    expect(events.map(e=>e.action).sort()).toEqual(["INSPECTION_READINESS_PACKET_CAPTURED","INSPECTION_READINESS_PACKET_EXPORTED","INSPECTION_READINESS_PACKET_EXPORTED"]);
+  },60000);
 
   it("links immutable inventory incidents, deduplicates quality reporting, and enforces signed closure without bypassing evidence",async()=>{
     const tenant=await createTenant(),foreign=await createTenant(),{organizationId,ownerId}=tenant;

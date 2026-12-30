@@ -47,7 +47,7 @@ async function readLocations(signal: AbortSignal): Promise<ReceiptLocations> {
   return data;
 }
 
-export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean; today: string }) {
+export function InventoryLotWorkspace({ canManage, today,initialLotId }: { canManage: boolean; today: string;initialLotId?:string }) {
   const [inventory, setInventory] = useState<{ materials: CatalogMaterial[]; lots: RegisterLot[]; locations: ReceiptLocations; balances: InventoryBalanceRecord[] } | null>(null);
   const [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -86,7 +86,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
   const [stockSite, setStockSite] = useState("");
   const [stockAvailability, setStockAvailability] = useState("");
   const [catalogQuery, setCatalogQuery] = useState("");
-  const [lotFilters, setLotFilters] = useState(defaultLotFilters);
+  const [lotFilters, setLotFilters] = useState(()=>({...defaultLotFilters,exactLotId:initialLotId??null}));
   const { query, status, materialId, siteFilter, departmentFilter, expirationFilter, barcodeMatch, exactLotId } = lotFilters;
   const [page, setPage] = useState(1);
   const materialsById = useMemo(() => new Map(inventory?.materials.map(material => [material.id, material])), [inventory]);

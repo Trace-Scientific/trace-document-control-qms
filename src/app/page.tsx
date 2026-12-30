@@ -24,6 +24,7 @@ import { TrainingManagementWorkspace } from "@/components/training-management-wo
 import { MyTrainingWorkspace } from "@/components/my-training-workspace";
 import { CompetencyManagementWorkspace } from "@/components/competency-management-workspace";
 import { QualityEventWorkspace } from "@/components/quality-event-workspace";
+import { InspectionReadinessWorkspace } from "@/components/inspection-readiness-workspace";
 import { ReportingWorkspace } from "@/components/reporting-workspace";
 import { QmsModuleShell } from "@/components/qms-module-shell";
 import { z } from "zod";
@@ -40,7 +41,7 @@ import { canOpenClientBilling } from "@/lib/billing/client-authorization";
 
 export const dynamic = "force-dynamic";
 
-export default async function HomePage({ searchParams }: { searchParams: Promise<Partial<Record<"administration" | "qualityEvent" | "riskRecord" | "capaWork" | "managementReview" | "managementReviewInput" | "managementReviewAction" | "reviewFollowUps" | "audit" | "validationProject" | "ptEvent" | "operationalSource" | "sourceId" | "qualityWork", string | string[]>>> }) {
+export default async function HomePage({ searchParams }: { searchParams: Promise<Partial<Record<"administration" | "qualityEvent" | "riskRecord" | "capaWork" | "managementReview" | "managementReviewInput" | "managementReviewAction" | "reviewFollowUps" | "audit" | "validationProject" | "ptEvent" | "operationalSource" | "sourceId" | "qualityWork" | "inspectionTarget" | "inventoryLot" | "accreditationProgram" | "accreditationRequirement", string | string[]>>> }) {
   const token = (await cookies()).get("qms_session")?.value;
   if (!token) redirect("/login");
   const session = await db.session.findUnique({
@@ -179,6 +180,9 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   const showAssignedReviewActions = canReadManagementReviews && destination.reviewFollowUps === "mine";
   const openManagementReviews = linkedReview || showAssignedReviewActions ||
     (canReadManagementReviews && destination.reviewFollowUps === "all");
+  const linkedProgram=canReadAccreditation&&workspaceGrants.some(grant=>grant.key==="accreditation.read")?linkedId(destination.accreditationProgram):undefined;
+  const linkedRequirement=linkedProgram?linkedId(destination.accreditationRequirement):undefined;
+  const linkedInventoryLot=visibility.inventoryRead?linkedId(destination.inventoryLot):undefined;
   const linkedAudit = canReadAccreditation && workspaceGrants.some(grant => grant.key === "audit.read") ? linkedId(destination.audit) : undefined;
   const linkedValidation = canReadLabTests ? linkedId(destination.validationProject) : undefined;
   const linkedPt = canReadLabTests ? linkedId(destination.ptEvent) : undefined;
@@ -202,15 +206,31 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   const requestedOperational=z.enum(operationalSources).safeParse(destination.operationalSource).data;
   const linkedOperational=requestedOperational&&allowedOperational.includes(requestedOperational)?requestedOperational:undefined;
   const linkedOperationalId=linkedOperational?linkedId(destination.sourceId):undefined;
-  const initialSection = linkedOperational?"operational-quality":destination.qualityWork==="events"&&quality?"quality-events": (linkedEvent || showMyCapa) && quality ? "quality-events" : openManagementReviews ? "management-review"
-    : linkedRisk ? "risk-management" : linkedAudit ? "audits-accreditation" : linkedPt ? "proficiency-testing" : linkedValidation ? "validation-projects" : undefined;
-  const initialModule = initialSection === "proficiency-testing" || initialSection === "validation-projects"
+  // Inspection links may only select an existing visible workspace. Exact
+  // record IDs are resolved through each tenant-scoped source API.
+  const inspectionTargets={
+    documents:{module:"documents",section:"tools",allowed:!!documentLaunchers},
+    training:{module:"training",section:"training",allowed:visibility.trainingManagement},
+    competency:{module:"training",section:"competency",allowed:competencyEntitled&&visibility.trainingManagement},
+    audits:{module:"quality",section:"audits-accreditation",allowed:canReadAccreditation},
+    equipment:{module:"laboratory",section:"equipment",allowed:visibility.equipmentManagement},
+    inventory:{module:"laboratory",section:"inventory",allowed:visibility.inventoryRead},
+    suppliers:{module:"laboratory",section:"supplier-quality",allowed:canReadProcurement},
+    reporting:{module:"reporting",section:"inspection-readiness",allowed:visibility.reportingManagement},
+    "governed-reporting":{module:"reporting",section:"governed-reporting",allowed:visibility.reportingManagement},
+  } as const;
+  const inspectionTarget=typeof destination.inspectionTarget==="string"&&Object.hasOwn(inspectionTargets,destination.inspectionTarget)
+    ? inspectionTargets[destination.inspectionTarget as keyof typeof inspectionTargets]:undefined;
+  const target=inspectionTarget?.allowed?inspectionTarget:undefined;
+  const initialSection = linkedProgram?"audits-accreditation":linkedOperational?"operational-quality":destination.qualityWork==="events"&&quality?"quality-events": (linkedEvent || showMyCapa) && quality ? "quality-events" : openManagementReviews ? "management-review"
+    : linkedRisk ? "risk-management" : linkedAudit ? "audits-accreditation" : linkedPt ? "proficiency-testing" : linkedValidation ? "validation-projects" : target?.section;
+  const initialModule = initialSection&&initialSection===target?.section ? target.module : initialSection === "proficiency-testing" || initialSection === "validation-projects"
     ? "laboratory" : initialSection ? "quality" : undefined;
 
   const operationalWorkspaces = (
     <QmsModuleShell
       key={[initialSection, linkedEvent, showMyCapa, linkedReview, linkedReviewInput, linkedReviewAction, showAssignedReviewActions,
-        linkedAudit, linkedRisk, linkedPt, linkedValidation,linkedOperational,linkedOperationalId].join(":")}
+        linkedAudit, linkedRisk, linkedPt, linkedValidation,linkedOperational,linkedOperationalId,linkedProgram,linkedRequirement,linkedInventoryLot].join(":")}
       initialModule={initialModule} initialSection={initialSection}
       modules={[
         {
@@ -301,7 +321,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
               id: "audits-accreditation",
               label: "Audits & accreditation evidence",
               description: "Audit findings, mapped evidence, and requirement coverage.",
-              content: canReadAccreditation ? <AccreditationWorkspace initialAuditId={linkedAudit} /> : null,
+              content: canReadAccreditation ? <AccreditationWorkspace initialAuditId={linkedAudit} initialProgramId={linkedProgram} initialRequirementId={linkedRequirement}/> : null,
             },
           ],
         },
@@ -328,15 +348,18 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
               id: "inventory",
               label: "Inventory",
               description: "Material catalog and lot register.",
-              content: visibility.inventoryRead ? <InventoryLotWorkspace canManage={visibility.inventoryManage} today={today} /> : null,
+              content: visibility.inventoryRead ? <InventoryLotWorkspace canManage={visibility.inventoryManage} today={today} initialLotId={linkedInventoryLot}/> : null,
             },
           ],
         },
         {
           id: "reporting",
           label: "Reporting & analytics",
-          description: "Governed reporting, execution history, and exports.",
-          content: reporting,
+          description: "Inspection readiness, governed reporting, execution history, and exports.",
+          sections: [
+            {id:"inspection-readiness",label:"Inspection readiness",description:"Outstanding QMS records and captured inspection packets.",content:visibility.reportingManagement?<InspectionReadinessWorkspace/>:null},
+            {id:"governed-reporting",label:"Governed reports",description:"Document obligations, reports, execution history and exports.",content:reporting},
+          ],
         },
       ]}
     />

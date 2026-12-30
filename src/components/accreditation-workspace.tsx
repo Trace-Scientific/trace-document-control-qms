@@ -75,14 +75,14 @@ function Field({ name, maxLength, children, multiline }: {
     : <input name={name} maxLength={maxLength} required />}</label>;
 }
 
-export function AccreditationWorkspace({ initialAuditId }: { initialAuditId?: string } = {}) {
+export function AccreditationWorkspace({ initialAuditId,initialProgramId,initialRequirementId }: { initialAuditId?: string;initialProgramId?:string;initialRequirementId?:string } = {}) {
   const [revision, setRevision] = useState(0);
-  const [section, setSection] = useState<"audits" | "programs">("audits");
-  const [programId, setProgramId] = useState("");
+  const [section, setSection] = useState<"audits" | "programs">(initialProgramId?"programs":"audits");
+  const [programId, setProgramId] = useState(initialProgramId??"");
   const [auditId, setAuditId] = useState(initialAuditId ?? "");
   const [auditView, setAuditView] = useState<AuditView>("active");
   const [auditQuery, setAuditQuery] = useState("");
-  const [requirementId, setRequirementId] = useState("");
+  const [requirementId, setRequirementId] = useState(initialProgramId?initialRequirementId??"":"");
   const [findingJump, setFindingJump] = useState<FindingJump | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
