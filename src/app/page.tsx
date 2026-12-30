@@ -1,3 +1,6 @@
+import { OperationalQualityWorkspace } from "@/components/operational-quality-workspace";
+import { SupplierQualityWorkspace } from "@/components/supplier-quality-workspace";
+import { operationalSources } from "@/lib/quality/operational-follow-up";
 import { RiskRegisterWorkspace } from "@/components/risk-register-workspace";
 import { AccreditationWorkspace } from "@/components/accreditation-workspace";
 import { ManagementReviewWorkspace } from "@/components/management-review-workspace";
@@ -37,7 +40,7 @@ import { canOpenClientBilling } from "@/lib/billing/client-authorization";
 
 export const dynamic = "force-dynamic";
 
-export default async function HomePage({ searchParams }: { searchParams: Promise<Partial<Record<"administration" | "qualityEvent" | "riskRecord" | "capaWork" | "managementReview" | "managementReviewInput" | "managementReviewAction" | "reviewFollowUps" | "audit" | "validationProject" | "ptEvent", string | string[]>>> }) {
+export default async function HomePage({ searchParams }: { searchParams: Promise<Partial<Record<"administration" | "qualityEvent" | "riskRecord" | "capaWork" | "managementReview" | "managementReviewInput" | "managementReviewAction" | "reviewFollowUps" | "audit" | "validationProject" | "ptEvent" | "operationalSource" | "sourceId" | "qualityWork", string | string[]>>> }) {
   const token = (await cookies()).get("qms_session")?.value;
   if (!token) redirect("/login");
   const session = await db.session.findUnique({
@@ -109,7 +112,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   ` : [];
   const accreditationReadPermissions = ["audit.read", "accreditation.read", "requirement_evidence.read"];
   const workspaceGrants = session.scope === "LABORATORY" &&
-    (permissionKeys.includes("administration.manage") || permissionKeys.includes("lab_test.read") || permissionKeys.includes("management_review.read") || permissionKeys.includes("quality_event.read") ||
+    (permissionKeys.includes("procurement.read") || permissionKeys.includes("equipment.read") || permissionKeys.includes("training.read") || permissionKeys.includes("administration.manage") || permissionKeys.includes("lab_test.read") || permissionKeys.includes("management_review.read") || permissionKeys.includes("quality_event.read") ||
       accreditationReadPermissions.some(permission => permissionKeys.includes(permission)))
     ? await db.$queryRaw<{ key: string }[]>`
       SELECT DISTINCT p.key FROM "UserRole" ur
@@ -117,7 +120,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
       JOIN "Permission" p ON p.id = rp."permissionId"
       WHERE ur."userId" = ${session.userId}::uuid AND ur."organizationId" = ${session.organizationId}::uuid
         AND ur."scopeType" = 'ORGANIZATION' AND ur."scopeId" IS NULL
-        AND p.key IN ('administration.manage','lab_test.read', 'lab_test.manage', 'management_review.read', 'quality_event.read', 'audit.read', 'accreditation.read', 'requirement_evidence.read')
+        AND p.key IN ('administration.manage','lab_test.read', 'lab_test.manage', 'management_review.read', 'quality_event.read', 'audit.read', 'accreditation.read', 'requirement_evidence.read','procurement.read','equipment.read','training.read')
     `
     : [];
   const canReadLabTests = laboratoryEntitled && workspaceGrants.some(grant => grant.key === "lab_test.read");
@@ -192,7 +195,14 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
     <ReportingWorkspace canManage={visibility.reportingManage} canExport={visibility.reportingExport} />
   ) : null;
 
-  const initialSection = (linkedEvent || showMyCapa) && quality ? "quality-events" : openManagementReviews ? "management-review"
+  const orgGrant=(key:string)=>permissionKeys.includes(key)&&workspaceGrants.some(g=>g.key===key);
+  const canReadProcurement=laboratoryEntitled&&orgGrant("procurement.read");
+  const allowedOperational=orgGrant("quality_event.read")&&qualityEntitled
+    ? operationalSources.filter(source=>source==="COMPETENCY_ASSESSMENT"?competencyEntitled&&orgGrant("training.read"):source==="SUPPLIER_QUALIFICATION"?canReadProcurement:orgGrant("equipment.read")):[];
+  const requestedOperational=z.enum(operationalSources).safeParse(destination.operationalSource).data;
+  const linkedOperational=requestedOperational&&allowedOperational.includes(requestedOperational)?requestedOperational:undefined;
+  const linkedOperationalId=linkedOperational?linkedId(destination.sourceId):undefined;
+  const initialSection = linkedOperational?"operational-quality":destination.qualityWork==="events"&&quality?"quality-events": (linkedEvent || showMyCapa) && quality ? "quality-events" : openManagementReviews ? "management-review"
     : linkedRisk ? "risk-management" : linkedAudit ? "audits-accreditation" : linkedPt ? "proficiency-testing" : linkedValidation ? "validation-projects" : undefined;
   const initialModule = initialSection === "proficiency-testing" || initialSection === "validation-projects"
     ? "laboratory" : initialSection ? "quality" : undefined;
@@ -200,7 +210,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   const operationalWorkspaces = (
     <QmsModuleShell
       key={[initialSection, linkedEvent, showMyCapa, linkedReview, linkedReviewInput, linkedReviewAction, showAssignedReviewActions,
-        linkedAudit, linkedRisk, linkedPt, linkedValidation].join(":")}
+        linkedAudit, linkedRisk, linkedPt, linkedValidation,linkedOperational,linkedOperationalId].join(":")}
       initialModule={initialModule} initialSection={initialSection}
       modules={[
         {
@@ -278,6 +288,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
           description: "Quality events, risk management, management reviews, audits, and accreditation evidence.",
           sections: [
             { id: "quality-events", label: "Quality events", description: "Quality-event management and trending.", content: quality },
+            { id:"operational-quality",label:"Operational follow-up",description:"Equipment, competency and supplier deficiencies.",content:allowedOperational.length?<OperationalQualityWorkspace initialSource={linkedOperational} initialSourceId={linkedOperationalId}/>:null },
             { id:"risk-management",label:"Risk management",description:"Risk assessments, controls, review dates and linked CAPA.",content:canReadRisk?<RiskRegisterWorkspace today={today} initialRiskId={linkedRisk}/>:null },
             {
               id: "management-review",
@@ -300,6 +311,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
           description: "Equipment, inventory, proficiency testing, and validation.",
           sections: [
             { id: "equipment", label: "Equipment", description: "Instrument status, evidence, and recalls.", content: laboratory },
+            { id:"supplier-quality",label:"Supplier qualification",description:"Supplier evidence, qualification reviews and quality follow-up.",content:canReadProcurement?<SupplierQualityWorkspace today={today}/>:null },
             {
               id: "proficiency-testing",
               label: "Proficiency testing",

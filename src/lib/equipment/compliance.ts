@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import type { AuthorizationContext } from "../security/authorization";
 import { evaluateAuthorization, requireAuthorization } from "../security/authorization";
-import { PrismaQualityEventSystemIntakeStore } from "../quality/system-intake-store";
+import { canReadQualityFollowUp, type QualitySourceFollowUp } from "../quality/source-follow-up";
+import type { SystemQualityEventInput } from "../quality/system-intake-store";
 
 export class EquipmentComplianceValidationError extends Error {}
 export type EquipmentComplianceKind="CALIBRATION_OVERDUE"|"MAINTENANCE_OVERDUE";
@@ -11,6 +12,8 @@ type HoldSchedule = { nextCalibrationDueAt: Date | null; nextMaintenanceDueAt: D
 export type EquipmentHoldReadiness = EquipmentHoldRecord & {
   currentDueAt: Date | null;
   canClear: boolean;
+  qualityFollowUp?: QualitySourceFollowUp|null;
+  qualityClosurePending?: boolean;
 };
 
 export function equipmentHoldReadiness(hold: EquipmentHoldRecord, schedule: HoldSchedule | undefined): EquipmentHoldReadiness {
@@ -28,16 +31,16 @@ export type EquipmentImpactHistoryEntry = Pick<EquipmentImpactRecord,
 
 export interface EquipmentComplianceStore{
   listImpactHistory(organizationId: string, equipmentId: string, includeQualityEvent: boolean): Promise<EquipmentImpactHistoryEntry[]>;
-  listHolds(organizationId:string,equipmentId:string):Promise<EquipmentHoldReadiness[]>;
+  listHolds(organizationId:string,equipmentId:string,includeQuality?:boolean):Promise<EquipmentHoldReadiness[]>;
   detectOverdue():Promise<number>;
   clearHold(input:{organizationId:string;equipmentId:string;holdId:string;reason:string;actorUserId:string}):Promise<EquipmentHoldRecord>;
-  createImpact(input:{organizationId:string;equipmentId:string;holdId:string|null;disposition:EquipmentImpactDisposition;scopeSummary:string;rationale:string;actorUserId:string;qualityEventId:string|null}):Promise<EquipmentImpactRecord>;
+  createImpact(input:{organizationId:string;equipmentId:string;holdId:string|null;disposition:EquipmentImpactDisposition;scopeSummary:string;rationale:string;actorUserId:string;qualityEventId:string|null;intake?:SystemQualityEventInput}):Promise<EquipmentImpactRecord>;
   getEquipment(organizationId:string,equipmentId:string):Promise<{equipmentNumber:string;name:string}|null>;
 }
 
 export class EquipmentComplianceService{
-  constructor(private readonly store:EquipmentComplianceStore,private readonly intake=new PrismaQualityEventSystemIntakeStore()){}
-  listHolds(context:AuthorizationContext,organizationId:string,equipmentId:string){requireAuthorization(context,{organizationId,permission:"equipment.read"});return this.store.listHolds(organizationId,equipmentId);}
+  constructor(private readonly store:EquipmentComplianceStore){}
+  listHolds(context:AuthorizationContext,organizationId:string,equipmentId:string){requireAuthorization(context,{organizationId,permission:"equipment.read"});return this.store.listHolds(organizationId,equipmentId,canReadQualityFollowUp(context,"EQUIPMENT_HOLD"));}
   listImpactHistory(context: AuthorizationContext, equipmentId: string) {
     const { organizationId } = context;
     requireAuthorization(context, { organizationId, permission: "equipment.read" });
@@ -50,14 +53,14 @@ export class EquipmentComplianceService{
   async assess(context:AuthorizationContext,input:{organizationId:string;equipmentId:string;holdId?:string|null;disposition:EquipmentImpactDisposition;scopeSummary:string;rationale:string}){
     requireAuthorization(context,{organizationId:input.organizationId,permission:"equipment.manage"});
     const scopeSummary=input.scopeSummary.trim(),rationale=input.rationale.trim();if(!scopeSummary||!rationale)throw new EquipmentComplianceValidationError("Impact scope and rationale are required");
-    let qualityEventId:string|null=null;
+    let intake:SystemQualityEventInput|undefined;
     if(input.disposition!=="NO_IMPACT"){
       const equipment=await this.store.getEquipment(input.organizationId,input.equipmentId);if(!equipment)throw new EquipmentComplianceValidationError("Equipment not found");
       const sourceKey=`equipment-impact:${input.equipmentId}:${input.holdId??"manual"}:${createHash("sha256").update(`${input.disposition}|${scopeSummary}|${rationale}`).digest("hex")}`;
       const payloadHash=createHash("sha256").update(sourceKey).digest("hex");
-      const result=await this.intake.ingest({organizationId:input.organizationId,sourceSystem:"EQUIPMENT",sourceKey,payloadHash,reportedByUserId:context.userId,ownerUserId:context.userId,type:"EQUIPMENT_FAILURE",severity:input.disposition==="CONFIRMED_IMPACT"?"HIGH":"MEDIUM",summary:`Equipment impact assessment: ${equipment.equipmentNumber}`,description:`${equipment.name}. Scope: ${scopeSummary}. Rationale: ${rationale}`,discoveredAt:new Date(),dueAt:null});
-      qualityEventId=result.event.id;
+      intake={organizationId:input.organizationId,sourceSystem:"EQUIPMENT",sourceKey,payloadHash,reportedByUserId:context.userId,ownerUserId:context.userId,type:"EQUIPMENT_FAILURE",severity:input.disposition==="CONFIRMED_IMPACT"?"HIGH":"MEDIUM",summary:`Equipment impact assessment: ${equipment.equipmentNumber}`,description:`${equipment.name}. Scope: ${scopeSummary}. Rationale: ${rationale}`,discoveredAt:new Date(),dueAt:null};
     }
-    return this.store.createImpact({organizationId:input.organizationId,equipmentId:input.equipmentId,holdId:input.holdId??null,disposition:input.disposition,scopeSummary,rationale,actorUserId:context.userId,qualityEventId});
+    const record=await this.store.createImpact({organizationId:input.organizationId,equipmentId:input.equipmentId,holdId:input.holdId??null,disposition:input.disposition,scopeSummary,rationale,actorUserId:context.userId,qualityEventId:null,intake});
+    return evaluateAuthorization(context,{organizationId:input.organizationId,permission:"quality_event.read"}).allowed?record:{...record,qualityEventId:null};
   }
 }

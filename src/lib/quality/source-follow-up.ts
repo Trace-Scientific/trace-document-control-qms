@@ -1,7 +1,7 @@
 import { evaluateAuthorization, requireAuthorization, type AuthorizationContext } from "../security/authorization";
 import type { QualityEventStatus, QualityEventSeverity } from "./events";
 
-export const qualityFollowUpSources = ["AUDIT_FINDING", "MANAGEMENT_REVIEW_ACTION", "RISK_RECORD", "QA_MEASUREMENT", "PROFICIENCY_TESTING", "VALIDATION_RESULT"] as const;
+export const qualityFollowUpSources = ["AUDIT_FINDING", "MANAGEMENT_REVIEW_ACTION", "RISK_RECORD", "QA_MEASUREMENT", "PROFICIENCY_TESTING", "VALIDATION_RESULT", "EQUIPMENT_SERVICE", "EQUIPMENT_HOLD", "COMPETENCY_ASSESSMENT", "SUPPLIER_QUALIFICATION"] as const;
 export type QualityFollowUpSource = typeof qualityFollowUpSources[number];
 export type QualitySourceFollowUp = {
   eventId: string; eventNumber: string; status: QualityEventStatus; severity: QualityEventSeverity;
@@ -17,11 +17,14 @@ const sourcePermissions: Record<QualityFollowUpSource, [string,string]> = {
   AUDIT_FINDING:["audit.read","audit.manage"], MANAGEMENT_REVIEW_ACTION:["management_review.read","management_review.manage"],
   RISK_RECORD:["quality_event.read","quality_event.manage"],
   QA_MEASUREMENT:["qa.read","qa.manage"], PROFICIENCY_TESTING:["lab_test.read","lab_test.manage"], VALIDATION_RESULT:["lab_test.read","lab_test.manage"],
+  EQUIPMENT_SERVICE:["equipment.read","equipment.manage"], EQUIPMENT_HOLD:["equipment.read","equipment.manage"],
+  COMPETENCY_ASSESSMENT:["training.read","training.manage"], SUPPLIER_QUALIFICATION:["procurement.read","procurement.manage"],
 };
 export function requiresExplicitFollowUpSeverity(source:QualityFollowUpSource) {
-  return source==="QA_MEASUREMENT"||source==="PROFICIENCY_TESTING"||source==="VALIDATION_RESULT";
+  return source==="QA_MEASUREMENT"||source==="PROFICIENCY_TESTING"||source==="VALIDATION_RESULT"||source==="EQUIPMENT_SERVICE"||source==="EQUIPMENT_HOLD"||source==="COMPETENCY_ASSESSMENT"||source==="SUPPLIER_QUALIFICATION";
 }
 export function canReadQualityFollowUp(context: AuthorizationContext, source: QualityFollowUpSource) {
+  if(source==="COMPETENCY_ASSESSMENT"&&context.competencyEntitled===false)return false;
   return [sourcePermissions[source][0],"quality_event.read"].every(permission => evaluateAuthorization(context,{organizationId:context.organizationId,permission}).allowed);
 }
 export function canLinkQualityFollowUp(context: AuthorizationContext, source: QualityFollowUpSource) {
@@ -35,6 +38,7 @@ export interface QualityFollowUpStore {
 export class QualityFollowUpService {
   constructor(private readonly store:QualityFollowUpStore) {}
   options(context:AuthorizationContext,source:QualityFollowUpSource,sourceId:string,query="") {
+    if(!canReadQualityFollowUp(context,source))throw new Error("Access denied");
     requireAuthorization(context,{organizationId:context.organizationId,permission:sourcePermissions[source][0]});
     requireAuthorization(context,{organizationId:context.organizationId,permission:"quality_event.read"});
     return this.store.options(context.organizationId,source,sourceId.toLowerCase(),canLinkQualityFollowUp(context,source),query.trim().slice(0,120));

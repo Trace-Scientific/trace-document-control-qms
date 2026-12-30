@@ -37,6 +37,22 @@ describe("shared quality follow-up",()=>{
     expect(canLinkQualityFollowUp(both,"MANAGEMENT_REVIEW_ACTION")).toBe(false);
     expect(canLinkQualityFollowUp({...both,grants:both.grants.map(g=>({...g,scopeType:"SITE",scopeId:"site"}))},"AUDIT_FINDING")).toBe(false);
   });
+  it("authorizes operational sources independently, respects competency entitlement, and requires explicit severity",async()=>{
+    const store:QualityFollowUpStore={options:vi.fn(async()=>null),link:vi.fn(async()=>({followUp,created:true,linked:true}))};
+    const service=new QualityFollowUpService(store);
+    for(const [source,permission] of [["EQUIPMENT_HOLD","equipment"],["EQUIPMENT_SERVICE","equipment"],
+      ["COMPETENCY_ASSESSMENT","training"],["SUPPLIER_QUALIFICATION","procurement"]] as const){
+      const authorized=context("quality_event.read","quality_event.manage",permission+".read",permission+".manage");
+      const command={source,sourceId:"SOURCE",operation:"CREATE",reason:"Investigate"} as const;
+      expect(canReadQualityFollowUp(quality,source)).toBe(false);
+      expect(canLinkQualityFollowUp(context("quality_event.read",permission+".read"),source)).toBe(false);
+      expect(()=>service.link(authorized,command)).toThrow("severity");
+      await service.link(authorized,{...command,severity:"HIGH"});
+    }
+    const unlicensed={...context("quality_event.read","quality_event.manage","training.read","training.manage"),competencyEntitled:false};
+    expect(canReadQualityFollowUp(unlicensed,"COMPETENCY_ASSESSMENT")).toBe(false);
+    expect(()=>service.options(unlicensed,"COMPETENCY_ASSESSMENT","ASSESSMENT")).toThrow("Access denied");
+  });
   it("uses session scope and normalizes source key and reason; rejects missing grants and blank reasons",async()=>{
     const store:QualityFollowUpStore={options:vi.fn(async()=>null),link:vi.fn(async()=>({followUp,created:false,linked:true}))};
     const service=new QualityFollowUpService(store);

@@ -43,11 +43,15 @@ export class PrismaEquipmentOperationsStore implements EquipmentOperationsStore{
         count(*) FILTER (WHERE h.ready)::int AS "readyHoldCount",
         (array_agg(h.id ORDER BY h."dueAt", h.id) FILTER (WHERE h.ready))[1] AS "firstReadyHoldId"
       FROM (
-        SELECT id, "dueAt", CASE kind
+        SELECT hold.id, hold."dueAt", (CASE kind
           WHEN 'CALIBRATION_OVERDUE' THEN e."nextCalibrationDueAt" > "dueAt"
           WHEN 'MAINTENANCE_OVERDUE' THEN e."nextMaintenanceDueAt" > "dueAt"
-        END AS ready
-        FROM "EquipmentComplianceHold"
+        END) AND NOT EXISTS (
+          SELECT 1 FROM "QualityEventSystemTrigger" t JOIN "QualityEvent" qe ON qe."organizationId"=t."organizationId" AND qe.id=t."eventId"
+          WHERE t."organizationId"=hold."organizationId" AND t."sourceSystem"='EQUIPMENT_HOLD' AND t."sourceKey"=hold.id::text
+          AND NOT(qe.status='CLOSED' AND EXISTS(SELECT 1 FROM "QualityEventClosure" c WHERE c."organizationId"=qe."organizationId" AND c."eventId"=qe.id))
+        ) AS ready
+        FROM "EquipmentComplianceHold" hold
         WHERE "organizationId" = e."organizationId" AND "equipmentId" = e.id AND "clearedAt" IS NULL
       ) h
     ) holds

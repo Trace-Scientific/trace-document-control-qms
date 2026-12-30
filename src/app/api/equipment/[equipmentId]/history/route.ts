@@ -2,6 +2,7 @@ import { NextRequest,NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { authenticateRequest,AuthenticationRequiredError } from "@/lib/security/authenticated-request";
+import { canReadQualityFollowUp } from "@/lib/quality/source-follow-up";
 import { requireAuthorization } from "@/lib/security/authorization";
 
 type HistoryEntry={
@@ -46,7 +47,7 @@ export async function GET(request:NextRequest,{params}:{params:Promise<{equipmen
       WHERE a."organizationId"=${context.organizationId}::uuid AND a."entityType"='Equipment' AND a."entityId"=${equipmentId}::uuid AND a.action='EQUIPMENT_SCHEDULE_CORRECTED'
       ORDER BY "occurredAt" DESC
     `);
-    return NextResponse.json({data});
+    return NextResponse.json({data,canReviewQuality:canReadQualityFollowUp(context,"EQUIPMENT_SERVICE")},{headers:{"Cache-Control":"private, no-store"}});
   }catch(error){
     if(error instanceof AuthenticationRequiredError)return NextResponse.json({error:"Authentication required"},{status:401});
     if(error instanceof Error&&error.message==="Access denied")return NextResponse.json({error:"Access denied"},{status:403});

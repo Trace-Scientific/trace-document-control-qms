@@ -53,7 +53,7 @@ export function QualitySourceFollowUpControl({source,sourceId,followUp,canLink,l
     <strong>Linked quality follow-up</strong>
     <p><Link href={sourceFollowUpUrl(linked.eventId)}>{linked.eventNumber} · Open quality event &amp; CAPA</Link></p>
     <p>{linked.status.replaceAll("_"," ")} · {linked.openActions} open CAPA · {linked.awaitingEffectiveness} awaiting passing check · {linked.totalActions} total</p>
-    {linked.signedClosed?<p>Signed closure recorded.</p>:<p>{source==="VALIDATION_RESULT"||source==="QA_MEASUREMENT"?"Complete and verify corrective work in the linked event. The original measurement or result remains unchanged.":"Complete and verify corrective work in the linked event before completing this source record."}</p>}
+    {linked.signedClosed?<p>Signed closure recorded.</p>:<p>{source==="VALIDATION_RESULT"||source==="QA_MEASUREMENT"||source==="EQUIPMENT_SERVICE"||source==="SUPPLIER_QUALIFICATION"?"Complete and verify corrective work in the linked event. The original source evidence remains unchanged.":"Complete and verify corrective work in the linked event before completing this source record."}</p>}
     {notice&&<p role="status">{notice}</p>}
   </div>;
   if(!canLink)return null;

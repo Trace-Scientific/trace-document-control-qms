@@ -76,6 +76,46 @@ async function sourceRecord(client:Reader,organizationId:string,source:QualityFo
       WHERE r."organizationId"=${organizationId}::uuid AND r.id=${sourceId}::uuid
       ${lock?Prisma.sql`FOR UPDATE OF r`:Prisma.empty}
     `);
+  } else if(source==="EQUIPMENT_SERVICE"){
+    rows=await client.$queryRaw<SourceRecord[]>(Prisma.sql`
+      SELECT 'Equipment service failure: '||e."equipmentNumber" AS title,
+        'Failed service record '||s.id::text||'; equipment '||e."equipmentNumber" AS description,
+        'MEDIUM'::text AS severity,(s.outcome='FAILED') AS active,NULL::uuid AS "ownerUserId",NULL::date AS "dueAt",s."createdAt"
+      FROM "EquipmentServiceRecord" s JOIN "Equipment" e ON e."organizationId"=s."organizationId" AND e.id=s."equipmentId"
+      WHERE s."organizationId"=${organizationId}::uuid AND s.id=${sourceId}::uuid
+      ${lock?Prisma.sql`FOR UPDATE OF s`:Prisma.empty}
+    `);
+  } else if(source==="EQUIPMENT_HOLD"){
+    rows=await client.$queryRaw<SourceRecord[]>(Prisma.sql`
+      SELECT 'Equipment compliance hold: '||e."equipmentNumber" AS title,
+        'Hold '||h.id::text||'; '||h.kind::text||'; due '||h."dueAt"::text AS description,
+        'MEDIUM'::text AS severity,(h."clearedAt" IS NULL) AS active,NULL::uuid AS "ownerUserId",NULL::date AS "dueAt",h."detectedAt" AS "createdAt"
+      FROM "EquipmentComplianceHold" h JOIN "Equipment" e ON e."organizationId"=h."organizationId" AND e.id=h."equipmentId"
+      WHERE h."organizationId"=${organizationId}::uuid AND h.id=${sourceId}::uuid
+      ${lock?Prisma.sql`FOR UPDATE OF h`:Prisma.empty}
+    `);
+  } else if(source==="COMPETENCY_ASSESSMENT"){
+    if(lock)await client.$queryRaw`SELECT id FROM "CompetencyAssessment" WHERE "organizationId"=${organizationId}::uuid AND id=${sourceId}::uuid FOR UPDATE`;
+    rows=await client.$queryRaw<SourceRecord[]>(Prisma.sql`
+      SELECT 'Competency deficiency: '||p.code AS title,
+        'Assessment '||a.id::text||'; program '||p.code||'; outcome '||a.outcome::text AS description,
+        'MEDIUM'::text AS severity,(a.outcome<>'QUALIFIED' AND NOT EXISTS (SELECT 1 FROM "CompetencyRemediation" r WHERE r."organizationId"=a."organizationId" AND r."assessmentId"=a.id AND r."closedAt" IS NOT NULL)) AS active,
+        NULL::uuid AS "ownerUserId",NULL::date AS "dueAt",a."createdAt"
+      FROM "CompetencyAssessment" a JOIN "CompetencyProgram" p ON p."organizationId"=a."organizationId" AND p.id=a."programId"
+      WHERE a."organizationId"=${organizationId}::uuid AND a.id=${sourceId}::uuid
+    `);
+  } else if(source==="SUPPLIER_QUALIFICATION"){
+    if(lock)await client.$queryRaw`SELECT s.id FROM "Supplier" s JOIN "SupplierQualification" q ON q."organizationId"=s."organizationId" AND q."supplierId"=s.id
+      WHERE q."organizationId"=${organizationId}::uuid AND q.id=${sourceId}::uuid FOR UPDATE OF s`;
+    rows=await client.$queryRaw<SourceRecord[]>(Prisma.sql`
+      SELECT 'Supplier qualification deficiency: '||s."supplierNumber" AS title,
+        'Supplier qualification '||q.id::text||'; supplier '||s."supplierNumber"||'; revision '||q.revision||'; disposition '||q.disposition AS description,
+        'MEDIUM'::text AS severity,(q.disposition<>'QUALIFIED' AND s.status='ACTIVE' AND NOT EXISTS(SELECT 1 FROM "SupplierQualification" newer
+          WHERE newer."organizationId"=q."organizationId" AND newer."supplierId"=q."supplierId" AND newer.revision>q.revision)) AS active,NULL::uuid AS "ownerUserId",NULL::date AS "dueAt",q."createdAt"
+      FROM "SupplierQualification" q JOIN "Supplier" s ON s."organizationId"=q."organizationId" AND s.id=q."supplierId"
+      WHERE q."organizationId"=${organizationId}::uuid AND q.id=${sourceId}::uuid
+      ${lock?Prisma.sql`FOR UPDATE OF q`:Prisma.empty}
+    `);
   } else {
     // Read current assessment after acquiring its immutable identity lock.
     if(lock) await client.$queryRaw`SELECT id FROM "RiskRecord" WHERE "organizationId"=${organizationId}::uuid AND id=${sourceId}::uuid FOR UPDATE`;
@@ -178,7 +218,7 @@ export class PrismaQualityFollowUpStore implements QualityFollowUpStore {
         if(ownerUserId&&!await tx.user.findFirst({where:{organizationId,id:ownerUserId,status:"ACTIVE"},select:{id:true}}))ownerUserId=null;
         const result=await new PrismaQualityEventSystemIntakeStore().ingestInTransaction(tx,{
           organizationId,sourceSystem:command.source,sourceKey:command.sourceId,payloadHash:digest,reportedByUserId:actorUserId,ownerUserId,
-          type:command.source==="RISK_RECORD"||command.source==="VALIDATION_RESULT"?"DEVIATION":command.source==="PROFICIENCY_TESTING"?"PT_FAILURE":"NONCONFORMANCE",severity:command.severity??record.severity,
+          type:command.source==="EQUIPMENT_SERVICE"||command.source==="EQUIPMENT_HOLD"?"EQUIPMENT_FAILURE":command.source==="COMPETENCY_ASSESSMENT"?"PERSONNEL_EVENT":command.source==="RISK_RECORD"||command.source==="VALIDATION_RESULT"?"DEVIATION":command.source==="PROFICIENCY_TESTING"?"PT_FAILURE":"NONCONFORMANCE",severity:command.severity??record.severity,
           summary:record.title.slice(0,240),description:(`Source ${command.source}: ${record.title}\nReason: ${command.reason}\n${record.description}`).slice(0,5000),
           discoveredAt:new Date(),dueAt:record.dueAt,
         });

@@ -27,6 +27,19 @@ const queries:Record<QualityFollowUpSource,Prisma.Sql>={
     JOIN "ValidationProject" p ON p."organizationId"=r."organizationId" AND p.id=r."validationProjectId"
     JOIN "ValidationCriterion" c ON c."organizationId"=r."organizationId" AND c.id=r."validationCriterionId" AND c."validationProjectId"=p.id
     WHERE l."sourceSystem"='VALIDATION_RESULT'`,
+  EQUIPMENT_SERVICE:Prisma.sql`SELECT l."sourceSystem",s.id,e.id,NULL::uuid,'Equipment '||e."equipmentNumber"||' · failed service' FROM links l
+    JOIN "EquipmentServiceRecord" s ON s."organizationId"=l."organizationId" AND s.id::text=l."sourceKey"
+    JOIN "Equipment" e ON e."organizationId"=s."organizationId" AND e.id=s."equipmentId" WHERE l."sourceSystem"='EQUIPMENT_SERVICE'`,
+  EQUIPMENT_HOLD:Prisma.sql`SELECT l."sourceSystem",h.id,e.id,NULL::uuid,'Equipment '||e."equipmentNumber"||' · '||h.kind::text FROM links l
+    JOIN "EquipmentComplianceHold" h ON h."organizationId"=l."organizationId" AND h.id::text=l."sourceKey"
+    JOIN "Equipment" e ON e."organizationId"=h."organizationId" AND e.id=h."equipmentId" WHERE l."sourceSystem"='EQUIPMENT_HOLD'`,
+  COMPETENCY_ASSESSMENT:Prisma.sql`SELECT l."sourceSystem",a.id,p.id,NULL::uuid,'Competency '||p.code||' · '||a.outcome::text FROM links l
+    JOIN "CompetencyAssessment" a ON a."organizationId"=l."organizationId" AND a.id::text=l."sourceKey"
+    JOIN "CompetencyProgram" p ON p."organizationId"=a."organizationId" AND p.id=a."programId" WHERE l."sourceSystem"='COMPETENCY_ASSESSMENT'`,
+  SUPPLIER_QUALIFICATION:Prisma.sql`SELECT l."sourceSystem",q.id,s.id,NULL::uuid,'Supplier '||s."supplierNumber"||' · qualification '||q.revision FROM links l
+    JOIN "SupplierQualification" q ON q."organizationId"=l."organizationId" AND q.id::text=l."sourceKey"
+    JOIN "Supplier" s ON s."organizationId"=q."organizationId" AND s.id=q."supplierId" WHERE l."sourceSystem"='SUPPLIER_QUALIFICATION'`,
+
 };
 export async function listQualitySourceOrigins(tx:Prisma.TransactionClient,organizationId:string,eventId:string,allowed:readonly QualityFollowUpSource[]){
   if(!allowed.length)return [];

@@ -3,9 +3,10 @@
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 import type { EquipmentHoldReadiness, EquipmentImpactDisposition } from "@/lib/equipment/compliance";
 import { equipmentHoldEvidenceType, findActiveEquipmentHold, type EquipmentEvidenceType } from "@/lib/equipment/workspace-selection";
+import { QualitySourceFollowUpControl } from "./quality-source-follow-up";
 import { EquipmentImpactHistory, type EquipmentImpactHistoryRow } from "./equipment-impact-history";
 
-type Hold = Pick<EquipmentHoldReadiness, "id" | "kind" | "clearanceReason" | "canClear"> & {
+type Hold = Pick<EquipmentHoldReadiness, "id" | "kind" | "clearanceReason" | "canClear" | "qualityFollowUp" | "qualityClosurePending"> & {
   dueAt: string;
   detectedAt: string;
   clearedAt: string | null;
@@ -19,6 +20,7 @@ export function EquipmentCompliancePanel({ equipmentId, initialHoldId, canManage
   onChanged: () => Promise<void>;
   onRecordEvidence?: (holdId: string, evidenceType: EquipmentEvidenceType) => void;
 }) {
+  const [canLinkQuality,setCanLinkQuality]=useState(false);
   const [holds, setHolds] = useState<Hold[] | null>(null);
   const [impactHistory, setImpactHistory] = useState<EquipmentImpactHistoryRow[] | null>(null);
   const [error, setError] = useState("");
@@ -47,6 +49,7 @@ export function EquipmentCompliancePanel({ equipmentId, initialHoldId, canManage
         if (controller.signal.aborted) return;
         const loaded: Hold[] = body.data;
         setHolds(loaded);
+        setCanLinkQuality(body.canLinkQuality===true);
         setImpactHistory(body.impactHistory ?? []);
         setHoldId(current => current || findActiveEquipmentHold(loaded)?.id || "");
       })
@@ -144,15 +147,17 @@ export function EquipmentCompliancePanel({ equipmentId, initialHoldId, canManage
       </label>
     }
     {selectedHold && <>
+      <QualitySourceFollowUpControl key={selectedHold.id} source="EQUIPMENT_HOLD" sourceId={selectedHold.id}
+        followUp={selectedHold.qualityFollowUp} canLink={canLinkQuality} locked={busy} onChanged={refresh}/>
       <dl className="quality-record-details">
         <dt>Due date on the hold</dt><dd>{selectedHold.dueAt.slice(0, 10)}</dd>
         <dt>Current next due date</dt><dd>{selectedHold.currentDueAt?.slice(0, 10) ?? "No date recorded"}</dd>
         <dt>Clearance readiness</dt>
         <dd>{selectedHold.canClear
           ? "The date requirement is met. A manager can clear the hold with a reason."
-          : "The current next due date must be later than the due date on the hold."}</dd>
+          : selectedHold.qualityClosurePending ? "Resolve linked quality follow-up and verify current calibration or maintenance evidence before clearing." : "The current next due date must be later than the due date on the hold."}</dd>
       </dl>
-      {canManage && onRecordEvidence && !selectedHold.canClear && <div>
+      {canManage && onRecordEvidence && (!selectedHold.currentDueAt||selectedHold.currentDueAt.slice(0,10)<=selectedHold.dueAt.slice(0,10)) && <div>
         <button type="button" className="secondary-button" disabled={busy}
           onClick={() => onRecordEvidence(selectedHold.id, equipmentHoldEvidenceType[selectedHold.kind])}>
           {selectedHold.kind === "CALIBRATION_OVERDUE" ? "Record calibration evidence" : "Record maintenance evidence"}

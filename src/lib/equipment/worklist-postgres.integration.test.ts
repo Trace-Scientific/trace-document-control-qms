@@ -192,11 +192,11 @@ describe.skipIf(!enabled)("equipment register in migrated PostgreSQL", () => {
     const [history] = await store.listImpactHistory(organizationId, equipmentId, true);
     expect(history).toEqual({
       id: assessment.id, holdId: hold.id, disposition: "POTENTIAL_IMPACT", scopeSummary: "Synthetic runs",
-      rationale: "Synthetic follow-up needed", assessorName: "Synthetic Operator", qualityEventNumber: "QE-IMPACT-01",
+      rationale: "Synthetic follow-up needed", assessorName: "Synthetic Operator", qualityEventNumber: "QE-IMPACT-01", qualityEventId: qualityEvent.id,
       assessedAt: assessment.assessedAt,
     });
     await expect(store.listImpactHistory(organizationId, equipmentId, false)).resolves.toEqual([
-      expect.objectContaining({ id: assessment.id, qualityEventNumber: null }),
+      expect.objectContaining({ id: assessment.id, qualityEventNumber: null, qualityEventId: null }),
     ]);
     await expect(store.listImpactHistory(other.organizationId, equipmentId, true)).resolves.toEqual([]);
     await expect(store.listImpactHistory(organizationId, other.equipmentId, true)).resolves.toEqual([]);

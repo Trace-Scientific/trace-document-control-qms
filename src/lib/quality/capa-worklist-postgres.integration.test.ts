@@ -1,3 +1,9 @@
+import { listOperationalFollowUp } from "./operational-follow-up";
+import { listSupplierQuality,recordSupplierQualification } from "../inventory/supplier-quality";
+import { EquipmentComplianceService } from "../equipment/compliance";
+import { PrismaEquipmentComplianceStore } from "../equipment/compliance-store";
+import { PrismaEquipmentOperationsStore } from "../equipment/operations-store";
+import { closeCompetencyRemediation,openCompetencyRemediation,readCompetencyRemediation } from "../training/competency-remediation";
 import { RiskRegisterService } from "./risk-register";
 import { PrismaRiskRegisterStore } from "./risk-register-store";
 import { QualityFollowUpService } from "./source-follow-up";
@@ -93,6 +99,86 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
               'Synthetic effectiveness evidence', ${ownerId}::uuid, ${checkedAt})
     `;
   }
+
+  it("unifies operational deficiencies, preserves evidence, and gates hold and competency remediation closure", async()=>{
+    const tenant=await createTenant(),foreign=await createTenant(),{organizationId,ownerId}=tenant;
+    const grants=["quality_event.read","quality_event.manage","equipment.read","equipment.manage","training.read","training.manage","procurement.read","procurement.manage"];
+    const context:AuthorizationContext={organizationId,userId:ownerId,userState:"ACTIVE",grants:grants.map(permission=>({permission,scopeType:"ORGANIZATION",scopeId:null}))};
+    const other={...context,organizationId:foreign.organizationId,userId:foreign.ownerId};
+    const [equipment]=await db.$queryRaw<{id:string}[]>`INSERT INTO "Equipment" ("organizationId","equipmentNumber",name,"calibrationRequired","calibrationIntervalDays","nextCalibrationDueAt","createdByUserId")
+      VALUES (${organizationId}::uuid,'EQ-FOLLOW','Synthetic analyzer',true,30,'2027-01-01',${ownerId}::uuid) RETURNING id`;
+    const [hold]=await db.$queryRaw<{id:string}[]>`INSERT INTO "EquipmentComplianceHold" ("organizationId","equipmentId",kind,"dueAt")
+      VALUES (${organizationId}::uuid,${equipment.id}::uuid,'CALIBRATION_OVERDUE','2026-12-01') RETURNING id`;
+    const [failed]=await db.$queryRaw<{id:string}[]>`INSERT INTO "EquipmentServiceRecord" ("organizationId","equipmentId","servicedAt",description,outcome,"createdByUserId")
+      VALUES (${organizationId}::uuid,${equipment.id}::uuid,CURRENT_TIMESTAMP,'Synthetic failure','FAILED',${ownerId}::uuid) RETURNING id`;
+    const [supplier]=await db.$queryRaw<{id:string}[]>`INSERT INTO "Supplier" ("organizationId","supplierNumber",name,"createdByUserId")
+      VALUES (${organizationId}::uuid,'SUP-FOLLOW','Synthetic supplier',${ownerId}::uuid) RETURNING id`;
+    const assessmentInput={supplierId:supplier.id,expectedRevision:0,disposition:"CONDITIONAL" as const,evidence:"Synthetic deficiency",reviewDueOn:"2027-02-01"};
+    const qualification=await recordSupplierQualification(context,assessmentInput);
+    await expect(recordSupplierQualification(context,assessmentInput)).rejects.toThrow("changed");
+    await expect(recordSupplierQualification(other,assessmentInput)).rejects.toThrow("active supplier");
+    await expect(db.$executeRaw`UPDATE "SupplierQualification" SET evidence='rewrite' WHERE id=${qualification.id}::uuid`).rejects.toThrow("append-only");
+    const [employee]=await db.$queryRaw<{id:string}[]>`INSERT INTO "Employee" ("organizationId","employeeNumber","firstName","lastName")
+      VALUES (${organizationId}::uuid,'EMP-FOLLOW','Synthetic','Employee') RETURNING id`;
+    const [program]=await db.$queryRaw<{id:string}[]>`INSERT INTO "CompetencyProgram" ("organizationId",code,title)
+      VALUES (${organizationId}::uuid,'COMP-FOLLOW','Synthetic assessment') RETURNING id`;
+    const [assessment]=await db.$queryRaw<{id:string}[]>`INSERT INTO "CompetencyAssessment" ("organizationId","employeeId","programId","assessedAt",outcome,"assessorUserId")
+      VALUES (${organizationId}::uuid,${employee.id}::uuid,${program.id}::uuid,'2026-12-01','NOT_QUALIFIED',${ownerId}::uuid) RETURNING id`;
+    const remediation={organizationId,assessmentId:assessment.id,actorUserId:ownerId};
+    await openCompetencyRemediation({...remediation,plan:"Synthetic retraining",dueOn:"2027-01-03"});
+    const [passing]=await db.$queryRaw<{id:string}[]>`INSERT INTO "CompetencyAssessment" ("organizationId","employeeId","programId","assessedAt",outcome,"assessorUserId")
+      VALUES (${organizationId}::uuid,${employee.id}::uuid,${program.id}::uuid,'2026-12-02','QUALIFIED',${ownerId}::uuid) RETURNING id`;
+    const follow=new QualityFollowUpService(new PrismaQualityFollowUpStore());
+    const create={source:"EQUIPMENT_HOLD",sourceId:hold.id,operation:"CREATE",severity:"HIGH",reason:"Shared deficiency"} as const;
+    const linked=await Promise.all([follow.link(context,create),follow.link(context,create)]);
+    expect(linked.map(r=>r.created).sort()).toEqual([false,true]);
+    const {eventId,eventNumber}=linked[0].followUp;
+    for(const [source,sourceId] of [["EQUIPMENT_SERVICE",failed.id],["COMPETENCY_ASSESSMENT",assessment.id],["SUPPLIER_QUALIFICATION",qualification.id]] as const){
+      await expect(follow.options(other,source,sourceId)).resolves.toBeNull();
+      await expect(follow.link(context,{source,sourceId,operation:"REUSE",eventId,reason:"Same cause"})).resolves.toMatchObject({linked:true,followUp:{eventId}});
+    }
+    await expect(follow.link(context,{source:"COMPETENCY_ASSESSMENT",sourceId:passing.id,operation:"REUSE",eventId,reason:"Not a deficiency"})).rejects.toThrow("Only active");
+    const workspace=new QualityEventWorkspaceService(new PrismaQualityEventWorkspaceStore());
+    expect((await workspace.read(context,eventId))?.sources).toHaveLength(4);
+    const equipmentOnly={...context,grants:context.grants.filter(g=>g.permission.startsWith("equipment.")||g.permission.startsWith("quality_event."))};
+    expect((await workspace.read(equipmentOnly,eventId))?.sources?.map(s=>s.source).sort()).toEqual(["EQUIPMENT_HOLD","EQUIPMENT_SERVICE"]);
+    const view=await listOperationalFollowUp(context,"SUPPLIER_QUALIFICATION",qualification.id,1);
+    expect(view.rows).toEqual([expect.objectContaining({id:qualification.id,followUp:expect.objectContaining({eventId})})]);
+    expect(view.counts.every(count=>count.open===1&&count.unlinked===0)).toBe(true);
+    await expect(listOperationalFollowUp(other,"SUPPLIER_QUALIFICATION",qualification.id,1)).resolves.toMatchObject({rows:[]});
+    await expect(listOperationalFollowUp(equipmentOnly,"SUPPLIER_QUALIFICATION",undefined,1)).rejects.toThrow("Access denied");
+    expect((await listSupplierQuality(context,"",supplier.id,1)).history[0].followUp?.eventId).toBe(eventId);
+    const supplierOnly={...context,grants:context.grants.filter(g=>g.permission.startsWith("procurement."))};
+    expect((await listSupplierQuality(supplierOnly,"",supplier.id,1)).history[0].followUp).toBeNull();
+    const holdStore=new PrismaEquipmentComplianceStore();
+    await expect(new EquipmentComplianceService(holdStore).assess(context,{organizationId,equipmentId:equipment.id,holdId:hold.id,disposition:"CONFIRMED_IMPACT",scopeSummary:"Synthetic affected scope",rationale:"Linked case"})).resolves.toMatchObject({qualityEventId:eventId});
+    const [eventCount]=await db.$queryRaw<{total:number}[]>`SELECT count(*)::int AS total FROM "QualityEvent" WHERE "organizationId"=${organizationId}::uuid`;
+    expect(eventCount.total).toBe(1);
+    const clear={organizationId,equipmentId:equipment.id,holdId:hold.id,actorUserId:ownerId,reason:"Calibration evidence reviewed"};
+    await expect(holdStore.clearHold(clear)).rejects.toThrow("linked quality follow-up");
+    expect((await holdStore.listHolds(organizationId,equipment.id,true))[0]).toMatchObject({canClear:false,qualityClosurePending:true,qualityFollowUp:{eventId}});
+    expect((await new PrismaEquipmentOperationsStore().workspace(organizationId))[0].readyHoldCount).toBe(0);
+    const close={...remediation,followUpAssessmentId:passing.id,resolution:"Qualified reassessment"};
+    await expect(closeCompetencyRemediation(close)).rejects.toThrow("linked quality follow-up");
+    expect(await readCompetencyRemediation(remediation,true,false)).toMatchObject({qualityFollowUp:null,qualityClosurePending:true});
+    const events=new PrismaQualityEventStore(),capa=new PrismaQualityCapaStore(),investigations=new PrismaQualityInvestigationStore();
+    const life={organizationId,eventId,actorUserId:ownerId,reason:"Synthetic review"};
+    await events.updateLifecycle({...life,status:"INVESTIGATING",expectedLifecycleRevision:0});
+    await investigations.create({organizationId,eventId,findings:"Synthetic finding",affectedScope:"Scope",evidenceSummary:null,evidenceFileId:null,
+      rootCauseMethod:"FIVE_WHYS",rootCause:"Shared cause",riskLikelihood:4,riskImpact:4,investigatorUserId:ownerId});
+    await events.updateLifecycle({...life,status:"ACTION_REQUIRED",expectedLifecycleRevision:1});
+    const action=await capa.create({organizationId,eventId,actionType:"CORRECTIVE",description:"One shared CAPA",ownerUserId:ownerId,dueAt:new Date("2027-02-01"),actorUserId:ownerId});
+    await capa.complete({organizationId,eventId,capaActionId:action.id,completionEvidence:"Synthetic completion",completionEvidenceFileId:null,expectedAssignmentVersion:0,actorUserId:ownerId});
+    await capa.verify({organizationId,eventId,capaActionId:action.id,result:"PASS",evidence:"Synthetic verification",evidenceFileId:null,actorUserId:ownerId});
+    await events.updateLifecycle({...life,status:"VERIFICATION",expectedLifecycleRevision:2});
+    await new PrismaQualityClosureStore().commitClosure({organizationId,eventId,eventNumber,signerUserId:ownerId,closureReason:"Synthetic signed closure",
+      payloadHash:"a".repeat(64),signedAt:new Date(),authenticationValidUntil:new Date(Date.now()+300000)});
+    await expect(holdStore.clearHold(clear)).resolves.toMatchObject({clearedAt:expect.any(Date)});
+    await expect(closeCompetencyRemediation(close)).resolves.toMatchObject({id:expect.any(String)});
+    const next=await recordSupplierQualification(context,{...assessmentInput,expectedRevision:1,disposition:"QUALIFIED",evidence:"Verified reassessment"});
+    expect((await listSupplierQuality(context,"",supplier.id,1)).history.map(r=>r.id)).toEqual([next.id,qualification.id]);
+    expect((await listOperationalFollowUp(context,"EQUIPMENT_HOLD",hold.id,1)).rows[0].followUp).toMatchObject({eventId,signedClosed:true,totalActions:1});
+  },60000);
 
   it("shares one quality event and one CAPA across risk, audit and review, preserves assessment history and gates completion on signed closure",async()=>{
     const tenant=await createTenant(),foreign=await createTenant(),{organizationId,ownerId}=tenant;

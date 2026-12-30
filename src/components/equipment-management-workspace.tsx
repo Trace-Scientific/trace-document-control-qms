@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import { type Ref,useEffect,useMemo,useRef,useState } from "react";
 import type { EquipmentEvidenceType } from "@/lib/equipment/workspace-selection";
 import type { EquipmentStatus } from "@/lib/equipment/equipment";
@@ -25,7 +26,7 @@ export function EquipmentManagementWorkspace({ canManage, today, onReviewHolds, 
  const [calibrationRequired,setCalibrationRequired]=useState(false),[calibrationIntervalDays,setCalibrationIntervalDays]=useState(""),[nextCalibrationDueAt,setNextCalibrationDueAt]=useState("");
  const [maintenanceRequired,setMaintenanceRequired]=useState(false),[maintenanceIntervalDays,setMaintenanceIntervalDays]=useState(""),[nextMaintenanceDueAt,setNextMaintenanceDueAt]=useState("");
  const [registrationMessage,setRegistrationMessage]=useState("");
- const [historyResult, setHistoryResult] = useState<{ id: string; entries: HistoryEntry[] | null } | null>(null);
+ const [historyResult, setHistoryResult] = useState<{ id: string; entries: HistoryEntry[] | null; canReviewQuality?:boolean } | null>(null);
  const [historyRevision, setHistoryRevision] = useState(0);
  const [qualificationSummary,setQualificationSummary]=useState(""),[qualificationFileId,setQualificationFileId]=useState(""),[operationsMessage,setOperationsMessage]=useState("");
  const [targetStatus,setTargetStatus]=useState<EquipmentStatus|"">(""),[lifecycleReason,setLifecycleReason]=useState("");
@@ -109,8 +110,8 @@ export function EquipmentManagementWorkspace({ canManage, today, onReviewHolds, 
    fetch(`/api/equipment/${selected}/history`, { cache: "no-store", signal: controller.signal })
      .then(async response => {
        if (!response.ok) throw new Error("Equipment history unavailable");
-       const { data }: { data: HistoryEntry[] } = await response.json();
-       if (!controller.signal.aborted) setHistoryResult({ id: selected, entries: data });
+       const { data,canReviewQuality }: { data: HistoryEntry[];canReviewQuality?:boolean } = await response.json();
+       if (!controller.signal.aborted) setHistoryResult({ id: selected, entries: data,canReviewQuality });
      }).catch(() => {
        if (!controller.signal.aborted) setHistoryResult({ id: selected, entries: null });
      });
@@ -287,6 +288,7 @@ export function EquipmentManagementWorkspace({ canManage, today, onReviewHolds, 
            : !history.entries ? <p role="alert">Unable to load operational history.</p>
            : history.entries.length ? <ul>{history.entries.map(entry => <li key={`${entry.kind}:${entry.id}`}>
              <strong>{entry.label}</strong> · {entry.occurredAt.slice(0, 10)} — {entry.summary}{entry.evidenceFileId ? " · supporting file attached" : ""}
+             {history.canReviewQuality&&entry.kind==="SERVICE"&&entry.label==="SERVICE FAILED"&&<> · <Link href={`/?operationalSource=EQUIPMENT_SERVICE&sourceId=${encodeURIComponent(entry.id)}#operational-workspaces`}>Review quality follow-up</Link></>}
            </li>)}</ul> : <p>No operational history recorded.</p>}
        </div>
      </details>
