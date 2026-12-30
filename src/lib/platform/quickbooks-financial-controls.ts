@@ -144,7 +144,7 @@ export async function financialControls(tx:Prisma.TransactionClient,context:Plat
   const summary={scopedInvoices:local.candidateCount,issuedInvoices:local.rows.filter(r=>r.status==="ISSUED").length,
     flaggedInvoices:local.attentionCount,flaggedNonIssued:local.rows.filter(r=>r.status!=="ISSUED"&&r.flags.length).length,
     localReviewFollowup:local.rows.filter(r=>["FOLLOW_UP","OVERDUE","STALE"].includes(r.reviewState)).length,
-    statementExceptionObservations:work.statementExceptions,activeCustomerExportExceptions:work.customerExportExceptions,
+    statementExceptionObservations:work.statementExceptions,activeCustomerExportExceptions:work.customerExportExceptions,activeInvoiceExportExceptions:work.invoiceExportExceptions,
     unassignedExceptionObservations:work.unassigned,assignedCases:cases.total,openCases:cases.open,myOpenCases:all.filter(r=>matchesFinancialCase(r,"mine",{identityId:context.platformIdentityId,membershipId:context.platformMembershipId})).length,overdueCases:cases.overdue,ownerReassignment:cases.reassignmentRequired,
     pendingSimulations:pending.reduce((n,r)=>n+r.pendingCount,0),pendingRemediations:remediations.filter(r=>!r.decision).length,
     escalationCases:all.filter(r=>r.triage.escalation).length,recoveryCases:all.filter(r=>r.triage.recovery).length,

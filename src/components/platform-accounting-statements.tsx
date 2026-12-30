@@ -48,7 +48,7 @@ export function AccountingStatementDisclosure({ connectionId, customerAccountId,
   return <section hidden={!active} aria-label="Statement comparison and exception worklist">
     <div className="workspace-disclosure-content">
       <AccountingExceptionWorklist connectionId={connectionId} customerAccountId={customerAccountId} active={active&&workspace==="exceptions"} disabled={busy} version={version} onBlocked={setCaseBlocked} onChanged={onChanged} canManage={canManage}
-        onOpenComparison={(customerId,id)=>{setCustomer(customerId);setRequested(previous=>({id,visit:(previous?.visit??0)+1}));onModeChange("statements");}}/>
+        onOpenInvoice={onOpenInvoice} onOpenComparison={(customerId,id)=>{setCustomer(customerId);setRequested(previous=>({id,visit:(previous?.visit??0)+1}));onModeChange("statements");}}/>
       <section hidden={workspace!=="statements"} aria-label="Statement comparisons">
       {!customerAccountId && <label>Customer <select value={customer} disabled={busy} onChange={e=>{setCustomer(e.target.value);setRequested(null);}}>
         <option value="">Select a customer</option>{customers.map(c=><option key={c.id} value={c.id}>{c.displayName} · {c.accountCode}</option>)}

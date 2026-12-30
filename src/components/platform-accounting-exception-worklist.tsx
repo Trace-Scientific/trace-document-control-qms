@@ -12,9 +12,10 @@ const endpoint="/api/platform/accounting/quickbooks/worklist";
 const date=(value:Date|null)=>value?new Date(value).toLocaleString():"—";
 const label=(value:string)=>value.replaceAll("_"," ").toLowerCase();
 
-export function AccountingExceptionWorklist({connectionId,customerAccountId,disabled,canManage,onOpenComparison,active,version,onBlocked,onChanged}:{
+export function AccountingExceptionWorklist({connectionId,customerAccountId,disabled,canManage,onOpenComparison,onOpenInvoice,active,version,onBlocked,onChanged}:{
   connectionId:string;customerAccountId?:string;disabled:boolean;canManage:boolean;active:boolean;version:number;onBlocked:(blocked:boolean)=>void;onChanged:()=>void;
   onOpenComparison:(customerId:string,comparisonId:string)=>void;
+  onOpenInvoice:(id:string,button:HTMLButtonElement,refresh:()=>void)=>void;
 }) {
   const [selectedCase,setSelectedCase]=useState<CaseScope|null>(null);
   const [caseIntent,setCaseIntent]=useState<AccountingCaseIntent|undefined>();
@@ -59,7 +60,7 @@ export function AccountingExceptionWorklist({connectionId,customerAccountId,disa
   }
   return <section hidden={!active} aria-label="Consolidated accounting exception worklist">
     <div className="workspace-disclosure-content">
-      <p>Historical statement discrepancies and current customer-export exceptions for this sandbox. Repeated statement comparisons remain separate evidence. Observations and approvals do not resolve discrepancies.</p>
+      <p>Historical statement discrepancies and current customer and invoice export exceptions for this sandbox. Repeated statement comparisons remain separate evidence. Observations and approvals do not resolve discrepancies.</p>
       <div role="group" aria-label="Accounting work queue">
         <button type="button" aria-pressed={queue==="sources"} disabled={downloading} onClick={()=>setQueue("sources")}>Source exceptions and assignment</button>
         <button type="button" aria-pressed={queue==="assigned"} disabled={downloading} onClick={()=>setQueue("assigned")}>Assigned cases and financial controls</button>
@@ -73,22 +74,23 @@ export function AccountingExceptionWorklist({connectionId,customerAccountId,disa
         <option value="unassigned">Needs assignment</option><option value="attention">Needs follow-up or review</option><option value="overdue">Overdue deadlines</option><option value="plans">Pending correction plans</option><option value="all">All exceptions, including observed</option>
       </select></label>
       <label>Type <select disabled={downloading} value={kind} onChange={event=>{setKind(event.target.value);setPage(1);}}>
-        <option value="all">All accounting exceptions</option><option value="statements">Recorded statement exceptions</option><option value="customer-exports">Customer export exceptions</option>
+        <option value="all">All accounting exceptions</option><option value="statements">Recorded statement exceptions</option><option value="customer-exports">Customer export exceptions</option><option value="invoice-exports">Invoice export exceptions</option>
       </select></label>
       <button type="button" disabled={downloading} onClick={()=>{setPage(1);setRefresh(n=>n+1);}}>Refresh worklist</button>
       <button type="button" disabled={!current||downloading} onClick={()=>void download()}>Download audited worklist CSV</button>
       {error&&<p role="alert">{error}</p>}
       {loaded!==key&&<p role="status">Loading accounting worklist…</p>}
       {current&&<>
-        <p>{date(new Date(current.asOf))} · {current.total} exceptions in view · {current.statementExceptions} statement / {current.customerExportExceptions} customer export · {current.pendingPlans} pending plans · {current.overdue} overdue</p>
+        <p>{date(new Date(current.asOf))} · {current.total} exceptions in view · {current.statementExceptions} statement / {current.customerExportExceptions} customer export / {current.invoiceExportExceptions} invoice export · {current.pendingPlans} pending plans · {current.overdue} overdue</p>
         {!current.total&&<p>No exceptions match this view.</p>}
         {current.rows.map(row=><article key={row.comparisonId?row.comparisonId+":"+row.ordinal:row.jobId}>
-          <h5>{row.customerCode} · {row.kind==="STATEMENT_EXCEPTION"?row.sourceLabel+" · Row "+row.ordinal:"Customer export"}</h5>
+          <h5>{row.customerCode} · {row.kind==="STATEMENT_EXCEPTION"?row.sourceLabel+" · Row "+row.ordinal:row.kind==="INVOICE_EXPORT"?"Invoice export · "+row.invoiceNumber:"Customer export"}</h5>
           <p>{row.flags.map(label).join(" · ")}</p>
           <p>{label(row.state)}{row.overdue?" · overdue":""} · recorded or updated {date(row.observedAt)}{row.dueAt&&" · due "+date(row.dueAt)}</p>
           <p>{row.caseEventId?("Case "+label(row.caseState??"")+" · "+row.ownerName+(row.caseOwnerEligible===false?" · owner access inactive":"")+(row.caseDueAt?" · case due "+date(row.caseDueAt):"")):"No assigned case"}</p>
           {row.comparisonId&&<button type="button" disabled={disabled||caseBlocked} onClick={()=>onOpenComparison(row.customerAccountId,row.comparisonId!)}>Open recorded comparison</button>}
           <button type="button" disabled={caseBlocked} onClick={()=>openCase({connectionId,customerAccountId:row.customerAccountId,sourceKind:row.kind,sourceId:(row.comparisonId??row.jobId)!,ordinal:row.ordinal??0})}>{row.caseEventId?(canManage?"Manage case":"View case"):(canManage?"Assign exception":"View exception")}</button>
+          {row.invoiceId&&<button type="button" disabled={disabled||caseBlocked} onClick={event=>onOpenInvoice(row.invoiceId!,event.currentTarget,()=>setRefresh(n=>n+1))}>Open invoice ledger</button>}
           {row.jobId&&<p>Job {row.jobId} · Review in Operations and recovery. No automatic retry.</p>}
         </article>)}
         <button type="button" disabled={page===1||downloading} onClick={()=>setPage(n=>n-1)}>Previous</button>

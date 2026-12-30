@@ -2821,6 +2821,56 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(jobFresh.source.active).toBe(false);
     await data(await postCases(req(cases,"case-owner",{...assign,...jobScope,action:"ACKNOWLEDGE",expectedSequence:2,priority:"URGENT",dueAt:null,sourceDigest:jobFresh.source.sourceDigest,submissionKey:randomUUID()})),200);
 
+    // Invoice export recovery follows the same durable queue, even without an initial mapping.
+    const invoiceExport=await service.createDraftInvoice(reviewer,{subscriptionId:other.subscriptionId,periodStartsAt:month(-2),reason});
+    await service.transitionInvoice(reviewer,{invoiceId:invoiceExport.id,action:"ISSUE",expectedStatus:"DRAFT",dueAt:new Date(Date.now()+864000000),reason});
+    const invoiceJob=randomUUID(),productionJob=randomUUID();
+    await db.$executeRaw`INSERT INTO "CommercialAccountingSyncJob" ("id","connectionId","operation","sourceKey","status")
+      VALUES (${invoiceJob}::uuid,${connectionId}::uuid,'INVOICE_EXPORT',${invoiceExport.id},'FAILED'),
+        (${productionJob}::uuid,${production}::uuid,'INVOICE_EXPORT',${invoiceExport.id},'FAILED')`;
+    const invScope={connectionId,customerAccountId:other.customerAccountId,sourceKind:"INVOICE_EXPORT",sourceId:invoiceJob,ordinal:0};
+    const invRead=(overrides:Record<string,string>={})=>getCases(req(cases+"?"+new URLSearchParams({...invScope,ordinal:"0",mode:"detail",...overrides}),"viewer"));
+    const invPreview=()=>getRemediation(req(rem+"?"+new URLSearchParams({...invScope,ordinal:"0",mode:"preview",method:"EXPORT_RECOVERY"}),"viewer"));
+    const invWork=(kind:string)=>readAccountingWorklist(req("/api/platform/accounting/quickbooks/worklist?"+new URLSearchParams({connectionId,customerAccountId:other.customerAccountId,kind,view:"all"}),"viewer"));
+    expect(await data(await invWork("invoice-exports"),200)).toMatchObject({total:1,invoiceExportExceptions:1,customerExportExceptions:0,rows:[{kind:"INVOICE_EXPORT",jobId:invoiceJob,invoiceId:invoiceExport.id,flags:["INVOICE_EXPORT_NEEDS_REVIEW"]}]});
+    expect(await data(await invWork("customer-exports"),200)).toMatchObject({total:0});
+    expect((await invRead({customerAccountId:first.customerAccountId})).status).toBe(404);
+    expect((await invRead({connectionId:production,sourceId:productionJob})).status).toBe(404);
+    const initialInvoice=await data<CaseDetail>(await invRead(),200);
+    const invAssign={...assign,...invScope,sourceDigest:initialInvoice.source.sourceDigest,submissionKey:randomUUID()};
+    expect((await postCases(req(cases,"viewer",invAssign))).status).toBe(403);
+    const assignedInvoice=await data<{id:string}>(await postCases(req(cases,"case-owner",invAssign)),200);
+    expect(await data(await postCases(req(cases,"case-owner",invAssign)),200)).toEqual(assignedInvoice);
+    await expect(db.$executeRaw`INSERT INTO "CommercialAccountingExceptionCaseEvent"
+      ("connectionId","customerAccountId","sourceKind","sourceId","rowOrdinal","sequence","sourceDigest","submissionKey","action","state","ownerIdentityId","ownerMembershipId","priority","dueAt","reason","actorIdentityId","actorMembershipId")
+      SELECT "connectionId",${first.customerAccountId}::uuid,"sourceKind","sourceId","rowOrdinal",2,"sourceDigest",${randomUUID()}::uuid,'FOLLOW_UP',"state","ownerIdentityId","ownerMembershipId","priority","dueAt","reason","actorIdentityId","actorMembershipId"
+      FROM "CommercialAccountingExceptionCaseEvent" WHERE "id"=${assignedInvoice.id}::uuid`).rejects.toThrow();
+
+    expect(await data<RemediationPreview>(await invPreview(),200)).toMatchObject({snapshot:{ready:false,blockers:["SUCCESSFUL_INVOICE_EXPORT_AND_MAPPINGS_REQUIRED"]}});
+    await db.$executeRaw`UPDATE "CommercialAccountingSyncJob" SET "status"='PROCESSING',"leaseExpiresAt"=CURRENT_TIMESTAMP-interval '1 minute' WHERE "id"=${invoiceJob}::uuid`;
+    expect(await data(await invWork("invoice-exports"),200)).toMatchObject({total:1,rows:[{jobId:invoiceJob,flags:["INVOICE_EXPORT_LEASE_EXPIRED"],overdue:true}]});
+    await db.$executeRaw`UPDATE "CommercialAccountingSyncJob" SET "status"='SUCCEEDED',"leaseExpiresAt"=NULL WHERE "id"=${invoiceJob}::uuid`;
+    expect(await data(await invWork("invoice-exports"),200)).toMatchObject({rows:[{flags:["INVOICE_EXPORT_SUCCESS_WITHOUT_MAPPING"]}]});
+    await db.$executeRaw`INSERT INTO "CommercialAccountingInvoiceMap" ("connectionId","invoiceId","externalInvoiceId") VALUES (${connectionId}::uuid,${invoiceExport.id}::uuid,'PRIVATE-INVOICE-RECOVERY')`;
+    expect(await data(await invWork("invoice-exports"),200)).toMatchObject({total:0});
+    const invReady=await data<RemediationPreview>(await invPreview(),200);
+    expect(invReady.snapshot).toMatchObject({ready:true,method:"EXPORT_RECOVERY",providerVerified:false});
+    const invPacket=await data<{id:string}>(await postRemediation(req(rem,"case-owner",{...invScope,...remPrepare,method:"EXPORT_RECOVERY",evidenceDigest:invReady.snapshot.evidenceDigest,submissionKey:randomUUID()})),200);
+    const invVerify={...invScope,...verify,packetId:invPacket.id,evidenceDigest:invReady.snapshot.evidenceDigest,submissionKey:randomUUID()};
+    expect((await postRemediation(req(rem,"case-owner",invVerify))).status).toBe(409);
+    // A change in the exact job invalidates the prepared local evidence, even if still successful.
+    await db.$executeRaw`UPDATE "CommercialAccountingSyncJob" SET "attemptCount"="attemptCount"+1 WHERE "id"=${invoiceJob}::uuid`;
+    expect((await postRemediation(req(rem,"case-independent",invVerify))).status).toBe(409);
+    await data(await postRemediation(req(rem,"case-independent",{...invVerify,decision:"RETURN_FOR_FOLLOWUP",submissionKey:randomUUID()})),200);
+    const invRecheck=await data<RemediationPreview>(await invPreview(),200);
+    const invNewPacket=await data<{id:string}>(await postRemediation(req(rem,"case-owner",{...invScope,...remPrepare,expectedSequence:1,method:"EXPORT_RECOVERY",evidenceDigest:invRecheck.snapshot.evidenceDigest,submissionKey:randomUUID()})),200);
+    await data(await postRemediation(req(rem,"case-independent",{...invVerify,packetId:invNewPacket.id,evidenceDigest:invRecheck.snapshot.evidenceDigest,submissionKey:randomUUID()})),200);
+    const invFresh=await data<CaseDetail>(await invRead(),200);
+    await data(await postCases(req(cases,"case-owner",{...invAssign,action:"ACKNOWLEDGE",expectedSequence:1,dueAt:null,sourceDigest:invFresh.source.sourceDigest,submissionKey:randomUUID()})),200);
+    expect(await data(await invRead(),200)).toMatchObject({latest:{state:"ACKNOWLEDGED"},source:{active:false},sourceResolved:false});
+    expect(await db.$queryRaw`SELECT commercial_invoice_remaining(${invoiceExport.id}::uuid)::text AS balance`).toEqual([{balance:"50000"}]);
+
+
   });
 
   it("manages internal collection follow-up using immutable exact-balance reviews without sending or changing access", async () => {

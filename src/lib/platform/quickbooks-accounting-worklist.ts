@@ -6,13 +6,13 @@ import { SubscriptionValidationError } from "./subscriptions";
 
 export const accountingWorklistInput = z.object({
   connectionId: z.string().uuid(), customerAccountId: z.string().uuid().optional(),
-  kind: z.enum(["all", "statements", "customer-exports"]).default("all"),
+  kind: z.enum(["all", "statements", "customer-exports", "invoice-exports"]).default("all"),
   view: z.enum(["attention", "unassigned", "overdue", "plans", "all"]).default("attention"),
   page: z.coerce.number().int().min(1).max(200).default(1), format: z.literal("csv").optional(),
 }).strict();
 type Input = z.infer<typeof accountingWorklistInput>;
 type Raw = {
-  kind: "STATEMENT_EXCEPTION" | "CUSTOMER_EXPORT", customerAccountId: string; customerCode: string;
+  kind: "STATEMENT_EXCEPTION" | "CUSTOMER_EXPORT" | "INVOICE_EXPORT", customerAccountId: string; customerCode: string;
   comparisonId: string | null; ordinal: number | null; sourceLabel: string | null; jobId: string | null;
   invoiceId: string | null; invoiceNumber: string | null; flags: string[]; reviewId: string | null;
   state: string; observedAt: Date; dueAt: Date | null; overdue: boolean;
@@ -45,7 +45,7 @@ export async function readAccountingWorklist(tx: Prisma.TransactionClient, conte
         WHERE "comparisonId"=s."id" AND "rowOrdinal"=(r.item->>'ordinal')::integer ORDER BY "sequence" DESC LIMIT 1
       ) rv ON true
       WHERE s."connectionId"=${c}::uuid AND jsonb_array_length(r.item->'flags')>0
-        ${statementScope} ${input.kind==="customer-exports" ? Prisma.sql`AND false` : Prisma.empty}
+        ${statementScope} ${input.kind!=="all" && input.kind!=="statements" ? Prisma.sql`AND false` : Prisma.empty}
       UNION ALL
       SELECT 'CUSTOMER_EXPORT',a."id",a."accountCode",NULL::uuid,NULL::integer,NULL::text,j."id",
         NULL::uuid,NULL::text,
@@ -61,7 +61,15 @@ export async function readAccountingWorklist(tx: Prisma.TransactionClient, conte
       WHERE j."connectionId"=${c}::uuid AND j."operation"='CUSTOMER_EXPORT'
         AND (j."status" IN ('FAILED','REVIEW_REQUIRED') OR (j."status"='PROCESSING' AND j."leaseExpiresAt"<=CURRENT_TIMESTAMP)
           OR (j."status"='SUCCEEDED' AND m."customerAccountId" IS NULL))
-        ${jobScope} ${input.kind==="statements" ? Prisma.sql`AND false` : Prisma.empty}
+        ${jobScope} ${input.kind!=="all" && input.kind!=="customer-exports" ? Prisma.sql`AND false` : Prisma.empty}
+      UNION ALL
+      SELECT 'INVOICE_EXPORT',v."customerAccountId",a."accountCode",NULL::uuid,NULL::integer,NULL::text,v."jobId",
+        v."invoiceId",v."invoiceNumber",to_jsonb(v.flags),NULL::uuid,v."status",v."updatedAt",
+        CASE WHEN v."status"='PROCESSING' THEN v."leaseExpiresAt" END,
+        COALESCE(v."status"='PROCESSING' AND v."leaseExpiresAt"<=CURRENT_TIMESTAMP,false)
+      FROM "CommercialAccountingInvoiceExportCaseSource" v JOIN "CustomerAccount" a ON a."id"=v."customerAccountId"
+      WHERE v."connectionId"=${c}::uuid AND cardinality(v.flags)>0
+        ${jobScope} ${input.kind!=="all" && input.kind!=="invoice-exports" ? Prisma.sql`AND false` : Prisma.empty}
     )
     SELECT x.*,e."id" AS "caseEventId",e."state" AS "caseState",
       CASE WHEN e."id" IS NULL THEN NULL ELSE COALESCE(NULLIF(CONCAT_WS(' ',u."firstName",u."lastName"),''),e."ownerIdentityId"::text) END AS "ownerName",
@@ -83,11 +91,12 @@ export async function readAccountingWorklist(tx: Prisma.TransactionClient, conte
   return { asOf:asOf.toISOString(), providerVerified:false as const, connectionId:c, view:input.view, kind:input.kind,
     total:rows.length, unassigned:rows.filter(r=>!r.caseEventId).length, overdue:rows.filter(r=>r.overdue).length, pendingPlans:rows.filter(r=>r.state==="PLAN_PROPOSED").length,
     statementExceptions:rows.filter(r=>r.kind==="STATEMENT_EXCEPTION").length, customerExportExceptions:rows.filter(r=>r.kind==="CUSTOMER_EXPORT").length,
+    invoiceExportExceptions:rows.filter(r=>r.kind==="INVOICE_EXPORT").length,
     page:input.page,pageSize:50,rows:input.format?rows:rows.slice((input.page-1)*50,input.page*50) };
 }
 export type AccountingWorklist = Awaited<ReturnType<typeof readAccountingWorklist>>;
 export function accountingWorklistCsv(report: AccountingWorklist) {
-  return [["Observed UTC","Sandbox connection","Kind","Customer account","Customer code","Comparison ID","Statement label","Statement row","Customer export job ID",
+  return [["Observed UTC","Sandbox connection","Kind","Customer account","Customer code","Comparison ID","Statement label","Statement row","Accounting export job ID",
     "Local invoice ID","Invoice number","Recorded or updated UTC","Source review state","Source review overdue","Source review due UTC","Flags","Latest case event","Case tracking state","Case owner","Owner eligible","Case due UTC"],
     ...report.rows.map(row=>[report.asOf,report.connectionId,row.kind,row.customerAccountId,row.customerCode,row.comparisonId,row.sourceLabel,row.ordinal,row.jobId,
       row.invoiceId,row.invoiceNumber,row.observedAt,row.state,row.overdue,row.dueAt,row.flags.join(";"),row.caseEventId,row.caseState??"UNASSIGNED",row.ownerName,row.caseOwnerEligible,row.caseDueAt])];

@@ -38,7 +38,7 @@ async function latestPacket(tx:Prisma.TransactionClient,s:CaseScope){
 export async function previewRemediation(tx:Prisma.TransactionClient,context:PlatformAuthorizationContext,s:CaseScope,method:Method){
   requireAccountingRead(context);
   const source=await readCaseSource(tx,s),event=await latestCaseEvent(tx,s);
-  if((method==="EXPORT_RECOVERY")!==(s.sourceKind==="CUSTOMER_EXPORT"))throw new SubscriptionValidationError("Remediation method does not match case source");
+  if((method==="EXPORT_RECOVERY")!==(s.sourceKind!=="STATEMENT_EXCEPTION"))throw new SubscriptionValidationError("Remediation method does not match case source");
   const blockers:string[]=[];
   if(event?.state!=="OPEN")blockers.push("OPEN_ASSIGNED_CASE_REQUIRED");
   const [{asOf,liveFactsDigest,eligible}]=await tx.$queryRaw<{asOf:Date;liveFactsDigest:string;eligible:boolean}[]>`
@@ -46,8 +46,8 @@ export async function previewRemediation(tx:Prisma.TransactionClient,context:Pla
       accounting_statement_reviewer_active(${event?.ownerIdentityId??null}::uuid,${event?.ownerMembershipId??null}::uuid) AS eligible`;
   if(!eligible)blockers.push("ELIGIBLE_ACCOUNTING_OWNER_REQUIRED");
   let followup:Followup|null=null,row:StatementRow|null=null,mappingDigest:string|null=null,rehearsalId:string|null=null;
-  if(s.sourceKind==="CUSTOMER_EXPORT"){
-    if(source.state!=="SUCCEEDED"||source.active)blockers.push("SUCCESSFUL_CUSTOMER_EXPORT_AND_MAPPING_REQUIRED");
+  if(s.sourceKind!=="STATEMENT_EXCEPTION"){
+    if(source.state!=="SUCCEEDED"||source.active)blockers.push(s.sourceKind==="INVOICE_EXPORT"?"SUCCESSFUL_INVOICE_EXPORT_AND_MAPPINGS_REQUIRED":"SUCCESSFUL_CUSTOMER_EXPORT_AND_MAPPING_REQUIRED");
   }else{
     const [original]=await tx.$queryRaw<{recordedAt:Date}[]>`SELECT "recordedAt" FROM "CommercialAccountingStatementComparison" WHERE "id"=${s.sourceId}::uuid`;
     const [candidate]=await tx.$queryRaw<Comparison[]>`

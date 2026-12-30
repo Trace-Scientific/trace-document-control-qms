@@ -17,7 +17,7 @@ const controlLabels:Record<string,string>={
   NEWER_STATEMENT_COMPARISON_REQUIRED:"Record a newer complete statement comparison",COMPLETE_CLEAN_STATEMENT_REQUIRED:"Latest statement must be complete with no discrepancies",
   FOLLOWUP_MAPPING_EVIDENCE_STALE:"Latest statement no longer matches current local mapping evidence",EXACT_CLEAN_TRANSACTION_MATCH_REQUIRED:"Original transaction must appear as an exact clean match",
   PENDING_STATEMENT_PLAN_DECISION:"Complete pending statement plan decision first",PENDING_SIMULATION_REVIEW:"Complete independent simulation review first",ACKNOWLEDGED_CURRENT_CASE_SIMULATION_REQUIRED:"Current independently acknowledged simulation required",
-  STATEMENT_AFTER_SIMULATION_REVIEW_REQUIRED:"Record a complete recheck after the simulation review",SUCCESSFUL_CUSTOMER_EXPORT_AND_MAPPING_REQUIRED:"Exact export job must have succeeded with a current customer mapping"
+  STATEMENT_AFTER_SIMULATION_REVIEW_REQUIRED:"Record a complete recheck after the simulation review",SUCCESSFUL_CUSTOMER_EXPORT_AND_MAPPING_REQUIRED:"Exact export job must have succeeded with a current customer mapping",SUCCESSFUL_INVOICE_EXPORT_AND_MAPPINGS_REQUIRED:"Exact invoice export must have succeeded with an issued invoice and current invoice and customer mappings"
 };
 function PacketSummary({snapshot:s}:{snapshot:RemediationSnapshot}){
   return <div>
@@ -32,7 +32,7 @@ function PacketSummary({snapshot:s}:{snapshot:RemediationSnapshot}){
   </div>;
 }
 export function AccountingRemediationPanel({scope,disabled,canPrepare,version,onChanged,onBlocked}:{scope:CaseScope;disabled:boolean;canPrepare:boolean;version:number;onChanged:()=>void;onBlocked:(blocked:boolean)=>void}){
-  const [opened,setOpened]=useState(false),[method,setMethod]=useState(scope.sourceKind==="CUSTOMER_EXPORT"?"EXPORT_RECOVERY":"STATEMENT_RECHECK"),
+  const [opened,setOpened]=useState(false),[method,setMethod]=useState(scope.sourceKind!=="STATEMENT_EXCEPTION"?"EXPORT_RECOVERY":"STATEMENT_RECHECK"),
     [preview,setPreview]=useState<RemediationPreview|null>(null),[history,setHistory]=useState<RemediationHistory|null>(null),[refresh,setRefresh]=useState(0),[page,setPage]=useState(1),
     [loaded,setLoaded]=useState(""),[reason,setReason]=useState(""),[reviewReason,setReviewReason]=useState(""),[confirmed,setConfirmed]=useState(false),
     [busy,setBusy]=useState(false),[error,setError]=useState(""),[message,setMessage]=useState("");
@@ -75,7 +75,7 @@ export function AccountingRemediationPanel({scope,disabled,canPrepare,version,on
   return <details className="workspace-disclosure" onToggle={e=>{if(e.currentTarget.open)setOpened(true);}}>
     <summary>Remediation verification and correction handoff</summary>
     {opened&&<div className="workspace-disclosure-content">
-      <p>Capture a newer clean local recheck or successful mapped customer export, then ask a different accounting manager to verify it. A reviewed handoff does not prove a correction was executed in QuickBooks.</p>
+      <p>Capture a newer clean local recheck or successful mapped customer or invoice export, then ask a different accounting manager to verify it. A reviewed handoff does not prove a correction was executed in QuickBooks.</p>
       {error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
       <button type="button" disabled={busy} onClick={()=>{setPreview(null);setPage(1);setRefresh(n=>n+1);}}>Refresh remediation evidence</button>
       {pending&&<div role="status"><p>Unconfirmed remediation request retained in this panel. Review history before submitting any new action. Closing the case panel or reloading the page clears this temporary recovery control.</p>

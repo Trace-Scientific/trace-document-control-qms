@@ -40,7 +40,7 @@ export function AccountingFinancialControls({connectionId,customerAccountId,vers
           <p>Issued {formatReceivablesAmount(c.invoiceCents)} · outstanding {formatReceivablesAmount(c.balanceCents)} · flagged outstanding {formatReceivablesAmount(c.flaggedBalanceCents)} ({c.flaggedInvoices} invoices)</p>
           <p>Mapped / local net payments {formatReceivablesAmount(c.mappedPaymentCents)} / {formatReceivablesAmount(c.paymentCents)} · mapped / local net credits {formatReceivablesAmount(c.mappedCreditCents)} / {formatReceivablesAmount(c.creditCents)}</p>
         </article>)}
-        <p>{current.summary.statementExceptionObservations} historical statement exception observations · {current.summary.activeCustomerExportExceptions} active failed/flagged customer exports · {current.summary.unassignedExceptionObservations} unassigned observations</p>
+        <p>{current.summary.statementExceptionObservations} historical statement exception observations · {current.summary.activeCustomerExportExceptions} active customer export exceptions · {current.summary.activeInvoiceExportExceptions} active invoice export exceptions · {current.summary.unassignedExceptionObservations} unassigned observations</p>
         </details>
         <p>{current.summary.openCases} open assigned cases · {current.summary.myOpenCases} assigned to me · {current.summary.overdueCases} overdue · {current.summary.ownerReassignment} need reassignment</p>
         <p>{current.summary.pendingSimulations} simulations awaiting review · {current.summary.pendingRemediations} remediation packets awaiting review · {current.summary.recordedVerifiedRemediations} recorded verified · {current.summary.returnedOrWithdrawnRemediations} returned/withdrawn</p>
@@ -67,7 +67,7 @@ export function AccountingFinancialControls({connectionId,customerAccountId,vers
         {!current.total&&<p>No assigned cases match these filters.</p>}
         <p>{current.total} matching cases</p>
         {current.rows.map(r=><article key={r.eventId}>
-          <h5>{r.customerCode} · {r.sourceKind==="STATEMENT_EXCEPTION"?"Statement row "+r.ordinal:"Customer export"}</h5>
+          <h5>{r.customerCode} · {r.sourceKind==="STATEMENT_EXCEPTION"?"Statement row "+r.ordinal:r.sourceKind==="INVOICE_EXPORT"?"Invoice export":"Customer export"}</h5>
           <p>{r.ownerName}{!r.ownerEligible?" · owner access inactive":""} · {label(r.priority)} · {label(r.state)}{r.overdue?" · overdue":""} · due {date(r.dueAt)}</p>
           <p>{r.pendingSimulations?"Simulation awaiting review · ":""}{r.remediation?"Remediation "+(r.remediation.decision?label(r.remediation.decision):"awaiting review"):"No remediation packet"}</p>
           {r.latestSimulation&&<div><p>Correction tracking: {label(r.correctionState)} · {label(r.latestSimulation.strategy)} · {r.latestSimulation.decision?label(r.latestSimulation.decision):"review pending"}</p>

@@ -1,5 +1,6 @@
-import { describe,expect,it } from "vitest";
-import { caseMutation,validateCaseAction,type CaseEvent,type CaseMutation } from "./quickbooks-exception-cases";
+import type { Prisma } from "@prisma/client";
+import { describe,expect,it,vi } from "vitest";
+import { caseMutation,readCaseSource,validateCaseAction,type CaseEvent,type CaseMutation } from "./quickbooks-exception-cases";
 const a="11111111-1111-4111-8111-111111111111",b="22222222-2222-4222-8222-222222222222",c="33333333-3333-4333-8333-333333333333";
 const now=new Date("2026-12-27T00:00:00Z"),future="2026-12-28T00:00:00Z";
 const actor={identityId:a,membershipId:b};
@@ -13,6 +14,8 @@ describe("assigned accounting exception cases",()=>{
     expect(caseMutation.safeParse(base).success).toBe(true);
     expect(caseMutation.safeParse({...base,ordinal:0}).success).toBe(false);
     expect(caseMutation.safeParse({...base,sourceKind:"CUSTOMER_EXPORT",ordinal:0}).success).toBe(true);
+    expect(caseMutation.safeParse({...base,sourceKind:"INVOICE_EXPORT",ordinal:0}).success).toBe(true);
+    expect(caseMutation.safeParse({...base,sourceKind:"INVOICE_EXPORT",ordinal:1}).success).toBe(false);
     expect(caseMutation.safeParse({...base,execute:true}).success).toBe(false);
   });
   it("requires an active initial exception and exact sequence",()=>{
@@ -43,4 +46,18 @@ describe("assigned accounting exception cases",()=>{
     expect(()=>check(acknowledged,{action:"FOLLOW_UP"})).toThrow();
     expect(()=>check(acknowledged,{action:"REOPEN"})).not.toThrow();
   });
+});
+
+it("binds invoice export evidence to the exact job and mapping revision, and fails closed when the scoped source is absent",async()=>{
+  const scope={...base,sourceKind:"INVOICE_EXPORT" as const,ordinal:0};
+  const raw={jobId:c,invoiceId:b,invoiceNumber:"INV-SYNTHETIC",status:"SUCCEEDED",flags:[],liveFactsDigest:"1".repeat(64)};
+  const source=async(row:unknown)=>{
+    const query=vi.fn().mockResolvedValueOnce([{id:a}]).mockResolvedValueOnce(row?[row]:[]);
+    return readCaseSource({$queryRaw:query} as unknown as Prisma.TransactionClient,scope);
+  };
+  const recovered=await source(raw);
+  expect(recovered).toMatchObject({active:false,state:"SUCCEEDED",label:"Invoice export · INV-SYNTHETIC"});
+  expect((await source({...raw,liveFactsDigest:"2".repeat(64)})).sourceDigest).not.toBe(recovered.sourceDigest);
+  expect(await source({...raw,flags:["INVOICE_EXPORT_SUCCESS_WITHOUT_MAPPING"]})).toMatchObject({active:true});
+  await expect(source(null)).rejects.toThrow("Invoice accounting export unavailable");
 });

@@ -38,3 +38,11 @@ it("rejects oversized results and invalid filters without a silent truncation",a
   for(const extra of [{view:"production"},{kind:"payments"},{page:201},{unexpected:true}])
     expect(accountingWorklistInput.safeParse({connectionId,...extra}).success).toBe(false);
 });
+
+it("counts and exports invoice exceptions separately with the exact ledger reference",async()=>{
+  const invoice={...job,kind:"INVOICE_EXPORT",invoiceId:account,invoiceNumber:"INV-001",flags:["INVOICE_EXPORT_NEEDS_REVIEW"]};
+  const report=await readAccountingWorklist(tx([job,invoice]).client,actor,accountingWorklistInput.parse({connectionId}));
+  expect(report).toMatchObject({total:2,customerExportExceptions:1,invoiceExportExceptions:1,statementExceptions:0});
+  expect(accountingWorklistInput.parse({connectionId,kind:"invoice-exports"}).kind).toBe("invoice-exports");
+  expect(financialCsv(accountingWorklistCsv(report))).toContain("INV-001");
+});

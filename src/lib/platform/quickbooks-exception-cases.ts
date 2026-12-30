@@ -7,7 +7,7 @@ import { SubscriptionConflictError,SubscriptionValidationError,writePlatformAudi
 import type { StatementRow } from "./quickbooks-statement-comparison";
 
 export const evidenceHash=(value:unknown)=>createHash("sha256").update(JSON.stringify(value)).digest("hex");
-export const caseScopeFields={connectionId:z.string().uuid(),customerAccountId:z.string().uuid(),sourceKind:z.enum(["STATEMENT_EXCEPTION","CUSTOMER_EXPORT"]),
+export const caseScopeFields={connectionId:z.string().uuid(),customerAccountId:z.string().uuid(),sourceKind:z.enum(["STATEMENT_EXCEPTION","CUSTOMER_EXPORT","INVOICE_EXPORT"]),
   sourceId:z.string().uuid(),ordinal:z.number().int().min(0).max(6000)};
 export type CaseScope=z.infer<z.ZodObject<typeof caseScopeFields>>;
 const priority=z.enum(["NORMAL","HIGH","URGENT"]);
@@ -15,7 +15,7 @@ const actions=z.enum(["ASSIGN","REASSIGN","FOLLOW_UP","ESCALATE","ACKNOWLEDGE","
 export const caseMutation=z.object({...caseScopeFields,action:actions,expectedSequence:z.number().int().min(0).max(2147483646),
   sourceDigest:z.string().regex(/^[a-f0-9]{64}$/),submissionKey:z.string().uuid(),ownerIdentityId:z.string().uuid(),ownerMembershipId:z.string().uuid(),
   priority,dueAt:z.iso.datetime().nullable(),reason:z.string().trim().min(1).max(1000)}).strict()
-  .refine(v=>(v.sourceKind==="CUSTOMER_EXPORT")===(v.ordinal===0));
+  .refine(v=>(v.sourceKind!=="STATEMENT_EXCEPTION")===(v.ordinal===0));
 export type CaseMutation=z.infer<typeof caseMutation>;
 export const caseRead=z.object({connectionId:z.string().uuid(),customerAccountId:z.string().uuid().optional(),mode:z.enum(["detail","register","owners"]),
   sourceKind:caseScopeFields.sourceKind.optional(),sourceId:caseScopeFields.sourceId.optional(),ordinal:z.coerce.number().int().min(0).max(6000).optional(),
@@ -37,7 +37,7 @@ export async function requireCaseSandbox(tx:Prisma.TransactionClient,connectionI
 export async function lockCaseCustomer(tx:Prisma.TransactionClient,customer:string){await tx.$queryRaw`SELECT "id" FROM "CustomerAccount" WHERE "id"=${customer}::uuid FOR UPDATE`;}
 export async function readCaseSource(tx:Prisma.TransactionClient,s:CaseScope):Promise<CaseSource>{
   await requireCaseSandbox(tx,s.connectionId,s.customerAccountId);
-  if((s.sourceKind==="CUSTOMER_EXPORT")!==(s.ordinal===0))throw new LocalReconciliationNotFound("Accounting case source unavailable");
+  if((s.sourceKind!=="STATEMENT_EXCEPTION")!==(s.ordinal===0))throw new LocalReconciliationNotFound("Accounting case source unavailable");
   if(s.sourceKind==="STATEMENT_EXCEPTION"){
     const [source]=await tx.$queryRaw<{label:string;comparisonDigest:string;mappingDigest:string|null;row:StatementRow|null;reviewId:string|null;reviewAction:string|null}[]>`
       SELECT s."sourceLabel" AS label,s."comparisonDigest",s."result"->>'mappingDigest' AS "mappingDigest",s."result"->'rows'->(${s.ordinal}::integer-1) AS row,
@@ -49,6 +49,17 @@ export async function readCaseSource(tx:Prisma.TransactionClient,s:CaseScope):Pr
     if(!source?.row?.flags.length)throw new LocalReconciliationNotFound("Statement exception unavailable");
     const result={...source,active:true,flags:source.row.flags,state:source.reviewAction??"OPEN"};
     return {...result,sourceDigest:evidenceHash([s.connectionId,s.customerAccountId,s.sourceKind,s.sourceId,s.ordinal,result])};
+  }
+  if(s.sourceKind==="INVOICE_EXPORT"){
+    const [job]=await tx.$queryRaw<{jobId:string;invoiceId:string;invoiceNumber:string;status:string;flags:string[];liveFactsDigest:string}[]>`
+      SELECT "jobId","invoiceId","invoiceNumber","status",flags,
+        accounting_remediation_live_digest("connectionId","customerAccountId",'INVOICE_EXPORT',"jobId") AS "liveFactsDigest"
+      FROM "CommercialAccountingInvoiceExportCaseSource" WHERE "jobId"=${s.sourceId}::uuid
+        AND "connectionId"=${s.connectionId}::uuid AND "customerAccountId"=${s.customerAccountId}::uuid`;
+    if(!job)throw new LocalReconciliationNotFound("Invoice accounting export unavailable");
+    return {active:job.flags.length>0,flags:job.flags,state:job.status,
+      sourceDigest:evidenceHash([s.connectionId,s.customerAccountId,s.sourceKind,job]),
+      label:"Invoice export · "+job.invoiceNumber,row:null,comparisonDigest:null,mappingDigest:null,reviewId:null,reviewAction:null};
   }
   const [job]=await tx.$queryRaw<{id:string;status:string;attemptCount:number;updatedAt:Date;leaseExpiresAt:Date|null;mapped:boolean;expired:boolean}[]>`
     SELECT j."id",j."status",j."attemptCount",j."updatedAt",j."leaseExpiresAt",m."customerAccountId" IS NOT NULL AS mapped,
