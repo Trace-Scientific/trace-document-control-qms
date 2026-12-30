@@ -41,7 +41,7 @@ describe("shared quality follow-up",()=>{
     const store:QualityFollowUpStore={options:vi.fn(async()=>null),link:vi.fn(async()=>({followUp,created:true,linked:true}))};
     const service=new QualityFollowUpService(store);
     for(const [source,permission] of [["EQUIPMENT_HOLD","equipment"],["EQUIPMENT_SERVICE","equipment"],
-      ["COMPETENCY_ASSESSMENT","training"],["SUPPLIER_QUALIFICATION","procurement"]] as const){
+      ["COMPETENCY_ASSESSMENT","training"],["SUPPLIER_QUALIFICATION","procurement"],["MATERIAL_LOT_DISPOSITION","inventory"],["MATERIAL_RECALL_IMPACT","inventory"]] as const){
       const authorized=context("quality_event.read","quality_event.manage",permission+".read",permission+".manage");
       const command={source,sourceId:"SOURCE",operation:"CREATE",reason:"Investigate"} as const;
       expect(canReadQualityFollowUp(quality,source)).toBe(false);

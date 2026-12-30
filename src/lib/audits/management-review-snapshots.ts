@@ -1,4 +1,5 @@
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
+import { materialLotQualityProjection,materialRecallQualityProjection } from "../inventory/quality-follow-up-projections";
 import { PrismaEquipmentOperationsStore } from "../equipment/operations-store";
 import { evaluateAuthorization, type AuthorizationContext } from "../security/authorization";
 import { reviewSnapshotSources, type ReviewSnapshotSource } from "./management-review-workspace";
@@ -11,6 +12,7 @@ const permissions: Record<ReviewSnapshotSource, string[]> = {
   AUDITS: ["audit.read"],
   RISK:["quality_event.read"],
   QUALITY_CAPA:["quality_event.read"],
+  INVENTORY_QUALITY:["inventory.read","quality_event.read"],
 };
 
 export function readableReviewSnapshotSources(context: AuthorizationContext) {
@@ -115,6 +117,33 @@ async function qualityMetrics(client:Prisma.TransactionClient,organizationId:str
   `;
   return metrics;
 }
+// Inventory and shared Quality Event counts are separate: multiple source
+// links for the same incident must not inflate the canonical event total.
+async function inventoryQualityMetrics(client:Prisma.TransactionClient,organizationId:string):Promise<Metrics>{
+  const [metrics]=await client.$queryRaw<Metrics[]>(Prisma.sql`
+    WITH sources AS (
+      SELECT id,"organizationId",active,'MATERIAL_LOT_DISPOSITION' AS kind FROM (${materialLotQualityProjection}) s WHERE s."organizationId"=${organizationId}::uuid
+      UNION ALL SELECT id,"organizationId",active,'MATERIAL_RECALL_IMPACT' FROM (${materialRecallQualityProjection}) s WHERE s."organizationId"=${organizationId}::uuid
+    ), links AS (
+      SELECT s.*,e.id AS "eventId",COALESCE(e.status='CLOSED' AND c.id IS NOT NULL,false) AS signed
+      FROM sources s LEFT JOIN "QualityEventSystemTrigger" t ON t."organizationId"=s."organizationId" AND t."sourceSystem"=s.kind AND t."sourceKey"=s.id::text
+      LEFT JOIN "QualityEvent" e ON e."organizationId"=t."organizationId" AND e.id=t."eventId"
+      LEFT JOIN "QualityEventClosure" c ON c."organizationId"=e."organizationId" AND c."eventId"=e.id
+    )
+    SELECT (SELECT count(*)::int FROM "MaterialLot" WHERE "organizationId"=${organizationId}::uuid AND status='QUARANTINED') AS "Lots in quarantine",
+      (SELECT count(*)::int FROM "MaterialLot" WHERE "organizationId"=${organizationId}::uuid AND status='QUARANTINED'
+        AND material_lot_quality_closure_pending("organizationId",id)) AS "Quarantined lots awaiting linked signed closure",
+      count(*) FILTER(WHERE kind='MATERIAL_LOT_DISPOSITION' AND active AND "eventId" IS NULL)::int AS "Eligible adverse dispositions not linked",
+      count(*) FILTER(WHERE kind='MATERIAL_RECALL_IMPACT' AND active)::int AS "Open recall impact reviews",
+      count(*) FILTER(WHERE kind='MATERIAL_RECALL_IMPACT' AND active AND NOT EXISTS(
+        SELECT 1 FROM "MaterialRecallImpactActionEvent" a WHERE a."organizationId"=links."organizationId" AND a."materialRecallImpactId"=links.id AND a.action='DISPOSITION'
+      ))::int AS "Open impacts awaiting disposition",
+      count(*) FILTER(WHERE kind='MATERIAL_RECALL_IMPACT' AND NOT active)::int AS "Closed recall impact reviews",
+      count(DISTINCT "eventId") FILTER(WHERE NOT signed)::int AS "Distinct inventory-linked events awaiting signed closure"
+    FROM links
+  `);
+  return metrics;
+}
 const readMetrics: Record<ReviewSnapshotSource, (client: Prisma.TransactionClient, organizationId: string, asOf: Date) => Promise<Metrics>> = {
   PT: ptMetrics,
   TRAINING: trainingMetrics,
@@ -123,6 +152,7 @@ const readMetrics: Record<ReviewSnapshotSource, (client: Prisma.TransactionClien
   AUDITS: auditMetrics,
   RISK:riskMetrics,
   QUALITY_CAPA:qualityMetrics,
+  INVENTORY_QUALITY:inventoryQualityMetrics,
 };
 
 export async function collectReviewSnapshot(client: Prisma.TransactionClient, context: AuthorizationContext, source: ReviewSnapshotSource) {

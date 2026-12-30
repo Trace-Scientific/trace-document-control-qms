@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { db } from "../db";
+import { materialLotQualityProjection, materialRecallQualityProjection } from "../inventory/quality-follow-up-projections";
 import type { QualityEventSeverity } from "./events";
 import { PrismaQualityEventSystemIntakeStore } from "./system-intake-store";
 import { QualityFollowUpError, type QualityFollowUpCommand, type QualityFollowUpSource, type QualityFollowUpStore, type QualitySourceFollowUp, type QualityFollowUpCandidate } from "./source-follow-up";
@@ -115,6 +116,16 @@ async function sourceRecord(client:Reader,organizationId:string,source:QualityFo
       FROM "SupplierQualification" q JOIN "Supplier" s ON s."organizationId"=q."organizationId" AND s.id=q."supplierId"
       WHERE q."organizationId"=${organizationId}::uuid AND q.id=${sourceId}::uuid
       ${lock?Prisma.sql`FOR UPDATE OF q`:Prisma.empty}
+    `);
+  } else if(source==="MATERIAL_LOT_DISPOSITION"||source==="MATERIAL_RECALL_IMPACT"){
+    if(lock&&source==="MATERIAL_LOT_DISPOSITION")await client.$queryRaw`SELECT lot.id FROM "MaterialLot" lot JOIN "MaterialLotStatusChange" change
+      ON change."organizationId"=lot."organizationId" AND change."materialLotId"=lot.id
+      WHERE change."organizationId"=${organizationId}::uuid AND change.id=${sourceId}::uuid FOR UPDATE OF lot`;
+    if(lock&&source==="MATERIAL_RECALL_IMPACT")await client.$queryRaw`SELECT id FROM "MaterialRecallImpact" WHERE "organizationId"=${organizationId}::uuid AND id=${sourceId}::uuid FOR UPDATE`;
+    const projection=source==="MATERIAL_LOT_DISPOSITION"?materialLotQualityProjection:materialRecallQualityProjection;
+    rows=await client.$queryRaw<SourceRecord[]>(Prisma.sql`
+      SELECT s.title,s.detail AS description,'MEDIUM'::text AS severity,s.active,NULL::uuid AS "ownerUserId",NULL::date AS "dueAt",s."occurredAt" AS "createdAt"
+      FROM (${projection}) s WHERE s."organizationId"=${organizationId}::uuid AND s.id=${sourceId}::uuid
     `);
   } else {
     // Read current assessment after acquiring its immutable identity lock.

@@ -1,7 +1,7 @@
 import { evaluateAuthorization, requireAuthorization, type AuthorizationContext } from "../security/authorization";
 import type { QualityEventStatus, QualityEventSeverity } from "./events";
 
-export const qualityFollowUpSources = ["AUDIT_FINDING", "MANAGEMENT_REVIEW_ACTION", "RISK_RECORD", "QA_MEASUREMENT", "PROFICIENCY_TESTING", "VALIDATION_RESULT", "EQUIPMENT_SERVICE", "EQUIPMENT_HOLD", "COMPETENCY_ASSESSMENT", "SUPPLIER_QUALIFICATION"] as const;
+export const qualityFollowUpSources = ["AUDIT_FINDING", "MANAGEMENT_REVIEW_ACTION", "RISK_RECORD", "QA_MEASUREMENT", "PROFICIENCY_TESTING", "VALIDATION_RESULT", "EQUIPMENT_SERVICE", "EQUIPMENT_HOLD", "COMPETENCY_ASSESSMENT", "SUPPLIER_QUALIFICATION", "MATERIAL_LOT_DISPOSITION", "MATERIAL_RECALL_IMPACT"] as const;
 export type QualityFollowUpSource = typeof qualityFollowUpSources[number];
 export type QualitySourceFollowUp = {
   eventId: string; eventNumber: string; status: QualityEventStatus; severity: QualityEventSeverity;
@@ -19,9 +19,10 @@ const sourcePermissions: Record<QualityFollowUpSource, [string,string]> = {
   QA_MEASUREMENT:["qa.read","qa.manage"], PROFICIENCY_TESTING:["lab_test.read","lab_test.manage"], VALIDATION_RESULT:["lab_test.read","lab_test.manage"],
   EQUIPMENT_SERVICE:["equipment.read","equipment.manage"], EQUIPMENT_HOLD:["equipment.read","equipment.manage"],
   COMPETENCY_ASSESSMENT:["training.read","training.manage"], SUPPLIER_QUALIFICATION:["procurement.read","procurement.manage"],
+  MATERIAL_LOT_DISPOSITION:["inventory.read","inventory.manage"], MATERIAL_RECALL_IMPACT:["inventory.read","inventory.manage"],
 };
 export function requiresExplicitFollowUpSeverity(source:QualityFollowUpSource) {
-  return source==="QA_MEASUREMENT"||source==="PROFICIENCY_TESTING"||source==="VALIDATION_RESULT"||source==="EQUIPMENT_SERVICE"||source==="EQUIPMENT_HOLD"||source==="COMPETENCY_ASSESSMENT"||source==="SUPPLIER_QUALIFICATION";
+  return source==="QA_MEASUREMENT"||source==="PROFICIENCY_TESTING"||source==="VALIDATION_RESULT"||source==="EQUIPMENT_SERVICE"||source==="EQUIPMENT_HOLD"||source==="COMPETENCY_ASSESSMENT"||source==="SUPPLIER_QUALIFICATION"||source==="MATERIAL_LOT_DISPOSITION"||source==="MATERIAL_RECALL_IMPACT";
 }
 export function canReadQualityFollowUp(context: AuthorizationContext, source: QualityFollowUpSource) {
   if(source==="COMPETENCY_ASSESSMENT"&&context.competencyEntitled===false)return false;

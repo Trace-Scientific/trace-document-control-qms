@@ -120,7 +120,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
       JOIN "Permission" p ON p.id = rp."permissionId"
       WHERE ur."userId" = ${session.userId}::uuid AND ur."organizationId" = ${session.organizationId}::uuid
         AND ur."scopeType" = 'ORGANIZATION' AND ur."scopeId" IS NULL
-        AND p.key IN ('administration.manage','lab_test.read', 'lab_test.manage', 'management_review.read', 'quality_event.read', 'audit.read', 'accreditation.read', 'requirement_evidence.read','procurement.read','equipment.read','training.read')
+        AND p.key IN ('administration.manage','lab_test.read', 'lab_test.manage', 'management_review.read', 'quality_event.read', 'audit.read', 'accreditation.read', 'requirement_evidence.read','procurement.read','equipment.read','training.read','inventory.read')
     `
     : [];
   const canReadLabTests = laboratoryEntitled && workspaceGrants.some(grant => grant.key === "lab_test.read");
@@ -198,7 +198,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   const orgGrant=(key:string)=>permissionKeys.includes(key)&&workspaceGrants.some(g=>g.key===key);
   const canReadProcurement=laboratoryEntitled&&orgGrant("procurement.read");
   const allowedOperational=orgGrant("quality_event.read")&&qualityEntitled
-    ? operationalSources.filter(source=>source==="COMPETENCY_ASSESSMENT"?competencyEntitled&&orgGrant("training.read"):source==="SUPPLIER_QUALIFICATION"?canReadProcurement:orgGrant("equipment.read")):[];
+    ? operationalSources.filter(source=>source==="COMPETENCY_ASSESSMENT"?competencyEntitled&&orgGrant("training.read"):source==="SUPPLIER_QUALIFICATION"?canReadProcurement:source==="MATERIAL_LOT_DISPOSITION"||source==="MATERIAL_RECALL_IMPACT"?laboratoryEntitled&&orgGrant("inventory.read"):orgGrant("equipment.read")):[];
   const requestedOperational=z.enum(operationalSources).safeParse(destination.operationalSource).data;
   const linkedOperational=requestedOperational&&allowedOperational.includes(requestedOperational)?requestedOperational:undefined;
   const linkedOperationalId=linkedOperational?linkedId(destination.sourceId):undefined;
@@ -288,7 +288,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
           description: "Quality events, risk management, management reviews, audits, and accreditation evidence.",
           sections: [
             { id: "quality-events", label: "Quality events", description: "Quality-event management and trending.", content: quality },
-            { id:"operational-quality",label:"Operational follow-up",description:"Equipment, competency and supplier deficiencies.",content:allowedOperational.length?<OperationalQualityWorkspace initialSource={linkedOperational} initialSourceId={linkedOperationalId}/>:null },
+            { id:"operational-quality",label:"Operational follow-up",description:"Equipment, competency, supplier and inventory deficiencies.",content:allowedOperational.length?<OperationalQualityWorkspace initialSource={linkedOperational} initialSourceId={linkedOperationalId}/>:null },
             { id:"risk-management",label:"Risk management",description:"Risk assessments, controls, review dates and linked CAPA.",content:canReadRisk?<RiskRegisterWorkspace today={today} initialRiskId={linkedRisk}/>:null },
             {
               id: "management-review",

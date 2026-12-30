@@ -192,7 +192,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
 
   const dispositionLot = lotsById.get(dispositionLotId);
   const dispositionMaterial = dispositionLot && materialsById.get(dispositionLot.materialId);
-  const dispositionOptions = dispositionLot ? receiptDispositionOptions(dispositionLot.status, dispositionLot.expirationDate, today) : [];
+  const dispositionOptions = dispositionLot ? receiptDispositionOptions(dispositionLot.status, dispositionLot.expirationDate, today).filter(status=>status!=="ACCEPTED"||!dispositionLot.qualityClosurePending) : [];
   const needsAcceptanceEvidence = dispositionStatus === "ACCEPTED" && !dispositionLot?.hasAcceptanceCertificate;
 
   function openLotRecord(lotId: string, kind: LotRecordPanel["kind"], trigger: HTMLButtonElement) {
@@ -734,6 +734,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
                 <option value="">Select disposition</option>
                 {dispositionOptions.map(option => <option key={option} value={option}>{lotStatusLabels[option]}</option>)}
               </select></label>
+              {dispositionLot.qualityClosurePending&&<p>Acceptance is blocked until the linked quality follow-up has signed closure. Quarantine and other protective dispositions remain available. Refresh inventory after closure.</p>}
               <label>{needsAcceptanceEvidence ? "Acceptance reason and certificate summary" : "Reason"}<textarea required maxLength={2000} value={dispositionReason} onChange={event => setDispositionReason(event.target.value)} /></label>
               {needsAcceptanceEvidence && <GovernedEvidenceFilePicker key={dispositionLot.id}
                 name="acceptanceEvidenceFileId" domain="inventory" required disabled={saving || loading || loadError} />}
@@ -748,7 +749,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
           {recordLot && lotRecordPanel?.kind === "certificate" && <InventoryAcceptanceCertificate key={recordLot.id}
             lotId={recordLot.id} lotNumber={recordLot.lotNumber} material={recordMaterialLabel} close={closeLotRecord} />}
           {recordLot && lotRecordPanel?.kind === "history" && <InventoryLotDispositionHistory key={`${recordLot.id}:${revision}`}
-            lotId={recordLot.id} lotNumber={recordLot.lotNumber} material={recordMaterialLabel} close={closeLotRecord} />}
+            lotId={recordLot.id} lotNumber={recordLot.lotNumber} material={recordMaterialLabel} close={closeLotRecord} onQualityChanged={refresh} />}
           {canManage && recordLot && lotRecordPanel?.kind === "label" && <InventoryLotLabel key={`${recordLot.id}:${revision}`}
             lotId={recordLot.id} lotNumber={recordLot.lotNumber} material={recordMaterialLabel} barcode={recordLot.barcodeValue}
             disabled={saving || loading || loadError} close={closeLotRecord} onBarcodeAssigned={barcodeValue => {
@@ -770,7 +771,7 @@ export function InventoryLotWorkspace({ canManage, today }: { canManage: boolean
                 return <tr key={lot.id}>
                   <th scope="row">{lot.lotNumber}</th>
                   <td>{material ? `${material.materialNumber} · ${material.name}` : "Material unavailable"}</td>
-                  <td>{lotStatusLabels[lot.status]}</td>
+                  <td>{lotStatusLabels[lot.status]}{lot.qualityClosurePending&&<p>Linked quality closure pending</p>}</td>
                   <td>{lot.receivedAt.slice(0, 10)}</td>
                   <td>{[site, department].filter(Boolean).join(" · ") || "Unassigned"}</td>
                   <td>{lot.expirationDate?.slice(0, 10) ?? "—"}</td>

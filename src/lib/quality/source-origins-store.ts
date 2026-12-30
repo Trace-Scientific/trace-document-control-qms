@@ -40,6 +40,13 @@ const queries:Record<QualityFollowUpSource,Prisma.Sql>={
     JOIN "SupplierQualification" q ON q."organizationId"=l."organizationId" AND q.id::text=l."sourceKey"
     JOIN "Supplier" s ON s."organizationId"=q."organizationId" AND s.id=q."supplierId" WHERE l."sourceSystem"='SUPPLIER_QUALIFICATION'`,
 
+  MATERIAL_LOT_DISPOSITION:Prisma.sql`SELECT l."sourceSystem",c.id,lot.id,NULL::uuid,'Lot '||lot."lotNumber"||' · '||c."toStatus"::text FROM links l
+    JOIN "MaterialLotStatusChange" c ON c."organizationId"=l."organizationId" AND c.id::text=l."sourceKey"
+    JOIN "MaterialLot" lot ON lot."organizationId"=c."organizationId" AND lot.id=c."materialLotId" WHERE l."sourceSystem"='MATERIAL_LOT_DISPOSITION'`,
+  MATERIAL_RECALL_IMPACT:Prisma.sql`SELECT l."sourceSystem",i.id,r.id,i."materialLotId",'Recall '||r."externalReference"||' · lot '||lot."lotNumber" FROM links l
+    JOIN "MaterialRecallImpact" i ON i."organizationId"=l."organizationId" AND i.id::text=l."sourceKey"
+    JOIN "MaterialRecall" r ON r."organizationId"=i."organizationId" AND r.id=i."materialRecallId"
+    JOIN "MaterialLot" lot ON lot."organizationId"=i."organizationId" AND lot.id=i."materialLotId" WHERE l."sourceSystem"='MATERIAL_RECALL_IMPACT'`,
 };
 export async function listQualitySourceOrigins(tx:Prisma.TransactionClient,organizationId:string,eventId:string,allowed:readonly QualityFollowUpSource[]){
   if(!allowed.length)return [];

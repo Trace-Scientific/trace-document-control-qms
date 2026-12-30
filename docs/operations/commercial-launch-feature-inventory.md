@@ -93,3 +93,20 @@ organization-scoped creation, preserve historical records and audit new
 records only. The recommendations do not replace acceptance or activation
 requirements. See [Billing Center scope](../commercial-billing-client-center.md)
 for the details and limitations.
+
+### Inventory quality and recall readiness (development batch 43)
+
+In a synthetic tenant, quarantine an accepted lot, link its immutable adverse
+disposition to a Quality Event, and verify that release is unavailable pending
+signed closure even when an acceptance certificate exists. Link a recall
+impact and its recalled lot disposition to the same case. Review affected use
+and equipment counts, record a separate impact disposition, then verify that
+recall impact closure is blocked until the shared event is signed closed.
+Confirm that receipt quantity is posted only once, recalled lots remain
+terminal, and completed impact reviews remain visible. Inventory-only readers
+see the generic release blocker but not linked Quality Event details. Source
+and canonical event counts differ when several records share one event.
+Capture the permission-scoped Inventory quality and recall readiness snapshot
+in Management Review before and after verified closure. This is lab-specific
+readiness evidence, not automatic compliance certification. Deployment and
+browser release acceptance remain deferred.

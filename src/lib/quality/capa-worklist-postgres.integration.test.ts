@@ -1,3 +1,9 @@
+import { collectReviewSnapshot } from "../audits/management-review-snapshots";
+import { InventoryService } from "../inventory/inventory";
+import { PrismaInventoryStore } from "../inventory/inventory-store";
+import { InventoryTraceabilityService } from "../inventory/inventory-traceability";
+import { InventoryRecallControlService } from "../inventory/inventory-recall-controls";
+import { listLotDispositionHistory } from "../inventory/lot-disposition-history";
 import { listOperationalFollowUp } from "./operational-follow-up";
 import { listSupplierQuality,recordSupplierQualification } from "../inventory/supplier-quality";
 import { EquipmentComplianceService } from "../equipment/compliance";
@@ -99,6 +105,91 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
               'Synthetic effectiveness evidence', ${ownerId}::uuid, ${checkedAt})
     `;
   }
+
+  it("links immutable inventory incidents, deduplicates quality reporting, and enforces signed closure without bypassing evidence",async()=>{
+    const tenant=await createTenant(),foreign=await createTenant(),{organizationId,ownerId}=tenant;
+    const grants=["inventory.read","inventory.manage","quality_event.read","quality_event.manage"];
+    const context:AuthorizationContext={organizationId,userId:ownerId,userState:"ACTIVE",grants:grants.map(permission=>({permission,scopeType:"ORGANIZATION",scopeId:null}))};
+    const other={...context,organizationId:foreign.organizationId,userId:foreign.ownerId};
+    const inventoryOnly={...context,grants:context.grants.filter(g=>g.permission.startsWith("inventory."))};
+    const qualityOnly={...context,grants:context.grants.filter(g=>g.permission.startsWith("quality_event."))};
+    const inventory=new InventoryService(new PrismaInventoryStore()),traceability=new InventoryTraceabilityService(),recalls=new InventoryRecallControlService();
+    const material=await inventory.createMaterial(context,{organizationId,materialNumber:"REAGENT-FOLLOW",name:"Synthetic reagent"});
+    const lot=await inventory.receiveLot(context,{organizationId,materialId:material.id,lotNumber:"Q-1",receivedAt:new Date("2026-12-01"),quantityReceived:3,unitOfMeasure:"box"});
+    const recalled=await inventory.receiveLot(context,{organizationId,materialId:material.id,lotNumber:"R-1",receivedAt:new Date("2026-12-01")});
+    const file=await db.fileObject.create({data:{organizationId,storageKey:`synthetic/${randomUUID()}`,originalName:"acceptance.txt",mimeType:"text/plain",sizeBytes:8,
+      sha256:"a".repeat(64),status:"AVAILABLE",uploadedByUserId:ownerId}});
+    await db.auditEvent.create({data:{organizationId,actorUserId:ownerId,entityType:"FileObject",entityId:file.id,action:"EVIDENCE_FILE_UPLOADED_PENDING_SCAN",newHash:file.sha256,
+      metadata:{evidenceDomain:"INVENTORY"}}});
+    const acceptance={organizationId,lotId:lot.id,status:"ACCEPTED",reason:"Acceptance certificate reviewed",acceptanceEvidenceFileId:file.id} as const;
+    await inventory.transitionLot(context,acceptance);
+    await inventory.transitionLot(context,{...acceptance,status:"QUARANTINED",acceptanceEvidenceFileId:undefined,reason:"Synthetic suspected failure"});
+    const history=await listLotDispositionHistory(context,lot.id);
+    const change=history.entries.find(row=>row.toStatus==="QUARANTINED")!;
+    const initialAccepted=history.entries.find(row=>row.toStatus==="ACCEPTED")!;
+    const follow=new QualityFollowUpService(new PrismaQualityFollowUpStore());
+    await expect(follow.options(context,"MATERIAL_LOT_DISPOSITION",initialAccepted.id)).resolves.toBeNull();
+    await expect(follow.options(other,"MATERIAL_LOT_DISPOSITION",change.id)).resolves.toBeNull();
+    expect(()=>follow.options(qualityOnly,"MATERIAL_LOT_DISPOSITION",change.id)).toThrow("Access denied");
+    const command={source:"MATERIAL_LOT_DISPOSITION",sourceId:change.id,operation:"CREATE",severity:"HIGH",reason:"Synthetic investigation"} as const;
+    const links=await Promise.all([follow.link(context,command),follow.link(context,command)]);
+    expect(links.map(result=>result.created).sort()).toEqual([false,true]);
+    const {eventId,eventNumber}=links[0].followUp;
+    expect((await listLotDispositionHistory(context,lot.id)).entries.find(row=>row.id===change.id)?.qualityFollowUp?.eventId).toBe(eventId);
+    expect((await listLotDispositionHistory(inventoryOnly,lot.id)).entries.find(row=>row.id===change.id)).toMatchObject({qualityFollowUp:null,canLinkQualityFollowUp:false});
+    const recall=await traceability.createRecall(context,{organizationId,manufacturer:"Synthetic manufacturer",externalReference:"RECALL-FOLLOW",reason:"Synthetic recall",lotIds:[recalled.id]});
+    const [impact]=await db.$queryRaw<{id:string}[]>`SELECT id FROM "MaterialRecallImpact" WHERE "organizationId"=${organizationId}::uuid AND "materialRecallId"=${recall.id}::uuid`;
+    const recallChange=(await listLotDispositionHistory(context,recalled.id)).entries.find(row=>row.toStatus==="RECALLED")!;
+    for(const [source,sourceId] of [["MATERIAL_RECALL_IMPACT",impact.id],["MATERIAL_LOT_DISPOSITION",recallChange.id]] as const){
+      await expect(follow.options(other,source,sourceId)).resolves.toBeNull();
+      await follow.link(context,{source,sourceId,operation:"REUSE",eventId,reason:"Same incident"});
+    }
+    const inspect=await listOperationalFollowUp(context,"MATERIAL_RECALL_IMPACT",impact.id,1);
+    expect(inspect.canonical).toEqual({linkedEvents:1,pendingEvents:1});
+    await expect(collectReviewSnapshot(db,inventoryOnly,"INVENTORY_QUALITY")).rejects.toThrow("Access denied");
+    expect((await collectReviewSnapshot(db,context,"INVENTORY_QUALITY")).metrics).toMatchObject({
+      "Lots in quarantine":1,"Quarantined lots awaiting linked signed closure":1,"Open recall impact reviews":1,
+      "Open impacts awaiting disposition":1,"Distinct inventory-linked events awaiting signed closure":1});
+
+    expect(inspect.rows[0]).toMatchObject({id:impact.id,recallReview:{disposition:null,closed:false},followUp:{eventId}});
+    expect(inspect.counts.find(c=>c.source==="MATERIAL_LOT_DISPOSITION")).toMatchObject({total:2,open:2});
+    expect((await new QualityEventWorkspaceService(new PrismaQualityEventWorkspaceStore()).read(context,eventId))?.sources).toHaveLength(3);
+    expect((await new QualityEventWorkspaceService(new PrismaQualityEventWorkspaceStore()).read(qualityOnly,eventId))?.sources).toHaveLength(0);
+    await expect(listOperationalFollowUp(other,"MATERIAL_RECALL_IMPACT",impact.id,1)).resolves.toMatchObject({rows:[]});
+    const closeImpact={organizationId,impactId:impact.id,reason:"Synthetic review complete"};
+    await expect(recalls.closeImpact(context,closeImpact)).rejects.toThrow("requires a disposition");
+    await expect(recalls.dispositionImpact(other,{...closeImpact,organizationId:other.organizationId,disposition:"POTENTIAL_IMPACT"})).rejects.toThrow("not found");
+    await recalls.dispositionImpact(context,{...closeImpact,disposition:"POTENTIAL_IMPACT"});
+    await expect(recalls.closeImpact(inventoryOnly,closeImpact)).rejects.toThrow("signed closure");
+    await expect(inventory.transitionLot(inventoryOnly,{...acceptance,acceptanceEvidenceFileId:undefined})).rejects.toThrow("signed closure");
+    expect((await inventory.listLots(inventoryOnly,organizationId)).find(row=>row.id===lot.id)).toMatchObject({qualityClosurePending:true});
+    await expect(db.$executeRaw`UPDATE "MaterialLot" SET status='ACCEPTED' WHERE "organizationId"=${organizationId}::uuid AND id=${lot.id}::uuid`).rejects.toThrow("signed closure");
+    await expect(db.$executeRaw`INSERT INTO "MaterialRecallImpactActionEvent" ("organizationId","materialRecallImpactId",action,reason,"actorUserId")
+      VALUES (${organizationId}::uuid,${impact.id}::uuid,'CLOSURE','Bypass attempt',${ownerId}::uuid)`).rejects.toThrow("signed closure");
+    const events=new PrismaQualityEventStore(),capa=new PrismaQualityCapaStore();
+    const life={organizationId,eventId,actorUserId:ownerId,reason:"Synthetic review"};
+    await events.updateLifecycle({...life,status:"INVESTIGATING",expectedLifecycleRevision:0});
+    await new PrismaQualityInvestigationStore().create({organizationId,eventId,findings:"Synthetic finding",affectedScope:"Reagent lots",evidenceSummary:null,evidenceFileId:null,
+      rootCauseMethod:"FIVE_WHYS",rootCause:"Shared cause",riskLikelihood:4,riskImpact:4,investigatorUserId:ownerId});
+    await events.updateLifecycle({...life,status:"ACTION_REQUIRED",expectedLifecycleRevision:1});
+    const action=await capa.create({organizationId,eventId,actionType:"CORRECTIVE",description:"One shared CAPA",ownerUserId:ownerId,dueAt:new Date("2027-02-01"),actorUserId:ownerId});
+    await capa.complete({organizationId,eventId,capaActionId:action.id,completionEvidence:"Synthetic completion",completionEvidenceFileId:null,expectedAssignmentVersion:0,actorUserId:ownerId});
+    await capa.verify({organizationId,eventId,capaActionId:action.id,result:"PASS",evidence:"Synthetic verification",evidenceFileId:null,actorUserId:ownerId});
+    await events.updateLifecycle({...life,status:"VERIFICATION",expectedLifecycleRevision:2});
+    await new PrismaQualityClosureStore().commitClosure({organizationId,eventId,eventNumber,signerUserId:ownerId,closureReason:"Synthetic signed closure",
+      payloadHash:"a".repeat(64),signedAt:new Date(),authenticationValidUntil:new Date(Date.now()+300000)});
+    await expect(inventory.transitionLot(context,{...acceptance,acceptanceEvidenceFileId:undefined})).resolves.toMatchObject({status:"ACCEPTED"});
+    expect((await inventory.listBalances(context,organizationId,lot.id))[0].quantityOnHand.toString()).toBe("3");
+    expect((await inventory.listLots(inventoryOnly,organizationId)).find(row=>row.id===lot.id)).toMatchObject({qualityClosurePending:false});
+    await expect(recalls.closeImpact(context,closeImpact)).resolves.toMatchObject({id:expect.any(String)});
+    await expect(recalls.dispositionImpact(context,{...closeImpact,disposition:"NO_IMPACT"})).rejects.toThrow("Closed recall impact");
+    await expect(inventory.transitionLot(context,{...acceptance,lotId:recalled.id,acceptanceEvidenceFileId:undefined})).rejects.toThrow("Invalid material lot status");
+    expect((await collectReviewSnapshot(db,context,"INVENTORY_QUALITY")).metrics).toMatchObject({
+      "Lots in quarantine":0,"Quarantined lots awaiting linked signed closure":0,"Open recall impact reviews":0,
+      "Closed recall impact reviews":1,"Distinct inventory-linked events awaiting signed closure":0});
+    expect(await listOperationalFollowUp(context,"MATERIAL_RECALL_IMPACT",impact.id,1)).toMatchObject({canonical:{linkedEvents:1,pendingEvents:0},
+      rows:[{id:impact.id,recallReview:{disposition:"POTENTIAL_IMPACT",closed:true},followUp:{eventId,signedClosed:true}}]});
+  },60000);
 
   it("unifies operational deficiencies, preserves evidence, and gates hold and competency remediation closure", async()=>{
     const tenant=await createTenant(),foreign=await createTenant(),{organizationId,ownerId}=tenant;
