@@ -20,6 +20,7 @@ describe("onboarding readiness",()=>{
   it("does not require historical invitation evidence for a linked active laboratory",()=>{
     expect(nextOnboardingStep(ready)).toBe("SETUP_COMPLETE");
     expect(nextOnboardingStep({...ready,customerStatus:"ONBOARDING"})).toBe("ACTIVATION");
+    expect(nextOnboardingStep({...ready,customerStatus:"ONBOARDING",subscription:null})).toBe("BILLING_RESTRICTED");
     expect(nextOnboardingStep({...ready,customerStatus:"SUSPENDED"})).toBe("INACTIVE_ACCOUNT");
   });
   it.each(["NONE","PENDING","CONFLICT","SUSPENDED"] as const)("routes %s subscriptions to review",subscription=>{

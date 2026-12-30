@@ -134,3 +134,12 @@ describe("workspace visibility", () => {
     expect(workspaceVisibility(["inventory.read", "inventory.manage"])).toMatchObject({ inventoryRead: true, inventoryManage: true });
   });
 });
+
+it("requires a licensed organization grant for operational workspaces while retaining scoped document access", () => {
+  const visibility = workspaceVisibility(["document.read", "document.acknowledge", "training.read", "training.manage", "report.read", "inventory.read", "administration.manage"], ["training.read", "personnel.read"]);
+  expect(visibility).toMatchObject({
+    folderManager: true, acknowledgments: true,
+    trainingManagement: true, trainingManage: false, reportingManagement: false,
+    inventoryRead: false, membershipAdministration: false, personnelManagement: false,
+  });
+});

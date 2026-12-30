@@ -45,7 +45,10 @@ export function nextOnboardingStep(progress: CustomerOnboardingProgress): Onboar
     (progress.siteCapacity?.allowance===0 && progress.activeSites===0)
   ))) return "CAPACITY";
   if (!progress.contractDateRecorded) return "CONTRACT";
-  if (progress.customerStatus === "ONBOARDING" || !progress.laboratoryActive) return "ACTIVATION";
+  if (progress.customerStatus === "ONBOARDING" || !progress.laboratoryActive) {
+    if (progress.subscription === null) return "BILLING_RESTRICTED";
+    return "ACTIVATION";
+  }
   if (!progress.laboratorySignInRecorded) return "FIRST_SIGN_IN";
   if (progress.billingContactsRecorded === false) return "BILLING_CONTACTS";
   if (progress.activeSites === 0 || progress.activeDepartments === 0) return "LAB_SETUP";

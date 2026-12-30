@@ -332,7 +332,7 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
       const preset = tenantRolePresets.find(role => role.name === name);
       if (!preset) throw new Error(`Unknown role preset: ${name}`);
       const created = await dataFrom<{ entityId: string }>(await adminCommand({
-        operation: "CREATE_ROLE", name: preset.name, permissionKeys: preset.permissions,
+        operation: "PREPARE_ROLE_PRESET", presetName: preset.name,
       }), 201);
       return created.entityId;
     };
@@ -341,6 +341,22 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
         operation: "ASSIGN_ROLE", userId: delegateId, roleId, scopeType: "ORGANIZATION", scopeId: null,
       }), 201);
     };
+    expect((await administer(request("/api/admin/commands", delegateSession, {
+      operation: "PREPARE_ROLE_PRESET", presetName: "Quality Events Viewer",
+    }))).status).toBe(403);
+    const prepared = await Promise.all([createPreset("Quality Events Viewer"), createPreset("Quality Events Viewer")]);
+    expect(prepared[0]).toBe(prepared[1]);
+    expect(await db.role.count({ where: { organizationId: linkedOrganization.id, name: "Quality Events Viewer" } })).toBe(1);
+    expect(await db.userRole.count({ where: { organizationId: linkedOrganization.id, roleId: prepared[0] } })).toBe(0);
+    expect(await db.rolePermission.findMany({ where: { roleId: prepared[0] }, select: { permission: { select: { key: true } } } })).toEqual([{ permission: { key: "quality_event.read" } }]);
+    expect((await adminCommand({ operation: "CREATE_ROLE", name: "quality events viewer", permissionKeys: ["document.read"] })).status).toBe(409);
+    expect((await adminCommand({ operation: "PREPARE_ROLE_PRESET", presetName: "Unknown role" })).status).toBe(409);
+    expect((await adminCommand({ operation: "PREPARE_ROLE_PRESET", presetName: "Training Coordinator", permissionKeys: ["administration.manage"] })).status).toBe(400);
+    const conflict = await dataFrom<{entityId: string}>(await adminCommand({
+      operation: "CREATE_ROLE", name: "Records Coordinator", permissionKeys: ["document.read"],
+    }), 201);
+    expect((await adminCommand({ operation: "PREPARE_ROLE_PRESET", presetName: "Records Coordinator" })).status).toBe(409);
+    expect(await db.rolePermission.count({ where: { roleId: conflict.entityId } })).toBe(1);
     const billingViewer = await createPreset("Billing Viewer");
     const billingContactsOnly = await createPreset("Billing Contacts Only");
     const site = await db.site.create({ data: { organizationId: linkedOrganization.id, name: "Synthetic billing site" } });

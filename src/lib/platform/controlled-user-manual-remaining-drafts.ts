@@ -107,7 +107,7 @@ The equipment workspace may display counts such as active equipment, active comp
   {
     sectionCode: "UM-11",
     title: "Reporting and analytics",
-    changeSummary: "Adds billing history, statements, reconciliation, and sandbox payment boundaries.",
+    changeSummary: "Adds inspection readiness, reference packets, billing reconciliation, and sandbox payment boundaries.",
     body: `Reporting workspace
 Use Reporting & analytics to run governed reports from approved server-backed report definitions.
 
@@ -129,6 +129,9 @@ Where export is permitted, use the export control associated with a finalized re
 Interpretation
 Counts and analytics shown by the system are derived from current governed data and configured report sources. Users remain responsible for applying appropriate organizational review and interpretation before acting on exported information.
 
+Inspection readiness
+Open Inspection readiness in Reporting & analytics to review outstanding records from authorized modules. Choose available categories to capture an immutable dated ZIP packet containing matching counts and up to 50 prioritized references per category. Use source links or registers to inspect the authoritative records. The packet is not a certification, signature, comprehensive evidence export, or replacement for original records.
+
 Billing reconciliation
 Authorized users open Billing & subscription to view their account balances and aging by currency. The due date is evaluated in UTC. Select a past-due amount or an aging bucket to find the relevant invoices. Select an invoice to review its balance, net payments and credits, or download the invoice and related evidence.
 
@@ -144,7 +147,7 @@ Online payment and autopay are disabled in this development checkpoint. Follow e
   {
     sectionCode: "UM-12",
     title: "Administration and configuration",
-    changeSummary: "Adds billing access, contact management, and payment availability guidance.",
+    changeSummary: "Adds laboratory setup, safe role presets, scoped access, and billing guidance.",
     body: `Administration
 Administration is divided into focused workspaces including Overview, Organization, Users & access, Memberships, Document configuration, Workflow templates, Notifications, and Audit trail as available to the user's permissions.
 
@@ -153,6 +156,12 @@ Use Organization controls to maintain governed sites and departments. Organizati
 
 Users & access
 Authorized administrators manage users, roles, permissions, and assignments. Grant only the access required for the user's responsibilities. Do not use another user's account or share credentials as a workaround for missing permissions.
+
+Role presets
+Choose a preset in Users & access and review its exact permissions. Preparing a role creates the named role or reuses an exact match; a conflicting name is not overwritten. Preparation never assigns the role. Select the intended user and scope and explicitly assign access. Operational module roles that require organization-wide grants must use that scope. Document roles retain their supported narrower scopes. Existing assignments are not changed by preparing a preset. Modules also require current entitlement.
+
+Laboratory setup
+Open Administration Overview to see recorded active sites, departments, accounts, role assignments and document types. Use the linked workspaces to configure and verify each step. Recorded counts are not a compliance or launch readiness determination.
 
 Memberships
 Site and department memberships are authoritative organizational assignments used by governed audience expansion. Saving memberships requires a controlled reason and creates audit evidence.

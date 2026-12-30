@@ -7,7 +7,7 @@ import { requireAuthorization } from "@/lib/security/authorization";
 import { requireSiteCapacity, SiteCapacityError } from "@/lib/billing/site-capacity";
 import { hashPassword } from "@/lib/security/crypto";
 import { changeUserAccessStatus, lockOrganizationForAccessChange, UserAccessConflict } from "@/lib/security/user-access-status";
-import { roleUsesOnlyOrganizationScope } from "@/lib/security/tenant-role-presets";
+import { classifyPresetRole, roleUsesOnlyOrganizationScope, tenantRolePresets } from "@/lib/security/tenant-role-presets";
 import { isSameOriginBrowserMutation } from "@/lib/security/browser-mutation-origin";
 
 const uuid = z.string().uuid();
@@ -20,6 +20,7 @@ const schema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("CREATE_DEPARTMENT"), name: z.string().trim().min(2).max(120), siteId: uuid.nullable() }),
   z.object({ operation: z.literal("CREATE_USER"), email: z.string().trim().toLowerCase().email().max(254), firstName: z.string().trim().min(1).max(80), lastName: z.string().trim().min(1).max(80), temporaryPassword: z.string().min(12).max(1024) }),
   z.object({ operation: z.literal("SET_USER_ACCESS_STATUS"), userId: uuid, status: z.enum(["ACTIVE", "INACTIVE"]), reason: z.string().trim().min(1).max(500) }),
+  z.strictObject({ operation: z.literal("PREPARE_ROLE_PRESET"), presetName: z.string().min(2).max(100) }),
   z.object({ operation: z.literal("CREATE_ROLE"), name: z.string().trim().min(2).max(100), permissionKeys: z.array(z.string().min(1)).min(1).max(100) }),
   z.object({
     operation: z.literal("ASSIGN_ROLE"), userId: uuid, roleId: uuid, scopeType, scopeId: uuid.nullable(),
@@ -93,7 +94,29 @@ export async function POST(request: NextRequest) {
         entityType = "User";
         entityId = input.userId;
         metadata = { ...metadata, ...change };
+      } else if (input.operation === "PREPARE_ROLE_PRESET") {
+        await lockOrganizationForAccessChange(tx, context);
+        const preset = tenantRolePresets.find(item => item.name === input.presetName);
+        if (!preset) throw new UserAccessConflict("Unknown role preset. Refresh Users & access.");
+        const roles = await tx.role.findMany({
+          where: { organizationId: context.organizationId, name: { equals: preset.name, mode: "insensitive" } },
+          select: { id: true, name: true, permissions: { select: { permission: { select: { key: true } } } } },
+        });
+        const match = classifyPresetRole(preset, roles.map(role => ({ id: role.id, name: role.name, permissions: role.permissions.map(item => item.permission.key) })));
+        if (match.kind === "CONFLICT") throw new UserAccessConflict("A role with this name has different permissions. Review the existing role or create a separately named custom role.");
+        const allowed = await tx.permission.findMany({ where: { key: { in: [...preset.permissions] } }, select: { id: true, key: true } });
+        if (allowed.length !== preset.permissions.length) throw new UserAccessConflict("This role preset is unavailable.");
+        const row = match.kind === "REUSE" ? { id: match.roleId } : await tx.role.create({
+          data: { organizationId: context.organizationId, name: preset.name, permissions: { create: allowed.map(permission => ({ permissionId: permission.id })) } },
+        });
+        entityType = "Role"; entityId = row.id;
+        metadata = { ...metadata, name: preset.name, permissions: [...preset.permissions].sort(), reused: match.kind === "REUSE" };
       } else if (input.operation === "CREATE_ROLE") {
+        await lockOrganizationForAccessChange(tx, context);
+        const existing = await tx.role.findFirst({
+          where: { organizationId: context.organizationId, name: { equals: input.name, mode: "insensitive" } }, select: { id: true },
+        });
+        if (existing) throw new UserAccessConflict("A role with this name already exists. Review the existing role or choose a distinct name.");
         const allowed = await tx.permission.findMany({ where: { key: { in: input.permissionKeys } }, select: { id: true, key: true } });
         if (allowed.length !== new Set(input.permissionKeys).size) throw new Error("Unknown permission");
         const row = await tx.role.create({ data: { organizationId: context.organizationId, name: input.name, permissions: { create: allowed.map((permission) => ({ permissionId: permission.id })) } } }); entityType = "Role"; entityId = row.id; metadata = { ...metadata, name: row.name, permissions: allowed.map((permission) => permission.key).sort() };

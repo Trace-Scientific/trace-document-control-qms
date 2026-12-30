@@ -18,8 +18,8 @@ describe("UM-QMS-001 consistency-reviewed draft set", () => {
 
   it("keeps every section substantive and traceable as a launch draft", () => {
     const updates = new Map([
-      ["UM-11", "Adds billing history, statements, reconciliation, and sandbox payment boundaries."],
-      ["UM-12", "Adds billing access, contact management, and payment availability guidance."],
+      ["UM-11", "Adds inspection readiness, reference packets, billing reconciliation, and sandbox payment boundaries."],
+      ["UM-12", "Adds laboratory setup, safe role presets, scoped access, and billing guidance."],
     ]);
     for (const section of CONTROLLED_USER_MANUAL_DRAFTS) {
       expect(section.changeSummary).toBe(updates.get(section.sectionCode) ?? "Initial launch operating guidance.");

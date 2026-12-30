@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { SiteAllowance } from "@/lib/billing/site-capacity";
-import { roleUsesOnlyOrganizationScope, tenantRolePresets } from "@/lib/security/tenant-role-presets";
+import { classifyPresetRole, roleUsesOnlyOrganizationScope, sameRolePermissions, tenantRolePresets } from "@/lib/security/tenant-role-presets";
 import { RecoveryAdministration } from "./recovery-administration";
 import { AuditHistory } from "./audit-history";
 import { MembershipAdministration } from "./membership-administration";
@@ -57,12 +57,15 @@ export function AccessAdministration({initialSection="overview"}:{initialSection
   const [departmentSite,setDepartmentSite]=useState("");
   const departmentName=useRef<HTMLInputElement>(null);
   const siteName=useRef<HTMLInputElement>(null);
+  const inFlight = useRef(false);
   const [pendingOperation, setPendingOperation] = useState<string | null>(null), [actionFeedback, setActionFeedback] = useState<{ kind: "success" | "error"; message: string } | null>(null);
   const [data, setData] = useState<AdminData | null>(null), [error, setError] = useState(""), [notice, setNotice] = useState(""), [section, setSection] = useState<AdminSection>(initialSection), [platformAccess, setPlatformAccess] = useState(false);
-  async function load() { const response = await fetch("/api/admin"); const body = await response.json().catch(() => null); if (response.ok) setData(body.data); else setError(body?.error ?? "Administration could not be loaded."); }
-  useEffect(() => { let active = true; fetch("/api/admin").then(async (response) => ({ response, body: await response.json().catch(() => null) })).then(({ response, body }) => { if (!active) return; if (response.ok) setData(body.data); else setError(body?.error ?? "Administration could not be loaded."); }); return () => { active = false; }; }, []);
+  async function load() { const response = await fetch("/api/admin"); const body = await response.json().catch(() => null); if (response.ok && body?.data) { setData(body.data); setError(""); } else throw new Error(body?.error ?? "Administration could not be loaded."); }
+  useEffect(() => { let active = true; fetch("/api/admin").then(async (response) => ({ response, body: await response.json().catch(() => null) })).then(({ response, body }) => { if (!active) return; if (response.ok) setData(body.data); else setError(body?.error ?? "Administration could not be loaded."); }).catch(() => { if (active) setError("Administration could not be loaded."); }); return () => { active = false; }; }, []);
   useEffect(() => { let active = true; fetch("/api/platform/me", { cache: "no-store" }).then((response) => { if (active) setPlatformAccess(response.ok); }).catch(() => { if (active) setPlatformAccess(false); }); return () => { active = false; }; }, []);
   async function command(payload: Record<string, unknown>) {
+    if (inFlight.current) return;
+    inFlight.current = true;
     const operation = String(payload.operation ?? "Change");
     setPendingOperation(operation);
     setActionFeedback(null);
@@ -78,7 +81,7 @@ export function AccessAdministration({initialSection="overview"}:{initialSection
         setActionFeedback({ kind: "error", message });
         return;
       }
-      if (operation === "CREATE_ROLE" && typeof body?.data?.entityId === "string") {
+      if (["CREATE_ROLE", "PREPARE_ROLE_PRESET"].includes(operation) && typeof body?.data?.entityId === "string") {
         setAssignmentRoleId(body.data.entityId);
         setAssignmentScope("");
         setRolePreset("");
@@ -88,7 +91,9 @@ export function AccessAdministration({initialSection="overview"}:{initialSection
       if(operation==="CREATE_DEPARTMENT"&&departmentName.current)departmentName.current.value="";
       if(operation==="CREATE_SITE"&&siteName.current)siteName.current.value="";
       const label = operation.replaceAll("_", " ").toLowerCase();
-      const message = operation === "CREATE_ROLE"
+      const message = operation === "PREPARE_ROLE_PRESET"
+        ? "Role prepared. Choose the user and scope in Assign role. No access has been granted."
+        : operation === "CREATE_ROLE"
         ? "Role created. Choose a user in Assign role to grant access."
         : operation === "SET_USER_ACCESS_STATUS"
           ? payload.status === "ACTIVE" ? "Account access restored." : "Account deactivated and sessions ended."
@@ -103,6 +108,7 @@ export function AccessAdministration({initialSection="overview"}:{initialSection
       setError(message);
       setActionFeedback({ kind: "error", message });
     } finally {
+      inFlight.current = false;
       setPendingOperation(null);
     }
   }
@@ -129,6 +135,9 @@ export function AccessAdministration({initialSection="overview"}:{initialSection
 
   const roleById = new Map(data.roles.map((role) => [role.id, role]));
   const availablePermissionKeys = new Set(data.permissions.map(permission => permission.key));
+  const selectedPreset = tenantRolePresets.find(item => item.name === rolePreset);
+  const exactPreset = selectedPreset && roleName === selectedPreset.name && sameRolePermissions(rolePermissions, selectedPreset.permissions) ? selectedPreset : undefined;
+  const presetState = exactPreset ? classifyPresetRole(exactPreset, data.roles.map(role => ({ id: role.id, name: role.name, permissions: role.permissions.map(item => item.permission.key) }))) : undefined;
   const assignmentRole = roleById.get(assignmentRoleId);
   const organizationScopeOnly = roleUsesOnlyOrganizationScope(
     assignmentRole?.permissions.map(({ permission }) => permission.key) ?? [],
@@ -174,7 +183,19 @@ export function AccessAdministration({initialSection="overview"}:{initialSection
       </div>}
       <nav className="section-nav" aria-label="Administration sections">{sections.map((item) => <button type="button" key={item.id} className={section === item.id ? "active" : ""} aria-current={section === item.id ? "page" : undefined} onClick={() => setSection(item.id)}>{item.label}</button>)}</nav>
 
-      {section === "overview" && <div className="admin-overview-grid">{sections.filter((item) => item.id !== "overview").map((item) => <button type="button" className="admin-overview-card" key={item.id} onClick={() => setSection(item.id)}><strong>{item.label}</strong><span>{item.description}</span></button>)}{platformAccess ? <a className="admin-overview-card" href="/platform"><strong>Platform Administration</strong><span>Open the separate Trace control plane for Help &amp; User Manual and other platform-governed functions.</span></a> : null}</div>}
+      {section === "overview" && <section className="detail-section" aria-labelledby="setup-heading">
+        <h3 id="setup-heading">Laboratory setup</h3>
+        <p>Review the recorded configuration. These counts are not a compliance or release determination.</p>
+        <div className="admin-overview-grid">
+          <button type="button" className="admin-overview-card" onClick={() => setSection("organization")}><strong>Sites & departments</strong><span>{activeSiteCount} active sites · {departments.filter(item => item.active).length} active departments</span></button>
+          <button type="button" className="admin-overview-card" onClick={() => setSection("access")}><strong>Accounts & access</strong><span>{data.users.filter(user => user.status === "ACTIVE").length} active accounts · {data.roleAssignments.length} role assignments</span></button>
+          <button type="button" className="admin-overview-card" onClick={() => setSection("memberships")}><strong>Review memberships</strong><span>Verify site and department access separately from role assignments.</span></button>
+          <button type="button" className="admin-overview-card" onClick={() => setSection("documents")}><strong>Document configuration</strong><span>{data.documentTypes.filter(item => item.active).length} active document types</span></button>
+        </div>
+        <a href="/help?context=administration">Administration guidance</a>
+      </section>}
+
+      {section === "overview" && <div className="admin-overview-grid">{sections.filter((item) => !["overview", "organization", "access", "memberships", "documents"].includes(item.id)).map((item) => <button type="button" className="admin-overview-card" key={item.id} onClick={() => setSection(item.id)}><strong>{item.label}</strong><span>{item.description}</span></button>)}{platformAccess ? <a className="admin-overview-card" href="/platform"><strong>Platform Administration</strong><span>Open the separate Trace control plane for Help &amp; User Manual and other platform-governed functions.</span></a> : null}</div>}
 
       {section === "organization" && <div className="admin-section-stack"><div className="section-heading"><h3>Organization</h3><p>Maintain the controlled site and department structure.</p></div><div className="template-layout">
         <form className="template-form" onSubmit={form("CREATE_SITE", (f) => ({ name: String(f.get("name")) }))}>
@@ -235,7 +256,12 @@ export function AccessAdministration({initialSection="overview"}:{initialSection
           {passwordMismatch && <p id="temporary-password-error" className="detail-error" role="alert">Passwords do not match. Please enter the same password in both fields.</p>}
           <button type="submit" className="primary-button" disabled={pendingOperation !== null}>Create user</button>
         </form>
-        <form className="template-form" onSubmit={form("CREATE_ROLE", (f) => ({ name: String(f.get("name")), permissionKeys: f.getAll("permissionKeys").map(String) }))}>
+        <form className="template-form" onSubmit={event => {
+          event.preventDefault();
+          if (presetState?.kind === "CONFLICT") return;
+          if (exactPreset) void command({ operation: "PREPARE_ROLE_PRESET", presetName: exactPreset.name });
+          else void command({ operation: "CREATE_ROLE", name: roleName, permissionKeys: rolePermissions });
+        }}>
           <strong>Add role</strong>
           <label>Role preset (optional)
             <select value={rolePreset} onChange={event => {
@@ -287,7 +313,8 @@ export function AccessAdministration({initialSection="overview"}:{initialSection
               </div>
             </fieldset>
           </details>
-          <button type="submit" className="primary-button" disabled={pendingOperation !== null || rolePermissions.length === 0}>Create role</button>
+          {exactPreset && <p>{roleUsesOnlyOrganizationScope(exactPreset.permissions) ? "Organization-wide scope required. " : "Choose the smallest applicable scope. "}{presetState?.kind === "CONFLICT" ? "An existing role has this name but different permissions. Choose a different custom name or review the existing role." : "Preparing a role does not assign it to anyone."}</p>}
+          <button type="submit" className="primary-button" disabled={pendingOperation !== null || rolePermissions.length === 0 || presetState?.kind === "CONFLICT"}>{presetState?.kind === "REUSE" ? "Use existing role" : exactPreset ? "Prepare preset role" : "Create custom role"}</button>
         </form>
         <form className="template-form" aria-labelledby="assign-role-heading" onSubmit={event => {
           event.preventDefault();

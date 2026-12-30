@@ -219,7 +219,7 @@ it.each([
 ])("opens the exact authorized administration subsection ($destination, grant=$grant)",async ({grant,destination,expected})=>{
   findSession.mockResolvedValue({...session,user:{...session.user,roles:[{role:{permissions:[{permission:{key:"administration.manage"}}]}}]}});
   findEmployee.mockImplementation(async (sql:TemplateStringsArray)=>
-    sql.join("").includes("p.key IN ('administration.manage'")&&grant?[{key:"administration.manage"}]:[]);
+    sql.join("").includes("SELECT DISTINCT p.key")&&grant?[{key:"administration.manage"}]:[]);
   const markup=renderToStaticMarkup(await HomePage({searchParams:Promise.resolve({administration:destination})}));
   if(expected)expect(markup).toContain(`data-admin-initial="${expected}"`);
   else expect(markup).not.toContain("data-admin-initial");

@@ -112,23 +112,22 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
     AND u.status='ACTIVE' AND o.active=true AND ur."scopeType"='ORGANIZATION' AND ur."scopeId" IS NULL AND p.key='qa.read' LIMIT 1
   ` : [];
   const accreditationReadPermissions = ["audit.read", "accreditation.read", "requirement_evidence.read"];
-  const workspaceGrants = session.scope === "LABORATORY" &&
-    (permissionKeys.includes("procurement.read") || permissionKeys.includes("equipment.read") || permissionKeys.includes("training.read") || permissionKeys.includes("administration.manage") || permissionKeys.includes("lab_test.read") || permissionKeys.includes("management_review.read") || permissionKeys.includes("quality_event.read") ||
-      accreditationReadPermissions.some(permission => permissionKeys.includes(permission)))
-    ? await db.$queryRaw<{ key: string }[]>`
+  // Derive operational navigation from current organization-wide grants, intersected
+  // with licensed permissions. Document operations retain their supported scoped grants.
+  const workspaceGrants = session.scope === "LABORATORY" && permissionKeys.length > 0
+    ? (await db.$queryRaw<{ key: string }[]>`
       SELECT DISTINCT p.key FROM "UserRole" ur
       JOIN "RolePermission" rp ON rp."roleId" = ur."roleId"
       JOIN "Permission" p ON p.id = rp."permissionId"
       WHERE ur."userId" = ${session.userId}::uuid AND ur."organizationId" = ${session.organizationId}::uuid
         AND ur."scopeType" = 'ORGANIZATION' AND ur."scopeId" IS NULL
-        AND p.key IN ('administration.manage','lab_test.read', 'lab_test.manage', 'management_review.read', 'quality_event.read', 'audit.read', 'accreditation.read', 'requirement_evidence.read','procurement.read','equipment.read','training.read','inventory.read')
-    `
+    `).filter(grant => permissionKeys.includes(grant.key))
     : [];
   const canReadLabTests = laboratoryEntitled && workspaceGrants.some(grant => grant.key === "lab_test.read");
   const canManageLabTests = laboratoryEntitled && workspaceGrants.some(grant => grant.key === "lab_test.manage");
   const canReadManagementReviews = qualityEntitled && workspaceGrants.some(grant => grant.key === "management_review.read");
   const canReadAccreditation = qualityEntitled && workspaceGrants.some(grant => accreditationReadPermissions.includes(grant.key));
-  const visibility = workspaceVisibility(permissionKeys);
+  const visibility = workspaceVisibility(permissionKeys, workspaceGrants.map(grant => grant.key));
   const today = new Date().toISOString().slice(0, 10);
 
   const documentLaunchers = (

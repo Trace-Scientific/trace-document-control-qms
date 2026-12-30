@@ -27,8 +27,10 @@ export type WorkspaceVisibility = {
   reportingExport: boolean;
 };
 
-export function workspaceVisibility(permissionKeys: Iterable<string>): WorkspaceVisibility {
+export function workspaceVisibility(permissionKeys: Iterable<string>, organizationPermissionKeys?: Iterable<string>): WorkspaceVisibility {
   const permissions = new Set(permissionKeys);
+  const organizationPermissions = organizationPermissionKeys === undefined ? permissions : new Set(organizationPermissionKeys);
+  const hasOrganization = (key: string) => permissions.has(key) && organizationPermissions.has(key);
   const has = (key: string) => permissions.has(key);
   return {
     controlledSubmission: has("document.submit") && has("document.review.manage"),
@@ -37,26 +39,26 @@ export function workspaceVisibility(permissionKeys: Iterable<string>): Workspace
     acknowledgments: has("document.acknowledge"),
     acknowledgmentDistribution: has("document.distribute"),
     controlledCopies: has("document.distribute"),
-    membershipAdministration: has("administration.manage"),
+    membershipAdministration: hasOrganization("administration.manage"),
     folderManager: has("document.read"),
-    retentionAdministration: has("administration.manage"),
-    recordManagement: has("record.read"),
-    recordCreate: has("record.create"),
-    recordArchive: has("record.archive"),
-    recordExport: has("record.export"),
-    recordTypeAdministration: has("administration.manage"),
-    personnelManagement: has("personnel.read"),
-    personnelManage: has("personnel.manage"),
-    trainingManagement: has("training.read"),
-    trainingManage: has("training.manage"),
-    qualityEventManagement: has("quality_event.read"),
-    qualityEventManage: has("quality_event.manage"),
-    equipmentManagement: has("equipment.read"),
-    equipmentManage: has("equipment.manage"),
-    inventoryRead: has("inventory.read"),
-    inventoryManage: has("inventory.manage"),
-    reportingManagement: has("report.read"),
-    reportingManage: has("report.manage"),
-    reportingExport: has("report.export"),
+    retentionAdministration: hasOrganization("administration.manage"),
+    recordManagement: hasOrganization("record.read"),
+    recordCreate: hasOrganization("record.create"),
+    recordArchive: hasOrganization("record.archive"),
+    recordExport: hasOrganization("record.export"),
+    recordTypeAdministration: hasOrganization("administration.manage"),
+    personnelManagement: hasOrganization("personnel.read"),
+    personnelManage: hasOrganization("personnel.manage"),
+    trainingManagement: hasOrganization("training.read"),
+    trainingManage: hasOrganization("training.manage"),
+    qualityEventManagement: hasOrganization("quality_event.read"),
+    qualityEventManage: hasOrganization("quality_event.manage"),
+    equipmentManagement: hasOrganization("equipment.read"),
+    equipmentManage: hasOrganization("equipment.manage"),
+    inventoryRead: hasOrganization("inventory.read"),
+    inventoryManage: hasOrganization("inventory.manage"),
+    reportingManagement: hasOrganization("report.read"),
+    reportingManage: hasOrganization("report.manage"),
+    reportingExport: hasOrganization("report.export"),
   };
 }
