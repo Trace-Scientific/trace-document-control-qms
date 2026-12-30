@@ -89,7 +89,7 @@ function dateOnlyTime(value: string | null) {
   return Date.UTC(year, month - 1, day);
 }
 
-export function TrainingManagementWorkspace({ canManage, today }: { canManage: boolean; today: string }) {
+export function TrainingManagementWorkspace({ canManage, today, initialAssignmentId }: { canManage: boolean; today: string; initialAssignmentId?: string }) {
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [courses, setCourses] = useState<Course[]>([]);
   const [renewalPolicies, setRenewalPolicies] = useState<RenewalPolicy[]>([]);
@@ -132,6 +132,7 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
   const [coverageRevision, setCoverageRevision] = useState(0);
   const [competencyAttentionOnly, setCompetencyAttentionOnly] = useState(false);
   const [employeeAttentionOnly, setEmployeeAttentionOnly] = useState(false);
+  const [targetAssignmentId,setTargetAssignmentId]=useState(initialAssignmentId??"");
   const [assignmentEmployeeId, setAssignmentEmployeeId] = useState("");
   const [assignmentQuery, setAssignmentQuery] = useState("");
   const [assignmentStatus, setAssignmentStatus] = useState("ALL");
@@ -386,6 +387,7 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
     const courseLabel = course ? `${course.code} · ${course.title}` : assignment.courseId;
     return { assignment, status, employeeLabel, courseLabel };
   }).filter(({ assignment, status, employeeLabel, courseLabel }) => {
+    if (targetAssignmentId && assignment.id !== targetAssignmentId) return false;
     if (assignmentEmployeeId && assignment.employeeId !== assignmentEmployeeId) return false;
     if (assignmentStatus === "AWAITING_VERIFICATION") {
       if (assignment.status !== "ASSIGNED" || !passingIds.has(assignment.id)) return false;
@@ -771,6 +773,7 @@ export function TrainingManagementWorkspace({ canManage, today }: { canManage: b
       <div ref={assignmentListHeading} id="training-assignment-list" tabIndex={-1} className="section-heading"><div><h3>Training assignments</h3><p>Browse governed training assignments and their current lifecycle state.</p></div></div>
       {unscheduledCount > 0 && <p>{unscheduledCount} open assignment{unscheduledCount === 1 ? "" : "s"} without a due date.</p>}
       <div className="admin-form">
+        {targetAssignmentId&&<p>Showing the selected supervisor assignment. <button type="button" onClick={()=>setTargetAssignmentId("")}>Show all assignments</button></p>}
         {assignmentEmployeeId && <p>Filtered to {employeeById.get(assignmentEmployeeId)?.employeeNumber ?? assignmentEmployeeId} <button type="button" onClick={() => setAssignmentEmployeeId("")}>Clear employee filter</button></p>}
         <label>Search assignments<input type="search" value={assignmentQuery} onChange={(event) => setAssignmentQuery(event.target.value)} placeholder="Employee name, number, or course" /></label>
         <label>Assignment status<select value={assignmentStatus} onChange={(event) => setAssignmentStatus(event.target.value)}>

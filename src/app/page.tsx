@@ -41,7 +41,7 @@ import { canOpenClientBilling } from "@/lib/billing/client-authorization";
 
 export const dynamic = "force-dynamic";
 
-export default async function HomePage({ searchParams }: { searchParams: Promise<Partial<Record<"administration" | "qualityEvent" | "riskRecord" | "capaWork" | "managementReview" | "managementReviewInput" | "managementReviewAction" | "reviewFollowUps" | "audit" | "validationProject" | "ptEvent" | "operationalSource" | "sourceId" | "qualityWork" | "inspectionTarget" | "inventoryLot" | "periodicReviewTask" | "capaAction" | "accreditationProgram" | "accreditationRequirement", string | string[]>>> }) {
+export default async function HomePage({ searchParams }: { searchParams: Promise<Partial<Record<"administration" | "qualityEvent" | "riskRecord" | "capaWork" | "managementReview" | "managementReviewInput" | "managementReviewAction" | "reviewFollowUps" | "audit" | "validationProject" | "ptEvent" | "operationalSource" | "sourceId" | "qualityWork" | "inspectionTarget" | "inventoryLot" | "periodicReviewTask" | "supervisorTraining" | "supervisorPeriodicReview" | "capaAction" | "accreditationProgram" | "accreditationRequirement", string | string[]>>> }) {
   const token = (await cookies()).get("qms_session")?.value;
   if (!token) redirect("/login");
   const session = await db.session.findUnique({
@@ -174,6 +174,8 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   const canReadRisk = visibility.qualityEventManagement && workspaceGrants.some(grant=>grant.key==="quality_event.read");
   const linkedRisk = canReadRisk ? linkedId(destination.riskRecord) : undefined;
   const canOpenMyCapa = visibility.qualityEventManagement && workspaceGrants.some(grant => grant.key === "quality_event.read");
+  const supervisorTraining=visibility.trainingManagement&&visibility.trainingManage?linkedId(destination.supervisorTraining):undefined;
+  const supervisorPeriodicReview=workspaceGrants.some(g=>g.key==="document.review.manage")&&destination.supervisorPeriodicReview==="1";
   const linkedCapaAction=canOpenMyCapa&&linkedEvent?linkedId(destination.capaAction):undefined;
   const showMyCapa = canOpenMyCapa && !linkedEvent && destination.capaWork === "mine";
   const linkedReview = canReadManagementReviews ? linkedId(destination.managementReview) : undefined;
@@ -232,7 +234,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   const operationalWorkspaces = (
     <QmsModuleShell
       key={[initialSection, linkedEvent, linkedCapaAction, showMyCapa, linkedReview, linkedReviewInput, linkedReviewAction, showAssignedReviewActions,
-        linkedAudit, linkedRisk, linkedPt, linkedValidation,linkedOperational,linkedOperationalId,linkedProgram,linkedRequirement,linkedInventoryLot].join(":")}
+        linkedAudit, linkedRisk, linkedPt, linkedValidation,linkedOperational,linkedOperationalId,linkedProgram,linkedRequirement,linkedInventoryLot,supervisorTraining].join(":")}
       initialModule={initialModule} initialSection={initialSection}
       modules={[
         {
@@ -294,7 +296,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
               id: "training",
               label: "Training",
               description: "Courses, assignments, completions, and lifecycle evidence.",
-              content: visibility.trainingManagement ? <TrainingManagementWorkspace canManage={visibility.trainingManage} today={today} /> : null,
+              content: visibility.trainingManagement ? <TrainingManagementWorkspace canManage={visibility.trainingManage} today={today} initialAssignmentId={supervisorTraining}/> : null,
             },
             {
               id: "competency",
@@ -374,6 +376,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
         developmentPreview={developmentPreview}
         initialAdministration={initialAdministration}
         initialPeriodicReviewTask={initialPeriodicReviewTask}
+        initialOrganizationReviews={supervisorPeriodicReview}
         canOpenBilling={canOpenBilling}
         canOpenQa={qaGrants.length === 1}
         canReadManagementReviews={canReadManagementReviews}

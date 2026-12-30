@@ -1,6 +1,6 @@
 import { beforeEach,describe,expect,it,vi } from "vitest";
 import type { AuthorizationContext } from "@/lib/security/authorization";
-import { listMyWork } from "./my-work-store";
+import { listMyWork,listSupervisorWork } from "./my-work-store";
 const {query,entitlements,transaction}=vi.hoisted(()=>({query:vi.fn(),entitlements:vi.fn(),transaction:vi.fn()}));
 vi.mock("@/lib/db",()=>({db:{$transaction:transaction}}));
 vi.mock("@/lib/platform/customer-module-entitlements",()=>({readCustomerModuleEntitlements:entitlements}));
@@ -28,5 +28,43 @@ describe("personal work source isolation",()=>{
     expect(statement.text).not.toContain('"TrainingAssignment"');
     expect(statement.values).toContain("org");
     expect(statement.values).toContain("user");
+  });
+});
+
+
+describe("supervisor work projection",()=>{
+  const supervisor={...context,grants:["quality_event.read","quality_event.manage"].map(permission=>({permission,scopeType:"ORGANIZATION" as const,scopeId:null}))};
+  const result={sourceCounts:{CAPA:1},priorityCounts:{ATTENTION:1},total:1,matched:1,items:[]};
+  it("denies an unauthorized source, scope, personnel filter and revoked permissions before any query",async()=>{
+    await expect(listSupervisorWork(context,filter,now)).rejects.toThrow("Access denied");
+    await expect(listSupervisorWork(supervisor,{...filter,source:"TRAINING"},now)).rejects.toThrow("Access denied");
+    await expect(listSupervisorWork(supervisor,{...filter,employeeId:"other"},now)).rejects.toThrow("Access denied");
+    await expect(listSupervisorWork({...supervisor,userState:"SUSPENDED"},filter,now)).rejects.toThrow("Access denied");
+    await expect(listSupervisorWork({...supervisor,grants:supervisor.grants.slice(0,1)},filter,now)).rejects.toThrow("Access denied");
+    expect(transaction).not.toHaveBeenCalled();
+  });
+  it("runs only approved source tables and never joins a personnel directory without authority",async()=>{
+    query.mockResolvedValueOnce([result]);
+    const data=await listSupervisorWork(supervisor,filter,now);
+    expect(data.availableSources).toEqual(["CAPA"]);
+    expect(data.personnelFilters).toBe(false);
+    const statement=query.mock.calls[0][0];
+    expect(statement.text).toContain('"QualityCapaAction"');
+    expect(statement.text).not.toContain('"TrainingAssignment"');
+    expect(statement.text).not.toContain('"Employee"');
+    expect(statement.text).not.toContain('"TrainingEmployeeUserLink"');
+    expect(statement.values).toContain("org");
+    expect(statement.values).not.toContain("user");
+  });
+  it("applies personnel filters before classification and aggregation with the same current job",async()=>{
+    query.mockResolvedValueOnce([result]).mockResolvedValue([]);
+    const data=await listSupervisorWork({...supervisor,grants:[...supervisor.grants,{permission:"personnel.read",scopeType:"ORGANIZATION",scopeId:null}]},{...filter,employeeId:"employee",siteId:"site",departmentId:"department"},now);
+    expect(data.personnelFilters).toBe(true);
+    const statement=query.mock.calls[0][0];
+    expect(statement.text).toContain('FROM "EmployeeJobAssignment" j');
+    expect(statement.text).toContain('j."organizationId"');
+    expect(statement.text).toContain('FROM narrowed');
+    expect(statement.values).toEqual(expect.arrayContaining(["org","employee","site","department"]));
+    expect(query).toHaveBeenCalledTimes(4);
   });
 });

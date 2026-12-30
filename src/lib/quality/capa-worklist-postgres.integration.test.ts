@@ -1,4 +1,4 @@
-import { listMyWork } from "../workspace/my-work-store";
+import { listMyWork,listSupervisorWork } from "../workspace/my-work-store";
 import { myWorkSources, type MyWorkFilter } from "../workspace/my-work";
 import { listInspectionReadiness } from "../reporting/inspection-readiness-store";
 import { captureInspectionReadinessPacket,exportInspectionReadinessPacket,listInspectionReadinessPackets } from "../reporting/inspection-readiness-packet";
@@ -187,12 +187,46 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
       VALUES (${organizationId}::uuid,${waitAssignment.id}::uuid,${employee.id}::uuid,${waitCourse.id}::uuid,${publication.id}::uuid,${ownerId}::uuid,'[0]'::jsonb,1,1,100,80,true)`;
     expect((await listMyWork(learner,{...filter,priority:"WAITING"},now)).items).toMatchObject([{id:waitAssignment.id,stage:"Passed; awaiting manager verification",dueOn:"2026-12-20"}]);
 
+    const supervisor={...context,grants:["training.read","training.manage","document.read","document.review.manage","document.distribute","quality_event.read","quality_event.manage","management_review.read","management_review.manage","personnel.read"].map(permission=>({permission,scopeType:"ORGANIZATION" as const,scopeId:null}))};
+    const oversight=await listSupervisorWork(supervisor,filter,now);
+    expect(oversight.total).toBe(9);
+    expect(oversight.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({id:training.id,owner:"Synthetic Employee"}),
+      expect.objectContaining({title:"OTHER-OWNER",owner:"Other Owner"}),
+      expect.objectContaining({id:waitAssignment.id,priority:"WAITING"}),
+    ]));
+    expect(JSON.stringify(oversight)).not.toContain("FOREIGN");
+    expect((await listSupervisorWork(supervisor,{...filter,search:"Other Owner"},now)).matched).toBe(2);
+    expect((await listSupervisorWork(supervisor,{...filter,employeeId:employee.id},now)).total).toBe(7);
+    const site=await db.site.create({data:{organizationId,name:"Work site"}});
+    const department=await db.department.create({data:{organizationId,siteId:site.id,name:"Work department"}});
+    const otherSite=await db.site.create({data:{organizationId,name:"Different site"}});
+    const otherDepartment=await db.department.create({data:{organizationId,siteId:otherSite.id,name:"Different department"}});
+    const [job]=await db.$queryRaw<{id:string}[]>`INSERT INTO "JobDescription" ("organizationId",code,title) VALUES (${organizationId}::uuid,'WORK-JOB','Supervisor fixture') RETURNING id`;
+    await db.$executeRaw`INSERT INTO "EmployeeJobAssignment" ("organizationId","employeeId","jobDescriptionId","siteId","departmentId","assignedAt","createdByUserId") VALUES
+      (${organizationId}::uuid,${employee.id}::uuid,${job.id}::uuid,${site.id}::uuid,${department.id}::uuid,'2026-01-01',${ownerId}::uuid),
+      (${organizationId}::uuid,${employee.id}::uuid,${job.id}::uuid,${otherSite.id}::uuid,${otherDepartment.id}::uuid,'2026-01-01',${ownerId}::uuid)`;
+    const sitePage=await listSupervisorWork(supervisor,{...filter,siteId:site.id,departmentId:department.id},now);
+    expect(sitePage.total).toBe(7);
+    expect(sitePage.sourceCounts).toEqual({TRAINING:2,PERIODIC_REVIEW:1,ACKNOWLEDGMENT:1,CAPA:2,MANAGEMENT_REVIEW:1});
+    expect(sitePage.priorityCounts.WAITING).toBe(1);
+    expect((await listSupervisorWork(supervisor,{...filter,siteId:site.id,departmentId:otherDepartment.id},now)).total).toBe(0);
+    expect((await listSupervisorWork(supervisor,{...filter,employeeId:randomUUID()},now)).total).toBe(0);
+    for(const scopeType of ["SITE","DEPARTMENT"] as const){
+      await expect(listSupervisorWork({...supervisor,grants:supervisor.grants.map(g=>({...g,scopeType,scopeId:scopeType==="SITE"?site.id:department.id}))},filter,now)).rejects.toThrow("Access denied");
+    }
+    expect((await listMyWork(context,filter,now)).total).toBe(7);
+    expect((await listMyWork(context,filter,now)).items.every(item=>!("owner" in item))).toBe(true);
+
     // Pagination is across the complete authorized filtered register, not a client-side sample.
     await db.$executeRaw`INSERT INTO "QualityCapaAction" ("organizationId","eventId","actionType","description","ownerUserId","dueAt","createdByUserId")
       SELECT ${organizationId}::uuid,${event}::uuid,'CORRECTIVE','Page item '||n,${ownerId}::uuid,'2026-12-30',${otherUser.id}::uuid FROM generate_series(1,26) n`;
     const one=await listMyWork(context,{...filter,source:"CAPA"},now),two=await listMyWork(context,{...filter,source:"CAPA",page:2},now);
     expect([one.matched,one.items.length,two.items.length]).toEqual([28,25,3]);
     expect(new Set([...one.items,...two.items].map(r=>r.id)).size).toBe(28);
+    const supOne=await listSupervisorWork(supervisor,{...filter,source:"CAPA"},now),supTwo=await listSupervisorWork(supervisor,{...filter,source:"CAPA",page:2},now);
+    expect([supOne.matched,supOne.items.length,supTwo.items.length]).toEqual([29,25,4]);
+    expect(new Set([...supOne.items,...supTwo.items].map(r=>r.id)).size).toBe(29);
     await recordCheck(tenant,event,failed,"PASS");
     expect((await listMyWork(context,{...filter,priority:"ATTENTION"},now)).matched).toBe(0);
   },60000);

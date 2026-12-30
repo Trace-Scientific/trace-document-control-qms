@@ -1,0 +1,43 @@
+import { describe,expect,it } from "vitest";
+import type { AuthorizationContext, ScopeType } from "@/lib/security/authorization";
+import { allowedSupervisorSources,canFilterSupervisorPersonnel,supervisorWorkLink } from "./supervisor-work";
+import { myWorkSources, type MyWorkItem } from "./my-work";
+
+const keys=["training.read","training.manage","document.read","document.review.manage","document.distribute","quality_event.read","quality_event.manage","management_review.read","management_review.manage","personnel.read"];
+const context=(permissions=keys,scopeType:ScopeType="ORGANIZATION",scopeId:string|null=null):AuthorizationContext=>({
+  userId:"supervisor",organizationId:"lab",userState:"ACTIVE",
+  grants:permissions.map(permission=>({permission,scopeType,scopeId})),
+});
+describe("supervisor source oversight authority",()=>{
+  it("authorizes only paired organization read and management grants",()=>{
+    expect(allowedSupervisorSources(context())).toEqual([...myWorkSources]);
+    expect(allowedSupervisorSources(context(["quality_event.read"]))).toEqual([]);
+    expect(allowedSupervisorSources(context(["quality_event.manage"]))).toEqual([]);
+    expect(allowedSupervisorSources(context(["quality_event.manage","quality_event.read","training.read"]))).toEqual(["CAPA"]);
+    expect(allowedSupervisorSources(context(["document.read","document.distribute"]))).toEqual(["ACKNOWLEDGMENT"]);
+    expect(allowedSupervisorSources(context(["document.read","document.review.manage"]))).toEqual(["PERIODIC_REVIEW"]);
+  });
+  it.each(["SITE","DEPARTMENT"] as const)("fails closed for %s-only source grants, even if the owner has a job assignment there",scope=>{
+    expect(allowedSupervisorSources(context(keys,scope,"assigned-scope"))).toEqual([]);
+    expect(canFilterSupervisorPersonnel(context(keys,scope,"assigned-scope"))).toBe(false);
+  });
+  it("rejects malformed organization scope and all inactive accounts",()=>{
+    expect(allowedSupervisorSources(context(keys,"ORGANIZATION","not-null"))).toEqual([]);
+    for(const userState of ["SUSPENDED","INVITED","DEACTIVATED"] as const){
+      expect(allowedSupervisorSources({...context(),userState})).toEqual([]);
+      expect(canFilterSupervisorPersonnel({...context(),userState})).toBe(false);
+    }
+  });
+  it("requires independent personnel access",()=>{
+    expect(canFilterSupervisorPersonnel(context(["training.manage","training.read"]))).toBe(false);
+    expect(canFilterSupervisorPersonnel(context())).toBe(true);
+  });
+  it("never routes an overseer to a personal learner or signature workflow",()=>{
+    const item:MyWorkItem={source:"TRAINING",id:"assignment",parentId:"parent",reference:"ref",title:"title",stage:"stage",dueOn:null,priority:"UPCOMING"};
+    expect(supervisorWorkLink(item).href).toContain("supervisorTraining=assignment");
+    expect(supervisorWorkLink({...item,source:"PERIODIC_REVIEW"}).href).toContain("supervisorPeriodicReview=1");
+    expect(supervisorWorkLink({...item,source:"ACKNOWLEDGMENT"}).href).toContain("inspectionTarget=documents");
+    expect(supervisorWorkLink({...item,source:"CAPA"}).href).toContain("qualityEvent=parent&capaAction=assignment");
+    expect(supervisorWorkLink({...item,source:"MANAGEMENT_REVIEW"}).href).toContain("managementReview=parent&managementReviewAction=assignment");
+  });
+});

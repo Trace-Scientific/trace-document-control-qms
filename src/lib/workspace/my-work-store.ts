@@ -1,13 +1,15 @@
 import { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { readCustomerModuleEntitlements } from "@/lib/platform/customer-module-entitlements";
+import { allowedSupervisorSources, canFilterSupervisorPersonnel, type SupervisorWorkFilter, type SupervisorWorkItem, type SupervisorWorkPage, type SupervisorOption } from "./supervisor-work";
 import type { AuthorizationContext } from "@/lib/security/authorization";
 import { allowedMyWorkSources, myWorkPageSize, type MyWorkFilter, type MyWorkPage, type MyWorkSource, type MyWorkPriority, type MyWorkItem } from "./my-work";
 
 // Read-only projections of the existing personal queues. No evidence, course
 // contents, credentials, completion details, or reviewer/employee PII are returned.
-function projection(source: MyWorkSource, organizationId: string, userId: string, employeeId: string | null): Prisma.Sql {
+function projection(source: MyWorkSource, organizationId: string, personal: { userId: string; employeeId: string | null } | null): Prisma.Sql {
   const none = Prisma.sql`NULL::uuid`;
+  const only = (column: Prisma.Sql, id: string | null) => personal ? Prisma.sql`AND ${column}=${id}::uuid` : Prisma.empty;
   switch (source) {
     case "TRAINING": return Prisma.sql`
       SELECT 'TRAINING'::text AS source, a.id, ${none} AS "parentId", c.code AS reference, c.title,
@@ -16,42 +18,42 @@ function projection(source: MyWorkSource, organizationId: string, userId: string
           WHEN c.code IN ('DEMO-HIPAA','DEMO-BBP') THEN 'Practice available'
           ELSE 'Assigned; follow training plan' END AS stage,
         a."dueAt"::timestamp AT TIME ZONE 'UTC' AS deadline, true AS calendar_day,
-        pv.id IS NOT NULL AND passed.present AS waiting, false AS attention
+        pv.id IS NOT NULL AND passed.present AS waiting, false AS attention, ${none}, a."employeeId"
       FROM "TrainingAssignment" a
       JOIN "TrainingCourse" c ON c."organizationId"=a."organizationId" AND c.id=a."courseId"
       LEFT JOIN "TrainingCoursePublishedVersion" pv ON pv."organizationId"=a."organizationId" AND pv."courseId"=a."courseId" AND pv.id=a."publishedVersionId"
       CROSS JOIN LATERAL (SELECT EXISTS(SELECT 1 FROM "TrainingAssessmentAttempt" t
         WHERE t."organizationId"=a."organizationId" AND t."employeeId"=a."employeeId"
           AND t."assignmentId"=a.id AND t."courseId"=a."courseId" AND t."publishedVersionId"=a."publishedVersionId" AND t.passed) AS present) passed
-      WHERE a."organizationId"=${organizationId}::uuid AND a."employeeId"=${employeeId}::uuid AND a.status='ASSIGNED'`;
+      WHERE a."organizationId"=${organizationId}::uuid ${only(Prisma.sql`a."employeeId"`,personal?.employeeId??null)} AND a.status='ASSIGNED'`;
     case "PERIODIC_REVIEW": return Prisma.sql`
       SELECT 'PERIODIC_REVIEW', t.id, ${none}, d."documentNumber"||' · v'||v."revisionLabel", d.title,
-        'Pending periodic review', t."dueAt", true, false, false
+        'Pending periodic review', t."dueAt", true, false, false, t."assignedToUserId", ${none}
       FROM "DocumentReviewTask" t JOIN "Document" d ON d."organizationId"=t."organizationId" AND d.id=t."documentId"
       JOIN "DocumentVersion" v ON v."organizationId"=t."organizationId" AND v.id=t."documentVersionId"
-      WHERE t."organizationId"=${organizationId}::uuid AND t."assignedToUserId"=${userId}::uuid
+      WHERE t."organizationId"=${organizationId}::uuid ${only(Prisma.sql`t."assignedToUserId"`,personal?.userId??null)}
         AND t.status='PENDING' AND v.status='EFFECTIVE' AND d."currentVersionId"=t."documentVersionId"`;
     case "ACKNOWLEDGMENT": return Prisma.sql`
       SELECT 'ACKNOWLEDGMENT', a.id, ${none}, d."documentNumber"||' · v'||v."revisionLabel", d.title,
-        'Read and acknowledge', a."dueAt", false, false, false
+        'Read and acknowledge', a."dueAt", false, false, false, a."assignedToUserId", ${none}
       FROM "AcknowledgmentAssignment" a JOIN "Document" d ON d."organizationId"=a."organizationId" AND d.id=a."documentId"
       JOIN "DocumentVersion" v ON v."organizationId"=a."organizationId" AND v.id=a."documentVersionId"
-      WHERE a."organizationId"=${organizationId}::uuid AND a."assignedToUserId"=${userId}::uuid AND a.status='ASSIGNED' AND v.status='EFFECTIVE'`;
+      WHERE a."organizationId"=${organizationId}::uuid ${only(Prisma.sql`a."assignedToUserId"`,personal?.userId??null)} AND a.status='ASSIGNED' AND v.status='EFFECTIVE'`;
     case "CAPA": return Prisma.sql`
       SELECT 'CAPA', a.id, q.id, q."eventNumber", left(a.description,240),
         CASE WHEN a.status='OPEN' THEN 'Open action' WHEN checks.failed THEN 'Failed effectiveness check' ELSE 'Awaiting passing effectiveness check' END,
         CASE WHEN a.status='OPEN' THEN a."dueAt"::timestamp AT TIME ZONE 'UTC' ELSE NULL::timestamptz END,
-        true, false, a.status='COMPLETED'
+        true, false, a.status='COMPLETED', a."ownerUserId", ${none}
       FROM "QualityCapaAction" a JOIN "QualityEvent" q ON q."organizationId"=a."organizationId" AND q.id=a."eventId"
       LEFT JOIN LATERAL (SELECT bool_or(c.result='PASS') AS passed,bool_or(c.result='FAIL') AS failed
         FROM "QualityEffectivenessCheck" c WHERE c."organizationId"=a."organizationId" AND c."eventId"=a."eventId" AND c."capaActionId"=a.id AND a.status='COMPLETED') checks ON true
-      WHERE a."organizationId"=${organizationId}::uuid AND a."ownerUserId"=${userId}::uuid AND q.status<>'CLOSED'
+      WHERE a."organizationId"=${organizationId}::uuid ${only(Prisma.sql`a."ownerUserId"`,personal?.userId??null)} AND q.status<>'CLOSED'
         AND (a.status='OPEN' OR checks.passed IS NOT TRUE)`;
     case "MANAGEMENT_REVIEW": return Prisma.sql`
       SELECT 'MANAGEMENT_REVIEW', a.id, r.id, r."reviewNumber", left(a.description,240),
-        CASE WHEN a.status='IN_PROGRESS' THEN 'In progress' ELSE 'Open follow-up' END, a."dueAt", false, false, false
+        CASE WHEN a.status='IN_PROGRESS' THEN 'In progress' ELSE 'Open follow-up' END, a."dueAt", false, false, false, a."ownerUserId", ${none}
       FROM "ManagementReviewAction" a JOIN "ManagementReview" r ON r."organizationId"=a."organizationId" AND r.id=a."managementReviewId"
-      WHERE a."organizationId"=${organizationId}::uuid AND a."ownerUserId"=${userId}::uuid AND a.status IN ('OPEN','IN_PROGRESS')`;
+      WHERE a."organizationId"=${organizationId}::uuid ${only(Prisma.sql`a."ownerUserId"`,personal?.userId??null)} AND a.status IN ('OPEN','IN_PROGRESS')`;
   }
 }
 
@@ -76,13 +78,48 @@ export async function listMyWork(context: AuthorizationContext, filter: MyWorkFi
     if (!availableSources.length) return { observedAt, availableSources, sourceCounts:{}, priorityCounts:{}, total:0, matched:0,page:filter.page,pageSize:myWorkPageSize,items:[] };
     // Query only permitted source tables. A single repeatable-read observation
     // returns exact global category/priority counts and a bounded filtered page.
-    const parts=availableSources.map(source=>projection(source,organizationId,userId,employeeId));
+    const result=await readWork(tx,organizationId,availableSources,filter,now,{userId,employeeId});
+    return { ...result,observedAt,availableSources,page:filter.page,pageSize:myWorkPageSize };
+  },{isolationLevel:Prisma.TransactionIsolationLevel.RepeatableRead});
+}
+
+async function readWork<T extends MyWorkItem=MyWorkItem>(
+  tx: Prisma.TransactionClient, organizationId: string, availableSources: MyWorkSource[], filter: SupervisorWorkFilter,
+  now: Date, personal: {userId:string;employeeId:string|null}|null, personnelFilters = false
+) {
+  const parts=availableSources.map(source=>projection(source,organizationId,personal));
+  // A verified training-employee identity link is used for nontraining owner
+  // filtering. No email matching, no legacy link inference, no duplicate rows.
+  const ownerEmployee=personnelFilters ? Prisma.sql`COALESCE(w.employee_id,l."employeeId")` : Prisma.sql`w.employee_id`;
+  const joins=personal?Prisma.empty:Prisma.sql`
+    LEFT JOIN "User" u ON u."organizationId"=${organizationId}::uuid AND u.id=w.owner_user_id
+    ${personnelFilters?Prisma.sql`LEFT JOIN "TrainingEmployeeUserLink" l ON l."organizationId"=${organizationId}::uuid AND l."userId"=w.owner_user_id`:Prisma.empty}
+    ${personnelFilters?Prisma.sql`LEFT JOIN "Employee" e ON e."organizationId"=${organizationId}::uuid AND e.id=${ownerEmployee}`:Prisma.empty}
+  `;
+  const owner=personal?Prisma.sql`NULL::text`:Prisma.sql`CASE WHEN w.source='TRAINING'
+    THEN ${personnelFilters?Prisma.sql`COALESCE(NULLIF(trim(concat_ws(' ',e."firstName",e."lastName")),''),'Unavailable employee')`:Prisma.sql`'Employee assignment'`}
+    ELSE COALESCE(NULLIF(trim(concat_ws(' ',u."firstName",u."lastName")),''),'Unassigned or unavailable') END`;
+  // Site and department must match the same current job assignment. Filters
+  // narrow all categories before counts, and never expand grant authority.
+  const narrowed=personnelFilters?Prisma.sql`
+    WHERE (${filter.employeeId??null}::uuid IS NULL OR ${ownerEmployee}=${filter.employeeId??null}::uuid)
+      AND ((${filter.siteId??null}::uuid IS NULL AND ${filter.departmentId??null}::uuid IS NULL) OR EXISTS (
+        SELECT 1 FROM "EmployeeJobAssignment" j
+        WHERE j."organizationId"=${organizationId}::uuid AND j."employeeId"=${ownerEmployee}
+        AND j."assignedAt" <= (${now}::timestamptz AT TIME ZONE 'UTC')::date
+        AND (j."endedAt" IS NULL OR j."endedAt" >= (${now}::timestamptz AT TIME ZONE 'UTC')::date)
+        AND (${filter.siteId??null}::uuid IS NULL OR j."siteId"=${filter.siteId??null}::uuid)
+        AND (${filter.departmentId??null}::uuid IS NULL OR j."departmentId"=${filter.departmentId??null}::uuid)
+      ))
+  `:Prisma.empty;
     const [result] = await tx.$queryRaw<{
       sourceCounts: Partial<Record<MyWorkSource,number>>; priorityCounts: Partial<Record<MyWorkPriority,number>>;
-      total:number; matched:number; items:MyWorkItem[];
+      total:number; matched:number; items:T[];
     }[]>(Prisma.sql`
-      WITH work(source,id,"parentId",reference,title,stage,deadline,calendar_day,waiting,attention) AS (
+      WITH work(source,id,"parentId",reference,title,stage,deadline,calendar_day,waiting,attention,owner_user_id,employee_id) AS (
         ${Prisma.join(parts," UNION ALL ")}
+      ), narrowed AS (
+        SELECT w.*, ${owner} AS owner FROM work w ${joins} ${narrowed}
       ), classified AS (
         SELECT *, CASE WHEN waiting THEN 'WAITING'
           WHEN calendar_day AND (deadline AT TIME ZONE 'UTC')::date < (${now}::timestamptz AT TIME ZONE 'UTC')::date THEN 'OVERDUE'
@@ -91,14 +128,14 @@ export async function listMyWork(context: AuthorizationContext, filter: MyWorkFi
           WHEN calendar_day AND (deadline AT TIME ZONE 'UTC')::date = (${now}::timestamptz AT TIME ZONE 'UTC')::date THEN 'DUE_SOON'
           WHEN NOT calendar_day AND deadline <= ${now}::timestamptz + interval '24 hours' THEN 'DUE_SOON'
           ELSE 'UPCOMING' END AS priority
-        FROM work
+        FROM narrowed
       ), filtered AS (
         SELECT *, CASE priority WHEN 'OVERDUE' THEN 0 WHEN 'ATTENTION' THEN 1 WHEN 'DUE_SOON' THEN 2 WHEN 'UPCOMING' THEN 3 ELSE 4 END AS rank
         FROM classified WHERE (${filter.source}='ALL' OR source=${filter.source})
           AND (${filter.priority}='ALL' OR priority=${filter.priority})
-          AND strpos(lower(concat_ws(' ', reference,title,stage)),lower(${filter.search}))>0
+          AND strpos(lower(concat_ws(' ', reference,title,stage,owner)),lower(${filter.search}))>0
       ), page_rows AS (
-        SELECT source,id,"parentId",reference,title,stage,to_char(deadline AT TIME ZONE 'UTC','YYYY-MM-DD') AS "dueOn",priority,rank,deadline
+        SELECT source,id,"parentId",reference,title,stage,to_char(deadline AT TIME ZONE 'UTC','YYYY-MM-DD') AS "dueOn",priority,rank,deadline${personal?Prisma.empty:Prisma.sql`,owner`}
         FROM filtered ORDER BY rank,deadline NULLS LAST,source,id LIMIT ${myWorkPageSize} OFFSET ${(filter.page-1)*myWorkPageSize}
       )
       SELECT (SELECT count(*)::int FROM classified) AS total,(SELECT count(*)::int FROM filtered) AS matched,
@@ -106,6 +143,31 @@ export async function listMyWork(context: AuthorizationContext, filter: MyWorkFi
         COALESCE((SELECT jsonb_object_agg(priority,n) FROM (SELECT priority,count(*)::int AS n FROM classified GROUP BY priority) p),'{}'::jsonb) AS "priorityCounts",
         COALESCE((SELECT jsonb_agg(to_jsonb(page_rows)-'rank'-'deadline' ORDER BY rank,deadline NULLS LAST,source,id) FROM page_rows),'[]'::jsonb) AS items
     `);
-    return { ...result,observedAt,availableSources,page:filter.page,pageSize:myWorkPageSize };
+    return result;
+}
+
+const optionLimit=500;
+async function readSupervisorOptions(tx:Prisma.TransactionClient, organizationId:string):Promise<SupervisorWorkPage["options"]>{
+  const [employees,sites,departments]=await Promise.all([
+    tx.$queryRaw<SupervisorOption[]>`SELECT id,concat_ws(' · ', "employeeNumber",trim(concat_ws(' ', "firstName","lastName"))) label
+      FROM "Employee" WHERE "organizationId"=${organizationId}::uuid ORDER BY "lastName","firstName",id LIMIT ${optionLimit+1}`,
+    tx.$queryRaw<SupervisorOption[]>`SELECT id,name label FROM "Site" WHERE "organizationId"=${organizationId}::uuid ORDER BY name,id LIMIT ${optionLimit+1}`,
+    tx.$queryRaw<SupervisorOption[]>`SELECT d.id,concat_ws(' · ',s.name,d.name) label FROM "Department" d LEFT JOIN "Site" s ON s."organizationId"=d."organizationId" AND s.id=d."siteId" WHERE d."organizationId"=${organizationId}::uuid ORDER BY d.name,d.id LIMIT ${optionLimit+1}`,
+  ]);
+  return {employees:employees.slice(0,optionLimit),sites:sites.slice(0,optionLimit),departments:departments.slice(0,optionLimit),truncated:[employees,sites,departments].some(rows=>rows.length>optionLimit)};
+}
+
+/** Read-only organization oversight. Personal work never accepts employee IDs.
+ * No site/department-only grant is inherited from job assignment metadata. */
+export async function listSupervisorWork(context:AuthorizationContext,filter:SupervisorWorkFilter,now=new Date()):Promise<SupervisorWorkPage>{
+  const availableSources=allowedSupervisorSources(context);
+  const personnelFilters=canFilterSupervisorPersonnel(context);
+  if(!availableSources.length || (filter.source!=="ALL"&&!availableSources.includes(filter.source))
+    || (!personnelFilters&&(filter.employeeId||filter.siteId||filter.departmentId)))throw new Error("Access denied");
+  const {organizationId}=context;
+  return db.$transaction(async tx=>{
+    const result=await readWork<SupervisorWorkItem>(tx,organizationId,availableSources,filter,now,null,personnelFilters);
+    const options=personnelFilters?await readSupervisorOptions(tx,organizationId):{employees:[],sites:[],departments:[],truncated:false};
+    return {...result,observedAt:now.toISOString(),availableSources,page:filter.page,pageSize:myWorkPageSize,personnelFilters,options};
   },{isolationLevel:Prisma.TransactionIsolationLevel.RepeatableRead});
 }

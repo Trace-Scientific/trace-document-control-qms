@@ -1,3 +1,4 @@
+import { allowedSupervisorSources } from "@/lib/workspace/supervisor-work";
 import { cookies } from "next/headers";
 import Link from "next/link";
 import { redirect } from "next/navigation";
@@ -12,7 +13,7 @@ export default async function MyWorkPage(){
     throw error;
   });
   return <main className="module-section-stack my-work-page">
-    <nav aria-label="Workspace navigation" className="module-action-row"><Link href="/">Back to workspace</Link><Link href="/help?context=review-queue">Help Center</Link></nav>
+    <nav aria-label="Workspace navigation" className="module-action-row"><Link href="/">Back to workspace</Link>{allowedSupervisorSources(context).length>0&&<Link href="/supervisor-work">Supervisor work</Link>}<Link href="/help?context=review-queue">Help Center</Link></nav>
     <MyWorkCenter organizationId={context.organizationId}/>
   </main>;
 }
