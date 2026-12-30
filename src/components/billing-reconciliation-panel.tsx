@@ -3,15 +3,20 @@
 import { useEffect, useState } from "react";
 import type { BillingReconciliation } from "@/lib/billing/client-reconciliation";
 import { formatReceivablesAmount } from "@/lib/platform/receivables-aging";
+import { billingStatementPageCount,recoverStatementPage } from "./client-billing-format";
 import type { StatementPeriodScope } from "./client-statement-panel";
 
 const amount = formatReceivablesAmount;
+const exceptionPageSize=100;
+const exceptionCount=(data:BillingReconciliation)=>data.currencies.reduce((total,row)=>total+BigInt(row.exceptionCount),0n);
+export const recoverReconciliationPage=(data:BillingReconciliation)=>recoverStatementPage(data.page,exceptionCount(data).toString(),exceptionPageSize,data.exceptions.length);
 type OpenInvoice = (id: string, number: string, origin: HTMLButtonElement) => void;
 
 export function BillingReconciliationReport({ data, busy, onPage, onOpenInvoice }: {
   data: BillingReconciliation; busy: boolean; onPage: (page: number) => void; onOpenInvoice?: OpenInvoice;
 }) {
-  const differences = data.currencies.reduce((total, row) => total + BigInt(row.exceptionCount), 0n);
+  const differences = exceptionCount(data);
+  const pageCount=billingStatementPageCount(differences.toString(),exceptionPageSize);
   return <>
     <p>Observed <time dateTime={data.observedAt}>{data.observedAt.replace("T", " ").replace(/\.\d{3}Z$/, " UTC")}</time>. Internal commercial ledger comparison only; it does not confirm bank or processor settlement.</p>
     {data.currencies.length === 0 ? <p>No issued or previously issued invoices match this currency.</p> : <>
@@ -48,7 +53,7 @@ export function BillingReconciliationReport({ data, busy, onPage, onOpenInvoice 
       </table></div>}
       {(data.page > 1 || data.hasMore) && <nav aria-label="Reconciliation exception pages">
         <button type="button" disabled={busy || data.page === 1} onClick={() => onPage(data.page-1)}>Previous</button>
-        <span>Page {data.page}</span>
+        <span>Page {data.page} of {pageCount}</span>
         <button type="button" disabled={busy || !data.hasMore || data.page >= 100} onClick={() => onPage(data.page+1)}>Next</button>
       </nav>}
       {data.hasMore && data.page === 100 && <p>Select one currency or contact billing support to narrow the discrepancies.</p>}
@@ -61,6 +66,10 @@ export function BillingReconciliationPanel({ period, customerAccountId, onOpenIn
 }) {
   const endpoint = customerAccountId ? "/api/platform/customers/"+encodeURIComponent(customerAccountId)+"/billing-reconciliation" : "/api/billing/reconciliation";
   const query = new URLSearchParams({ start: period.start, end: period.end, ...(period.currency ? {currency: period.currency} : {}) }).toString();
+  return <ReconciliationScope key={endpoint+"?"+query} endpoint={endpoint} query={query} period={period} onOpenInvoice={onOpenInvoice} revision={revision}/>;
+}
+
+function ReconciliationScope({endpoint,query,period,onOpenInvoice,revision}:{endpoint:string;query:string;period:StatementPeriodScope;onOpenInvoice?:OpenInvoice;revision:string}) {
   const [page,setPage] = useState(1), [refresh,setRefresh] = useState(0);
   const key = endpoint+"?"+query+"&page="+page+"#"+refresh+"#"+revision;
   const [result,setResult] = useState<{key:string;data?:BillingReconciliation;error?:string}>({key:""});
@@ -70,7 +79,12 @@ export function BillingReconciliationPanel({ period, customerAccountId, onOpenIn
       .then(async response => {
         if (!response.ok) throw new Error(response.status===403?"Billing access denied.":response.status===401?"Sign in to continue.":"Unable to load reconciliation.");
         return (await response.json()).data as BillingReconciliation;
-      }).then(data => { if (!controller.signal.aborted) setResult({key,data}); })
+      }).then(data => {
+        if (controller.signal.aborted) return;
+        const recovered=recoverReconciliationPage(data);
+        if (recovered!==page) { setPage(recovered); return; }
+        setResult({key,data});
+      })
       .catch(error => { if (!controller.signal.aborted) setResult({key,error:error.message}); });
     return () => controller.abort();
   }, [endpoint,query,page,key]);

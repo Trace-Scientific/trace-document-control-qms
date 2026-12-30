@@ -81,6 +81,7 @@ export function usePersonnelEvidenceWorkspace<RecordType>(
         setRefreshRequired(true);
         setNotice(`${success} The records could not be refreshed. Reload the page to see the saved change.`);
       }
+      return true;
     } finally {
       submitting.current = false;
       setPending("");

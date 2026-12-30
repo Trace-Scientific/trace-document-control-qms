@@ -3,7 +3,7 @@ import { evaluateAuthorization,requireAuthorization,type AuthorizationContext } 
 
 // Each category requires its own organization-level source grants in addition
 // to reporting access. Do not infer inspection readiness from role names.
-export const readinessSources=["DOCUMENTS","TRAINING","COMPETENCY","QUALITY_CAPA","RISK","QA","MANAGEMENT_REVIEW","AUDITS","ACCREDITATION","PT","VALIDATION","EQUIPMENT","INVENTORY_QUALITY","SUPPLIERS"] as const;
+export const readinessSources=["DOCUMENTS","TRAINING","COMPETENCY","QUALITY_CAPA","RISK","QA","MANAGEMENT_REVIEW","AUDITS","ACCREDITATION","PT","VALIDATION","EQUIPMENT","INVENTORY_QUALITY","SUPPLIERS","PERSONNEL"] as const;
 export type ReadinessSource=typeof readinessSources[number];
 export const readinessSourceInfo:Record<ReadinessSource,{label:string;permissions:string[];workspace:string;description:string}>={
   DOCUMENTS:{label:"Document control",permissions:["document.read","document.review.manage"],workspace:"governed-reporting",description:"Pending periodic reviews of current effective versions."},
@@ -19,6 +19,7 @@ export const readinessSourceInfo:Record<ReadinessSource,{label:string;permission
   VALIDATION:{label:"Validation",permissions:["lab_test.read"],workspace:"validation",description:"In-progress validation projects with missing or failed acceptance criteria."},
   EQUIPMENT:{label:"Equipment",permissions:["equipment.read"],workspace:"equipment",description:"Uncleared compliance holds and missing or overdue required active equipment schedules."},
   INVENTORY_QUALITY:{label:"Inventory & recalls",permissions:["inventory.read","quality_event.read"],workspace:"inventory",description:"Quarantined lots and open recall impact reviews."},
+  PERSONNEL:{label:"Personnel renewal",permissions:["personnel.read"],workspace:"personnel",description:"Active employees’ recorded, unsuperseded credentials and qualifications expiring within 30 UTC calendar days or already expired. Not a qualification determination."},
   SUPPLIERS:{label:"Supplier qualification",permissions:["procurement.read"],workspace:"suppliers",description:"Active suppliers without a current qualified, in-date decision."},
 };
 
@@ -73,6 +74,7 @@ export function readinessItemUrl(source:ReadinessSource,item:ReadinessItem){
     case "QA":return "/qa?"+new URLSearchParams({planId:parent,section:"indicators",indicatorId:item.secondaryId??"",measurementId:item.id});
     case "COMPETENCY":return home({inspectionTarget:"competency",competencyAssessment:item.id});
     case "EQUIPMENT":return home({inspectionTarget:"equipment",equipmentRecord:parent,...(item.issue==="Uncleared equipment compliance hold"?{equipmentHold:item.id}:{})});
+    case "PERSONNEL":return item.issue.endsWith("credential")?home({inspectionTarget:"personnel-credentials",personnelCredential:item.id}):home({inspectionTarget:"personnel-qualifications",personnelQualification:item.id});
     case "SUPPLIERS":return home({inspectionTarget:"suppliers",supplierRecord:item.id});
     case "INVENTORY_QUALITY":return item.issue==="Open recall impact"?home({operationalSource:"MATERIAL_RECALL_IMPACT",sourceId:item.id}):home({inspectionTarget:"inventory",inventoryLot:item.id});
   }

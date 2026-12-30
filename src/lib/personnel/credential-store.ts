@@ -25,16 +25,35 @@ export class PrismaPersonnelCredentialStore implements PersonnelCredentialStore 
     issuedAt: Date | null;
     expiresAt: Date | null;
     fileId: string | null;
+    renewsId: string | null;
     actorUserId: string;
   }): Promise<EmployeeCredentialRecord> {
     return db.$transaction(async (tx) => {
       const employees = await tx.$queryRaw<Array<{ id: string; status: string }>>(Prisma.sql`
         SELECT "id", "status"::text AS "status" FROM "Employee"
         WHERE "organizationId" = ${input.organizationId}::uuid AND "id" = ${input.employeeId}::uuid
+        FOR UPDATE
       `);
       const employee = employees[0];
       if (!employee) throw new Error("Access denied");
       if (employee.status === "TERMINATED") throw new PersonnelEligibilityError("Credentials cannot be added to a terminated employee");
+
+      if (input.renewsId) {
+        const [prior] = await tx.$queryRaw<Array<EmployeeCredentialRecord & { alreadyRenewed: boolean; today: Date }>>(Prisma.sql`
+          SELECT p.*, (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date AS today,
+            EXISTS(SELECT 1 FROM "EmployeeCredential" n WHERE n."organizationId"=p."organizationId" AND n."renewsId"=p.id) AS "alreadyRenewed"
+          FROM "EmployeeCredential" p WHERE p."organizationId"=${input.organizationId}::uuid
+            AND p."employeeId"=${input.employeeId}::uuid AND p.id=${input.renewsId}::uuid
+        `);
+        if (!prior) throw new Error("Access denied");
+        if (prior.alreadyRenewed) throw new PersonnelValidationError("This record already has a renewal. Refresh the register and select its latest linked entry.");
+        if (input.credentialType !== prior.credentialType || input.issuingAuthority !== prior.issuingAuthority)
+          throw new PersonnelValidationError("Renewals must retain the original evidence type and scope. Record a separate entry for different evidence.");
+        if (!prior.expiresAt || !input.expiresAt || input.expiresAt <= prior.expiresAt)
+          throw new PersonnelValidationError("Renewal expiration must extend the prior recorded expiration.");
+        if (!input.issuedAt || input.issuedAt > prior.today || (prior.issuedAt && input.issuedAt <= prior.issuedAt))
+          throw new PersonnelValidationError("Renewal effective date must follow the prior effective date and cannot be in the future.");
+      }
 
       if (input.fileId) {
         const file = await tx.fileObject.findFirst({
@@ -64,10 +83,10 @@ export class PrismaPersonnelCredentialStore implements PersonnelCredentialStore 
       const rows = await tx.$queryRaw<EmployeeCredentialRecord[]>(Prisma.sql`
         INSERT INTO "EmployeeCredential" (
           "organizationId", "employeeId", "credentialType", "credentialNumber", "issuingAuthority",
-          "issuedAt", "expiresAt", "fileId", "createdByUserId"
+          "issuedAt", "expiresAt", "fileId", "renewsId", "createdByUserId"
         ) VALUES (
           ${input.organizationId}::uuid, ${input.employeeId}::uuid, ${input.credentialType}, ${input.credentialNumber},
-          ${input.issuingAuthority}, ${input.issuedAt}, ${input.expiresAt}, ${input.fileId}::uuid, ${input.actorUserId}::uuid
+          ${input.issuingAuthority}, ${input.issuedAt}, ${input.expiresAt}, ${input.fileId}::uuid, ${input.renewsId}::uuid, ${input.actorUserId}::uuid
         ) RETURNING *
       `);
       const credential = rows[0];
@@ -87,6 +106,7 @@ export class PrismaPersonnelCredentialStore implements PersonnelCredentialStore 
           issuedAt: credential.issuedAt?.toISOString() ?? null,
           expiresAt: credential.expiresAt?.toISOString() ?? null,
           fileId: credential.fileId,
+          renewsId: credential.renewsId,
         },
       }});
       return credential;

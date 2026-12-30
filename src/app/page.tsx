@@ -41,7 +41,7 @@ import { canOpenClientBilling } from "@/lib/billing/client-authorization";
 
 export const dynamic = "force-dynamic";
 
-export default async function HomePage({ searchParams }: { searchParams: Promise<Partial<Record<"administration" | "qualityEvent" | "riskRecord" | "capaWork" | "managementReview" | "managementReviewInput" | "managementReviewAction" | "reviewFollowUps" | "audit" | "validationProject" | "ptEvent" | "operationalSource" | "sourceId" | "qualityWork" | "inspectionTarget" | "inventoryLot" | "periodicReviewTask" | "supervisorTraining" | "supervisorPeriodicReview" | "supervisorAcknowledgment" | "capaAction" | "accreditationProgram" | "accreditationRequirement" | "trainingAssignment" | "competencyAssessment" | "equipmentRecord" | "equipmentHold" | "supplierRecord" | "auditFinding", string | string[]>>> }) {
+export default async function HomePage({ searchParams }: { searchParams: Promise<Partial<Record<"administration" | "qualityEvent" | "riskRecord" | "capaWork" | "managementReview" | "managementReviewInput" | "managementReviewAction" | "reviewFollowUps" | "audit" | "validationProject" | "ptEvent" | "operationalSource" | "sourceId" | "qualityWork" | "inspectionTarget" | "inventoryLot" | "periodicReviewTask" | "supervisorTraining" | "supervisorPeriodicReview" | "supervisorAcknowledgment" | "capaAction" | "accreditationProgram" | "accreditationRequirement" | "trainingAssignment" | "competencyAssessment" | "equipmentRecord" | "equipmentHold" | "supplierRecord" | "auditFinding" | "personnelCredential" | "personnelQualification", string | string[]>>> }) {
   const token = (await cookies()).get("qms_session")?.value;
   if (!token) redirect("/login");
   const session = await db.session.findUnique({
@@ -179,6 +179,8 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   const supervisorPeriodicReview=canOpenSupervisorReview?linkedId(destination.supervisorPeriodicReview):undefined;
   const supervisorAcknowledgment=workspaceGrants.some(g=>g.key==="document.read")&&workspaceGrants.some(g=>g.key==="document.distribute")
     ?linkedId(destination.supervisorAcknowledgment):undefined;
+  const linkedPersonnelCredential=visibility.personnelManagement?linkedId(destination.personnelCredential):undefined;
+  const linkedPersonnelQualification=visibility.personnelManagement?linkedId(destination.personnelQualification):undefined;
   const linkedTrainingAssignment=visibility.trainingManagement?linkedId(destination.trainingAssignment):undefined;
   const linkedCompetencyAssessment=visibility.trainingManagement&&competencyEntitled?linkedId(destination.competencyAssessment):undefined;
   const linkedEquipment=visibility.equipmentManagement?linkedId(destination.equipmentRecord):undefined;
@@ -222,6 +224,8 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   // Inspection links may only select an existing visible workspace. Exact
   // record IDs are resolved through each tenant-scoped source API.
   const inspectionTargets={
+    "personnel-credentials":{module:"personnel",section:"credentials",allowed:visibility.personnelManagement},
+    "personnel-qualifications":{module:"personnel",section:"qualifications",allowed:visibility.personnelManagement},
     documents:{module:"documents",section:"tools",allowed:!!documentLaunchers},
     training:{module:"training",section:"training",allowed:visibility.trainingManagement},
     competency:{module:"training",section:"competency",allowed:competencyEntitled&&visibility.trainingManagement},
@@ -243,7 +247,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   const operationalWorkspaces = (
     <QmsModuleShell
       key={[initialSection, linkedEvent, linkedCapaAction, showMyCapa, linkedReview, linkedReviewInput, linkedReviewAction, showAssignedReviewActions,
-        linkedAudit, linkedFinding, linkedRisk, linkedPt, linkedValidation,linkedOperational,linkedOperationalId,linkedProgram,linkedRequirement,linkedInventoryLot,supervisorTraining,linkedTrainingAssignment,linkedCompetencyAssessment,linkedEquipment,linkedEquipmentHold,linkedSupplier].join(":")}
+        linkedAudit, linkedFinding, linkedRisk, linkedPt, linkedValidation,linkedOperational,linkedOperationalId,linkedProgram,linkedRequirement,linkedInventoryLot,supervisorTraining,linkedTrainingAssignment,linkedCompetencyAssessment,linkedEquipment,linkedEquipmentHold,linkedSupplier,linkedPersonnelCredential,linkedPersonnelQualification].join(":")}
       initialModule={initialModule} initialSection={initialSection}
       modules={[
         {
@@ -286,13 +290,13 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
               id: "credentials",
               label: "Credentials",
               description: "Licenses, certifications, registrations, and expiration tracking.",
-              content: visibility.personnelManagement ? <PersonnelCredentialWorkspace canManage={visibility.personnelManage} today={today} /> : null,
+              content: visibility.personnelManagement ? <PersonnelCredentialWorkspace canManage={visibility.personnelManage} today={today} initialRecordId={linkedPersonnelCredential} /> : null,
             },
             {
               id: "qualifications",
               label: "Qualifications",
               description: "Qualification decisions and supporting evidence.",
-              content: visibility.personnelManagement ? <PersonnelQualificationWorkspace canManage={visibility.personnelManage} today={today} /> : null,
+              content: visibility.personnelManagement ? <PersonnelQualificationWorkspace canManage={visibility.personnelManage} today={today} initialRecordId={linkedPersonnelQualification} /> : null,
             },
           ],
         },

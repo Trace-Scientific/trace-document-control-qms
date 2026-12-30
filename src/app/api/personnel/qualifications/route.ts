@@ -13,6 +13,7 @@ const createSchema = z.object({
   qualifiedAt: z.string().date(),
   expiresAt: z.string().date().nullish(),
   fileId: z.string().uuid().nullish(),
+  renewsId: z.string().uuid().nullish(),
 });
 
 export async function GET(request: NextRequest) {
@@ -38,6 +39,7 @@ export async function POST(request: NextRequest) {
       qualifiedAt: new Date(`${input.qualifiedAt}T00:00:00.000Z`),
       expiresAt: input.expiresAt ? new Date(`${input.expiresAt}T00:00:00.000Z`) : null,
       fileId: input.fileId ?? null,
+      renewsId: input.renewsId ?? null,
     }) }, { status: 201 });
   } catch (error) {
     return respond(error);

@@ -101,6 +101,19 @@ const projections:Record<ReadinessSource,Projection>={
     FROM "MaterialRecallImpact" i JOIN "MaterialRecall" r ON r."organizationId"=i."organizationId" AND r.id=i."materialRecallId"
     JOIN "MaterialLot" lot ON lot."organizationId"=i."organizationId" AND lot.id=i."materialLotId"
     WHERE i."organizationId"=${org}::uuid AND NOT EXISTS(SELECT 1 FROM "MaterialRecallImpactActionEvent" a WHERE a."organizationId"=i."organizationId" AND a."materialRecallImpactId"=i.id AND a.action='CLOSURE')`,
+  PERSONNEL:(org,today)=>Prisma.sql`
+    SELECT c.id,e.id,${noId},'Credential record · '||c.id::text,
+      CASE WHEN c."expiresAt"<${today}::date THEN 'Expired credential' ELSE 'Expiring credential' END,c."expiresAt"::text,c."expiresAt"<${today}::date
+    FROM "EmployeeCredential" c JOIN "Employee" e ON e."organizationId"=c."organizationId" AND e.id=c."employeeId"
+    WHERE c."organizationId"=${org}::uuid AND e.status='ACTIVE' AND (c."issuedAt" IS NULL OR c."issuedAt"<=${today}::date)
+      AND c."expiresAt"<=${today}::date+30
+      AND NOT EXISTS(SELECT 1 FROM "EmployeeCredential" n WHERE n."organizationId"=c."organizationId" AND n."renewsId"=c.id)
+    UNION ALL
+    SELECT q.id,e.id,${noId},'Qualification record · '||q.id::text,
+      CASE WHEN q."expiresAt"<${today}::date THEN 'Expired qualification' ELSE 'Expiring qualification' END,q."expiresAt"::text,q."expiresAt"<${today}::date
+    FROM "EmployeeQualification" q JOIN "Employee" e ON e."organizationId"=q."organizationId" AND e.id=q."employeeId"
+    WHERE q."organizationId"=${org}::uuid AND e.status='ACTIVE' AND q."qualifiedAt"<=${today}::date AND q."expiresAt"<=${today}::date+30
+      AND NOT EXISTS(SELECT 1 FROM "EmployeeQualification" n WHERE n."organizationId"=q."organizationId" AND n."renewsId"=q.id)`,
   SUPPLIERS:(org,today)=>Prisma.sql`
     SELECT s.id,q.id,${noId},s."supplierNumber",CASE WHEN q.id IS NULL THEN 'Supplier not assessed'
       WHEN q."reviewDueOn"<${today}::date THEN 'Overdue qualification review' ELSE 'Supplier qualification deficiency' END,q."reviewDueOn"::text,

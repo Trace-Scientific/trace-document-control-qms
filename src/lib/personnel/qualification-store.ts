@@ -24,16 +24,35 @@ export class PrismaPersonnelQualificationStore implements PersonnelQualification
     qualifiedAt: Date;
     expiresAt: Date | null;
     fileId: string | null;
+    renewsId: string | null;
     actorUserId: string;
   }): Promise<EmployeeQualificationRecord> {
     return db.$transaction(async (tx) => {
       const employees = await tx.$queryRaw<Array<{ id: string; status: string }>>(Prisma.sql`
         SELECT "id", "status"::text AS "status" FROM "Employee"
         WHERE "organizationId" = ${input.organizationId}::uuid AND "id" = ${input.employeeId}::uuid
+        FOR UPDATE
       `);
       const employee = employees[0];
       if (!employee) throw new Error("Access denied");
       if (employee.status === "TERMINATED") throw new PersonnelEligibilityError("Qualifications cannot be added to a terminated employee");
+
+      if (input.renewsId) {
+        const [prior] = await tx.$queryRaw<Array<EmployeeQualificationRecord & { alreadyRenewed: boolean; today: Date }>>(Prisma.sql`
+          SELECT p.*, (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date AS today,
+            EXISTS(SELECT 1 FROM "EmployeeQualification" n WHERE n."organizationId"=p."organizationId" AND n."renewsId"=p.id) AS "alreadyRenewed"
+          FROM "EmployeeQualification" p WHERE p."organizationId"=${input.organizationId}::uuid
+            AND p."employeeId"=${input.employeeId}::uuid AND p.id=${input.renewsId}::uuid
+        `);
+        if (!prior) throw new Error("Access denied");
+        if (prior.alreadyRenewed) throw new PersonnelValidationError("This record already has a renewal. Refresh the register and select its latest linked entry.");
+        if (input.qualificationType !== prior.qualificationType || input.qualificationScope !== prior.qualificationScope)
+          throw new PersonnelValidationError("Renewals must retain the original evidence type and scope. Record a separate entry for different evidence.");
+        if (!prior.expiresAt || !input.expiresAt || input.expiresAt <= prior.expiresAt)
+          throw new PersonnelValidationError("Renewal expiration must extend the prior recorded expiration.");
+        if (!input.qualifiedAt || input.qualifiedAt > prior.today || (prior.qualifiedAt && input.qualifiedAt <= prior.qualifiedAt))
+          throw new PersonnelValidationError("Renewal effective date must follow the prior effective date and cannot be in the future.");
+      }
 
       if (input.fileId) {
         const file = await tx.fileObject.findFirst({
@@ -62,10 +81,10 @@ export class PrismaPersonnelQualificationStore implements PersonnelQualification
       const rows = await tx.$queryRaw<EmployeeQualificationRecord[]>(Prisma.sql`
         INSERT INTO "EmployeeQualification" (
           "organizationId", "employeeId", "qualificationType", "qualificationScope",
-          "qualifiedAt", "expiresAt", "fileId", "createdByUserId"
+          "qualifiedAt", "expiresAt", "fileId", "renewsId", "createdByUserId"
         ) VALUES (
           ${input.organizationId}::uuid, ${input.employeeId}::uuid, ${input.qualificationType}, ${input.qualificationScope},
-          ${input.qualifiedAt}, ${input.expiresAt}, ${input.fileId}::uuid, ${input.actorUserId}::uuid
+          ${input.qualifiedAt}, ${input.expiresAt}, ${input.fileId}::uuid, ${input.renewsId}::uuid, ${input.actorUserId}::uuid
         ) RETURNING *
       `);
       const qualification = rows[0];
@@ -84,6 +103,7 @@ export class PrismaPersonnelQualificationStore implements PersonnelQualification
           qualifiedAt: qualification.qualifiedAt.toISOString(),
           expiresAt: qualification.expiresAt?.toISOString() ?? null,
           fileId: qualification.fileId,
+          renewsId: qualification.renewsId,
         },
       }});
       return qualification;

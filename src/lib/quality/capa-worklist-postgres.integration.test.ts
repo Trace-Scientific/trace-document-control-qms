@@ -1,3 +1,7 @@
+import { PersonnelCredentialService } from "../personnel/credentials";
+import { PrismaPersonnelCredentialStore } from "../personnel/credential-store";
+import { PersonnelQualificationService } from "../personnel/qualifications";
+import { PrismaPersonnelQualificationStore } from "../personnel/qualification-store";
 import { listMyWork,listSupervisorWork } from "../workspace/my-work-store";
 import { readAcknowledgmentOversight } from "../acknowledgments/oversight";
 import { myWorkSources, type MyWorkFilter } from "../workspace/my-work";
@@ -334,6 +338,76 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     await expect(db.$executeRaw`DELETE FROM "InspectionReadinessPacket" WHERE "organizationId"=${organizationId}::uuid AND id=${requestId}::uuid`).rejects.toThrow("append-only");
     const events=await db.auditEvent.findMany({where:{organizationId,entityType:"InspectionReadinessPacket",entityId:requestId}});
     expect(events.map(e=>e.action).sort()).toEqual(["INSPECTION_READINESS_PACKET_CAPTURED","INSPECTION_READINESS_PACKET_EXPORTED","INSPECTION_READINESS_PACKET_EXPORTED"]);
+  },60000);
+
+  it("records only explicit same-employee personnel renewals, keeps immutable history, and scopes readiness and packets",async()=>{
+    const tenant=await createTenant(),foreign=await createTenant(),{organizationId,ownerId}=tenant;
+    const context:AuthorizationContext={organizationId,userId:ownerId,userState:"ACTIVE",
+      grants:["personnel.read","personnel.manage","report.read","report.export"].map(permission=>({permission,scopeType:"ORGANIZATION",scopeId:null}))};
+    const other={...context,organizationId:foreign.organizationId,userId:foreign.ownerId};
+    const reader={...context,grants:context.grants.filter(g=>g.permission!=="personnel.manage")};
+    const restricted={...context,grants:context.grants.filter(g=>!g.permission.startsWith("personnel."))};
+    async function employee(t:Tenant,status:"ACTIVE"|"INACTIVE"|"TERMINATED"){
+      const [row]=await db.$queryRaw<{id:string}[]>`INSERT INTO "Employee" ("organizationId","employeeNumber","firstName","lastName",status)
+        VALUES(${t.organizationId}::uuid,${randomUUID()},'Private synthetic','Employee',${status}::"EmployeeStatus") RETURNING id`;
+      return row.id;
+    }
+    const employeeId=await employee(tenant,"ACTIVE"),otherEmployeeId=await employee(tenant,"ACTIVE");
+    const inactiveId=await employee(tenant,"INACTIVE"),terminatedId=await employee(tenant,"TERMINATED"),foreignId=await employee(foreign,"ACTIVE");
+    const [clock]=await db.$queryRaw<{today:Date}[]>`SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date AS today`;
+    const date=(days:number)=>new Date(clock.today.getTime()+days*86400000);
+    const credential=new PersonnelCredentialService(new PrismaPersonnelCredentialStore());
+    const qualification=new PersonnelQualificationService(new PrismaPersonnelQualificationStore());
+    const cred={organizationId,employeeId,credentialType:"Private synthetic license",credentialNumber:"PRIVATE-NUMBER",issuingAuthority:"Private issuer",issuedAt:date(-365),expiresAt:date(-1)};
+    const qual={organizationId,employeeId,qualificationType:"Private synthetic qualification",qualificationScope:"Private scope",qualifiedAt:date(-365),expiresAt:date(30)};
+    const previous=await credential.createCredential(context,cred),priorQualification=await qualification.createQualification(context,qual);
+    const unrelated=await credential.createCredential(context,{...cred,credentialNumber:"PRIVATE-OTHER"});
+    await credential.createCredential(context,{...cred,employeeId:inactiveId});
+    await credential.createCredential(other,{...cred,organizationId:foreign.organizationId,employeeId:foreignId});
+    await qualification.createQualification(context,{...qual,employeeId:otherEmployeeId,expiresAt:date(31)});
+    await credential.createCredential(context,{...cred,employeeId:otherEmployeeId,issuedAt:date(1),expiresAt:date(5)});
+    await credential.createCredential(context,{...cred,employeeId:otherEmployeeId,expiresAt:null});
+    await expect(credential.createCredential(context,{...cred,employeeId:terminatedId})).rejects.toThrow("terminated");
+    const initial=(await listInspectionReadiness(reader,"PERSONNEL")).sections[0];
+    expect(initial).toMatchObject({total:3,overdue:2});
+    expect(initial.items.map(item=>item.id).sort()).toEqual([previous.id,priorQualification.id,unrelated.id].sort());
+    expect(JSON.stringify(initial)).not.toContain("Private");
+    expect(JSON.stringify(initial)).not.toContain("PRIVATE");
+    expect(readinessItemUrl("PERSONNEL",initial.items.find(item=>item.id===previous.id)!)).toContain("personnelCredential="+previous.id);
+    expect(readinessItemUrl("PERSONNEL",initial.items.find(item=>item.id===priorQualification.id)!)).toContain("personnelQualification="+priorQualification.id);
+    expect((await listInspectionReadiness(other,"PERSONNEL")).sections[0].total).toBe(1);
+    await expect(listInspectionReadiness(restricted,"PERSONNEL")).rejects.toThrow("Access denied");
+    const receipt=await captureInspectionReadinessPacket(reader,randomUUID(),["PERSONNEL"]);
+    const original=await exportInspectionReadinessPacket(reader,receipt.id);
+    await expect(exportInspectionReadinessPacket(restricted,receipt.id)).resolves.toBeNull();
+    const renewal={...cred,renewsId:previous.id,issuedAt:date(-2),expiresAt:date(365)};
+    expect(()=>credential.createCredential(reader,renewal)).toThrow("Access denied");
+    await expect(credential.createCredential(context,{...renewal,employeeId:otherEmployeeId})).rejects.toThrow("Access denied");
+    await expect(credential.createCredential(other,{...renewal,organizationId:foreign.organizationId,employeeId:foreignId})).rejects.toThrow("Access denied");
+    await expect(credential.createCredential(context,{...renewal,issuingAuthority:"Different"})).rejects.toThrow("scope");
+    await expect(credential.createCredential(context,{...renewal,issuedAt:date(1)})).rejects.toThrow("future");
+    await expect(credential.createCredential(context,{...renewal,expiresAt:date(-1)})).rejects.toThrow("extend");
+    const concurrent=await Promise.allSettled([credential.createCredential(context,renewal),credential.createCredential(context,renewal)]);
+    expect(concurrent.map(result=>result.status).sort()).toEqual(["fulfilled","rejected"]);
+    const renewed=concurrent.find(result=>result.status==="fulfilled")!.value;
+    expect(renewed.renewsId).toBe(previous.id);
+    await expect(qualification.createQualification(context,{...qual,renewsId:priorQualification.id,qualifiedAt:date(-5),expiresAt:date(365),qualificationScope:"Different"})).rejects.toThrow("scope");
+    const requalified=await qualification.createQualification(context,{...qual,renewsId:priorQualification.id,qualifiedAt:date(-5),expiresAt:date(365)});
+    expect(requalified.renewsId).toBe(priorQualification.id);
+    const current=(await listInspectionReadiness(reader,"PERSONNEL")).sections[0];
+    expect(current).toMatchObject({total:1,overdue:1,items:[{id:unrelated.id}]});
+    expect((await credential.listCredentials(reader,organizationId,employeeId)).find(record=>record.id===previous.id)).toEqual(previous);
+    expect((await qualification.listQualifications(reader,organizationId,employeeId)).find(record=>record.id===priorQualification.id)).toEqual(priorQualification);
+    await expect(db.$executeRaw`UPDATE "EmployeeCredential" SET "expiresAt"=${date(999)} WHERE id=${previous.id}::uuid`).rejects.toThrow("append-only");
+    await expect(db.$executeRaw`DELETE FROM "EmployeeQualification" WHERE id=${priorQualification.id}::uuid`).rejects.toThrow("append-only");
+    await expect(db.$executeRaw`INSERT INTO "EmployeeCredential" ("organizationId","employeeId","credentialType","issuedAt","expiresAt","renewsId","createdByUserId")
+      VALUES(${organizationId}::uuid,${otherEmployeeId}::uuid,${cred.credentialType},${date(-1)},${date(365)},${unrelated.id}::uuid,${ownerId}::uuid)`).rejects.toThrow("same employee");
+    await expect(db.$executeRaw`INSERT INTO "EmployeeQualification" ("organizationId","employeeId","qualificationType","qualificationScope","qualifiedAt","expiresAt","renewsId","createdByUserId")
+      VALUES(${organizationId}::uuid,${employeeId}::uuid,${qual.qualificationType},${qual.qualificationScope},${date(-4)},${date(400)},${priorQualification.id}::uuid,${ownerId}::uuid)`).rejects.toThrow();
+    const audit=await db.auditEvent.findMany({where:{organizationId,entityId:{in:[renewed.id,requalified.id]}}});
+    expect(audit.map(event=>event.metadata)).toEqual(expect.arrayContaining([expect.objectContaining({renewsId:previous.id}),expect.objectContaining({renewsId:priorQualification.id})]));
+    const later=await exportInspectionReadinessPacket(reader,receipt.id);
+    expect(later?.bytes.equals(original!.bytes)).toBe(true);
   },60000);
 
   it("links immutable inventory incidents, deduplicates quality reporting, and enforces signed closure without bypassing evidence",async()=>{

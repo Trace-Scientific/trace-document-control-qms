@@ -934,3 +934,7 @@ Added the authenticated personal My Work register for training, periodic reviews
 ### Batch 50 — statement count and navigation consistency
 
 Statement previews (laboratory and platform) return the exact matching transaction count and page size from the same authorized snapshot as opening and closing balances. Page downloads include the period count in addition to the existing exported-row audit metadata; out-of-range empty pages recover to the last available page without changing the dates or currency. The 10,000-transaction viewing and full-CSV export cap is unchanged, and duplicate preview/download filters are rejected. No financial calculation, posting, payment, provider activity or release authorization is added. See `docs/operations/final-workflow-optimization.md` for related inspection-readiness source navigation improvements.
+
+### Batch 51 — reconciliation navigation
+
+The existing client/platform commercial ledger reconciliation preview uses exact aggregate discrepancy counts for page totals and recovers to the last available page when intervening ledger changes remove discrepancies. Changing the applied date range, currency, or platform customer starts at page one. The full CSV remains a fresh independently audited observation, with the existing 10,000-row bound. No settlement execution or provider change.
