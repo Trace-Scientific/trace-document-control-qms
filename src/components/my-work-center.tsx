@@ -55,7 +55,7 @@ export function MyWorkCenter({organizationId,supervisor=false}:{organizationId:s
   return <section className="module-section-stack" aria-labelledby="my-work-heading">
     <div className="section-heading"><div>
       <h1 id="my-work-heading" ref={heading} tabIndex={-1}>{supervisor?"Supervisor work":"My work"}</h1>
-      <p>{supervisor?"Organization-authorized oversight of outstanding assignments, verification and quality follow-ups.":"Your outstanding training, periodic reviews, acknowledgments, CAPA actions and management review follow-ups, where authorized."}</p>
+      <p>{supervisor?"Organization-authorized oversight of outstanding assignments, verification and quality follow-ups.":"Your outstanding training, periodic reviews, acknowledgments, CAPA actions, management review follow-ups, QA schedules and risk reviews, where authorized."}</p>
     </div><button type="button" className="secondary-button" disabled={loading} onClick={refresh}>Refresh work</button></div>
     {error&&<p role="alert">{error} <button type="button" onClick={()=>{setSearch("");changeFilter(initialFilter);}}>Reset filters and retry</button></p>}
     {data&&<div className="my-work-summary" aria-label={supervisor?"Authorized filtered assignment counts":"Current assignment counts"}>
@@ -87,7 +87,7 @@ export function MyWorkCenter({organizationId,supervisor=false}:{organizationId:s
       {data&&<>
         <p role="status">{data.matched} matching of {data.total} outstanding items · as of {new Date(data.observedAt).toLocaleString()}</p>
         {supervisor&&<p>Counts reflect authorized outstanding work after employee, site and department filters. Site and department describe the owner’s current job assignment, not the location of a quality event or document. Unlinked owners are excluded when personnel filters are used. They remain visible without filters.</p>}
-        <p>Due soon means today for calendar deadlines or within 24 hours for timed deadlines. Dates are displayed in UTC. Items awaiting manager verification are separated from learner-actionable work. CAPA checks do not inherit the original action deadline.</p>
+        <p>Due soon means today for calendar deadlines or within 24 hours for timed deadlines. Dates are displayed in UTC. Items awaiting manager verification are separated from learner-actionable work. CAPA checks do not inherit the original action deadline. QA indicators show their earliest incomplete window, including the next scheduled window. Risk reviews use only the latest non-retired assessment.</p>
         {data.items.length>0?<div className="table-wrap"><table>
           <thead><tr><th scope="col">Work type</th><th scope="col">Reference / item</th>{supervisor&&<th scope="col">Owner</th>}<th scope="col">Status</th><th scope="col">Due (UTC)</th><th scope="col">Open</th></tr></thead>
           <tbody>{data.items.map(item=><tr key={item.source+":"+item.id}>

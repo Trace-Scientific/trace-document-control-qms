@@ -6,7 +6,7 @@ import {hostedSandboxDigest,hostedSandboxTransactionOptions,lockHostedSandboxSco
 import {lockFinancialActor} from "./stripe-sandbox-acceptance-postgres";
 import {lockStripeFinancialMerchant} from "./stripe-sandbox-financial-lock";
 import {classifySandboxAutopayNotice,sandboxNoticeKind,sandboxNoticeText,type SandboxNoticeKind} from "./stripe-sandbox-autopay-notice";
-import {autopayQueueFilter,type AutopayQueueFilter} from "./stripe-sandbox-autopay-input";
+import {autopayFailureHistoryCursor,autopayQueueFilter,type AutopayQueueFilter} from "./stripe-sandbox-autopay-input";
 import {formatSandboxAutopayQueue} from "./sandbox-queue-export";
 import {stripeFinancialWebhookPolicy} from "./stripe-sandbox-financial-webhook";
 
@@ -15,6 +15,8 @@ type Consent={id:string;previousId:string|null;actorUserId:string;action:"ACCEPT
 type Schedule={id:string;consentId:string;actorUserId:string;invoiceId:string;invoiceRevision:string;amountCents:number;currency:string;dueAt:Date;createdAt:Date;outcome:Outcome|null;outcomeActorId:string|null;outcomeAt:Date|null};
 type Notice={kind:SandboxNoticeKind;actorUserId:string;revisionSha256:string;createdAt:Date};
 type FailureFollowup={actorUserId:string;invoiceState:"UNCHANGED_BALANCE"|"INVOICE_CHANGED_OR_HELD";revisionSha256:string;createdAt:Date};
+type FailureHistoryRow=FailureFollowup&{version:"v1"|"v2"};
+export type SandboxAutopayFailureHistory={history:(Omit<FailureHistoryRow,"createdAt">&{createdAt:string})[];nextBefore:string|null};
 type Invoice={id:string;number:string;dueAt:Date|null};
 const outcomeSchema=z.enum(["SIMULATED_SUCCESS","FAILED_MANUAL_FALLBACK","CANCELLED"]);
 type Outcome=z.infer<typeof outcomeSchema>;
@@ -80,18 +82,48 @@ export function createPostgresStripeSandboxAutopayStore(client:PrismaClient,conf
     if(!current?.revision)return null;
     const revision=current.revision;
     const [prior]=await tx.$queryRaw<FailureFollowup[]>`SELECT "actorUserId","invoiceState","revisionSha256","createdAt" FROM "StripeSandboxAutopayFailureFollowupRevision" WHERE "scheduleId"=${s.id}::uuid AND "revisionSha256"=${revision}`;
-    const history=await tx.$queryRaw<FailureFollowup[]>`
-      SELECT "actorUserId","invoiceState","revisionSha256","createdAt" FROM (
-        SELECT "actorUserId","invoiceState","revisionSha256","createdAt" FROM "StripeSandboxAutopayFailureFollowup" WHERE "scheduleId"=${s.id}::uuid
-        UNION ALL
-        SELECT "actorUserId","invoiceState","revisionSha256","createdAt" FROM "StripeSandboxAutopayFailureFollowupRevision" WHERE "scheduleId"=${s.id}::uuid
-      ) h ORDER BY "createdAt" DESC,"revisionSha256" LIMIT 11
-    `;
     return {invoiceState,revision,prior:prior?{...prior,createdAt:prior.createdAt.toISOString()}:null,
-      history:history.slice(0,10).map(r=>({...r,createdAt:r.createdAt.toISOString()})),historyTruncated:history.length>10,
       independent:scope.userId!==s.actorUserId&&scope.userId!==s.outcomeActorId};
   }
+  // Cursor identity stays schedule/tenant-bound and compares the stored
+  // precise timestamp in SQL. Legacy and revision receipts can share a hash;
+  // the version discriminator makes the ordering and cursor unambiguous.
+  async function failureHistoryPage(tx:Tx,org:string,scheduleId:string,before:string|null):Promise<SandboxAutopayFailureHistory|null>{
+    if(before){
+      const [cursor]=await tx.$queryRaw<{present:boolean}[]>`
+        SELECT EXISTS(SELECT 1 FROM "StripeSandboxAutopayFailureFollowup" WHERE "scheduleId"=${scheduleId}::uuid
+          AND "organizationId"=${org}::uuid AND 'v1:'||"revisionSha256"=${before})
+          OR EXISTS(SELECT 1 FROM "StripeSandboxAutopayFailureFollowupRevision" WHERE "scheduleId"=${scheduleId}::uuid
+          AND "organizationId"=${org}::uuid AND 'v2:'||"revisionSha256"=${before}) AS present`;
+      if(!cursor?.present)return null;
+    }
+    const rows=await tx.$queryRaw<FailureHistoryRow[]>`
+      WITH history AS (
+        SELECT "actorUserId","invoiceState","revisionSha256","createdAt",'v1'::text AS version FROM "StripeSandboxAutopayFailureFollowup"
+          WHERE "scheduleId"=${scheduleId}::uuid AND "organizationId"=${org}::uuid
+        UNION ALL
+        SELECT "actorUserId","invoiceState","revisionSha256","createdAt",'v2'::text AS version FROM "StripeSandboxAutopayFailureFollowupRevision"
+          WHERE "scheduleId"=${scheduleId}::uuid AND "organizationId"=${org}::uuid
+      ), boundary AS (SELECT "createdAt","revisionSha256",version FROM history WHERE version||':'||"revisionSha256"=${before}::text)
+      SELECT * FROM history h WHERE ${before}::text IS NULL OR
+        (h."createdAt",h."revisionSha256",h.version)<(SELECT "createdAt","revisionSha256",version FROM boundary)
+      ORDER BY "createdAt" DESC,"revisionSha256" DESC,version DESC LIMIT 11
+    `;
+    const history=rows.slice(0,10).map(row=>({...row,createdAt:row.createdAt.toISOString()}));
+    const last=history.at(-1);
+    return {history,nextBefore:rows.length>10&&last?last.version+":"+last.revisionSha256:null};
+  }
   return {
+    async failureHistory(scheduleValue:string,beforeValue?:string){
+      const id=paymentUuid.safeParse(scheduleValue),before=autopayFailureHistoryCursor.optional().safeParse(beforeValue);
+      if(!id.success||!before.success)return null;
+      return transaction(async tx=>{
+        const org=await access(tx);if(!org)return null;
+        const s=await schedule(tx,org,id.data);
+        if(s?.outcome!=="FAILED_MANUAL_FALLBACK")return null;
+        return failureHistoryPage(tx,org,s.id,before.data??null);
+      });
+    },
     async page(offset=0,historyOffset=0,options:{invoiceId?:string;filter?:AutopayQueueFilter;exportRequested?:boolean}={}){
       const filter=options.filter??"all",invoiceId=options.invoiceId??null;
       if(![offset,historyOffset].every(n=>Number.isInteger(n)&&n>=0&&n<=10000)||!autopayQueueFilter.safeParse(filter).success||invoiceId!==null&&!paymentUuid.safeParse(invoiceId).success)return null;
@@ -119,8 +151,9 @@ export function createPostgresStripeSandboxAutopayStore(client:PrismaClient,conf
             !snapshot?"INVOICE_OR_CHECKOUT_HELD":!mandateActive?"CONSENT_OR_MANDATE_HELD":"AVAILABLE");
           const notice=s?await noticeContext(tx,s,c,snapshot,mandateActive,at):null;
           const failure=s?await failureContext(tx,s,snapshot):null;
+          const followupHistory=failure&&s?await failureHistoryPage(tx,org,s.id,null):null;
           rows.push({notice:notice&&s?{...notice,text:notice.kind?sandboxNoticeText(notice.kind,i.number,s.amountCents,s.dueAt):null,canRecord:!!notice.kind&&!notice.recorded&&permissions.notice}:null,
-            failure:failure?{...failure,canReview:!failure.prior&&permissions.followup&&failure.independent}:null,invoiceId:i.id,invoiceNumber:i.number,dueAt:s?.dueAt.toISOString()??i.dueAt?.toISOString()??null,amountCents:s?.amountCents??snapshot?.amountCents??null,
+            failure:failure&&followupHistory?{...failure,...followupHistory,historyTruncated:followupHistory.nextBefore!==null,canReview:!failure.prior&&permissions.followup&&failure.independent}:null,invoiceId:i.id,invoiceNumber:i.number,dueAt:s?.dueAt.toISOString()??i.dueAt?.toISOString()??null,amountCents:s?.amountCents??snapshot?.amountCents??null,
             revision:snapshot?.revision??null,schedule:s?showSchedule(s):null,status,canSchedule:status==="AVAILABLE"&&permissions.schedule,
             canCancel:!!s&&!s.outcome&&permissions.schedule,canRehearse:status==="DUE"&&!!s&&permissions.rehearse&&independent(s,c)});
         }

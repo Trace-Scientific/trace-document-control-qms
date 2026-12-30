@@ -73,7 +73,7 @@ export function QaIndicatorSchedule({ indicatorId, plan, revision, canRecord, on
         <button>Show year</button>
       </form>}
       <p>Window dates are in UTC. Each measurement is due on the window’s final day.</p>
-      {focusedEnd && <div><p role="status">{windows.length?"Showing the selected measurement window from the readiness report.":"Selected measurement window is unavailable on this schedule."}</p><button type="button" onClick={()=>{setFocusedEnd("");setShowAllWindows(true);}}>Show all windows in this year</button></div>}
+      {focusedEnd && <div><p role="status">{windows.length?"Showing the selected measurement window.":"Selected measurement window is unavailable on this schedule."}</p><button type="button" onClick={()=>{setFocusedEnd("");setShowAllWindows(true);}}>Show all windows in this year</button></div>}
       {!focusedEnd && activePlan && result.windows.length > 0 && <label>
         <input type="checkbox" checked={showAllWindows} onChange={event => setShowAllWindows(event.target.checked)} /> Show all windows
       </label>}

@@ -426,14 +426,42 @@ export function registerHostedSandboxPersistenceTests() {
         expect(changed.revision).not.toBe(followup.revision);
         expect(await f.followup.autopay.reviewFailure(sid,followup.revision)).toBe("STALE");
         expect(await f.followup.autopay.reviewFailure(sid,changed.revision)).toBe("RECORDED");
+        // Generate more than one page of real immutable synthetic-fixture
+        // acknowledgement revisions, rather than bypassing the insertion guard.
+        const expectedRevisions=[followup.revision,changed.revision];
+        for(let i=0;i<10;i++){
+          await db.$executeRaw`INSERT INTO "CommercialPayment" ("id","invoiceId","amountCents","receivedAt","method","reference","reason","createdByIdentityId") VALUES (${randomUUID()}::uuid,${x.invoiceId}::uuid,1,now()-interval '1 minute','ACH',${randomUUID()},${reason},${x.identityId}::uuid)`;
+          const next=(await f.followup.autopay.page(0,0,{filter:"failed",invoiceId:x.invoiceId}))!.rows[0].failure!;
+          expect(next.prior).toBeNull();
+          expect(await f.followup.autopay.reviewFailure(sid,next.revision)).toBe("RECORDED");
+          expectedRevisions.push(next.revision);
+        }
         // A fully paid invoice remains visible and a further financial change is a new revision.
-        await db.$executeRaw`INSERT INTO "CommercialPayment" ("id","invoiceId","amountCents","receivedAt","method","reference","reason","createdByIdentityId") VALUES (${randomUUID()}::uuid,${x.invoiceId}::uuid,1100,now()-interval '1 minute','ACH',${randomUUID()},${reason},${x.identityId}::uuid)`;
+        await db.$executeRaw`INSERT INTO "CommercialPayment" ("id","invoiceId","amountCents","receivedAt","method","reference","reason","createdByIdentityId") VALUES (${randomUUID()}::uuid,${x.invoiceId}::uuid,1090,now()-interval '1 minute','ACH',${randomUUID()},${reason},${x.identityId}::uuid)`;
         const paid=(await f.followup.autopay.page(0,0,{filter:"failed",invoiceId:x.invoiceId}))!.rows[0].failure!;
         expect(paid).toMatchObject({invoiceState:"INVOICE_CHANGED_OR_HELD",prior:null,canReview:true});
         expect(paid.revision).not.toBe(changed.revision);
         expect(await f.followup.autopay.reviewFailure(sid,changed.revision)).toBe("STALE");
         expect(await f.followup.autopay.reviewFailure(sid,paid.revision)).toBe("RECORDED");
-        expect(await ledger(x.invoiceId)).toEqual({remaining:0n,payments:2n,clientRequests:0n});
+        expectedRevisions.push(paid.revision);
+        expect(await ledger(x.invoiceId)).toEqual({remaining:0n,payments:12n,clientRequests:0n});
+        const latest=(await scheduler.autopay.page(0,0,{invoiceId:x.invoiceId,filter:"failed"}))!.rows[0].failure!;
+        const first=await scheduler.autopay.failureHistory(sid),cursor=first!.nextBefore!;
+        expect(first?.history).toHaveLength(10);
+        expect(first?.history).toEqual(latest.history);
+        expect(latest.nextBefore).toBe(cursor);
+        expect(latest.historyTruncated).toBe(true);
+        const older=await scheduler.autopay.failureHistory(sid,cursor);
+        expect(older?.history).toHaveLength(4);
+        expect(older?.nextBefore).toBeNull();
+        const all=[...first!.history,...older!.history];
+        expect(new Set(all.map(r=>r.version+":"+r.revisionSha256)).size).toBe(14);
+        expect(all.filter(r=>r.version==="v2").map(r=>r.revisionSha256).sort()).toEqual(expectedRevisions.sort());
+        expect(all.filter(r=>r.version==="v1")).toMatchObject([{revisionSha256:"0".repeat(64)}]);
+        expect(await scopedOther.failureHistory(sid)).toBeNull();
+        expect(await scheduler.autopay.failureHistory(sid,"v2:"+"0".repeat(64))).toBeNull();
+        expect(await scheduler.autopay.failureHistory(sid,"malformed")).toBeNull();
+        expect(await ledger(x.invoiceId)).toEqual({remaining:0n,payments:12n,clientRequests:0n});
         expect(f.provider.calls).toHaveLength(0);
         expect(paymentActivation).toEqual({onlinePaymentsAvailable:false,autopayAvailable:false});
       });
@@ -462,6 +490,7 @@ export function registerHostedSandboxPersistenceTests() {
         expect(success.text).toContain("not a payment receipt");
         expect(await f.noticeWriter.autopay.recordNotice(schedule.id,"SUCCESS",success.revision!)).toBe("RECORDED");
         expect(await f.followup.autopay.reviewFailure(schedule.id,"a".repeat(64))).toBe("NOT_REQUIRED");
+        expect(await f.followup.autopay.failureHistory(schedule.id)).toBeNull();
         expect(await ledger(f.x.invoiceId)).toEqual({remaining:1200n,payments:0n,clientRequests:0n});
         const held=await autopayFixture(),planned=await held.initialize();
         await claim(held.x.store,await held.x.plan());

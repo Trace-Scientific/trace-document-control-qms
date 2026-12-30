@@ -1,4 +1,5 @@
 import { Prisma } from "@prisma/client";
+import { qaScheduleAttentionQuery } from "@/lib/qa/schedule-attention-query";
 import { db } from "@/lib/db";
 import { readCustomerModuleEntitlements } from "@/lib/platform/customer-module-entitlements";
 import { allowedSupervisorSources, canFilterSupervisorPersonnel, type SupervisorWorkFilter, type SupervisorWorkItem, type SupervisorWorkPage, type SupervisorOption } from "./supervisor-work";
@@ -7,7 +8,7 @@ import { allowedMyWorkSources, myWorkPageSize, type MyWorkFilter, type MyWorkPag
 
 // Read-only projections of the existing personal queues. No evidence, course
 // contents, credentials, completion details, or reviewer/employee PII are returned.
-function projection(source: MyWorkSource, organizationId: string, personal: { userId: string; employeeId: string | null } | null): Prisma.Sql {
+function projection(source: Exclude<MyWorkSource,"QA_OBJECTIVE"|"QA_MEASUREMENT">, organizationId: string, personal: { userId: string; employeeId: string | null } | null): Prisma.Sql {
   const none = Prisma.sql`NULL::uuid`;
   const only = (column: Prisma.Sql, id: string | null) => personal ? Prisma.sql`AND ${column}=${id}::uuid` : Prisma.empty;
   switch (source) {
@@ -49,6 +50,13 @@ function projection(source: MyWorkSource, organizationId: string, personal: { us
         FROM "QualityEffectivenessCheck" c WHERE c."organizationId"=a."organizationId" AND c."eventId"=a."eventId" AND c."capaActionId"=a.id AND a.status='COMPLETED') checks ON true
       WHERE a."organizationId"=${organizationId}::uuid ${only(Prisma.sql`a."ownerUserId"`,personal?.userId??null)} AND q.status<>'CLOSED'
         AND (a.status='OPEN' OR checks.passed IS NOT TRUE)`;
+    case "RISK_REVIEW": return Prisma.sql`
+      SELECT 'RISK_REVIEW',r.id,r.id,r."riskNumber",r.title,
+        CASE WHEN a.score>=10 AND a.disposition<>'ACCEPTED' THEN 'High or critical risk under review' ELSE 'Scheduled risk reassessment' END,
+        a."reviewDueAt"::timestamp AT TIME ZONE 'UTC',true,false,a.score>=10 AND a.disposition<>'ACCEPTED',a."ownerUserId",${none}
+      FROM "RiskRecord" r JOIN LATERAL (SELECT a."reviewDueAt",a.disposition,a.score,a."ownerUserId" FROM "RiskAssessment" a
+        WHERE a."organizationId"=r."organizationId" AND a."riskId"=r.id ORDER BY a.revision DESC LIMIT 1) a ON true
+      WHERE r."organizationId"=${organizationId}::uuid AND a.disposition<>'RETIRED' ${only(Prisma.sql`a."ownerUserId"`,personal?.userId??null)}`;
     case "MANAGEMENT_REVIEW": return Prisma.sql`
       SELECT 'MANAGEMENT_REVIEW', a.id, r.id, r."reviewNumber", left(a.description,240),
         CASE WHEN a.status='IN_PROGRESS' THEN 'In progress' ELSE 'Open follow-up' END, a."dueAt", false, false, false, a."ownerUserId", ${none}
@@ -87,7 +95,20 @@ async function readWork<T extends MyWorkItem=MyWorkItem>(
   tx: Prisma.TransactionClient, organizationId: string, availableSources: MyWorkSource[], filter: SupervisorWorkFilter,
   now: Date, personal: {userId:string;employeeId:string|null}|null, personnelFilters = false
 ) {
-  const parts=availableSources.map(source=>projection(source,organizationId,personal));
+  const parts=availableSources.filter(source=>source!=="QA_OBJECTIVE"&&source!=="QA_MEASUREMENT").map(source=>projection(source,organizationId,personal));
+  // Both QA work types share one query; personal ownership is pushed into the
+  // source projection before aggregating measurement ranges.
+  const qaSources=availableSources.filter(source=>source==="QA_OBJECTIVE"||source==="QA_MEASUREMENT");
+  if(qaSources.length){
+    const today=now.toISOString().slice(0,10);
+    parts.push(Prisma.sql`
+      SELECT CASE kind WHEN 'OBJECTIVE' THEN 'QA_OBJECTIVE' ELSE 'QA_MEASUREMENT' END,id,"planId","workReference",title,
+        CASE WHEN kind='OBJECTIVE' THEN 'Objective review not recorded' WHEN "dueOn"> ${today}::date THEN 'Next measurement window'
+          ELSE 'Incomplete measurement window' END,
+        "dueOn"::timestamp AT TIME ZONE 'UTC',true,false,false,"ownerUserId",NULL::uuid
+      FROM (${qaScheduleAttentionQuery(organizationId,today,{includeUpcoming:true,ownerUserId:personal?.userId})}) qa
+      WHERE (kind='OBJECTIVE' AND ${qaSources.includes("QA_OBJECTIVE")}) OR (kind='MEASUREMENT' AND ${qaSources.includes("QA_MEASUREMENT")})`);
+  }
   // A verified training-employee identity link is used for nontraining owner
   // filtering. No email matching, no legacy link inference, no duplicate rows.
   const ownerEmployee=personnelFilters ? Prisma.sql`COALESCE(w.employee_id,l."employeeId")` : Prisma.sql`w.employee_id`;

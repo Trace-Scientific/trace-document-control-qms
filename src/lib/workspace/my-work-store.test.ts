@@ -21,9 +21,11 @@ describe("personal work source isolation",()=>{
   it("builds only the currently authorized personal source projections",async()=>{
     query.mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([{sourceCounts:{CAPA:0},priorityCounts:{},total:0,matched:0,items:[]}]);
     const data=await listMyWork({...context,grants:[{permission:"quality_event.read",scopeType:"ORGANIZATION",scopeId:null}]},filter,now);
-    expect(data.availableSources).toEqual(["CAPA"]);
+    expect(data.availableSources).toEqual(["CAPA","RISK_REVIEW"]);
     const statement=query.mock.calls[2][0];
     expect(statement.text).toContain('"QualityCapaAction"');
+    expect(statement.text).toContain('"RiskAssessment"');
+    expect(statement.text).not.toContain('"QaPlan"');
     expect(statement.text).not.toContain('"DocumentReviewTask"');
     expect(statement.text).not.toContain('"TrainingAssignment"');
     expect(statement.values).toContain("org");
@@ -46,10 +48,12 @@ describe("supervisor work projection",()=>{
   it("runs only approved source tables and never joins a personnel directory without authority",async()=>{
     query.mockResolvedValueOnce([result]);
     const data=await listSupervisorWork(supervisor,filter,now);
-    expect(data.availableSources).toEqual(["CAPA"]);
+    expect(data.availableSources).toEqual(["CAPA","RISK_REVIEW"]);
     expect(data.personnelFilters).toBe(false);
     const statement=query.mock.calls[0][0];
     expect(statement.text).toContain('"QualityCapaAction"');
+    expect(statement.text).toContain('"RiskAssessment"');
+    expect(statement.text).not.toContain('"QaPlan"');
     expect(statement.text).not.toContain('"TrainingAssignment"');
     expect(statement.text).not.toContain('"Employee"');
     expect(statement.text).not.toContain('"TrainingEmployeeUserLink"');

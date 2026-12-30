@@ -956,3 +956,14 @@ are not treated as current. These are read-only navigation refinements. Ledger
 amounts, exports, review histories and provider/notification safety gates are
 unchanged; no live payments, actual autopay, production accounting sync or
 deployment are enabled.
+
+### Batch 54 — complete synthetic autopay follow-up review history
+
+The detached sandbox autopay workbench now pages older and newer failed-rehearsal
+review receipts rather than truncating history at ten. Every additional read
+revalidates the active financial-review scope and exact failed schedule; legacy
+and revision receipts are distinguished and the cursor is bound to the selected
+schedule. The current-revision acknowledgement is unchanged; historical
+observations do not authorize payment, delivery, a retry or invoice modification.
+No provider connection, actual payment/autopay, production synchronization,
+live notification delivery, schema change or deployment is included.

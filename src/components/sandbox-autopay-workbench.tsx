@@ -1,7 +1,7 @@
 "use client";
 import {useEffect,useRef,useState} from "react";
 import Link from "next/link";
-import type {SandboxAutopayPage} from "@/lib/billing/stripe-sandbox-autopay-postgres";
+import type {SandboxAutopayFailureHistory,SandboxAutopayPage} from "@/lib/billing/stripe-sandbox-autopay-postgres";
 import type {AutopayCommand,AutopayQueueFilter} from "@/lib/billing/stripe-sandbox-autopay-input";
 
 const endpoint="/api/billing/sandbox-autopay";
@@ -9,6 +9,33 @@ const attestation="SYNTHETIC_AUTOPAY_ONLY_NO_CHARGE" as const;
 const labels:Record<string,string>={AVAILABLE:"Available for rehearsal",SCHEDULED:"Scheduled — not due",DUE:"Due for independent rehearsal",CONSENT_OR_MANDATE_HELD:"Consent or mandate required",INVOICE_OR_CHECKOUT_HELD:"Invoice changed, ineligible or checkout exists",SIMULATED_SUCCESS:"Simulated success — no payment",FAILED_MANUAL_FALLBACK:"Simulated failure — manual fallback",CANCELLED:"Cancelled"};
 const utc=(s:string|null)=>s?s.replace("T"," ").replace(/\.\d{3}Z$/," UTC"):"—";
 const money=(cents:number|null)=>cents===null?"—":new Intl.NumberFormat("en-US",{style:"currency",currency:"USD"}).format(cents/100);
+
+function FollowupHistory({scheduleId,revision,initial,busy}:{scheduleId:string;revision:string;initial:SandboxAutopayFailureHistory;busy:boolean}){
+  const [trail,setTrail]=useState<string[]>([]);
+  const before=trail.at(-1);
+  const [loaded,setLoaded]=useState<{before:string;data?:SandboxAutopayFailureHistory;error?:string}|null>(null);
+  useEffect(()=>{
+    if(!before)return;
+    const controller=new AbortController();
+    fetch(endpoint+"?"+new URLSearchParams({view:"failureHistory",scheduleId,before}),{cache:"no-store",signal:controller.signal})
+      .then(async response=>{
+        if(!response.ok)throw Error("Follow-up history unavailable. Refresh the rehearsal queue.");
+        return (await response.json()).data as SandboxAutopayFailureHistory;
+      }).then(data=>{if(!controller.signal.aborted)setLoaded({before,data});})
+      .catch(()=>{if(!controller.signal.aborted)setLoaded({before,error:"Follow-up history unavailable. Refresh the rehearsal queue."});});
+    return ()=>controller.abort();
+  },[scheduleId,before]);
+  const page=before?(loaded?.before===before?loaded.data:null):initial;
+  return <details><summary>Prior follow-up records</summary>
+    {!page&&(loaded?.before===before&&loaded?.error?<p role="alert">{loaded.error}</p>:<p role="status">Loading follow-up history…</p>)}
+    {page&&<ul>{page.history.map(h=><li key={h.version+":"+h.revisionSha256}>{h.version==="v2"&&h.revisionSha256===revision?"Current at queue observation":"Historical"}{h.version==="v1"?" (legacy)":""} — {h.invoiceState==="UNCHANGED_BALANCE"?"Unchanged balance":"Invoice changed or held"}, {utc(h.createdAt)} by {h.actorUserId}</li>)}</ul>}
+    <nav aria-label="Failed-rehearsal follow-up pages" className="sandbox-workbench-pager">
+      <button type="button" disabled={busy||!before} onClick={()=>{setLoaded(null);setTrail(t=>t.slice(0,-1));}}>Newer reviews</button>
+      <span>Page {trail.length+1}</span>
+      <button type="button" disabled={busy||!page?.nextBefore} onClick={()=>{const cursor=page?.nextBefore;if(cursor){setLoaded(null);setTrail(t=>[...t,cursor]);}}}>Older reviews</button>
+    </nav>
+  </details>;
+}
 
 export function SandboxAutopayPanel({data,busy,onAction,onConsent,onPage,onHistory}:{data:SandboxAutopayPage;busy:boolean;onAction:(command:AutopayCommand)=>void;onConsent:(decision:"ACCEPTED"|"REVOKED",prior:string|null)=>void;onPage:(offset:number)=>void;onHistory:(offset:number)=>void}){
   const [attested,setAttested]=useState(false);
@@ -62,7 +89,7 @@ export function SandboxAutopayPanel({data,busy,onAction,onConsent,onPage,onHisto
           <p>Failed rehearsal: {r.failure.invoiceState==="UNCHANGED_BALANCE"?"original invoice balance remains unchanged.":"invoice changed or checkout is held; review current financial history."}</p>
           {r.failure.prior?<p>Manual review acknowledged {utc(r.failure.prior.createdAt)} by {r.failure.prior.actorUserId}. Acknowledgement of the current revision only — not proof of payment.</p>:r.failure.canReview?<button type="button" disabled={busy||!attested} onClick={()=>onAction({action:"reviewFailure",scheduleId:r.schedule!.id,revision:r.failure!.revision,attestation})}>Acknowledge manual follow-up review</button>:<p>Independent authorized reviewer required.</p>}
           {!r.failure.prior&&r.failure.history.length>0&&<p role="status">Earlier reviews do not acknowledge the current evidence revision. A new independent acknowledgement is required.</p>}
-          {r.failure.history.length>0&&<details><summary>Prior follow-up records</summary><ul>{r.failure.history.map(h=><li key={h.revisionSha256}>{h.revisionSha256===r.failure?.revision?"Current":"Historical"} — {h.invoiceState==="UNCHANGED_BALANCE"?"Unchanged balance":"Invoice changed or held"}, {utc(h.createdAt)} by {h.actorUserId}</li>)}</ul>{r.failure.historyTruncated&&<p>Showing the latest ten records.</p>}</details>}
+          {r.failure.history.length>0&&r.schedule&&<FollowupHistory scheduleId={r.schedule.id} revision={r.failure.revision} initial={{history:r.failure.history,nextBefore:r.failure.nextBefore}} busy={busy}/>}
         </div>}
       </div>)}
     </section>

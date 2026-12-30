@@ -3,7 +3,7 @@ import type { AuthorizationContext, ScopeType } from "@/lib/security/authorizati
 import { allowedSupervisorSources,canFilterSupervisorPersonnel,supervisorWorkLink } from "./supervisor-work";
 import { myWorkSources, type MyWorkItem } from "./my-work";
 
-const keys=["training.read","training.manage","document.read","document.review.manage","document.distribute","quality_event.read","quality_event.manage","management_review.read","management_review.manage","personnel.read"];
+const keys=["training.read","training.manage","document.read","document.review.manage","document.distribute","quality_event.read","quality_event.manage","management_review.read","management_review.manage","personnel.read","qa.read","qa.manage"];
 const context=(permissions=keys,scopeType:ScopeType="ORGANIZATION",scopeId:string|null=null):AuthorizationContext=>({
   userId:"supervisor",organizationId:"lab",userState:"ACTIVE",
   grants:permissions.map(permission=>({permission,scopeType,scopeId})),
@@ -13,7 +13,10 @@ describe("supervisor source oversight authority",()=>{
     expect(allowedSupervisorSources(context())).toEqual([...myWorkSources]);
     expect(allowedSupervisorSources(context(["quality_event.read"]))).toEqual([]);
     expect(allowedSupervisorSources(context(["quality_event.manage"]))).toEqual([]);
-    expect(allowedSupervisorSources(context(["quality_event.manage","quality_event.read","training.read"]))).toEqual(["CAPA"]);
+    expect(allowedSupervisorSources(context(["quality_event.manage","quality_event.read","training.read"]))).toEqual(["CAPA","RISK_REVIEW"]);
+    expect(allowedSupervisorSources(context(["qa.read"]))).toEqual([]);
+    expect(allowedSupervisorSources(context(["qa.manage"]))).toEqual([]);
+    expect(allowedSupervisorSources(context(["qa.read","qa.manage"]))).toEqual(["QA_OBJECTIVE","QA_MEASUREMENT"]);
     expect(allowedSupervisorSources(context(["document.read","document.distribute"]))).toEqual(["ACKNOWLEDGMENT"]);
     expect(allowedSupervisorSources(context(["document.read","document.review.manage"]))).toEqual(["PERIODIC_REVIEW"]);
   });
@@ -38,6 +41,9 @@ describe("supervisor source oversight authority",()=>{
     expect(supervisorWorkLink({...item,source:"PERIODIC_REVIEW"}).href).toContain("supervisorPeriodicReview=assignment");
     expect(supervisorWorkLink({...item,source:"ACKNOWLEDGMENT"}).href).toContain("supervisorAcknowledgment=assignment");
     expect(supervisorWorkLink({...item,source:"CAPA"}).href).toContain("qualityEvent=parent&capaAction=assignment");
+    expect(supervisorWorkLink({...item,source:"QA_OBJECTIVE"})).toMatchObject({href:"/qa?planId=parent&section=objectives&objectiveId=assignment",label:"Open objective review"});
+    expect(supervisorWorkLink({...item,source:"QA_MEASUREMENT",dueOn:"2024-02-29"}).href).toContain("windowEnd=2024-02-29");
+    expect(supervisorWorkLink({...item,source:"RISK_REVIEW"}).href).toContain("riskRecord=assignment");
     expect(supervisorWorkLink({...item,source:"MANAGEMENT_REVIEW"}).href).toContain("managementReview=parent&managementReviewAction=assignment");
   });
 });

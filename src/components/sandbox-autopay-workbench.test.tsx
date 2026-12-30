@@ -26,10 +26,12 @@ it("distinguishes earlier acknowledgements from current failed-rehearsal evidenc
   const schedule={id,consentId:id,actorUserId:actor,invoiceId:id,invoiceRevision:"a".repeat(64),amountCents:1200,currency:"USD",dueAt:at,createdAt:at,outcome:"FAILED_MANUAL_FALLBACK" as const,outcomeActorId:actor,outcomeAt:at};
   const html=render({...data,rows:[{...row,schedule,status:"FAILED_MANUAL_FALLBACK",canSchedule:false,failure:{
     invoiceState:"INVOICE_CHANGED_OR_HELD",revision:"b".repeat(64),prior:null,independent:true,canReview:true,
-    history:[{actorUserId:actor,invoiceState:"UNCHANGED_BALANCE",revisionSha256:"a".repeat(64),createdAt:at}],historyTruncated:false
+    history:[{actorUserId:actor,invoiceState:"UNCHANGED_BALANCE",revisionSha256:"a".repeat(64),createdAt:at,version:"v1"}],historyTruncated:true,nextBefore:"v1:"+"a".repeat(64)
   }}]});
   expect(html).toContain("A new independent acknowledgement is required");
-  expect(html).toContain("Historical");
+  expect(html).toContain("Historical (legacy)");
+  expect(html).toContain("Older reviews");
+  expect(html).not.toContain("Showing the latest ten records");
   expect(html).toMatch(/<button[^>]*disabled[^>]*>Acknowledge manual follow-up review/);
   expect(html).not.toContain("Pay now");
 });

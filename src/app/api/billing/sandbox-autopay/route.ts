@@ -5,7 +5,7 @@ import {AuthenticationRequiredError} from "@/lib/security/authenticated-request"
 import {isSameOriginBrowserMutation} from "@/lib/security/browser-mutation-origin";
 import {sandboxWorkbenchScope} from "@/lib/billing/stripe-sandbox-workbench";
 import {createPostgresStripeSandboxAutopayStore} from "@/lib/billing/stripe-sandbox-autopay-postgres";
-import {autopayQuery,autopayCommand} from "@/lib/billing/stripe-sandbox-autopay-input";
+import {autopayFailureHistoryQuery,autopayQuery,autopayCommand} from "@/lib/billing/stripe-sandbox-autopay-input";
 
 export const dynamic="force-dynamic";
 const headers={"Cache-Control":"private, no-store"};
@@ -22,6 +22,14 @@ async function store(request:NextRequest){
 export async function GET(request:NextRequest){
   const params=request.nextUrl.searchParams;
   if([...params.keys()].some(k=>params.getAll(k).length!==1))return response({error:"Invalid query"},400);
+  if(params.has("view")){
+    const history=autopayFailureHistoryQuery.safeParse(Object.fromEntries(params));
+    if(!history.success)return response({error:"Invalid query"},400);
+    try{
+      const data=await (await store(request)).failureHistory(history.data.scheduleId,history.data.before);
+      return data?response({data}):response({error:"Sandbox autopay history unavailable"},403);
+    }catch(error){return failure(error);}
+  }
   const query=autopayQuery.safeParse(Object.fromEntries(params));if(!query.success)return response({error:"Invalid query"},400);
   try{
     const s=await store(request),q=query.data;

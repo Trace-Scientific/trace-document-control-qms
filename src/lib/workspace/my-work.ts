@@ -1,10 +1,11 @@
 import { evaluateAuthorization, type AuthorizationContext } from "@/lib/security/authorization";
 
-export const myWorkSources = ["TRAINING", "PERIODIC_REVIEW", "ACKNOWLEDGMENT", "CAPA", "MANAGEMENT_REVIEW"] as const;
+export const myWorkSources = ["TRAINING", "PERIODIC_REVIEW", "ACKNOWLEDGMENT", "CAPA", "MANAGEMENT_REVIEW", "QA_OBJECTIVE", "QA_MEASUREMENT", "RISK_REVIEW"] as const;
 export type MyWorkSource = typeof myWorkSources[number];
 export const myWorkSourceLabels: Record<MyWorkSource, string> = {
   TRAINING: "Training", PERIODIC_REVIEW: "Periodic document reviews", ACKNOWLEDGMENT: "Acknowledgments",
   CAPA: "CAPA actions", MANAGEMENT_REVIEW: "Management review follow-ups",
+  QA_OBJECTIVE:"QA objective reviews", QA_MEASUREMENT:"QA measurement windows", RISK_REVIEW:"Risk reviews",
 };
 export const myWorkPriorities = ["OVERDUE", "ATTENTION", "DUE_SOON", "UPCOMING", "WAITING"] as const;
 export type MyWorkPriority = typeof myWorkPriorities[number];
@@ -32,6 +33,7 @@ export type MyWorkPage = {
 const permissions: Record<Exclude<MyWorkSource,"TRAINING">, string> = {
   PERIODIC_REVIEW: "document.review.complete", ACKNOWLEDGMENT: "document.acknowledge",
   CAPA: "quality_event.read", MANAGEMENT_REVIEW: "management_review.read",
+  QA_OBJECTIVE:"qa.read", QA_MEASUREMENT:"qa.read", RISK_REVIEW:"quality_event.read",
 };
 
 /** These queues require organization authorization, as do their existing source endpoints.
@@ -50,6 +52,9 @@ export function myWorkLink(item: MyWorkItem): string | null {
     case "PERIODIC_REVIEW": return `/?periodicReviewTask=${id}`;
     case "ACKNOWLEDGMENT": return null; // Reuses the exact-assignment signature dialog, not a new route.
     case "CAPA": return `/?qualityEvent=${encodeURIComponent(item.parentId ?? "")}&capaAction=${id}#operational-workspaces`;
+    case "QA_OBJECTIVE": return "/qa?"+new URLSearchParams({planId:item.parentId??"",section:"objectives",objectiveId:item.id});
+    case "QA_MEASUREMENT": return "/qa?"+new URLSearchParams({planId:item.parentId??"",section:"indicators",indicatorId:item.id,...(item.dueOn?{windowEnd:item.dueOn}:{})});
+    case "RISK_REVIEW": return `/?riskRecord=${id}#operational-workspaces`;
     case "MANAGEMENT_REVIEW": return `/?managementReview=${encodeURIComponent(item.parentId ?? "")}&managementReviewAction=${id}#operational-workspaces`;
   }
 }

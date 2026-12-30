@@ -120,11 +120,11 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     `;
   }
 
-  it("combines only current personal work across five queues with bounded pages and current source authority",async()=>{
+  it("combines only current personal work across the authorized queues with bounded pages and current source authority",async()=>{
     const tenant=await createTenant(),foreign=await createTenant(),{organizationId,ownerId}=tenant;
     const otherUser=await db.user.create({data:{organizationId,email:"other-work@example.invalid",firstName:"Other",lastName:"Owner"}});
     const context:AuthorizationContext={organizationId,userId:ownerId,userState:"ACTIVE",grants:[
-      "document.review.complete","document.acknowledge","quality_event.read","management_review.read",
+      "document.review.complete","document.acknowledge","quality_event.read","management_review.read","qa.read",
     ].map(permission=>({permission,scopeType:"ORGANIZATION",scopeId:null}))};
     const filter:MyWorkFilter={source:"ALL",priority:"ALL",search:"",page:1};
     const now=new Date("2026-12-29T20:00:00Z");
@@ -1410,6 +1410,83 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     expect((await exportInspectionReadinessPacket(context,packet.id))?.bytes.equals(bytes)).toBe(true);
     expect(await service.addSourceSnapshot(context,{managementReviewId:review.id,source:"QA_SCHEDULE"})).toMatchObject({created:true});
   });
+
+  it("routes current assigned QA and risk obligations through personal and supervisor queues",async()=>{
+    const {organizationId,ownerId}=await createTenant();
+    const foreign=await createTenant();
+    const other=await db.user.create({data:{organizationId,email:"other-qa@example.invalid",firstName:"Other",lastName:"Reviewer",status:"ACTIVE"}});
+    const context:AuthorizationContext={organizationId,userId:ownerId,userState:"ACTIVE",grants:["qa.read","qa.manage","quality_event.read","quality_event.manage"].map(permission=>({permission,scopeType:"ORGANIZATION",scopeId:null}))};
+    const now=new Date("2024-02-29T13:00:00Z"),filter:MyWorkFilter={source:"ALL",priority:"ALL",search:"",page:1};
+    const [plan]=await db.$queryRaw<{id:string}[]>`
+      INSERT INTO "QaPlan"("organizationId","planNumber",title,"periodStart","periodEnd","ownerUserId","createdByUserId",status)
+      VALUES(${organizationId}::uuid,'QA-WORK','Synthetic QA obligations','2024-02-15','2024-04-02',${ownerId}::uuid,${ownerId}::uuid,'DRAFT') RETURNING id`;
+    async function objective(owner:string,title:string,due:string){
+      const [row]=await db.$queryRaw<{id:string}[]>`
+        INSERT INTO "QaObjective"("organizationId","planId",title,description,phase,"ownerUserId","reviewDueOn")
+        VALUES(${organizationId}::uuid,${plan.id}::uuid,${title},'Private source narrative','SYSTEM',${owner}::uuid,${due}::date) RETURNING id`;
+      return row.id;
+    }
+    const due=await objective(ownerId,"Assigned objective","2024-02-29");
+    const reviewed=await objective(ownerId,"Previously recorded review","2024-02-28");
+    const otherObjective=await objective(other.id,"Other user objective","2024-03-31");
+    async function indicator(owner:string,number:string){
+      const [row]=await db.$queryRaw<{id:string}[]>`
+        INSERT INTO "QaIndicator"("organizationId","planId","indicatorNumber",title,description,phase,"ownerUserId",frequency,
+          "measurementType","numeratorDefinition",direction,target,"warningThreshold")
+        VALUES(${organizationId}::uuid,${plan.id}::uuid,${number},'Measurement coverage','Private indicator narrative','SYSTEM',
+          ${owner}::uuid,'MONTHLY','COUNT','Exceptions','LOWER_IS_BETTER',1,3) RETURNING id`;
+      return row.id;
+    }
+    const mine=await indicator(ownerId,"QI-MINE"),theirs=await indicator(other.id,"QI-OTHER");
+    expect((await listMyWork(context,filter,now)).total).toBe(0);
+    await db.$executeRaw`UPDATE "QaPlan" SET status='APPROVED' WHERE id=${plan.id}::uuid`;
+    await recordQaObjectiveReview(context,plan.id,reviewed,{notes:"Private review evidence"});
+    const measure=(id:string,start:string,end:string)=>recordQaMeasurement(context,id,{periodStart:start,periodEnd:end,numerator:0,denominator:null,sourceNote:"Private measurement evidence"});
+    await measure(mine,"2024-02-15","2024-02-25");
+    await measure(theirs,"2024-02-15","2024-02-29");
+    const service=new RiskRegisterService(new PrismaRiskRegisterStore());
+    const assessment={likelihood:4,impact:4,controls:"Private risk controls",rationale:"Private rationale",ownerUserId:ownerId,reviewDueAt:"2024-02-28"};
+    const risk=await service.create(context,{...assessment,riskNumber:"R-WORK",title:"Assigned risk",process:"Lab",description:"Private risk narrative"});
+    const retiring=await service.create(context,{...assessment,riskNumber:"R-RETIRED",title:"Retired risk",process:"Lab",description:"Synthetic risk"});
+    await service.revise(context,{...assessment,riskId:retiring.id,expectedRevision:1,disposition:"RETIRED"});
+    const first=await listMyWork(context,filter,now);
+    expect(first.sourceCounts).toEqual({QA_OBJECTIVE:1,QA_MEASUREMENT:1,RISK_REVIEW:1});
+    expect(first.items).toMatchObject([
+      {source:"RISK_REVIEW",id:risk.id,priority:"OVERDUE"},
+      {source:"QA_MEASUREMENT",id:mine,parentId:plan.id,dueOn:"2024-02-29",priority:"DUE_SOON"},
+      {source:"QA_OBJECTIVE",id:due,parentId:plan.id,dueOn:"2024-02-29",priority:"DUE_SOON"},
+    ]);
+    expect(JSON.stringify(first)).not.toMatch(/Private|QI-OTHER|Other user objective|Retired risk/);
+    const alternate=await listMyWork({...context,userId:other.id},filter,now);
+    expect(alternate.items).toMatchObject([
+      {source:"QA_MEASUREMENT",id:theirs,dueOn:"2024-03-31",priority:"UPCOMING"},
+      {source:"QA_OBJECTIVE",id:otherObjective,dueOn:"2024-03-31",priority:"UPCOMING"},
+    ]);
+    const readOnly={...context,grants:context.grants.filter(g=>g.permission.endsWith(".read"))};
+    expect((await listMyWork(readOnly,filter,now)).total).toBe(3);
+    await expect(listSupervisorWork(readOnly,filter,now)).rejects.toThrow("Access denied");
+    const supervisor=await listSupervisorWork(context,filter,now);
+    expect(supervisor.total).toBe(5);
+    expect(supervisor.items.filter(i=>i.owner==="Other Reviewer").map(i=>i.id).sort()).toEqual([theirs,otherObjective].sort());
+    const [employee]=await db.$queryRaw<{id:string}[]>`INSERT INTO "Employee" ("organizationId","employeeNumber","firstName","lastName") VALUES (${organizationId}::uuid,'QA-REVIEWER','Other','Reviewer') RETURNING id`;
+    await db.$executeRaw`INSERT INTO "TrainingEmployeeUserLink" ("organizationId","employeeId","userId","createdByUserId") VALUES (${organizationId}::uuid,${employee.id}::uuid,${other.id}::uuid,${ownerId}::uuid)`;
+    const personnel={...context,grants:[...context.grants,{permission:"personnel.read",scopeType:"ORGANIZATION" as const,scopeId:null}]};
+    expect((await listSupervisorWork(personnel,{...filter,employeeId:employee.id},now)).items.map(i=>i.id).sort()).toEqual([theirs,otherObjective].sort());
+    await expect(listSupervisorWork(context,{...filter,employeeId:employee.id},now)).rejects.toThrow("Access denied");
+    const noQa={...context,grants:context.grants.filter(g=>!g.permission.startsWith("qa."))};
+    await expect(listMyWork(noQa,{...filter,source:"QA_OBJECTIVE"},now)).rejects.toThrow("Access denied");
+    const foreignContext={...context,organizationId:foreign.organizationId,userId:foreign.ownerId};
+    expect((await listSupervisorWork(foreignContext,filter,now)).total).toBe(0);
+    expect((await listMyWork({...context,grants:context.grants.map(g=>({...g,scopeType:"SITE",scopeId:randomUUID()}))},filter,now)).total).toBe(0);
+    await measure(mine,"2024-02-26","2024-02-29");
+    await recordQaObjectiveReview(context,plan.id,due,{notes:"Completed objective"});
+    await service.revise(context,{...assessment,riskId:risk.id,expectedRevision:1,disposition:"MONITORING",ownerUserId:other.id,reviewDueAt:"2024-04-01"});
+    expect((await listMyWork(context,filter,now)).items).toMatchObject([{id:mine,source:"QA_MEASUREMENT",dueOn:"2024-03-31",priority:"UPCOMING"}]);
+    expect((await listMyWork({...context,userId:other.id},{...filter,source:"RISK_REVIEW"},now)).items).toMatchObject([{id:risk.id,dueOn:"2024-04-01",priority:"ATTENTION"}]);
+    await measure(mine,"2024-03-01","2024-04-02");
+    expect((await listMyWork(context,filter,now)).total).toBe(0);
+    expect((await service.detail(context,risk.id))?.history).toHaveLength(2);
+  },60000);
 
   it("matches the existing QA schedule calendar for all frequencies, partial coverage and prior-year gaps",async()=>{
     const {organizationId,ownerId}=await createTenant();

@@ -46,7 +46,7 @@ export function QaObjectiveReviews({ planId, objectives, canRecord, onSaved, ini
   const visibleCount = rows.filter(row => row.visible).length;
   return <div className="qa-objective-reviews" role="region" aria-labelledby="qa-objective-heading">
     <h3 id="qa-objective-heading" ref={heading} tabIndex={-1}>Quality objectives</h3>
-    {focusedId && <div><p role="status">{objectives.some(o=>o.id===focusedId)?"Showing the selected objective from the readiness report.":"Selected objective is unavailable on this plan."}</p><button type="button" onClick={()=>{setFocusedId("");setQuery("");setFilter("all");}}>Show all objectives</button></div>}
+    {focusedId && <div><p role="status">{objectives.some(o=>o.id===focusedId)?"Showing the selected objective.":"Selected objective is unavailable on this plan."}</p><button type="button" onClick={()=>{setFocusedId("");setQuery("");setFilter("all");}}>Show all objectives</button></div>}
     {reviewNotice && <p role="status">{reviewNotice}</p>}
     {!focusedId && objectives.length > 0 && <div className="qa-objective-filters">
       <label>Find an objective
