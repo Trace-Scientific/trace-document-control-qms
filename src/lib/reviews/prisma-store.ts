@@ -109,6 +109,7 @@ export class PrismaReviewStore implements ReviewStore {
           AND rt."dueAt" > ${input.occurredAt}
           AND dv."status" = 'EFFECTIVE'
           AND d."currentVersionId" = rt."documentVersionId"
+        FOR UPDATE OF rt
       `;
       if (!task) return false;
 
@@ -174,6 +175,8 @@ export class PrismaReviewStore implements ReviewStore {
             AND rt."status" = 'PENDING'
             AND dv."status" = 'EFFECTIVE'
             AND d."currentVersionId" = rt."documentVersionId"
+            AND rt."dueAt" < ${new Date(input.occurredAt.toISOString().slice(0,10)+"T00:00:00Z")}
+          FOR UPDATE OF rt
         `;
         if (!task) throw new SkipEscalation();
 
@@ -404,28 +407,23 @@ export class PrismaReviewStore implements ReviewStore {
     organizationId: string,
     assignedToUserId: string | null,
   ) {
-    const managers = await transaction.user.findMany({
-      where: {
-        organizationId,
-        status: "ACTIVE",
-        roles: {
-          some: {
-            role: {
-              permissions: {
-                some: { permission: { key: "document.review.manage" } },
-              },
-            },
-          },
-        },
-      },
-      select: { id: true },
-    });
-    return [
-      ...new Set([
-        ...(assignedToUserId ? [assignedToUserId] : []),
-        ...managers.map((manager) => manager.id),
-      ]),
-    ];
+    // Match the actual organization-level review endpoints. The same user
+    // can be both reviewer and manager, but must receive exactly one notice.
+    const recipients = await transaction.$queryRaw<{id:string}[]>`
+      SELECT u.id FROM "User" u
+      WHERE u."organizationId"=${organizationId}::uuid AND u.status='ACTIVE'
+        AND EXISTS (
+          SELECT 1 FROM "UserRole" ur
+          JOIN "RolePermission" rp ON rp."roleId"=ur."roleId"
+          JOIN "Permission" p ON p.id=rp."permissionId"
+          WHERE ur."organizationId"=u."organizationId" AND ur."userId"=u.id
+            AND ur."scopeType"='ORGANIZATION' AND ur."scopeId" IS NULL
+            AND (p.key='document.review.manage' OR
+              (u.id=${assignedToUserId}::uuid AND p.key='document.review.complete'))
+        )
+      ORDER BY u.id
+    `;
+    return recipients.map(user=>user.id);
   }
 }
 

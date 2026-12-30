@@ -41,7 +41,7 @@ import { canOpenClientBilling } from "@/lib/billing/client-authorization";
 
 export const dynamic = "force-dynamic";
 
-export default async function HomePage({ searchParams }: { searchParams: Promise<Partial<Record<"administration" | "qualityEvent" | "riskRecord" | "capaWork" | "managementReview" | "managementReviewInput" | "managementReviewAction" | "reviewFollowUps" | "audit" | "validationProject" | "ptEvent" | "operationalSource" | "sourceId" | "qualityWork" | "inspectionTarget" | "inventoryLot" | "periodicReviewTask" | "supervisorTraining" | "supervisorPeriodicReview" | "capaAction" | "accreditationProgram" | "accreditationRequirement", string | string[]>>> }) {
+export default async function HomePage({ searchParams }: { searchParams: Promise<Partial<Record<"administration" | "qualityEvent" | "riskRecord" | "capaWork" | "managementReview" | "managementReviewInput" | "managementReviewAction" | "reviewFollowUps" | "audit" | "validationProject" | "ptEvent" | "operationalSource" | "sourceId" | "qualityWork" | "inspectionTarget" | "inventoryLot" | "periodicReviewTask" | "supervisorTraining" | "supervisorPeriodicReview" | "supervisorAcknowledgment" | "capaAction" | "accreditationProgram" | "accreditationRequirement", string | string[]>>> }) {
   const token = (await cookies()).get("qms_session")?.value;
   if (!token) redirect("/login");
   const session = await db.session.findUnique({
@@ -175,7 +175,10 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   const linkedRisk = canReadRisk ? linkedId(destination.riskRecord) : undefined;
   const canOpenMyCapa = visibility.qualityEventManagement && workspaceGrants.some(grant => grant.key === "quality_event.read");
   const supervisorTraining=visibility.trainingManagement&&visibility.trainingManage?linkedId(destination.supervisorTraining):undefined;
-  const supervisorPeriodicReview=workspaceGrants.some(g=>g.key==="document.review.manage")&&destination.supervisorPeriodicReview==="1";
+  const canOpenSupervisorReview=workspaceGrants.some(g=>g.key==="document.read")&&workspaceGrants.some(g=>g.key==="document.review.manage");
+  const supervisorPeriodicReview=canOpenSupervisorReview?linkedId(destination.supervisorPeriodicReview):undefined;
+  const supervisorAcknowledgment=workspaceGrants.some(g=>g.key==="document.read")&&workspaceGrants.some(g=>g.key==="document.distribute")
+    ?linkedId(destination.supervisorAcknowledgment):undefined;
   const linkedCapaAction=canOpenMyCapa&&linkedEvent?linkedId(destination.capaAction):undefined;
   const showMyCapa = canOpenMyCapa && !linkedEvent && destination.capaWork === "mine";
   const linkedReview = canReadManagementReviews ? linkedId(destination.managementReview) : undefined;
@@ -376,7 +379,9 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
         developmentPreview={developmentPreview}
         initialAdministration={initialAdministration}
         initialPeriodicReviewTask={initialPeriodicReviewTask}
-        initialOrganizationReviews={supervisorPeriodicReview}
+        initialOrganizationReviews={canOpenSupervisorReview&&destination.supervisorPeriodicReview==="1"}
+        initialOrganizationReviewTask={initialPeriodicReviewTask?undefined:supervisorPeriodicReview}
+        initialAcknowledgmentOversight={initialPeriodicReviewTask||supervisorPeriodicReview?undefined:supervisorAcknowledgment}
         canOpenBilling={canOpenBilling}
         canOpenQa={qaGrants.length === 1}
         canReadManagementReviews={canReadManagementReviews}

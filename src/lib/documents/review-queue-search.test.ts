@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { matchesReviewSearch } from "./review-queue-search";
+import { matchesReviewSearch,selectExactPeriodicReview } from "./review-queue-search";
 
 const review = {
   documentNumber: "FRM-002",
@@ -59,5 +59,18 @@ describe("final approval assignment filters", () => {
     expect(selectApprovalTasks([task, revoked, unassigned, self], ids, "FRM", "attention")).toEqual([revoked, unassigned, self]);
     expect(selectApprovalTasks([task, revoked], ids, "v0.2", "assigned")).toEqual([task]);
     expect(selectApprovalTasks([task], ids, "missing", "all")).toEqual([]);
+  });
+});
+
+describe("exact review navigation",()=>{
+  const rows=[{id:"requested"},{id:"unrelated"}];
+  it("selects only the requested authorized assignment",()=>{
+    expect(selectExactPeriodicReview(rows,"requested",true)).toEqual(rows[0]);
+    expect(selectExactPeriodicReview(rows,"unrelated",true)).toEqual(rows[1]);
+  });
+  it("fails closed for missing or unauthorized targets rather than opening another review",()=>{
+    expect(selectExactPeriodicReview(rows,"missing",true)).toBeUndefined();
+    expect(selectExactPeriodicReview(rows,"requested",false)).toBeUndefined();
+    expect(selectExactPeriodicReview(rows,null,true)).toBeUndefined();
   });
 });

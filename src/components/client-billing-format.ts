@@ -57,3 +57,11 @@ export function upcomingInvoiceDates(now = new Date()) {
   end.setUTCDate(now.getUTCDate() + invoiceDueWindowDays - 1);
   return { start: now.toISOString().slice(0, 10), end: end.toISOString().slice(0, 10) };
 }
+
+// Use integer totals from the same repeatable-read billing history observation.
+// Only the UI's bounded page number is converted to a Number.
+export function billingHistoryPageCount(matchingRows:string,pageSize:number):number {
+  const count=BigInt(matchingRows),size=BigInt(pageSize);
+  const pages=count<=0n?1n:(count+size-1n)/size;
+  return Number(pages>10000n?10000n:pages);
+}

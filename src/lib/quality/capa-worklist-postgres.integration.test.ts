@@ -1,4 +1,5 @@
 import { listMyWork,listSupervisorWork } from "../workspace/my-work-store";
+import { readAcknowledgmentOversight } from "../acknowledgments/oversight";
 import { myWorkSources, type MyWorkFilter } from "../workspace/my-work";
 import { listInspectionReadiness } from "../reporting/inspection-readiness-store";
 import { captureInspectionReadinessPacket,exportInspectionReadinessPacket,listInspectionReadinessPackets } from "../reporting/inspection-readiness-packet";
@@ -188,6 +189,12 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     expect((await listMyWork(learner,{...filter,priority:"WAITING"},now)).items).toMatchObject([{id:waitAssignment.id,stage:"Passed; awaiting manager verification",dueOn:"2026-12-20"}]);
 
     const supervisor={...context,grants:["training.read","training.manage","document.read","document.review.manage","document.distribute","quality_event.read","quality_event.manage","management_review.read","management_review.manage","personnel.read"].map(permission=>({permission,scopeType:"ORGANIZATION" as const,scopeId:null}))};
+    const exactAck=await readAcknowledgmentOversight(supervisor,ack.id);
+    expect(exactAck).toMatchObject({assignmentId:ack.id,documentVersionId:version.id,documentNumber:"SOP-WORK",revisionLabel:"1",dueAt:"2026-12-28T08:00:00.000Z"});
+    expect(await readAcknowledgmentOversight({...supervisor,organizationId:foreign.organizationId},ack.id)).toBeNull();
+    expect(await readAcknowledgmentOversight(supervisor,randomUUID())).toBeNull();
+    await expect(readAcknowledgmentOversight(context,ack.id)).rejects.toThrow("Access denied");
+    await expect(readAcknowledgmentOversight({...supervisor,grants:supervisor.grants.map(g=>({...g,scopeType:"SITE",scopeId:randomUUID()}))},ack.id)).rejects.toThrow("Access denied");
     const oversight=await listSupervisorWork(supervisor,filter,now);
     expect(oversight.total).toBe(9);
     expect(oversight.items).toEqual(expect.arrayContaining([
@@ -229,6 +236,8 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     expect(new Set([...supOne.items,...supTwo.items].map(r=>r.id)).size).toBe(29);
     await recordCheck(tenant,event,failed,"PASS");
     expect((await listMyWork(context,{...filter,priority:"ATTENTION"},now)).matched).toBe(0);
+    await db.acknowledgmentAssignment.update({where:{id:ack.id},data:{status:"CANCELLED"}});
+    expect(await readAcknowledgmentOversight(supervisor,ack.id)).toBeNull();
   },60000);
 
   it("captures permission-scoped inspection references across all categories, verifies immutable packets, and preserves source authority",async()=>{

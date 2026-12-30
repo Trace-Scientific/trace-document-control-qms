@@ -18,7 +18,9 @@ import { AccessAdministration } from "./access-administration";
 import { ControlledFiles } from "./controlled-files";
 import { DocumentsContentTabs, type DocumentContentSection } from "./documents-content-tabs";
 import { AcknowledgmentDistribution } from "./acknowledgment-distribution";
-import { ReviewQueueWorkspace, type PersonalReviewJump, type ReviewQueueSection } from "./review-queue-workspace";
+import { AcknowledgmentOversight } from "./acknowledgment-oversight";
+import { periodicReviewNotificationTarget } from "@/lib/notifications/periodic-review-navigation";
+import { ReviewQueueWorkspace, type ReviewQueueJump, type ReviewQueueSection } from "./review-queue-workspace";
 import { DashboardVisibilityGate } from "./dashboard-visibility-gate";
 import { supportRequestNotificationUrl } from "@/lib/help/support-request-notification";
 import { reviewFollowUpNotificationUrl } from "@/lib/audits/management-review-workspace";
@@ -240,12 +242,6 @@ function payloadSummary(payload: unknown) {
     ? `Document ${p.documentId.slice(0, 8)} · escalation level ${String(p.level ?? 1)}`
     : "Quality system notification";
 }
-function periodicReviewTaskId(item: NotificationRow) {
-  const { payload } = item;
-  if (item.templateKey !== "DOCUMENT_PERIODIC_REVIEW_ASSIGNED" || !payload || typeof payload !== "object") return null;
-  const taskId = "reviewTaskId" in payload ? payload.reviewTaskId : null;
-  return typeof taskId === "string" && taskId.trim() ? taskId : null;
-}
 const documentWorkflowNotifications = new Set([
   "DOCUMENT_REVIEW_ASSIGNED",
   "DOCUMENT_REVIEW_STAGE_READY",
@@ -292,8 +288,10 @@ export function DocumentControlDashboard({
   initialAdministration,
   initialPeriodicReviewTask,
   initialOrganizationReviews=false,
+  initialOrganizationReviewTask,
+  initialAcknowledgmentOversight,
 }: Readonly<{ developmentPreview?: boolean; trainingHome?: boolean; operationalWorkspaces?: ReactNode; personalActions?: ReactNode;
-  canReadManagementReviews?: boolean; canOpenBilling?: boolean; canOpenQa?: boolean;initialAdministration?:"organization"|"access"; initialPeriodicReviewTask?:string;initialOrganizationReviews?:boolean }>) {
+  canReadManagementReviews?: boolean; canOpenBilling?: boolean; canOpenQa?: boolean;initialAdministration?:"organization"|"access"; initialPeriodicReviewTask?:string;initialOrganizationReviews?:boolean; initialOrganizationReviewTask?:string; initialAcknowledgmentOversight?:string }>) {
   const router = useRouter();
   const [documents, setDocuments] = useState(initialDocuments),
     [documentTypes, setDocumentTypes] = useState<DocumentTypeOption[]>([]),
@@ -308,7 +306,7 @@ export function DocumentControlDashboard({
     [submitting, setSubmitting] = useState(false),
     [mobileNav, setMobileNav] = useState(false),
     [notice, setNotice] = useState(""),
-    [view, setView] = useState<View>((initialPeriodicReviewTask||initialOrganizationReviews)?"Review queue":initialAdministration?"Administration":"Documents"),
+    [view, setView] = useState<View>((initialPeriodicReviewTask||initialOrganizationReviews||initialOrganizationReviewTask)?"Review queue":initialAdministration?"Administration":"Documents"),
     [live, setLive] = useState<LiveData | null>(null),
     [inboxOpen, setInboxOpen] = useState(false),
     [loading, setLoading] = useState(true),
@@ -329,8 +327,8 @@ export function DocumentControlDashboard({
   const [readingNotificationIds, setReadingNotificationIds] = useState<string[]>([]);
   const [openingNotificationId, setOpeningNotificationId] = useState<string | null>(null);
   const [inboxError, setInboxError] = useState("");
-  const [reviewSection, setReviewSection] = useState<ReviewQueueSection | null>(initialPeriodicReviewTask?"mine":initialOrganizationReviews?"periodic":null);
-  const [personalReviewJump, setPersonalReviewJump] = useState<PersonalReviewJump | null>(initialPeriodicReviewTask?{taskId:initialPeriodicReviewTask}:null);
+  const [reviewSection, setReviewSection] = useState<ReviewQueueSection | null>(initialPeriodicReviewTask?"mine":(initialOrganizationReviews||initialOrganizationReviewTask)?"periodic":null);
+  const [personalReviewJump, setReviewQueueJump] = useState<ReviewQueueJump | null>(initialPeriodicReviewTask?{taskId:initialPeriodicReviewTask,section:"mine"}:initialOrganizationReviewTask?{taskId:initialOrganizationReviewTask,section:"periodic"}:null);
   const [documentSearchJump, setDocumentSearchJump] = useState(0);
   const [notificationDetailJump, setNotificationDetailJump] = useState(0);
   const [uploadFocusRequest, setUploadFocusRequest] = useState(0);
@@ -867,7 +865,14 @@ export function DocumentControlDashboard({
     closeInbox();
     setReviewSection("mine");
     setView("Review queue");
-    setPersonalReviewJump({ taskId });
+    setReviewQueueJump({ taskId, section:"mine" });
+  }
+
+  function openOrganizationReviews(taskId: string) {
+    closeInbox();
+    setReviewSection("periodic");
+    setView("Review queue");
+    setReviewQueueJump({taskId,section:"periodic"});
   }
 
   async function openNotificationRevision(notificationId: string, versionId: string) {
@@ -1118,7 +1123,10 @@ export function DocumentControlDashboard({
                   const supportUrl = supportRequestNotificationUrl(item.templateKey, item.payload);
                   const title = followUpUrl ? "Management review follow-up" : item.templateKey.toLowerCase().replaceAll("_", " ");
                   const saving = readingNotificationIds.includes(item.id);
-                  const taskId = canOpenPersonalReviews ? periodicReviewTaskId(item) : null;
+                  const reviewTarget = periodicReviewNotificationTarget(item.templateKey,item.payload,{
+                    personal:Boolean(canOpenPersonalReviews),
+                    organization:!trainingHome&&Boolean(live?.capabilities.canReadDocuments&&live?.capabilities.canManageReviews),
+                  });
                   const versionId = !trainingHome && live?.capabilities.canReadDocuments ? workflowNotificationVersionId(item) : null;
                   return <li key={item.id} className={`notification-item ${item.readAt ? "" : "unread"}`}>
                     <div>
@@ -1129,7 +1137,7 @@ export function DocumentControlDashboard({
                         {item.sentAt && <time dateTime={item.sentAt}>{date(item.sentAt)}</time>}
                       </small>
                     </div>
-                    {(taskId || versionId || followUpUrl || supportUrl || !item.readAt) && <span className="notification-actions">
+                    {(reviewTarget || versionId || followUpUrl || supportUrl || !item.readAt) && <span className="notification-actions">
                       {followUpUrl && <button type="button" onClick={() => {
                         closeInbox();
                         router.push(followUpUrl);
@@ -1138,7 +1146,8 @@ export function DocumentControlDashboard({
                         closeInbox();
                         router.push(supportUrl);
                       }}>Open support request</button>}
-                      {taskId && <button type="button" onClick={() => openPersonalReviews(taskId)}>Open assigned review</button>}
+                      {reviewTarget && <button type="button" onClick={() => reviewTarget.section==="mine"?openPersonalReviews(reviewTarget.taskId):openOrganizationReviews(reviewTarget.taskId)}>
+                        {reviewTarget.section==="mine"?"Open assigned review":"Open organization review"}</button>}
                       {versionId && <button type="button" aria-disabled={detailLoading}
                         onClick={() => void openNotificationRevision(item.id, versionId)}>
                         {openingNotificationId === item.id ? "Opening revision…" : "Open revision"}
@@ -1230,6 +1239,7 @@ export function DocumentControlDashboard({
                 </div>
                 <button type="button" className="text-button" onClick={() => {
                   setReviewSection("periodic");
+                  setReviewQueueJump(null);
                   setView("Review queue");
                 }}>View organization reviews</button>
               </>}
@@ -1238,6 +1248,8 @@ export function DocumentControlDashboard({
           )}
           {view === "Documents" && (
             <>
+            {initialAcknowledgmentOversight && <AcknowledgmentOversight key={initialAcknowledgmentOversight}
+              assignmentId={initialAcknowledgmentOversight} onOpenDocument={loadDetail} documentLoading={detailLoading} />}
             {live?.capabilities.canReadDocuments && <>
               <DocumentsContentTabs section={documentSection} onSelect={section => {
                 if (section === "library") setAttachmentDraft(null);
@@ -1405,7 +1417,8 @@ export function DocumentControlDashboard({
           <ReviewQueueWorkspace
             active={view === "Review queue"}
             selectedSection={reviewSection}
-            onSelectSection={setReviewSection}
+            onSelectSection={section=>{setReviewQueueJump(null);setReviewSection(section);}}
+            onOpenPersonalReview={openPersonalReviews}
             onOrganizationReviewsLoaded={updateOrganizationReviews}
             personalReviewJump={personalReviewJump}
             documentLoading={detailLoading}

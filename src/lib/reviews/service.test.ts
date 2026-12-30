@@ -96,6 +96,17 @@ describe("periodic document review", () => {
     expect(f.reminderKeys).toEqual(["document-review:r2:due-soon:30"]);
   });
 
+  it("does not escalate a review on its UTC due date, and uses calendar-day escalation levels",async()=>{
+    const f=fixture();
+    const sameDay={id:"today",documentId:"d1",documentVersionId:"v1",dueAt:new Date("2026-08-24T00:00:00Z"),assignedToUserId:null,cycleNumber:1};
+    const sevenCalendarDays={...sameDay,id:"seven-days",dueAt:new Date("2026-08-17T23:59:59Z")};
+    let boundary:Date|undefined;
+    f.store.listDue=async(_org,through)=>{boundary=through;return [sameDay,sevenCalendarDays];};
+    const service=new DocumentReviewService(f.store,()=>new Date("2026-08-24T08:00:00Z"));
+    await service.monitor(manager,"org-1");
+    expect(boundary?.toISOString()).toBe("2026-08-23T23:59:59.999Z");
+    expect(f.escalations).toEqual([2]);
+  });
   it("classifies upcoming, due, and overdue review state server-side", async () => {
     const service = new DocumentReviewService(
       fixture().store,

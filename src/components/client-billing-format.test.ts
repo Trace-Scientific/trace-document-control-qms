@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { billingSupportHistoryLink, billingSupportLink, billingSupportSubject, invoicePaymentReference, type ClientInvoicePaymentSnapshot } from "./client-billing-format";
+import { billingHistoryPageCount, billingSupportHistoryLink, billingSupportLink, billingSupportSubject, invoicePaymentReference, type ClientInvoicePaymentSnapshot } from "./client-billing-format";
 
 const invoice: ClientInvoicePaymentSnapshot = {
   invoiceNumber: "INV-001",
@@ -49,4 +49,10 @@ it("links directly to the exact invoice's support history without customer-accou
   const url=new URL(billingSupportHistoryLink(invoiceId),"https://trace.example");
   expect(url.pathname).toBe("/help");
   expect(Object.fromEntries(url.searchParams)).toEqual({context:"billing",tab:"history",invoice:invoiceId});
+});
+
+describe("billing history page recovery",()=>{
+  it.each([["0",50,1],["1",50,1],["50",50,1],["51",50,2],["100",50,2],["101",50,3],["900719925474099312345",50,10000]] as const)("bounds the page count for %s rows",(rows,size,pages)=>{
+    expect(billingHistoryPageCount(rows,size)).toBe(pages);
+  });
 });

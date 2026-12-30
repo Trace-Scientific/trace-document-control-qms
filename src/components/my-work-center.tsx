@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { MyAcknowledgments } from "./my-acknowledgments";
-import { myWorkLink,myWorkPriorities,myWorkPriorityLabels,myWorkSourceLabels,type MyWorkFilter,type MyWorkPage } from "@/lib/workspace/my-work";
+import { recoverWorkPage,workPageCount,myWorkLink,myWorkPriorities,myWorkPriorityLabels,myWorkSourceLabels,type MyWorkFilter,type MyWorkPage } from "@/lib/workspace/my-work";
 
 import { supervisorWorkLink,type SupervisorWorkFilter,type SupervisorWorkPage,type SupervisorWorkItem } from "@/lib/workspace/supervisor-work";
 
@@ -27,7 +27,15 @@ export function MyWorkCenter({organizationId,supervisor=false}:{organizationId:s
       .then(async response=>{
         if(!response.ok)throw new Error(response.status===403?"Work access has changed. Reset filters and try again.":response.status===401?"Your session has ended. Sign in again.":"Your work could not be loaded.");
         const body:{data:MyWorkPage|SupervisorWorkPage}=await response.json();
-        if(!controller.signal.aborted){setData(body.data);setPersonnelOptions("options" in body.data&&body.data.personnelFilters?body.data.options:null);setAvailable(body.data.availableSources);setLoading(false);}
+        if(!controller.signal.aborted){
+          const lastPage=recoverWorkPage(body.data.page,body.data.matched,body.data.pageSize);
+          if(lastPage<body.data.page){
+            setFilter(current=>({...current,page:lastPage}));
+            return;
+          }
+          setData(body.data);setPersonnelOptions("options" in body.data&&body.data.personnelFilters?body.data.options:null);
+          setAvailable(body.data.availableSources);setLoading(false);
+        }
       })
       .catch((reason:unknown)=>{
         if(!controller.signal.aborted){setData(null);setPersonnelOptions(null);setAvailable([]);setLoading(false);setError(reason instanceof Error?reason.message:"Your work could not be loaded.");}
@@ -42,7 +50,7 @@ export function MyWorkCenter({organizationId,supervisor=false}:{organizationId:s
     changeFilter(filter);
   }
   function applySearch(event:FormEvent<HTMLFormElement>){event.preventDefault();changeFilter({...filter,search:search.trim(),page:1});}
-  const totalPages=data?Math.max(1,Math.ceil(data.matched/data.pageSize)):1;
+  const totalPages=data?workPageCount(data.matched,data.pageSize):1;
 
   return <section className="module-section-stack" aria-labelledby="my-work-heading">
     <div className="section-heading"><div>

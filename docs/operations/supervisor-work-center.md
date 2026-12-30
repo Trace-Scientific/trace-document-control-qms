@@ -22,7 +22,7 @@ Employee, owner-job site and owner-job department filters additionally require o
 
 ## Source navigation
 
-Training opens the authorized management workspace narrowed to the selected assignment; CAPA and Management Review open their original record/action. Periodic reviews open the organization review queue; acknowledgment oversight opens document operations. The latter two are queue/module-level navigation, not impersonated personal completion. The existing source endpoints remain responsible for all modifications, validation, accountability, signatures, and permissions. No live payment, email delivery, production migration, deployment or final release audit is part of this batch.
+Training opens the authorized management workspace narrowed to the selected assignment; CAPA and Management Review open their original record/action. Periodic reviews open the selected exact pending assignment in the organization review queue; acknowledgment oversight opens read-only details of the exact outstanding assignment and can open the current controlled revision. Both use the existing authorization boundaries, not impersonated personal completion. See final-workflow-optimization.md for Batch 48 behavior. The existing source endpoints remain responsible for all modifications, validation, accountability, signatures, and permissions. No live payment, email delivery, production migration, deployment or final release audit is part of this batch.
 
 ## Verification
 

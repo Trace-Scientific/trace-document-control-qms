@@ -31,7 +31,9 @@ async function billingHistoryTotalsCsvRows(
 export async function GET(request: NextRequest) {
   const headers = { "Cache-Control": "private, no-store" };
   try {
-    const { format, ...query } = Object.fromEntries(request.nextUrl.searchParams);
+    const params=request.nextUrl.searchParams;
+    if(new Set(params.keys()).size!==params.size)return NextResponse.json({error:"Invalid history filter"},{status:400,headers});
+    const { format, ...query } = Object.fromEntries(params);
     const totalsOnly = z.literal("totals-csv").optional().parse(format) === "totals-csv";
     const filters = historyExportInput.parse(query);
     return await withClientBillingScope(request, "billing.read", async (tx, actor) => {

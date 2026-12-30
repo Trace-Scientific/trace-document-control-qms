@@ -13,6 +13,14 @@ export const myWorkPriorityLabels: Record<MyWorkPriority, string> = {
   WAITING: "Awaiting verification",
 };
 export const myWorkPageSize = 25;
+/** Re-enter the last nonempty page when another user completes work between
+ * requests. The API still reports its exact observation and original page. */
+export function workPageCount(matched:number,pageSize:number):number {
+  return Math.min(10000,Math.max(1,Math.ceil(matched/pageSize)));
+}
+export function recoverWorkPage(page:number,matched:number,pageSize:number):number {
+  return Math.min(page,workPageCount(matched,pageSize));
+}
 export type MyWorkFilter = { source: MyWorkSource | "ALL"; priority: MyWorkPriority | "ALL"; search: string; page: number };
 export type MyWorkItem = { source: MyWorkSource; id: string; parentId: string | null; reference: string; title: string; stage: string; dueOn: string | null; priority: MyWorkPriority };
 export type MyWorkPage = {

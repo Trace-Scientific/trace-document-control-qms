@@ -45,6 +45,11 @@ export function selectPeriodicReviews<T extends PeriodicReviewRow>(
     new Date(a.dueAt).getTime() - new Date(b.dueAt).getTime() || a.id.localeCompare(b.id));
 }
 
+/** A supplied deep link returns exactly one authorized source row or nothing. */
+export function selectExactPeriodicReview<T extends {id:string}>(rows:readonly T[],taskId:string|null,authorized:boolean):T|undefined {
+  return taskId&&authorized?rows.find(row=>row.id===taskId):undefined;
+}
+
 export type ApprovalQueueFilter = "all" | "attention" | "assigned";
 export type SearchableApproval = SearchableReview & { assigneeUserId: string | null; authoredByUserId: string };
 export function approvalNeedsAttention(task: SearchableApproval, approverIds: ReadonlySet<string>): boolean {

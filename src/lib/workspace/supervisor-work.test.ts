@@ -35,8 +35,8 @@ describe("supervisor source oversight authority",()=>{
   it("never routes an overseer to a personal learner or signature workflow",()=>{
     const item:MyWorkItem={source:"TRAINING",id:"assignment",parentId:"parent",reference:"ref",title:"title",stage:"stage",dueOn:null,priority:"UPCOMING"};
     expect(supervisorWorkLink(item).href).toContain("supervisorTraining=assignment");
-    expect(supervisorWorkLink({...item,source:"PERIODIC_REVIEW"}).href).toContain("supervisorPeriodicReview=1");
-    expect(supervisorWorkLink({...item,source:"ACKNOWLEDGMENT"}).href).toContain("inspectionTarget=documents");
+    expect(supervisorWorkLink({...item,source:"PERIODIC_REVIEW"}).href).toContain("supervisorPeriodicReview=assignment");
+    expect(supervisorWorkLink({...item,source:"ACKNOWLEDGMENT"}).href).toContain("supervisorAcknowledgment=assignment");
     expect(supervisorWorkLink({...item,source:"CAPA"}).href).toContain("qualityEvent=parent&capaAction=assignment");
     expect(supervisorWorkLink({...item,source:"MANAGEMENT_REVIEW"}).href).toContain("managementReview=parent&managementReviewAction=assignment");
   });

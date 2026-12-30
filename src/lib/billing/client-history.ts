@@ -69,12 +69,12 @@ export async function getClientBillingHistory(request: NextRequest, input: z.inf
    if (query.kind === "INVOICES") {
      const history = await readClientBillingHistory(tx, scope.customerAccountId, query);
      const invoiceTotals = await summarizeClientInvoiceHistory(tx, scope.customerAccountId, query);
-     return { ...history, invoiceTotals };
+     return { ...history, invoiceTotals, pageSize:historyPageSize, matchingRows:invoiceTotals.reduce((n,row)=>n+BigInt(row.issuedCount)+BigInt(row.voidedCount),0n).toString() };
    }
    const filters = { ...query, kind: query.kind };
    const history = await readBillingSettlementHistory(tx, scope.customerAccountId, filters, "page");
    const totals = await summarizeBillingSettlementHistory(tx, scope.customerAccountId, filters);
-   return { ...history, totals };
+   return { ...history, totals, pageSize:historyPageSize, matchingRows:totals.reduce((n,row)=>n+BigInt(row.transactionCount),0n).toString() };
  });
 }
 

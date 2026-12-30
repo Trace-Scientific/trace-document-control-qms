@@ -205,6 +205,26 @@ describe.skipIf(!enabled)("demo fixtures through real service and migrated Postg
     await expect(service.assign(manager, { ...assignment, assignedToUserId: other.id })).rejects.toThrow(ReviewConflictError);
     await expect(service.listMine(context)).resolves.toMatchObject([{ id: otherTask.id }]);
     expect(await db.auditEvent.count({ where: { organizationId: organization.id, entityId: otherTask.id, reason: assignment.reason } })).toBe(1);
+    // Exercise the real migrated notice uniqueness and organization scope
+    // against disposable fixtures only, with no delivery worker.
+    await db.permission.createMany({data:{key:"document.review.manage"},skipDuplicates:true});
+    const managePermission=await db.permission.findUniqueOrThrow({where:{key:"document.review.manage"}});
+    const managerRole=await db.role.create({data:{organizationId:organization.id,name:"Synthetic review managers",
+      permissions:{create:{permissionId:managePermission.id}}}});
+    await db.userRole.createMany({data:[mine,other,scoped,inactive].map(user=>({organizationId:organization.id,roleId:managerRole.id,userId:user.id}))});
+    await db.$executeRaw`UPDATE "UserRole" SET "scopeType"='SITE',"scopeId"=${site.id}::uuid
+      WHERE "organizationId"=${organization.id}::uuid AND "roleId"=${managerRole.id}::uuid AND "userId"=${scoped.id}::uuid`;
+    const monitorAt=(date:string)=>new DocumentReviewService(new PrismaReviewStore(),()=>new Date(date)).monitor(manager,organization.id);
+    expect((await monitorAt("2026-01-15T12:00:00Z")).reminded).toBe(1);
+    expect((await monitorAt("2026-01-15T12:00:00Z")).reminded).toBe(0);
+    expect((await monitorAt("2026-01-31T23:59:59Z")).escalated).toBe(0);
+    expect((await monitorAt("2026-02-01T00:00:00Z")).escalated).toBe(1);
+    expect((await monitorAt("2026-02-01T00:00:00Z")).escalated).toBe(0);
+    for(const templateKey of ["DOCUMENT_REVIEW_DUE_SOON","DOCUMENT_REVIEW_OVERDUE"]){
+      const notices=await db.notificationOutbox.findMany({where:{organizationId:organization.id,templateKey},select:{recipientUserId:true}});
+      expect(notices.map(notice=>notice.recipientUserId).sort()).toEqual([mine.id,other.id].sort());
+    }
+
   });
 
   it("guards final approval reassignment revisions, eligible scope, audit and signature handoff", async () => {

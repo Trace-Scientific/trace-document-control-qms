@@ -3713,7 +3713,9 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       paidCents: "1600", creditCents: "300", outstandingCents: "6100",
     }]);
     expect(await data(await clientHistory(req(clientIssueScope + "&page=2", customerAccountId)), 200))
-      .toMatchObject({ rows: [], invoiceTotals: customerRows.invoiceTotals });
+      .toMatchObject({ rows: [], invoiceTotals: customerRows.invoiceTotals, matchingRows:"2", pageSize:50, page:2 });
+    expect((await clientHistory(req(clientIssueScope + "&page=1&page=2", customerAccountId))).status).toBe(400);
+    expect((await exportBillingHistory(req(clientIssueScope.replace("/history?","/history/export?")+"&format=totals-csv&format=totals-csv",customerAccountId))).status).toBe(400);
     expect(await data(await clientHistory(req(clientIssueScope + "&status=VOIDED", customerAccountId)), 200))
       .toMatchObject({ invoiceTotals: [{
         currency: "USD", issuedCount: "0", voidedCount: "1", issuedCents: "0",

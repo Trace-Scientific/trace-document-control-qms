@@ -1,5 +1,5 @@
 import { describe,expect,it } from "vitest";
-import { allowedMyWorkSources,myWorkLink,myWorkSources,type MyWorkItem } from "./my-work";
+import { allowedMyWorkSources,myWorkLink,myWorkSources,recoverWorkPage,workPageCount,type MyWorkItem } from "./my-work";
 import type { AuthorizationContext } from "@/lib/security/authorization";
 
 const context:AuthorizationContext={userId:"user",organizationId:"org",userState:"ACTIVE",grants:[]};
@@ -26,5 +26,17 @@ describe("personal work center",()=>{
     expect(myWorkLink({...item,source:"ACKNOWLEDGMENT"})).toBeNull();
     expect(myWorkLink({...item,source:"CAPA"})).toBe("/?qualityEvent=parent&capaAction=task#operational-workspaces");
     expect(myWorkLink({...item,source:"MANAGEMENT_REVIEW"})).toBe("/?managementReview=parent&managementReviewAction=task#operational-workspaces");
+  });
+});
+
+describe("worklist pagination recovery",()=>{
+  it.each([[3,26,25,2],[2,0,25,1],[2,26,25,2],[1,0,25,1],[10000,1000000,25,10000]])("recovers page %i with %i current results", (page,matched,size,expected)=>{
+    expect(recoverWorkPage(page,matched,size)).toBe(expected);
+  });
+  it("reports the bounded page limit",()=>{
+    expect(workPageCount(0,25)).toBe(1);
+    expect(workPageCount(25,25)).toBe(1);
+    expect(workPageCount(26,25)).toBe(2);
+    expect(workPageCount(1000000,25)).toBe(10000);
   });
 });

@@ -32,8 +32,8 @@ export function supervisorWorkLink(item: MyWorkItem): {href:string;label:string}
   const id=encodeURIComponent(item.id);
   switch(item.source){
     case "TRAINING": return {href:"/?inspectionTarget=training&supervisorTraining="+id+"#training-assignment-list",label:"Training management"};
-    case "PERIODIC_REVIEW": return {href:"/?supervisorPeriodicReview=1",label:"Organization reviews"};
-    case "ACKNOWLEDGMENT": return {href:"/?inspectionTarget=documents#operational-workspaces",label:"Document operations"};
+    case "PERIODIC_REVIEW": return {href:"/?supervisorPeriodicReview="+id,label:"Open periodic review"};
+    case "ACKNOWLEDGMENT": return {href:"/?supervisorAcknowledgment="+id,label:"Open acknowledgment oversight"};
     case "CAPA": return {href:"/?qualityEvent="+encodeURIComponent(item.parentId??"")+"&capaAction="+id+"#operational-workspaces",label:"CAPA action"};
     case "MANAGEMENT_REVIEW": return {href:"/?managementReview="+encodeURIComponent(item.parentId??"")+"&managementReviewAction="+id+"#operational-workspaces",label:"Review follow-up"};
   }

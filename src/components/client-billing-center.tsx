@@ -7,7 +7,7 @@ import type { BillingSettlementTotals, ClientInvoiceHistoryTotals } from "@/lib/
 import { formatReceivablesAmount } from "@/lib/platform/receivables-aging";
 import { BillingSettlementTotalsTable } from "./billing-settlement-totals-table";
 import { ClientInvoiceDetail } from "./client-invoice-detail";
-import { date, invoiceStatuses, money, upcomingInvoiceDates } from "./client-billing-format";
+import { billingHistoryPageCount, date, invoiceStatuses, money, upcomingInvoiceDates } from "./client-billing-format";
 import {ClientBillingContacts} from "./client-billing-contacts";
 import type { ClientBillingPermission } from "@/lib/billing/client-authorization";
 import { clientAgingBuckets, type ClientAgingBucket } from "@/lib/billing/client-aging-buckets";
@@ -33,7 +33,7 @@ const billingHelp: Record<BillingSection, string> = {
 };
 type Balance={currency:string;outstandingCents:string;overdueCents:string;dueSoonCents:string;netPaidCents:string;ytdNetPaidCents:string;netCreditCents:string;currentCents:string;days1to30Cents:string;days31to60Cents:string;days61to90Cents:string;days91to120Cents:string;over120Cents:string};
 type Entry={id:string;invoiceId?:string;invoiceNumber:string;currency:string;baseAmountCents?:number;amountCents?:number;netAmountCents?:number;method?:string|null;remainingCents?:string;settlementStatus?:string;overdue?:boolean;issuedAt?:string;dueAt?:string;transactionAt?:string;reversedAt?:string|null};
-type History={rows:Entry[];hasMore:boolean;totals?:BillingSettlementTotals[];invoiceTotals?:ClientInvoiceHistoryTotals[]};
+type History={rows:Entry[];hasMore:boolean;page:number;pageSize:number;matchingRows:string;totals?:BillingSettlementTotals[];invoiceTotals?:ClientInvoiceHistoryTotals[]};
 const transactionTypes = [
   ["INVOICES", "Invoices"], ["PAYMENTS", "Payments"], ["CREDITS", "Credits"],
 ] as const;
@@ -148,7 +148,12 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
    const params = new URLSearchParams(historyFilterQuery);
    params.set("page", String(page));
    read<History>("/api/billing/history?" + params,c.signal)
-     .then(v=>{if(!c.signal.aborted)setHistory(v);}).catch(e=>{if(!c.signal.aborted)setHistoryError(e.message);});
+     .then(v=>{
+       if(c.signal.aborted)return;
+       const lastPage=billingHistoryPageCount(v.matchingRows,v.pageSize);
+       if(v.page>lastPage){setPage(lastPage);return;}
+       setHistory(v);
+     }).catch(e=>{if(!c.signal.aborted)setHistoryError(e.message);});
    return()=>c.abort();
  },[historyOpened,historyFilterQuery,page,historyRefresh]);
  useEffect(() => {
@@ -686,7 +691,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
           </div>}
         {(page > 1 || history?.hasMore) && <nav aria-label="Financial history pages">
           <button type="button" disabled={page === 1} onClick={() => navigate(kind, page - 1)}>Previous</button>
-          <p>Page {page}</p>
+          <p>Page {page}{history? ` of ${billingHistoryPageCount(history.matchingRows,history.pageSize)}`:""}</p>
           <button type="button" disabled={!history?.hasMore || page >= 10000} onClick={() => navigate(kind, page + 1)}>Next</button>
         </nav>}
        </>}

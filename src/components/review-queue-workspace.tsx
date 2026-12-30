@@ -3,7 +3,7 @@
 import { Fragment, useEffect, useRef, useState, type FormEvent } from "react";
 import { ApprovalOperations } from "./approval-operations";
 import type { PeriodicReviewer } from "@/lib/reviews/service";
-import { reviewStatus, selectPeriodicReviews, type ReviewStatus, type ReviewOwnerFilter } from "@/lib/documents/review-queue-search";
+import { reviewStatus, selectExactPeriodicReview, selectPeriodicReviews, type ReviewStatus, type ReviewOwnerFilter } from "@/lib/documents/review-queue-search";
 
 
 type ReviewRow = {
@@ -19,11 +19,12 @@ type ReviewRow = {
 };
 type DashboardPayload = {
   organizationId: string;
+  userId: string;
   capabilities: { canManageReviews: boolean; canReadDocuments: boolean; canCompletePeriodicReviews?: boolean };
   reviews: ReviewRow[];
 };
 export type ReviewQueueSection = "mine" | "periodic" | "assignments";
-export type PersonalReviewJump = { taskId: string | null };
+export type ReviewQueueJump = { taskId: string | null; section: "mine" | "periodic" };
 const sections: { id: ReviewQueueSection; label: string }[] = [
   { id: "mine", label: "My periodic reviews" },
   { id: "periodic", label: "Organization reviews" },
@@ -44,6 +45,7 @@ export function ReviewQueueWorkspace({
   active,
   selectedSection,
   onSelectSection,
+  onOpenPersonalReview,
   onOrganizationReviewsLoaded,
   personalReviewJump,
   documentLoading,
@@ -52,14 +54,15 @@ export function ReviewQueueWorkspace({
   active: boolean;
   selectedSection: ReviewQueueSection | null;
   onSelectSection: (section: ReviewQueueSection) => void;
+  onOpenPersonalReview:(taskId:string)=>void;
   onOrganizationReviewsLoaded: (organizationId: string, reviews: ReviewRow[]) => void;
-  personalReviewJump: PersonalReviewJump | null;
+  personalReviewJump: ReviewQueueJump | null;
   documentLoading: boolean;
   onOpenDocument: (versionId: string) => void;
 }) {
   const [previousSection, setPreviousSection] = useState(selectedSection);
-  const [previousJump, setPreviousJump] = useState<PersonalReviewJump | null>(null);
-  const [targetTaskId, setTargetTaskId] = useState<string | null>(null);
+  const [previousJump, setPreviousJump] = useState<ReviewQueueJump | null>(null);
+  const [targetTaskId, setTargetTaskId] = useState<string | null>(personalReviewJump?.taskId ?? null);
   const [search, setSearch] = useState("");
   const [reviewFilter, setReviewFilter] = useState<ReviewStatus | "all">("all");
   const [ownerFilter, setOwnerFilter] = useState<ReviewOwnerFilter>("all");
@@ -86,7 +89,7 @@ export function ReviewQueueWorkspace({
     setOwnerFilter("all");
     setReviewId("");
     setActionError("");
-    setTargetTaskId(jumped ? personalReviewJump?.taskId ?? null : null);
+    setTargetTaskId(jumped && personalReviewJump?.section === selectedSection ? personalReviewJump.taskId : null);
     if (jumped && personalReviewJump?.taskId) {
       setData(null);
       setPersonalRows(null);
@@ -137,7 +140,10 @@ export function ReviewQueueWorkspace({
   const canManage = data?.capabilities.canManageReviews ?? false;
   const canComplete = data?.capabilities.canCompletePeriodicReviews ?? false;
   const canReadDocuments = data?.capabilities.canReadDocuments ?? false;
-  const section = selectedSection === "mine" && (canComplete || targetTaskId) ? "mine"
+  // A stale or unauthorized exact target must never silently fall back to a
+  // different person's queue or expose an unrelated record.
+  const section = targetTaskId && selectedSection === personalReviewJump?.section ? selectedSection
+    : selectedSection === "mine" && canComplete ? "mine"
     : selectedSection && selectedSection !== "mine" && canManage ? selectedSection
       : canComplete ? "mine" : "periodic";
   const organizationView = canManage && section === "periodic";
@@ -169,9 +175,9 @@ export function ReviewQueueWorkspace({
   const filteredRows = selectPeriodicReviews(availableRows, {
     search, status: statusFilter, owner: organizationView ? ownerFilter : "all", eligibleReviewerIds,
   });
-  const targetedReview = section === "mine" && targetTaskId
-    ? personalRows?.find(review => review.id === targetTaskId) : undefined;
-  const rows = section === "mine" && targetTaskId ? targetedReview ? [targetedReview] : [] : filteredRows;
+  const canOpenTarget = section === "mine" ? canComplete : organizationView && canReadDocuments;
+  const targetedReview = selectExactPeriodicReview(availableRows,targetTaskId,canOpenTarget);
+  const rows = targetTaskId ? targetedReview ? [targetedReview] : [] : filteredRows;
   const selected = rows.find(review => review.id === reviewId);
   const eligibleReviewers = reviewers?.filter(reviewer => reviewer.id !== selected?.assignedToUserId) ?? [];
   const reviewerNames = new Map(reviewers?.map(reviewer => [reviewer.id, `${reviewer.firstName} ${reviewer.lastName}`]));
@@ -213,6 +219,12 @@ export function ReviewQueueWorkspace({
         body: JSON.stringify(command),
       });
       const body = await response.json().catch(() => null);
+      if (response.status === 409) {
+        setReviewId("");
+        setNotice("This review changed while you were working. No new action was recorded. Check the refreshed assignment before retrying.");
+        refresh();
+        return;
+      }
       if (!response.ok && response.status >= 400 && response.status < 500 && response.status !== 408) {
         setActionError(body?.error ?? "The review could not be saved.");
         return;
@@ -265,14 +277,14 @@ export function ReviewQueueWorkspace({
       {organizationView && reviewerError && <p role="alert">{reviewerError} <button type="button" onClick={refresh}>Retry</button></p>}
       {section === "mine" && personalError && <p role="alert">{personalError} <button type="button" onClick={refresh}>Retry</button></p>}
       {section === "mine" && canComplete && !personalRows && !personalError && <p role="status">Loading assigned reviews…</p>}
-      {section === "mine" && targetTaskId && personalRows && !targetedReview &&
-        <p role="status">This review is no longer in your assigned queue.</p>}
+      {targetTaskId && data && (section === "mine" ? personalRows || !canComplete : true) && !targetedReview &&
+        <p role="status">This review is no longer available in the selected authorized queue. Return to all reviews to find current work.</p>}
       {(section === "mine" ? Boolean(personalRows) : canManage) && <div className="admin-section-stack">
-        {section === "mine" && targetTaskId ? <button className="secondary-button" type="button" disabled={busy} onClick={() => {
+        {targetTaskId ? <button className="secondary-button" type="button" disabled={busy} onClick={() => {
           setTargetTaskId(null);
           sectionHeading.current?.focus();
         }}>
-          Show all assigned reviews
+          {section === "mine" ? "Show all assigned reviews" : "Show all organization reviews"}
         </button> : <div className="review-queue-filters">
           <label>Find a document
             <input id="review-queue-search" type="search" value={search} disabled={busy}
@@ -305,6 +317,8 @@ export function ReviewQueueWorkspace({
           {section === "mine" && rows.length > 0 && !selected && <button type="button" className="secondary-button" disabled={busy}
             onClick={() => { setReviewId(rows[0].id); setActionError(""); }}>Open next assigned review</button>}
         </div>}
+        {organizationView && targetedReview && canComplete && targetedReview.assignedToUserId===data?.userId &&
+          <button type="button" className="secondary-button" disabled={busy} onClick={()=>onOpenPersonalReview(targetedReview.id)}>Open my assigned review</button>}
         <div className="table-wrap periodic-review-table">
           <table>
             <thead><tr><th>Document</th><th>Version</th><th>Review due</th><th>Status</th>{organizationView && <th>Reviewer</th>}<th>Action</th></tr></thead>
@@ -365,7 +379,7 @@ export function ReviewQueueWorkspace({
             ))}</tbody>
           </table>
           {!rows.length && <div className="empty-state">
-            <strong>{targetTaskId && section === "mine" ? "Assigned review unavailable"
+            <strong>{targetTaskId ? "Selected review unavailable"
               : (search.trim() || ownerFilter !== "all") && availableRows.length ? "No matching reviews"
               : statusFilter !== "all" ? emptyStatusLabel[statusFilter]
               : section === "mine" ? "No assigned periodic reviews" : "No outstanding reviews"}</strong>
