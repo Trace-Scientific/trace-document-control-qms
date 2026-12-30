@@ -7,7 +7,7 @@ import { authenticatePlatformRequest, PlatformAuthenticationRequiredError } from
 import { PlatformAuthorizationError } from "@/lib/platform/authorization";
 import { isSameOriginBrowserMutation } from "@/lib/security/browser-mutation-origin";
 import { HelpSupportQueueConflictError, HelpSupportQueueValidationError } from "@/lib/platform/help-support-queue";
-import { authorizeBillingWorklist, billingFollowUpInput, billingWorklistCsv, billingWorklistInput, BillingWorklistLimit, BillingWorklistNotFound,
+import { authorizeBillingWorklist, billingFollowUpHistoryInput, billingFollowUpInput, billingWorklistCsv, billingWorklistInput, BillingWorklistLimit, BillingWorklistNotFound,
   readBillingWorklist, readBillingFollowUpHistory, recordBillingFollowUp } from "@/lib/platform/billing-support-worklist";
 import { writePlatformAudit } from "@/lib/platform/subscriptions";
 
@@ -30,9 +30,9 @@ export async function GET(request:NextRequest) {
     const params=request.nextUrl.searchParams;
     if([...params.keys()].some(k=>params.getAll(k).length!==1))return NextResponse.json({error:"Invalid billing worklist filter"},{status:400,headers});
     if(params.has("requestId")) {
-      const {requestId}=z.object({requestId:z.string().uuid()}).strict().parse(Object.fromEntries(params));
-      const data=await db.$transaction(tx=>readBillingFollowUpHistory(tx,context,requestId),{isolationLevel:"RepeatableRead"});
-      return NextResponse.json({data},{headers});
+      const {requestId,before}=billingFollowUpHistoryInput.parse(Object.fromEntries(params));
+      const history=await db.$transaction(tx=>readBillingFollowUpHistory(tx,context,requestId,before),{isolationLevel:"RepeatableRead"});
+      return NextResponse.json(history,{headers});
     }
     const input=billingWorklistInput.parse(Object.fromEntries(params));
     if(input.format&&params.has("page"))return NextResponse.json({error:"CSV exports include all matching requests"},{status:400,headers});

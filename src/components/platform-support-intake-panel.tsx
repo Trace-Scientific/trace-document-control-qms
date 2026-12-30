@@ -31,6 +31,12 @@ export function InvoiceScopedBillingSupport({id,number}:{id:string;number:string
   </details>;
 }
 
+export function billingSupportLastPage(total:number,pageSize:number){return Math.min(9999,Math.max(1,Math.ceil(total/pageSize)));}
+export function recoverBillingSupportPage(report:Pick<BillingWorklist,"page"|"pageSize"|"total"|"items">){
+  const last=billingSupportLastPage(report.total,report.pageSize);
+  return !report.items.length&&report.page>last?last:report.page;
+}
+
 export function PlatformSupportIntakePanel({ onOpenBilling, canResolveBilling = false, invoiceScope }: {
   canResolveBilling?: boolean;
   invoiceScope?: { id: string; number: string };
@@ -97,7 +103,11 @@ export function PlatformSupportIntakePanel({ onOpenBilling, canResolveBilling = 
         if(!response.ok)throw new Error(body.error??"Support intake queue could not be loaded.");
         if(!controller.signal.aborted){
           setError(null);
-          if(billingWorklist){setReport(body.data);setItems(body.data.items);}
+          if(billingWorklist){
+            const next=body.data as BillingWorklist,recovered=recoverBillingSupportPage(next);
+            if(recovered!==next.page){setPage(recovered);return;}
+            setReport(next);setItems(next.items);
+          }
           else {setReport(null);setItems(body.data);}
           setLoadedKey(key);
         }
@@ -190,7 +200,7 @@ export function PlatformSupportIntakePanel({ onOpenBilling, canResolveBilling = 
     {scanNotice ? <div className={styles.notice} role="status">{scanNotice}</div> : null}
     <div className={styles.toolbar} aria-label="Support intake status filter">
       {(billingWorklist?["ACTIVE","OPEN","ACKNOWLEDGED","CLOSED","ALL"] as const:["OPEN","ACKNOWLEDGED","CLOSED","ALL"] as const).map((value) => <button type="button" key={value} onClick={() => changeStatus(value)} disabled={status === value}>{value === "ALL" ? "All" : value.toLowerCase()}</button>)}
-      {!invoiceScope&&<label><input type="checkbox" checked={billingOnly} onChange={event => {setBillingOnly(event.target.checked);setStatus(event.target.checked&&canResolveBilling?"ACTIVE":"OPEN");setPage(1);setFocus("ALL");}} /> Billing requests only</label>}
+      {!invoiceScope&&canResolveBilling&&<label><input type="checkbox" checked={billingOnly} onChange={event => {setBillingOnly(event.target.checked);setStatus(event.target.checked&&canResolveBilling?"ACTIVE":"OPEN");setPage(1);setFocus("ALL");}} /> Billing requests only</label>}
     </div>
     {billingWorklist&&<div className={styles.toolbar}>
       <label>Follow-up filter <select value={focus} onChange={event=>{setFocus(event.target.value);setPage(1);}}>
@@ -254,9 +264,10 @@ export function PlatformSupportIntakePanel({ onOpenBilling, canResolveBilling = 
     </div>
     {currentReport&&(currentReport.total>currentReport.pageSize||page>1)&&<div className={styles.toolbar}>
       <button type="button" disabled={page===1} onClick={()=>setPage(n=>n-1)}>Previous</button>
-      <span>Page {page} of {Math.max(1,Math.ceil(currentReport.total/currentReport.pageSize))}</span>
-      <button type="button" disabled={page*currentReport.pageSize>=currentReport.total} onClick={()=>setPage(n=>n+1)}>Next</button>
+      <span>Page {page} of {billingSupportLastPage(currentReport.total,currentReport.pageSize)}</span>
+      <button type="button" disabled={page*currentReport.pageSize>=currentReport.total||page>=9999} onClick={()=>setPage(n=>n+1)}>Next</button>
     </div>}
+    {currentReport&&page>=9999&&page*currentReport.pageSize<currentReport.total&&<p>Narrow the billing request filters to view additional records.</p>}
   </div>;
 }
 
@@ -300,19 +311,25 @@ function AssignmentForm({item,owners,onSave}:{item:Intake;owners:Owner[];onSave:
 }
 function BillingFollowUpHistory({requestId}:{requestId:string}){
   const [history,setHistory]=useState<FollowUpHistoryItem[]|null>(null);
+  const [starts,setStarts]=useState<(string|null)[]>([null]);
+  const [nextBefore,setNextBefore]=useState<string|null>(null);
   const [error,setError]=useState("");
   const [loading,setLoading]=useState(false);
-  async function load(){
-    setLoading(true);setError("");
+  const pending=useRef(false);
+  async function load(nextStarts:(string|null)[]){
+    if(pending.current)return;
+    pending.current=true;setLoading(true);setError("");
     try{
-      const response=await fetch("/api/platform/support/billing-worklist?requestId="+encodeURIComponent(requestId),{cache:"no-store"});
+      const before=nextStarts.at(-1);
+      const response=await fetch("/api/platform/support/billing-worklist?"+new URLSearchParams({requestId,...(before?{before}:{})}),{cache:"no-store"});
       const body=await response.json();if(!response.ok)throw new Error(body.error??"History unavailable");
-      setHistory(body.data);
+      if(!Array.isArray(body.data)||!(body.nextBefore===null||typeof body.nextBefore==="string"))throw new Error("History unavailable");
+      setHistory(body.data);setStarts(nextStarts);setNextBefore(body.nextBefore);
     }catch(problem){setError(problem instanceof Error?problem.message:"History unavailable");}
-    finally{setLoading(false);}
+    finally{pending.current=false;setLoading(false);}
   }
   return <details><summary>Internal follow-up history</summary>
-    <button type="button" disabled={loading} onClick={()=>void load()}>{loading?"Loading…":"Load latest 20 follow-ups"}</button>
+    <button type="button" disabled={loading} onClick={()=>void load([null])}>{loading?"Loading…":history?"Refresh latest follow-ups":"Load follow-up history"}</button>
     {error&&<p role="alert">{error}</p>}
     {history?.length===0&&<p>No follow-up recorded.</p>}
     {history?.map(h=><div key={h.id}>
@@ -320,6 +337,11 @@ function BillingFollowUpHistory({requestId}:{requestId:string}){
       <p>{h.actorName} · {new Date(h.recordedAt).toLocaleString()} · Next {new Date(h.nextFollowUpAt).toLocaleString()}</p>
       <p>{h.reason}</p>
     </div>)}
+    {history&&(starts.length>1||nextBefore)&&<nav aria-label="Billing follow-up history pages">
+      <button type="button" disabled={loading||starts.length===1} onClick={()=>void load(starts.slice(0,-1))}>Newer follow-ups</button>
+      <span>Page {starts.length}</span>
+      <button type="button" disabled={loading||!nextBefore} onClick={()=>{if(nextBefore)void load([...starts,nextBefore]);}}>Older follow-ups</button>
+    </nav>}
   </details>;
 }
 function BillingFollowUpForm({item,onSaved}:{item:Intake;onSaved:()=>void}){

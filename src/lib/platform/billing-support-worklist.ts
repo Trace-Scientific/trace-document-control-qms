@@ -11,6 +11,7 @@ export const billingWorklistInput = z.object({
   format: z.literal("csv").optional(),
   invoiceId: z.string().uuid().optional(),
 }).strict();
+export const billingFollowUpHistoryInput=z.object({requestId:z.uuid(),before:z.uuid().optional()}).strict();
 export const billingFollowUpInput = z.object({
   requestId: z.string().uuid(),
   assignmentRevision: z.number().int().nonnegative(),
@@ -125,17 +126,26 @@ export function billingWorklistCsv(report:BillingWorklist,input:BillingWorklistI
       r.followUpOutcome,utc(r.nextFollowUpAt),r.followUpDue])];
 }
 
-export async function readBillingFollowUpHistory(tx:Prisma.TransactionClient,context:PlatformAuthorizationContext,requestId:string) {
+export async function readBillingFollowUpHistory(tx:Prisma.TransactionClient,context:PlatformAuthorizationContext,requestId:string,before?:string) {
   authorizeBillingWorklist(context);
   const [request]=await tx.$queryRaw<{id:string}[]>`SELECT "id" FROM "HelpSupportRequest" WHERE "id"=${requestId}::uuid AND "category"='BILLING'`;
   if(!request)throw new BillingWorklistNotFound();
-  return tx.$queryRaw<FollowUpHistoryItem[]>`
+  const [cursor]=before?await tx.$queryRaw<{assignmentRevision:number;sequence:number}[]>`
+    SELECT "assignmentRevision","sequence" FROM "BillingSupportFollowUp"
+    WHERE "requestId"=${requestId}::uuid AND id=${before}::uuid`:[];
+  if(before&&!cursor)throw new BillingWorklistNotFound();
+  const rows=await tx.$queryRaw<FollowUpHistoryItem[]>(Prisma.sql`
     SELECT f."id",f."assignmentRevision",f."sequence",CONCAT_WS(' ',u."firstName",u."lastName") AS "actorName",
       f."outcome",f."nextFollowUpAt",f."recordedAt",f."reason"
     FROM "BillingSupportFollowUp" f JOIN "PlatformIdentity" p ON p."id"=f."actorIdentityId"
     JOIN "User" u ON u."id"=p."sourceUserId" WHERE f."requestId"=${requestId}::uuid
-    ORDER BY f."assignmentRevision" DESC,f."sequence" DESC LIMIT 20
-  `;
+      ${cursor?Prisma.sql`AND (f."assignmentRevision",f."sequence")<(${cursor.assignmentRevision},${cursor.sequence})`:Prisma.empty}
+    ORDER BY f."assignmentRevision" DESC,f."sequence" DESC LIMIT 21
+  `);
+  // Keep data as an array for existing readers, and return a scoped
+  // immutable continuation cursor only when another page exists.
+  const data=rows.slice(0,20);
+  return {data,nextBefore:rows.length>20?data.at(-1)!.id:null};
 }
 
 export async function recordBillingFollowUp(tx:Prisma.TransactionClient,context:PlatformAuthorizationContext,input:BillingFollowUpInput) {

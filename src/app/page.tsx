@@ -41,7 +41,7 @@ import { canOpenClientBilling } from "@/lib/billing/client-authorization";
 
 export const dynamic = "force-dynamic";
 
-export default async function HomePage({ searchParams }: { searchParams: Promise<Partial<Record<"administration" | "qualityEvent" | "riskRecord" | "capaWork" | "managementReview" | "managementReviewInput" | "managementReviewAction" | "reviewFollowUps" | "audit" | "validationProject" | "ptEvent" | "operationalSource" | "sourceId" | "qualityWork" | "inspectionTarget" | "inventoryLot" | "periodicReviewTask" | "supervisorTraining" | "supervisorPeriodicReview" | "supervisorAcknowledgment" | "capaAction" | "accreditationProgram" | "accreditationRequirement" | "trainingAssignment" | "competencyAssessment" | "equipmentRecord" | "equipmentHold" | "supplierRecord" | "auditFinding" | "personnelCredential" | "personnelQualification", string | string[]>>> }) {
+export default async function HomePage({ searchParams }: { searchParams: Promise<Partial<Record<"administration" | "qualityEvent" | "riskRecord" | "capaWork" | "managementReview" | "managementReviewInput" | "managementReviewAction" | "reviewFollowUps" | "audit" | "validationProject" | "ptEvent" | "operationalSource" | "sourceId" | "qualityWork" | "inspectionTarget" | "inventoryLot" | "periodicReviewTask" | "supervisorTraining" | "supervisorPeriodicReview" | "supervisorAcknowledgment" | "capaAction" | "accreditationProgram" | "accreditationRequirement" | "trainingAssignment" | "competencyAssessment" | "equipmentRecord" | "equipmentHold" | "supplierRecord" | "auditFinding" | "personnelCredential" | "personnelQualification" | "competencyProgram" | "competencyEmployee", string | string[]>>> }) {
   const token = (await cookies()).get("qms_session")?.value;
   if (!token) redirect("/login");
   const session = await db.session.findUnique({
@@ -182,6 +182,10 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   const linkedPersonnelCredential=visibility.personnelManagement?linkedId(destination.personnelCredential):undefined;
   const linkedPersonnelQualification=visibility.personnelManagement?linkedId(destination.personnelQualification):undefined;
   const linkedTrainingAssignment=visibility.trainingManagement?linkedId(destination.trainingAssignment):undefined;
+  const competencyPairAllowed=visibility.trainingManagement&&visibility.personnelManagement&&competencyEntitled&&destination.inspectionTarget==="competency-requirements";
+  const linkedCompetencyProgram=competencyPairAllowed?linkedId(destination.competencyProgram):undefined;
+  const linkedCompetencyEmployee=linkedCompetencyProgram?linkedId(destination.competencyEmployee):undefined;
+  const linkedCompetencyPair=linkedCompetencyEmployee&&linkedCompetencyProgram?{employeeId:linkedCompetencyEmployee,programId:linkedCompetencyProgram}:undefined;
   const linkedCompetencyAssessment=visibility.trainingManagement&&competencyEntitled?linkedId(destination.competencyAssessment):undefined;
   const linkedEquipment=visibility.equipmentManagement?linkedId(destination.equipmentRecord):undefined;
   const linkedEquipmentHold=linkedEquipment?linkedId(destination.equipmentHold):undefined;
@@ -228,6 +232,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
     "personnel-qualifications":{module:"personnel",section:"qualifications",allowed:visibility.personnelManagement},
     documents:{module:"documents",section:"tools",allowed:!!documentLaunchers},
     training:{module:"training",section:"training",allowed:visibility.trainingManagement},
+    "competency-requirements":{module:"training",section:"competency",allowed:competencyEntitled&&visibility.trainingManagement&&visibility.personnelManagement},
     competency:{module:"training",section:"competency",allowed:competencyEntitled&&visibility.trainingManagement},
     audits:{module:"quality",section:"audits-accreditation",allowed:canReadAccreditation},
     equipment:{module:"laboratory",section:"equipment",allowed:visibility.equipmentManagement},
@@ -247,7 +252,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   const operationalWorkspaces = (
     <QmsModuleShell
       key={[initialSection, linkedEvent, linkedCapaAction, showMyCapa, linkedReview, linkedReviewInput, linkedReviewAction, showAssignedReviewActions,
-        linkedAudit, linkedFinding, linkedRisk, linkedPt, linkedValidation,linkedOperational,linkedOperationalId,linkedProgram,linkedRequirement,linkedInventoryLot,supervisorTraining,linkedTrainingAssignment,linkedCompetencyAssessment,linkedEquipment,linkedEquipmentHold,linkedSupplier,linkedPersonnelCredential,linkedPersonnelQualification].join(":")}
+        linkedAudit, linkedFinding, linkedRisk, linkedPt, linkedValidation,linkedOperational,linkedOperationalId,linkedProgram,linkedRequirement,linkedInventoryLot,supervisorTraining,linkedTrainingAssignment,linkedCompetencyAssessment,linkedEquipment,linkedEquipmentHold,linkedSupplier,linkedPersonnelCredential,linkedPersonnelQualification,linkedCompetencyEmployee,linkedCompetencyProgram].join(":")}
       initialModule={initialModule} initialSection={initialSection}
       modules={[
         {
@@ -315,7 +320,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
               id: "competency",
               label: "Competency",
               description: "Programs, assessments, qualification status, and reassessment tracking.",
-              content: competencyEntitled && visibility.trainingManagement ? <CompetencyManagementWorkspace canManage={visibility.trainingManage} canManageEvaluators={visibility.trainingManage && visibility.personnelManage} today={today} initialAssessmentId={linkedCompetencyAssessment}/> : null,
+              content: competencyEntitled && visibility.trainingManagement ? <CompetencyManagementWorkspace canManage={visibility.trainingManage} canManageEvaluators={visibility.trainingManage && visibility.personnelManage} today={today} initialAssessmentId={linkedCompetencyAssessment} initialRequirementPair={linkedCompetencyPair}/> : null,
             },
           ],
         },

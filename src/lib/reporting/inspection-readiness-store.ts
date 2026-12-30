@@ -1,4 +1,5 @@
 import { Prisma } from "@prisma/client";
+import { evaluatedCompetencyRequirementQuery } from "../training/competency-requirement-query";
 import { db } from "../db";
 import type { AuthorizationContext } from "../security/authorization";
 import { allowedReadinessSources,canCaptureReadiness,requireReadinessSources,readinessPreviewLimit,readinessPageSize,readinessSources,type ReadinessSource,type ReadinessItem,type ReadinessSection } from "./inspection-readiness";
@@ -18,6 +19,16 @@ const projections:Record<ReadinessSource,Projection>={
     SELECT a.id,a."courseId",${noId},c.code,'Assigned training',a."dueAt"::text,false
     FROM "TrainingAssignment" a JOIN "TrainingCourse" c ON c."organizationId"=a."organizationId" AND c.id=a."courseId"
     WHERE a."organizationId"=${org}::uuid AND a.status='ASSIGNED'`,
+  COMPETENCY_COVERAGE:(org,today)=>Prisma.sql`
+    SELECT "programId","employeeId","requirementIds"[1],
+      'Program '||"programId"::text||' · employee '||"employeeId"::text,
+      CASE status WHEN 'MISSING_INITIAL' THEN 'Initial assessment not recorded'
+        WHEN 'NOT_QUALIFIED' THEN 'Latest assessment not qualified'
+        WHEN 'CONDITIONAL' THEN 'Latest assessment conditional'
+        WHEN 'EXPIRED' THEN 'Recorded qualification expired'
+        ELSE CASE WHEN overdue THEN 'Assessment deadline past due' ELSE 'Assessment due within 30 days' END END,
+      "dueOn"::text,(overdue OR status IN ('MISSING_INITIAL','NOT_QUALIFIED','CONDITIONAL','EXPIRED'))
+    FROM (${evaluatedCompetencyRequirementQuery(org,today)}) coverage WHERE "needsAttention"`,
   COMPETENCY:(org)=>Prisma.sql`
     SELECT a.id,p.id,${noId},p.code,
       CASE WHEN r.id IS NULL THEN 'Deficiency without remediation' ELSE 'Open competency remediation' END,r."dueOn"::text,true
@@ -136,11 +147,11 @@ export async function captureReadinessSections(tx:Reader,context:AuthorizationCo
       issue_counts AS (SELECT issue,count(*)::int AS count FROM entries GROUP BY issue),
       visible AS (
         SELECT id,"parentId","secondaryId",left(reference,300) AS reference,issue,"dueOn",attention FROM entries
-        ORDER BY COALESCE("dueOn"<${today},false) DESC,attention DESC,"dueOn" ASC NULLS LAST,id,issue LIMIT ${limit} OFFSET ${offset})
+        ORDER BY COALESCE("dueOn"<${today},false) DESC,attention DESC,"dueOn" ASC NULLS LAST,id,issue,"parentId","secondaryId" LIMIT ${limit} OFFSET ${offset})
       SELECT (SELECT count(*)::int FROM entries) AS total,
         (SELECT count(*)::int FROM entries WHERE "dueOn"<${today}) AS overdue,
         COALESCE((SELECT jsonb_agg(to_jsonb(g) ORDER BY issue) FROM issue_counts g),'[]'::jsonb) AS "byIssue",
-        COALESCE((SELECT jsonb_agg(to_jsonb(v) ORDER BY COALESCE(v."dueOn"<${today},false) DESC,v.attention DESC,v."dueOn" ASC NULLS LAST,v.id,v.issue) FROM visible v),'[]'::jsonb) AS items
+        COALESCE((SELECT jsonb_agg(to_jsonb(v) ORDER BY COALESCE(v."dueOn"<${today},false) DESC,v.attention DESC,v."dueOn" ASC NULLS LAST,v.id,v.issue,v."parentId",v."secondaryId") FROM visible v),'[]'::jsonb) AS items
     `);
     result.push({source,...value});
   }

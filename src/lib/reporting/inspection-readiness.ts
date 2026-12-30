@@ -3,7 +3,7 @@ import { evaluateAuthorization,requireAuthorization,type AuthorizationContext } 
 
 // Each category requires its own organization-level source grants in addition
 // to reporting access. Do not infer inspection readiness from role names.
-export const readinessSources=["DOCUMENTS","TRAINING","COMPETENCY","QUALITY_CAPA","RISK","QA","MANAGEMENT_REVIEW","AUDITS","ACCREDITATION","PT","VALIDATION","EQUIPMENT","INVENTORY_QUALITY","SUPPLIERS","PERSONNEL"] as const;
+export const readinessSources=["DOCUMENTS","TRAINING","COMPETENCY","QUALITY_CAPA","RISK","QA","MANAGEMENT_REVIEW","AUDITS","ACCREDITATION","PT","VALIDATION","EQUIPMENT","INVENTORY_QUALITY","SUPPLIERS","PERSONNEL","COMPETENCY_COVERAGE"] as const;
 export type ReadinessSource=typeof readinessSources[number];
 export const readinessSourceInfo:Record<ReadinessSource,{label:string;permissions:string[];workspace:string;description:string}>={
   DOCUMENTS:{label:"Document control",permissions:["document.read","document.review.manage"],workspace:"governed-reporting",description:"Pending periodic reviews of current effective versions."},
@@ -19,6 +19,7 @@ export const readinessSourceInfo:Record<ReadinessSource,{label:string;permission
   VALIDATION:{label:"Validation",permissions:["lab_test.read"],workspace:"validation",description:"In-progress validation projects with missing or failed acceptance criteria."},
   EQUIPMENT:{label:"Equipment",permissions:["equipment.read"],workspace:"equipment",description:"Uncleared compliance holds and missing or overdue required active equipment schedules."},
   INVENTORY_QUALITY:{label:"Inventory & recalls",permissions:["inventory.read","quality_event.read"],workspace:"inventory",description:"Quarantined lots and open recall impact reviews."},
+  COMPETENCY_COVERAGE:{label:"Required competency coverage",permissions:["training.read","personnel.read"],workspace:"competency",description:"Current required employee–program pairs with missing initial assessments, nonqualifying or expired decisions, or assessment deadlines within 30 UTC days or past due. Separate from historical remediation records."},
   PERSONNEL:{label:"Personnel renewal",permissions:["personnel.read"],workspace:"personnel",description:"Active employees’ recorded, unsuperseded credentials and qualifications expiring within 30 UTC calendar days or already expired. Not a qualification determination."},
   SUPPLIERS:{label:"Supplier qualification",permissions:["procurement.read"],workspace:"suppliers",description:"Active suppliers without a current qualified, in-date decision."},
 };
@@ -47,7 +48,7 @@ export type ReadinessPacket=z.infer<typeof packetSchema>;
 export function allowedReadinessSources(context:AuthorizationContext){
   const {organizationId}=context;
   if(!evaluateAuthorization(context,{organizationId,permission:"report.read"}).allowed)return [];
-  return readinessSources.filter(source=>(source!=="COMPETENCY"||context.competencyEntitled!==false)&&
+  return readinessSources.filter(source=>(!["COMPETENCY","COMPETENCY_COVERAGE"].includes(source)||context.competencyEntitled!==false)&&
     readinessSourceInfo[source].permissions.every(permission=>evaluateAuthorization(context,{organizationId,permission}).allowed));
 }
 export function requireReadinessSources(context:AuthorizationContext,selected:readonly ReadinessSource[]){
@@ -72,6 +73,7 @@ export function readinessItemUrl(source:ReadinessSource,item:ReadinessItem){
     case "PT":return home({ptEvent:item.id});
     case "VALIDATION":return home({validationProject:parent});
     case "QA":return "/qa?"+new URLSearchParams({planId:parent,section:"indicators",indicatorId:item.secondaryId??"",measurementId:item.id});
+    case "COMPETENCY_COVERAGE":return home({inspectionTarget:"competency-requirements",competencyProgram:item.id,competencyEmployee:parent});
     case "COMPETENCY":return home({inspectionTarget:"competency",competencyAssessment:item.id});
     case "EQUIPMENT":return home({inspectionTarget:"equipment",equipmentRecord:parent,...(item.issue==="Uncleared equipment compliance hold"?{equipmentHold:item.id}:{})});
     case "PERSONNEL":return item.issue.endsWith("credential")?home({inspectionTarget:"personnel-credentials",personnelCredential:item.id}):home({inspectionTarget:"personnel-qualifications",personnelQualification:item.id});

@@ -1,7 +1,7 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { InvoiceScopedBillingSupport, PlatformSupportIntakePanel } from "./platform-support-intake-panel";
+import { InvoiceScopedBillingSupport, PlatformSupportIntakePanel, billingSupportLastPage, recoverBillingSupportPage } from "./platform-support-intake-panel";
 
 const scope={id:"3cb194a0-6ede-4ca8-b517-d0bd1a91630d",number:"123"};
 beforeEach(()=>vi.stubGlobal("React",React));
@@ -25,4 +25,14 @@ describe("invoice-scoped billing support",()=>{
     expect(markup).toContain("Linked customer billing requests");
     expect(markup).not.toContain("Billing requests for invoice #123");
   });
+});
+
+it("recovers a stale support worklist page and keeps requests within the API cap",()=>{
+  expect(recoverBillingSupportPage({page:3,pageSize:50,total:65,items:[]})).toBe(2);
+  expect(recoverBillingSupportPage({page:2,pageSize:50,total:0,items:[]})).toBe(1);
+  expect(recoverBillingSupportPage({page:1,pageSize:50,total:100,items:[]})).toBe(1);
+  expect(billingSupportLastPage(500000,50)).toBe(9999);
+});
+it("does not offer an approximate billing-only filter to general support without billing grants",()=>{
+  expect(renderToStaticMarkup(<PlatformSupportIntakePanel/>)).not.toContain("Billing requests only");
 });

@@ -1,3 +1,4 @@
+import { competencyRequirementRowsQuery } from "./competency-requirement-query";
 import { competencyScopeJoins, competencyScopeLabel } from "./competency-program-scope";
 import { Prisma } from "@prisma/client";
 import { db } from "../db";
@@ -56,64 +57,9 @@ export async function listCompetencyRequirements(
       ORDER BY p."code", "scope", "targetLabel", r."id"
     `;
 
-    const rows = await tx.$queryRaw<CompetencyRequirementRow[]>`
-      WITH rules AS (
-        SELECT r.* FROM "CompetencyRequirement" r
-        WHERE r."organizationId" = ${organizationId}::uuid AND r."retiredAt" IS NULL
-      ), current_jobs AS (
-        SELECT j.* FROM "EmployeeJobAssignment" j
-        WHERE j."organizationId" = ${organizationId}::uuid
-          AND j."assignedAt" <= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date
-          AND (j."endedAt" IS NULL OR j."endedAt" > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date)
-      ), matches AS (
-        SELECT r."id", r."programId", r."employeeId",
-          (r."createdAt" AT TIME ZONE 'UTC')::date AS "effectiveOn"
-        FROM rules r WHERE r."employeeId" IS NOT NULL
-        UNION ALL
-        SELECT r."id", r."programId", j."employeeId",
-          GREATEST((r."createdAt" AT TIME ZONE 'UTC')::date, j."assignedAt")
-        FROM rules r
-        JOIN current_jobs j ON j."departmentId" = r."departmentId"
-        UNION ALL
-        SELECT r."id", r."programId", j."employeeId",
-          GREATEST((r."createdAt" AT TIME ZONE 'UTC')::date, j."assignedAt")
-        FROM rules r
-        JOIN current_jobs j ON j."jobDescriptionId" = r."jobDescriptionId"
-      ), required_pairs AS (
-        SELECT "programId", "employeeId", array_agg(DISTINCT "id" ORDER BY "id") AS "requirementIds",
-          MIN("effectiveOn")::text AS "requirementEffectiveOn"
-        FROM matches GROUP BY "programId", "employeeId"
-      )
-      SELECT pair.*, e."employeeNumber" || ' · ' || e."lastName" || ', ' || e."firstName" AS "employeeLabel",
-        concat_ws(' · ', p."code", p."title", ${competencyScopeLabel}) AS "programLabel", to_jsonb(a) AS "assessment",
-        p."initialDueDays", p."firstReassessmentDays", p."reassessmentIntervalDays",
-        COALESCE(q."hasMultipleQualifications", false) AS "hasMultipleQualifications",
-        (q."assessedAt" AT TIME ZONE 'UTC')::date::text AS "lastQualifiedAt",
-        q."expiresAt"::text AS "lastQualifiedExpiresAt"
-      FROM required_pairs pair
-      JOIN "Employee" e ON e."organizationId" = ${organizationId}::uuid AND e."id" = pair."employeeId" AND e."status" = 'ACTIVE'
-      JOIN "CompetencyProgram" p ON p."organizationId" = ${organizationId}::uuid AND p."id" = pair."programId" AND p."active"
-      ${competencyScopeJoins(includeEquipment)}
-      LEFT JOIN LATERAL (
-        SELECT "id", "employeeId", "programId", "assessedAt", "outcome", "expiresAt"
-        FROM "CompetencyAssessment"
-        WHERE "organizationId" = ${organizationId}::uuid
-          AND "employeeId" = pair."employeeId" AND "programId" = pair."programId"
-        ORDER BY "assessedAt" DESC, "createdAt" DESC, "id" DESC LIMIT 1
-      ) a ON true
-      LEFT JOIN LATERAL (
-        SELECT "assessedAt", "expiresAt", count(*) OVER () > 1 AS "hasMultipleQualifications"
-        FROM (
-          SELECT "assessedAt", "expiresAt", "createdAt", "id" FROM "CompetencyAssessment"
-          WHERE "organizationId" = ${organizationId}::uuid
-            AND "employeeId" = pair."employeeId" AND "programId" = pair."programId"
-            AND "outcome" = 'QUALIFIED'
-          ORDER BY "assessedAt" DESC, "createdAt" DESC, "id" DESC LIMIT 2
-        ) qualifications
-        ORDER BY "assessedAt" DESC, "createdAt" DESC, "id" DESC LIMIT 1
-      ) q ON true
-      ORDER BY e."employeeNumber", p."code"
-    `;
+    const rows = await tx.$queryRaw<CompetencyRequirementRow[]>(
+      competencyRequirementRowsQuery(organizationId,Prisma.sql`(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date`,true,includeEquipment),
+    );
 
     const availableTargets: CompetencyRequirementsView["targets"] = { EMPLOYEE: [], DEPARTMENT: [], JOB: [] };
     if (includeTargets) {

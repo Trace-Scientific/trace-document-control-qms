@@ -13,6 +13,8 @@ export type CompetencyRequirement = {
   targetLabel: string;
 };
 
+export type CompetencyRequirementPair = { employeeId:string; programId:string };
+
 export type CompetencyRequirementRow = {
   employeeId: string;
   employeeLabel: string;

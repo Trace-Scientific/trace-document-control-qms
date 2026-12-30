@@ -1,4 +1,4 @@
-import type { CompetencyRequirementRow } from "./competency-requirements";
+import type { CompetencyRequirementPair,CompetencyRequirementRow } from "./competency-requirements";
 import { competencyRollups } from "./competency-rollup";
 import { competencySchedule } from "./competency-schedule";
 
@@ -55,4 +55,10 @@ export function competencyCoverageByEmployee(rows: CompetencyRequirementRow[], t
     byEmployee.set(row.employeeId, counts);
   }
   return Array.from(byEmployee, ([employeeId, counts]) => ({ employeeId, ...counts }));
+}
+
+// A targeted link selects the exact pair regardless of ordinary table filters.
+// Do not substitute another employee or program when a requirement is retired.
+export function matchCompetencyRequirementPair(rows:readonly EvaluatedCompetencyRequirement[],pair:CompetencyRequirementPair){
+  return rows.filter(row=>row.employeeId===pair.employeeId&&row.programId===pair.programId);
 }

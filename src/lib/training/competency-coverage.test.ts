@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { CompetencyRequirementRow } from "./competency-requirements";
-import { competencyCoverageByEmployee, competencyRequirementNeedsAttention, prioritizeCompetencyRequirements } from "./competency-coverage";
+import { competencyCoverageByEmployee, competencyRequirementNeedsAttention, matchCompetencyRequirementPair, prioritizeCompetencyRequirements } from "./competency-coverage";
 
 const today = "2026-06-15";
 function requirement(programId: string, overrides: Partial<CompetencyRequirementRow> = {}): CompetencyRequirementRow {
@@ -50,4 +50,10 @@ it("prioritizes actual past-due requirements including current qualification, th
   expect(ordered.filter(competencyRequirementNeedsAttention).map(row=>row.programId)).toEqual(["z-overdue-current","due-soon-current","a-missing"]);
   expect(ordered[0]).toMatchObject({status:"CURRENT",schedule:{overdue:true}});
   expect(rows.map(row=>row.programId)).toEqual(["alphabetic-current","a-missing","z-overdue-current","due-soon-current"]);
+});
+
+it("selects an exact required employee-program pair without substituting a nearby row",()=>{
+  const rows=prioritizeCompetencyRequirements([requirement("program-a"),requirement("program-a",{employeeId:"employee-b"}),requirement("program-b")],today);
+  expect(matchCompetencyRequirementPair(rows,{employeeId:"employee-a",programId:"program-a"})).toMatchObject([{employeeId:"employee-a",programId:"program-a"}]);
+  expect(matchCompetencyRequirementPair(rows,{employeeId:"employee-b",programId:"program-b"})).toEqual([]);
 });

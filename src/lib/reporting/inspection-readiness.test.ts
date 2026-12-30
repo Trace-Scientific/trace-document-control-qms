@@ -25,6 +25,9 @@ describe("inspection readiness scope and reference integrity",()=>{
     expect(allowedReadinessSources(context("report.read","personnel.read"))).toEqual(["PERSONNEL"]);
     expect(allowedReadinessSources(context("report.read","personnel.manage"))).toEqual([]);
     expect(allowedReadinessSources({...full,competencyEntitled:false})).not.toContain("COMPETENCY");
+    expect(allowedReadinessSources({...full,competencyEntitled:false})).not.toContain("COMPETENCY_COVERAGE");
+    expect(allowedReadinessSources(context("report.read","training.read"))).toEqual(["TRAINING","COMPETENCY"]);
+    expect(allowedReadinessSources(context("report.read","training.read","personnel.read"))).toEqual(["TRAINING","COMPETENCY","PERSONNEL","COMPETENCY_COVERAGE"]);
     for(const selection of [[],["PT","PT"],["UNKNOWN"]])expect(readinessSelection.safeParse(selection).success).toBe(false);
     expect(()=>requireReadinessSources(full,["PT","PT"])).toThrow("Access denied");
   });
@@ -38,6 +41,7 @@ describe("inspection readiness scope and reference integrity",()=>{
     expect(readinessItemUrl("INVENTORY_QUALITY",{...item,issue:"Quarantine awaiting disposition"})).toContain("inventoryLot="+id);
     expect(readinessItemUrl("TRAINING",item)).toContain("inspectionTarget=training&trainingAssignment="+id);
     expect(readinessItemUrl("DOCUMENTS",item)).toBe("/?supervisorPeriodicReview="+id);
+    expect(readinessItemUrl("COMPETENCY_COVERAGE",item)).toContain("inspectionTarget=competency-requirements&competencyProgram="+id+"&competencyEmployee="+parentId);
     expect(readinessItemUrl("COMPETENCY",item)).toContain("inspectionTarget=competency&competencyAssessment="+id);
     expect(readinessItemUrl("EQUIPMENT",{...item,issue:"Uncleared equipment compliance hold"})).toContain("equipmentRecord="+parentId+"&equipmentHold="+id);
     const schedule=readinessItemUrl("EQUIPMENT",{...item,id:parentId,issue:"Required calibration missing or overdue"});

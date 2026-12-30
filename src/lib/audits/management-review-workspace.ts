@@ -19,11 +19,11 @@ export const reviewInputTypes = [
   "RESOURCE_NEEDS", "CUSTOMER_FEEDBACK", "OTHER",
 ] as const;
 export type ReviewInputType = typeof reviewInputTypes[number];
-export const reviewSnapshotSources = ["PT", "TRAINING", "EQUIPMENT", "DOCUMENTS", "AUDITS", "RISK", "QUALITY_CAPA", "INVENTORY_QUALITY"] as const;
+export const reviewSnapshotSources = ["PT", "TRAINING", "EQUIPMENT", "DOCUMENTS", "AUDITS", "RISK", "QUALITY_CAPA", "INVENTORY_QUALITY", "COMPETENCY_COVERAGE"] as const;
 export type ReviewSnapshotSource = typeof reviewSnapshotSources[number];
 export const reviewSnapshotLabels: Record<ReviewSnapshotSource, string> = {
   PT: "Proficiency testing", TRAINING: "Training assignments", EQUIPMENT: "Equipment",
-  DOCUMENTS: "Document control", AUDITS: "Audits and findings", RISK:"Risk register", QUALITY_CAPA:"Quality events and CAPA", INVENTORY_QUALITY:"Inventory quality and recall readiness",
+  DOCUMENTS: "Document control", AUDITS: "Audits and findings", RISK:"Risk register", QUALITY_CAPA:"Quality events and CAPA", INVENTORY_QUALITY:"Inventory quality and recall readiness", COMPETENCY_COVERAGE:"Required competency coverage",
 };
 export type ReviewStatus = "PLANNED" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED";
 export type ReviewActionStatus = "OPEN" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED";

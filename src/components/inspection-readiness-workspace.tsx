@@ -16,7 +16,7 @@ function Records({section,asOf}:{section:ReadinessSection;asOf:string}){
   if(!section.items.length)return <p>No matching records in this view.</p>;
   return <div className="table-wrap"><table aria-label={readinessSourceInfo[section.source].label+" readiness records"}>
     <thead><tr><th>Reference</th><th>Review item</th><th>Due (UTC)</th><th>Record</th></tr></thead>
-    <tbody>{section.items.map(item=><tr key={item.id+item.issue}>
+    <tbody>{section.items.map(item=><tr key={[item.id,item.parentId,item.secondaryId,item.issue].join(":")}>
       <th scope="row">{item.reference}</th><td>{item.issue}{item.attention&&<p>Review priority</p>}</td>
       <td>{item.dueOn??"—"}{item.dueOn&&item.dueOn<asOf.slice(0,10)&&<p>Past due</p>}</td>
       <td><Link href={readinessItemUrl(section.source,item)} prefetch={false}>Open source workspace</Link></td>
@@ -43,7 +43,10 @@ export function InspectionReadinessWorkspace(){
     if(!source)return;
     const controller=new AbortController();
     void request<ReadinessView>(endpoint+"?"+new URLSearchParams({source,page:String(page)}),{signal:controller.signal}).then(data=>{
-      if(!controller.signal.aborted){setDetail(data);setDetailLoading(false);}
+      if(controller.signal.aborted)return;
+      const section=data.sections[0],lastPage=Math.min(10000,Math.max(1,Math.ceil((section?.total??0)/readinessPageSize)));
+      if(section&&!section.items.length&&page>lastPage){setPage(lastPage);return;}
+      setDetail(data);setDetailLoading(false);
     }).catch(e=>{if(!controller.signal.aborted){setDetail(undefined);setDetailError(e instanceof Error?e.message:"Unable to load records.");setDetailLoading(false);}});
     return ()=>controller.abort();
   },[source,page,revision]);

@@ -1,4 +1,5 @@
 import { Prisma } from "@prisma/client";
+import { evaluatedCompetencyRequirementQuery } from "../training/competency-requirement-query";
 import { materialLotQualityProjection,materialRecallQualityProjection } from "../inventory/quality-follow-up-projections";
 import { PrismaEquipmentOperationsStore } from "../equipment/operations-store";
 import { evaluateAuthorization, type AuthorizationContext } from "../security/authorization";
@@ -13,11 +14,12 @@ const permissions: Record<ReviewSnapshotSource, string[]> = {
   RISK:["quality_event.read"],
   QUALITY_CAPA:["quality_event.read"],
   INVENTORY_QUALITY:["inventory.read","quality_event.read"],
+  COMPETENCY_COVERAGE:["training.read","personnel.read"],
 };
 
 export function readableReviewSnapshotSources(context: AuthorizationContext) {
   const { organizationId } = context;
-  return reviewSnapshotSources.filter(source => permissions[source].every(permission =>
+  return reviewSnapshotSources.filter(source => (source!=="COMPETENCY_COVERAGE"||context.competencyEntitled!==false)&&permissions[source].every(permission =>
     evaluateAuthorization(context, { organizationId, permission }).allowed));
 }
 
@@ -144,6 +146,21 @@ async function inventoryQualityMetrics(client:Prisma.TransactionClient,organizat
   `);
   return metrics;
 }
+async function competencyCoverageMetrics(client:Prisma.TransactionClient,organizationId:string,asOf:Date):Promise<Metrics>{
+  const [metrics]=await client.$queryRaw<Metrics[]>(Prisma.sql`
+    SELECT count(*)::int AS "Required employee-program pairs",
+      count(*) FILTER(WHERE status IN ('CURRENT','DUE_SOON'))::int AS "Recorded qualified assessments not marked expired",
+      count(*) FILTER(WHERE status='MISSING_INITIAL')::int AS "Initial assessments not recorded",
+      count(*) FILTER(WHERE status='EXPIRED')::int AS "Expired qualification decisions",
+      count(*) FILTER(WHERE status='CONDITIONAL')::int AS "Conditional decisions",
+      count(*) FILTER(WHERE status='NOT_QUALIFIED')::int AS "Not-qualified decisions",
+      count(*) FILTER(WHERE overdue)::int AS "Past-due assessment deadlines",
+      count(*) FILTER(WHERE "assessmentDueSoon")::int AS "Assessment deadlines within 30 days",
+      count(*) FILTER(WHERE "needsAttention")::int AS "Required pairs needing attention"
+    FROM (${evaluatedCompetencyRequirementQuery(organizationId,asOf.toISOString().slice(0,10))}) coverage
+  `);
+  return metrics;
+}
 const readMetrics: Record<ReviewSnapshotSource, (client: Prisma.TransactionClient, organizationId: string, asOf: Date) => Promise<Metrics>> = {
   PT: ptMetrics,
   TRAINING: trainingMetrics,
@@ -153,6 +170,7 @@ const readMetrics: Record<ReviewSnapshotSource, (client: Prisma.TransactionClien
   RISK:riskMetrics,
   QUALITY_CAPA:qualityMetrics,
   INVENTORY_QUALITY:inventoryQualityMetrics,
+  COMPETENCY_COVERAGE:competencyCoverageMetrics,
 };
 
 export async function collectReviewSnapshot(client: Prisma.TransactionClient, context: AuthorizationContext, source: ReviewSnapshotSource) {

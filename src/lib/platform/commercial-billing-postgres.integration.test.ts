@@ -400,6 +400,26 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(await data(await read("?focus=MINE",peer),200)).toMatchObject({total:1,items:[{id:submitted.id,assignmentRevision:2,followUpSequence:0,canFollowUp:true}]});
     const newCommand={...command,submissionKey:randomUUID(),assignmentRevision:2,outcome:"READY_TO_RESOLVE"};
     expect((await record(newCommand,peer)).status).toBe(200);
+    // Complete immutable history remains accessible beyond the latest 20.
+    for(let sequence=1;sequence<=20;sequence++){
+      expect((await record({...newCommand,submissionKey:randomUUID(),expectedSequence:sequence},peer)).status).toBe(200);
+    }
+    const firstHistoryResponse=await read("?requestId="+submitted.id,peer);
+    expect(firstHistoryResponse.status).toBe(200);
+    const firstHistory=await firstHistoryResponse.json() as {data:{id:string;assignmentRevision:number;sequence:number}[];nextBefore:string|null};
+    expect(firstHistory.data).toHaveLength(20);
+    expect(firstHistory.data[0]).toMatchObject({assignmentRevision:2,sequence:21});
+    expect(firstHistory.nextBefore).toBe(firstHistory.data.at(-1)?.id);
+    const secondHistoryResponse=await read("?requestId="+submitted.id+"&before="+firstHistory.nextBefore,peer);
+    expect(secondHistoryResponse.status).toBe(200);
+    const secondHistory=await secondHistoryResponse.json() as typeof firstHistory;
+    expect(secondHistory).toMatchObject({data:[{assignmentRevision:2,sequence:1},{assignmentRevision:1,sequence:1}],nextBefore:null});
+    expect(new Set([...firstHistory.data,...secondHistory.data].map(row=>row.id)).size).toBe(22);
+    expect((await read("?requestId="+otherRequest.id+"&before="+firstHistory.nextBefore,peer)).status).toBe(404);
+    expect((await read("?requestId="+submitted.id+"&before="+randomUUID(),peer)).status).toBe(404);
+    expect((await read("?requestId="+submitted.id+"&before="+firstHistory.nextBefore+"&page=2",peer)).status).toBe(400);
+    expect((await read("?requestId="+submitted.id+"&before="+firstHistory.nextBefore,"billing-followup-support-only")).status).toBe(403);
+
     expect(await data(await read("?focus=FOLLOW_UP_DUE",peer),200)).toMatchObject({total:0,items:[]});
     await expect(db.$executeRaw`UPDATE "HelpSupportRequest" SET "assignmentRevision"=9 WHERE "id"=${submitted.id}::uuid`).rejects.toThrow("database managed");
     const tenant=labActors.get(first.customerAccountId)!;
@@ -432,7 +452,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(audit).toMatchObject([{metadata:{rowCount:1,status:"CLOSED",focus:"MINE",sha256:createHash("sha256").update(csv).digest("hex")}}]);
     const events=await db.$queryRaw<{count:number}[]>`SELECT count(*)::int AS "count" FROM "PlatformAuditEvent"
       WHERE "entityId"=${submitted.id}::uuid AND "action"='billing.support.followup.recorded'`;
-    expect(events[0].count).toBe(2);
+    expect(events[0].count).toBe(22);
     await db.$executeRaw`INSERT INTO "HelpSupportRequest" ("id","organizationId","submittedByUserId","subject","description","category","priority",
       "assignedToIdentityId","assignedAt") SELECT gen_random_uuid(),${tenant.organizationId}::uuid,${tenant.userId}::uuid,
         'Synthetic pagination','Synthetic pagination fixture.','BILLING','NORMAL',${alice.platformIdentityId}::uuid,CURRENT_TIMESTAMP FROM generate_series(1,51)`;

@@ -1,6 +1,7 @@
 "use client";
 
 import { Fragment, useCallback,useEffect, useMemo, useState, type FormEvent } from "react";
+import type { CompetencyRequirementPair } from "@/lib/training/competency-requirements";
 import { competencyDashboard, competencyRollups, type CompetencyAssessmentSummary } from "@/lib/training/competency-rollup";
 import { COMPETENCY_SIGNATURE_MEANING } from "@/lib/training/competency";
 import { competencyScheduleMaxDays } from "@/lib/training/competency-schedule";
@@ -33,7 +34,7 @@ function localDateTimeInputValue(date: Date) {
   return local.toISOString().slice(0, 16);
 }
 
-export function CompetencyManagementWorkspace({ canManage, canManageEvaluators, today, initialAssessmentId }: { canManage: boolean; canManageEvaluators: boolean; today: string; initialAssessmentId?:string }) {
+export function CompetencyManagementWorkspace({ canManage, canManageEvaluators, today, initialAssessmentId,initialRequirementPair }: { canManage: boolean; canManageEvaluators: boolean; today: string; initialAssessmentId?:string;initialRequirementPair?:CompetencyRequirementPair }) {
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [directoryReadable,setDirectoryReadable]=useState(true);
   const [programs, setPrograms] = useState<Program[]>([]);
@@ -46,7 +47,8 @@ export function CompetencyManagementWorkspace({ canManage, canManageEvaluators, 
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [programFormVersion, setProgramFormVersion] = useState(0);
-  const [section, setSection] = useState<Section>(initialAssessmentId?"history":"status");
+  const [section, setSection] = useState<Section>(initialRequirementPair?"requirements":initialAssessmentId?"history":"status");
+  const [focusedRequirement,setFocusedRequirement]=useState(initialRequirementPair);
   const [requirementsFilters, setRequirementsFilters] = useState(defaultCompetencyRequirementFilters);
   const [assessmentReturn, setAssessmentReturn] = useState<"status" | "requirements" | "history" | null>(null);
   const [workspaceStatus, setWorkspaceStatus] = useState<"loading" | "ready" | "error">("loading");
@@ -323,7 +325,7 @@ export function CompetencyManagementWorkspace({ canManage, canManageEvaluators, 
 
     {section === "status" && <div className="module-section-stack">
       <div className="module-action-row">
-        <button type="button" onClick={()=>{setRequirementsFilters({ ...defaultCompetencyRequirementFilters, filter: "ATTENTION" });setSection("requirements");}}>Review required competencies needing attention</button>
+        <button type="button" onClick={()=>{setFocusedRequirement(undefined);setRequirementsFilters({ ...defaultCompetencyRequirementFilters, filter: "ATTENTION" });setSection("requirements");}}>Review required competencies needing attention</button>
         <button type="button" disabled={busy || workspaceStatus === "loading"} onClick={() => void refreshStatus()}>Refresh competency status</button>
       </div>
       {workspaceStatus !== "ready" ? <p role="status">{workspaceStatus === "loading" ? "Loading competency records…" : "Competency status unavailable. Refresh to retry."}</p> : <>
@@ -344,6 +346,7 @@ export function CompetencyManagementWorkspace({ canManage, canManageEvaluators, 
     </div>}
 
     {section === "requirements" && <CompetencyRequirementsMatrix filters={requirementsFilters} onFiltersChange={setRequirementsFilters}
+      focusedPair={focusedRequirement} onClearFocus={()=>setFocusedRequirement(undefined)}
       canManage={canManage}
       programs={programs.filter((program) => program.active)}
       today={today}

@@ -1,5 +1,5 @@
 import { describe,expect,it } from "vitest";
-import { authorizeBillingWorklist,billingFollowUpInput,billingWorklistCsv,billingWorklistInput,type BillingWorklistItem } from "./billing-support-worklist";
+import { authorizeBillingWorklist,billingFollowUpHistoryInput,billingFollowUpInput,billingWorklistCsv,billingWorklistInput,type BillingWorklistItem } from "./billing-support-worklist";
 import type { PlatformAuthorizationContext } from "./authorization";
 import { financialCsv } from "../billing/financial-download";
 
@@ -30,6 +30,9 @@ describe("billing support worklist",()=>{
     expect(billingWorklistInput.safeParse({invoiceId:"bad-invoice"}).success).toBe(false);
     const invoiceId="3cb194a0-6ede-4ca8-b517-d0bd1a91630d";
     expect(billingWorklistInput.parse({invoiceId})).toEqual({status:"ACTIVE",focus:"ALL",page:1,invoiceId});
+    expect(billingFollowUpHistoryInput.parse({requestId:invoiceId,before:invoiceId})).toEqual({requestId:invoiceId,before:invoiceId});
+    for(const input of [{requestId:invoiceId,before:"bad"},{requestId:invoiceId,before:invoiceId,page:1},{before:invoiceId}])
+      expect(billingFollowUpHistoryInput.safeParse(input).success).toBe(false);
   });
   it("requires an explicit revision, sequence, idempotency key, outcome and next follow-up",()=>{
     const input={requestId:"56777836-bdd7-41a4-b1ad-0ebfef7ed3df",assignmentRevision:0,expectedSequence:0,
