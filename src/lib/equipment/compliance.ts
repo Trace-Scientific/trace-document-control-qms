@@ -24,7 +24,7 @@ export type EquipmentImpactRecord={id:string;organizationId:string;equipmentId:s
 
 export type EquipmentImpactHistoryEntry = Pick<EquipmentImpactRecord,
   "id" | "holdId" | "disposition" | "scopeSummary" | "rationale" | "assessedAt"
-> & { assessorName: string; qualityEventNumber: string | null };
+> & { assessorName: string; qualityEventNumber: string | null; qualityEventId?: string | null };
 
 export interface EquipmentComplianceStore{
   listImpactHistory(organizationId: string, equipmentId: string, includeQualityEvent: boolean): Promise<EquipmentImpactHistoryEntry[]>;
