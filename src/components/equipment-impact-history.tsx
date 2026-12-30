@@ -1,3 +1,5 @@
+import Link from "next/link";
+import { sourceFollowUpUrl } from "@/lib/quality/source-follow-up";
 import type { EquipmentImpactDisposition, EquipmentImpactHistoryEntry } from "@/lib/equipment/compliance";
 
 export type EquipmentImpactHistoryRow = Omit<EquipmentImpactHistoryEntry, "assessedAt"> & { assessedAt: string };
@@ -24,7 +26,7 @@ export function EquipmentImpactHistory({ entries, holdLabels }: {
         {entry.holdId && <><dt>Compliance hold</dt><dd>{holdLabels.get(entry.holdId) ?? "Recorded compliance hold"}</dd></>}
         <dt>Affected scope</dt><dd>{entry.scopeSummary}</dd>
         <dt>Rationale</dt><dd>{entry.rationale}</dd>
-        {entry.qualityEventNumber && <><dt>Related quality event</dt><dd>{entry.qualityEventNumber}</dd></>}
+        {entry.qualityEventNumber && <><dt>Related quality event</dt><dd>{entry.qualityEventId ? <Link href={sourceFollowUpUrl(entry.qualityEventId)}>{entry.qualityEventNumber} · Open quality event &amp; CAPA</Link> : entry.qualityEventNumber}</dd></>}
       </dl>
     </details>)}
   </div>;
