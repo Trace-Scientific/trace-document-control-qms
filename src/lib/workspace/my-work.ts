@@ -1,0 +1,47 @@
+import { evaluateAuthorization, type AuthorizationContext } from "@/lib/security/authorization";
+
+export const myWorkSources = ["TRAINING", "PERIODIC_REVIEW", "ACKNOWLEDGMENT", "CAPA", "MANAGEMENT_REVIEW"] as const;
+export type MyWorkSource = typeof myWorkSources[number];
+export const myWorkSourceLabels: Record<MyWorkSource, string> = {
+  TRAINING: "Training", PERIODIC_REVIEW: "Periodic document reviews", ACKNOWLEDGMENT: "Acknowledgments",
+  CAPA: "CAPA actions", MANAGEMENT_REVIEW: "Management review follow-ups",
+};
+export const myWorkPriorities = ["OVERDUE", "ATTENTION", "DUE_SOON", "UPCOMING", "WAITING"] as const;
+export type MyWorkPriority = typeof myWorkPriorities[number];
+export const myWorkPriorityLabels: Record<MyWorkPriority, string> = {
+  OVERDUE: "Overdue", ATTENTION: "Needs attention", DUE_SOON: "Due soon", UPCOMING: "Upcoming / undated",
+  WAITING: "Awaiting verification",
+};
+export const myWorkPageSize = 25;
+export type MyWorkFilter = { source: MyWorkSource | "ALL"; priority: MyWorkPriority | "ALL"; search: string; page: number };
+export type MyWorkItem = { source: MyWorkSource; id: string; parentId: string | null; reference: string; title: string; stage: string; dueOn: string | null; priority: MyWorkPriority };
+export type MyWorkPage = {
+  observedAt: string; availableSources: MyWorkSource[]; sourceCounts: Partial<Record<MyWorkSource, number>>;
+  priorityCounts: Partial<Record<MyWorkPriority, number>>; total: number; matched: number;
+  page: number; pageSize: number; items: MyWorkItem[];
+};
+
+const permissions: Record<Exclude<MyWorkSource,"TRAINING">, string> = {
+  PERIODIC_REVIEW: "document.review.complete", ACKNOWLEDGMENT: "document.acknowledge",
+  CAPA: "quality_event.read", MANAGEMENT_REVIEW: "management_review.read",
+};
+
+/** These queues require organization authorization, as do their existing source endpoints.
+ * Learner access is distinct from management permissions and requires an active employee link. */
+export function allowedMyWorkSources(context: AuthorizationContext, learnerAvailable: boolean): MyWorkSource[] {
+  if (context.userState !== "ACTIVE") return [];
+  return myWorkSources.filter(source => source === "TRAINING" ? learnerAvailable :
+    evaluateAuthorization(context, { organizationId: context.organizationId, permission: permissions[source] }).allowed);
+}
+
+/** IDs are supplied only by the bounded server projection. Source routes recheck authorization. */
+export function myWorkLink(item: MyWorkItem): string | null {
+  const id = encodeURIComponent(item.id);
+  switch (item.source) {
+    case "TRAINING": return `/my-training?assignment=${id}`;
+    case "PERIODIC_REVIEW": return `/?periodicReviewTask=${id}`;
+    case "ACKNOWLEDGMENT": return null; // Reuses the exact-assignment signature dialog, not a new route.
+    case "CAPA": return `/?qualityEvent=${encodeURIComponent(item.parentId ?? "")}&capaAction=${id}#operational-workspaces`;
+    case "MANAGEMENT_REVIEW": return `/?managementReview=${encodeURIComponent(item.parentId ?? "")}&managementReviewAction=${id}#operational-workspaces`;
+  }
+}

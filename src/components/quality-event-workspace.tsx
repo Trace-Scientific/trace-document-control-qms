@@ -39,7 +39,7 @@ async function readRegister(signal?: AbortSignal) {
   return { eventsResponse, analyticsResponse, eventsBody, analyticsBody };
 }
 
-export function QualityEventWorkspace({canManage,today,userId,initialEventId,initialMyCapa=false}:{canManage:boolean;today:string;userId:string;initialEventId?:string;initialMyCapa?:boolean}){
+export function QualityEventWorkspace({canManage,today,userId,initialEventId,initialActionId,initialMyCapa=false}:{canManage:boolean;today:string;userId:string;initialEventId?:string;initialActionId?:string;initialMyCapa?:boolean}){
   const [filters, setFilters] = useState(emptyFilters);
   const extraFilterCount = [filters.severity, filters.type, filters.sort !== emptyFilters.sort].filter(Boolean).length;
   const [registerState, setRegisterState] = useState<"loading" | "ready" | "failed">("loading");
@@ -251,7 +251,7 @@ export function QualityEventWorkspace({canManage,today,userId,initialEventId,ini
 
     {eventSection && selectedId && <QualityEventGovernedActions key={selectedId}
       eventId={selectedId}
-      initialActionId={capaSelection?.id}
+      initialActionId={capaSelection?.id??(selectedId===initialEventId?initialActionId:undefined)}
       canManage={canManage}
       onBusyChange={setDetailBusy}
       onChanged={eventChanged}

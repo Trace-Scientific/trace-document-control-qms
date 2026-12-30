@@ -919,3 +919,7 @@ handoff. Browser acceptance and final release audit remain deferred.
 - Operational navigation and Help recommendations now distinguish organization-wide grants from scoped document access and preserve entitlement filtering. Updated Help baseline and controlled manual draft sources are review/publication candidates, not automatically effective instructions.
 - Verification includes preset matching/privilege boundaries, scoped navigation, restricted onboarding recommendations, and migrated PostgreSQL coverage for concurrent preparation, conflict rejection, and no implicit assignment.
 - Live payment/autopay, deployment, production changes, and final release approval remain disabled/deferred.
+
+### Batch 46 — unified employee work center
+
+Added the authenticated personal My Work register for training, periodic reviews, acknowledgment assignments, CAPA and management review follow-ups. Each underlying workflow remains authoritative, with independently rechecked identity, permissions, entitlement and signature controls. Current work counts do not certify compliance or readiness. Added two owner-focused indexes, targeted regression and migrated PostgreSQL cases. No live payments, external delivery, production deployment, merge or final release audit.

@@ -1,3 +1,5 @@
+import { listMyWork } from "../workspace/my-work-store";
+import { myWorkSources, type MyWorkFilter } from "../workspace/my-work";
 import { listInspectionReadiness } from "../reporting/inspection-readiness-store";
 import { captureInspectionReadinessPacket,exportInspectionReadinessPacket,listInspectionReadinessPackets } from "../reporting/inspection-readiness-packet";
 import { readinessSources,readinessSourceInfo } from "../reporting/inspection-readiness";
@@ -109,6 +111,91 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
               'Synthetic effectiveness evidence', ${ownerId}::uuid, ${checkedAt})
     `;
   }
+
+  it("combines only current personal work across five queues with bounded pages and current source authority",async()=>{
+    const tenant=await createTenant(),foreign=await createTenant(),{organizationId,ownerId}=tenant;
+    const otherUser=await db.user.create({data:{organizationId,email:"other-work@example.invalid",firstName:"Other",lastName:"Owner"}});
+    const context:AuthorizationContext={organizationId,userId:ownerId,userState:"ACTIVE",grants:[
+      "document.review.complete","document.acknowledge","quality_event.read","management_review.read",
+    ].map(permission=>({permission,scopeType:"ORGANIZATION",scopeId:null}))};
+    const filter:MyWorkFilter={source:"ALL",priority:"ALL",search:"",page:1};
+    const now=new Date("2026-12-29T20:00:00Z");
+    const event=await createEvent(tenant,"QE-MY-WORK");
+    const open=await createAction(tenant,event,"My open CAPA",null);
+    const failed=await createAction(tenant,event,"My failed effectiveness",new Date("2026-12-10"));
+    await recordCheck(tenant,event,failed,"FAIL");
+    const passed=await createAction(tenant,event,"My passing effectiveness",new Date("2026-12-10"));
+    await recordCheck(tenant,event,passed,"PASS");
+    await createAction({organizationId,ownerId:otherUser.id},event,"OTHER-OWNER",null);
+    const foreignEvent=await createEvent(foreign,"FOREIGN-WORK");
+    await createAction(foreign,foreignEvent,"FOREIGN-OWNER",null);
+    const docType=await db.documentType.create({data:{organizationId,code:"SOP-MYWORK",name:"Synthetic SOP"}});
+    const doc=await db.document.create({data:{organizationId,documentTypeId:docType.id,documentNumber:"SOP-WORK",title:"Synthetic controlled document"}});
+    const version=await db.documentVersion.create({data:{organizationId,documentId:doc.id,versionNumber:1,revisionLabel:"1",status:"EFFECTIVE",authoredByUserId:ownerId,effectiveAt:new Date("2026-01-01"),contentHash:"a".repeat(64),changeSummary:"Synthetic revision"}});
+    await db.document.update({where:{id:doc.id},data:{currentVersionId:version.id}});
+    const periodic=await db.documentReviewTask.create({data:{organizationId,documentId:doc.id,documentVersionId:version.id,assignedToUserId:ownerId,dueAt:new Date("2026-12-29T08:00:00Z")}});
+    const ack=await db.acknowledgmentAssignment.create({data:{organizationId,documentId:doc.id,documentVersionId:version.id,assignedToUserId:ownerId,assignedByUserId:otherUser.id,dueAt:new Date("2026-12-28T08:00:00Z")}});
+    await db.acknowledgmentAssignment.create({data:{organizationId,documentId:doc.id,documentVersionId:version.id,assignedToUserId:otherUser.id,assignedByUserId:ownerId}});
+    const [employee]=await db.$queryRaw<{id:string}[]>`INSERT INTO "Employee" ("organizationId","employeeNumber","firstName","lastName") VALUES (${organizationId}::uuid,'WORK-EMP','Synthetic','Employee') RETURNING id`;
+    const [course]=await db.$queryRaw<{id:string}[]>`INSERT INTO "TrainingCourse" ("organizationId",code,title) VALUES (${organizationId}::uuid,'WORK-TR','Synthetic training') RETURNING id`;
+    await db.$executeRaw`INSERT INTO "TrainingEmployeeUserLink" ("organizationId","employeeId","userId","createdByUserId") VALUES (${organizationId}::uuid,${employee.id}::uuid,${ownerId}::uuid,${otherUser.id}::uuid)`;
+    const [training]=await db.$queryRaw<{id:string}[]>`INSERT INTO "TrainingAssignment" ("organizationId","employeeId","courseId","assignedAt","dueAt","createdByUserId") VALUES (${organizationId}::uuid,${employee.id}::uuid,${course.id}::uuid,'2026-12-01','2026-12-29',${otherUser.id}::uuid) RETURNING id`;
+    const [review]=await db.$queryRaw<{id:string}[]>`INSERT INTO "ManagementReview" ("organizationId","reviewNumber",title,"createdByUserId",status,"startedAt") VALUES (${organizationId}::uuid,'MR-WORK','Synthetic review',${otherUser.id}::uuid,'IN_PROGRESS',CURRENT_TIMESTAMP) RETURNING id`;
+    const [followUp]=await db.$queryRaw<{id:string}[]>`INSERT INTO "ManagementReviewAction" ("organizationId","managementReviewId",description,"ownerUserId","createdByUserId") VALUES (${organizationId}::uuid,${review.id}::uuid,'My review follow-up',${ownerId}::uuid,${otherUser.id}::uuid) RETURNING id`;
+    const work=await listMyWork(context,filter,now);
+    expect(work.availableSources).toEqual([...myWorkSources]);
+    expect(work.total).toBe(6);
+    expect(work.sourceCounts).toEqual({TRAINING:1,PERIODIC_REVIEW:1,ACKNOWLEDGMENT:1,CAPA:2,MANAGEMENT_REVIEW:1});
+    expect(work.priorityCounts).toEqual({OVERDUE:2,ATTENTION:1,DUE_SOON:2,UPCOMING:1});
+    expect(work.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({id:open,priority:"OVERDUE",parentId:event}),
+      expect.objectContaining({id:failed,priority:"ATTENTION",dueOn:null}),
+      expect.objectContaining({id:periodic.id,priority:"DUE_SOON"}),
+      expect.objectContaining({id:ack.id,priority:"OVERDUE"}),
+      expect.objectContaining({id:training.id,priority:"DUE_SOON"}),
+      expect.objectContaining({id:followUp.id,priority:"UPCOMING",parentId:review.id}),
+    ]));
+    expect(JSON.stringify(work)).not.toContain("OTHER-OWNER");
+    expect(JSON.stringify(work)).not.toContain("FOREIGN");
+    expect(work.items.map(item=>item.id)).not.toContain(passed);
+    expect((await listMyWork(context,{...filter,search:"sop-work"},now)).matched).toBe(2);
+    expect((await listMyWork(context,{...filter,priority:"ATTENTION"},now)).items.map(item=>item.id)).toEqual([failed]);
+    const learner={...context,grants:[]};
+    expect((await listMyWork(learner,filter,now)).items.map(item=>item.id)).toEqual([training.id]);
+    const scoped={...context,grants:context.grants.map(grant=>({...grant,scopeType:"SITE" as const,scopeId:randomUUID()}))};
+    expect((await listMyWork(scoped,filter,now)).availableSources).toEqual(["TRAINING"]);
+    await expect(listMyWork(scoped,{...filter,source:"CAPA"},now)).rejects.toThrow("Access denied");
+    await expect(listMyWork({...context,userState:"SUSPENDED"},filter,now)).rejects.toThrow("Access denied");
+    const another=await listMyWork({...context,userId:otherUser.id},filter,now);
+    expect(another.items.some(item=>item.id===open||item.id===training.id)).toBe(false);
+    expect(another.items.some(item=>item.title==="OTHER-OWNER")).toBe(true);
+    // A bound passing attempt is still an outstanding training assignment, but
+    // awaits manager verification rather than being offered as next learner work.
+    const [waitCourse]=await db.$queryRaw<{id:string}[]>`INSERT INTO "TrainingCourse" ("organizationId",code,title) VALUES (${organizationId}::uuid,'WORK-WAIT','Synthetic verification course') RETURNING id`;
+    const [publication]=await db.$queryRaw<{id:string}[]>`
+      WITH approved AS (
+        INSERT INTO "TrainingCourseReview" ("organizationId","courseId","draftRevision",status,"submittedByUserId","decidedByUserId","decidedAt")
+        VALUES (${organizationId}::uuid,${waitCourse.id}::uuid,1,'APPROVED',${ownerId}::uuid,${otherUser.id}::uuid,CURRENT_TIMESTAMP) RETURNING id
+      )
+      INSERT INTO "TrainingCoursePublishedVersion" ("organizationId","courseId",version,"reviewId",content,"publishedByUserId")
+      SELECT ${organizationId}::uuid,${waitCourse.id}::uuid,1,id,'{}'::jsonb,${otherUser.id}::uuid FROM approved RETURNING id`;
+    const [waitAssignment]=await db.$queryRaw<{id:string}[]>`INSERT INTO "TrainingAssignment"
+      ("organizationId","employeeId","courseId","publishedVersionId","assignedAt","dueAt","createdByUserId")
+      VALUES (${organizationId}::uuid,${employee.id}::uuid,${waitCourse.id}::uuid,${publication.id}::uuid,'2026-12-01','2026-12-20',${otherUser.id}::uuid) RETURNING id`;
+    await db.$executeRaw`INSERT INTO "TrainingAssessmentAttempt"
+      ("organizationId","assignmentId","employeeId","courseId","publishedVersionId","submittedByUserId",answers,"questionCount","correctCount","scorePercent","passingScorePercent",passed)
+      VALUES (${organizationId}::uuid,${waitAssignment.id}::uuid,${employee.id}::uuid,${waitCourse.id}::uuid,${publication.id}::uuid,${ownerId}::uuid,'[0]'::jsonb,1,1,100,80,true)`;
+    expect((await listMyWork(learner,{...filter,priority:"WAITING"},now)).items).toMatchObject([{id:waitAssignment.id,stage:"Passed; awaiting manager verification",dueOn:"2026-12-20"}]);
+
+    // Pagination is across the complete authorized filtered register, not a client-side sample.
+    await db.$executeRaw`INSERT INTO "QualityCapaAction" ("organizationId","eventId","actionType","description","ownerUserId","dueAt","createdByUserId")
+      SELECT ${organizationId}::uuid,${event}::uuid,'CORRECTIVE','Page item '||n,${ownerId}::uuid,'2026-12-30',${otherUser.id}::uuid FROM generate_series(1,26) n`;
+    const one=await listMyWork(context,{...filter,source:"CAPA"},now),two=await listMyWork(context,{...filter,source:"CAPA",page:2},now);
+    expect([one.matched,one.items.length,two.items.length]).toEqual([28,25,3]);
+    expect(new Set([...one.items,...two.items].map(r=>r.id)).size).toBe(28);
+    await recordCheck(tenant,event,failed,"PASS");
+    expect((await listMyWork(context,{...filter,priority:"ATTENTION"},now)).matched).toBe(0);
+  },60000);
 
   it("captures permission-scoped inspection references across all categories, verifies immutable packets, and preserves source authority",async()=>{
     const tenant=await createTenant(),foreign=await createTenant(),{organizationId,ownerId}=tenant;

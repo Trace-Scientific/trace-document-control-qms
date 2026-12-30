@@ -290,8 +290,9 @@ export function DocumentControlDashboard({
   canOpenBilling = false,
   canOpenQa = false,
   initialAdministration,
+  initialPeriodicReviewTask,
 }: Readonly<{ developmentPreview?: boolean; trainingHome?: boolean; operationalWorkspaces?: ReactNode; personalActions?: ReactNode;
-  canReadManagementReviews?: boolean; canOpenBilling?: boolean; canOpenQa?: boolean;initialAdministration?:"organization"|"access" }>) {
+  canReadManagementReviews?: boolean; canOpenBilling?: boolean; canOpenQa?: boolean;initialAdministration?:"organization"|"access"; initialPeriodicReviewTask?:string }>) {
   const router = useRouter();
   const [documents, setDocuments] = useState(initialDocuments),
     [documentTypes, setDocumentTypes] = useState<DocumentTypeOption[]>([]),
@@ -306,7 +307,7 @@ export function DocumentControlDashboard({
     [submitting, setSubmitting] = useState(false),
     [mobileNav, setMobileNav] = useState(false),
     [notice, setNotice] = useState(""),
-    [view, setView] = useState<View>(initialAdministration?"Administration":"Documents"),
+    [view, setView] = useState<View>(initialPeriodicReviewTask?"Review queue":initialAdministration?"Administration":"Documents"),
     [live, setLive] = useState<LiveData | null>(null),
     [inboxOpen, setInboxOpen] = useState(false),
     [loading, setLoading] = useState(true),
@@ -327,8 +328,8 @@ export function DocumentControlDashboard({
   const [readingNotificationIds, setReadingNotificationIds] = useState<string[]>([]);
   const [openingNotificationId, setOpeningNotificationId] = useState<string | null>(null);
   const [inboxError, setInboxError] = useState("");
-  const [reviewSection, setReviewSection] = useState<ReviewQueueSection | null>(null);
-  const [personalReviewJump, setPersonalReviewJump] = useState<PersonalReviewJump | null>(null);
+  const [reviewSection, setReviewSection] = useState<ReviewQueueSection | null>(initialPeriodicReviewTask?"mine":null);
+  const [personalReviewJump, setPersonalReviewJump] = useState<PersonalReviewJump | null>(initialPeriodicReviewTask?{taskId:initialPeriodicReviewTask}:null);
   const [documentSearchJump, setDocumentSearchJump] = useState(0);
   const [notificationDetailJump, setNotificationDetailJump] = useState(0);
   const [uploadFocusRequest, setUploadFocusRequest] = useState(0);

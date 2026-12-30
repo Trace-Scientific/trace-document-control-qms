@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { cookies } from "next/headers";
 import Link from "next/link";
 import { redirect } from "next/navigation";
@@ -9,7 +10,7 @@ import { resolveCustomerEntitlement } from "@/lib/platform/subscriptions";
 
 export const dynamic = "force-dynamic";
 
-export default async function MyTrainingPage() {
+export default async function MyTrainingPage({searchParams}: {searchParams:Promise<{assignment?:string|string[]}>}) {
   const token = (await cookies()).get("qms_session")?.value;
   if (!token) redirect("/login");
   const session = await db.session.findUnique({
@@ -21,8 +22,9 @@ export default async function MyTrainingPage() {
     SELECT "id" FROM "CustomerAccount" WHERE "organizationId" = ${session.organizationId}::uuid LIMIT 1
   `;
   if (linked.length && !(await resolveCustomerEntitlement(session.organizationId, "training", new Date())).entitled) redirect("/");
+  const assignmentId=z.uuid().safeParse((await searchParams).assignment).data;
   return <main className="module-section-stack">
-    <nav aria-label="Workspace navigation" className="module-action-row"><Link href="/">Back to workspace</Link></nav>
-    <MyTrainingWorkspace primaryHeading />
+    <nav aria-label="Workspace navigation" className="module-action-row"><Link href="/">Back to workspace</Link><Link href="/my-work">My work center</Link></nav>
+    <MyTrainingWorkspace key={assignmentId??"all"} primaryHeading initialAssignmentId={assignmentId} />
   </main>;
 }

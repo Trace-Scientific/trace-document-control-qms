@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { selectAcknowledgments } from "@/lib/acknowledgments/worklist";
 
 type Assignment = {
@@ -21,7 +21,10 @@ type Completion = { completionId: string; completedAt: string; documentNumber: s
 
 const meaning = "I acknowledge that I have read and understand this controlled document.";
 
-export function MyAcknowledgments({ organizationId }: { organizationId: string }) {
+export function MyAcknowledgments({ organizationId, targetAssignmentId, buttonLabel="My acknowledgments", onClosed }: {
+  organizationId: string; targetAssignmentId?: string; buttonLabel?: string; onClosed?: () => void;
+}) {
+  const dialogTitle = useId();
   const [history, setHistory] = useState<Completion[]>([]);
   const [historyError, setHistoryError] = useState("");
   const [historyLoaded, setHistoryLoaded] = useState(false);
@@ -87,9 +90,11 @@ export function MyAcknowledgments({ organizationId }: { organizationId: string }
     if (!response?.ok || !Array.isArray(body?.data)) {
       setItems([]);
       setError(response?.status === 403 ? "Your account does not have acknowledgment access." : body?.error || "Unable to load acknowledgments.");
-      return;
+      return null;
     }
-    setItems(body.data as Assignment[]);
+    const assignments=body.data as Assignment[];
+    setItems(assignments);
+    return assignments;
   }
 
   async function openPanel() {
@@ -103,7 +108,12 @@ export function MyAcknowledgments({ organizationId }: { organizationId: string }
     setHistoryError("");
     setQuery("");
     setFilter("ALL");
-    await loadQueue();
+    const assignments=await loadQueue();
+    if (targetAssignmentId && assignments) {
+      const target=assignments.find(item=>item.assignmentId===targetAssignmentId);
+      if(target) await selectAssignment(target);
+      else setError("This acknowledgment is no longer assigned or available. Review the current queue.");
+    }
   }
 
   async function openCompleted() {
@@ -207,17 +217,18 @@ export function MyAcknowledgments({ organizationId }: { organizationId: string }
   return (
     <>
       <button ref={launcher} type="button" className="secondary-button" onClick={openPanel}>
-        My acknowledgments
+        {buttonLabel}
       </button>
       {open && (
-        <dialog ref={dialog} className="modal detail-modal acknowledgment-dialog" aria-labelledby="my-acknowledgments-title"
+        <dialog ref={dialog} className="modal detail-modal acknowledgment-dialog" aria-labelledby={dialogTitle}
           onCancel={event => { if (busy) event.preventDefault(); }} onClose={() => {
             setOpen(false);
             launcher.current?.focus();
+            onClosed?.();
           }}>
         <div className="modal-head">
           <div>
-            <h2 id="my-acknowledgments-title">My acknowledgments</h2>
+            <h2 id={dialogTitle}>My acknowledgments</h2>
             <p>Read and acknowledge the exact effective controlled-document version assigned to you.</p>
           </div>
           <button aria-label="Close acknowledgments" disabled={busy} onClick={() => dialog.current?.close()}>×</button>

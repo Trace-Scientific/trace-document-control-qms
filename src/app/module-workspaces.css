@@ -878,3 +878,11 @@
 .training-actions-menu:not([open]) > .training-menu-actions {
   display: none;
 }
+
+/* Consolidated personal work register: existing module card and table patterns. */
+.my-work-page{max-width:1440px;margin:0 auto;padding:clamp(1rem,3vw,2rem)}
+.my-work-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:12px;margin:12px 0}
+.my-work-summary .admin-overview-card{padding:16px;text-align:left}
+.my-work-summary .admin-overview-card strong{font-size:1.5rem}
+.my-work-summary .admin-overview-card[aria-pressed="true"]{outline:2px solid currentColor;outline-offset:2px}
+.my-work-page .table-wrap td p{margin:4px 0 0;overflow-wrap:anywhere}

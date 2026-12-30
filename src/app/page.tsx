@@ -41,7 +41,7 @@ import { canOpenClientBilling } from "@/lib/billing/client-authorization";
 
 export const dynamic = "force-dynamic";
 
-export default async function HomePage({ searchParams }: { searchParams: Promise<Partial<Record<"administration" | "qualityEvent" | "riskRecord" | "capaWork" | "managementReview" | "managementReviewInput" | "managementReviewAction" | "reviewFollowUps" | "audit" | "validationProject" | "ptEvent" | "operationalSource" | "sourceId" | "qualityWork" | "inspectionTarget" | "inventoryLot" | "accreditationProgram" | "accreditationRequirement", string | string[]>>> }) {
+export default async function HomePage({ searchParams }: { searchParams: Promise<Partial<Record<"administration" | "qualityEvent" | "riskRecord" | "capaWork" | "managementReview" | "managementReviewInput" | "managementReviewAction" | "reviewFollowUps" | "audit" | "validationProject" | "ptEvent" | "operationalSource" | "sourceId" | "qualityWork" | "inspectionTarget" | "inventoryLot" | "periodicReviewTask" | "capaAction" | "accreditationProgram" | "accreditationRequirement", string | string[]>>> }) {
   const token = (await cookies()).get("qms_session")?.value;
   if (!token) redirect("/login");
   const session = await db.session.findUnique({
@@ -99,6 +99,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
     return <>
       {securityNavigation}
       <DocumentControlDashboard developmentPreview={developmentPreview} trainingHome
+        personalActions={<Link href="/my-work">My work center</Link>}
         operationalWorkspaces={<MyTrainingWorkspace primaryHeading />} />
     </>;
   }
@@ -169,9 +170,11 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   const initialAdministration = workspaceGrants.some(grant=>grant.key==="administration.manage") &&
     (destination.administration==="organization"||destination.administration==="access") ? destination.administration : undefined;
   const linkedEvent = linkedId(destination.qualityEvent);
+  const initialPeriodicReviewTask=workspaceGrants.some(grant=>grant.key==="document.review.complete")?linkedId(destination.periodicReviewTask):undefined;
   const canReadRisk = visibility.qualityEventManagement && workspaceGrants.some(grant=>grant.key==="quality_event.read");
   const linkedRisk = canReadRisk ? linkedId(destination.riskRecord) : undefined;
   const canOpenMyCapa = visibility.qualityEventManagement && workspaceGrants.some(grant => grant.key === "quality_event.read");
+  const linkedCapaAction=canOpenMyCapa&&linkedEvent?linkedId(destination.capaAction):undefined;
   const showMyCapa = canOpenMyCapa && !linkedEvent && destination.capaWork === "mine";
   const linkedReview = canReadManagementReviews ? linkedId(destination.managementReview) : undefined;
   const linkedReviewInput = linkedReview ? linkedId(destination.managementReviewInput) : undefined;
@@ -186,7 +189,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   const linkedValidation = canReadLabTests ? linkedId(destination.validationProject) : undefined;
   const linkedPt = canReadLabTests ? linkedId(destination.ptEvent) : undefined;
   const quality = visibility.qualityEventManagement ? (
-    <QualityEventWorkspace key={linkedEvent ?? (showMyCapa ? "my-capa" : undefined)} initialEventId={linkedEvent} initialMyCapa={showMyCapa}
+    <QualityEventWorkspace key={linkedEvent ?? (showMyCapa ? "my-capa" : undefined)} initialEventId={linkedEvent} initialActionId={linkedCapaAction} initialMyCapa={showMyCapa}
       canManage={visibility.qualityEventManage} today={today} userId={session.user.id} />
   ) : null;
 
@@ -228,7 +231,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
 
   const operationalWorkspaces = (
     <QmsModuleShell
-      key={[initialSection, linkedEvent, showMyCapa, linkedReview, linkedReviewInput, linkedReviewAction, showAssignedReviewActions,
+      key={[initialSection, linkedEvent, linkedCapaAction, showMyCapa, linkedReview, linkedReviewInput, linkedReviewAction, showAssignedReviewActions,
         linkedAudit, linkedRisk, linkedPt, linkedValidation,linkedOperational,linkedOperationalId,linkedProgram,linkedRequirement,linkedInventoryLot].join(":")}
       initialModule={initialModule} initialSection={initialSection}
       modules={[
@@ -370,13 +373,15 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
       <DocumentControlDashboard
         developmentPreview={developmentPreview}
         initialAdministration={initialAdministration}
+        initialPeriodicReviewTask={initialPeriodicReviewTask}
         canOpenBilling={canOpenBilling}
         canOpenQa={qaGrants.length === 1}
         canReadManagementReviews={canReadManagementReviews}
         personalActions={(
-          session.scope === "LABORATORY" && (employee || visibility.acknowledgments || canReadManagementReviews || canOpenMyCapa)
+          session.scope === "LABORATORY"
         ) ? (
           <>
+            <Link className="secondary-button" href="/my-work">Open my work center</Link>
             {employee && <Link className="secondary-button" href="/my-training">My Training</Link>}
             {visibility.acknowledgments && <MyAcknowledgments organizationId={session.organizationId} />}
             {canOpenMyCapa && <Link href="/?capaWork=mine#operational-workspaces" prefetch={false}>My CAPA actions</Link>}

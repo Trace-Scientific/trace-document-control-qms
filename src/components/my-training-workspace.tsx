@@ -21,10 +21,11 @@ const assignmentFilters: Record<LearnerAssignmentFilter, string> = {
   AWAITING_VERIFICATION: "Awaiting manager verification",
 };
 
-export function MyTrainingWorkspace({ primaryHeading = false }: { primaryHeading?: boolean } = {}) {
+export function MyTrainingWorkspace({ primaryHeading = false, initialAssignmentId }: { primaryHeading?: boolean; initialAssignmentId?: string } = {}) {
   const Heading = primaryHeading ? "h1" : "h2";
   const [assignments, setAssignments] = useState<LearnerAssignment[]>([]);
   const [selectedId, setSelectedId] = useState("");
+  const [focusAssignmentId, setFocusAssignmentId] = useState(initialAssignmentId);
   const [assignmentFilter, setAssignmentFilter] = useState<LearnerAssignmentFilter>("ALL");
   const [assignmentQuery, setAssignmentQuery] = useState("");
   const assignmentFilterSelect = useRef<HTMLSelectElement>(null);
@@ -179,7 +180,7 @@ export function MyTrainingWorkspace({ primaryHeading = false }: { primaryHeading
   ).length;
   const query = assignmentQuery.trim().toLowerCase();
   const visibleAssignments = activeAssignments.filter(assignment =>
-    matchesLearnerAssignmentFilter(assignment, assignmentFilter, today) &&
+    (!focusAssignmentId || assignment.id===focusAssignmentId) && matchesLearnerAssignmentFilter(assignment, assignmentFilter, today) &&
     `${assignment.courseTitle} ${assignment.courseCode}`.toLowerCase().includes(query),
   );
   const formatDate = (value: string | null) => value?.slice(0, 10) ?? "No due date";
@@ -193,8 +194,12 @@ export function MyTrainingWorkspace({ primaryHeading = false }: { primaryHeading
       {!loading && !error && <p role="status">{activeAssignments.length
         ? `${activeAssignments.length} open · ${overdueCount} overdue · ${awaitingCount} awaiting manager verification`
         : "You have no open training assignments."}</p>}
+      {focusAssignmentId&&!loading&&!error&&<div className="module-action-row">
+        <p>{activeAssignments.some(item=>item.id===focusAssignmentId)?"Showing the selected training assignment.":"The selected assignment is no longer available in your open queue."}</p>
+        <button type="button" className="secondary-button" onClick={()=>setFocusAssignmentId(undefined)}>Show all assignments</button>
+      </div>}
       <div className="module-action-row">
-        {!loading && !error && nextAssignment && <button type="button" onClick={event => openCourse(nextAssignment, event.currentTarget)}>
+        {!focusAssignmentId && !loading && !error && nextAssignment && <button type="button" onClick={event => openCourse(nextAssignment, event.currentTarget)}>
           Continue next training: {nextAssignment.courseTitle}
         </button>}
         <button type="button" className="secondary-button" disabled={loading} onClick={refreshAssignments}>Refresh assignments</button>

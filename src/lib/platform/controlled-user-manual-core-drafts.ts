@@ -43,12 +43,15 @@ Use the Help Center for product guidance. For an access problem, submit a suppor
   {
     sectionCode: "UM-03",
     title: "Navigation and contextual Help",
-    changeSummary: "Initial launch operating guidance.",
+    changeSummary: "Adds the unified personal work center and source-workflow navigation.",
     body: `Operational workspaces
 The QMS Modules area opens one governed domain at a time. Modules visible to you depend on your permissions. Available domains can include Documents, Records, Personnel, Training & competency, Quality, Laboratory operations, and Reporting & analytics.
 
 Sub-workspaces
 Within a module, use its section navigation to open one governed function at a time. This reduces the chance of acting in the wrong workflow.
+
+My work
+Open My work from the header and choose Open my work center. The personal register lists your currently assigned training, periodic document reviews, acknowledgments, CAPA actions, and management review follow-ups where the corresponding organization access and licenses allow. Learner self-service requires an active employee account link. Search or filter by work type and priority, then open the source record; the register does not execute or sign any workflow. Refresh after completing work. The dated counts describe these five current queues only, not all organizational work. Awaiting training verification is shown separately, and CAPA effectiveness checks do not reuse the original action deadline.
 
 Contextual Help
 Select Help Center from the active QMS workspace to open guidance relevant to that module. Search results contain only published Help articles.

@@ -18,6 +18,7 @@ describe("UM-QMS-001 consistency-reviewed draft set", () => {
 
   it("keeps every section substantive and traceable as a launch draft", () => {
     const updates = new Map([
+      ["UM-03", "Adds the unified personal work center and source-workflow navigation."],
       ["UM-11", "Adds inspection readiness, reference packets, billing reconciliation, and sandbox payment boundaries."],
       ["UM-12", "Adds laboratory setup, safe role presets, scoped access, and billing guidance."],
     ]);
