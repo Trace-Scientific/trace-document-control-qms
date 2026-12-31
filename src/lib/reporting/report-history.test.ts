@@ -36,7 +36,7 @@ describe("governed report history integrity",()=>{
   it("constrains filters, date range, tenant scope and metadata-only history",()=>{
     for(const input of [{organizationId:org},{page:0},{page:"1.2"},{state:"UNKNOWN"},{start:"2026-02-30"},{start:"2026-01-02",end:"2026-01-01"}])
       expect(reportHistoryPage.safeParse(input).success).toBe(false);
-    const {scope,selected,metadataColumns}=reportHistoryQuery(org,reportHistoryPage.parse({definitionId:id,state:"FINALIZED",query:"%_",start:"2026-01-01"}));
+    const {scope,selected,metadataColumns}=reportHistoryQuery(org,reportHistoryPage.parse({definitionId:id,state:"FINALIZED",query:"%_",start:"2026-01-01"}),["QUALITY_EVENT_SUMMARY"]);
     expect(scope.values).toContain(org);expect(scope.values).toContain(id);expect(scope.values).toContain("%_");
     expect(scope.sql).toContain('f."organizationId"=e."organizationId"');
     expect(selected.sql).toContain("f.id IS NOT NULL");

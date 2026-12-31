@@ -5,6 +5,7 @@ import type { AuthorizationContext } from "../security/authorization";
 import { requireAuthorization } from "../security/authorization";
 import { sha256Json } from "./report-integrity";
 import { projectReportHistoryDetail,readJoinedReport,verifiedReportSnapshot } from "./report-history";
+import { allowedReportSources,allowedSourceSql } from "./report-source-access";
 import type { ReportSourceKey } from "./reporting";
 import { ReportingError } from "./reporting";
 
@@ -40,7 +41,7 @@ export class FinalizedReportService{
     const reason=input.reason?.trim();
     if(!reason||reason.length>500||!(/^[a-f0-9]{64}$/).test(input.expectedResultSha256))throw new ReportingError("A reviewed digest and valid finalization reason are required");
     return db.$transaction(async tx=>{
-      const execution=(await tx.$queryRaw<Array<{id:string;reportCode:string;reportName:string;sourceKey:ReportSourceKey;parameters:unknown;result:unknown;resultSha256:string;rowCount:number}>>(Prisma.sql`SELECT id,"reportCode","reportName","sourceKey"::text AS "sourceKey",parameters,result,"resultSha256","rowCount" FROM "ReportExecution" WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.reportExecutionId}::uuid FOR SHARE`))[0];
+      const execution=(await tx.$queryRaw<Array<{id:string;reportCode:string;reportName:string;sourceKey:ReportSourceKey;parameters:unknown;result:unknown;resultSha256:string;rowCount:number}>>(Prisma.sql`SELECT id,"reportCode","reportName","sourceKey"::text AS "sourceKey",parameters,result,"resultSha256","rowCount" FROM "ReportExecution" WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.reportExecutionId}::uuid AND ${allowedSourceSql(Prisma.sql`"sourceKey"`,allowedReportSources(context,input.organizationId))} FOR SHARE`))[0];
       if(!execution)throw new ReportingError("Report execution not found");
       if(!verifiedReportSnapshot(execution))throw new ReportingError("Report execution integrity verification failed");
       if(input.expectedResultSha256!==execution.resultSha256)throw new ReportingError("Report execution changed or does not match the reviewed digest. Refresh and review again.");
@@ -54,13 +55,14 @@ export class FinalizedReportService{
 
   async list(context:AuthorizationContext,organizationId:string){
     requireAuthorization(context,{organizationId,permission:"report.read"});
-    return db.$queryRaw<FinalizedReportRow[]>(Prisma.sql`SELECT id,"reportExecutionId","reportCode","reportName","sourceKey"::text AS "sourceKey",parameters,result,"resultSha256","rowCount","finalizedAt" FROM "FinalizedReport" WHERE "organizationId"=${organizationId}::uuid ORDER BY "finalizedAt" DESC LIMIT 100`);
+    return db.$queryRaw<FinalizedReportRow[]>(Prisma.sql`SELECT f.id,f."reportExecutionId",f."reportCode",f."reportName",f."sourceKey"::text AS "sourceKey",f.parameters,f.result,f."resultSha256",f."rowCount",f."finalizedAt" FROM "FinalizedReport" f JOIN "ReportExecution" e ON e."organizationId"=f."organizationId" AND e.id=f."reportExecutionId" AND e."sourceKey"=f."sourceKey" WHERE f."organizationId"=${organizationId}::uuid AND ${allowedSourceSql(Prisma.sql`e."sourceKey"`,allowedReportSources(context,organizationId))} ORDER BY f."finalizedAt" DESC LIMIT 100`);
   }
 
   async exportCsv(context:AuthorizationContext,input:{organizationId:string;finalizedReportId:string}){
     requireAuthorization(context,{organizationId:input.organizationId,permission:"report.export"});
+    requireAuthorization(context,{organizationId:input.organizationId,permission:"report.read"});
     return db.$transaction(async tx=>{
-      const joined=await readJoinedReport(tx,input.organizationId,input.finalizedReportId,"finalized");
+      const joined=await readJoinedReport(tx,input.organizationId,input.finalizedReportId,allowedReportSources(context,input.organizationId),"finalized");
       if(!joined)throw new ReportingError("Finalized report not found");
       const report=projectReportHistoryDetail(joined);
       if(report.integrity!=="VERIFIED"||!report.result||!report.finalizedId||!report.finalizedResultSha256)

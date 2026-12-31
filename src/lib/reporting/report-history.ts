@@ -4,10 +4,11 @@ import {db} from "../db";
 import {requireAuthorization,type AuthorizationContext} from "../security/authorization";
 import {utcDate,utcDateFilter} from "../billing/utc-date-filter";
 import {reportSourceKeys,reportSourceStatusValues,validateReportingParameters,type ReportSourceKey} from "./reporting";
+import {allowedReportSources,allowedSourceSql} from "./report-source-access";
 import {stableJsonStringify,verifyReportResultDigest} from "./report-integrity";
 
 export const reportHistoryFilters=z.object({
-  definitionId:z.string().uuid().optional(),
+  definitionId:z.string().uuid().optional(),sourceKey:z.enum(reportSourceKeys).optional(),
   state:z.enum(["ALL","UNFINALIZED","FINALIZED"]).default("ALL"),
   query:z.string().trim().max(200).default(""),
   start:utcDate.optional(),end:utcDate.optional(),
@@ -60,8 +61,9 @@ export function verifiedFinalizedSnapshot(execution:ReportSnapshot,finalized:Rep
 const joinedFrom=Prisma.sql`FROM "ReportExecution" e LEFT JOIN "FinalizedReport" f ON f."organizationId"=e."organizationId" AND f."reportExecutionId"=e.id`;
 const metadataColumns=Prisma.sql`e.id,e."reportDefinitionId",e."reportCode",e."reportName",e."sourceKey"::text AS "sourceKey",e."rowCount",e."executedAt",
   f.id AS "finalizedId",f."finalizedAt"`;
-export function reportHistoryQuery(org:string,filters:Filters){
-  const scope=Prisma.sql`${joinedFrom} WHERE e."organizationId"=${org}::uuid
+export function reportHistoryQuery(org:string,filters:Filters,sources:readonly ReportSourceKey[]){
+  const scope=Prisma.sql`${joinedFrom} WHERE e."organizationId"=${org}::uuid AND ${allowedSourceSql(Prisma.sql`e."sourceKey"`,sources)}
+    ${filters.sourceKey?Prisma.sql`AND e."sourceKey"=${filters.sourceKey}::"ReportSourceKey"`:Prisma.empty}
     ${filters.definitionId?Prisma.sql`AND e."reportDefinitionId"=${filters.definitionId}::uuid`:Prisma.empty}
     ${filters.query?Prisma.sql`AND (strpos(lower(e."reportCode"),lower(${filters.query}))>0 OR strpos(lower(e."reportName"),lower(${filters.query}))>0 OR strpos(e.id::text,lower(${filters.query}))>0)`:Prisma.empty}
     ${utcDateFilter(Prisma.sql`e."executedAt"`,filters)}`;
@@ -71,7 +73,7 @@ export function reportHistoryQuery(org:string,filters:Filters){
 export async function readReportHistory(context:AuthorizationContext,input:z.infer<typeof reportHistoryPage>):Promise<ReportHistoryPage>{
   requireAuthorization(context,{organizationId:context.organizationId,permission:"report.read"});
   const {page,...filters}=reportHistoryPage.parse(input),offset=(page-1)*reportHistoryPageSize;
-  const {scope,selected}=reportHistoryQuery(context.organizationId,filters);
+  const {scope,selected}=reportHistoryQuery(context.organizationId,filters,allowedReportSources(context));
   return db.$transaction(async tx=>{
     const [counts]=await tx.$queryRaw<{finalizedCount:number;unfinalizedCount:number;observedAt:Date}[]>(Prisma.sql`
       SELECT count(*) FILTER(WHERE f.id IS NOT NULL)::int AS "finalizedCount",
@@ -83,12 +85,12 @@ export async function readReportHistory(context:AuthorizationContext,input:z.inf
   },{isolationLevel:"RepeatableRead"});
 }
 
-export async function readJoinedReport(tx:Prisma.TransactionClient,organizationId:string,id:string,by:"execution"|"finalized"="execution"){
+export async function readJoinedReport(tx:Prisma.TransactionClient,organizationId:string,id:string,sources:readonly ReportSourceKey[],by:"execution"|"finalized"="execution"){
   const [row]=await tx.$queryRaw<JoinedReportRow[]>(Prisma.sql`
     SELECT ${metadataColumns},e.parameters,e.result,e."resultSha256",
       f."reportCode" AS "finalizedReportCode",f."reportName" AS "finalizedReportName",f."sourceKey"::text AS "finalizedSourceKey",
       f.parameters AS "finalizedParameters",f.result AS "finalizedResult",f."resultSha256" AS "finalizedResultSha256",f."rowCount" AS "finalizedRowCount"
-    ${joinedFrom} WHERE e."organizationId"=${organizationId}::uuid
+    ${joinedFrom} WHERE e."organizationId"=${organizationId}::uuid AND ${allowedSourceSql(Prisma.sql`e."sourceKey"`,sources)}
     ${by==="execution"?Prisma.sql`AND e.id=${id}::uuid`:Prisma.sql`AND f.id=${id}::uuid`} LIMIT 1`);
   return row??null;
 }
@@ -107,6 +109,6 @@ export function projectReportHistoryDetail(row:JoinedReportRow):ReportHistoryDet
 }
 export async function readReportHistoryDetail(context:AuthorizationContext,executionId:string):Promise<ReportHistoryDetail|null>{
   requireAuthorization(context,{organizationId:context.organizationId,permission:"report.read"});
-  const row=await readJoinedReport(db,context.organizationId,executionId);
+  const row=await readJoinedReport(db,context.organizationId,executionId,allowedReportSources(context));
   return row?projectReportHistoryDetail(row):null;
 }

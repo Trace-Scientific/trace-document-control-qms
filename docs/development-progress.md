@@ -1,0 +1,61 @@
+# Trace Scientific QMS — development progress
+
+Date: December 31, 2026. Checkpoint: Batch 69 (draft PR #785).
+
+**Estimated implementation progress: 92.5% (rounded to 93%).** This is a
+planning estimate, not a requirements-level acceptance result or production
+readiness percentage. The equal-weight rubric below counts an area as 1 when
+its functional foundation and principal workflow are present in the draft or
+main; 0.5 when substantial implementation exists but a material functional or
+documentation portion remains; 0 when not implemented. It deliberately
+excludes final UAT, independent security/compliance/quality approval,
+deployment, merge and live-provider activation from the score. Existing code
+and exact-head CI evidence are different levels of verification.
+
+| Functional development area (equal weight) | Score | Development basis |
+| --- | ---: | --- |
+| Document control | 1 | Controlled versioning, effective state, retrieval and review |
+| Document workflows, signatures and acknowledgments | 1 | Review and approval handoffs, distribution and assigned acknowledgments |
+| Records and retention | 1 | Record registry, governed export and disposition |
+| Personnel | 1 | Employee, qualification, credential and assignment workflows |
+| Training and competency | 1 | Course reviews/publications, assignments, verification evidence and coverage |
+| Quality events and CAPA | 1 | Investigation, shared actions, accountability and follow-up |
+| Risk management | 1 | Versioned assessments and risk disposition |
+| Quality assurance plans | 1 | Plans, indicators, measurements and schedule accountability |
+| Equipment | 1 | Register, maintenance, calibration, holds and assignments |
+| Inventory, procurement and supplier qualification | 1 | Lot disposition, stock transactions, receipt/recall and qualification |
+| Laboratory methods and validation | 1 | Method versions, validation criteria, results and accountability |
+| Proficiency testing | 1 | Program/event workflow, submission, scoring and linked follow-up |
+| Audits and accreditation evidence | 1 | Audit register, finding actions, requirements and linked evidence |
+| Management review | 1 | Reviews, inputs, decisions and governed action assignments |
+| Inspection readiness and personal work | 1 | Evidence packet, readiness visibility and work-center triage |
+| Reporting and analytics | 1 | Governed history, finalized CSV and 17 approved sources (Batch 69) |
+| Platform administration/customer onboarding | 1 | Separate platform identity and roles, licensing and onboarding |
+| Billing/subscriptions and operational follow-up | 0.5 | Substantial client and platform workflows; residual integration and workflow gaps; synthetic only for payments |
+| External integration completion | 0.5 | Provider-neutral, QuickBooks and payment rehearsal foundations; actual provider acceptance and activation gated |
+| Controlled manual and Help | 0.5 | Draft manual/help and existing topic content; final workflow reconciliation and controlled approval pending |
+| **Total** | **18.5 / 20** | **92.5% estimated implementation coverage** |
+
+Reference: repository AGENTS.md mission; validation traceability matrices
+(UR-001 through UR-033); existing commercial billing scope and batch log;
+Batch 68 and 69 exact draft checkpoint. The 20 areas are an explicitly
+chosen planning denominator, not an official requirements inventory. Work
+remaining in a scored area may still be material; re-score only when the
+underlying scope/evidence changes. Do not use this estimate to claim regulatory
+compliance, validation or commercial availability.
+
+## Remaining work
+
+1. Verify Batch 69 migrations, CI, and source-access regression. Resolve any
+   failures (including Batch 68's failed synthetic database setup).
+2. Finish identified Billing Center and core QMS workflow gaps, usability
+   consistency and remaining cross-module report needs. Reconcile user stories
+   against actual code, and remove redundant steps without weakening controls.
+3. Reconcile controlled manual/Help and development handoff with the final
+   functional build. Retain documentation approval as a separate gate.
+4. After explicit authorization: perform exact-candidate acceptance,
+   independent security and regulatory validation, backup/restore and
+   environment readiness, merge and deployment planning. External provider
+   test-mode acceptance and production integration activation are separately
+   authorized actions. Live charges, actual autopay, production QuickBooks
+   and real delivery remain disabled.

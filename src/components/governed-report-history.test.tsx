@@ -22,7 +22,7 @@ describe("governed report history workspace",()=>{
     expect(html).toContain("Results are withheld");expect(html).not.toContain("secret");expect(html).not.toContain("999");
   });
   it("renders one history with exact filters and a single selected-report return path",()=>{
-    const props={definitions:[],canManage:true,canExport:true,selectedExecutionId:"",onSelect:vi.fn(),refreshRevision:0,workspaceBusy:false,onBusyChange:vi.fn()};
+    const props={sources:["QUALITY_EVENT_SUMMARY" as const],definitions:[],canManage:true,canExport:true,selectedExecutionId:"",onSelect:vi.fn(),refreshRevision:0,workspaceBusy:false,onBusyChange:vi.fn()};
     const html=renderToStaticMarkup(<GovernedReportHistory {...props}/>);
     expect(html).toContain("Finalization status");expect(html).toContain("Executed through (UTC)");expect(html).toContain("Report code, name, or execution ID");
     const selection=renderToStaticMarkup(<GovernedReportHistory {...props} selectedExecutionId="execution"/>);

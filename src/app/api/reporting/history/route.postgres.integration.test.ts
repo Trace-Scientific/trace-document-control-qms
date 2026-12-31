@@ -3,11 +3,13 @@ import {NextRequest} from "next/server";
 import {afterAll,beforeAll,describe,expect,it,vi} from "vitest";
 import {db} from "@/lib/db";
 import {ReportingService} from "@/lib/reporting/reporting";
+import {reportSourceCatalog,reportSourceKeys} from "@/lib/reporting/report-source-catalog";
 import {sha256Json} from "@/lib/reporting/report-integrity";
 import type {AuthorizationContext} from "@/lib/security/authorization";
 import {AuthenticationRequiredError} from "@/lib/security/authenticated-request";
 import {GET as listHistory} from "./route";
 import {GET as detail,POST as finalize} from "./[executionId]/route";
+import {GET as listDefinitions,POST as reportCommand} from "../route";
 import {GET as exportReport,POST as legacyFinalize} from "../finalized/route";
 
 const {authenticateRequest}=vi.hoisted(()=>({authenticateRequest:vi.fn()}));
@@ -21,10 +23,10 @@ function mutation(url:string,body:unknown,requestOrigin=origin){
   return new NextRequest(url,{method:"POST",headers:{origin:requestOrigin,"content-type":"application/json"},body:JSON.stringify(body)});
 }
 async function tenant(){
-  const organization=await db.organization.create({data:{loginCode:"report-history-"+randomUUID(),legalName:"Synthetic Reporting Laboratory",displayName:"Synthetic Reporting Laboratory"}});
+  const organization=await db.organization.create({data:{loginCode:"report-"+randomUUID(),legalName:"Synthetic Reporting Laboratory",displayName:"Synthetic Reporting Laboratory"}});
   const user=await db.user.create({data:{organizationId:organization.id,email:"reviewer@example.invalid",firstName:"Synthetic",lastName:"Reviewer",status:"ACTIVE"}});
   const context:AuthorizationContext={organizationId:organization.id,userId:user.id,userState:"ACTIVE",
-    grants:["report.read","report.manage","report.export"].map(permission=>({permission,scopeType:"ORGANIZATION",scopeId:null}))};
+    grants:["report.read","report.manage","report.export","quality_event.read"].map(permission=>({permission,scopeType:"ORGANIZATION",scopeId:null}))};
   const {id:definitionId}=await service.createDefinition(context,{organizationId:context.organizationId,code:"QA-TEST",name:"Synthetic Quality Summary",sourceKey:"QUALITY_EVENT_SUMMARY"});
   return {context,definitionId};
 }
@@ -32,7 +34,7 @@ type Tenant=Awaited<ReturnType<typeof tenant>>;
 async function seed(fixture:Tenant,n:number,hash=digest){
   return db.$queryRaw<{id:string}[]>`
     INSERT INTO "ReportExecution" ("organizationId","reportDefinitionId","reportCode","reportName","sourceKey",parameters,result,"resultSha256","rowCount","executedByUserId","executedAt")
-    SELECT ${fixture.context.organizationId}::uuid,${fixture.definitionId}::uuid,'QA-TEST','Synthetic Quality Summary','QUALITY_EVENT_SUMMARY',
+    SELECT ${fixture.context.organizationId}::uuid,${fixture.definitionId}::uuid,'QA-TEST','Synthetic Quality Summary','QUALITY_EVENT_SUMMARY'::"ReportSourceKey",
       '{}'::jsonb,${JSON.stringify(result)}::jsonb,${hash},1,${fixture.context.userId}::uuid,'2026-01-15T23:59:59Z'::timestamptz
     FROM generate_series(1,${n}::int) RETURNING id
   `;
@@ -124,4 +126,84 @@ describe.skipIf(!enabled)("governed report history on migrated PostgreSQL",()=>{
     const {id}=(await finalized.json()).data;
     expect(await (await exportReport(new NextRequest(origin+"/api/reporting/finalized?finalizedReportId="+id))).text()).toBe("status,count");
   });
+  it("executes every approved source in migrated PostgreSQL and preserves one count per current assessed entity",async()=>{
+    const full={...own.context,grants:[...own.context.grants,...[...new Set(reportSourceKeys.map(k=>reportSourceCatalog[k].permission))].map(permission=>({permission,scopeType:"ORGANIZATION" as const,scopeId:null}))]};
+    const makeFixtures=async({context}:{context:AuthorizationContext})=>{
+      const {organizationId,userId}=context;
+      await db.$executeRaw`INSERT INTO "Employee" ("organizationId","employeeNumber","firstName","lastName") VALUES (${organizationId}::uuid,'REP-EMP','Synthetic','Employee')`;
+      const [{id:riskId}]=await db.$queryRaw<{id:string}[]>`INSERT INTO "RiskRecord" ("organizationId","riskNumber",title,process,description,"createdByUserId")
+        VALUES (${organizationId}::uuid,'REP-RISK','Synthetic risk','Synthetic process','Synthetic finding',${userId}::uuid) RETURNING id`;
+      for(const [revision,disposition] of [[1,"OPEN"],[2,"MITIGATING"]] as const)
+        await db.$executeRaw`INSERT INTO "RiskAssessment" ("organizationId","riskId",revision,disposition,likelihood,impact,controls,rationale,"ownerUserId","reviewDueAt","recordedByUserId")
+          VALUES (${organizationId}::uuid,${riskId}::uuid,${revision}::int,${disposition}::"RiskDisposition",2,2,'Synthetic controls','Synthetic rationale',${userId}::uuid,'2027-01-31'::date,${userId}::uuid)`;
+      const [{id:supplierId}]=await db.$queryRaw<{id:string}[]>`INSERT INTO "Supplier" ("organizationId","supplierNumber",name,"createdByUserId")
+        VALUES (${organizationId}::uuid,'REP-S1','Synthetic Supplier',${userId}::uuid) RETURNING id`;
+      await db.$executeRaw`INSERT INTO "Supplier" ("organizationId","supplierNumber",name,"createdByUserId")
+        VALUES (${organizationId}::uuid,'REP-S2','Unassessed Supplier',${userId}::uuid)`;
+      for(const [revision,disposition] of [[1,"QUALIFIED"],[2,"CONDITIONAL"]] as const)
+        await db.$executeRaw`INSERT INTO "SupplierQualification" ("organizationId","supplierId",revision,disposition,evidence,"reviewDueOn","recordedByUserId")
+          VALUES (${organizationId}::uuid,${supplierId}::uuid,${revision}::int,${disposition},'Synthetic evidence','2027-01-31'::date,${userId}::uuid)`;
+    };
+    await makeFixtures(own);await makeFixtures(other);
+    authenticateRequest.mockResolvedValue(full);
+    const api=origin+"/api/reporting";
+    const catalog=await listDefinitions(new NextRequest(api+"?catalog=1"));
+    expect((await catalog.json()).data).toEqual(reportSourceKeys);
+    const expected:Partial<Record<(typeof reportSourceKeys)[number],{status:string;count:number}[]>>={
+      PERSONNEL_SUMMARY:[{status:"ACTIVE",count:1}],RISK_DISPOSITION_SUMMARY:[{status:"MITIGATING",count:1}],
+      SUPPLIER_QUALIFICATION_SUMMARY:[{status:"CONDITIONAL",count:1},{status:"UNASSESSED",count:1}],
+    };
+    for(const sourceKey of reportSourceKeys){
+      const def=await service.ensureStandardDefinition(full,{organizationId:full.organizationId,sourceKey});
+      const execution=await service.execute(full,{organizationId:full.organizationId,reportDefinitionId:def.id});
+      expect(execution.result).toEqual(expected[sourceKey]??[]);
+      const stored=await detail(new NextRequest(path+"/"+execution.executionId),params(execution.executionId));
+      expect((await stored.json()).data).toMatchObject({integrity:"VERIFIED",sourceKey,representedCount:(expected[sourceKey]??[]).reduce((sum,row)=>sum+row.count,0)});
+    }
+    // Old revisions no longer count, even if the caller explicitly filters them.
+    for(const [sourceKey,status] of [["RISK_DISPOSITION_SUMMARY","OPEN"],["SUPPLIER_QUALIFICATION_SUMMARY","QUALIFIED"]] as const){
+      const def=await service.ensureStandardDefinition(full,{organizationId:full.organizationId,sourceKey});
+      const filtered=await service.execute(full,{organizationId:full.organizationId,reportDefinitionId:def.id,parameters:{status}});
+      expect(filtered.result).toEqual([]);
+    }
+    authenticateRequest.mockResolvedValue(own.context);
+  });
+  it("reuses standard definitions under concurrency and hides every report surface after source access is revoked",async()=>{
+    const {organizationId}=own.context,api=origin+"/api/reporting";
+    const reader={...own.context,grants:[...own.context.grants,{permission:"personnel.read",scopeType:"ORGANIZATION" as const,scopeId:null}]};
+    authenticateRequest.mockResolvedValue(reader);
+    const foreignManager={...other.context,grants:[...other.context.grants,{permission:"personnel.read",scopeType:"ORGANIZATION" as const,scopeId:null}]};
+    const newDefinitions=await Promise.all([1,2].map(()=>service.ensureStandardDefinition(foreignManager,{organizationId:other.context.organizationId,sourceKey:"PERSONNEL_SUMMARY"})));
+    expect(newDefinitions[0].id).toBe(newDefinitions[1].id);
+    expect(newDefinitions.map(d=>d.created).sort()).toEqual([false,true]);
+    expect(await db.auditEvent.count({where:{organizationId:other.context.organizationId,entityId:newDefinitions[0].id,action:"REPORT_DEFINITION_CREATED"}})).toBe(1);
+    // The standard exists from the previous integration case; both requests must return the same identity.
+    const [a,b]=await Promise.all([1,2].map(()=>reportCommand(mutation(api,{operation:"ensure-standard-definition",sourceKey:"PERSONNEL_SUMMARY"}))));
+    expect(a.status).toBe(200);expect(b.status).toBe(200);
+    const def=(await a.json()).data;
+    expect((await b.json()).data).toEqual(def);
+    expect(def.created).toBe(false);
+    expect(await db.auditEvent.count({where:{organizationId,entityId:def.id,action:"REPORT_DEFINITION_CREATED"}})).toBe(1);
+    const view=await service.saveView(reader,{organizationId,reportDefinitionId:def.id,name:"Synthetic active employees",parameters:{status:"ACTIVE"}});
+    const execution=await service.execute(reader,{organizationId,reportDefinitionId:def.id,savedViewId:view.id});
+    const url=path+"/"+execution.executionId;
+    const final=await finalize(mutation(url,{expectedResultSha256:execution.resultSha256,reason:"Reviewed personnel summary"}),params(execution.executionId));
+    expect(final.status).toBe(201);
+    const {id}= (await final.json()).data,exportUrl=origin+"/api/reporting/finalized?finalizedReportId="+id;
+    const revoked=own.context;authenticateRequest.mockResolvedValue(revoked);
+    const catalog=(await (await listDefinitions(new NextRequest(api+"?catalog=1"))).json()).data;
+    expect(catalog).not.toContain("PERSONNEL_SUMMARY");
+    expect((await service.listDefinitions(revoked,organizationId)).map(r=>r.id)).not.toContain(def.id);
+    expect(await service.listSavedViews(revoked,organizationId,def.id)).toEqual([]);
+    expect(await service.listExecutions(revoked,organizationId,def.id)).toEqual([]);
+    await expect(service.execute(revoked,{organizationId,reportDefinitionId:def.id})).rejects.toThrow("Active report definition not found");
+    await expect(service.deleteSavedView(revoked,{organizationId,savedViewId:view.id})).rejects.toThrow("Saved report view not found");
+    expect((await (await listHistory(new NextRequest(path+"?sourceKey=PERSONNEL_SUMMARY"))).json()).data).toMatchObject({total:0,rows:[]});
+    expect((await detail(new NextRequest(url),params(execution.executionId))).status).toBe(404);
+    expect((await finalize(mutation(url,{expectedResultSha256:execution.resultSha256,reason:"Not authorized"}),params(execution.executionId))).status).toBe(404);
+    expect((await exportReport(new NextRequest(exportUrl))).status).toBe(400);
+    expect((await (await exportReport(new NextRequest(origin+"/api/reporting/finalized"))).json()).data.map((r:{id:string})=>r.id)).not.toContain(id);
+    expect((await reportCommand(mutation(api,{operation:"ensure-standard-definition",sourceKey:"PERSONNEL_SUMMARY"}))).status).toBe(403);
+  });
+
 });

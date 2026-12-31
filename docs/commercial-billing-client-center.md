@@ -1148,3 +1148,45 @@ autopay, production QuickBooks sync, real notification or migration is added.
   release-wide verification remain outstanding. No real delivery, live
   payments, actual autopay, production QuickBooks synchronization, merging,
   deployment or final release audit is authorized by this batch.
+
+### Batch 69 — Expanded governed QMS reports and source access
+
+- Batch 68's three PostgreSQL integration jobs failed while creating a
+  synthetic organization: the fixture's 51-character login code exceeded
+  the migrated 50-character maximum. Shortened the fixture prefix without
+  changing the production database constraint, rerouting tests, or treating
+  those failures as passes. Corrected candidate must independently pass CI.
+- Expanded the approved catalog from two to seventeen status-summary sources:
+  quality events, equipment, document identities, quality records,
+  personnel, training assignments, CAPA actions, risk assessments (latest
+  per risk), audits, audit findings, management reviews, management review
+  actions, PT events, validation projects, inventory lot disposition,
+  supplier qualification (latest per active supplier, including unassessed),
+  and QA plans. Counts are record-state observations, not compliance,
+  qualification, attestation or evidence of successful completion.
+- A single typed catalog defines UI labels, units, source read permissions and
+  approved status filters. SQL uses fixed server-owned relations and bound
+  tenant/status arguments; risk and supplier filters apply after selection
+  of the latest revision. The additive enum/index migration preserves all
+  historic executions and finalized reports. No provider-related migration.
+- Organization-wide source read access is now required in addition to
+  report.read, including legacy definitions, saved views, execution history,
+  finalized lists, detail, finalization, and CSV. This intentionally tightens
+  previous report-only grants; loss of source access removes its report
+  metadata, counts and artifacts. Writes still require existing manage
+  permissions where applicable, and CSV requires report.export.
+- An explicit manager action creates or reuses one standard report
+  definition per tenant/source (unique code, one creation audit receipt).
+  Compatible existing definitions are reused; conflicting or inactive
+  reserved codes require manual selection or a custom definition. No
+  automatic mutations on reads. Report history filters by permitted source,
+  with human-readable source/record-unit labels. Existing custom definitions
+  and stored evidence are preserved.
+- Guarded migrated PostgreSQL CI now executes all seventeen source contracts,
+  verifies tenant isolation, latest revision counts, access revocation across
+  history and CSV, and concurrent standard definition creation. Local
+  regression and exact-head CI verification are tracked separately. No
+  deployment, merge, real notification, live payments, actual autopay,
+  production QuickBooks synchronization, or final release audit authorized.
+- Development-completion estimate and open work: see
+  [QMS development progress](development-progress.md).
