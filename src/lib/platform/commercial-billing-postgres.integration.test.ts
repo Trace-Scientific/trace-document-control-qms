@@ -53,6 +53,7 @@ import { GET as platformLifecycle } from "@/app/api/platform/subscriptions/lifec
 import { GET as platformReconciliation } from "@/app/api/platform/customers/[customerAccountId]/billing-reconciliation/route";
 import { GET as platformStatement } from "@/app/api/platform/customers/[customerAccountId]/billing-statement/route";
 import { GET as statementPreview } from "@/app/api/billing/statement/route";
+import { GET as readClientBillingRequests } from "@/app/api/billing/requests/route";
 import { GET as listHelpRequests, POST as submitHelpRequest } from "@/app/api/help/support-requests/route";
 import { GET as readBillingWorklist, POST as recordBillingFollowUp } from "@/app/api/platform/support/billing-worklist/route";
 import { GET as readHelpIntake, POST as actOnHelpIntake } from "@/app/api/platform/support/intake/route";
@@ -690,6 +691,81 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(allPage.data[0].id).toBe(unrelated);
     expect(allPage.nextBefore).toBe(ids[98]);
   });
+
+  it("consolidates requester-owned billing requests, exact invoice scope, status counts and role-safe invoice navigation",async()=>{
+    const first=await customer(),foreign=await customer(),onboarding=await customer(10,{onboarding:true});
+    const actor=labActors.get(first.customerAccountId)!,foreignActor=labActors.get(foreign.customerAccountId)!;
+    const role=await db.role.findFirstOrThrow({where:{organizationId:actor.organizationId,name:"Billing viewer"}});
+    const peer=await db.user.create({data:{organizationId:actor.organizationId,email:`${randomUUID()}@example.invalid`,firstName:"Synthetic",lastName:"Peer",status:"ACTIVE"}});
+    labActors.set(peer.id,{organizationId:actor.organizationId,userId:peer.id});
+    await db.$executeRaw`INSERT INTO "UserRole" ("organizationId","userId","roleId","scopeType")
+      VALUES (${actor.organizationId}::uuid,${peer.id}::uuid,${role.id}::uuid,'ORGANIZATION')`;
+    const invoice=await service.createDraftInvoice(reviewer,{subscriptionId:first.subscriptionId,periodStartsAt:month(-2),reason});
+    const draft=await service.createDraftInvoice(reviewer,{subscriptionId:first.subscriptionId,periodStartsAt:month(-1),reason});
+    await service.transitionInvoice(reviewer,{invoiceId:invoice.id,action:"ISSUE",expectedStatus:"DRAFT",dueAt:new Date(Date.now()+864000000),reason});
+    const invoiceNumber=(await db.$queryRaw<{number:string}[]>`SELECT "invoiceNumber"::text AS number FROM "CommercialInvoice" WHERE id=${invoice.id}::uuid`)[0].number;
+    const ids=Array.from({length:51},()=>randomUUID()).sort();
+    // Tied UTC submission timestamps must use an exact stable UUID tie-breaker.
+    await db.$executeRaw`INSERT INTO "HelpSupportRequest" ("id","organizationId","submittedByUserId","subject","description","category","priority","billingInvoiceId","submittedAt")
+      SELECT id::uuid,${actor.organizationId}::uuid,${actor.userId}::uuid,'Synthetic invoice question','Private request description.','BILLING','NORMAL',${invoice.id}::uuid,'2026-12-01T12:00:00Z'::timestamptz FROM unnest(${ids}::text[]) id`;
+    const create=(subject:string,category="BILLING",who:string=first.customerAccountId)=>submitHelpRequest(req("/api/help/support-requests",who,
+      {subject,description:"Private separate request description.",category,priority:"NORMAL"}));
+    const closed=await data<{id:string}>(await create("Payment follow-up"),201),ack=await data<{id:string}>(await create("Literal % question"),201);
+    const general=await data<{id:string}>(await create("Unrelated request","GENERAL"),201),peerRequest=await data<{id:string}>(await create("Peer billing request","BILLING",peer.id),201);
+    await platformActor("client-worklist-resolver",["platform.support.request","platform.subscription.read"]);
+    const message="Published synthetic response.";
+    expect((await actOnHelpIntake(req("/api/platform/support/intake?id="+closed.id,"client-worklist-resolver",{action:"RESOLVE_BILLING",message}))).status).toBe(200);
+    expect((await actOnHelpIntake(req("/api/platform/support/intake?id="+ack.id,"client-worklist-resolver",{action:"ACKNOWLEDGE",reason:"Private internal acknowledgement"}))).status).toBe(200);
+    const auditBefore=await db.auditEvent.count({where:{organizationId:actor.organizationId}});
+    type Worklist={items:Array<{id:string;subject:string;billingInvoice?:{id:string;number:string};customerResolution:string|null;status:string}>;
+      counts:{open:number;acknowledged:number;closed:number;total:number};matched:number;page:number;pageSize:number;invoice:{id:string;number:string}|null};
+    const path="/api/billing/requests",read=(query="",who:string=first.customerAccountId)=>readClientBillingRequests(req(path+query,who));
+    const all=await read();expect(all.headers.get("cache-control")).toBe("private, no-store");
+    const page=await data<Worklist>(all,200);
+    expect(page).toMatchObject({counts:{open:51,acknowledged:1,closed:1,total:53},matched:53,page:1,pageSize:25,invoice:null});
+    expect(page.items).toHaveLength(25);expect(page.items.map(x=>x.id)).not.toContain(general.id);expect(page.items.map(x=>x.id)).not.toContain(peerRequest.id);
+    const active=await data<Worklist>(await read("?status=ACTIVE"),200);expect(active.matched).toBe(52);expect(active.items.some(x=>x.id===closed.id)).toBe(false);
+    const closedPage=await data<Worklist>(await read("?status=CLOSED"),200);
+    expect(closedPage).toMatchObject({matched:1,items:[{id:closed.id,status:"CLOSED",customerResolution:message}]});
+    expect(JSON.stringify([page,closedPage])).not.toMatch(/Private request description|Private separate request description|Private internal acknowledgement|assignedToIdentityId/);
+    const exactBase="?invoiceId="+invoice.id;
+    const p1=await data<Worklist>(await read(exactBase),200),p2=await data<Worklist>(await read(exactBase+"&page=2"),200),p3=await data<Worklist>(await read(exactBase+"&page=3"),200);
+    expect(p1).toMatchObject({counts:{open:51,acknowledged:0,closed:0,total:51},matched:51,invoice:{id:invoice.id,number:invoiceNumber}});
+    expect([...p1.items,...p2.items,...p3.items].map(x=>x.id)).toEqual(ids);
+    expect((await data<Worklist>(await read(exactBase+"&page=4"),200)).items).toEqual([]);
+    expect((await data<Worklist>(await read("?search="+encodeURIComponent(invoiceNumber)),200)).matched).toBe(51);
+    expect((await data<Worklist>(await read("?search=%25"),200)).items).toMatchObject([{id:ack.id}]);
+    expect((await data<Worklist>(await read("?search="+ids[0]),200)).items).toMatchObject([{id:ids[0]}]);
+    expect((await data<Worklist>(await read("?search="+ids[0].slice(0,8)),200)).items).toMatchObject([{id:ids[0]}]);
+    expect((await data<Worklist>(await read("?status=ACKNOWLEDGED"),200)).items).toMatchObject([{id:ack.id}]);
+    expect((await data<Worklist>(await read("",peer.id),200)).items).toMatchObject([{id:peerRequest.id}]);
+    expect((await data<Worklist>(await read("",foreign.customerAccountId),200)).matched).toBe(0);
+    expect((await read(exactBase,foreign.customerAccountId)).status).toBe(404);
+    expect((await read("?invoiceId="+draft.id)).status).toBe(404);
+    expect((await read("",onboarding.customerAccountId)).status).toBe(403);
+    expect((await readClientBillingRequests(req(path))).status).toBe(401);
+    const stale=randomUUID();
+    await db.$executeRaw`INSERT INTO "HelpSupportRequest" ("id","organizationId","submittedByUserId","subject","description","category","priority","billingInvoiceId")
+      VALUES (${stale}::uuid,${foreignActor.organizationId}::uuid,${foreignActor.userId}::uuid,'Synthetic stale binding','Synthetic history fixture.','BILLING','NORMAL',${invoice.id}::uuid)`;
+    const stalePage=await data<Worklist>(await read("",foreign.customerAccountId),200);
+    expect(stalePage.items).toMatchObject([{id:stale}]);expect(stalePage.items[0]).not.toHaveProperty("billingInvoice");
+    expect((await data<Worklist>(await read("?search="+encodeURIComponent(invoiceNumber),foreign.customerAccountId),200)).matched).toBe(0);
+    expect(await db.auditEvent.count({where:{organizationId:actor.organizationId}})).toBe(auditBefore);
+    // Settings-only staff may track their own requests, but never gain invoice read.
+    const contacts=await db.permission.upsert({where:{key:"billing.contacts.manage"},create:{key:"billing.contacts.manage"},update:{}});
+    await db.rolePermission.deleteMany({where:{roleId:role.id}});
+    await db.rolePermission.create({data:{roleId:role.id,permissionId:contacts.id}});
+    const contactsView=await data<Worklist>(await read(),200);
+    expect(contactsView.matched).toBe(53);expect(contactsView.items.every(x=>!x.billingInvoice)).toBe(true);
+    expect((await read(exactBase)).status).toBe(403);
+    expect((await data<Worklist>(await read("?search="+encodeURIComponent(invoiceNumber)),200)).matched).toBe(0);
+    await db.$executeRaw`UPDATE "UserRole" SET "scopeType"='SITE',"scopeId"=${randomUUID()}::uuid WHERE "organizationId"=${actor.organizationId}::uuid AND "userId"=${actor.userId}::uuid`;
+    expect((await read()).status).toBe(403);
+    // The existing Help Center still allows requesters to see their own response
+    // after financial access is revoked; no invoice metadata is returned there.
+    const help=await data(await listHelpRequests(req("/api/help/support-requests?id="+closed.id,first.customerAccountId)),200);
+    expect(help).toMatchObject([{id:closed.id,customerResolution:message}]);
+  },30000);
 
   it("deduplicates concurrent support submissions for the same requester and preserves the original audit", async () => {
     const first = await customer();

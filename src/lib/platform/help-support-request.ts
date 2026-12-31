@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import type { AuthorizationContext } from "@/lib/security/authorization";
 import { db } from "@/lib/db";
+import { billingRequestMatchCount,billingRequestMaximumPage,billingRequestPageSize,type BillingRequestCounts,type BillingRequestFilter } from "../billing/client-support-requests";
 
 export const HELP_SUPPORT_CATEGORIES = ["GENERAL","ACCESS","DOCUMENTS","TRAINING","QUALITY","LABORATORY","REPORTING","TECHNICAL","BILLING"] as const;
 export type HelpSupportCategory = (typeof HELP_SUPPORT_CATEGORIES)[number];
@@ -31,23 +32,67 @@ export function sanitizeHelpDiagnosticContext(input: { applicationVersion?: stri
   };
 }
 
+type HelpHistoryBillingScope={tx:Prisma.TransactionClient;customerAccountId?:string;invoiceId?:string};
+type HelpHistoryActor=Pick<AuthorizationContext,"organizationId"|"userId">;
+
 export async function listOwnHelpSupportRequests(
-  context: Pick<AuthorizationContext, "organizationId" | "userId">,
+  context: HelpHistoryActor,
   requestId?: string,
-  billing?: { tx: Prisma.TransactionClient; customerAccountId: string; invoiceId?: string },
+  billing?: HelpHistoryBillingScope,
   before?: string,
 ): Promise<{ data: HelpSupportRequestHistoryRecord[]; nextBefore: string | null }> {
+  const {data,nextBefore}=await readOwnHelpSupportRequests(context,requestId,billing,before);
+  return {data,nextBefore};
+}
+
+/** The existing support history is the sole source of requester-visible
+ * records and published responses. Only the billing worklist adds filters
+ * and aggregates; it never creates a parallel case or accesses staff notes. */
+export async function listOwnBillingSupportWorklist(context:HelpHistoryActor,billing:HelpHistoryBillingScope,filter:BillingRequestFilter){
+  if(!Number.isInteger(filter.page)||filter.page<1||filter.page>billingRequestMaximumPage)throw new HelpSupportRequestValidationError("Invalid request page");
+  const {data,counts,invoice}=await readOwnHelpSupportRequests(context,undefined,billing,undefined,filter);
+  if(!counts)throw Error("Billing request counts unavailable");
+  return {items:data,counts,matched:billingRequestMatchCount(counts,filter.status),page:filter.page,pageSize:billingRequestPageSize,invoice};
+}
+
+async function readOwnHelpSupportRequests(
+  context:HelpHistoryActor,requestId?:string,billing?:HelpHistoryBillingScope,before?:string,worklist?:BillingRequestFilter,
+):Promise<{data:HelpSupportRequestHistoryRecord[];nextBefore:string|null;counts?:BillingRequestCounts;invoice:HelpSupportBillingInvoice|null}>{
   const client = billing?.tx ?? db;
+  let invoice:HelpSupportBillingInvoice|null=null;
   if (billing?.invoiceId) {
-    const [invoice] = await client.$queryRaw<{ id: string }[]>`
-      SELECT "id" FROM "CommercialInvoice" WHERE "id"=${billing.invoiceId}::uuid
+    if(!billing.customerAccountId)throw new HelpSupportInvoiceUnavailable();
+    const [verifiedInvoice] = await client.$queryRaw<HelpSupportBillingInvoice[]>`
+      SELECT "id","invoiceNumber"::text AS number FROM "CommercialInvoice" WHERE "id"=${billing.invoiceId}::uuid
         AND "customerAccountId"=${billing.customerAccountId}::uuid AND "issuedAt" IS NOT NULL AND "status" IN ('ISSUED','VOIDED')
     `;
-    if (!invoice) throw new HelpSupportInvoiceUnavailable();
+    if (!verifiedInvoice) throw new HelpSupportInvoiceUnavailable();
+    invoice=verifiedInvoice;
+  }
+  const invoiceAccess=billing?.customerAccountId;
+  // Literal search across the requesting user's subject and request reference,
+  // plus the invoice number only when the current billing scope permits it.
+  const search=worklist?.search??"";
+  const requestReferenceSearch=/^[0-9a-f-]{8,36}$/i.test(search);
+  const baseScope=Prisma.sql`"organizationId"=${context.organizationId}::uuid AND "submittedByUserId"=${context.userId}::uuid
+    ${worklist||billing?.invoiceId?Prisma.sql`AND request."category" = 'BILLING'`:Prisma.empty}
+    ${billing?.invoiceId?Prisma.sql`AND request."billingInvoiceId" = ${billing.invoiceId}::uuid`:Prisma.empty}
+    ${search?Prisma.sql`AND (strpos(lower(request.subject),lower(${search}))>0 ${requestReferenceSearch?Prisma.sql`OR strpos(lower(request.id::text),lower(${search}))=1`:Prisma.empty}
+      ${invoiceAccess?Prisma.sql`OR EXISTS(SELECT 1 FROM "CommercialInvoice" i WHERE i.id=request."billingInvoiceId"
+        AND i."customerAccountId"=${invoiceAccess}::uuid AND i."issuedAt" IS NOT NULL AND i.status IN ('ISSUED','VOIDED')
+        AND i."invoiceNumber"::text=${search})`:Prisma.empty})`:Prisma.empty}`;
+  const scope=Prisma.sql`${baseScope}
+    ${worklist?.status==="ACTIVE"?Prisma.sql`AND request.status IN ('OPEN','ACKNOWLEDGED')`
+      :worklist&&worklist.status!=="ALL"?Prisma.sql`AND request.status::text=${worklist.status}`:Prisma.empty}`;
+  let counts:BillingRequestCounts|undefined;
+  if(worklist){
+    [counts]=await client.$queryRaw<BillingRequestCounts[]>(Prisma.sql`
+      SELECT count(*) FILTER(WHERE request.status='OPEN')::int AS open,
+        count(*) FILTER(WHERE request.status='ACKNOWLEDGED')::int AS acknowledged,
+        count(*) FILTER(WHERE request.status='CLOSED')::int AS closed,count(*)::int AS total
+      FROM "HelpSupportRequest" request WHERE ${baseScope}`);
   }
   // Resolve the cursor only inside the same requester and invoice scope.
-  const scope = Prisma.sql`"organizationId"=${context.organizationId}::uuid AND "submittedByUserId"=${context.userId}::uuid
-    ${billing?.invoiceId ? Prisma.sql`AND request."category" = 'BILLING' AND request."billingInvoiceId" = ${billing.invoiceId}::uuid` : Prisma.empty}`;
   if (before) {
     const [anchor] = await client.$queryRaw<{ id: string }[]>(Prisma.sql`
       SELECT request."id" FROM "HelpSupportRequest" request WHERE ${scope} AND request."id" = ${before}::uuid
@@ -60,11 +105,11 @@ export async function listOwnHelpSupportRequests(
     SELECT "id","subject","category","priority","status"::text AS "status","submittedAt","acknowledgedAt","closedAt",
       (SELECT resolution."message" FROM "BillingSupportResolution" resolution
        WHERE resolution."requestId" = request."id") AS "customerResolution"
-    ${billing ? Prisma.sql`,
+    ${invoiceAccess ? Prisma.sql`,
       (SELECT jsonb_build_object('id', invoice."id", 'number', invoice."invoiceNumber"::text)
        FROM "CommercialInvoice" invoice
        WHERE invoice."id" = request."billingInvoiceId" AND request."category" = 'BILLING'
-         AND invoice."customerAccountId" = ${billing.customerAccountId}::uuid
+         AND invoice."customerAccountId" = ${invoiceAccess}::uuid
          AND invoice."issuedAt" IS NOT NULL AND invoice."status" IN ('ISSUED', 'VOIDED')) AS "billingInvoice"
     ` : Prisma.empty}
     FROM "HelpSupportRequest" request
@@ -79,12 +124,13 @@ export async function listOwnHelpSupportRequests(
           (request."submittedAt" = anchor."submittedAt" AND request."id" > anchor."id"))
     )` : Prisma.empty}
     ORDER BY "submittedAt" DESC, "id"
-    LIMIT 101
+    ${worklist?Prisma.sql`LIMIT ${billingRequestPageSize} OFFSET ${(worklist.page-1)*billingRequestPageSize}`:Prisma.sql`LIMIT 101`}
   `);
-  const page = results.slice(0, 100);
+  const page = worklist?results:results.slice(0,100);
   return {
     data: page.map(({ billingInvoice, ...item }) => billingInvoice ? { ...item, billingInvoice } : item),
-    nextBefore: results.length > 100 ? page[page.length - 1].id : null,
+    nextBefore: !worklist&&results.length > 100 ? page[page.length - 1].id : null,
+    counts,invoice,
   };
 }
 

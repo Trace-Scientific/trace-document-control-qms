@@ -1,0 +1,42 @@
+import {NextRequest} from "next/server";
+import {beforeEach,describe,expect,it,vi} from "vitest";
+import {GET} from "./route";
+import {ClientBillingAccessDenied} from "@/lib/billing/client-authorization";
+import {HelpSupportInvoiceUnavailable} from "@/lib/platform/help-support-request";
+const mocks=vi.hoisted(()=>({scope:vi.fn(),read:vi.fn()}));
+vi.mock("@/lib/billing/client-authorization",async original=>({...await original<typeof import("@/lib/billing/client-authorization")>(),withAnyClientBillingGrant:mocks.scope}));
+vi.mock("@/lib/platform/help-support-request",async original=>({...await original<typeof import("@/lib/platform/help-support-request")>(),listOwnBillingSupportWorklist:mocks.read}));
+const invoiceId="10000000-0000-4000-8000-000000000001";
+const scope={customerAccountId:"customer",organizationId:"org",userId:"actor"},tx={};
+const request=(query="")=>new NextRequest("https://qms.example.test/api/billing/requests"+query);
+const grant=(permissions:string[])=>mocks.scope.mockImplementation(async(_req,read)=>read(tx,scope,permissions));
+describe("billing request worklist API",()=>{
+  beforeEach(()=>{vi.resetAllMocks();grant(["billing.read"]);mocks.read.mockResolvedValue({items:[],matched:0});});
+  it("reads only authenticated scope with strict bounded filters and no cache",async()=>{
+    const response=await GET(request("?status=ACTIVE&search=%20%25%20&page=2&invoiceId="+invoiceId));
+    expect(response.status).toBe(200);expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(mocks.read).toHaveBeenCalledWith(scope,{tx,customerAccountId:scope.customerAccountId,invoiceId},{status:"ACTIVE",search:"%",page:2});
+    expect((await GET(request())).status).toBe(200);
+    expect(mocks.read).toHaveBeenLastCalledWith(scope,{tx,customerAccountId:scope.customerAccountId,invoiceId:undefined},{status:"ALL",search:"",page:1});
+  });
+  it("rejects duplicate, unrecognized, oversized, and caller-selected scope filters",async()=>{
+    for(const query of ["?page=0","?page=1.5","?page=10001","?page=2&page=3","?status=UNKNOWN","?invoiceId=bad","?search="+"x".repeat(201),"?customerAccountId=elsewhere","?userId=elsewhere"])
+      expect((await GET(request(query))).status).toBe(400);
+    expect(mocks.read).not.toHaveBeenCalled();expect(mocks.scope).not.toHaveBeenCalled();
+  });
+  it("permits settings-only requester history without invoice search or invoice references",async()=>{
+    grant(["billing.contacts.manage"]);
+    expect((await GET(request())).status).toBe(200);
+    expect(mocks.read).toHaveBeenCalledWith(scope,{tx,customerAccountId:undefined,invoiceId:undefined},{status:"ALL",search:"",page:1});
+    expect((await GET(request("?invoiceId="+invoiceId))).status).toBe(403);
+    expect(mocks.read).toHaveBeenCalledTimes(1);
+    grant(["billing.payment.manage"]);expect((await GET(request())).status).toBe(200);
+    mocks.scope.mockRejectedValue(new ClientBillingAccessDenied());
+    expect((await GET(request())).status).toBe(403);
+  });
+  it("does not fall back to account-wide requests if the requested invoice is unavailable",async()=>{
+    mocks.read.mockRejectedValue(new HelpSupportInvoiceUnavailable());
+    expect((await GET(request("?invoiceId="+invoiceId))).status).toBe(404);
+    expect(mocks.read).toHaveBeenCalledTimes(1);
+  });
+});

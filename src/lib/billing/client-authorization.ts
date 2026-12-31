@@ -34,6 +34,17 @@ export function withAuthenticatedClientBillingScope<T>(
  return withBillingGrants(actor, [permission], (tx, scope) => read(tx, scope));
 }
 
+/** Read a shared billing workspace only after confirming at least one current
+ * persisted billing grant. The caller must still check any action-specific
+ * permission before accessing financial records. */
+export async function withAnyClientBillingGrant<T>(
+ request:NextRequest,
+ read:(tx:Prisma.TransactionClient,scope:BillingScope,grants:readonly ClientBillingPermission[])=>Promise<T>,
+):Promise<T>{
+ const actor=await authenticateRequest(request,"LABORATORY");
+ return withBillingGrants(actor,billingPermissions,read);
+}
+
 export async function getClientBillingPermissions(request: NextRequest) {
  const actor = await authenticateRequest(request, "LABORATORY");
  return withBillingGrants(actor, billingPermissions, (_tx, _scope, grants) => Promise.resolve(grants));

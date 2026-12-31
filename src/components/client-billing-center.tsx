@@ -7,6 +7,7 @@ import type { BillingSettlementTotals, ClientInvoiceHistoryTotals } from "@/lib/
 import { formatReceivablesAmount } from "@/lib/platform/receivables-aging";
 import { BillingSettlementTotalsTable } from "./billing-settlement-totals-table";
 import { ClientInvoiceDetail } from "./client-invoice-detail";
+import { ClientBillingRequestsPanel } from "./client-billing-requests";
 import { billingHistoryPageCount, date, invoiceStatuses, money, upcomingInvoiceDates } from "./client-billing-format";
 import {ClientBillingContacts} from "./client-billing-contacts";
 import type { ClientBillingPermission } from "@/lib/billing/client-authorization";
@@ -15,7 +16,7 @@ import { downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
 
 const sections = [
   ["overview", "Overview"], ["history", "Financial history"], ["statements", "Statements"],
-  ["subscription", "Subscription"], ["settings", "Settings"],
+  ["subscription", "Subscription"], ["requests", "Billing requests"], ["settings", "Settings"],
 ] as const;
 type BillingSection = typeof sections[number][0];
 const collectionShortcuts = [
@@ -29,6 +30,7 @@ const billingHelp: Record<BillingSection, string> = {
  history: "Select an invoice number to see its balance and documents. The CSV includes every row matching the applied filters.",
  statements: "Choose a period to see opening, closing, and running balances. Review commercial ledger reconciliation for signed movements and invoice-level differences. Reversals appear as separate transactions.",
  subscription: "Review your plan, licensed modules, account capacity, and renewal information.",
+ requests: "Track billing questions and published responses without leaving the Billing Center.",
  settings: "The settings shown here depend on your billing permissions and account configuration.",
 };
 type Balance={currency:string;outstandingCents:string;overdueCents:string;dueSoonCents:string;netPaidCents:string;ytdNetPaidCents:string;netCreditCents:string;currentCents:string;days1to30Cents:string;days31to60Cents:string;days61to90Cents:string;days91to120Cents:string;over120Cents:string};
@@ -56,7 +58,7 @@ type ActivityOrigin = {
  kind: Kind; page: number; number: string; numberDraft: string; status: string;
  dates: HistoryDates; draftDates: HistoryDates; dateError: string; sort: InvoiceSort;
  scope: HistoryScope | null; invoice: HistoryInvoice | null;
-} & ({ section: "statements"; trigger: HTMLButtonElement } | { section: "history" });
+} & ({ section: "statements" | "requests"; trigger: HTMLButtonElement } | { section: "history" });
 async function read<T>(url:string,signal:AbortSignal):Promise<T>{const response=await fetch(url,{cache:"no-store",signal});if(!response.ok)throw new Error(response.status===403?"Billing access denied":response.status===401?"Sign in to view billing":"Unable to load billing information");return (await response.json()).data as T;}
 export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
  permissions: readonly ClientBillingPermission[];
@@ -224,9 +226,9 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
    setHistory(null);
    setHistoryError("");
    setHistoryRefresh(value => value + 1);
-   if (activityOrigin.section === "statements") {
+   if (activityOrigin.section === "statements" || activityOrigin.section === "requests") {
      returnFocus.current = activityOrigin.trigger;
-     showSection("statements");
+     showSection(activityOrigin.section);
    } else {
      historyHeading.current?.focus();
    }
@@ -264,8 +266,8 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
        sort: invoiceSort, scope: historyScope, invoice: historyInvoice,
      };
      const trigger = statementTrigger ?? invoiceOrigin.current;
-     if (section === "statements" && trigger) {
-       setActivityOrigin({ ...previous, section: "statements", trigger });
+     if ((section === "statements" || section === "requests") && trigger) {
+       setActivityOrigin({ ...previous, section, trigger });
      } else {
        setActivityOrigin({ ...previous, section: "history" });
      }
@@ -373,7 +375,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
  const hasFilters = Boolean(number || historyInvoice || status || historyScope || dateLabel || invoiceSort);
  const documentKind = isInvoiceHistory ? "invoice" : kind === "PAYMENTS" ? "receipt" : "credit";
  const documentLabel = isInvoiceHistory ? "Invoice file" : kind === "PAYMENTS" ? "Receipt" : "Credit memo";
- const availableSections = sections.filter(([value]) => value === "settings" ? canOpenSettings : canRead);
+ const availableSections = sections.filter(([value]) => value === "settings" ? canOpenSettings : value === "requests" ? canRead || canOpenSettings : canRead);
  const agingDownload = "/api/billing/download?" + new URLSearchParams({
    kind: "aging", ...(agingReportCurrency ? { currency: agingReportCurrency } : {}),
  });
@@ -406,7 +408,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
    </details>}
    {canRead && selectedInvoice && <ClientInvoiceDetail key={selectedInvoice.id}
      invoiceId={selectedInvoice.id} invoiceNumber={selectedInvoice.number} canReviewPayments={canManagePayment}
-     returnLabel={section === "statements" ? "Back to statement" : "Back to financial history"}
+     returnLabel={section === "statements" ? "Back to statement" : section === "requests" ? "Back to billing requests" : "Back to financial history"}
      onReturn={closeInvoice}
      onViewActivity={(nextKind, verifiedInvoiceNumber) => {
        showInvoiceActivity(nextKind, { invoice: { id: selectedInvoice.id, number: verifiedInvoiceNumber } });
@@ -508,7 +510,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
         ) : null}
         {historyExportError?.query === historyFilterQuery && <p role="alert">{historyExportError.message}</p>}
         {activityOrigin && <button type="button" onClick={returnFromActivity}>
-          {activityOrigin.section === "statements" ? "Back to statement" : "Back to previous results"}
+          {activityOrigin.section === "statements" ? "Back to statement" : activityOrigin.section === "requests" ? "Back to billing requests" : "Back to previous results"}
         </button>}
         <nav aria-label="Transaction types">{transactionTypes.map(([value, label]) =>
           <button type="button" key={value} aria-pressed={kind === value} onClick={() => navigate(value, 1)}>{label}</button>
@@ -704,6 +706,10 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
        {opened.includes("subscription") && <ClientSubscriptionPanel />}
      </div>
    </>}
+   {(canRead||canOpenSettings)&&<div id="billing-panel-requests" hidden={section!=="requests"||selectedInvoice!==null}>
+     {opened.includes("requests")&&<ClientBillingRequestsPanel canReadInvoices={canRead} visible={section==="requests"&&!selectedInvoice}
+       onOpenInvoice={canRead?openInvoice:undefined}/>}
+   </div>}
    {canOpenSettings && <div id="billing-panel-settings" hidden={section !== "settings"}>
      {opened.includes("settings") && <>
        {canEditContacts && <ClientBillingContacts />}

@@ -981,3 +981,34 @@ Collectors cannot select the issuing actor; assignee lookup requires held
 evidence. Submission still revalidates the selected person's eligibility and
 independent authorization requirements. No provider operation, real payment,
 autopay, production QuickBooks sync, real notification or migration is added.
+
+### Batch 60 — Customer billing request tracking in the Billing Center
+
+- The new **Billing requests** tab is available for active customer accounts
+  with any current organization-level billing permission. It shows only the
+  signed-in user's billing requests, with exact open, acknowledged, closed
+  and total counts, literal subject search and request reference prefix (at least eight
+  characters), status filtering and bounded pages. Billing viewers can also
+  search exact authorized issued invoice numbers, open an exact invoice and return to the same requests, or open the
+  related payment/credit history and return to their original results.
+- **View my requests for this invoice** now opens the same request tracker
+  inline, scoped to the verified issued or previously issued voided invoice.
+  Drafts and other customer invoices are not accessible. Settings-only users
+  can follow their own billing questions but cannot search or see invoice
+  metadata or use invoice-specific filters. Every read rechecks persisted
+  grants, current active customer account, requester, and exact invoice scope.
+- All counts and rows share one repeatable-read observation of the existing
+  Help Support Request and published Billing Support Resolution records.
+  Internal notes, staff identity and raw request descriptions stay outside
+  the projection. Submission and customer responses remain in the existing
+  Help Center and platform support workflow; no separate case table,
+  duplicate submission, financial posting or notification is introduced.
+  The read-only query has no ledger, provider or audit-write side effects.
+- Only authorized published responses are rendered. New tests address
+  mixed categories, literal search, tied timestamps, exact counts,
+  pagination, invoice scope, revoked grants, same-tenant peers and other
+  tenants, settings-only users and legacy Help Center history. No migration
+  is required; migrated PostgreSQL CI and browser acceptance remain required.
+  Live payment, actual autopay, production QuickBooks synchronization, real
+  notification delivery, merging, deployment and final release audit remain
+  deferred.

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { ClientBillingRequestsPanel } from "./client-billing-requests";
 import { ClientPaymentPanel } from "./client-billing-details";
 import type { ClientInvoiceHistoryRow } from "@/lib/billing/client-history";
 import { billingInvoiceLink, billingSupportHistoryLink, billingSupportLink, date, invoicePaymentReference, invoiceStatuses, money } from "./client-billing-format";
@@ -22,6 +23,7 @@ export function ClientInvoiceDetail({ invoiceId, invoiceNumber, returnLabel, onR
 }) {
   const [invoice, setInvoice] = useState<InvoiceDetail | null>(null);
   const [paymentOptionsOpened, setPaymentOptionsOpened] = useState(false);
+  const [requestsOpened,setRequestsOpened]=useState(false);
   const [error, setError] = useState("");
   const [refresh, setRefresh] = useState(0);
   const [copyFeedback, setCopyFeedback] = useState<{
@@ -119,7 +121,16 @@ export function ClientInvoiceDetail({ invoiceId, invoiceNumber, returnLabel, onR
       {copyResult && (copyResult.text ? <label>{copyResult.kind === "link" ? "Copy this invoice link" : "Copy these payment details"}
         <textarea ref={manualCopy} rows={copyResult.kind === "link" ? 2 : 3} readOnly value={copyResult.text} />
       </label> : <p role="status">{copyLabel} copied.</p>)}
-      {showSupportActions && <p><a href={billingSupportLink("invoice-question", invoice.id)}>Ask about this invoice</a> · <a href={billingSupportHistoryLink(invoice.id)}>View my requests for this invoice</a></p>}
+      {showSupportActions && <>
+        <p><a href={billingSupportLink("invoice-question", invoice.id)}>Ask about this invoice</a></p>
+        <details className="workspace-disclosure" onToggle={event=>setRequestsOpened(event.currentTarget.open)}>
+          <summary>View my requests for this invoice</summary>
+          {requestsOpened&&<div className="workspace-disclosure-content">
+            <ClientBillingRequestsPanel invoiceId={invoice.id} canReadInvoices/>
+            <p><a href={billingSupportHistoryLink(invoice.id)}>Open full support history</a></p>
+          </div>}
+        </details>
+      </>}
       <p><a href={download}>Invoice CSV</a> · <a href={download + "&format=print"}>Print invoice</a> · <a href={download + "&format=pdf"}>Invoice PDF</a></p>
     </> : <p role="status">Loading invoice…</p>}
   </section>;
