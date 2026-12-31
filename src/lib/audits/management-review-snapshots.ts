@@ -1,3 +1,4 @@
+import { validationWorkProjection } from "../laboratory/validation-assignment";
 import { currentPtAssignmentJoin } from "../laboratory/pt-work-assignment";
 import { qaScheduleAttentionQuery } from "../qa/schedule-attention-query";
 import { currentAuditAssignmentJoin } from "./audit-work-assignment";
@@ -19,6 +20,7 @@ const permissions: Record<ReviewSnapshotSource, string[]> = {
   INVENTORY_QUALITY:["inventory.read","quality_event.read"],
   COMPETENCY_COVERAGE:["training.read","personnel.read"],
   QA_SCHEDULE:["qa.read"],
+  VALIDATION:["lab_test.read"],
 };
 
 export function readableReviewSnapshotSources(context: AuthorizationContext) {
@@ -193,6 +195,21 @@ async function qaScheduleMetrics(client:Prisma.TransactionClient,organizationId:
   `);
   return metrics;
 }
+async function validationMetrics(client:Prisma.TransactionClient,organizationId:string,asOf:Date):Promise<Metrics>{
+  const today=asOf.toISOString().slice(0,10);
+  const [metrics]=await client.$queryRaw<Metrics[]>(Prisma.sql`
+    SELECT count(*) FILTER(WHERE status='DRAFT')::int AS "Draft validation projects",
+      count(*) FILTER(WHERE status='IN_PROGRESS')::int AS "In-progress validation projects",
+      count(*) FILTER(WHERE "assignmentGap")::int AS "Active projects needing assignment",
+      count(*) FILTER(WHERE "dueOn"<${today}::date)::int AS "Overdue active projects",
+      count(*) FILTER(WHERE status='DRAFT' AND total=0)::int AS "Draft projects needing criteria",
+      count(*) FILTER(WHERE status='IN_PROGRESS' AND (total=0 OR recorded<total))::int AS "In-progress projects with incomplete criteria",
+      count(*) FILTER(WHERE failed>0)::int AS "Active projects with failed criteria",
+      count(*) FILTER(WHERE status='IN_PROGRESS' AND total>0 AND recorded=total AND failed=0)::int AS "Passing projects awaiting completion"
+    FROM (${validationWorkProjection(organizationId)}) v
+  `);
+  return metrics;
+}
 const readMetrics: Record<ReviewSnapshotSource, (client: Prisma.TransactionClient, organizationId: string, asOf: Date) => Promise<Metrics>> = {
   PT: ptMetrics,
   TRAINING: trainingMetrics,
@@ -204,6 +221,7 @@ const readMetrics: Record<ReviewSnapshotSource, (client: Prisma.TransactionClien
   INVENTORY_QUALITY:inventoryQualityMetrics,
   COMPETENCY_COVERAGE:competencyCoverageMetrics,
   QA_SCHEDULE:qaScheduleMetrics,
+  VALIDATION:validationMetrics,
 };
 
 export async function collectReviewSnapshot(client: Prisma.TransactionClient, context: AuthorizationContext, source: ReviewSnapshotSource) {

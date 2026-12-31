@@ -1,3 +1,5 @@
+import { validationAssignmentFields,validationAssignmentRevision,validationAssignmentHistoryJson,type ValidationAssignmentInput } from "./validation-assignment";
+import { laboratoryWorkOwners } from "./work-owners";
 import { Prisma } from "@prisma/client";
 import type { AuthorizationContext } from "../security/authorization";
 import { requireAuthorization } from "../security/authorization";
@@ -35,6 +37,7 @@ export class LaboratoryValidationService {
     const [project] = await db.$queryRaw<ValidationProjectDetail[]>(Prisma.sql`
       SELECT p.id, p."projectNumber", p.title, p.status, p.objective, m.id AS "methodId",
         m."methodCode", m.name AS "methodName", m.status AS "methodStatus", v."versionLabel",
+        ${validationAssignmentHistoryJson(Prisma.sql`p`)} AS "assignmentHistory",
         ${canLinkQualityFollowUp(context,"VALIDATION_RESULT")} AS "canLinkQualityFollowUp",
         COALESCE((
           SELECT json_agg(json_build_object(
@@ -69,8 +72,10 @@ export class LaboratoryValidationService {
     return project ?? null;
   }
 
-  async createProject(context:AuthorizationContext,input:{organizationId:string;projectNumber:string;laboratoryMethodId:string;laboratoryMethodVersionId:string;title:string;objective:string}){
+  async createProject(context:AuthorizationContext,input:{organizationId:string;projectNumber:string;laboratoryMethodId:string;laboratoryMethodVersionId:string;title:string;objective:string;assignment?:ValidationAssignmentInput}){
     requireAuthorization(context,{organizationId:input.organizationId,permission:"lab_test.manage"});
+    const assignment=input.assignment?validationAssignmentFields.safeParse(input.assignment):null;
+    if(assignment){requireAuthorization(context,{organizationId:input.organizationId,permission:"lab_test.read"});if(!assignment.success)throw new LaboratoryValidationError("Invalid initial assignment");}
     const projectNumber=input.projectNumber.trim(),title=input.title.trim(),objective=input.objective.trim();
     if(!projectNumber||!title||!objective)throw new LaboratoryValidationError("Project number, title, and objective are required");
     return db.$transaction(async tx=>{
@@ -80,10 +85,41 @@ export class LaboratoryValidationService {
       if(!version||version.laboratoryMethodId!==input.laboratoryMethodId)throw new LaboratoryValidationError("Method version does not belong to selected method");
       const row=(await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`INSERT INTO "ValidationProject" ("organizationId","projectNumber","laboratoryMethodId","laboratoryMethodVersionId",title,objective,"createdByUserId") VALUES (${input.organizationId}::uuid,${projectNumber},${input.laboratoryMethodId}::uuid,${input.laboratoryMethodVersionId}::uuid,${title},${objective},${context.userId}::uuid) ON CONFLICT ("organizationId","projectNumber") DO NOTHING RETURNING id`))[0];
       if(!row)throw new LaboratoryValidationError("This project number is already in use.");
+      if(assignment?.success)await this.appendAssignment(tx,context,input.organizationId,row.id,assignment.data,0,"Initial project assignment");
       await tx.auditEvent.create({data:{organizationId:input.organizationId,actorUserId:context.userId,action:"VALIDATION_PROJECT_CREATED",entityType:"ValidationProject",entityId:row.id,metadata:{projectNumber,laboratoryMethodId:input.laboratoryMethodId,laboratoryMethodVersionId:input.laboratoryMethodVersionId}}});
       await notificationRouter.publishConfigured(tx,{organizationId:input.organizationId,topicKey:"laboratory.validation.project.created",eventKey:`validation-project:${row.id}:created`,payload:{validationProjectId:row.id,projectNumber,laboratoryMethodId:input.laboratoryMethodId,laboratoryMethodVersionId:input.laboratoryMethodVersionId}});
       return row;
     });
+  }
+
+  assignmentOwners(context:AuthorizationContext){return laboratoryWorkOwners(context);}
+
+  async reviseAssignment(context:AuthorizationContext,input:ValidationAssignmentInput&{organizationId:string;validationProjectId:string;expectedVersion:number;reason:string}){
+    for(const permission of ["lab_test.read","lab_test.manage"])requireAuthorization(context,{organizationId:input.organizationId,permission});
+    const parsed=validationAssignmentRevision.safeParse({operation:"revise-assignment",validationProjectId:input.validationProjectId,
+      ownerUserId:input.ownerUserId,dueOn:input.dueOn,expectedVersion:input.expectedVersion,reason:input.reason});
+    if(!parsed.success)throw new LaboratoryValidationError("Invalid assignment revision");
+    return db.$transaction(tx=>this.appendAssignment(tx,context,input.organizationId,parsed.data.validationProjectId,parsed.data,parsed.data.expectedVersion,parsed.data.reason));
+  }
+
+  private async appendAssignment(tx:Prisma.TransactionClient,context:AuthorizationContext,org:string,projectId:string,assignment:ValidationAssignmentInput,expectedVersion:number,reason:string){
+    const [project]=await tx.$queryRaw<{status:ValidationStatus}[]>`SELECT status FROM "ValidationProject"
+      WHERE "organizationId"=${org}::uuid AND id=${projectId}::uuid FOR UPDATE`;
+    if(!project)throw new LaboratoryValidationError("Validation project unavailable");
+    if(project.status!=="DRAFT"&&project.status!=="IN_PROGRESS")throw new LaboratoryValidationError("Validation project is no longer active");
+    const [previous]=await tx.$queryRaw<{version:number;ownerUserId:string;dueOn:string}[]>`SELECT version,"ownerUserId","dueOn"::text
+      FROM "ValidationProjectAssignment" WHERE "organizationId"=${org}::uuid AND "projectId"=${projectId}::uuid ORDER BY version DESC LIMIT 1`;
+    if((previous?.version??0)!==expectedVersion)throw new LaboratoryValidationError("Assignment changed; refresh and review before saving");
+    if(previous?.ownerUserId===assignment.ownerUserId&&previous.dueOn===assignment.dueOn)throw new LaboratoryValidationError("Change the owner or due date");
+    const [owner]=await tx.$queryRaw<{id:string}[]>`SELECT id FROM "User" WHERE "organizationId"=${org}::uuid AND id=${assignment.ownerUserId}::uuid AND status='ACTIVE' FOR SHARE`;
+    if(!owner)throw new LaboratoryValidationError("Select an active user in this laboratory");
+    const [row]=await tx.$queryRaw<{id:string;version:number}[]>`INSERT INTO "ValidationProjectAssignment"
+      ("organizationId","projectId",version,"ownerUserId","dueOn",reason,"actorUserId")
+      VALUES (${org}::uuid,${projectId}::uuid,${expectedVersion+1},${owner.id}::uuid,${assignment.dueOn}::date,${reason},${context.userId}::uuid) RETURNING id,version`;
+    await tx.auditEvent.create({data:{organizationId:org,actorUserId:context.userId,action:"VALIDATION_PROJECT_ASSIGNMENT_REVISED",
+      entityType:"ValidationProject",entityId:projectId,reason,metadata:{assignmentId:row.id,version:row.version,ownerUserId:owner.id,dueOn:assignment.dueOn,
+      previousOwnerUserId:previous?.ownerUserId??null,previousDueOn:previous?.dueOn??null}}});
+    return row;
   }
 
   async addCriterion(context:AuthorizationContext,input:{organizationId:string;validationProjectId:string;criterionCode:string;description:string;acceptanceRule:string}){

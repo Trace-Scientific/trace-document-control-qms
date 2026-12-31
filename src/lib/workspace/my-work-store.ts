@@ -1,3 +1,4 @@
+import { validationWorkProjection } from "../laboratory/validation-assignment";
 import { currentPtAssignmentJoin } from "../laboratory/pt-work-assignment";
 import { Prisma } from "@prisma/client";
 import { currentAuditAssignmentJoin } from "@/lib/audits/audit-work-assignment";
@@ -71,6 +72,10 @@ function projection(source: Exclude<MyWorkSource,"QA_OBJECTIVE"|"QA_MEASUREMENT"
         AND ${finding?Prisma.sql`a.status='IN_PROGRESS' AND f.status<>'CLOSED'`:Prisma.sql`a.status IN ('PLANNED','IN_PROGRESS')`}
         ${only(Prisma.sql`h."ownerUserId"`,personal?.userId??null)}`;
     }
+    case "VALIDATION_PROJECT": return Prisma.sql`
+      SELECT 'VALIDATION_PROJECT',v.id,v.id,v."projectNumber",v.title,v.stage,
+        v."dueOn"::timestamp AT TIME ZONE 'UTC',true,false,v.attention,v."ownerUserId",${none}
+      FROM (${validationWorkProjection(organizationId,personal?.userId)}) v`;
     case "PT_EVENT": return Prisma.sql`
       SELECT 'PT_EVENT',e.id,p.id,p."programCode"||' · '||e."eventCode",'Proficiency testing event',
         CASE WHEN h.version IS NULL THEN 'Assignment required'

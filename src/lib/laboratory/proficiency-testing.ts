@@ -1,4 +1,5 @@
-import { canAssignPtEvent,currentPtAssignmentJoin,ptAssignmentHistoryJson,type PtAssignmentOwner } from "./pt-work-assignment";
+import { currentPtAssignmentJoin,ptAssignmentHistoryJson,type PtAssignmentOwner } from "./pt-work-assignment";
+import { laboratoryWorkOwners } from "./work-owners";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import type { AuthorizationContext } from "../security/authorization";
@@ -110,9 +111,7 @@ export class ProficiencyTestingService {
   }
 
   async assignmentOwners(context:AuthorizationContext):Promise<PtAssignmentOwner[]>{
-    if(!canAssignPtEvent(context))return [];
-    return db.user.findMany({where:{organizationId:context.organizationId,status:"ACTIVE"},
-      select:{id:true,firstName:true,lastName:true},orderBy:[{lastName:"asc"},{firstName:"asc"},{id:"asc"}]});
+    return laboratoryWorkOwners(context);
   }
 
   async reviseAssignment(context:AuthorizationContext,input:{organizationId:string;proficiencyTestingEventId:string;ownerUserId:string;expectedVersion:number;reason:string;dueAt?:string}){

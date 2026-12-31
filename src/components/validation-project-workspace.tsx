@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { QualitySourceFollowUpControl } from "./quality-source-follow-up";
 import { GovernedEvidenceFilePicker } from "@/components/governed-evidence-file-picker";
+import type { LaboratoryWorkOwner } from "@/lib/laboratory/work-owners";
 import type { LaboratoryCatalog } from "@/lib/laboratory/catalog";
 import {
   validationTransitionError,
@@ -17,8 +18,8 @@ const statusLabels: Record<ValidationStatus, string> = {
   DRAFT: "Draft", IN_PROGRESS: "In progress", COMPLETED: "Completed", CANCELLED: "Cancelled",
 };
 
-type WorkspaceData = { projects: ValidationProjectSummary[]; catalog: LaboratoryCatalog | null };
-type Save = (event: FormEvent<HTMLFormElement>, operation: string, confirmation: string, fields?: Record<string, string>) => Promise<void>;
+type WorkspaceData = { projects: ValidationProjectSummary[]; catalog: LaboratoryCatalog | null; assignmentOwners:LaboratoryWorkOwner[] };
+type Save = (event: FormEvent<HTMLFormElement>, operation: string, confirmation: string, fields?: Record<string, string|number>) => Promise<void>;
 
 async function validationRequest<T>(url: string, options?: RequestInit): Promise<T> {
   const response = await fetch(url, { ...options, cache: "no-store" });
@@ -70,7 +71,7 @@ export function ValidationProjectWorkspace({ initialProjectId }: { initialProjec
     if (submitting.current || loading) return;
     const form = event.currentTarget;
     const formValues = Object.fromEntries(new FormData(form));
-    const { evidenceFileId, ...values } = formValues;
+    const { evidenceFileId,ownerUserId,dueOn, ...values } = formValues;
     submitting.current = true;
     setBusy(true);
     setError("");
@@ -79,7 +80,9 @@ export function ValidationProjectWorkspace({ initialProjectId }: { initialProjec
       const result = await validationRequest<{ id?: string }>(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ operation, ...values, ...fields, evidenceFileId: evidenceFileId || undefined }),
+        body: JSON.stringify({ operation, ...values, ...fields, evidenceFileId: evidenceFileId || undefined,
+          ...(operation==="create-project"&&(ownerUserId||dueOn)?{assignment:{ownerUserId:ownerUserId||"",dueOn:dueOn||""}}:{}),
+          ...(operation==="revise-assignment"?{ownerUserId,dueOn}:{}) }),
       });
       if (operation === "create-project" && result.id) setProjectId(result.id);
       setNotice(confirmation);
@@ -102,6 +105,7 @@ export function ValidationProjectWorkspace({ initialProjectId }: { initialProjec
     {error && <p role="alert">{error}</p>}
     {notice && <p role="status">{notice}</p>}
     {workspace && <>
+      {!loading&&projectId&&!selected&&<p role="alert">The linked validation project is unavailable. Select a permitted project.</p>}
       <section>
         <h3>Projects</h3>
         {workspace.projects.length === 0 ? <p>No validation projects have been recorded.</p> :
@@ -117,19 +121,20 @@ export function ValidationProjectWorkspace({ initialProjectId }: { initialProjec
           </label>}
       </section>
       {selected && <ProjectRecord key={selected.id + ":" + loadedRevision} id={selected.id}
-        canManage={Boolean(workspace.catalog)} locked={locked} save={save} onFollowUpChanged={()=>setRevision(value=>value+1)} />}
+        canManage={Boolean(workspace.catalog)} assignmentOwners={workspace.assignmentOwners} locked={locked} save={save} onFollowUpChanged={()=>setRevision(value=>value+1)} />}
       {workspace.catalog && <details className="workspace-disclosure">
         <summary>Create a validation project</summary>
         <div className="workspace-disclosure-content">
-          <CreateProject key={loadedRevision} catalog={workspace.catalog} locked={locked} save={save} />
+          <CreateProject key={loadedRevision} catalog={workspace.catalog} assignmentOwners={workspace.assignmentOwners} locked={locked} save={save} />
         </div>
       </details>}
     </>}
   </div>;
 }
 
-function CreateProject({ catalog, locked, save }: { catalog: LaboratoryCatalog; locked: boolean; save: Save }) {
+function CreateProject({ catalog, assignmentOwners,locked, save }: { catalog: LaboratoryCatalog; assignmentOwners:LaboratoryWorkOwner[]; locked: boolean; save: Save }) {
   const [methodId, setMethodId] = useState("");
+  const [assign,setAssign]=useState(false);
   const methods = catalog.methods.filter(method => method.status !== "RETIRED" &&
     catalog.versions.some(version => version.laboratoryMethodId === method.id));
   const versions = catalog.versions.filter(version => version.laboratoryMethodId === methodId);
@@ -154,12 +159,41 @@ function CreateProject({ catalog, locked, save }: { catalog: LaboratoryCatalog; 
         </select>
       </label>
       <Field name="objective" maxLength={10000} multiline>Objective</Field>
-      <button disabled={!methodId}>Create project</button>
+      <label><input type="checkbox" checked={assign} onChange={e=>setAssign(e.target.checked)}/> Assign project now</label>
+      {assign&&<ValidationAssignmentFields owners={assignmentOwners}/>}
+      <button disabled={!methodId||assign&&!assignmentOwners.length}>Create project</button>
     </fieldset>
   </form>;
 }
 
-function ProjectRecord({ id, canManage, locked, save,onFollowUpChanged }: { id: string; canManage: boolean; locked: boolean; save: Save;onFollowUpChanged:()=>void }) {
+function ValidationAssignmentFields({owners,ownerId,dueOn}:{owners:LaboratoryWorkOwner[];ownerId?:string;dueOn?:string}){
+  return <>
+    <label>Accountable owner<select name="ownerUserId" required defaultValue={ownerId??""}>
+      <option value="">Select an active owner</option>{owners.map(owner=><option key={owner.id} value={owner.id}>{owner.firstName} {owner.lastName} ({owner.id.slice(0,8)})</option>)}
+    </select></label>
+    <label>Target completion date (UTC)<input name="dueOn" type="date" required min="0001-01-01" max="9999-12-31" defaultValue={dueOn??""}/></label>
+  </>;
+}
+export function ValidationAssignmentPanel({project,canManage,owners,locked,save}:{project:ValidationProjectDetail;canManage:boolean;owners:LaboratoryWorkOwner[];locked:boolean;save:Save}){
+  const history=project.assignmentHistory??[],current=history[0],active=project.status==="DRAFT"||project.status==="IN_PROGRESS";
+  return <section aria-label="Validation project accountability">
+    <p><strong>Accountable owner:</strong> {current?.ownerName??"Unassigned"}{current&&!current.ownerActive&&" (inactive)"}{active&&(!current||!current.ownerActive)&&" — assignment required"}</p>
+    <p><strong>Target completion date:</strong> {current?.dueOn??"Not recorded"}</p>
+    {active&&canManage&&<details className="workspace-disclosure"><summary>{current?"Revise assignment":"Assign project"}</summary>
+      <form onSubmit={e=>save(e,"revise-assignment","Project assignment recorded.",{validationProjectId:project.id,expectedVersion:current?.version??0})}>
+        <fieldset disabled={locked}>
+          <ValidationAssignmentFields owners={owners} ownerId={current?.ownerActive?current.ownerUserId:undefined} dueOn={current?.dueOn}/>
+          <Field name="reason" maxLength={1000} multiline>Assignment reason</Field>
+          <button disabled={!owners.length}>Record project assignment</button>
+        </fieldset>
+      </form>
+    </details>}
+    {history.length>0&&<details className="workspace-disclosure"><summary>Assignment history</summary><ul>
+      {history.map(revision=><li key={revision.version}>Revision {revision.version} · {revision.ownerName} · {revision.dueOn} · {revision.reason} · Recorded by {revision.actorName} · <time dateTime={revision.recordedAt}>{new Date(revision.recordedAt).toLocaleString()}</time></li>)}
+    </ul></details>}
+  </section>;
+}
+function ProjectRecord({ id, canManage,assignmentOwners,locked, save,onFollowUpChanged }: { id: string; canManage: boolean; assignmentOwners:LaboratoryWorkOwner[];locked: boolean; save: Save;onFollowUpChanged:()=>void }) {
   const [project, setProject] = useState<ValidationProjectDetail | null>(null);
   const [error, setError] = useState("");
   const [resultCriterionId, setResultCriterionId] = useState("");
@@ -185,6 +219,7 @@ function ProjectRecord({ id, canManage, locked, save,onFollowUpChanged }: { id: 
       <div><dt>Method status</dt><dd>{({ DRAFT: "Draft", ACTIVE: "Active", RETIRED: "Retired" })[project.methodStatus]}</dd></div>
       <div><dt>Passing criteria</dt><dd>{results.filter(result => result === "PASS").length} of {results.length}</dd></div>
     </dl>
+    <ValidationAssignmentPanel project={project} canManage={canManage} owners={assignmentOwners} locked={locked} save={save}/>
     <h4>Objective</h4>
     <p>{project.objective}</p>
     <h4>Acceptance criteria and results</h4>

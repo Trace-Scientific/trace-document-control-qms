@@ -19,7 +19,7 @@ describe("supervisor source oversight authority",()=>{
     expect(allowedSupervisorSources(context(["audit.read","audit.manage"]))).toEqual(["INTERNAL_AUDIT","AUDIT_FINDING"]);
     expect(allowedSupervisorSources(context(["lab_test.read"]))).toEqual([]);
     expect(allowedSupervisorSources(context(["lab_test.manage"]))).toEqual([]);
-    expect(allowedSupervisorSources(context(["lab_test.read","lab_test.manage"]))).toEqual(["PT_EVENT"]);
+    expect(allowedSupervisorSources(context(["lab_test.read","lab_test.manage"]))).toEqual(["PT_EVENT","VALIDATION_PROJECT"]);
     expect(allowedSupervisorSources(context(["qa.read"]))).toEqual([]);
     expect(allowedSupervisorSources(context(["qa.manage"]))).toEqual([]);
     expect(allowedSupervisorSources(context(["qa.read","qa.manage"]))).toEqual(["QA_OBJECTIVE","QA_MEASUREMENT"]);
@@ -50,6 +50,7 @@ describe("supervisor source oversight authority",()=>{
     expect(supervisorWorkLink({...item,source:"QA_OBJECTIVE"})).toMatchObject({href:"/qa?planId=parent&section=objectives&objectiveId=assignment",label:"Open objective review"});
     expect(supervisorWorkLink({...item,source:"QA_MEASUREMENT",dueOn:"2024-02-29"}).href).toContain("windowEnd=2024-02-29");
     expect(supervisorWorkLink({...item,source:"RISK_REVIEW"}).href).toContain("riskRecord=assignment");
+    expect(supervisorWorkLink({...item,source:"VALIDATION_PROJECT"})).toMatchObject({href:"/?validationProject=assignment#operational-workspaces",label:"Open validation project"});
     expect(supervisorWorkLink({...item,source:"MANAGEMENT_REVIEW"}).href).toContain("managementReview=parent&managementReviewAction=assignment");
   });
 });

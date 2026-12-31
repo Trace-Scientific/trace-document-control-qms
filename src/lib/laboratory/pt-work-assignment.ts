@@ -1,16 +1,14 @@
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
-import { evaluateAuthorization,type AuthorizationContext } from "../security/authorization";
+import { canAssignLaboratoryWork,type LaboratoryWorkOwner } from "./work-owners";
 
 export const ptAssignmentRevision=z.object({
   action:z.literal("revise_assignment"),proficiencyTestingEventId:z.uuid(),
   ownerUserId:z.uuid(),dueAt:z.iso.datetime().optional(),expectedVersion:z.number().int().min(0).max(2147483646),reason:z.string().trim().min(1).max(1000),
 }).strict();
 export type PtAssignmentEntry={version:number;dueAt:string|null;ownerUserId:string;ownerName:string;ownerActive:boolean;actorName:string;reason:string;recordedAt:string};
-export type PtAssignmentOwner={id:string;firstName:string;lastName:string};
-export function canAssignPtEvent(context:AuthorizationContext){
-  return ["lab_test.read","lab_test.manage"].every(permission=>evaluateAuthorization(context,{organizationId:context.organizationId,permission}).allowed);
-}
+export type PtAssignmentOwner=LaboratoryWorkOwner;
+export const canAssignPtEvent=canAssignLaboratoryWork;
 export function currentPtAssignmentJoin(event:Prisma.Sql){
   return Prisma.sql`LEFT JOIN LATERAL (SELECT version,"ownerUserId","dueAt" FROM "PtEventAssignment" x
     WHERE x."organizationId"=${event}."organizationId" AND x."eventId"=${event}.id ORDER BY version DESC LIMIT 1) h ON true

@@ -1,3 +1,4 @@
+import type { ValidationAssignmentEntry } from "./validation-assignment";
 import type { QualitySourceFollowUp } from "../quality/source-follow-up";
 
 export type ValidationStatus = "DRAFT" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED";
@@ -13,6 +14,7 @@ export interface ValidationProjectSummary {
 
 export interface ValidationProjectDetail extends ValidationProjectSummary {
   objective: string;
+  assignmentHistory?: ValidationAssignmentEntry[];
   canLinkQualityFollowUp?: boolean;
   methodId: string;
   methodCode: string;

@@ -1,4 +1,5 @@
 import { currentAuditAssignmentJoin } from "../audits/audit-work-assignment";
+import { validationWorkProjection } from "../laboratory/validation-assignment";
 import { currentPtAssignmentJoin } from "../laboratory/pt-work-assignment";
 import { Prisma } from "@prisma/client";
 import { evaluatedCompetencyRequirementQuery } from "../training/competency-requirement-query";
@@ -101,13 +102,8 @@ const projections:Record<ReadinessSource,Projection>={
     ${currentPtAssignmentJoin(Prisma.sql`e`)}
     WHERE e."organizationId"=${org}::uuid AND e.status NOT IN ('CLOSED','CANCELLED')`,
   VALIDATION:(org)=>Prisma.sql`
-    SELECT p.id,p.id,${noId},p."projectNumber",
-      CASE WHEN results.failed>0 THEN 'Failed validation criterion' ELSE 'Incomplete acceptance criteria' END,${noDate},results.failed>0
-    FROM "ValidationProject" p CROSS JOIN LATERAL (
-      SELECT count(c.id)::int AS total,count(r.id)::int AS recorded,count(r.id) FILTER(WHERE r.outcome='FAIL')::int AS failed
-      FROM "ValidationCriterion" c LEFT JOIN "ValidationResult" r ON r."organizationId"=c."organizationId" AND r."validationCriterionId"=c.id AND r."validationProjectId"=c."validationProjectId"
-      WHERE c."organizationId"=p."organizationId" AND c."validationProjectId"=p.id) results
-    WHERE p."organizationId"=${org}::uuid AND p.status='IN_PROGRESS' AND (results.total=0 OR results.recorded<results.total OR results.failed>0)`,
+    SELECT v.id,v.id,${noId},v."projectNumber",v.stage,v."dueOn"::text,v.attention
+    FROM (${validationWorkProjection(org)}) v`,
   EQUIPMENT:(org,today)=>Prisma.sql`
     SELECT h.id,e.id,${noId},e."equipmentNumber",'Uncleared equipment compliance hold',h."dueAt"::text,true
     FROM "EquipmentComplianceHold" h JOIN "Equipment" e ON e."organizationId"=h."organizationId" AND e.id=h."equipmentId"

@@ -29,6 +29,7 @@ describe("personal work center",()=>{
     expect(myWorkLink({...item,source:"QA_MEASUREMENT",dueOn:"2024-02-29"})).toBe("/qa?planId=parent&section=indicators&indicatorId=task&windowEnd=2024-02-29");
     expect(myWorkLink({...item,source:"INTERNAL_AUDIT"})).toBe("/?audit=task#operational-workspaces");
     expect(myWorkLink({...item,source:"AUDIT_FINDING"})).toBe("/?audit=parent&auditFinding=task#operational-workspaces");
+    expect(myWorkLink({...item,source:"VALIDATION_PROJECT"})).toBe("/?validationProject=task#operational-workspaces");
     expect(myWorkLink({...item,source:"PT_EVENT"})).toBe("/?ptEvent=task#operational-workspaces");
     expect(myWorkLink({...item,source:"RISK_REVIEW"})).toBe("/?riskRecord=task#operational-workspaces");
     expect(myWorkLink({...item,source:"MANAGEMENT_REVIEW"})).toBe("/?managementReview=parent&managementReviewAction=task#operational-workspaces");

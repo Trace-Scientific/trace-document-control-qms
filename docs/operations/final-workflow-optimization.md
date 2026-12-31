@@ -136,3 +136,28 @@ Regression coverage exercises exact links, stale/unavailable records, read-only 
   Migration and real-browser acceptance require further validation; no merge,
   deployment, production migration, live payment/autopay, production QuickBooks
   synchronization, real notification delivery or comprehensive release audit.
+
+### Batch 58 — Shared validation project accountability and review readiness
+
+- Validation projects can be assigned at creation or subsequently to an active
+  laboratory user with a UTC calendar target completion date, using paired
+  organization-level laboratory read/manage grants. Every change requires
+  an explicit reason and the exact current version. Existing projects remain
+  unassigned until a coordinator makes a documented decision.
+- Additive migration 20261230180000_validation_project_assignment preserves
+  immutable, contiguous assignment history with tenant-bound foreign keys,
+  a project lifecycle lock and active-owner, no-op and terminal-state guards.
+  Assignment audit receipts are written atomically.
+- The same active-project projection drives personal work, supervisor work,
+  inspection readiness and a validation Management Review snapshot. It
+  highlights missing or inactive owners, overdue projects, missing criteria,
+  failed outcomes, and passing results awaiting explicit completion. Exact
+  project links use the existing validation workspace, not a second task,
+  form or CAPA. Result, objective, criterion and assignment narrative is
+  excluded from general queues. Completion/cancellation removes active work
+  without deleting history. A failed result still cannot complete validation;
+  passing results do not automatically activate a method.
+- Shared laboratory work-owner lookup also removes the redundant PT directory
+  query. No production integration, deployment, merge, live payments,
+  autopay, QuickBooks synchronization or real notification delivery is enabled.
+  Migration-backed CI and subsequent browser acceptance remain required.
