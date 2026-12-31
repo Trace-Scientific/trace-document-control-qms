@@ -2,16 +2,18 @@
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { loadWorkspaceRecords, submitWorkspaceChange } from "@/lib/workspace-submission";
+import { RecordRetentionPanel, retentionLabels, retentionBlock } from "./record-retention-panel";
+import type { RecordRetentionClassification } from "@/lib/retention/record-projection";
 import { GovernedEvidenceFilePicker } from "./governed-evidence-file-picker";
 
 type RecordType = { id: string; code: string; name: string; description: string | null; active: boolean };
-type QualityRecord = { id: string; recordTypeId: string; recordNumber: string; title: string; status: "ACTIVE" | "ARCHIVED"; occurredAt: string | null; fileId: string | null; createdAt: string };
-type RegisterFilters = {query:string;status:QualityRecord["status"]|"ALL";recordTypeId:string;start:string;end:string};
-const emptyFilters: RegisterFilters={query:"",status:"ALL",recordTypeId:"",start:"",end:""};
-type RegisterPage={rows:QualityRecord[];total:number;pageSize:number;hasMore:boolean};
+type QualityRecord = { id: string; recordTypeId: string; recordNumber: string; title: string; status: "ACTIVE" | "ARCHIVED"; occurredAt: string | null; fileId: string | null; createdAt: string;retentionState:RecordRetentionClassification;activeHoldCount:number;retentionPolicyCount:number;retentionEligibleAt:string|null };
+type RegisterFilters = {query:string;status:QualityRecord["status"]|"ALL";retention:RecordRetentionClassification|"ALL";recordTypeId:string;start:string;end:string};
+const emptyFilters: RegisterFilters={query:"",status:"ALL",retention:"ALL",recordTypeId:"",start:"",end:""};
+type RegisterPage={rows:QualityRecord[];total:number;pageSize:number;hasMore:boolean;observedAt:string};
 type Section = "library" | "create" | "types";
 
-export function RecordManagementWorkspace({ canCreate, canArchive, canExport, canConfigureTypes }: { canCreate: boolean; canArchive: boolean; canExport: boolean; canConfigureTypes: boolean }) {
+export function RecordManagementWorkspace({ canCreate, canArchive, canExport, canConfigureTypes, canManageRetention=false }: { canCreate: boolean; canArchive: boolean; canExport: boolean; canConfigureTypes: boolean;canManageRetention?:boolean }) {
   const [types, setTypes] = useState<RecordType[]>([]);
   const [records, setRecords] = useState<QualityRecord[]>([]);
   const [draftFilters,setDraftFilters]=useState(emptyFilters);
@@ -19,6 +21,7 @@ export function RecordManagementWorkspace({ canCreate, canArchive, canExport, ca
   const [page,setPage]=useState(1);
   const [total,setTotal]=useState(0);
   const [hasMore,setHasMore]=useState(false);
+  const [observedAt,setObservedAt]=useState("");
   const [exportOpen,setExportOpen]=useState(false);
   const filtersEdited=JSON.stringify({...draftFilters,query:draftFilters.query.trim()})!==JSON.stringify(appliedFilters);
   const scope=Object.fromEntries(Object.entries(appliedFilters).filter(([,value])=>value!==""));
@@ -52,12 +55,14 @@ export function RecordManagementWorkspace({ canCreate, canArchive, canExport, ca
   ]).then(([recordTypes, recordList]) => {
     if (signal?.aborted) return false;
     if (recordTypes.status === "fulfilled") setTypes(recordTypes.value);
-    if (recordList.status === "fulfilled") {setRecords(recordList.value.rows);setTotal(recordList.value.total);setHasMore(recordList.value.hasMore);}
+    if (recordList.status === "fulfilled") {setRecords(recordList.value.rows);setTotal(recordList.value.total);setHasMore(recordList.value.hasMore);setObservedAt(recordList.value.observedAt);
+      const last=Math.min(1000000,Math.max(1,Math.ceil(recordList.value.total/recordList.value.pageSize)));
+      if(page>last){setPage(last);setRecords([]);setLoading(true);setManagedRecordId("");setRecordAction("");return true;}}
     const loaded = recordTypes.status === "fulfilled" && recordList.status === "fulfilled";
     setLoadError(!loaded);
     setLoading(false);
     return loaded;
-  }), [queryString]);
+  }), [queryString,page]);
 
   useEffect(() => {
     const request = new AbortController();
@@ -186,7 +191,7 @@ export function RecordManagementWorkspace({ canCreate, canArchive, canExport, ca
       if (canExport && record.fileId) await exportRecord(record, reason);
       return;
     }
-    if (!canArchive || record.status !== "ACTIVE") return;
+    if (!canArchive || record.status !== "ACTIVE" || retentionBlock(record.retentionState)) return;
     if (await saveChange("/api/records", { operation: "ARCHIVE", recordId: record.id, reason }, {
       saving: "Archiving regulated record…",
       success: `Record ${record.recordNumber} archived with retention and audit evidence.`,
@@ -282,6 +287,9 @@ export function RecordManagementWorkspace({ canCreate, canArchive, canExport, ca
         <label>Record status<select value={draftFilters.status} disabled={busy} onChange={event=>setDraftFilters({...draftFilters,status:event.target.value as RegisterFilters["status"]})}>
           <option value="ALL">All statuses</option><option value="ACTIVE">Active</option><option value="ARCHIVED">Archived</option>
         </select></label>
+        <label>Retention observation<select value={draftFilters.retention} disabled={busy} onChange={event=>setDraftFilters({...draftFilters,retention:event.target.value as RegisterFilters["retention"]})}>
+          <option value="ALL">All retention states</option>{Object.entries(retentionLabels).map(([value,label])=><option key={value} value={value}>{label}</option>)}
+        </select></label>
         <label>Record type<select value={draftFilters.recordTypeId} disabled={busy} onChange={event=>setDraftFilters({...draftFilters,recordTypeId:event.target.value})}>
           <option value="">All types</option>{types.map(type=><option key={type.id} value={type.id}>{type.code} · {type.name}</option>)}
         </select></label>
@@ -290,7 +298,8 @@ export function RecordManagementWorkspace({ canCreate, canArchive, canExport, ca
         <button type="submit" disabled={busy||loading}>Apply filters</button>
         <button type="button" disabled={busy||loading} onClick={()=>{setDraftFilters(emptyFilters);changeRegister(emptyFilters,1);}}>Clear filters</button>
       </form>
-      {!loading&&!loadError&&<p role="status">{total} matching records · Page {page}{filtersEdited?" · Apply edited filters to update results and export.":""}</p>}
+      {!loading&&!loadError&&<p role="status">{total} matching records · Page {page} of {Math.min(1000000,Math.max(1,Math.ceil(total/50)))}{filtersEdited?" · Apply edited filters to update results and export.":""}</p>}
+      {observedAt&&!loading&&!loadError&&<p>Retention observed {new Date(observedAt).toLocaleString(undefined,{timeZone:"UTC"})} UTC. A policy date does not authorize archival or disposal; the server rechecks current holds and policies.</p>}
       {canExport&&<div className="module-action-row"><button type="button" disabled={actionsDisabled||filtersEdited} onClick={()=>{setExportOpen(!exportOpen);setManagedRecordId("");setRecordAction("");setError("");}}>{exportOpen?"Cancel register export":"Export matching register CSV"}</button></div>}
       {exportOpen&&canExport&&<form className="admin-form" onSubmit={exportRegister}>
         <p>Export all matching record metadata, not the underlying files. The export is audited.</p>
@@ -298,13 +307,13 @@ export function RecordManagementWorkspace({ canCreate, canArchive, canExport, ca
         <button type="submit" disabled={actionsDisabled||filtersEdited}>Download register CSV</button>
       </form>}
       <div className="table-wrap"><table>
-        <thead><tr><th>Record</th><th>Title</th><th>Type</th><th>Status</th><th>Occurred</th><th>Created</th>{(canArchive || canExport) && <th>Actions</th>}</tr></thead>
+        <thead><tr><th>Record</th><th>Title</th><th>Type</th><th>Status</th><th>Retention</th><th>Occurred</th><th>Created</th>{(canArchive || canExport || canManageRetention) && <th>Actions</th>}</tr></thead>
         <tbody>
           {visibleRecords.map(record => {
             const type = typeById.get(record.recordTypeId);
-            const mayArchive = canArchive && record.status === "ACTIVE";
+            const mayArchive = canArchive && record.status === "ACTIVE" && !retentionBlock(record.retentionState);
             const mayExport = canExport && Boolean(record.fileId);
-            const open = (mayArchive || mayExport) && managedRecordId === record.id;
+            const open = (mayArchive || mayExport || canManageRetention) && managedRecordId === record.id;
             const actionsId = `record-actions-${record.id}`;
             return <Fragment key={record.id}>
               <tr>
@@ -312,9 +321,11 @@ export function RecordManagementWorkspace({ canCreate, canArchive, canExport, ca
                 <td>{record.title}</td>
                 <td>{type ? `${type.code} · ${type.name}` : record.recordTypeId}</td>
                 <td>{record.status === "ACTIVE" ? "Active" : "Archived"}</td>
+                <td><strong>{retentionLabels[record.retentionState]}</strong><div>{record.activeHoldCount} active hold(s) · {record.retentionPolicyCount} matching policy/policies</div>
+                  {record.retentionEligibleAt&&<div>Policy date: {new Date(record.retentionEligibleAt).toLocaleString(undefined,{timeZone:"UTC"})} UTC</div>}</td>
                 <td>{record.occurredAt ? new Date(record.occurredAt).toLocaleString() : "—"}</td>
                 <td>{new Date(record.createdAt).toLocaleString()}</td>
-                {(canArchive || canExport) && <td>{mayArchive || mayExport ? <button type="button"
+                {(canArchive || canExport || canManageRetention) && <td>{mayArchive || mayExport || canManageRetention ? <button type="button"
                   aria-label={`Manage record ${record.recordNumber}`} aria-expanded={open} aria-controls={open ? actionsId : undefined}
                   disabled={actionsDisabled} onClick={event => {
                     setError("");
@@ -327,8 +338,8 @@ export function RecordManagementWorkspace({ canCreate, canArchive, canExport, ca
                     setRecordAction("");
                   }}>Manage</button> : "—"}</td>}
               </tr>
-              {open && <tr id={actionsId}><td colSpan={7}>
-                <form className="admin-form" aria-label={`Actions for record ${record.recordNumber}`}
+              {open && <tr id={actionsId}><td colSpan={8}>
+                {(mayArchive||mayExport)&&<form className="admin-form" aria-label={`Actions for record ${record.recordNumber}`}
                   onSubmit={event => void submitRecordAction(event, record)}>
                   <label>Action<select value={recordAction} disabled={actionsDisabled}
                     onChange={event => { setRecordAction(event.target.value as typeof recordAction); setError(""); }}>
@@ -345,19 +356,24 @@ export function RecordManagementWorkspace({ canCreate, canArchive, canExport, ca
                       {recordAction === "export" ? "Export exact file" : "Archive record"}
                     </button>
                   </>}
-                </form>
+                </form>}
+                {canManageRetention&&<RecordRetentionPanel key={record.id} recordId={record.id} disabled={actionsDisabled}
+                  onChange={operation=>saveChange("/api/records/"+record.id+"/retention",operation,{
+                    saving:"Saving legal hold change…",success:operation.operation==="CREATE_HOLD"?"Legal hold placed with audit evidence.":"Selected legal hold released with audit evidence.",
+                    failure:"Legal hold change could not be confirmed.",
+                  })}/>}
                 {error && <p role="alert">{error}</p>}
               </td></tr>}
             </Fragment>;
           })}
-          {!loading && !loadError && !visibleRecords.length && <tr><td colSpan={canArchive || canExport ? 7 : 6}>
+          {!loading && !loadError && !visibleRecords.length && <tr><td colSpan={canArchive || canExport || canManageRetention ? 8 : 7}>
             {page>1?"No records on this page. Return to the previous page.":"No regulated records match the applied filters."}
           </td></tr>}
         </tbody>
       </table></div>
       {!loadError&&<div className="module-action-row">
         <button type="button" disabled={busy||loading||page<=1} onClick={()=>changeRegister(appliedFilters,page-1)}>Previous page</button>
-        <button type="button" disabled={busy||loading||!hasMore} onClick={()=>changeRegister(appliedFilters,page+1)}>Next page</button>
+        <button type="button" disabled={busy||loading||!hasMore||page>=1000000} onClick={()=>changeRegister(appliedFilters,page+1)}>Next page</button>
         <button type="button" disabled={busy||loading} onClick={retryLoad}>Refresh register</button>
       </div>}
     </div>}

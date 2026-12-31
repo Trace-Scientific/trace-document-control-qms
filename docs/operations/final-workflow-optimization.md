@@ -296,3 +296,52 @@ Regression coverage exercises exact links, stale/unavailable records, read-only 
   CI and later browser acceptance remain required. No production migration,
   actual payment, autopay, QuickBooks synchronization, notification delivery,
   deployment, merge or final release audit.
+
+### Batch 65 — Integrated record retention and legal-hold work
+
+- The existing regulated Record Library now shows and filters the shared
+  current retention observation: active legal hold, retention period in
+  effect, elapsed recorded policy period, or no matching active policy.
+  Results, exact counts, 50-row pagination and audited full-register CSV
+  use the same repeatable-read observation. The metadata export adds the
+  observed UTC timestamp, matching policy and hold counts, and policy date;
+  it omits hold reasons, identifiers and private file content. Empty pages
+  recover to the current last page.
+- One canonical quality-record calculation is consumed by the library,
+  exact-record retention detail and existing archive guard: direct active
+  QualityRecord holds take precedence; the longest active generic or exact
+  QualityRecord:<type-code> policy runs from record creation in elapsed
+  24-hour days. Absence of a matching policy is shown separately; neither
+  absence nor an elapsed policy period constitutes disposition approval or
+  regulatory compliance. No statutory durations or jurisdiction decisions
+  are inferred. Current policies are not a historical compliance timeline.
+- The existing selected record Manage action now provides an exact-record
+  hold detail, reasoned placement and selected hold release. Both
+  organization-level record.read and administration.manage are required,
+  with same-origin JSON and tenant/record-bound release checks. Ordinary
+  record readers receive only the summary. Holding or releasing does not
+  change a record's lifecycle, audit history or attached file. No duplicate
+  case, task or independent hold table is created.
+- The document tools retention launcher no longer overlaps the workspace
+  as a fixed-position button. Administration supports exact quality record
+  type policies, explicit activation/deactivation confirmation, an active
+  holds default, released/all filters, exact counts and full bounded paging.
+  Changes use existing atomic audit receipts, reasoned hold/release and
+  verified response handling; ambiguous saves must be refreshed.
+- Existing application retention writes and logical archive decisions
+  serialize under one tenant-specific transaction lock. Concurrent duplicate
+  same-scope policy/hold creation and repeat release are rejected; no
+  historical policy/hold rows are deleted to repair legacy duplicates.
+  Quality record archival rechecks the same current policy/hold calculation;
+  file logical archival checks under the same lock and preserves evidence
+  linked to a quality record (including archived records) or a controlled
+  document version. No physical storage deletion, new provider operations,
+  automatic disposition, or legacy data migration is introduced.
+- Unit, HTTP, component and migrated PostgreSQL regression coverage includes
+  paired permissions, strict filters, exact record release, cross-tenant
+  isolation, active-hold precedence, longest-policy scope, current vs no
+  policy, audit digest, duplicate concurrent mutations, exact hold pages,
+  linked file preservation and concurrent file hold/archive. Browser
+  acceptance and migrated PostgreSQL CI remain required. No live payments,
+  actual autopay, production QuickBooks synchronization, notification delivery,
+  production migration, deployment, merge or comprehensive release audit.

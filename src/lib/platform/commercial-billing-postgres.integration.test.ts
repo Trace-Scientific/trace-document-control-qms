@@ -68,6 +68,13 @@ import { GET as clientHistory } from "@/app/api/billing/history/route";
 import { GET as exportBillingHistory } from "@/app/api/billing/history/export/route";
 import { GET as clientInvoice } from "@/app/api/billing/invoices/[invoiceId]/route";
 import { GET as clientSeatAmendments } from "@/app/api/billing/subscription/amendments/route";
+import { POST as archiveFile } from "@/app/api/files/[id]/route";
+import { lockOrganizationRetention } from "@/lib/retention/record-projection";
+import { PrismaRetentionStore,readQualityRecordRetentionDetail } from "@/lib/retention/prisma-store";
+import { RetentionService } from "@/lib/retention/service";
+import { PrismaRecordStore } from "@/lib/records/record-store";
+import { RecordService } from "@/lib/records/records";
+import { GET as readSelectedRetention, POST as mutateSelectedRetention } from "@/app/api/records/[recordId]/retention/route";
 import { readRecordRegister, exportRecordRegister, recordRegisterPage, recordRegisterExportInput } from "@/lib/records/register";
 import { GET as clientContracts } from "@/app/api/billing/subscription/contracts/route";
 import { GET as clientSubscription } from "@/app/api/billing/subscription/route";
@@ -261,6 +268,118 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(event).toMatchObject({newHash:output.sha256,metadata:{rowCount:260,sha256:output.sha256,status:"ACTIVE"}});
     expect(event.metadata).not.toHaveProperty("query");
   });
+
+  it("shares exact quality record retention observations, hold controls, audited exports and archive decisions",async()=>{
+    const mine=await customer(),other=await customer();
+    const actor=labActors.get(mine.customerAccountId)!,foreign=labActors.get(other.customerAccountId)!;
+    const grants=["record.read","record.archive","record.export","administration.manage"].map(permission=>({permission,scopeType:"ORGANIZATION" as const,scopeId:null}));
+    const context={...actor,userState:"ACTIVE" as const,grants},external={...foreign,userState:"ACTIVE" as const,grants};
+    const reader={...context,grants:grants.filter(g=>g.permission!=="administration.manage")};
+    const type=randomUUID(),uncoveredType=randomUUID(),foreignType=randomUUID();
+    for(const [tenant,id,code] of [[actor,type,"SYNTH"],[actor,uncoveredType,"MISC"],[foreign,foreignType,"SYNTH"]] as const)
+      await db.$executeRaw`INSERT INTO "RecordType" ("id","organizationId","code","name") VALUES (${id}::uuid,${tenant.organizationId}::uuid,${code},'Synthetic policy type')`;
+    async function seed(tenant:typeof actor,typeId:string,number:string,days:number){
+      const id=randomUUID();await db.$executeRaw`INSERT INTO "QualityRecord" ("id","organizationId","recordTypeId","recordNumber","title","createdByUserId","createdAt")
+        VALUES(${id}::uuid,${tenant.organizationId}::uuid,${typeId}::uuid,${number},'Synthetic',${tenant.userId}::uuid,CURRENT_TIMESTAMP-${days}*interval '24 hours')`;
+      return id;
+    }
+    const old=await seed(actor,type,"OLD",40),fresh=await seed(actor,type,"FRESH",2),held=await seed(actor,type,"HELD",40);
+    const uncovered=await seed(actor,uncoveredType,"UNCOVERED",5),foreignRecord=await seed(foreign,foreignType,"FOREIGN",40);
+    const retention=new RetentionService(new PrismaRetentionStore()),records=new RecordService(new PrismaRecordStore());
+    const policy={organizationId:actor.organizationId,recordType:"QualityRecord:SYNTH",retentionDays:30};
+    // Nullable jurisdiction is still unique for application callers; competing writes
+    // serialize without a schema migration or destructive legacy deduplication.
+    const policies=await Promise.allSettled([retention.createPolicy(context,policy),retention.createPolicy(context,policy)]);
+    const successful=policies.filter(p=>p.status==="fulfilled");
+    expect(successful).toHaveLength(1);const specific=successful[0].value.id;
+    expect(await db.retentionPolicy.count({where:{organizationId:actor.organizationId,recordType:policy.recordType}})).toBe(1);
+    await expect(retention.createPolicy(context,{...policy,recordType:"QualityRecord:UNKNOWN"})).rejects.toThrow(/unavailable/);
+    await expect(retention.createHold(context,{organizationId:actor.organizationId,entityType:"QualityRecord",entityId:foreignRecord,reason:"Foreign"})).rejects.toThrow("Access denied");
+    const holdInput={organizationId:actor.organizationId,entityType:"QualityRecord" as const,entityId:held,reason:"Private preservation narrative"};
+    const attempts=await Promise.allSettled([retention.createHold(context,holdInput),retention.createHold(context,holdInput)]);
+    const accepted=attempts.filter(p=>p.status==="fulfilled");expect(accepted).toHaveLength(1);
+    const holdId=accepted[0].value.id;
+    const read=async(retentionFilter:string)=>readRecordRegister(reader,recordRegisterPage.parse({retention:retentionFilter}));
+    expect(await read("HELD")).toMatchObject({total:1,rows:[{id:held,retentionState:"HELD",activeHoldCount:1,retentionPolicyCount:1}]});
+    expect(await read("RETAINED")).toMatchObject({total:1,rows:[{id:fresh}]});
+    expect(await read("ELIGIBLE")).toMatchObject({total:1,rows:[{id:old}]});
+    expect(await read("NO_POLICY")).toMatchObject({total:1,rows:[{id:uncovered,retentionEligibleAt:null}]});
+    expect(JSON.stringify(await read("ALL"))).not.toMatch(/Private preservation narrative|activeHoldIds|retentionPolicyIds/);
+    const exported=await exportRecordRegister(reader,recordRegisterExportInput.parse({retention:"HELD",reason:"Synthetic inspection"}));
+    expect(exported.rowCount).toBe(1);expect(exported.csv).toContain('"HELD","1","1"');
+    expect(exported.csv).not.toContain(holdId);expect(exported.csv).not.toContain("Private preservation narrative");
+    expect(await db.auditEvent.findFirst({where:{organizationId:actor.organizationId,action:"QUALITY_RECORD_REGISTER_EXPORTED"}}))
+      .toMatchObject({newHash:exported.sha256,metadata:{retention:"HELD",rowCount:1,observedAt:expect.stringMatching(/Z$/)}});
+    const detail=await readQualityRecordRetentionDetail(context,held);
+    expect(detail).toMatchObject({state:"HELD",activeHolds:[{id:holdId,reason:holdInput.reason}],policies:[{id:specific,retentionDays:30}]});
+    await expect(readQualityRecordRetentionDetail(reader,held)).rejects.toThrow("Access denied");
+    await expect(readQualityRecordRetentionDetail(external,held)).rejects.toThrow("Access denied");
+    const general=await retention.createPolicy(context,{...policy,recordType:"QualityRecord",retentionDays:10});
+    expect(await read("RETAINED")).toMatchObject({total:2});
+    expect(await readQualityRecordRetentionDetail(context,fresh)).toMatchObject({state:"RETAINED",policies:[{id:specific,retentionDays:30},{id:general.id,retentionDays:10}]});
+    const archive=(recordId:string)=>records.archiveRecord(context,{organizationId:actor.organizationId,recordId,reason:"Synthetic governed archive"});
+    await expect(archive(held)).rejects.toThrow(/active legal hold/);
+    await expect(archive(fresh)).rejects.toThrow(/Retention period/);
+    await expect(archive(old)).resolves.toMatchObject({status:"ARCHIVED"});
+    // Selected-record endpoint cannot release a sibling's hold even for an admin.
+    const path="/api/records/"+held+"/retention",params={params:Promise.resolve({recordId:held})};
+    vi.mocked(authenticateRequest).mockResolvedValueOnce(context);
+    const get=await readSelectedRetention(req(path,mine.customerAccountId),params);expect(get.status).toBe(200);
+    vi.mocked(authenticateRequest).mockResolvedValueOnce(context);
+    const wrong=await mutateSelectedRetention(req(path,mine.customerAccountId,{operation:"RELEASE_HOLD",holdId,reason:"Wrong target"}),{params:Promise.resolve({recordId:fresh})});
+    expect(wrong.status).toBe(409);
+    const release={organizationId:actor.organizationId,holdId,reason:"Synthetic authorized release",expectedRecordId:held};
+    const outcomes=await Promise.allSettled([retention.releaseHold(context,release),retention.releaseHold(context,release)]);
+    expect(outcomes.filter(p=>p.status==="fulfilled")).toHaveLength(1);
+    expect(await db.auditEvent.count({where:{organizationId:actor.organizationId,entityId:holdId,action:"LEGAL_HOLD_RELEASED"}})).toBe(1);
+    expect(await read("HELD")).toMatchObject({total:0});
+    expect(await archive(held)).toMatchObject({status:"ARCHIVED"});
+    // Complete hold history pagination remains tenant-scoped and defaults do not
+    // hide an older active hold beneath more recent released observations.
+    await db.$executeRaw`INSERT INTO "QualityRecord" ("organizationId","recordTypeId","recordNumber","title","createdByUserId")
+      SELECT ${actor.organizationId}::uuid,${type}::uuid,'PAGE-'||n,'Synthetic',${actor.userId}::uuid FROM generate_series(1,51) AS n`;
+    await db.$executeRaw`INSERT INTO "LegalHold" ("id","organizationId","entityType","entityId","reason","createdByUserId")
+      SELECT gen_random_uuid(),q."organizationId",'QualityRecord',q.id,'Synthetic paging',${actor.userId}::uuid
+      FROM "QualityRecord" q WHERE q."organizationId"=${actor.organizationId}::uuid AND q."recordNumber" LIKE 'PAGE-%'`;
+    const first=await retention.list(context,actor.organizationId,{holdStatus:"ACTIVE",page:1}),second=await retention.list(context,actor.organizationId,{holdStatus:"ACTIVE",page:2});
+    expect(first).toMatchObject({holdTotal:51,pageSize:50,hasMore:true});expect(second).toMatchObject({holdTotal:51,hasMore:false});
+    expect(second.holds).toHaveLength(1);expect(first.holds.some(h=>h.id===second.holds[0].id)).toBe(false);
+    expect(await retention.list(context,actor.organizationId,{holdStatus:"RELEASED",page:1})).toMatchObject({holdTotal:1,holds:[{id:holdId}]});
+    expect(await retention.list(external,foreign.organizationId,{holdStatus:"ALL",page:1})).toMatchObject({holdTotal:0});
+    await retention.setPolicyActive(context,{organizationId:actor.organizationId,policyId:specific,active:false});
+    await retention.setPolicyActive(context,{organizationId:actor.organizationId,policyId:general.id,active:false});
+    expect(await read("NO_POLICY")).toMatchObject({total:4});
+    // Logical file archival keeps record-linked evidence available even when the
+    // record itself is archived. An in-flight hold also wins before an archive
+    // that is waiting on the same tenant retention lock.
+    async function file(){
+      return db.fileObject.create({data:{organizationId:actor.organizationId,storageKey:"synthetic/"+randomUUID(),originalName:"synthetic.txt",
+        mimeType:"text/plain",sizeBytes:10,sha256:"a".repeat(64),status:"AVAILABLE",uploadedByUserId:actor.userId}});
+    }
+    const attachment=await file(),standalone=await file();
+    await db.$executeRaw`UPDATE "QualityRecord" SET "fileId"=${attachment.id}::uuid WHERE id=${old}::uuid AND "organizationId"=${actor.organizationId}::uuid`;
+    const fileActor={...context,grants:[...grants,{permission:"document.delete",scopeType:"ORGANIZATION" as const,scopeId:null}]};
+    const archiveExactFile=(id:string,requestOrigin=origin)=>{
+      vi.mocked(authenticateRequest).mockResolvedValueOnce(fileActor);
+      return archiveFile(req("/api/files/"+id,mine.customerAccountId,undefined,"POST",requestOrigin),{params:Promise.resolve({id})});
+    };
+    expect((await archiveExactFile(attachment.id)).status).toBe(409);
+    expect((await db.fileObject.findUniqueOrThrow({where:{id:attachment.id}})).status).toBe("AVAILABLE");
+    expect((await archiveExactFile(standalone.id,"https://foreign.invalid")).status).toBe(403);
+    let pendingArchive:Promise<Response>|undefined;
+    const heldFile=await db.$transaction(async tx=>{
+      await lockOrganizationRetention(tx,actor.organizationId);
+      pendingArchive=archiveExactFile(standalone.id);
+      return tx.legalHold.create({data:{organizationId:actor.organizationId,entityType:"FileObject",entityId:standalone.id,
+        reason:"Synthetic simultaneous preservation",createdByUserId:actor.userId}});
+    });
+    expect((await pendingArchive!).status).toBe(409);
+    expect((await db.fileObject.findUniqueOrThrow({where:{id:standalone.id}})).status).toBe("AVAILABLE");
+    await retention.releaseHold(context,{organizationId:actor.organizationId,holdId:heldFile.id,reason:"Synthetic release"});
+    expect((await archiveExactFile(standalone.id)).status).toBe(200);
+    expect((await archiveExactFile(standalone.id)).status).toBe(409);
+    expect(await db.auditEvent.count({where:{organizationId:actor.organizationId,entityId:standalone.id,action:"FILE_ARCHIVED"}})).toBe(1);
+  },30000);
 
   it("records billing questions in customer support history and the authorized platform intake queue", async () => {
     const first = await customer();

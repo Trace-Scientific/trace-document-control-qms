@@ -6,7 +6,8 @@ vi.mock("../db",()=>({db:{$transaction:transaction}}));
 const organizationId="11111111-1111-4111-8111-111111111111";
 const userId="22222222-2222-4222-8222-222222222222";
 const actor:AuthorizationContext={organizationId,userId,userState:"ACTIVE",grants:["record.read","record.export"].map(permission=>({permission,scopeType:"ORGANIZATION",scopeId:null}))};
-const row={id:"record",recordTypeId:"type",recordNumber:"R-01",title:"=synthetic",typeCode:"SYNTH",typeName:"Synthetic",status:"ACTIVE",occurredAt:null,createdAt:new Date("2026-12-01T00:00:00Z"),fileId:"private-file-id"};
+const row={id:"record",recordTypeId:"type",recordNumber:"R-01",title:"=synthetic",typeCode:"SYNTH",typeName:"Synthetic",status:"ACTIVE",occurredAt:null,createdAt:new Date("2026-12-01T00:00:00Z"),fileId:"private-file-id",retentionState:"HELD",activeHoldCount:1,retentionPolicyCount:2,retentionEligibleAt:new Date("2027-01-01T00:00:00Z")};
+const observedAt=new Date("2026-12-31T06:00:00Z");
 beforeEach(()=>{vi.resetAllMocks();transaction.mockImplementation(fn=>fn({$queryRaw:query,auditEvent:{create:audit}}));});
 describe("regulated record register",()=>{
   it("rejects unreadable or scoped users before querying/exporting",async()=>{
@@ -15,23 +16,26 @@ describe("regulated record register",()=>{
     expect(transaction).not.toHaveBeenCalled();
   });
   it("uses authenticated organization, exact filter, and bounded page",async()=>{
-    query.mockResolvedValueOnce([{total:260}]).mockResolvedValueOnce([row]);
-    expect(await readRecordRegister(actor,recordRegisterPage.parse({query:"100%",page:6}))).toMatchObject({total:260,page:6,rows:[row]});
+    query.mockResolvedValueOnce([{total:260,observedAt}]).mockResolvedValueOnce([row]);
+    expect(await readRecordRegister(actor,recordRegisterPage.parse({query:"100%",retention:"HELD",page:6}))).toMatchObject({total:260,page:6,rows:[row]});
     expect(query.mock.calls[1][0].values).toContain(organizationId);
     expect(query.mock.calls[1][0].values).toContain("100%");
     expect(query.mock.calls[1][0].values).toContain(250);
+    expect(query.mock.calls[0][0].values).toContain("HELD");expect(query.mock.calls[1][0].values).toContain("HELD");
+    expect(query.mock.calls[1][0].sql).toContain("retention.classification");
   });
   it("exports formula-safe metadata, records digest, and excludes file identifiers",async()=>{
-    query.mockResolvedValueOnce([{total:1}]).mockResolvedValueOnce([row]);
-    const output=await exportRecordRegister(actor,recordRegisterExportInput.parse({query:"synthetic",reason:"Inspection"}));
-    expect(output.csv).toContain("'=synthetic");expect(output.csv).not.toContain("private-file-id");
-    expect(audit).toHaveBeenCalledWith({data:expect.objectContaining({newHash:output.sha256,reason:"Inspection",metadata:expect.objectContaining({rowCount:1,sha256:output.sha256})})});
+    query.mockResolvedValueOnce([{total:1,observedAt}]).mockResolvedValueOnce([row]);
+    const output=await exportRecordRegister(actor,recordRegisterExportInput.parse({query:"synthetic",retention:"HELD",reason:"Inspection"}));
+    expect(output.csv).toContain("'=synthetic");expect(output.csv).not.toContain("private-file-id");expect(output.csv).toContain('"HELD","1","2"');
+    expect(audit).toHaveBeenCalledWith({data:expect.objectContaining({newHash:output.sha256,reason:"Inspection",metadata:expect.objectContaining({rowCount:1,sha256:output.sha256,retention:"HELD",observedAt:observedAt.toISOString()})})});
   });
   it("refuses an incomplete export and invalid dates or empty reason",async()=>{
-    query.mockResolvedValueOnce([{total:10001}]).mockResolvedValueOnce([]);
+    query.mockResolvedValueOnce([{total:10001,observedAt}]).mockResolvedValueOnce([]);
     await expect(exportRecordRegister(actor,recordRegisterExportInput.parse({reason:"Inspection"}))).rejects.toThrow("Narrow filters");
     expect(audit).not.toHaveBeenCalled();
     expect(recordRegisterPage.safeParse({start:"2026-11-30",end:"2026-11-01"}).success).toBe(false);
     expect(recordRegisterExportInput.safeParse({reason:" "}).success).toBe(false);
+    expect(recordRegisterPage.safeParse({retention:"UNKNOWN"}).success).toBe(false);
   });
 });

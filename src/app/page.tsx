@@ -162,6 +162,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
       canArchive={visibility.recordArchive}
       canExport={visibility.recordExport}
       canConfigureTypes={visibility.recordTypeAdministration}
+      canManageRetention={visibility.retentionAdministration}
     />
   ) : null;
 
