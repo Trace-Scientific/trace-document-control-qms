@@ -19,7 +19,7 @@ export const readinessSourceInfo:Record<ReadinessSource,{label:string;permission
   PT:{label:"Proficiency testing",permissions:["lab_test.read"],workspace:"pt",description:"Scheduled/open events, submitted events awaiting score and scored events awaiting closure, including assignment and submission-deadline gaps."},
   VALIDATION:{label:"Validation",permissions:["lab_test.read"],workspace:"validation",description:"Draft and in-progress validation projects, assignment gaps, target dates, missing or failed criteria and passing results awaiting completion."},
   EQUIPMENT:{label:"Equipment",permissions:["equipment.read"],workspace:"equipment",description:"Uncleared compliance holds, open recalls, missing or overdue required active equipment schedules and accountability gaps."},
-  INVENTORY_QUALITY:{label:"Inventory & recalls",permissions:["inventory.read","quality_event.read"],workspace:"inventory",description:"Quarantined lots and open recall impact reviews."},
+  INVENTORY_QUALITY:{label:"Inventory & recalls",permissions:["inventory.read","quality_event.read"],workspace:"inventory",description:"Pending receipt and quarantine disposition, expiry and accountability gaps, and open recall impact reviews."},
   COMPETENCY_COVERAGE:{label:"Required competency coverage",permissions:["training.read","personnel.read"],workspace:"competency",description:"Current required employee–program pairs with missing initial assessments, nonqualifying or expired decisions, or assessment deadlines within 30 UTC days or past due. Separate from historical remediation records."},
   PERSONNEL:{label:"Personnel renewal",permissions:["personnel.read"],workspace:"personnel",description:"Active employees’ recorded, unsuperseded credentials and qualifications expiring within 30 UTC calendar days or already expired. Not a qualification determination."},
   SUPPLIERS:{label:"Supplier qualification",permissions:["procurement.read"],workspace:"suppliers",description:"Active suppliers with qualification, review-date or accountability gaps; reviews due within 30 days."},
@@ -80,6 +80,6 @@ export function readinessItemUrl(source:ReadinessSource,item:ReadinessItem){
     case "EQUIPMENT":return home({inspectionTarget:"equipment",equipmentRecord:parent,...(item.issue==="Uncleared equipment compliance hold"?{equipmentHold:item.id}:{})});
     case "PERSONNEL":return item.issue.endsWith("credential")?home({inspectionTarget:"personnel-credentials",personnelCredential:item.id}):home({inspectionTarget:"personnel-qualifications",personnelQualification:item.id});
     case "SUPPLIERS":return home({inspectionTarget:"suppliers",supplierRecord:item.id});
-    case "INVENTORY_QUALITY":return item.issue==="Open recall impact"?home({operationalSource:"MATERIAL_RECALL_IMPACT",sourceId:item.id}):home({inspectionTarget:"inventory",inventoryLot:item.id});
+    case "INVENTORY_QUALITY":return item.issue==="Open recall impact"?home({operationalSource:"MATERIAL_RECALL_IMPACT",sourceId:item.id}):home({inspectionTarget:"inventory",inventoryLot:item.id,inventoryLotWork:"1"});
   }
 }

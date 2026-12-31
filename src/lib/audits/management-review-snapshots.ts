@@ -1,3 +1,4 @@
+import { lotWorkProjection } from "../inventory/lot-accountability";
 import { supplierWorkProjection } from "../inventory/supplier-qualification-assignment";
 import { equipmentWorkProjection } from "../equipment/assignment";
 import { validationWorkProjection } from "../laboratory/validation-assignment";
@@ -152,9 +153,10 @@ async function qualityMetrics(client:Prisma.TransactionClient,organizationId:str
 }
 // Inventory and shared Quality Event counts are separate: multiple source
 // links for the same incident must not inflate the canonical event total.
-async function inventoryQualityMetrics(client:Prisma.TransactionClient,organizationId:string):Promise<Metrics>{
+async function inventoryQualityMetrics(client:Prisma.TransactionClient,organizationId:string,asOf:Date):Promise<Metrics>{
+  const today=asOf.toISOString().slice(0,10);
   const [metrics]=await client.$queryRaw<Metrics[]>(Prisma.sql`
-    WITH sources AS (
+    WITH lot_work AS MATERIALIZED (${lotWorkProjection(organizationId,today)}), sources AS (
       SELECT id,"organizationId",active,'MATERIAL_LOT_DISPOSITION' AS kind FROM (${materialLotQualityProjection}) s WHERE s."organizationId"=${organizationId}::uuid
       UNION ALL SELECT id,"organizationId",active,'MATERIAL_RECALL_IMPACT' FROM (${materialRecallQualityProjection}) s WHERE s."organizationId"=${organizationId}::uuid
     ), links AS (
@@ -172,7 +174,13 @@ async function inventoryQualityMetrics(client:Prisma.TransactionClient,organizat
         SELECT 1 FROM "MaterialRecallImpactActionEvent" a WHERE a."organizationId"=links."organizationId" AND a."materialRecallImpactId"=links.id AND a.action='DISPOSITION'
       ))::int AS "Open impacts awaiting disposition",
       count(*) FILTER(WHERE kind='MATERIAL_RECALL_IMPACT' AND NOT active)::int AS "Closed recall impact reviews",
-      count(DISTINCT "eventId") FILTER(WHERE NOT signed)::int AS "Distinct inventory-linked events awaiting signed closure"
+      count(DISTINCT "eventId") FILTER(WHERE NOT signed)::int AS "Distinct inventory-linked events awaiting signed closure",
+      (SELECT count(*)::int FROM lot_work) AS "Distinct lots with outstanding work",
+      (SELECT count(*)::int FROM lot_work WHERE status='RECEIVED') AS "Lots awaiting receipt disposition",
+      (SELECT count(*)::int FROM lot_work WHERE "assignmentGap") AS "Lots needing accountable owner",
+      (SELECT count(*)::int FROM lot_work WHERE "openImpacts">0) AS "Distinct lots with open recall impacts",
+      (SELECT count(*)::int FROM lot_work WHERE "dueOn"<${today}::date) AS "Lots with passed expiry date",
+      (SELECT count(*)::int FROM lot_work WHERE "dueOn">=${today}::date AND "dueOn"<=${today}::date+30) AS "Lots expiring within 30 days"
     FROM links
   `);
   return metrics;

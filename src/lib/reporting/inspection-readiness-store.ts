@@ -1,3 +1,4 @@
+import { lotWorkProjection } from "../inventory/lot-accountability";
 import { supplierWorkProjection } from "../inventory/supplier-qualification-assignment";
 import { currentAuditAssignmentJoin } from "../audits/audit-work-assignment";
 import { equipmentWorkProjection } from "../equipment/assignment";
@@ -123,11 +124,15 @@ const projections:Record<ReadinessSource,Projection>={
     WHERE r."organizationId"=${org}::uuid AND r.status='OPEN'
     UNION ALL SELECT w.id,w.id,${noId},w."equipmentNumber",'Equipment accountability gap',${noDate},true
     FROM (${equipmentWorkProjection(org,today)}) w WHERE w."assignmentGap"`,
-  INVENTORY_QUALITY:(org)=>Prisma.sql`
-    SELECT lot.id,lot.id,${noId},m."materialNumber"||' · '||lot."lotNumber",
-      CASE WHEN material_lot_quality_closure_pending(lot."organizationId",lot.id) THEN 'Quarantine · linked signed closure pending' ELSE 'Quarantine awaiting disposition' END,${noDate},true
-    FROM "MaterialLot" lot JOIN "Material" m ON m."organizationId"=lot."organizationId" AND m.id=lot."materialId"
-    WHERE lot."organizationId"=${org}::uuid AND lot.status='QUARANTINED'
+  INVENTORY_QUALITY:(org,today)=>Prisma.sql`
+    SELECT w.id,w.id,${noId},w.reference,
+      CASE WHEN w.status='QUARANTINED' THEN CASE WHEN w."qualityClosurePending" THEN 'Quarantine · linked signed closure pending' ELSE 'Quarantine awaiting disposition' END
+        WHEN w.status='RECEIVED' THEN 'Receipt awaiting disposition'
+        WHEN w."dueOn"<${today}::date THEN 'Lot expiry date passed'
+        WHEN w."assignmentGap" THEN 'Lot accountability gap'
+        ELSE 'Lot expiry within 30 days' END,w."dueOn"::text,w.attention
+    FROM (${lotWorkProjection(org,today)}) w
+    WHERE w.status IN ('RECEIVED','QUARANTINED') OR w."assignmentGap" OR w."dueOn"<=${today}::date+30
     UNION ALL SELECT i.id,r.id,lot.id,r."externalReference"||' · '||lot."lotNumber",'Open recall impact',${noDate},true
     FROM "MaterialRecallImpact" i JOIN "MaterialRecall" r ON r."organizationId"=i."organizationId" AND r.id=i."materialRecallId"
     JOIN "MaterialLot" lot ON lot."organizationId"=i."organizationId" AND lot.id=i."materialLotId"

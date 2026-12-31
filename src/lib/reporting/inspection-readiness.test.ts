@@ -43,6 +43,7 @@ describe("inspection readiness scope and reference integrity",()=>{
     expect(readinessItemUrl("QA_SCHEDULE",{...item,secondaryId:null})).toBe("/qa?planId="+parentId+"&section=objectives&objectiveId="+id);
     expect(readinessItemUrl("QA_SCHEDULE",{...item,secondaryId:id,dueOn:"2024-12-31"})).toBe("/qa?planId="+parentId+"&section=indicators&indicatorId="+id+"&windowEnd=2024-12-31");
     expect(readinessItemUrl("INVENTORY_QUALITY",{...item,issue:"Quarantine awaiting disposition"})).toContain("inventoryLot="+id);
+    expect(readinessItemUrl("INVENTORY_QUALITY",{...item,issue:"Lot accountability gap"})).toContain("inventoryLot="+id+"&inventoryLotWork=1");
     expect(readinessItemUrl("TRAINING",item)).toContain("inspectionTarget=training&trainingAssignment="+id);
     expect(readinessItemUrl("DOCUMENTS",item)).toBe("/?supervisorPeriodicReview="+id);
     expect(readinessItemUrl("COMPETENCY_COVERAGE",item)).toContain("inspectionTarget=competency-requirements&competencyProgram="+id+"&competencyEmployee="+parentId);

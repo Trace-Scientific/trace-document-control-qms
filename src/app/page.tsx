@@ -41,7 +41,7 @@ import { canOpenClientBilling } from "@/lib/billing/client-authorization";
 
 export const dynamic = "force-dynamic";
 
-export default async function HomePage({ searchParams }: { searchParams: Promise<Partial<Record<"administration" | "qualityEvent" | "riskRecord" | "capaWork" | "managementReview" | "managementReviewInput" | "managementReviewAction" | "reviewFollowUps" | "audit" | "validationProject" | "ptEvent" | "operationalSource" | "sourceId" | "qualityWork" | "inspectionTarget" | "inventoryLot" | "periodicReviewTask" | "supervisorTraining" | "supervisorPeriodicReview" | "supervisorAcknowledgment" | "capaAction" | "accreditationProgram" | "accreditationRequirement" | "trainingAssignment" | "competencyAssessment" | "equipmentRecord" | "equipmentHold" | "supplierRecord" | "auditFinding" | "personnelCredential" | "personnelQualification" | "competencyProgram" | "competencyEmployee", string | string[]>>> }) {
+export default async function HomePage({ searchParams }: { searchParams: Promise<Partial<Record<"administration" | "qualityEvent" | "riskRecord" | "capaWork" | "managementReview" | "managementReviewInput" | "managementReviewAction" | "reviewFollowUps" | "audit" | "validationProject" | "ptEvent" | "operationalSource" | "sourceId" | "qualityWork" | "inspectionTarget" | "inventoryLot" | "inventoryLotWork" | "periodicReviewTask" | "supervisorTraining" | "supervisorPeriodicReview" | "supervisorAcknowledgment" | "capaAction" | "accreditationProgram" | "accreditationRequirement" | "trainingAssignment" | "competencyAssessment" | "equipmentRecord" | "equipmentHold" | "supplierRecord" | "auditFinding" | "personnelCredential" | "personnelQualification" | "competencyProgram" | "competencyEmployee", string | string[]>>> }) {
   const token = (await cookies()).get("qms_session")?.value;
   if (!token) redirect("/login");
   const session = await db.session.findUnique({
@@ -200,6 +200,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   const linkedProgram=canReadAccreditation&&workspaceGrants.some(grant=>grant.key==="accreditation.read")?linkedId(destination.accreditationProgram):undefined;
   const linkedRequirement=linkedProgram?linkedId(destination.accreditationRequirement):undefined;
   const linkedInventoryLot=visibility.inventoryRead?linkedId(destination.inventoryLot):undefined;
+  const linkedInventoryWork=Boolean(linkedInventoryLot&&destination.inventoryLotWork==="1");
   const linkedAudit = canReadAccreditation && workspaceGrants.some(grant => grant.key === "audit.read") ? linkedId(destination.audit) : undefined;
   const linkedFinding=linkedAudit?linkedId(destination.auditFinding):undefined;
   const linkedValidation = canReadLabTests ? linkedId(destination.validationProject) : undefined;
@@ -252,7 +253,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   const operationalWorkspaces = (
     <QmsModuleShell
       key={[initialSection, linkedEvent, linkedCapaAction, showMyCapa, linkedReview, linkedReviewInput, linkedReviewAction, showAssignedReviewActions,
-        linkedAudit, linkedFinding, linkedRisk, linkedPt, linkedValidation,linkedOperational,linkedOperationalId,linkedProgram,linkedRequirement,linkedInventoryLot,supervisorTraining,linkedTrainingAssignment,linkedCompetencyAssessment,linkedEquipment,linkedEquipmentHold,linkedSupplier,linkedPersonnelCredential,linkedPersonnelQualification,linkedCompetencyEmployee,linkedCompetencyProgram].join(":")}
+        linkedAudit, linkedFinding, linkedRisk, linkedPt, linkedValidation,linkedOperational,linkedOperationalId,linkedProgram,linkedRequirement,linkedInventoryLot,linkedInventoryWork,supervisorTraining,linkedTrainingAssignment,linkedCompetencyAssessment,linkedEquipment,linkedEquipmentHold,linkedSupplier,linkedPersonnelCredential,linkedPersonnelQualification,linkedCompetencyEmployee,linkedCompetencyProgram].join(":")}
       initialModule={initialModule} initialSection={initialSection}
       modules={[
         {
@@ -370,7 +371,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
               id: "inventory",
               label: "Inventory",
               description: "Material catalog and lot register.",
-              content: visibility.inventoryRead ? <InventoryLotWorkspace canManage={visibility.inventoryManage} today={today} initialLotId={linkedInventoryLot}/> : null,
+              content: visibility.inventoryRead ? <InventoryLotWorkspace canManage={visibility.inventoryManage} today={today} initialLotId={linkedInventoryLot} initialLotWork={linkedInventoryWork}/> : null,
             },
           ],
         },

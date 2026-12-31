@@ -18,6 +18,18 @@ describe("personal work source isolation",()=>{
     expect(query).toHaveBeenCalledTimes(1);
     expect(entitlements).toHaveBeenCalledWith(expect.anything(),{organizationId:"org"},now,"training");
   });
+  it("projects one inventory lot row only for its current active owner",async()=>{
+    query.mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([{sourceCounts:{INVENTORY_LOT:0},priorityCounts:{},total:0,matched:0,items:[]}]);
+    const inventoryReader={...context,grants:[{permission:"inventory.read",scopeType:"ORGANIZATION" as const,scopeId:null}]};
+    const data=await listMyWork(inventoryReader,{...filter,source:"INVENTORY_LOT"},now);
+    expect(data.availableSources).toEqual(["INVENTORY_LOT"]);
+    const statement=query.mock.calls[2][0];
+    expect(statement.text).toContain('"MaterialLotAssignment"');
+    expect(statement.text).toContain('"MaterialRecallImpactActionEvent"');
+    expect(statement.text).toContain("assignment_owner.status='ACTIVE'");
+    expect(statement.text).not.toContain("a.reason");expect(statement.text).not.toContain('"evidenceFileId"');
+    expect(statement.values).toEqual(expect.arrayContaining(["org","user","2026-12-29"]));
+  });
   it("projects only supplier review assignments for the current active owner and retains source permission",async()=>{
     query.mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([{sourceCounts:{SUPPLIER_QUALIFICATION:0},priorityCounts:{},total:0,matched:0,items:[]}]);
     const supplierReader={...context,grants:[{permission:"procurement.read",scopeType:"ORGANIZATION" as const,scopeId:null}]};

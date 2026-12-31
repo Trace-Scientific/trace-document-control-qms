@@ -230,3 +230,33 @@ Regression coverage exercises exact links, stale/unavailable records, read-only 
   subsequent browser acceptance remain required. No release, production
   integration, live payments, actual autopay, QuickBooks synchronization,
   real notification delivery or comprehensive release audit.
+
+### Batch 62 — Material lot accountability and consolidated follow-up
+
+- The existing material lot workspace now provides a focused lot review and
+  accountability panel with current stage, owner, actual expiry date, linked
+  recall follow-up (subject to Quality Event read permission), and direct
+  access to the existing disposition, history and stock workflows. Assigning
+  an owner is independent of receipt, acceptance, rejection, quarantine and
+  recall decisions. No stock movement or signed closure is performed.
+- Additive migration 20261231110000_material_lot_accountability preserves
+  immutable tenant-bound assignment revisions, active owner checks, exact
+  revision ordering and lot-row serialization. The API requires paired
+  inventory read/manage permissions for changes, an active tenant user,
+  same-origin JSON, an explicit reason and exact optimistic version.
+  A successful revision and audit event are atomic. Prior owners and
+  assignments are not inferred; history remains accessible after closure.
+- My Work and Supervisor Work share one row per eligible lot: pending
+  receipt/quarantine, accepted dated lots, or lots with unresolved recall
+  impacts, including terminal lots. Only recorded expiry dates are used;
+  no review deadlines or duplicate tasks are invented. Unassigned or
+  unavailable owners remain visible in oversight. Inspection Readiness and
+  Management Review share the lot projection, while individual unresolved
+  recall impacts retain their exact existing evidence links and review flow.
+- Tests cover source authorization, exact links, permissions, cross-tenant
+  and stale assignments, active-owner enforcement, current and historical
+  accountability, recall and expiry projection, audit/immutability and
+  closure behavior. Disposable migrated-schema PostgreSQL CI and subsequent
+  browser acceptance remain required. No live payments, actual autopay,
+  production QuickBooks synchronization, delivery, production migration,
+  deployment, merge or comprehensive release audit.

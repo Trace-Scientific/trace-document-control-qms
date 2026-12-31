@@ -10,6 +10,7 @@ import { captureInspectionReadinessPacket,exportInspectionReadinessPacket,listIn
 import { readinessSources,readinessSourceInfo,readinessItemUrl } from "../reporting/inspection-readiness";
 import { sha256Json } from "../reporting/report-integrity";
 import { collectReviewSnapshot } from "../audits/management-review-snapshots";
+import { LotAccountabilityService } from "../inventory/lot-accountability";
 import { InventoryService } from "../inventory/inventory";
 import { PrismaInventoryStore } from "../inventory/inventory-store";
 import { InventoryTraceabilityService } from "../inventory/inventory-traceability";
@@ -125,7 +126,7 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     const tenant=await createTenant(),foreign=await createTenant(),{organizationId,ownerId}=tenant;
     const otherUser=await db.user.create({data:{organizationId,email:"other-work@example.invalid",firstName:"Other",lastName:"Owner"}});
     const context:AuthorizationContext={organizationId,userId:ownerId,userState:"ACTIVE",grants:[
-      "document.review.complete","document.acknowledge","quality_event.read","management_review.read","qa.read","audit.read","lab_test.read","equipment.read","procurement.read",
+      "document.review.complete","document.acknowledge","quality_event.read","management_review.read","qa.read","audit.read","lab_test.read","equipment.read","procurement.read","inventory.read",
     ].map(permission=>({permission,scopeType:"ORGANIZATION",scopeId:null}))};
     const filter:MyWorkFilter={source:"ALL",priority:"ALL",search:"",page:1};
     const now=new Date("2026-12-29T20:00:00Z");
@@ -510,6 +511,90 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     expect(later?.bytes.equals(original!.bytes)).toBe(true);
   },60000);
 
+  it("uses one accountable inventory lot work row across receipt, expiry and terminal recall obligations",async()=>{
+    const tenant=await createTenant(),foreign=await createTenant(),{organizationId,ownerId}=tenant;
+    await db.user.update({where:{id:ownerId},data:{status:"ACTIVE"}});
+    await db.user.update({where:{id:foreign.ownerId},data:{status:"ACTIVE"}});
+    const next=await db.user.create({data:{organizationId,email:"lot-review-next@example.invalid",firstName:"Synthetic",lastName:"Reviewer",status:"ACTIVE"}});
+    const inactive=await db.user.create({data:{organizationId,email:"lot-review-disabled@example.invalid",firstName:"Synthetic",lastName:"Inactive",status:"INACTIVE"}});
+    const grants=(...keys:string[])=>keys.map(permission=>({permission,scopeType:"ORGANIZATION" as const,scopeId:null}));
+    const manager:AuthorizationContext={organizationId,userId:ownerId,userState:"ACTIVE",grants:grants("inventory.read","inventory.manage","quality_event.read","report.read")};
+    const reader={...manager,grants:grants("inventory.read")},managerOnly={...manager,grants:grants("inventory.manage")};
+    const other={...manager,organizationId:foreign.organizationId,userId:foreign.ownerId};
+    const inventory=new InventoryService(new PrismaInventoryStore()),trace=new InventoryTraceabilityService(),recalls=new InventoryRecallControlService(),work=new LotAccountabilityService();
+    const material=await inventory.createMaterial(manager,{organizationId,materialNumber:"LOT-WORK",name:"Synthetic material"});
+    const foreignMaterial=await inventory.createMaterial(other,{organizationId:other.organizationId,materialNumber:"FOREIGN-LOT",name:"Foreign synthetic"});
+    const [clock]=await db.$queryRaw<{today:Date;soon:Date}[]>`SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date AS today,((CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date+5) AS soon`;
+    const now=clock.today,soon=clock.soon.toISOString().slice(0,10);
+    const receive=async(lotNumber:string,expirationDate?:Date)=>inventory.receiveLot(manager,{organizationId,materialId:material.id,lotNumber,receivedAt:now,expirationDate});
+    const received=await receive("RECEIPT"),quarantined=await receive("QUARANTINE"),expiring=await receive("EXPIRY",clock.soon),
+      undated=await receive("UNDATED"),terminal=await receive("REJECTED"),recalled=await receive("RECALLED");
+    const foreignLot=await inventory.receiveLot(other,{organizationId:other.organizationId,materialId:foreignMaterial.id,lotNumber:"FOREIGN",receivedAt:now});
+    const file=await db.fileObject.create({data:{organizationId,storageKey:`synthetic/${randomUUID()}`,originalName:"acceptance.txt",mimeType:"text/plain",sizeBytes:8,
+      sha256:"a".repeat(64),status:"AVAILABLE",uploadedByUserId:ownerId}});
+    await db.auditEvent.create({data:{organizationId,actorUserId:ownerId,entityType:"FileObject",entityId:file.id,action:"EVIDENCE_FILE_UPLOADED_PENDING_SCAN",
+      newHash:file.sha256,metadata:{evidenceDomain:"INVENTORY"}}});
+    for(const lot of [expiring,undated])await inventory.transitionLot(manager,{organizationId,lotId:lot.id,status:"ACCEPTED",reason:"Synthetic acceptance",acceptanceEvidenceFileId:file.id});
+    await inventory.transitionLot(manager,{organizationId,lotId:quarantined.id,status:"QUARANTINED",reason:"Private synthetic quarantine"});
+    await inventory.transitionLot(manager,{organizationId,lotId:terminal.id,status:"REJECTED",reason:"Synthetic rejection"});
+    const recall=await trace.createRecall(manager,{organizationId,manufacturer:"Synthetic manufacturer",externalReference:"RECALL-WORK",reason:"Private recall narrative",lotIds:[recalled.id]});
+    const [impact]=await db.$queryRaw<{id:string}[]>`SELECT id FROM "MaterialRecallImpact" WHERE "organizationId"=${organizationId}::uuid AND "materialRecallId"=${recall.id}::uuid`;
+    const assign=(lotId:string,ownerUserId:string=ownerId,expectedVersion=0)=>work.revise(manager,lotId,{ownerUserId,expectedVersion,reason:"Private assignment reason"});
+    const filter:MyWorkFilter={source:"INVENTORY_LOT",priority:"ALL",search:"",page:1};
+    expect((await listSupervisorWork(manager,filter,now)).total).toBe(4);
+    expect((await listMyWork(reader,filter,now)).total).toBe(0);
+    await expect(work.revise(reader,received.id,{ownerUserId:ownerId,expectedVersion:0,reason:"No manage"})).rejects.toThrow("Access denied");
+    await expect(work.revise(managerOnly,received.id,{ownerUserId:ownerId,expectedVersion:0,reason:"No read"})).rejects.toThrow("Access denied");
+    await expect(assign(foreignLot.id)).rejects.toThrow("Lot unavailable");
+    await expect(assign(received.id,foreign.ownerId)).rejects.toThrow("active user");
+    await expect(assign(received.id,inactive.id)).rejects.toThrow("active user");
+    await expect(assign(terminal.id)).rejects.toThrow("no remaining");
+    await expect(assign(undated.id)).rejects.toThrow("no remaining");
+    expect(await work.detail(other,received.id)).toBeNull();
+    expect(await work.detail(reader,received.id)).toMatchObject({eligible:true,history:[],owners:[],canManage:false});
+    await assign(received.id);await assign(expiring.id);await assign(recalled.id);
+    expect(await work.detail(manager,recalled.id)).toMatchObject({eligible:true,lotStatus:"RECALLED",openImpacts:1,impacts:[{id:impact.id,reference:"RECALL-WORK"}]});
+    expect(await work.detail(reader,recalled.id)).toMatchObject({openImpacts:1,canOpenImpacts:false,impacts:[],owners:[]});
+    const owned=await listMyWork(reader,filter,now);
+    expect(owned.items.map(item=>item.id).sort()).toEqual([received.id,expiring.id,recalled.id].sort());
+    expect(owned.items.find(item=>item.id===expiring.id)).toMatchObject({priority:"UPCOMING",dueOn:soon,stage:expect.stringContaining("Expiry within 30 days")});
+    expect((await listMyWork(reader,filter,new Date(clock.soon.getTime()+86400000))).items.find(item=>item.id===expiring.id)).toMatchObject({priority:"OVERDUE"});
+    const oversight=await listSupervisorWork(manager,filter,now);
+    expect(oversight.total).toBe(4);expect(oversight.items).toHaveLength(4);
+    expect(oversight.items.find(item=>item.id===quarantined.id)?.stage).toContain("Assignment required");
+    expect(JSON.stringify(oversight)).not.toMatch(/Private synthetic quarantine|Private recall narrative|Private assignment reason|FOREIGN/);
+    await expect(listSupervisorWork(reader,filter,now)).rejects.toThrow("Access denied");
+    const readiness=(await listInspectionReadiness(manager,"INVENTORY_QUALITY")).sections[0];
+    expect(readiness.total).toBe(4);
+    expect(readiness.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({id:received.id,issue:"Receipt awaiting disposition"}),
+      expect.objectContaining({id:quarantined.id,issue:"Quarantine awaiting disposition"}),
+      expect.objectContaining({id:expiring.id,issue:"Lot expiry within 30 days"}),
+      expect.objectContaining({id:impact.id,issue:"Open recall impact"})]));
+    expect((await collectReviewSnapshot(db,manager,"INVENTORY_QUALITY")).metrics).toMatchObject({
+      "Distinct lots with outstanding work":4,"Lots awaiting receipt disposition":1,"Lots needing accountable owner":1,
+      "Distinct lots with open recall impacts":1,"Lots expiring within 30 days":1});
+    const revisions=await Promise.allSettled([assign(received.id,next.id,1),assign(received.id,next.id,1)]);
+    expect(revisions.map(result=>result.status).sort()).toEqual(["fulfilled","rejected"]);
+    expect((await listMyWork({...reader,userId:next.id},filter,now)).items).toMatchObject([{id:received.id}]);
+    await expect(assign(received.id,ownerId,1)).rejects.toThrow("changed");
+    await db.user.update({where:{id:next.id},data:{status:"INACTIVE"}});
+    expect((await listMyWork({...reader,userId:next.id},filter,now)).total).toBe(0);
+    expect((await listSupervisorWork(manager,filter,now)).items.find(item=>item.id===received.id)?.stage).toContain("Owner unavailable");
+    await assign(received.id,ownerId,2);
+    await expect(db.$executeRaw`UPDATE "MaterialLotAssignment" SET reason='Overwrite' WHERE "materialLotId"=${received.id}::uuid`).rejects.toThrow();
+    await expect(db.$executeRaw`DELETE FROM "MaterialLotAssignment" WHERE "materialLotId"=${received.id}::uuid`).rejects.toThrow();
+    await expect(recalls.closeImpact(manager,{organizationId,impactId:impact.id,reason:"Premature closure"})).rejects.toThrow("requires a disposition");
+    await recalls.dispositionImpact(manager,{organizationId,impactId:impact.id,disposition:"NO_IMPACT",reason:"Synthetic assessment"});
+    await recalls.closeImpact(manager,{organizationId,impactId:impact.id,reason:"Synthetic closure"});
+    expect(await work.detail(manager,recalled.id)).toMatchObject({eligible:false,lotStatus:"RECALLED",openImpacts:0,history:[{version:1,ownerUserId:ownerId}],owners:[]});
+    await expect(assign(recalled.id,next.id,1)).rejects.toThrow("no remaining");
+    await inventory.transitionLot(manager,{organizationId,lotId:received.id,status:"REJECTED",reason:"Synthetic receipt disposition"});
+    expect(await work.detail(manager,received.id)).toMatchObject({eligible:false,history:[{version:3},{version:2},{version:1}]});
+    expect((await listSupervisorWork(manager,filter,now)).total).toBe(2);
+    expect(await db.auditEvent.count({where:{organizationId,entityId:received.id,action:"MATERIAL_LOT_ASSIGNMENT_REVISED"}})).toBe(3);
+  },30000);
+
   it("links immutable inventory incidents, deduplicates quality reporting, and enforces signed closure without bypassing evidence",async()=>{
     const tenant=await createTenant(),foreign=await createTenant(),{organizationId,ownerId}=tenant;
     const grants=["inventory.read","inventory.manage","quality_event.read","quality_event.manage"];
@@ -567,6 +652,7 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     await expect(recalls.closeImpact(inventoryOnly,closeImpact)).rejects.toThrow("signed closure");
     await expect(inventory.transitionLot(inventoryOnly,{...acceptance,acceptanceEvidenceFileId:undefined})).rejects.toThrow("signed closure");
     expect((await inventory.listLots(inventoryOnly,organizationId)).find(row=>row.id===lot.id)).toMatchObject({qualityClosurePending:true});
+    expect(await new LotAccountabilityService().detail(inventoryOnly,lot.id)).toMatchObject({eligible:true,qualityClosurePending:true});
     await expect(db.$executeRaw`UPDATE "MaterialLot" SET status='ACCEPTED' WHERE "organizationId"=${organizationId}::uuid AND id=${lot.id}::uuid`).rejects.toThrow("signed closure");
     await expect(db.$executeRaw`INSERT INTO "MaterialRecallImpactActionEvent" ("organizationId","materialRecallImpactId",action,reason,"actorUserId")
       VALUES (${organizationId}::uuid,${impact.id}::uuid,'CLOSURE','Bypass attempt',${ownerId}::uuid)`).rejects.toThrow("signed closure");

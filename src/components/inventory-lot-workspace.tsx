@@ -8,6 +8,7 @@ import { stockAvailabilityLabel } from "@/lib/inventory/stock-availability";
 import { GovernedEvidenceFilePicker } from "./governed-evidence-file-picker";
 import { EvidenceDownloadButton } from "./evidence-download-button";
 import { InventoryAcceptanceCertificate } from "./inventory-acceptance-certificate";
+import { InventoryLotAccountability } from "./inventory-lot-accountability";
 import { InventoryLotDispositionHistory } from "./inventory-lot-disposition-history";
 import { InventoryLotLabel } from "./inventory-lot-label";
 import { InventoryStockHistory } from "./inventory-stock-history";
@@ -17,7 +18,7 @@ import { InventoryStockTransfer, type StockTransferDestination } from "./invento
 const pageSize = 25;
 const materialsUrl = "/api/inventory/materials";
 const lotsUrl = "/api/inventory/lots";
-const lotRecordHeadings = { certificate: "lot-acceptance-certificate", history: "lot-disposition-history", label: "lot-label-heading" };
+const lotRecordHeadings = { certificate: "lot-acceptance-certificate", history: "lot-disposition-history", label: "lot-label-heading", accountability: "lot-accountability-heading" };
 type LotRecordPanel = { lotId: string; kind: keyof typeof lotRecordHeadings };
 
 const defaultLotFilters = {
@@ -47,7 +48,7 @@ async function readLocations(signal: AbortSignal): Promise<ReceiptLocations> {
   return data;
 }
 
-export function InventoryLotWorkspace({ canManage, today,initialLotId }: { canManage: boolean; today: string;initialLotId?:string }) {
+export function InventoryLotWorkspace({ canManage, today,initialLotId,initialLotWork=false }: { canManage: boolean; today: string;initialLotId?:string;initialLotWork?:boolean }) {
   const [inventory, setInventory] = useState<{ materials: CatalogMaterial[]; lots: RegisterLot[]; locations: ReceiptLocations; balances: InventoryBalanceRecord[] } | null>(null);
   const [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -64,7 +65,7 @@ export function InventoryLotWorkspace({ canManage, today,initialLotId }: { canMa
   const [dispositionLotId, setDispositionLotId] = useState("");
   const dispositionHeading = useRef<HTMLHeadingElement>(null);
   const dispositionTrigger = useRef<HTMLButtonElement>(null);
-  const [lotRecordPanel, setLotRecordPanel] = useState<LotRecordPanel>();
+  const [lotRecordPanel, setLotRecordPanel] = useState<LotRecordPanel | undefined>(()=>initialLotId&&initialLotWork?{lotId:initialLotId,kind:"accountability"}:undefined);
   const lotRecordButton = useRef<HTMLButtonElement>(null);
   const [dispositionStatus, setDispositionStatus] = useState<MaterialLotStatus | "">("");
   const [dispositionReason, setDispositionReason] = useState("");
@@ -746,6 +747,11 @@ export function InventoryLotWorkspace({ canManage, today,initialLotId }: { canMa
               <button type="button" className="secondary-button" onClick={cancelDisposition}>Cancel</button>
             </fieldset>
           </form>}
+          {recordLot && lotRecordPanel?.kind === "accountability" && <InventoryLotAccountability key={recordLot.id}
+            lotId={recordLot.id} lotNumber={recordLot.lotNumber} material={recordMaterialLabel} canManage={canManage}
+            disabled={saving||loading||loadError} refreshVersion={revision} close={closeLotRecord}
+            onReview={receiptDispositionOptions(recordLot.status,recordLot.expirationDate,today).length>0?event=>{setLotRecordPanel(undefined);openDisposition(recordLot.id,event.currentTarget);}:undefined}
+            onHistory={event=>openLotRecord(recordLot.id,"history",event.currentTarget)} onStock={()=>openStockBalances(recordLot.id)}/>}
           {recordLot && lotRecordPanel?.kind === "certificate" && <InventoryAcceptanceCertificate key={recordLot.id}
             lotId={recordLot.id} lotNumber={recordLot.lotNumber} material={recordMaterialLabel} close={closeLotRecord} />}
           {recordLot && lotRecordPanel?.kind === "history" && <InventoryLotDispositionHistory key={`${recordLot.id}:${revision}`}
@@ -790,6 +796,8 @@ export function InventoryLotWorkspace({ canManage, today,initialLotId }: { canMa
                     {canManage && receiptDispositionOptions(lot.status, lot.expirationDate, today).length > 0 &&
                       <button type="button" disabled={saving || loading || loadError}
                         onClick={event => openDisposition(lot.id, event.currentTarget)}>Review lot</button>}
+                    <button type="button" className="secondary-button" disabled={saving||loading||loadError}
+                      onClick={event=>openLotRecord(lot.id,"accountability",event.currentTarget)}>Lot review &amp; owner</button>
                     <details className="workspace-disclosure lot-record-actions">
                       <summary aria-label={`Lot records for ${lot.lotNumber}${material ? ` · ${material.materialNumber}` : ""}`}>Lot records</summary>
                       <div className="workspace-disclosure-content">

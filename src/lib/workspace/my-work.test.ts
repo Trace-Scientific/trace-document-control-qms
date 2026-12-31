@@ -17,7 +17,7 @@ describe("personal work center",()=>{
       {permission:"management_review.read",scopeType:"ORGANIZATION" as const,scopeId:null},
     ];
     expect(allowedMyWorkSources({...context,grants},false)).toEqual(["ACKNOWLEDGMENT","MANAGEMENT_REVIEW"]);
-    expect(allowedMyWorkSources({...context,grants:["document.review.complete","document.acknowledge","quality_event.read","management_review.read","qa.read","audit.read","lab_test.read","equipment.read","procurement.read"].map(permission=>({permission,scopeType:"ORGANIZATION",scopeId:null}))},true)).toEqual([...myWorkSources]);
+    expect(allowedMyWorkSources({...context,grants:["document.review.complete","document.acknowledge","quality_event.read","management_review.read","qa.read","audit.read","lab_test.read","equipment.read","procurement.read","inventory.read"].map(permission=>({permission,scopeType:"ORGANIZATION",scopeId:null}))},true)).toEqual([...myWorkSources]);
   });
   it("routes to the existing exact source workflows and uses the acknowledgment dialog",()=>{
     const item:MyWorkItem={source:"TRAINING",id:"task",parentId:"parent",reference:"ref",title:"title",stage:"Open",dueOn:null,priority:"UPCOMING"};
@@ -29,6 +29,8 @@ describe("personal work center",()=>{
     expect(myWorkLink({...item,source:"QA_MEASUREMENT",dueOn:"2024-02-29"})).toBe("/qa?planId=parent&section=indicators&indicatorId=task&windowEnd=2024-02-29");
     expect(myWorkLink({...item,source:"INTERNAL_AUDIT"})).toBe("/?audit=task#operational-workspaces");
     expect(myWorkLink({...item,source:"AUDIT_FINDING"})).toBe("/?audit=parent&auditFinding=task#operational-workspaces");
+    expect(myWorkLink({...item,source:"INVENTORY_LOT"})).toBe("/?inspectionTarget=inventory&inventoryLot=task&inventoryLotWork=1#operational-workspaces");
+    expect(allowedMyWorkSources({...context,grants:[{permission:"inventory.manage",scopeType:"ORGANIZATION",scopeId:null}]},false)).toEqual([]);
     expect(myWorkLink({...item,source:"SUPPLIER_QUALIFICATION"})).toBe("/?inspectionTarget=suppliers&supplierRecord=task#operational-workspaces");
     expect(allowedMyWorkSources({...context,grants:[{permission:"procurement.manage",scopeType:"ORGANIZATION",scopeId:null}]},false)).toEqual([]);
     expect(myWorkLink({...item,source:"EQUIPMENT"})).toBe("/?inspectionTarget=equipment&equipmentRecord=task#operational-workspaces");
