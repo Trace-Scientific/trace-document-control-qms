@@ -1116,3 +1116,35 @@ autopay, production QuickBooks sync, real notification or migration is added.
   delivery, live payments, actual autopay, production QuickBooks sync,
   merge, deployment or final release audit. Migrated database CI and browser
   acceptance remain required.
+
+### Batch 68 — Governed reporting history and reviewed finalization
+
+- Reporting & Analytics now uses one tenant-scoped chronological report history
+  instead of separate capped execution and finalized-report lists. Exact report
+  definition, literal code/name/execution-ID search, finalized state and inclusive
+  UTC date filters use a consistent observation, exact counts and stable 50-row
+  pages with refresh and empty-page recovery.
+- Opening a history row or executing a report opens the precise immutable
+  snapshot. It distinguishes result groups from records represented, shows the
+  original filter and digest, and checks both the execution and any finalized
+  copy before exposing results. A malformed, altered or mismatched snapshot is
+  labeled for review and cannot be finalized or exported through the governed
+  workflow. Existing historic summary-digest encodings remain readable.
+- Finalization requires organization-wide report.read and report.manage,
+  same-origin requests, the reviewed execution SHA-256 and a nonblank reason.
+  The existing finalize endpoint now requires these two review fields as well;
+  the report history read/detail routes are additive. A duplicate/racing
+  finalization cannot create a second record. Source records and existing
+  immutable evidence are not rewritten.
+- An authorized finalized CSV download verifies both stored snapshots,
+  neutralizes spreadsheet formulas, retains headings for zero-result reports,
+  returns a SHA-256 of the exact bytes, and records the actor and hash in the
+  audit trail. Legacy list-read contracts remain available; the workspace uses
+  the new metadata-only paginated read.
+- Added focused regression coverage plus guarded migrated PostgreSQL route
+  evidence in the existing CI workflow. No new workflow or schema migration.
+  The two existing governed report sources (quality-event and equipment status)
+  are retained; no new report-source catalog is claimed. Browser acceptance and
+  release-wide verification remain outstanding. No real delivery, live
+  payments, actual autopay, production QuickBooks synchronization, merging,
+  deployment or final release audit is authorized by this batch.

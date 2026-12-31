@@ -1,0 +1,127 @@
+import {createHash,randomUUID} from "node:crypto";
+import {NextRequest} from "next/server";
+import {afterAll,beforeAll,describe,expect,it,vi} from "vitest";
+import {db} from "@/lib/db";
+import {ReportingService} from "@/lib/reporting/reporting";
+import {sha256Json} from "@/lib/reporting/report-integrity";
+import type {AuthorizationContext} from "@/lib/security/authorization";
+import {AuthenticationRequiredError} from "@/lib/security/authenticated-request";
+import {GET as listHistory} from "./route";
+import {GET as detail,POST as finalize} from "./[executionId]/route";
+import {GET as exportReport,POST as legacyFinalize} from "../finalized/route";
+
+const {authenticateRequest}=vi.hoisted(()=>({authenticateRequest:vi.fn()}));
+vi.mock("@/lib/security/authenticated-request",async importOriginal=>({...await importOriginal<typeof import("@/lib/security/authenticated-request")>(),authenticateRequest}));
+const enabled=process.env.RUN_DEMO_FIXTURE_INTEGRATION==="1";
+const databaseUrl="postgresql://trace_qms_test:local_integration_test_only@127.0.0.1:5433/trace_qms_integration_test?schema=public";
+const origin="https://synthetic.example.invalid",path=origin+"/api/reporting/history",service=new ReportingService();
+const result=[{status:"OPEN",count:3}],digest=sha256Json(result),review={expectedResultSha256:digest,reason:"Verified synthetic report"};
+const params=(id:string)=>({params:Promise.resolve({executionId:id})});
+function mutation(url:string,body:unknown,requestOrigin=origin){
+  return new NextRequest(url,{method:"POST",headers:{origin:requestOrigin,"content-type":"application/json"},body:JSON.stringify(body)});
+}
+async function tenant(){
+  const organization=await db.organization.create({data:{loginCode:"report-history-"+randomUUID(),legalName:"Synthetic Reporting Laboratory",displayName:"Synthetic Reporting Laboratory"}});
+  const user=await db.user.create({data:{organizationId:organization.id,email:"reviewer@example.invalid",firstName:"Synthetic",lastName:"Reviewer",status:"ACTIVE"}});
+  const context:AuthorizationContext={organizationId:organization.id,userId:user.id,userState:"ACTIVE",
+    grants:["report.read","report.manage","report.export"].map(permission=>({permission,scopeType:"ORGANIZATION",scopeId:null}))};
+  const {id:definitionId}=await service.createDefinition(context,{organizationId:context.organizationId,code:"QA-TEST",name:"Synthetic Quality Summary",sourceKey:"QUALITY_EVENT_SUMMARY"});
+  return {context,definitionId};
+}
+type Tenant=Awaited<ReturnType<typeof tenant>>;
+async function seed(fixture:Tenant,n:number,hash=digest){
+  return db.$queryRaw<{id:string}[]>`
+    INSERT INTO "ReportExecution" ("organizationId","reportDefinitionId","reportCode","reportName","sourceKey",parameters,result,"resultSha256","rowCount","executedByUserId","executedAt")
+    SELECT ${fixture.context.organizationId}::uuid,${fixture.definitionId}::uuid,'QA-TEST','Synthetic Quality Summary','QUALITY_EVENT_SUMMARY',
+      '{}'::jsonb,${JSON.stringify(result)}::jsonb,${hash},1,${fixture.context.userId}::uuid,'2026-01-15T23:59:59Z'::timestamptz
+    FROM generate_series(1,${n}::int) RETURNING id
+  `;
+}
+
+describe.skipIf(!enabled)("governed report history on migrated PostgreSQL",()=>{
+  let own:Tenant,other:Tenant,ids:string[],foreignId:string,badId:string,finalizedId:string;
+  beforeAll(async()=>{
+    expect(process.env.DATABASE_URL).toBe(databaseUrl);
+    vi.stubEnv("QMS_PUBLIC_ORIGIN",origin);
+    own=await tenant();other=await tenant();
+    ids=(await seed(own,55)).map(x=>x.id).sort();foreignId=(await seed(other,1))[0].id;
+    badId=(await seed(own,1,"a".repeat(64)))[0].id;
+    authenticateRequest.mockResolvedValue(own.context);
+  });
+  afterAll(async()=>{vi.unstubAllEnvs();await db.$disconnect();});
+  it("counts and pages tenant-owned metadata with a repeatable UTC/filter scope",async()=>{
+    const query="?start=2026-01-15&end=2026-01-15&query=QA-TEST";
+    const first=await listHistory(new NextRequest(path+query));expect(first.status).toBe(200);
+    expect(first.headers.get("cache-control")).toContain("no-store");
+    const {data:a}=await first.json();expect(a).toMatchObject({total:56,finalizedCount:0,unfinalizedCount:56,hasMore:true,page:1});
+    const {data:b}=await (await listHistory(new NextRequest(path+query+"&page=2"))).json();
+    expect(a.rows).toHaveLength(50);expect(b.rows).toHaveLength(6);
+    expect([...a.rows,...b.rows].map((r:{id:string})=>r.id)).toEqual([...ids,badId].sort());
+    expect(a.rows[0]).not.toHaveProperty("result");expect(a.rows[0]).not.toHaveProperty("parameters");
+    expect((await (await listHistory(new NextRequest(path+"?query=%25"))).json()).data.total).toBe(0);
+    expect((await listHistory(new NextRequest(path+"?page=1&page=2"))).status).toBe(422);
+    expect((await listHistory(new NextRequest(path+"?organizationId="+other.context.organizationId))).status).toBe(422);
+  });
+  it("reviews only exact tenant-scoped stored snapshots and denies unauthorized reads",async()=>{
+    expect((await (await detail(new NextRequest(path+"/"+ids[0]),params(ids[0]))).json()).data).toMatchObject({integrity:"VERIFIED",representedCount:3,result});
+    expect((await detail(new NextRequest(path+"/"+foreignId),params(foreignId))).status).toBe(404);
+    expect((await detail(new NextRequest(path+"/"+randomUUID()),params(randomUUID()))).status).toBe(404);
+    expect((await (await detail(new NextRequest(path+"/"+badId),params(badId))).json()).data).toMatchObject({integrity:"REVIEW_REQUIRED",result:null});
+    authenticateRequest.mockRejectedValueOnce(new AuthenticationRequiredError());
+    expect((await listHistory(new NextRequest(path))).status).toBe(401);
+    authenticateRequest.mockResolvedValueOnce({...own.context,grants:[]});
+    expect((await listHistory(new NextRequest(path))).status).toBe(403);
+  });
+  it("requires origin, read/manage grants, reason, and exact digest; finalizes only once",async()=>{
+    const url=path+"/"+ids[0],legacy=origin+"/api/reporting/finalized";
+    expect((await finalize(mutation(url,review,"https://foreign.example.invalid"),params(ids[0]))).status).toBe(403);
+    expect((await finalize(mutation(url,{expectedResultSha256:digest}),params(ids[0]))).status).toBe(422);
+    expect((await legacyFinalize(mutation(legacy,{operation:"finalize-execution",reportExecutionId:ids[0]}))).status).toBe(422);
+    authenticateRequest.mockResolvedValueOnce({...own.context,grants:own.context.grants.filter(g=>g.permission==="report.read")});
+    expect((await finalize(mutation(url,review),params(ids[0]))).status).toBe(403);
+    expect((await finalize(mutation(url,{...review,expectedResultSha256:"b".repeat(64)}),params(ids[0]))).status).toBe(409);
+    expect((await finalize(mutation(path+"/"+badId,{...review,expectedResultSha256:"a".repeat(64)}),params(badId))).status).toBe(409);
+    expect((await finalize(mutation(path+"/"+foreignId,review),params(foreignId))).status).toBe(404);
+    const responses=await Promise.all([finalize(mutation(url,review),params(ids[0])),finalize(mutation(url,review),params(ids[0]))]);
+    expect(responses.map(r=>r.status).sort()).toEqual([201,409]);
+    finalizedId=(await responses.find(r=>r.status===201)!.json()).data.id;
+    expect((await (await detail(new NextRequest(url),params(ids[0]))).json()).data).toMatchObject({integrity:"VERIFIED",finalizedId,result});
+    const {data}=await (await listHistory(new NextRequest(path+"?state=FINALIZED"))).json();
+    expect(data).toMatchObject({total:1,finalizedCount:1,unfinalizedCount:55});
+    expect(data.rows[0].id).toBe(ids[0]);
+  });
+  it("exports exact finalized CSV bytes with an audit receipt and blocks foreign, unauthorized and corrupt exports",async()=>{
+    const url=origin+"/api/reporting/finalized?finalizedReportId="+finalizedId;
+    authenticateRequest.mockResolvedValueOnce({...own.context,grants:[]});
+    expect((await exportReport(new NextRequest(url))).status).toBe(403);
+    authenticateRequest.mockResolvedValueOnce(other.context);
+    expect((await exportReport(new NextRequest(url))).status).toBe(400);
+    const response=await exportReport(new NextRequest(url));expect(response.status).toBe(200);
+    const csv=await response.text(),hash=createHash("sha256").update(csv).digest("hex");
+    expect(csv).toBe("status,count\nOPEN,3");
+    expect(response.headers.get("x-content-sha256")).toBe(hash);
+    const audit=await db.auditEvent.findMany({where:{organizationId:own.context.organizationId,entityId:finalizedId}});
+    expect(audit).toHaveLength(2);
+    expect(audit.find(a=>a.action==="REPORT_FINALIZED")).toMatchObject({reason:review.reason,actorUserId:own.context.userId});
+    expect(audit.find(a=>a.action==="REPORT_EXPORTED_CSV")).toMatchObject({newHash:hash,actorUserId:own.context.userId});
+    const tampered=[{status:"OPEN",count:99}];
+    const [{id}]=await db.$queryRaw<{id:string}[]>`
+      INSERT INTO "FinalizedReport" ("organizationId","reportExecutionId","reportCode","reportName","sourceKey",parameters,result,"resultSha256","rowCount","finalizedByUserId")
+      VALUES (${own.context.organizationId}::uuid,${ids[1]}::uuid,'QA-TEST','Synthetic Quality Summary','QUALITY_EVENT_SUMMARY','{}'::jsonb,
+        ${JSON.stringify(tampered)}::jsonb,${sha256Json(tampered)},1,${own.context.userId}::uuid) RETURNING id`;
+    expect((await (await detail(new NextRequest(path+"/"+ids[1]),params(ids[1]))).json()).data).toMatchObject({integrity:"REVIEW_REQUIRED",result:null});
+    expect((await exportReport(new NextRequest(origin+"/api/reporting/finalized?finalizedReportId="+id))).status).toBe(400);
+    expect(await db.auditEvent.count({where:{organizationId:own.context.organizationId,entityId:id,action:"REPORT_EXPORTED_CSV"}})).toBe(0);
+    await expect(db.$executeRaw`DELETE FROM "ReportExecution" WHERE id=${ids[2]}::uuid`).rejects.toThrow("append-only");
+    await expect(db.$executeRaw`DELETE FROM "FinalizedReport" WHERE id=${finalizedId}::uuid`).rejects.toThrow("append-only");
+  });
+  it("handles a real executed report with zero matches and supports the tightened legacy path",async()=>{
+    const execution=await service.execute(own.context,{organizationId:own.context.organizationId,reportDefinitionId:own.definitionId,parameters:{status:"CLOSED"}});
+    const data=(await (await detail(new NextRequest(path+"/"+execution.executionId),params(execution.executionId))).json()).data;
+    expect(data).toMatchObject({integrity:"VERIFIED",result:[],representedCount:0,rowCount:0});
+    const finalized=await legacyFinalize(mutation(origin+"/api/reporting/finalized",{operation:"finalize-execution",reportExecutionId:execution.executionId,expectedResultSha256:data.resultSha256,reason:"Reviewed empty report"}));
+    expect(finalized.status).toBe(200);
+    const {id}=(await finalized.json()).data;
+    expect(await (await exportReport(new NextRequest(origin+"/api/reporting/finalized?finalizedReportId="+id))).text()).toBe("status,count");
+  });
+});

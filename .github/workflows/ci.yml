@@ -38,6 +38,8 @@ jobs:
         run: npx vitest run src/lib/training/competency-postgres.integration.test.ts src/lib/training/competency-requirements-postgres.integration.test.ts
       - name: Verify training batch assignment and verification evidence
         run: npx vitest run src/app/api/training/verification-evidence/route.postgres.integration.test.ts
+      - name: Verify governed report history, finalization and CSV receipts
+        run: npx vitest run src/app/api/reporting/history/route.postgres.integration.test.ts
       - name: Verify CAPA worklist and tenant isolation
         run: npx vitest run src/lib/quality/capa-worklist-postgres.integration.test.ts
       - name: Verify equipment register worklist and tenant isolation
