@@ -18,6 +18,17 @@ describe("personal work source isolation",()=>{
     expect(query).toHaveBeenCalledTimes(1);
     expect(entitlements).toHaveBeenCalledWith(expect.anything(),{organizationId:"org"},now,"training");
   });
+  it("projects one accreditation requirement using current evidence and active ownership only with paired read grants",async()=>{
+    query.mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([{sourceCounts:{ACCREDITATION_REQUIREMENT:0},priorityCounts:{},total:0,matched:0,items:[]}]);
+    const reader={...context,grants:["accreditation.read","requirement_evidence.read"].map(permission=>({permission,scopeType:"ORGANIZATION" as const,scopeId:null}))};
+    const data=await listMyWork(reader,{...filter,source:"ACCREDITATION_REQUIREMENT"},now);
+    expect(data.availableSources).toEqual(["ACCREDITATION_REQUIREMENT"]);
+    const statement=query.mock.calls[2][0];
+    expect(statement.text).toContain('"AccreditationRequirementAssignment"');expect(statement.text).toContain('"RequirementAssessment"');
+    expect(statement.text).toContain('min(e."expiresAt")');expect(statement.text).toContain("u.status='ACTIVE'");
+    expect(statement.text).not.toContain("a.reason");expect(statement.text).not.toContain('"requirementText"');
+    expect(statement.values).toEqual(expect.arrayContaining(["org","user",now]));
+  });
   it("projects one inventory lot row only for its current active owner",async()=>{
     query.mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([{sourceCounts:{INVENTORY_LOT:0},priorityCounts:{},total:0,matched:0,items:[]}]);
     const inventoryReader={...context,grants:[{permission:"inventory.read",scopeType:"ORGANIZATION" as const,scopeId:null}]};

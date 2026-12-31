@@ -1,3 +1,4 @@
+import { requirementWorkProjection } from "../audits/requirement-accountability";
 import { lotWorkProjection } from "../inventory/lot-accountability";
 import { supplierWorkProjection } from "../inventory/supplier-qualification-assignment";
 import { currentAuditAssignmentJoin } from "../audits/audit-work-assignment";
@@ -83,14 +84,14 @@ const projections:Record<ReadinessSource,Projection>={
     ${currentAuditAssignmentJoin(Prisma.sql`a`,Prisma.sql`f.id`)}
     WHERE f."organizationId"=${org}::uuid AND a.status<>'CANCELLED' AND f.status<>'CLOSED'`,
   ACCREDITATION:(org,_today,asOf)=>Prisma.sql`
-    SELECT r.id,p.id,${noId},p."programCode"||' · '||r."requirementCode",
-      CASE WHEN NOT available.present THEN 'No current available mapped evidence' ELSE 'Internal assessment not compliant' END,${noDate},true
-    FROM "AccreditationRequirement" r JOIN "AccreditationProgram" p ON p."organizationId"=r."organizationId" AND p.id=r."accreditationProgramId"
-    LEFT JOIN LATERAL(SELECT a.outcome FROM "RequirementAssessment" a WHERE a."organizationId"=r."organizationId" AND a."accreditationRequirementId"=r.id ORDER BY a."assessedAt" DESC,a.id DESC LIMIT 1) assessment ON true
-    CROSS JOIN LATERAL (SELECT EXISTS(SELECT 1 FROM "RequirementEvidence" m JOIN "FileObject" f ON f."organizationId"=m."organizationId" AND f.id=m."evidenceFileId"
-      WHERE m."organizationId"=r."organizationId" AND m."accreditationRequirementId"=r.id AND f.status='AVAILABLE'
-        AND (m."effectiveAt" IS NULL OR m."effectiveAt"<=${asOf}) AND (m."expiresAt" IS NULL OR m."expiresAt">=${asOf})) AS present) available
-    WHERE r."organizationId"=${org}::uuid AND p.status='ACTIVE' AND (NOT available.present OR assessment.outcome IS DISTINCT FROM 'COMPLIANT')`,
+    SELECT w.id,w."programId",${noId},w.reference,
+      CASE WHEN w."currentEvidenceCount"=0 THEN 'No current available mapped evidence'
+        WHEN w."latestOutcome" IS DISTINCT FROM 'COMPLIANT' THEN 'Internal assessment not compliant'
+        WHEN w."assignmentGap" THEN 'Requirement owner assignment needed'
+        ELSE 'Current evidence expiring within 30 days' END,
+      (w."nextExpiry" AT TIME ZONE 'UTC')::date::text,w.attention
+    FROM (${requirementWorkProjection(org,asOf)}) w
+    WHERE w.attention OR w."nextExpiry"<=${asOf}::timestamptz+interval '30 days'`,
   PT:(org)=>Prisma.sql`
     SELECT e.id,e.id,${noId},p."programCode"||' · '||e."eventCode",
       CASE WHEN h.version IS NULL THEN 'PT event — assignment required'

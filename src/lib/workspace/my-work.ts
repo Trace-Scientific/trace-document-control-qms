@@ -1,11 +1,11 @@
 import { evaluateAuthorization, type AuthorizationContext } from "@/lib/security/authorization";
 
-export const myWorkSources = ["TRAINING", "PERIODIC_REVIEW", "ACKNOWLEDGMENT", "CAPA", "MANAGEMENT_REVIEW", "QA_OBJECTIVE", "QA_MEASUREMENT", "RISK_REVIEW", "INTERNAL_AUDIT", "AUDIT_FINDING", "PT_EVENT", "VALIDATION_PROJECT", "EQUIPMENT", "SUPPLIER_QUALIFICATION", "INVENTORY_LOT"] as const;
+export const myWorkSources = ["TRAINING", "PERIODIC_REVIEW", "ACKNOWLEDGMENT", "CAPA", "MANAGEMENT_REVIEW", "QA_OBJECTIVE", "QA_MEASUREMENT", "RISK_REVIEW", "INTERNAL_AUDIT", "AUDIT_FINDING", "PT_EVENT", "VALIDATION_PROJECT", "EQUIPMENT", "SUPPLIER_QUALIFICATION", "INVENTORY_LOT", "ACCREDITATION_REQUIREMENT"] as const;
 export type MyWorkSource = typeof myWorkSources[number];
 export const myWorkSourceLabels: Record<MyWorkSource, string> = {
   TRAINING: "Training", PERIODIC_REVIEW: "Periodic document reviews", ACKNOWLEDGMENT: "Acknowledgments",
   CAPA: "CAPA actions", MANAGEMENT_REVIEW: "Management review follow-ups",
-  QA_OBJECTIVE:"QA objective reviews", QA_MEASUREMENT:"QA measurement windows", RISK_REVIEW:"Risk reviews", INTERNAL_AUDIT:"Internal audits", AUDIT_FINDING:"Audit findings", PT_EVENT:"Proficiency testing events", VALIDATION_PROJECT:"Validation projects", EQUIPMENT:"Equipment obligations", SUPPLIER_QUALIFICATION:"Supplier qualification reviews", INVENTORY_LOT:"Inventory lot review",
+  QA_OBJECTIVE:"QA objective reviews", QA_MEASUREMENT:"QA measurement windows", RISK_REVIEW:"Risk reviews", INTERNAL_AUDIT:"Internal audits", AUDIT_FINDING:"Audit findings", PT_EVENT:"Proficiency testing events", VALIDATION_PROJECT:"Validation projects", EQUIPMENT:"Equipment obligations", SUPPLIER_QUALIFICATION:"Supplier qualification reviews", INVENTORY_LOT:"Inventory lot review", ACCREDITATION_REQUIREMENT:"Accreditation evidence follow-up",
 };
 export const myWorkPriorities = ["OVERDUE", "ATTENTION", "DUE_SOON", "UPCOMING", "WAITING"] as const;
 export type MyWorkPriority = typeof myWorkPriorities[number];
@@ -30,7 +30,7 @@ export type MyWorkPage = {
   page: number; pageSize: number; items: MyWorkItem[];
 };
 
-const permissions: Record<Exclude<MyWorkSource,"TRAINING">, string> = {
+const permissions: Record<Exclude<MyWorkSource,"TRAINING"|"ACCREDITATION_REQUIREMENT">, string> = {
   PERIODIC_REVIEW: "document.review.complete", ACKNOWLEDGMENT: "document.acknowledge",
   CAPA: "quality_event.read", MANAGEMENT_REVIEW: "management_review.read",
   QA_OBJECTIVE:"qa.read", QA_MEASUREMENT:"qa.read", RISK_REVIEW:"quality_event.read", INTERNAL_AUDIT:"audit.read", AUDIT_FINDING:"audit.read", PT_EVENT:"lab_test.read", VALIDATION_PROJECT:"lab_test.read", EQUIPMENT:"equipment.read", SUPPLIER_QUALIFICATION:"procurement.read", INVENTORY_LOT:"inventory.read",
@@ -40,7 +40,8 @@ const permissions: Record<Exclude<MyWorkSource,"TRAINING">, string> = {
  * Learner access is distinct from management permissions and requires an active employee link. */
 export function allowedMyWorkSources(context: AuthorizationContext, learnerAvailable: boolean): MyWorkSource[] {
   if (context.userState !== "ACTIVE") return [];
-  return myWorkSources.filter(source => source === "TRAINING" ? learnerAvailable :
+  return myWorkSources.filter(source => source === "TRAINING" ? learnerAvailable : source === "ACCREDITATION_REQUIREMENT" ?
+    ["accreditation.read","requirement_evidence.read"].every(permission=>evaluateAuthorization(context,{organizationId:context.organizationId,permission}).allowed) :
     evaluateAuthorization(context, { organizationId: context.organizationId, permission: permissions[source] }).allowed);
 }
 
@@ -56,6 +57,7 @@ export function myWorkLink(item: MyWorkItem): string | null {
     case "QA_MEASUREMENT": return "/qa?"+new URLSearchParams({planId:item.parentId??"",section:"indicators",indicatorId:item.id,...(item.dueOn?{windowEnd:item.dueOn}:{})});
     case "INTERNAL_AUDIT": return `/?audit=${id}#operational-workspaces`;
     case "AUDIT_FINDING": return `/?audit=${encodeURIComponent(item.parentId??"")}&auditFinding=${id}#operational-workspaces`;
+    case "ACCREDITATION_REQUIREMENT": return "/?"+new URLSearchParams({accreditationProgram:item.parentId??"",accreditationRequirement:item.id})+"#operational-workspaces";
     case "INVENTORY_LOT": return "/?inspectionTarget=inventory&inventoryLot="+id+"&inventoryLotWork=1#operational-workspaces";
     case "SUPPLIER_QUALIFICATION": return "/?inspectionTarget=suppliers&supplierRecord="+id+"#operational-workspaces";
     case "EQUIPMENT": return "/?inspectionTarget=equipment&equipmentRecord="+id+"#operational-workspaces";

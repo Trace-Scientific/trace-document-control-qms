@@ -10,6 +10,7 @@ import { captureInspectionReadinessPacket,exportInspectionReadinessPacket,listIn
 import { readinessSources,readinessSourceInfo,readinessItemUrl } from "../reporting/inspection-readiness";
 import { sha256Json } from "../reporting/report-integrity";
 import { collectReviewSnapshot } from "../audits/management-review-snapshots";
+import { RequirementAccountabilityService } from "../audits/requirement-accountability";
 import { LotAccountabilityService } from "../inventory/lot-accountability";
 import { InventoryService } from "../inventory/inventory";
 import { PrismaInventoryStore } from "../inventory/inventory-store";
@@ -126,7 +127,7 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     const tenant=await createTenant(),foreign=await createTenant(),{organizationId,ownerId}=tenant;
     const otherUser=await db.user.create({data:{organizationId,email:"other-work@example.invalid",firstName:"Other",lastName:"Owner"}});
     const context:AuthorizationContext={organizationId,userId:ownerId,userState:"ACTIVE",grants:[
-      "document.review.complete","document.acknowledge","quality_event.read","management_review.read","qa.read","audit.read","lab_test.read","equipment.read","procurement.read","inventory.read",
+      "document.review.complete","document.acknowledge","quality_event.read","management_review.read","qa.read","audit.read","lab_test.read","equipment.read","procurement.read","inventory.read","accreditation.read","requirement_evidence.read",
     ].map(permission=>({permission,scopeType:"ORGANIZATION",scopeId:null}))};
     const filter:MyWorkFilter={source:"ALL",priority:"ALL",search:"",page:1};
     const now=new Date("2026-12-29T20:00:00Z");
@@ -1318,6 +1319,89 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     await managed.transitionReview(context, { organizationId, ...input, toStatus: "CANCELLED", reason: "Synthetic review stopped" });
     await expect(managed.addSourceSnapshot(context, { ...input, source: "AUDITS" })).rejects.toThrow(/review completion/);
   });
+
+  it("integrates accountable accreditation evidence gaps and expiration without creating separate tasks",async()=>{
+    const tenant=await createTenant(),foreign=await createTenant(),{organizationId,ownerId}=tenant;
+    await db.user.update({where:{id:ownerId},data:{status:"ACTIVE"}});
+    await db.user.update({where:{id:foreign.ownerId},data:{status:"ACTIVE"}});
+    const next=await db.user.create({data:{organizationId,email:"accreditation-next@example.invalid",firstName:"Synthetic",lastName:"Reviewer",status:"ACTIVE"}});
+    const inactive=await db.user.create({data:{organizationId,email:"accreditation-disabled@example.invalid",firstName:"Synthetic",lastName:"Inactive",status:"INACTIVE"}});
+    const grants=(...keys:string[])=>keys.map(permission=>({permission,scopeType:"ORGANIZATION" as const,scopeId:null}));
+    const manager:AuthorizationContext={organizationId,userId:ownerId,userState:"ACTIVE",grants:grants("accreditation.read","accreditation.manage","requirement_evidence.read","requirement_evidence.manage","report.read","management_review.read","management_review.manage")};
+    const reader={...manager,grants:grants("accreditation.read","requirement_evidence.read","report.read")};
+    const programReader={...manager,grants:grants("accreditation.read")},evidenceReader={...manager,grants:grants("requirement_evidence.read","requirement_evidence.manage")};
+    const outsider={...manager,organizationId:foreign.organizationId,userId:foreign.ownerId};
+    const audits=new AuditAccreditationService(),evidence=new RequirementEvidenceService(),service=new RequirementAccountabilityService();
+    const program=await audits.createProgram(manager,{organizationId,programCode:"ACC-WORK",name:"Synthetic program",authorityName:"Internal"});
+    const inactiveProgram=await audits.createProgram(manager,{organizationId,programCode:"ACC-INACTIVE",name:"Synthetic inactive",authorityName:"Internal"});
+    const foreignProgram=await audits.createProgram(outsider,{organizationId:foreign.organizationId,programCode:"ACC-FOREIGN",name:"Foreign synthetic",authorityName:"Internal"});
+    const requirement=(requirementCode:string,parent=program.id)=>audits.addRequirement(manager,{organizationId,accreditationProgramId:parent,requirementCode,title:"Synthetic requirement",requirementText:"Private synthetic requirement text"});
+    const gap=await requirement("GAP"),partial=await requirement("PARTIAL"),expiry=await requirement("EXPIRY"),complete=await requirement("COMPLETE"),unassigned=await requirement("UNASSIGNED"),closed=await requirement("INACTIVE",inactiveProgram.id);
+    const foreignReq=await audits.addRequirement(outsider,{organizationId:foreign.organizationId,accreditationProgramId:foreignProgram.id,requirementCode:"FOREIGN",title:"Foreign requirement",requirementText:"Foreign private text"});
+    const file=await db.fileObject.create({data:{organizationId,storageKey:`synthetic/${randomUUID()}`,originalName:"private-evidence.txt",mimeType:"text/plain",sizeBytes:8,
+      sha256:"a".repeat(64),status:"AVAILABLE",uploadedByUserId:ownerId}});
+    await db.auditEvent.create({data:{organizationId,actorUserId:ownerId,entityType:"FileObject",entityId:file.id,action:"EVIDENCE_FILE_UPLOADED_PENDING_SCAN",newHash:file.sha256,metadata:{evidenceDomain:"ACCREDITATION"}}});
+    const [clock]=await db.$queryRaw<{soon:Date;later:Date}[]>`SELECT CURRENT_TIMESTAMP+interval '5 days' AS soon,CURRENT_TIMESTAMP+interval '60 days' AS later`;
+    const map=(id:string,expiresAt?:string)=>evidence.addEvidence(manager,{organizationId,accreditationRequirementId:id,evidenceFileId:file.id,evidenceType:"RECORD",description:"Private synthetic evidence narrative",expiresAt});
+    const assess=(id:string,outcome:"COMPLIANT"|"PARTIALLY_COMPLIANT")=>evidence.assessRequirement(manager,{organizationId,accreditationRequirementId:id,outcome,rationale:"Private synthetic rationale"});
+    await map(partial.id);await assess(partial.id,"PARTIALLY_COMPLIANT");
+    await map(expiry.id,clock.soon.toISOString());await map(expiry.id,clock.later.toISOString());await assess(expiry.id,"COMPLIANT");
+    for(const r of [complete,unassigned]){await map(r.id);await assess(r.id,"COMPLIANT");}
+    const assign=(id:string,ownerUserId=ownerId,expectedVersion=0)=>service.revise(manager,id,{ownerUserId,expectedVersion,reason:"Private synthetic assignment reason"});
+    await expect(service.detail(programReader,gap.id)).rejects.toThrow("Access denied");
+    await expect(service.detail(evidenceReader,gap.id)).rejects.toThrow("Access denied");
+    await expect(service.revise(reader,gap.id,{ownerUserId:ownerId,expectedVersion:0,reason:"No manage"})).rejects.toThrow("Access denied");
+    await expect(service.revise(evidenceReader,gap.id,{ownerUserId:ownerId,expectedVersion:0,reason:"No program read"})).rejects.toThrow("Access denied");
+    await expect(assign(foreignReq.id)).rejects.toThrow("Requirement unavailable");
+    await expect(assign(gap.id,foreign.ownerId)).rejects.toThrow("active user");
+    await expect(assign(gap.id,inactive.id)).rejects.toThrow("active user");
+    expect(await service.detail(outsider,gap.id)).toBeNull();
+    for(const r of [gap,partial,expiry,complete,closed])await assign(r.id);
+    await db.$executeRaw`UPDATE "AccreditationProgram" SET status='INACTIVE' WHERE "organizationId"=${organizationId}::uuid AND id=${inactiveProgram.id}::uuid`;
+    await expect(assign(closed.id,next.id,1)).rejects.toThrow("not in an active program");
+    expect(await service.detail(reader,closed.id)).toMatchObject({active:false,owners:[],history:[{version:1}]});
+    expect(await service.detail(reader,expiry.id)).toMatchObject({active:true,canManage:false,owners:[],currentEvidenceCount:2,latestOutcome:"COMPLIANT",nextExpiry:clock.soon.toISOString(),history:[{version:1}]});
+    const filter:MyWorkFilter={source:"ACCREDITATION_REQUIREMENT",priority:"ALL",search:"",page:1};
+    const owned=await listMyWork(reader,filter);expect(owned.items.map(row=>row.id).sort()).toEqual([gap.id,partial.id,expiry.id].sort());
+    expect(owned.items.find(row=>row.id===expiry.id)).toMatchObject({parentId:program.id,priority:"UPCOMING",dueOn:clock.soon.toISOString().slice(0,10)});
+    expect((await listMyWork(reader,filter,new Date(clock.soon.getTime()+1000))).items.find(row=>row.id===expiry.id)).toMatchObject({dueOn:clock.later.toISOString().slice(0,10),priority:"UPCOMING"});
+    expect((await listMyWork(reader,filter,new Date(clock.later.getTime()+1000))).items.find(row=>row.id===expiry.id)).toMatchObject({dueOn:null,priority:"ATTENTION",stage:expect.stringContaining("No current available mapped evidence")});
+    const all=await listSupervisorWork(manager,filter);expect(all.total).toBe(4);
+    expect(all.items.map(row=>row.id).sort()).toEqual([gap.id,partial.id,expiry.id,unassigned.id].sort());
+    expect(JSON.stringify(all)).not.toMatch(/Private synthetic|private-evidence|ACC-FOREIGN/);
+    await expect(listSupervisorWork(reader,filter)).rejects.toThrow("Access denied");
+    const readiness=(await listInspectionReadiness(reader,"ACCREDITATION")).sections[0];
+    expect(readiness.total).toBe(4);
+    expect(readiness.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({id:gap.id,issue:"No current available mapped evidence"}),
+      expect.objectContaining({id:partial.id,issue:"Internal assessment not compliant"}),
+      expect.objectContaining({id:expiry.id,issue:"Current evidence expiring within 30 days"}),
+      expect.objectContaining({id:unassigned.id,issue:"Requirement owner assignment needed"})]));
+    expect((await collectReviewSnapshot(db,reader,"ACCREDITATION")).metrics).toEqual({
+      "Active-program requirements":5,"Requirements lacking current available mapped evidence":1,"Requirements lacking compliant internal assessment":2,
+      "Requirements needing accountable owner":1,"Requirements with evidence expiring within 30 days":1,"Distinct requirements needing follow-up":4});
+    await expect(collectReviewSnapshot(db,programReader,"ACCREDITATION")).rejects.toThrow("Access denied");
+    const reviewService=new ManagementReviewService(),review=await reviewService.createReview(manager,{organizationId,reviewNumber:"MR-ACC-WORK",title:"Synthetic accreditation review"});
+    const recorded=await reviewService.addSourceSnapshot(manager,{managementReviewId:review.id,source:"ACCREDITATION"});
+    expect(recorded.created).toBe(true);
+    expect(await reviewService.addSourceSnapshot(manager,{managementReviewId:review.id,source:"ACCREDITATION"})).toMatchObject({id:recorded.id,created:false});
+    expect((await getManagementReview(manager,review.id))?.inputs).toMatchObject([{id:recorded.id,snapshotSource:"ACCREDITATION"}]);
+    const revisions=await Promise.allSettled([assign(gap.id,next.id,1),assign(gap.id,next.id,1)]);
+    expect(revisions.map(result=>result.status).sort()).toEqual(["fulfilled","rejected"]);
+    await expect(assign(gap.id,ownerId,1)).rejects.toThrow("changed");
+    await db.user.update({where:{id:next.id},data:{status:"INACTIVE"}});
+    expect((await listMyWork({...reader,userId:next.id},filter)).total).toBe(0);
+    expect((await listSupervisorWork(manager,filter)).items.find(row=>row.id===gap.id)?.stage).toContain("Owner unavailable");
+    await assign(gap.id,ownerId,2);
+    await expect(db.$executeRaw`UPDATE "AccreditationRequirementAssignment" SET reason='Overwrite' WHERE "accreditationRequirementId"=${gap.id}::uuid`).rejects.toThrow("append-only");
+    await expect(db.$executeRaw`DELETE FROM "AccreditationRequirementAssignment" WHERE "accreditationRequirementId"=${gap.id}::uuid`).rejects.toThrow("append-only");
+    await expect(assess(gap.id,"COMPLIANT")).rejects.toThrow("current, available evidence");
+    await map(gap.id);await assess(gap.id,"COMPLIANT");
+    await assign(unassigned.id);
+    expect((await listSupervisorWork(manager,filter)).total).toBe(2);
+    expect(await service.detail(reader,gap.id)).toMatchObject({stage:"No outstanding evidence review",history:[{version:3},{version:2},{version:1}]});
+    expect(await db.auditEvent.count({where:{organizationId,entityId:gap.id,action:"ACCREDITATION_REQUIREMENT_ASSIGNMENT_REVISED"}})).toBe(3);
+  },30000);
 
   it("maps scanned accreditation evidence and closes linked findings before completing the audit", async () => {
     const { organizationId, ownerId } = await createTenant();

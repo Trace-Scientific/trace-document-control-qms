@@ -260,3 +260,39 @@ Regression coverage exercises exact links, stale/unavailable records, read-only 
   browser acceptance remain required. No live payments, actual autopay,
   production QuickBooks synchronization, delivery, production migration,
   deployment, merge or comprehensive release audit.
+
+### Batch 63 — Accreditation requirement evidence follow-up
+
+- The existing selected requirement record now includes its accountable owner,
+  current evidence-file count, next recorded evidence expiration, assignment
+  history, and reasoned reassignment. The existing evidence mapping, linked
+  records and assessment controls remain the authority for their workflows;
+  no new task, accreditation outcome, or assessment is generated.
+- Additive migration 20261231120000_requirement_accountability records
+  immutable tenant-bound revisions, active owner checks, active program
+  gating and sequential version checks under the requirement row lock.
+  Updates require organization-level accreditation.read, requirement_evidence.read
+  and requirement_evidence.manage. Assignment does not provide those grants,
+  and inactive programs keep historical ownership without new revisions.
+- One canonical active-requirement projection serves My Work, Supervisor Work,
+  Inspection Readiness and a new auditable Management Review source. Each
+  outstanding requirement contributes at most one row, regardless of the
+  number of mappings or assessment gaps. Missing current mapped evidence,
+  noncompliant/missing internal assessment and missing/inactive ownership
+  require attention; actual current evidence expiry dates support scheduled
+  review. Readiness highlights expirations within 30 days. When one dated file
+  expires, remaining current files determine the next review; an expired
+  mapping is not itself a declaration of noncompliance. Assigned requirements
+  with adequate current undated evidence and compliant internal assessment
+  leave the work queue without losing assignment history.
+- Risk assessment: existing available-file and assessment gates, immutable
+  assessment text/records, audit findings, source links and export controls
+  remain unchanged. No proprietary requirement text, raw evidence narrative,
+  file identity or attachment location enters shared work and readiness
+  projections. Local tests include permission and focused navigation checks,
+  UI and same-origin API tests; migrated PostgreSQL coverage includes stale
+  concurrency, cross-tenant rejection, immutable history, expiry rollover,
+  readiness/management counts and unchanged assessment gates. Migration-backed
+  CI and later browser acceptance remain required. No production migration,
+  actual payment, autopay, QuickBooks synchronization, notification delivery,
+  deployment, merge or final release audit.

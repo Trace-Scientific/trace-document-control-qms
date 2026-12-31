@@ -1,3 +1,4 @@
+import { requirementWorkProjection } from "../audits/requirement-accountability";
 import { lotWorkProjection } from "../inventory/lot-accountability";
 import { supplierWorkProjection } from "../inventory/supplier-qualification-assignment";
 import { equipmentWorkProjection } from "../equipment/assignment";
@@ -14,7 +15,7 @@ import { allowedMyWorkSources, myWorkPageSize, type MyWorkFilter, type MyWorkPag
 
 // Read-only projections of the existing personal queues. No evidence, course
 // contents, credentials, completion details, or reviewer/employee PII are returned.
-function projection(source: Exclude<MyWorkSource,"QA_OBJECTIVE"|"QA_MEASUREMENT"|"EQUIPMENT"|"SUPPLIER_QUALIFICATION"|"INVENTORY_LOT">, organizationId: string, personal: { userId: string; employeeId: string | null } | null): Prisma.Sql {
+function projection(source: Exclude<MyWorkSource,"QA_OBJECTIVE"|"QA_MEASUREMENT"|"EQUIPMENT"|"SUPPLIER_QUALIFICATION"|"INVENTORY_LOT"|"ACCREDITATION_REQUIREMENT">, organizationId: string, personal: { userId: string; employeeId: string | null } | null): Prisma.Sql {
   const none = Prisma.sql`NULL::uuid`;
   const only = (column: Prisma.Sql, id: string | null) => personal ? Prisma.sql`AND ${column}=${id}::uuid` : Prisma.empty;
   switch (source) {
@@ -144,7 +145,7 @@ async function readWork<T extends MyWorkItem=MyWorkItem>(
   tx: Prisma.TransactionClient, organizationId: string, availableSources: MyWorkSource[], filter: SupervisorWorkFilter,
   now: Date, personal: {userId:string;employeeId:string|null}|null, personnelFilters = false
 ) {
-  const parts=availableSources.filter(source=>source!=="QA_OBJECTIVE"&&source!=="QA_MEASUREMENT"&&source!=="EQUIPMENT"&&source!=="SUPPLIER_QUALIFICATION"&&source!=="INVENTORY_LOT").map(source=>projection(source,organizationId,personal));
+  const parts=availableSources.filter(source=>source!=="QA_OBJECTIVE"&&source!=="QA_MEASUREMENT"&&source!=="EQUIPMENT"&&source!=="SUPPLIER_QUALIFICATION"&&source!=="INVENTORY_LOT"&&source!=="ACCREDITATION_REQUIREMENT").map(source=>projection(source,organizationId,personal));
   if(availableSources.includes("EQUIPMENT"))parts.push(Prisma.sql`
       SELECT 'EQUIPMENT',w.id,w.id,w."equipmentNumber",w.title,w.stage,w."dueOn"::timestamp AT TIME ZONE 'UTC',
         true,false,w.attention,w."ownerUserId",NULL::uuid
@@ -157,6 +158,11 @@ async function readWork<T extends MyWorkItem=MyWorkItem>(
       SELECT 'INVENTORY_LOT',w.id,w.id,w.reference,w.title,w.stage,w."dueOn"::timestamp AT TIME ZONE 'UTC',
         true,false,w.attention,w."ownerUserId",NULL::uuid
       FROM (${lotWorkProjection(organizationId,now.toISOString().slice(0,10),personal?.userId)}) w`);
+  if(availableSources.includes("ACCREDITATION_REQUIREMENT"))parts.push(Prisma.sql`
+      SELECT 'ACCREDITATION_REQUIREMENT',w.id,w."programId",w.reference,w.title,w.stage,w."nextExpiry",
+        false,false,w.attention,w."ownerUserId",NULL::uuid
+      FROM (${requirementWorkProjection(organizationId,now,personal?.userId)}) w
+      WHERE w.attention OR w."nextExpiry" IS NOT NULL`);
   // Both QA work types share one query; personal ownership is pushed into the
   // source projection before aggregating measurement ranges.
   const qaSources=availableSources.filter(source=>source==="QA_OBJECTIVE"||source==="QA_MEASUREMENT");

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { AuditAssignmentEntry,AuditAssignmentOwner } from "@/lib/audits/audit-work-assignment";
+import { RequirementAccountability } from "./requirement-accountability";
 import { QualitySourceFollowUpControl } from "./quality-source-follow-up";
 import { linkedFollowUpAllowsCompletion } from "@/lib/quality/source-follow-up";
 import { EvidenceDownloadButton } from "@/components/evidence-download-button";
@@ -357,6 +358,7 @@ function ProgramRecord({ program, requirementId, onSelect, revision, findingJump
         onClick={() => onReturnToFinding(findingJump.findingId)}>Back to audit finding</button>}
       <button type="button" onClick={() => searchInput.current?.focus()}>Back to requirement search</button>
       {"requirementText" in selected && <p>{selected.requirementText}</p>}
+      {permissions.programRead && permissions.evidenceRead && <RequirementAccountability key={selected.id} requirementId={selected.id} refreshVersion={revision} locked={selectionLocked}/>}
       {permissions.evidenceRead && <EvidenceRecord key={selected.id} requirementId={selected.id} revision={revision}
         canManage={permissions.evidenceManage} locked={selectionLocked} save={save} />}
     </section>}

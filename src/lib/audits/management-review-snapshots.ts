@@ -1,3 +1,4 @@
+import { requirementWorkProjection } from "./requirement-accountability";
 import { lotWorkProjection } from "../inventory/lot-accountability";
 import { supplierWorkProjection } from "../inventory/supplier-qualification-assignment";
 import { equipmentWorkProjection } from "../equipment/assignment";
@@ -25,6 +26,7 @@ const permissions: Record<ReviewSnapshotSource, string[]> = {
   QA_SCHEDULE:["qa.read"],
   VALIDATION:["lab_test.read"],
   SUPPLIERS:["procurement.read"],
+  ACCREDITATION:["accreditation.read","requirement_evidence.read"],
 };
 
 export function readableReviewSnapshotSources(context: AuthorizationContext) {
@@ -240,6 +242,17 @@ async function supplierMetrics(client:Prisma.TransactionClient,organizationId:st
     FROM (${supplierWorkProjection(organizationId,today)}) w`);
   return metrics;
 }
+async function accreditationMetrics(client:Prisma.TransactionClient,organizationId:string,asOf:Date):Promise<Metrics>{
+  const [metrics]=await client.$queryRaw<Metrics[]>(Prisma.sql`
+    SELECT count(*)::int AS "Active-program requirements",
+      count(*) FILTER(WHERE "currentEvidenceCount"=0)::int AS "Requirements lacking current available mapped evidence",
+      count(*) FILTER(WHERE "latestOutcome" IS DISTINCT FROM 'COMPLIANT')::int AS "Requirements lacking compliant internal assessment",
+      count(*) FILTER(WHERE "assignmentGap")::int AS "Requirements needing accountable owner",
+      count(*) FILTER(WHERE "nextExpiry"<=${asOf}::timestamptz+interval '30 days')::int AS "Requirements with evidence expiring within 30 days",
+      count(*) FILTER(WHERE attention OR "nextExpiry"<=${asOf}::timestamptz+interval '30 days')::int AS "Distinct requirements needing follow-up"
+    FROM (${requirementWorkProjection(organizationId,asOf)}) w`);
+  return metrics;
+}
 const readMetrics: Record<ReviewSnapshotSource, (client: Prisma.TransactionClient, organizationId: string, asOf: Date) => Promise<Metrics>> = {
   PT: ptMetrics,
   TRAINING: trainingMetrics,
@@ -253,6 +266,7 @@ const readMetrics: Record<ReviewSnapshotSource, (client: Prisma.TransactionClien
   QA_SCHEDULE:qaScheduleMetrics,
   VALIDATION:validationMetrics,
   SUPPLIERS:supplierMetrics,
+  ACCREDITATION:accreditationMetrics,
 };
 
 export async function collectReviewSnapshot(client: Prisma.TransactionClient, context: AuthorizationContext, source: ReviewSnapshotSource) {
