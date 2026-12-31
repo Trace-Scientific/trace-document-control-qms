@@ -1,3 +1,4 @@
+import { equipmentWorkProjection } from "../equipment/assignment";
 import { validationWorkProjection } from "../laboratory/validation-assignment";
 import { currentPtAssignmentJoin } from "../laboratory/pt-work-assignment";
 import { qaScheduleAttentionQuery } from "../qa/schedule-attention-query";
@@ -65,9 +66,14 @@ async function trainingMetrics(client: Prisma.TransactionClient, organizationId:
   return metrics;
 }
 
-async function equipmentMetrics(client: Prisma.TransactionClient, organizationId: string): Promise<Metrics> {
+async function equipmentMetrics(client: Prisma.TransactionClient, organizationId: string,asOf:Date): Promise<Metrics> {
   const metrics = await new PrismaEquipmentOperationsStore().analytics(organizationId, client);
+  const [work]=await client.$queryRaw<Metrics[]>(Prisma.sql`SELECT count(*) FILTER(WHERE "assignmentGap")::int AS "Equipment with accountability gaps",
+    count(*) FILTER(WHERE "openRecalls">0)::int AS "Equipment with open recalls",
+    count(*) FILTER(WHERE status='PLANNED')::int AS "Equipment awaiting qualification or activation"
+    FROM (${equipmentWorkProjection(organizationId,asOf.toISOString().slice(0,10))}) w`);
   return {
+    ...work,
     "Equipment in register": metrics.total,
     "Active equipment": metrics.active,
     "Out-of-service equipment": metrics.outOfService,

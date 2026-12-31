@@ -5,6 +5,7 @@ import { initialEquipmentSelection,type EquipmentEvidenceType } from "@/lib/equi
 import type { EquipmentStatus } from "@/lib/equipment/equipment";
 import type { EquipmentWorklistItem } from "@/lib/equipment/worklist";
 import { submitWorkspaceChange } from "@/lib/workspace-submission";
+import { EquipmentAssignmentPanel } from "./equipment-assignment-panel";
 import { EquipmentRecallPanel } from "./equipment-recall-panel";
 import { EquipmentRegister } from "./equipment-register";
 import { GovernedEvidenceFilePicker } from "./governed-evidence-file-picker";
@@ -227,6 +228,12 @@ export function EquipmentManagementWorkspace({ canManage, today, onReviewHolds, 
    {selectedItem && <section className="card form-stack equipment-register-style" key={selectedItem.id}>
      <h3 ref={recordHeading} tabIndex={-1}>{selectedItem.equipmentNumber} — {selectedItem.name}</h3>
      <p><strong>Status</strong> {selectedItem.status.replaceAll("_", " ")} · <strong>{selectedItem.usable ? "Usable" : "Not usable"}</strong></p>
+     <EquipmentAssignmentPanel key={selectedItem.id+":"+selectedItem.status} equipmentId={selectedItem.id} canManage={canManage} onChanged={()=>window.dispatchEvent(new CustomEvent("qms:equipment-changed",{detail:{equipmentId:selectedItem.id}}))}/>
+     {(selectedItem.activeHoldCount>0||onRecordEvidence&&selectedItem.status==="ACTIVE"&&(selectedItem.calibrationRequired||selectedItem.maintenanceRequired))&&<div className="module-action-row">
+       {selectedItem.activeHoldCount>0&&<button type="button" className="secondary-button" onClick={()=>onReviewHolds(selectedItem.id,selectedItem.firstReadyHoldId??undefined)}>Review active holds</button>}
+       {onRecordEvidence&&selectedItem.status==="ACTIVE"&&selectedItem.calibrationRequired&&<button type="button" className="secondary-button" onClick={()=>onRecordEvidence(selectedItem.id,"CALIBRATED")}>Record calibration evidence</button>}
+       {onRecordEvidence&&selectedItem.status==="ACTIVE"&&selectedItem.maintenanceRequired&&<button type="button" className="secondary-button" onClick={()=>onRecordEvidence(selectedItem.id,"MAINTENANCE")}>Record maintenance evidence</button>}
+     </div>}
      {operationsMessage && <p role="status">{operationsMessage}</p>}
 
      <details className="workspace-disclosure" ref={recallPanel}>

@@ -161,3 +161,33 @@ Regression coverage exercises exact links, stale/unavailable records, read-only 
   query. No production integration, deployment, merge, live payments,
   autopay, QuickBooks synchronization or real notification delivery is enabled.
   Migration-backed CI and subsequent browser acceptance remain required.
+
+### Batch 59 — Equipment accountability and consolidated obligations
+
+- One accountable active laboratory user can be assigned to an equipment record
+  in the existing selected equipment view. Paired organization-level
+  equipment read/manage permissions, same-origin JSON, active owner,
+  exact optimistic version and an explicit reason govern each change.
+  Migration 20261230190000_equipment_accountability preserves append-only
+  history, tenant-bound foreign keys, guarded sequential revisions and audit
+  receipts. An assignment never grants read or management permissions. Older equipment is not automatically attributed to its creator.
+- My Work and supervisor work now project one equipment row with actual
+  outstanding qualification, lifecycle, calibration, maintenance, uncleared
+  holds and open recall obligations. A row uses the earliest existing due
+  date (UTC) and lists the individual outstanding conditions, without creating
+  duplicate tasks, schedule dates or CAPA. The selected instrument now exposes
+  direct hold-review and applicable evidence shortcuts. Inactive owners disappear from
+  personal work and require reassignment in oversight. A retired asset still
+  has assignable work if an uncleared hold or open recall remains; once none
+  remain, the active row disappears and assignment history stays read-only.
+- Inspection readiness preserves detailed hold/schedule evidence and now
+  also includes open recalls and accountability gaps. Management Review uses
+  the same projection to count ownership gaps, recalls and planned equipment.
+  Existing quality-event, impact, evidence, status and closeout guards remain
+  unchanged. No assignment changes usability or clears regulated records.
+- Shared active-organization owner lookup replaces duplicate equipment/PT/
+  validation selection logic. HTTP, component, authorization and new migrated
+  PostgreSQL tests cover exact links, permission, cross-tenant and stale
+  revisions, inactivity, aggregate parity and unresolved retirement work.
+  Migration-backed verification and later real-browser acceptance remain
+  required; no financial integrations, deployment, merge or final release audit.

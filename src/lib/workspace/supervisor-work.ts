@@ -8,7 +8,7 @@ const oversightPermissions: Record<MyWorkSource, readonly string[]> = {
   CAPA: ["quality_event.read", "quality_event.manage"],
   MANAGEMENT_REVIEW: ["management_review.read", "management_review.manage"],
   QA_OBJECTIVE:["qa.read","qa.manage"], QA_MEASUREMENT:["qa.read","qa.manage"], RISK_REVIEW:["quality_event.read","quality_event.manage"],
-  INTERNAL_AUDIT:["audit.read","audit.manage"], AUDIT_FINDING:["audit.read","audit.manage"], PT_EVENT:["lab_test.read","lab_test.manage"], VALIDATION_PROJECT:["lab_test.read","lab_test.manage"],
+  INTERNAL_AUDIT:["audit.read","audit.manage"], AUDIT_FINDING:["audit.read","audit.manage"], PT_EVENT:["lab_test.read","lab_test.manage"], VALIDATION_PROJECT:["lab_test.read","lab_test.manage"], EQUIPMENT:["equipment.read","equipment.manage"],
 };
 function hasOrganizationGrant(context: AuthorizationContext, permission: string) {
   return evaluateAuthorization(context, { organizationId: context.organizationId, permission }).allowed;
@@ -41,6 +41,7 @@ export function supervisorWorkLink(item: MyWorkItem): {href:string;label:string}
     case "QA_MEASUREMENT": return {href:myWorkLink(item)!,label:"Open measurement schedule"};
     case "INTERNAL_AUDIT": return {href:myWorkLink(item)!,label:"Open audit"};
     case "AUDIT_FINDING": return {href:myWorkLink(item)!,label:"Open audit finding"};
+    case "EQUIPMENT": return {href:myWorkLink(item)!,label:"Open equipment record"};
     case "VALIDATION_PROJECT": return {href:myWorkLink(item)!,label:"Open validation project"};
     case "PT_EVENT": return {href:myWorkLink(item)!,label:"Open PT event"};
     case "RISK_REVIEW": return {href:myWorkLink(item)!,label:"Open risk register"};

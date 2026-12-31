@@ -124,7 +124,7 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     const tenant=await createTenant(),foreign=await createTenant(),{organizationId,ownerId}=tenant;
     const otherUser=await db.user.create({data:{organizationId,email:"other-work@example.invalid",firstName:"Other",lastName:"Owner"}});
     const context:AuthorizationContext={organizationId,userId:ownerId,userState:"ACTIVE",grants:[
-      "document.review.complete","document.acknowledge","quality_event.read","management_review.read","qa.read","audit.read","lab_test.read",
+      "document.review.complete","document.acknowledge","quality_event.read","management_review.read","qa.read","audit.read","lab_test.read","equipment.read",
     ].map(permission=>({permission,scopeType:"ORGANIZATION",scopeId:null}))};
     const filter:MyWorkFilter={source:"ALL",priority:"ALL",search:"",page:1};
     const now=new Date("2026-12-29T20:00:00Z");

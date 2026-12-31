@@ -1,11 +1,6 @@
-import { evaluateAuthorization,type AuthorizationContext } from "../security/authorization";
-import { db } from "../db";
-export type LaboratoryWorkOwner={id:string;firstName:string;lastName:string};
-export function canAssignLaboratoryWork(context:AuthorizationContext){
-  return ["lab_test.read","lab_test.manage"].every(permission=>evaluateAuthorization(context,{organizationId:context.organizationId,permission}).allowed);
-}
-export async function laboratoryWorkOwners(context:AuthorizationContext):Promise<LaboratoryWorkOwner[]>{
-  if(!canAssignLaboratoryWork(context))return [];
-  return db.user.findMany({where:{organizationId:context.organizationId,status:"ACTIVE"},select:{id:true,firstName:true,lastName:true},
-    orderBy:[{lastName:"asc"},{firstName:"asc"},{id:"asc"}]});
-}
+import type { AuthorizationContext } from "../security/authorization";
+import { canAssignOrganizationWork,organizationWorkOwners,type WorkOwner } from "../workspace/work-owners";
+const permissions=["lab_test.read","lab_test.manage"];
+export type LaboratoryWorkOwner=WorkOwner;
+export function canAssignLaboratoryWork(context:AuthorizationContext){return canAssignOrganizationWork(context,permissions);}
+export function laboratoryWorkOwners(context:AuthorizationContext){return organizationWorkOwners(context,permissions);}

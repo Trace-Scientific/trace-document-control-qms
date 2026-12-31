@@ -1,4 +1,5 @@
 import { currentAuditAssignmentJoin } from "../audits/audit-work-assignment";
+import { equipmentWorkProjection } from "../equipment/assignment";
 import { validationWorkProjection } from "../laboratory/validation-assignment";
 import { currentPtAssignmentJoin } from "../laboratory/pt-work-assignment";
 import { Prisma } from "@prisma/client";
@@ -115,7 +116,12 @@ const projections:Record<ReadinessSource,Projection>={
     UNION ALL
     SELECT e.id,e.id,${noId},e."equipmentNumber",'Required maintenance missing or overdue',e."nextMaintenanceDueAt"::text,true
     FROM "Equipment" e WHERE e."organizationId"=${org}::uuid AND e.status='ACTIVE' AND e."maintenanceRequired" AND (e."nextMaintenanceDueAt" IS NULL OR e."nextMaintenanceDueAt"<${today}::date)
-      AND NOT EXISTS (SELECT 1 FROM "EquipmentComplianceHold" h WHERE h."organizationId"=e."organizationId" AND h."equipmentId"=e.id AND h.kind='MAINTENANCE_OVERDUE' AND h."clearedAt" IS NULL)`,
+      AND NOT EXISTS (SELECT 1 FROM "EquipmentComplianceHold" h WHERE h."organizationId"=e."organizationId" AND h."equipmentId"=e.id AND h.kind='MAINTENANCE_OVERDUE' AND h."clearedAt" IS NULL)
+    UNION ALL SELECT r.id,e.id,${noId},e."equipmentNumber",'Open equipment recall',${noDate},true
+    FROM "EquipmentRecall" r JOIN "Equipment" e ON e."organizationId"=r."organizationId" AND e.id=r."equipmentId"
+    WHERE r."organizationId"=${org}::uuid AND r.status='OPEN'
+    UNION ALL SELECT w.id,w.id,${noId},w."equipmentNumber",'Equipment accountability gap',${noDate},true
+    FROM (${equipmentWorkProjection(org,today)}) w WHERE w."assignmentGap"`,
   INVENTORY_QUALITY:(org)=>Prisma.sql`
     SELECT lot.id,lot.id,${noId},m."materialNumber"||' · '||lot."lotNumber",
       CASE WHEN material_lot_quality_closure_pending(lot."organizationId",lot.id) THEN 'Quarantine · linked signed closure pending' ELSE 'Quarantine awaiting disposition' END,${noDate},true

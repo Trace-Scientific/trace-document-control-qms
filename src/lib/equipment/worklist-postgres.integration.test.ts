@@ -1,5 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { EquipmentAssignmentService } from "./assignment";
+import { listMyWork,listSupervisorWork } from "../workspace/my-work-store";
+import { listInspectionReadiness } from "../reporting/inspection-readiness-store";
+import { collectReviewSnapshot } from "../audits/management-review-snapshots";
+import type { AuthorizationContext } from "../security/authorization";
+import type { MyWorkFilter } from "../workspace/my-work";
+import { PrismaEquipmentStore } from "./equipment-store";
 import { db } from "../db";
 import { PrismaEquipmentComplianceStore } from "./compliance-store";
 import { PrismaEquipmentRecallStore } from "./recall-store";
@@ -32,6 +39,70 @@ describe.skipIf(!enabled)("equipment register in migrated PostgreSQL", () => {
     `;
     return { organizationId: organization.id, actorId: actor.id, equipmentId: item.id };
   }
+
+  it("projects real equipment obligations once and preserves governed ownership through lifecycle and clearance",async()=>{
+    const {organizationId,actorId,equipmentId}=await createTenant(),foreign=await createTenant();
+    const reviewer=await db.user.create({data:{organizationId,email:"equipment-reviewer@example.invalid",firstName:"Synthetic",lastName:"Reviewer"}});
+    const inactive=await db.user.create({data:{organizationId,email:"equipment-inactive@example.invalid",firstName:"Inactive",lastName:"Reviewer",status:"INACTIVE"}});
+    const scope={scopeType:"ORGANIZATION",scopeId:null} as const;
+    const context:AuthorizationContext={organizationId,userId:actorId,userState:"ACTIVE",grants:["equipment.read","equipment.manage"].map(permission=>({...scope,permission}))};
+    const reader={...context,grants:[{...scope,permission:"equipment.read"}]},managerOnly={...context,grants:[{...scope,permission:"equipment.manage"}]};
+    const reporter={...reader,grants:[...reader.grants,{...scope,permission:"report.read"}]};
+    const outsider={...context,organizationId:foreign.organizationId,userId:foreign.actorId};
+    const service=new EquipmentAssignmentService(),recalls=new PrismaEquipmentRecallStore(),compliance=new PrismaEquipmentComplianceStore(),register=new PrismaEquipmentOperationsStore();
+    const now=new Date("2026-12-30T20:00:00Z"),filter:MyWorkFilter={source:"EQUIPMENT",priority:"ALL",search:"",page:1};
+    await db.$executeRaw`UPDATE "Equipment" SET "calibrationRequired"=true,"calibrationIntervalDays"=30,"nextCalibrationDueAt"='2000-01-01',
+      "maintenanceRequired"=true,"maintenanceIntervalDays"=30,"nextMaintenanceDueAt"='2099-01-01' WHERE id=${equipmentId}::uuid`;
+    const [hold]=await db.$queryRaw<{id:string}[]>`INSERT INTO "EquipmentComplianceHold"("organizationId","equipmentId",kind,"dueAt")
+      VALUES (${organizationId}::uuid,${equipmentId}::uuid,'CALIBRATION_OVERDUE','2000-01-01') RETURNING id`;
+    const target={organizationId,equipmentId,actorUserId:actorId};
+    const recall=await recalls.open({...target,reason:"Private recall reason",scopeSummary:"Private recall scope"});
+    expect(await service.detail(reader,equipmentId)).toMatchObject({eligible:true,history:[],owners:[]});
+    expect((await service.detail(context,equipmentId))?.owners.map(u=>u.id).sort()).toEqual([actorId,reviewer.id].sort());
+    expect(await service.detail(outsider,equipmentId)).toBeNull();
+    expect((await listMyWork(reader,filter,now)).total).toBe(0);
+    expect((await listSupervisorWork(context,filter,now)).items).toMatchObject([{id:equipmentId,priority:"OVERDUE",dueOn:"2000-01-01",stage:expect.stringContaining("Assignment required")}]);
+    const readiness=(await listInspectionReadiness(reporter,"EQUIPMENT")).sections[0];
+    expect(readiness).toMatchObject({total:3,overdue:1,byIssue:expect.arrayContaining([{issue:"Equipment accountability gap",count:1},{issue:"Open equipment recall",count:1}])});
+    expect((await collectReviewSnapshot(db,reader,"EQUIPMENT")).metrics).toMatchObject({"Equipment with accountability gaps":1,"Equipment with open recalls":1});
+    const initial={ownerUserId:actorId,expectedVersion:0,reason:"Private assignment reason"};
+    await expect(service.revise(reader,equipmentId,initial)).rejects.toThrow("Access denied");
+    await expect(service.revise(managerOnly,equipmentId,initial)).rejects.toThrow("Access denied");
+    await expect(service.revise(outsider,equipmentId,{...initial,ownerUserId:foreign.actorId})).rejects.toThrow("unavailable");
+    await expect(service.revise(context,equipmentId,{...initial,ownerUserId:foreign.actorId})).rejects.toThrow("active user");
+    await expect(service.revise(context,equipmentId,{...initial,ownerUserId:inactive.id})).rejects.toThrow("active user");
+    await service.revise(context,equipmentId,initial);
+    expect((await listMyWork(reader,filter,now)).items).toMatchObject([{id:equipmentId,priority:"OVERDUE",stage:expect.stringContaining("Open recall")}]);
+    expect(JSON.stringify(await listSupervisorWork(context,filter,now))).not.toMatch(/Private recall reason|Private recall scope|Private assignment reason/);
+    expect((await register.workspace(organizationId))[0]).toMatchObject({usable:false,activeHoldCount:1,openRecallCount:1});
+    const change={ownerUserId:reviewer.id,expectedVersion:1,reason:"Reassign"};
+    const results=await Promise.allSettled([service.revise(context,equipmentId,change),service.revise(context,equipmentId,change)]);
+    expect(results.filter(r=>r.status==="fulfilled")).toHaveLength(1);expect(results.filter(r=>r.status==="rejected")).toHaveLength(1);
+    expect((await listMyWork(reader,filter,now)).total).toBe(0);
+    const assigned={...reader,userId:reviewer.id};
+    expect((await listMyWork(assigned,filter,now)).items).toMatchObject([{id:equipmentId,priority:"OVERDUE"}]);
+    await expect(db.$executeRaw`UPDATE "EquipmentAssignment" SET reason='Overwrite' WHERE "equipmentId"=${equipmentId}::uuid`).rejects.toThrow();
+    await expect(db.$executeRaw`DELETE FROM "EquipmentAssignment" WHERE "equipmentId"=${equipmentId}::uuid`).rejects.toThrow();
+    await expect(db.$executeRaw`INSERT INTO "EquipmentAssignment" ("organizationId","equipmentId",version,"ownerUserId","actorUserId",reason)
+      VALUES (${organizationId}::uuid,${equipmentId}::uuid,4,${actorId}::uuid,${actorId}::uuid,'Skip version')`).rejects.toThrow();
+    await expect(recalls.close({...target,recallId:recall.id,reason:"Cannot close"})).rejects.toThrow("compliance holds remain active");
+    await expect(compliance.clearHold({...target,holdId:hold.id,reason:"Cannot clear"})).rejects.toThrow("evidence");
+    await db.user.update({where:{id:reviewer.id},data:{status:"INACTIVE"}});
+    expect((await listMyWork(assigned,filter,now)).total).toBe(0);
+    expect((await listSupervisorWork(context,filter,now)).items[0].stage).toContain("Owner unavailable");
+    await db.$executeRaw`UPDATE "Equipment" SET "nextCalibrationDueAt"='2099-02-01' WHERE id=${equipmentId}::uuid`;
+    await compliance.clearHold({...target,holdId:hold.id,reason:"Verified synthetic hold clearance"});
+    expect((await listSupervisorWork(context,filter,now)).items).toMatchObject([{id:equipmentId,dueOn:"2099-01-01",priority:"ATTENTION",stage:expect.stringContaining("Open recall")}]);
+    await new PrismaEquipmentStore().transition({...target,status:"RETIRED",reason:"Retire instrument; preserve recall"});
+    await service.revise(context,equipmentId,{ownerUserId:actorId,expectedVersion:2,reason:"Resolve outstanding retired recall"});
+    expect((await listMyWork(reader,filter,now)).items).toMatchObject([{id:equipmentId,priority:"ATTENTION",dueOn:null,stage:"Open recall"}]);
+    await recalls.close({...target,recallId:recall.id,reason:"Verified recall close"});
+    expect((await listSupervisorWork(context,filter,now)).total).toBe(0);
+    expect((await listInspectionReadiness(reporter,"EQUIPMENT")).sections[0].total).toBe(0);
+    expect(await service.detail(context,equipmentId)).toMatchObject({eligible:false,owners:[],history:[{version:3,ownerUserId:actorId},{version:2,ownerUserId:reviewer.id},{version:1,ownerUserId:actorId}]});
+    await expect(service.revise(context,equipmentId,{...change,expectedVersion:3})).rejects.toThrow("no remaining assignable work");
+    expect(await db.auditEvent.count({where:{organizationId,action:"EQUIPMENT_ASSIGNMENT_REVISED"}})).toBe(3);
+  },60000);
 
   it("counts only open recalls and active holds on the tenant's equipment", async () => {
     const { organizationId, actorId, equipmentId } = await createTenant();
