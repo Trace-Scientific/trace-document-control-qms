@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { getStatementPeriodDates, statementPeriodOptions, type StatementPeriod } from "@/lib/billing/client-statement-period";
 import { billingStatementPageCount,recoverStatementPage } from "./client-billing-format";
 import { BillingReconciliationPanel } from "./billing-reconciliation-panel";
+import type { SettlementOpener } from "./client-settlement-detail";
 import type { getClientBillingStatement } from "@/lib/billing/client-statement";
 
 type StatementResult = Awaited<ReturnType<typeof getClientBillingStatement>>;
@@ -34,10 +35,10 @@ export type StatementPeriodScope = Pick<StatementRequest, "start" | "end" | "cur
 type StatementHistoryOpener = (scope: StatementPeriodScope, origin: HTMLButtonElement) => void;
 type InvoiceOpener = (invoiceId: string, invoiceNumber: string, origin: HTMLButtonElement) => void;
 type StatementPanelProps =
-  | { currencies: readonly string[]; onOpenInvoice: InvoiceOpener; onOpenPeriodInvoices?: StatementHistoryOpener; customerAccountId?: never; ledgerRevision?: never }
-  | { customerAccountId: string; currencies?: never; onOpenInvoice?: InvoiceOpener; onOpenPeriodInvoices?: never; ledgerRevision?: number };
+  | { currencies: readonly string[]; onOpenInvoice: InvoiceOpener; onOpenPeriodInvoices?: StatementHistoryOpener; onOpenSettlement?: SettlementOpener; customerAccountId?: never; ledgerRevision?: never }
+  | { customerAccountId: string; currencies?: never; onOpenInvoice?: InvoiceOpener; onOpenPeriodInvoices?: never; onOpenSettlement?: never; ledgerRevision?: number };
 
-export function ClientStatementPanel({ currencies, onOpenInvoice, onOpenPeriodInvoices, customerAccountId, ledgerRevision = 0 }: StatementPanelProps) {
+export function ClientStatementPanel({ currencies, onOpenInvoice, onOpenPeriodInvoices, onOpenSettlement, customerAccountId, ledgerRevision = 0 }: StatementPanelProps) {
   const platformEndpoint = customerAccountId
     ? "/api/platform/customers/" + encodeURIComponent(customerAccountId) + "/billing-statement" : "";
   const [platformCurrencies, setPlatformCurrencies] = useState<string[]>([]);
@@ -206,7 +207,12 @@ export function ClientStatementPanel({ currencies, onOpenInvoice, onOpenPeriodIn
                     onClick={event => onOpenInvoice(transaction.invoiceId, transaction.invoiceNumber, event.currentTarget)}>{transaction.invoiceNumber}</button>
                   : <a href={platformDocument + "?format=print"} aria-label={`Print invoice ${transaction.invoiceNumber}`}>{transaction.invoiceNumber}</a>}
               </th>
-              <td>{transactionLabels[transaction.kind] ?? transaction.kind}</td><td>{transaction.currency}</td>
+              <td>{onOpenSettlement && kind && documentId
+                ? <button type="button" className="billing-inline-action"
+                  aria-label={`Open ${transactionLabels[transaction.kind].toLowerCase()} ${documentId} for invoice ${transaction.invoiceNumber}`}
+                  onClick={event => onOpenSettlement({ kind, id: documentId, invoiceId: transaction.invoiceId,
+                    invoiceNumber: transaction.invoiceNumber }, event.currentTarget)}>{transactionLabels[transaction.kind]}</button>
+                : transactionLabels[transaction.kind] ?? transaction.kind}</td><td>{transaction.currency}</td>
               <td>{decimal(transaction.amountCents)}</td><td>{decimal(transaction.runningBalanceCents)}</td>
               <td>{documentId ? <details>
                 <summary aria-label={`${documentLabel} downloads for invoice ${transaction.invoiceNumber}`}>{documentLabel}</summary>

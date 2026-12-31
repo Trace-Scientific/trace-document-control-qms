@@ -67,6 +67,7 @@ import { GET as readHelpBaseline, POST as changeHelpBaseline } from "@/app/api/p
 import { GET as clientHistory } from "@/app/api/billing/history/route";
 import { GET as exportBillingHistory } from "@/app/api/billing/history/export/route";
 import { GET as clientInvoice } from "@/app/api/billing/invoices/[invoiceId]/route";
+import { GET as clientSettlement } from "@/app/api/billing/transactions/[kind]/[id]/route";
 import { GET as clientSeatAmendments } from "@/app/api/billing/subscription/amendments/route";
 import { POST as archiveFile } from "@/app/api/files/[id]/route";
 import { lockOrganizationRetention } from "@/lib/retention/record-projection";
@@ -4409,6 +4410,29 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       invoiceId: usd.id, amountCents: 11000, method: "ACH", receivedAt, reference: "payment-1", reason,
     });
     const credit = await service.recordInvoiceCredit(reviewer, { invoiceId: usd.id, amountCents: 4000, reference: "credit-1", reason });
+    const settlementDetail = (kind: string, id: string, actor?: string) =>
+      clientSettlement(req(`/api/billing/transactions/${kind}/${id}`, actor), { params: Promise.resolve({ kind, id }) });
+    const recordedPayment = await settlementDetail("receipt", payment.id, customerAccountId);
+    expect(recordedPayment.headers.get("cache-control")).toBe("private, no-store");
+    const paymentDetail = await data(recordedPayment, 200);
+    expect(paymentDetail).toMatchObject({ kind: "receipt", id: payment.id, invoiceId: usd.id,
+      invoiceNumber: usd.invoiceNumber, currency: "USD", amountCents: "11000", netAmountCents: "11000",
+      transactionAt: receivedAt.toISOString(), recordedAt: expect.any(String), method: "ACH", reversedAt: null });
+    expect(JSON.stringify(paymentDetail)).not.toContain("payment-1");
+    expect(JSON.stringify(paymentDetail)).not.toContain(reason);
+    expect(await data(await settlementDetail("credit", credit.id, customerAccountId), 200)).toMatchObject({
+      kind: "credit", id: credit.id, invoiceId: usd.id, amountCents: "4000", netAmountCents: "4000", method: null, reversedAt: null });
+    for (const [kind, id] of [["receipt", payment.id], ["credit", credit.id]]) {
+      expect((await settlementDetail(kind, id)).status).toBe(401);
+      const foreign = await settlementDetail(kind, id, other.customerAccountId);
+      expect(foreign.status).toBe(404);
+      expect(await foreign.json()).toEqual({ error: "Transaction not found" });
+    }
+    expect((await settlementDetail("receipt", credit.id, customerAccountId)).status).toBe(404);
+    expect((await settlementDetail("credit", payment.id, customerAccountId)).status).toBe(404);
+    expect((await settlementDetail("receipt", randomUUID(), customerAccountId)).status).toBe(404);
+    expect((await settlementDetail("invoice", usd.id, customerAccountId)).status).toBe(400);
+    expect((await settlementDetail("receipt", "invalid", customerAccountId)).status).toBe(400);
     const creditDocument = (actor?: string, format = "csv", id = credit.id) =>
       download(req(`/download?kind=credit&id=${id}&format=${format}`, actor));
     const appliedMemo = await creditDocument(customerAccountId);
@@ -4758,6 +4782,10 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect((await activityDocument(otherInvoice.id, "credit", credit.id)).status).toBe(404);
     expect((await activityDocument(usd.id, "receipt", credit.id)).status).toBe(404);
     expect((await activityDocument(usd.id, "invoice", credit.id)).status).toBe(422);
+    expect(await data(await settlementDetail("receipt", payment.id, customerAccountId), 200)).toMatchObject({
+      id: payment.id, amountCents: "11000", netAmountCents: "0", reversedAt: expect.any(String) });
+    expect(await data(await settlementDetail("credit", credit.id, customerAccountId), 200)).toMatchObject({
+      id: credit.id, amountCents: "4000", netAmountCents: "0", reversedAt: expect.any(String) });
     const platformReceipt = await activityDocument(usd.id, "receipt", payment.id, "pdf");
     expect(platformReceipt.status).toBe(200);
     const receiptDigest = createHash("sha256").update(new Uint8Array(await platformReceipt.arrayBuffer())).digest("hex");

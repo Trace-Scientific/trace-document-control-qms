@@ -1190,3 +1190,32 @@ autopay, production QuickBooks sync, real notification or migration is added.
   production QuickBooks synchronization, or final release audit authorized.
 - Development-completion estimate and open work: see
   [QMS development progress](development-progress.md).
+
+### Batch 70 — Exact customer payment and credit review
+
+- Customer financial history now opens the exact payment receipt or credit
+  memo, rather than requiring the customer to reinterpret an invoice's full
+  activity register. Statement payment/credit and reversal rows open the same
+  original transaction record, not the statement event or invoice identifier.
+- The customer-only read route validates the kind and UUID, requires persisted
+  organization-wide billing.read, derives the account from authenticated
+  scope, and returns private/no-store data. Foreign/missing/wrong-kind records
+  are indistinguishable. No provider references, private reasons or reviewer
+  identities are exposed.
+- The exact current ledger view distinguishes original and net applied amounts,
+  recorded/received/applied UTC timestamps, payment method and reversal state.
+  It explicitly does not establish bank or provider settlement. Existing
+  invoice navigation remains available; returning restores the list's applied
+  filters, page and trigger focus without reloading its state.
+- Reused one exact, tenant-scoped settlement projection for the view and
+  current customer/platform documents. Receipt copies now identify the exact
+  payment and show status and net applied amount (matching credit memo
+  semantics); legacy receipt fields and audit-digested CSV/print/PDF download
+  routes remain. No new financial writes or migrations.
+- Added route-access and rendering tests and expanded the existing guarded
+  migrated PostgreSQL commercial billing integration to exercise initial and
+  reversed records, exact identifiers, wrong kinds, missing records, and
+  cross-tenant denial. Local test run: 2,608 passed, 200 guarded tests skipped;
+  TypeScript and targeted ESLint passed. Exact-head migrated DB and browser
+  acceptance pending. No live payments, actual autopay, production QuickBooks,
+  real notifications, deployment, merge, or final release audit was enabled.

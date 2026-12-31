@@ -8,6 +8,7 @@ import type { BillingSettlementTotals, ClientInvoiceHistoryTotals } from "@/lib/
 import { formatReceivablesAmount } from "@/lib/platform/receivables-aging";
 import { BillingSettlementTotalsTable } from "./billing-settlement-totals-table";
 import { ClientInvoiceDetail } from "./client-invoice-detail";
+import { ClientSettlementDetail, type SettlementTarget } from "./client-settlement-detail";
 import { ClientBillingRequestsPanel } from "./client-billing-requests";
 import { billingHistoryPageCount, date, invoiceStatuses, money, upcomingInvoiceDates } from "./client-billing-format";
 import {ClientBillingContacts} from "./client-billing-contacts";
@@ -107,6 +108,9 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
  const [selectedInvoice, setSelectedInvoice] = useState<{ id: string; number?: string; contract?:ContractHistoryTarget } | null>(
    initialInvoice ? { id: initialInvoice } : null,
  );
+ const [selectedSettlement, setSelectedSettlement] = useState<SettlementTarget | null>(null);
+ const settlementOrigin = useRef<HTMLButtonElement | null>(null);
+ const settlementReturnFocus = useRef<HTMLButtonElement | null>(null);
  const invoiceOrigin = useRef<HTMLButtonElement | null>(null);
  const invoiceReturnFocus = useRef<HTMLButtonElement | null>(null);
  const [activityOrigin, setActivityOrigin] = useState<ActivityOrigin | null>(null);
@@ -178,6 +182,23 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
      invoiceReturnFocus.current = null;
    }
  }, [selectedInvoice]);
+ useEffect(() => {
+   if (!selectedSettlement && settlementReturnFocus.current) {
+     const trigger = settlementReturnFocus.current;
+     settlementReturnFocus.current = null;
+     if (trigger.isConnected) trigger.focus();
+     else if (section === "history") historyHeading.current?.focus();
+   }
+ }, [selectedSettlement, section]);
+ function openSettlement(target: SettlementTarget, source: HTMLButtonElement) {
+   settlementOrigin.current = source;
+   setSelectedSettlement(target);
+ }
+ function closeSettlement() {
+   settlementReturnFocus.current = settlementOrigin.current;
+   settlementOrigin.current = null;
+   setSelectedSettlement(null);
+ }
  async function exportHistory(scope: "details" | "totals") {
    if (exportingHistory) return;
    setExportingHistory(scope);
@@ -397,6 +418,8 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
        aria-current={section === value ? "page" : undefined} aria-controls={`billing-panel-${value}`}
        onClick={() => {
          setSelectedInvoice(null);
+         setSelectedSettlement(null);
+         settlementOrigin.current = null;
          invoiceOrigin.current = null;
          if (value !== "history") {
            setActivityOrigin(null);
@@ -414,6 +437,9 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
        </a>
      </div>
    </details>}
+   {canRead && selectedSettlement && <ClientSettlementDetail key={selectedSettlement.kind + ":" + selectedSettlement.id}
+     target={selectedSettlement} returnLabel={section === "statements" ? "Back to statement" : "Back to financial history"}
+     onReturn={closeSettlement} />}
    {canRead && selectedInvoice && <ClientInvoiceDetail key={selectedInvoice.id}
      invoiceId={selectedInvoice.id} invoiceNumber={selectedInvoice.number} canReviewPayments={canManagePayment}
      returnLabel={section === "statements" ? "Back to statement" : section === "requests" ? "Back to billing requests" : section==="subscription"?"Back to subscription schedule":"Back to financial history"}
@@ -502,7 +528,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
         </div>
       </details>}
      </div>
-     <div id="billing-panel-history" hidden={section !== "history" || selectedInvoice !== null}>
+     <div id="billing-panel-history" hidden={section !== "history" || selectedInvoice !== null || selectedSettlement !== null}>
        {historyOpened && <>
         <h2 ref={historyHeading} tabIndex={-1}>Financial history</h2>
         {collectionOrigin && <button type="button" onClick={backToCollectionSource}>
@@ -693,6 +719,11 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
                       : "Recorded"}</td>
                   {isInvoiceHistory && <td>{money(row.remainingCents, row.currency)}</td>}
                   <td>
+                    {!isInvoiceHistory && row.invoiceId && <button type="button" className="billing-inline-action"
+                      aria-label={`Open ${documentLabel.toLowerCase()} ${row.id} for invoice ${row.invoiceNumber}`}
+                      onClick={event => openSettlement({ kind: isPaymentHistory ? "receipt" : "credit",
+                        id: row.id, invoiceId: row.invoiceId ?? "", invoiceNumber: row.invoiceNumber }, event.currentTarget)}>
+                      View {isPaymentHistory ? "receipt" : "credit memo"}</button>}
                     <details>
                       <summary aria-label={`${documentLabel} downloads for invoice ${row.invoiceNumber}`}>
                         Downloads
@@ -712,9 +743,9 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
         </nav>}
        </>}
      </div>
-     <div id="billing-panel-statements" hidden={section !== "statements" || selectedInvoice !== null}>
+     <div id="billing-panel-statements" hidden={section !== "statements" || selectedInvoice !== null || selectedSettlement !== null}>
        {opened.includes("statements") && <ClientStatementPanel currencies={historyCurrencies} onOpenInvoice={openInvoice}
-         onOpenPeriodInvoices={openStatementPeriodInvoices} />}
+         onOpenPeriodInvoices={openStatementPeriodInvoices} onOpenSettlement={openSettlement} />}
      </div>
      <div id="billing-panel-subscription" hidden={section !== "subscription" || selectedInvoice!==null}>
        {opened.includes("subscription") && <ClientSubscriptionPanel onOpenContractInvoices={openContractInvoices} onOpenInvoice={openSubscriptionInvoice}/>}
