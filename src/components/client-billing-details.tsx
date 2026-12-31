@@ -2,6 +2,7 @@
 import {useEffect,useState} from "react";
 import type { getClientPaymentAvailability } from "@/lib/billing/client-payment";
 import { formatReceivablesAmount } from "@/lib/platform/receivables-aging";
+import { ClientContractHistory,type ContractHistoryTarget } from "./client-contract-history";
 import { billingSupportLink } from "./client-billing-format";
 import type { EffectiveCustomerModule } from "@/lib/platform/customer-module-entitlements";
 import {capacityWarning,renewalWarning} from "@/lib/billing/capacity-warning";
@@ -36,7 +37,7 @@ function price(cents: number, currency: string) {
   return new Intl.NumberFormat(undefined, { style: "currency", currency }).format(cents / 100);
 }
 
-export function ClientSubscriptionPanel() {
+export function ClientSubscriptionPanel({onOpenContractInvoices}:{onOpenContractInvoices?:(contract:ContractHistoryTarget,trigger:HTMLButtonElement)=>void}={}) {
   const { data, error, refresh } = useBillingData<SubscriptionView>("/api/billing/subscription");
   if (!data) return <section>
     <h2>Subscription and capacity</h2>
@@ -186,6 +187,7 @@ export function ClientSubscriptionPanel() {
         </div>}
       </div>
     </details>
+    <ClientContractHistory onOpenInvoices={onOpenContractInvoices}/>
     <ClientSeatAmendmentHistory total={amendmentSummary.total} pending={amendmentSummary.pending} />
   </section>;
 }

@@ -69,6 +69,7 @@ import { GET as exportBillingHistory } from "@/app/api/billing/history/export/ro
 import { GET as clientInvoice } from "@/app/api/billing/invoices/[invoiceId]/route";
 import { GET as clientSeatAmendments } from "@/app/api/billing/subscription/amendments/route";
 import { readRecordRegister, exportRecordRegister, recordRegisterPage, recordRegisterExportInput } from "@/lib/records/register";
+import { GET as clientContracts } from "@/app/api/billing/subscription/contracts/route";
 import { GET as clientSubscription } from "@/app/api/billing/subscription/route";
 import { POST as activate } from "@/app/api/platform/subscriptions/[subscriptionId]/seat-amendments/activate/route";
 import { POST as cancel } from "@/app/api/platform/subscriptions/[subscriptionId]/seat-amendments/cancel/route";
@@ -1039,6 +1040,50 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     ]));
     expect(events).toHaveLength(2);
   });
+
+  it("lists only historically contracted customer subscriptions, with complete counts and audited exact export scope",async()=>{
+    const mine=await customer(),other=await customer(),{customerAccountId,subscriptionId,planVersionId}=mine;
+    const actor=labActors.get(customerAccountId)!;
+    const create=async(status:string,start:number,end:number)=>{
+      const id=randomUUID();
+      await db.$executeRaw`INSERT INTO "Subscription" ("id","customerAccountId","planVersionId","status","startsAt","endsAt",
+        "contractCurrency","contractBaseAmountCents","contractIncludedFullUsers","contractIncludedSites","contractTermsNote")
+        VALUES (${id}::uuid,${customerAccountId}::uuid,${planVersionId}::uuid,${status}::"SubscriptionStatus",
+          ${month(start)},${month(end)},'USD',42000,12,2,'Private internal contract note')`;
+      return id;
+    };
+    const expired=await create("EXPIRED",-5,-4),cancelled=await create("ACTIVE",-7,-6),pending=await create("PENDING",6,7),neverActivated=await create("PENDING",7,8);
+    await service.transitionSubscription(reviewer,{subscriptionId:cancelled,toStatus:"CANCELLED",expectedLockVersion:0,reason:"Private activated cancellation reason"});
+    await service.transitionSubscription(reviewer,{subscriptionId:neverActivated,toStatus:"CANCELLED",expectedLockVersion:0,reason:"Private unactivated cancellation reason"});
+    const oldIds:string[]=[];
+    for(let n=0;n<25;n++)oldIds.push(await create("EXPIRED",-10-n,-9-n));
+    const endpoint="/api/billing/subscription/contracts";
+    const list=async(query="",account=customerAccountId)=>data<{rows:Record<string,unknown>[];total:number;page:number;pageSize:number;hasMore:boolean;observedAt:string}>(await clientContracts(req(endpoint+query,account)),200);
+    const first=await list(),second=await list("?page=2");
+    expect(first).toMatchObject({total:28,page:1,pageSize:25,hasMore:true});expect(second).toMatchObject({total:28,page:2,pageSize:25,hasMore:false});
+    const rows=[...first.rows,...second.rows];expect(rows).toHaveLength(28);
+    expect(new Set(rows.map(row=>row.id))).toEqual(new Set([subscriptionId,expired,cancelled,...oldIds]));
+    expect(rows.find(row=>row.id===subscriptionId)).toMatchObject({status:"ACTIVE",termState:"CURRENT",baseAmountCents:50000,includedFullUsers:10,planVersion:1,activatedAt:null});
+    expect(rows.find(row=>row.id===cancelled)).toMatchObject({status:"CANCELLED",termState:"ENDED",baseAmountCents:42000,includedFullUsers:12,includedSites:2});
+    expect(JSON.stringify(rows)).not.toMatch(/Private internal|Private activated|Private unactivated|contractTermsNote|actorIdentityId|commercialProposalId/);
+    expect(rows.map(row=>row.id)).not.toContain(pending);expect(rows.map(row=>row.id)).not.toContain(neverActivated);
+    expect(await list("?status=CANCELLED")).toMatchObject({total:1,rows:[{id:cancelled}]});
+    const day=month(-5).toISOString().slice(0,10);
+    expect(await list("?status=EXPIRED&start="+day+"&end="+day)).toMatchObject({total:1,rows:[{id:expired}]});
+    expect(await list("",other.customerAccountId)).toMatchObject({total:1,rows:[{id:other.subscriptionId}]});
+    expect((await clientContracts(req(endpoint))).status).toBe(401);
+    for(const q of ["?customerAccountId="+other.customerAccountId,"?status=PENDING","?status=ACTIVE&status=ALL","?format=csv&page=1"])
+      expect((await clientContracts(req(endpoint+q,customerAccountId))).status).toBe(400);
+    const exportResponse=await clientContracts(req(endpoint+"?status=CANCELLED&format=csv",customerAccountId));
+    expect(exportResponse.status).toBe(200);expect(exportResponse.headers.get("cache-control")).toBe("private, no-store");
+    const csv=await exportResponse.text();expect(csv.trimEnd().split("\r\n")).toHaveLength(2);expect(csv).toContain(cancelled);expect(csv).not.toContain(neverActivated);
+    const receipts=await db.$queryRaw<{metadata:Record<string,unknown>}[]>`SELECT metadata FROM "AuditEvent" WHERE "organizationId"=${actor.organizationId}::uuid
+      AND action='BILLING_DOCUMENT_EXPORTED' AND metadata->>'kind'='subscription-contract-history'`;
+    expect(receipts).toMatchObject([{metadata:{status:"CANCELLED",rowCount:1,sha256:createHash("sha256").update(csv).digest("hex"),observedAt:expect.any(String)}}]);
+    await db.$executeRaw`DELETE FROM "UserRole" WHERE "organizationId"=${actor.organizationId}::uuid AND "userId"=${actor.userId}::uuid`;
+    expect((await clientContracts(req(endpoint,customerAccountId))).status).toBe(403);
+    expect((await clientContracts(req(endpoint+"?format=csv",customerAccountId))).status).toBe(403);
+  },30000);
 
   it("uses the same effective module decisions in customer billing and tenant access checks", async () => {
     const mine = await customer();
@@ -4307,6 +4352,23 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     for (const kind of ["INVOICES", "PAYMENTS", "CREDITS"]) {
       expect(await invoiceActivity(kind, usd.invoiceNumber, other.customerAccountId)).toEqual([]);
     }
+    // Exact contract scope applies to invoice pages, transaction rows, totals and exports.
+    for(const [kind,expected] of [["INVOICES",usd.id],["PAYMENTS",payment.id],["CREDITS",credit.id]] as const){
+      const query="kind="+kind+"&subscriptionId="+subscriptionId;
+      expect(await historyRows(query)).toMatchObject([{id:expected}]);
+      expect(await historyRows(query,other.customerAccountId)).toEqual([]);
+      expect(await historyRows(query+"&invoiceId="+eur)).toEqual([]);
+      const details=await exportBillingHistory(req("/history/export?"+query,customerAccountId));
+      expect(details.status).toBe(200);expect((await details.text()).trimEnd().split("\r\n")).toHaveLength(2);
+      const totals=await exportBillingHistory(req("/history/export?"+query+"&format=totals-csv",customerAccountId));
+      expect(totals.status).toBe(200);const totalsCsv=await totals.text();
+      expect(totalsCsv.trimEnd().split("\r\n")).toHaveLength(2);expect(totalsCsv).toContain('"USD"');expect(totalsCsv).not.toContain('"EUR"');
+    }
+    expect(await historyRows("kind=INVOICES&subscriptionId="+historicSub)).toMatchObject([{id:eur}]);
+    expect(await historyRows("kind=PAYMENTS&subscriptionId="+historicSub)).toEqual([]);
+    expect(await historyRows("kind=INVOICES&subscriptionId="+other.subscriptionId)).toEqual([]);
+    expect((await clientHistory(req("/history?subscriptionId=invalid",customerAccountId))).status).toBe(400);
+    expect((await clientHistory(req("/history?subscriptionId="+subscriptionId+"&subscriptionId="+historicSub,customerAccountId))).status).toBe(400);
     await service.reverseInvoicePayment(reviewer, { paymentId: payment.id, reason });
     await service.reverseInvoiceCredit(reviewer, { creditId: credit.id, reason });
     expect(await historyRows(`kind=PAYMENTS&status=REVERSED&start=${receivedDay}&end=${receivedDay}`))
@@ -4595,7 +4657,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       { kind: "statement", format: "print", currency: "EUR", start: receivedDay, end: followingDay, scope: "page", page: 1, transactionCount: 0 },
       { kind: "statement", format: "pdf", currency: "EUR", start: receivedDay, end: followingDay, scope: "page", page: 1, transactionCount: 0 },
     ]));
-  });
+  }, 30000); // Multiple ledger reads, direct downloads and export receipts.
 });
 
 // The sandbox persistence suite uses the same guarded disposable PostgreSQL service.

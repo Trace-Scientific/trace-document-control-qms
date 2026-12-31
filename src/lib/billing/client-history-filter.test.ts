@@ -28,6 +28,12 @@ describe("customer history filters",()=>{
    expect(historyExportInput.parse(filters)).toEqual(filters);
    expect(historyInput.safeParse({ ...filters, invoiceId: "invalid" }).success).toBe(false);
  });
+ it.each(["INVOICES","PAYMENTS","CREDITS"])("preserves an exact contract scope for %s pages and both exports",kind=>{
+   const scope={kind,subscriptionId:"b11d8713-5f75-4d98-a510-01b0d0547974",currency:"USD"};
+   expect(historyInput.parse({...scope,page:2})).toEqual({...scope,page:2});
+   expect(historyExportInput.parse(scope)).toEqual(scope);
+   expect(historyInput.safeParse({...scope,subscriptionId:"invalid"}).success).toBe(false);
+ });
  it("uses the same due-date range for history and CSV", () => {
    const filters = { kind: "INVOICES", status: "OUTSTANDING", dueStart: "2026-12-31", dueEnd: "2027-01-01" };
    expect(historyInput.parse(filters)).toEqual({ ...filters, page: 1 });

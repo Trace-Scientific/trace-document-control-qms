@@ -1012,3 +1012,41 @@ autopay, production QuickBooks sync, real notification or migration is added.
   Live payment, actual autopay, production QuickBooks synchronization, real
   notification delivery, merging, deployment and final release audit remain
   deferred.
+
+### Batch 64 — Customer subscription contract history and exact financial activity
+
+- **Subscription → Subscription contract history** lists the account's
+  historically contracted subscriptions with exact matching counts, recorded
+  status and UTC start-date filters, stable 25-row pages, refresh and recovery
+  from an empty page. Active/suspended/expired contracts are included; cancelled
+  contracts require recorded active/suspended lifecycle evidence or a previously
+  issued invoice. Pending records and cancelled unactivated proposals are
+  excluded. Existing contiguous successor previews are unchanged.
+- The current contract, recorded renewal preview and historical register share
+  the same recorded terms projection, including the legacy plan-version
+  fallback, capacity allowances and included modules. History distinguishes
+  recorded status from the actual term window at observation. Activation date
+  is shown only when a lifecycle event was recorded. The register describes
+  last recorded terms (including activated amendments), not reconstructed
+  historical prices, historical entitlements, current access or invoice totals.
+- **View financial history for this contract** opens existing invoice history
+  scoped to the exact subscription ID, not an inferred date range. Payments,
+  credits, invoice-detail links, date/currency filters, totals and both CSV
+  exports retain that scope; **Clear contract filter** removes only the contract
+  restriction. **Back to contract history** returns to the original view.
+  Unissued invoice drafts remain invisible. Foreign subscription IDs yield
+  no matching financial records.
+- The contract register and full filtered CSV require current persisted
+  organization-wide billing.read on the active linked customer account.
+  No approval reasons, actor identities, proposal contents or internal terms
+  notes are returned. CSV exports use the existing formula-safe formatter and
+  record actor, filter/date range, observation time, row count and SHA-256.
+  Over-limit exports require narrower dates and create no completed receipt.
+- Tests address pagination, activation visibility, cancelled unactivated
+  records, tenant and persisted-grant isolation, strict filters, CSV scope
+  and digest, exact financial history and balance totals. No database migration
+  or changes to payment, ledger, subscription lifecycle or entitlement writes
+  are introduced. Disposable PostgreSQL CI and real-browser acceptance
+  remain required. No live payments, actual autopay, production QuickBooks
+  synchronization, real notification delivery, merging, deployment or final
+  release audit.

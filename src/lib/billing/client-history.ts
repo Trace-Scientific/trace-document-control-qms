@@ -8,6 +8,7 @@ import { utcDate, utcDateFilter } from "./utc-date-filter";
 
 export const historyExportInput = z.object({
  invoiceId: z.string().uuid().optional(),
+ subscriptionId: z.string().uuid().optional(),
  kind: z.enum(["INVOICES", "PAYMENTS", "CREDITS"]).default("INVOICES"),
  number: z.string().regex(/^[0-9]{1,19}$/).optional(),
  status: z.enum(["OPEN", "PARTIAL", "PAID", "CREDITED", "SETTLED", "NO_BALANCE", "VOIDED", "OVERDUE", "OUTSTANDING", "RECORDED", "REVERSED"]).optional(),
@@ -78,15 +79,16 @@ export async function getClientBillingHistory(request: NextRequest, input: z.inf
  });
 }
 
-type SettlementHistoryQuery = Pick<z.infer<typeof historyInput>, "invoiceId" | "number" | "currency" | "status" | "start" | "end" | "page"> &
+type SettlementHistoryQuery = Pick<z.infer<typeof historyInput>, "invoiceId" | "subscriptionId" | "number" | "currency" | "status" | "start" | "end" | "page"> &
  { kind: "PAYMENTS" | "CREDITS" };
 
 export type BillingSettlementHistoryRow = ClientSettlementHistoryRow & { reference?: string };
 
-function billingInvoiceHistoryFilter(customerAccountId: string, v: Pick<SettlementHistoryQuery, "invoiceId" | "number" | "currency">) {
+function billingInvoiceHistoryFilter(customerAccountId: string, v: Pick<SettlementHistoryQuery, "invoiceId" | "subscriptionId" | "number" | "currency">) {
  return Prisma.sql`
    i."customerAccountId" = ${customerAccountId}::uuid AND i."issuedAt" IS NOT NULL AND i."status" IN ('ISSUED', 'VOIDED')
    ${v.invoiceId ? Prisma.sql`AND i."id" = ${v.invoiceId}::uuid` : Prisma.empty}
+   ${v.subscriptionId ? Prisma.sql`AND i."subscriptionId" = ${v.subscriptionId}::uuid` : Prisma.empty}
    ${v.number ? Prisma.sql`AND i."invoiceNumber"::text = ${v.number}` : Prisma.empty}
    ${v.currency ? Prisma.sql`AND i."currency" = ${v.currency}` : Prisma.empty}
  `;

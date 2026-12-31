@@ -1318,7 +1318,7 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     ]));
     await managed.transitionReview(context, { organizationId, ...input, toStatus: "CANCELLED", reason: "Synthetic review stopped" });
     await expect(managed.addSourceSnapshot(context, { ...input, source: "AUDITS" })).rejects.toThrow(/review completion/);
-  });
+  }, 30000); // Multiple migrated-database snapshots and permission assertions.
 
   it("integrates accountable accreditation evidence gaps and expiration without creating separate tasks",async()=>{
     const tenant=await createTenant(),foreign=await createTenant(),{organizationId,ownerId}=tenant;
