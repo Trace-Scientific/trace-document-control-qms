@@ -20,11 +20,11 @@ it("shows no ungranted review or authorization controls and never offers payment
   const markup=renderToStaticMarkup(<SandboxWorkbenchCase detail={detail} busy={false} onAction={()=>{}}/>);
   expect(markup).toContain("No financial observation has been recorded");
   expect(markup).not.toContain("Record read-only authorization");expect(markup).not.toContain("Record independent review");
-  expect(markup).not.toContain("Record assignment");expect(markup).not.toContain("Pay now");
+  expect(markup).not.toContain("Record assignment");expect(markup).not.toContain("Pay now");expect(markup).not.toContain("Search all eligible reviewers");
 });
 it("requires an affirmative synthetic-data attestation before enabling read-only issuance",()=>{
-  const markup=renderToStaticMarkup(<SandboxWorkbenchCase detail={{...detail,canAuthorize:true,canReadAuthorizations:true,people:[{id,name:"Synthetic reviewer"},{id:actor,name:"Current issuer"}]}} busy={false} onAction={()=>{}}/>);
-  expect(markup).toContain("independently verified");expect(markup).toContain("Synthetic reviewer");expect(markup).not.toContain("Current issuer");
+  const markup=renderToStaticMarkup(<SandboxWorkbenchCase detail={{...detail,canAuthorize:true,canReadAuthorizations:true,peopleTruncated:true,people:[{id,name:"Synthetic reviewer"},{id:actor,name:"Current issuer"}]}} busy={false} onAction={()=>{}}/>);
+  expect(markup).toContain("independently verified");expect(markup).toContain("Synthetic reviewer");expect(markup).not.toContain("Current issuer");expect(markup).toContain("Search all eligible reviewers");expect(markup).not.toContain("Contact the sandbox administrator");
   expect(markup).toMatch(/<button[^>]*disabled[^>]*>Record read-only authorization/);
 });
 

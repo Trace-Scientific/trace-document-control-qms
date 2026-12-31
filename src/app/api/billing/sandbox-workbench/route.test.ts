@@ -29,6 +29,22 @@ describe("sandbox workbench HTTP boundary",()=>{
     expect((await GET(focused)).status).toBe(200);
     expect(read).toHaveBeenCalledWith(focused,{view:"operations",offset:10,invoiceId:id});
   });
+  it("normalizes reviewer directory queries and preserves the private authorization boundary",async()=>{
+    const prefix=url+"?view=reviewers&requestId="+id;
+    read.mockResolvedValue({rows:[{id:other,name:"Synthetic reviewer"}],offset:50,hasMore:true});
+    const req=new NextRequest(prefix+"&role=collector&search=%20Synthetic%20&offset=50");
+    const res=await GET(req);expect(res.status).toBe(200);expect(res.headers.get("cache-control")).toBe("private, no-store");
+    expect(read).toHaveBeenCalledWith(req,{view:"reviewers",requestId:id,role:"collector",search:"Synthetic",offset:50});
+    expect(await res.json()).toEqual({data:{rows:[{id:other,name:"Synthetic reviewer"}],offset:50,hasMore:true}});
+    read.mockResolvedValue(null);
+    const defaults=new NextRequest(prefix+"&role=assignee");expect((await GET(defaults)).status).toBe(403);
+    expect(read).toHaveBeenCalledWith(defaults,{view:"reviewers",requestId:id,role:"assignee",search:"",offset:0});
+    read.mockClear();
+    for(const suffix of ["&role=administrator","&role=collector&search=a&search=b","&role=collector&organizationId="+other,"&role=collector&offset=10001","&role=collector&search="+"x".repeat(121),"&role=collector&search=ab%00cd","&role=collector&search=ab%0Acd"]){
+      expect((await GET(new NextRequest(prefix+suffix))).status).toBe(400);
+    }
+    expect(read).not.toHaveBeenCalled();
+  });
   it("returns only the scoped audited export payload as a private CSV",async()=>{
     read.mockResolvedValue({exportCsv:"SANDBOX ONLY"});
     const req=new NextRequest(url+"?view=operationsExport&offset=10&invoiceId="+id);

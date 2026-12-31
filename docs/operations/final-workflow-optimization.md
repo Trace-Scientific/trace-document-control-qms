@@ -68,3 +68,27 @@ Regression coverage exercises exact links, stale/unavailable records, read-only 
 - My Work shows actual currently assigned audit and finding obligations. Supervisor Work additionally exposes unassigned or inactive-owner items, with existing personnel filters and priority logic; high-severity findings remain flagged. Canonical audit/finding links retain the existing source controls. Completed/cancelled audits and closed findings leave the active queues; history remains in the source.
 - Inspection readiness uses the latest due date/assignment gap for each existing finding row without exposing identities or narratives. Management review snapshots add current overdue and assignment-gap counts while retaining existing audit and finding totals and immutable prior snapshots.
 - Verification: strict request schemas, authorization and origin tests; migrated PostgreSQL coverage for initial creation rollback, stale/concurrent revisions, exact tenant/finding matching, inactive owners, immutable receipts, queue/report parity, terminal state and linked quality closure. New migration must be validated by disposable CI before release. Browser acceptance and final comprehensive release audit deferred. Live payments, actual autopay, production QuickBooks synchronization, real notification delivery, merge and deployment remain disabled or deferred.
+
+## Batch 56 — CI repair and complete sandbox reviewer selection
+
+- Batch 55's migrated integration fixture now models the separate report.read
+  permission required for inspection readiness and explicitly tests denial
+  without it. The production authorization boundary is unchanged.
+- Refreshed vulnerable transitive dependencies through the existing lockfile,
+  without altering direct dependency declarations or lowering the audit
+  threshold. A clean dependency install and high-severity npm audit report
+  zero known vulnerabilities at checkpoint validation time.
+- Sandbox financial-review forms retain quick selection but no longer require
+  administrator intervention to locate eligible reviewers beyond the initial
+  100-person preview. They query 50-row, stable-order pages by literal
+  name/user ID with strict request validation and private no-store responses.
+  Actor grants, tenant, sandbox merchant, checkout binding and held-exception
+  status (for assignees) are verified; the issuer is excluded from collector
+  search. Selected IDs are cleared on search and page changes; existing
+  mutation authorization and immutable review history are preserved.
+- Regression coverage exercises endpoint validation, scoped service dispatch,
+  permitted form rendering, a 110-person eligible synthetic directory,
+  inactivity, missing/revoked grants, cross-tenant denial and unchanged
+  financial state. The newly added migrated database coverage must pass
+  disposable CI. No new migration or external operation; deployment, merging
+  and final comprehensive release audit remain deferred.

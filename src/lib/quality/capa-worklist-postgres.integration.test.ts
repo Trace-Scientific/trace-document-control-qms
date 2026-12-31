@@ -1417,6 +1417,7 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     const inactive=await db.user.create({data:{organizationId,email:"inactive-audit@example.invalid",firstName:"Inactive",lastName:"Reviewer",status:"INACTIVE"}});
     const context:AuthorizationContext={organizationId,userId:ownerId,userState:"ACTIVE",grants:["audit.read","audit.manage"].map(permission=>({permission,scopeType:"ORGANIZATION",scopeId:null}))};
     const reader={...context,grants:context.grants.filter(g=>g.permission==="audit.read")};
+    const reportReader={...reader,grants:[...reader.grants,{permission:"report.read",scopeType:"ORGANIZATION" as const,scopeId:null}]};
     const managerOnly={...context,grants:context.grants.filter(g=>g.permission==="audit.manage")};
     const outsider={...context,organizationId:foreign.organizationId,userId:foreign.ownerId};
     const service=new AuditAccreditationService(),now=new Date("2026-12-30T20:00:00Z"),filter:MyWorkFilter={source:"ALL",priority:"ALL",search:"",page:1};
@@ -1443,7 +1444,8 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     expect(assignedToOther.items).toMatchObject([{id:finding.id,parentId:audit.id,source:"AUDIT_FINDING",priority:"OVERDUE"}]);
     expect(JSON.stringify(await listSupervisorWork(context,filter,now))).not.toMatch(/Private audit scope|Private finding text|Private unassigned finding/);
     expect((await listSupervisorWork(context,filter,now)).sourceCounts).toEqual({INTERNAL_AUDIT:2,AUDIT_FINDING:2});
-    const readiness=(await listInspectionReadiness(reader,"AUDITS")).sections[0];
+    await expect(listInspectionReadiness(reader,"AUDITS")).rejects.toThrow("Access denied");
+    const readiness=(await listInspectionReadiness(reportReader,"AUDITS")).sections[0];
     expect(readiness).toMatchObject({total:2,overdue:1,items:[{id:finding.id,dueOn:"2000-01-02"},{id:missing.id,issue:"Unclosed audit finding — assignment required",attention:true}]});
     expect(JSON.stringify(readiness)).not.toMatch(/Private|Audit Reviewer|Synthetic Owner/);
     expect((await collectReviewSnapshot(db,reader,"AUDITS")).metrics).toMatchObject({
@@ -1487,7 +1489,7 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     await service.transitionAudit(context,{organizationId,auditId:unassigned.id,toStatus:"CANCELLED",reason:"Cancel audit"});
     expect((await listSupervisorWork(context,filter,now)).total).toBe(0);
     expect((await getAuditRecord(reader,audit.id))?.findings.find(f=>f.id===finding.id)?.assignmentHistory).toHaveLength(2);
-    expect((await listInspectionReadiness(reader,"AUDITS")).sections[0].total).toBe(0);
+    expect((await listInspectionReadiness(reportReader,"AUDITS")).sections[0].total).toBe(0);
     expect(await getAuditRecord(outsider,audit.id)).toBeNull();
   },60000);
 

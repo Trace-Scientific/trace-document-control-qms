@@ -967,3 +967,17 @@ schedule. The current-revision acknowledgement is unchanged; historical
 observations do not authorize payment, delivery, a retry or invoice modification.
 No provider connection, actual payment/autopay, production synchronization,
 live notification delivery, schema change or deployment is included.
+
+### Batch 56 — searchable sandbox reviewer directory
+
+Evidence authorization and held-exception assignment retain the initial
+100-person quick list and now offer a scoped, paginated reviewer search with
+up to 50 matches per page. Search uses case-insensitive literal names or user
+IDs, not wildcard patterns; narrowing the query is available for large
+directories. The endpoint returns only eligible active tenant user IDs and
+display names, rejects caller-selected tenant information, and rechecks the
+action-specific financial permission, sandbox reservation and merchant scope.
+Collectors cannot select the issuing actor; assignee lookup requires held
+evidence. Submission still revalidates the selected person's eligibility and
+independent authorization requirements. No provider operation, real payment,
+autopay, production QuickBooks sync, real notification or migration is added.

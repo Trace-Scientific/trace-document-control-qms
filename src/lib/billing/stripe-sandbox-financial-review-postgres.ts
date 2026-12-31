@@ -3,7 +3,7 @@ import { z } from "zod";
 import { isoInstant, paymentUuid } from "./hosted-payment-connection";
 import type { HostedCheckoutScope } from "./hosted-payment-checkout";
 import { heldBySandboxRetry, hostedSandboxDigest, hostedSandboxTransactionOptions, lockHostedSandboxInvoiceSnapshot, lockHostedSandboxScope, type HostedSandboxReservationRow } from "./hosted-payment-postgres-checkout";
-import type { workbenchHistoryKinds } from "./stripe-sandbox-workbench-input";
+import { workbenchReviewerPageSize,workbenchReviewerRole,workbenchReviewerSearch,type workbenchHistoryKinds } from "./stripe-sandbox-workbench-input";
 import { financialExceptionStatus } from "./stripe-sandbox-exception-status";
 import { lockFinancialActor } from "./stripe-sandbox-acceptance-postgres";
 import { lockStripeFinancialMerchant } from "./stripe-sandbox-financial-lock";
@@ -495,6 +495,26 @@ export function createPostgresStripeFinancialReviewStore(client:PrismaClient,con
             observedAt:c.attempt.observedAt?.toISOString()??null,receiptCount:c.receiptCount,truncated:c.truncated,financialSummary:c.financialSummary,
             events:c.events.map(e=>({kind:e.event.kind,eventType:e.event.eventType,amountCents:e.event.amountCents,currency:e.event.currency,status:e.event.status,recordedAt:e.recordedAt,conflict:e.conflict})),
             review:c.review,exception:await exceptionView(tx,id.data,c)}:null};
+      });
+    },
+    async workbenchReviewers(requestValue:string,roleValue:unknown,searchValue="",offset=0){
+      const id=paymentUuid.safeParse(requestValue),role=workbenchReviewerRole.safeParse(roleValue),search=workbenchReviewerSearch.safeParse(searchValue);
+      if(!id.success||!role.success||!search.success||!Number.isInteger(offset)||offset<0||offset>10000)return null;
+      return transaction(async tx=>{
+        const found=await load(tx,id.data);if(!found)return null;
+        const org=found.row.organizationId,collector=role.data==="collector";
+        if(!await lockFinancialActor(tx,org,scope.userId,collector?"billing.sandbox.financial.authorize":"billing.sandbox.financial.assign"))return null;
+        if(collector?found.row.userId===scope.userId:(await context(tx,id.data,found.target))?.status!=="HELD")return null;
+        const rows=await tx.$queryRaw<{id:string;name:string}[]>`
+          SELECT u.id,concat_ws(' ',u."firstName",u."lastName") AS name FROM "User" u
+          WHERE u."organizationId"=${org}::uuid AND u.status='ACTIVE'
+            AND stripe_sandbox_financial_can_collect(${org}::uuid,u.id)
+            AND (NOT ${collector} OR u.id<>${scope.userId}::uuid)
+            AND (strpos(lower(concat_ws(' ',u."firstName",u."lastName")),lower(${search.data}))>0
+              OR strpos(u.id::text,lower(${search.data}))>0)
+          ORDER BY u."lastName",u."firstName",u.id LIMIT ${workbenchReviewerPageSize+1} OFFSET ${offset}
+        `;
+        return {rows:rows.slice(0,workbenchReviewerPageSize),offset,hasMore:rows.length>workbenchReviewerPageSize};
       });
     },
     async workbenchHistory(requestValue:string,kind:WorkbenchHistoryKind,offset=0){

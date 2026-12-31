@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { beforeEach,afterEach,expect,it,vi } from "vitest";
 import { workbenchPolicy,getSandboxWorkbenchAccess,mutateSandboxWorkbench,readSandboxWorkbench } from "./stripe-sandbox-workbench";
-const { scope,access,issue,page,store,acceptance }=vi.hoisted(()=>({scope:vi.fn(),access:vi.fn(),issue:vi.fn(),page:vi.fn(),store:vi.fn(),acceptance:vi.fn()}));
+const { scope,access,issue,page,reviewers,store,acceptance }=vi.hoisted(()=>({scope:vi.fn(),access:vi.fn(),issue:vi.fn(),page:vi.fn(),reviewers:vi.fn(),store:vi.fn(),acceptance:vi.fn()}));
 vi.mock("./client-authorization",()=>({ClientBillingAccessDenied:class extends Error{},withRequiredClientBillingGrants:scope}));
 vi.mock("../db",()=>({db:{}}));
 vi.mock("./stripe-sandbox-financial-review-postgres",()=>({createPostgresStripeFinancialReviewStore:store}));
@@ -12,7 +12,7 @@ const req=new NextRequest("http://localhost/billing/sandbox");
 beforeEach(()=>{
   vi.resetAllMocks();vi.stubEnv("QMS_STRIPE_SANDBOX_WORKBENCH_POLICY",JSON.stringify(policy));
   scope.mockImplementation(async (_req,_grants,run)=>run({},actor));
-  store.mockReturnValue({workbenchAccess:access,workbenchPage:page});acceptance.mockReturnValue({issue});
+  store.mockReturnValue({workbenchAccess:access,workbenchPage:page,workbenchReviewers:reviewers});acceptance.mockReturnValue({issue});
 });
 afterEach(()=>vi.unstubAllEnvs());
 it("denies missing and malformed policy before reading account or sandbox data",async()=>{
@@ -37,4 +37,13 @@ it("strips the issued authorization manifest from mutation results",async()=>{
   issue.mockResolvedValue({kind:"ISSUED",authorization:{providerAccountId:"acct_synthetic",approvalId:issuanceId}});
   expect(await mutateSandboxWorkbench(req,{action:"issue",requestId,collectorId,issuanceId,minutes:5,attestation:"SYNTHETIC_READ_ONLY_ACCEPTANCE"})).toBe("ISSUED");
   expect(issue).toHaveBeenCalledWith(requestId,collectorId,"SYNTHETIC_READ_ONLY_ACCEPTANCE",5,issuanceId);
+});
+
+it("dispatches the reviewer directory using server-resolved scope and the requested action role",async()=>{
+  const data={rows:[{id:actor.userId,name:"Synthetic reviewer"}],offset:50,hasMore:false};
+  reviewers.mockResolvedValue(data);
+  expect(await readSandboxWorkbench(req,{view:"reviewers",requestId:actor.organizationId,role:"assignee",search:"reviewer",offset:50})).toEqual(data);
+  expect(scope).toHaveBeenCalledWith(req,["billing.read","billing.payment.manage"],expect.any(Function));
+  expect(store).toHaveBeenCalledWith({},policy,{customerAccountId:actor.customerAccountId,userId:actor.userId});
+  expect(reviewers).toHaveBeenCalledWith(actor.organizationId,"assignee","reviewer",50);
 });

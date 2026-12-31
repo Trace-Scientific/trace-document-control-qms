@@ -2,8 +2,8 @@
 import { useEffect,useRef,useState,type FormEvent } from "react";
 import Link from "next/link";
 import {SandboxAutopayWorkbench} from "./sandbox-autopay-workbench";
-import type { WorkbenchPageData,WorkbenchDetailData,WorkbenchHistoryData,WorkbenchSettlementData,WorkbenchSettlementHistoryData,WorkbenchLedgerData,WorkbenchLedgerHistoryData,WorkbenchRecoveryData,WorkbenchRecoveryHistoryData,WorkbenchRetryData,WorkbenchRetryHistoryData,WorkbenchReconciliationData,WorkbenchReconciliationHistoryData,WorkbenchCommercialHandoffData } from "@/lib/billing/stripe-sandbox-workbench";
-import { workbenchFollowUpReasons,workbenchReviewReasons,workbenchRevokeReasons,type WorkbenchCommand,type workbenchHistoryKinds } from "@/lib/billing/stripe-sandbox-workbench-input";
+import type { WorkbenchPageData,WorkbenchDetailData,WorkbenchReviewerData,WorkbenchHistoryData,WorkbenchSettlementData,WorkbenchSettlementHistoryData,WorkbenchLedgerData,WorkbenchLedgerHistoryData,WorkbenchRecoveryData,WorkbenchRecoveryHistoryData,WorkbenchRetryData,WorkbenchRetryHistoryData,WorkbenchReconciliationData,WorkbenchReconciliationHistoryData,WorkbenchCommercialHandoffData } from "@/lib/billing/stripe-sandbox-workbench";
+import { workbenchReviewerPageSize,workbenchFollowUpReasons,workbenchReviewReasons,workbenchRevokeReasons,type WorkbenchCommand,type workbenchHistoryKinds } from "@/lib/billing/stripe-sandbox-workbench-input";
 
 type HistoryKind=typeof workbenchHistoryKinds[number];
 type CommandDraft=Exclude<WorkbenchCommand,{action:"issue"}>|Omit<Extract<WorkbenchCommand,{action:"issue"}>,"issuanceId">;
@@ -88,9 +88,31 @@ function Actor({id,detail}:{id:string|null|undefined;detail:WorkbenchDetailData}
   return <span title={id}>{id===detail.actorUserId?"You":person?.name||id}</span>;
 }
 function PeopleSelect({detail,value,onChange,excludeSelf=false,labelText}:{detail:WorkbenchDetailData;value:string;onChange:(s:string)=>void;excludeSelf?:boolean;labelText:string}){
-  return <label>{labelText}<select required value={value} onChange={e=>onChange(e.target.value)}><option value="">Choose reviewer</option>
-    {detail.people.filter(p=>!excludeSelf||p.id!==detail.actorUserId).map(p=><option key={p.id} value={p.id}>{p.name} ({p.id.slice(0,8)})</option>)}</select></label>;
+  const [opened,setOpened]=useState(false),[draft,setDraft]=useState(""),[search,setSearch]=useState(""),[offset,setOffset]=useState(0);
+  const [refresh,setRefresh]=useState(0);
+  const query=opened?new URLSearchParams({view:"reviewers",requestId:detail.requestId,role:excludeSelf?"collector":"assignee",search,offset:String(offset)}).toString():"";
+  const result=useWorkbenchData<WorkbenchReviewerData>(query,refresh);
+  const rows=opened?result.data?.rows??[]:detail.people.filter(p=>!excludeSelf||p.id!==detail.actorUserId);
+  function changePage(next:number){onChange("");setOffset(next);}
+  function openSearch(){onChange("");setOpened(true);setSearch(draft.trim());setOffset(0);setRefresh(v=>v+1);}
+  return <div>
+    {opened?<div>
+      <label>Search eligible {labelText.toLowerCase()}s<input type="search" value={draft} maxLength={120} onChange={e=>setDraft(e.target.value)}
+        onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();openSearch();}}} placeholder="Name or user ID"/></label>
+      <button type="button" onClick={openSearch}>Search reviewers</button>
+      <button type="button" onClick={()=>{onChange("");setOpened(false);setDraft("");setSearch("");setOffset(0);}}>Return to initial list</button>
+      {result.error?<p role="alert">{result.error}</p>:!result.data?<p role="status">Loading eligible reviewers…</p>:<p role="status">{rows.length?("Showing "+rows.length+" eligible reviewers on page "+(Math.floor(offset/workbenchReviewerPageSize)+1)):"No eligible reviewers match this page."}</p>}
+      <nav aria-label={labelText+" search pages"}>
+        <button type="button" disabled={!offset||!result.data} onClick={()=>changePage(Math.max(0,offset-workbenchReviewerPageSize))}>Previous reviewers</button>
+        <button type="button" disabled={!result.data?.hasMore||offset>=10000} onClick={()=>changePage(offset+workbenchReviewerPageSize)}>Next reviewers</button>
+      </nav>
+    </div>:<button type="button" onClick={openSearch}>Search all eligible reviewers</button>}
+    <label>{labelText}<select required value={rows.some(p=>p.id===value)?value:""} onChange={e=>onChange(e.target.value)} disabled={opened&&!result.data}>
+      <option value="">Choose reviewer</option>{rows.map(p=><option key={p.id} value={p.id}>{p.name} ({p.id.slice(0,8)})</option>)}
+    </select></label>
+  </div>;
 }
+
 function ReasonSelect({labelText,values,value,onChange}:{labelText:string;values:readonly string[];value:string;onChange:(s:string)=>void}){
   return <label>{labelText}<select required value={value} onChange={e=>onChange(e.target.value)}><option value="">Choose reason</option>
     {values.map(v=><option value={v} key={v}>{label(v)}</option>)}</select></label>;
@@ -127,7 +149,7 @@ export function SandboxWorkbenchCase({detail,busy,onAction}:{detail:WorkbenchDet
     </section>
     {(detail.canAuthorize||detail.canAssign||detail.canApprove||assignment?.assigneeUserId===detail.actorUserId)&&<section>
       <h2>Review actions</h2>
-      {detail.peopleTruncated&&<p role="alert">Only the first 100 eligible reviewers are listed. Contact the sandbox administrator if a reviewer is not listed.</p>}
+      {detail.peopleTruncated&&<p role="alert">The initial list is limited to 100 eligible reviewers. Search all eligible reviewers by name or user ID for additional matches.</p>}
       <fieldset disabled={busy}>
         {detail.canAuthorize&&<form onSubmit={e=>submit(e,{action:"issue",requestId,collectorId:collector,minutes,attestation:"SYNTHETIC_READ_ONLY_ACCEPTANCE"})}>
           <h3>Authorize synthetic evidence collection</h3>

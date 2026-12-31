@@ -1000,14 +1000,43 @@ export function registerHostedSandboxPersistenceTests() {
       });
       it("integrates the scoped sandbox workbench, exact issuance retries and sanitized current/history views without external operations",async()=>{
         const f=await setup(),id=f.first.requestId,manager=await financialActor(f.x,["billing.sandbox.financial.assign"]),issuerView=f.issuer.store;
+        // A large eligible directory must not truncate actionable reviewer selection.
+        const directory="ZZZZ Synthetic Directory";
+        await db.user.createMany({data:Array.from({length:111},(_,i)=>({
+          organizationId:f.x.org.id,email:`${randomUUID()}@example.invalid`,firstName:`Page reviewer ${String(i).padStart(3,"0")}`,lastName:directory,status:i===110?"INACTIVE":"ACTIVE"
+        }))});
+        await db.$executeRaw`INSERT INTO "UserRole" ("organizationId","userId","roleId","scopeType")
+          SELECT u."organizationId",u.id,${manager.role.id}::uuid,'ORGANIZATION' FROM "User" u
+          WHERE u."organizationId"=${f.x.org.id}::uuid AND u."lastName"=${directory}`;
+        const unlicensed=await db.user.create({data:{organizationId:f.x.org.id,email:`${randomUUID()}@example.invalid`,firstName:"Unlicensed",lastName:directory,status:"ACTIVE"}});
+        const last=await db.user.findFirstOrThrow({where:{organizationId:f.x.org.id,firstName:"Page reviewer 109",lastName:directory}});
+        const firstPage=await issuerView.workbenchReviewers(id,"collector",directory,0);
+        const secondPage=await issuerView.workbenchReviewers(id,"collector",directory,50);
+        const thirdPage=await issuerView.workbenchReviewers(id,"collector",directory,100);
+        expect(firstPage).toMatchObject({offset:0,hasMore:true});expect(firstPage?.rows).toHaveLength(50);
+        expect(secondPage).toMatchObject({offset:50,hasMore:true});expect(secondPage?.rows).toHaveLength(50);
+        expect(thirdPage).toMatchObject({offset:100,hasMore:false});expect(thirdPage?.rows).toHaveLength(10);
+        const combined=[...firstPage!.rows,...secondPage!.rows,...thirdPage!.rows];
+        expect(new Set(combined.map(p=>p.id)).size).toBe(110);
+        expect(combined).not.toEqual(expect.arrayContaining([expect.objectContaining({id:unlicensed.id})]));
+        expect(await issuerView.workbenchReviewers(id,"collector","Page reviewer 110")).toMatchObject({rows:[]});
+        expect(await issuerView.workbenchReviewers(id,"collector",last.id)).toEqual({rows:[{id:last.id,name:"Page reviewer 109 "+directory}],offset:0,hasMore:false});
+        expect(await issuerView.workbenchReviewers(id,"collector",f.issuer.user.id)).toMatchObject({rows:[]});
+        expect(await issuerView.workbenchReviewers(id,"collector","%")).toMatchObject({rows:[]});
+        expect(await issuerView.workbenchReviewers(id,"collector","",10001)).toBeNull();
+        expect(await manager.store.workbenchReviewers(id,"assignee")).toBeNull();
+        expect(await manager.store.workbenchReviewers(id,"collector")).toBeNull();
         const noAttempt=await issuerView.workbenchPage();
         expect(noAttempt).toMatchObject({counts:{awaiting:1,held:0,overdue:0},rows:[{requestId:id,status:"NO_ATTEMPT",amountCents:1200,hasSession:true}]});
         const detail=await issuerView.workbenchDetail(id);
         expect(detail).toMatchObject({canAuthorize:true,canReadAuthorizations:true,canApprove:false,status:"NO_ATTEMPT",current:null});
         expect(detail?.people).toEqual(expect.arrayContaining([expect.objectContaining({id:f.x.scope.userId})]));
+        expect(detail).toMatchObject({peopleTruncated:true});expect(detail?.people).toHaveLength(100);
+        expect(detail?.people.some(p=>p.id===last.id)).toBe(false);
         const owner=createPostgresStripeFinancialReviewStore(db,f.x.configuration,f.x.scope);
         expect(await owner.workbenchDetail(id)).toMatchObject({canAuthorize:false,canReadAuthorizations:false,canAssign:false,canApprove:false});
         expect(await owner.workbenchHistory(id,"authorizations")).toBeNull();
+        expect(await owner.workbenchReviewers(id,"collector")).toBeNull();
         const key=randomUUID(),first=await f.acceptance.issue(id,f.x.scope.userId,"SYNTHETIC_READ_ONLY_ACCEPTANCE",5,key);
         expect(first).toMatchObject({kind:"ISSUED",authorization:{approvalId:key}});
         const retry=await f.acceptance.issue(id,f.x.scope.userId,"SYNTHETIC_READ_ONLY_ACCEPTANCE",5,key);
@@ -1021,6 +1050,8 @@ export function registerHostedSandboxPersistenceTests() {
         await paidRefund(f,false);expect(await f.build().reconcile(id,await f.approval())).toMatchObject({outcome:"OBSERVED"});
         const held=await manager.store.workbenchDetail(id);expect(held).toMatchObject({canAssign:true,current:{status:"HELD",exception:{status:"UNASSIGNED"}}});
         expect(await manager.store.workbenchPage()).toMatchObject({counts:{held:1,unassigned:1}});
+        expect(await manager.store.workbenchReviewers(id,"assignee",last.id)).toEqual({rows:[{id:last.id,name:"Page reviewer 109 "+directory}],offset:0,hasMore:false});
+        expect(await manager.store.workbenchReviewers(id,"assignee",manager.user.id)).toMatchObject({rows:[{id:manager.user.id}]});
         const current=held?.current;if(!current)throw new Error("Expected held evidence");
         expect(await manager.store.assignException(id,current.revision,null,manager.user.id,new Date(Date.now()+3600000).toISOString())).toMatchObject({kind:"RECORDED"});
         expect(await manager.store.workbenchHistory(id,"exceptions")).toMatchObject({rows:[{event:"ASSIGN",assigneeUserId:manager.user.id}]});
@@ -1029,12 +1060,14 @@ export function registerHostedSandboxPersistenceTests() {
         expect(JSON.stringify([held,history,await manager.store.workbenchPage()])).not.toMatch(/cs_test_|client_secret|providerIdempotencyKey|checkoutCiphertext|private@example/);
         const foreign=await setup(true,stripeSandboxFixture(undefined,f.provider.configuration.providerAccountId));
         expect(await foreign.issuer.store.workbenchDetail(id)).toBeNull();expect(await foreign.issuer.store.workbenchHistory(id,"observations")).toBeNull();
+        expect(await foreign.issuer.store.workbenchReviewers(id,"collector",directory)).toBeNull();
         const restricted=await setup(false);
         const denied=createPostgresStripeFinancialReviewStore(db,restricted.x.configuration,restricted.x.scope);
         expect(await denied.workbenchAccess()).toBeNull();expect(await denied.workbenchPage()).toBeNull();
         const permission=await db.permission.findUniqueOrThrow({where:{key:"billing.sandbox.financial.review"}});
         await db.rolePermission.delete({where:{roleId_permissionId:{roleId:manager.role.id,permissionId:permission.id}}});
         expect(await manager.store.workbenchDetail(id)).toBeNull();
+        expect(await manager.store.workbenchReviewers(id,"assignee",directory)).toBeNull();
         expect(await ledger(f.x.invoiceId)).toEqual({remaining:1200n,payments:0n,clientRequests:0n});
         expect(paymentActivation).toEqual({onlinePaymentsAvailable:false,autopayAvailable:false});
       });
