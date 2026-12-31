@@ -124,7 +124,7 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     const tenant=await createTenant(),foreign=await createTenant(),{organizationId,ownerId}=tenant;
     const otherUser=await db.user.create({data:{organizationId,email:"other-work@example.invalid",firstName:"Other",lastName:"Owner"}});
     const context:AuthorizationContext={organizationId,userId:ownerId,userState:"ACTIVE",grants:[
-      "document.review.complete","document.acknowledge","quality_event.read","management_review.read","qa.read","audit.read",
+      "document.review.complete","document.acknowledge","quality_event.read","management_review.read","qa.read","audit.read","lab_test.read",
     ].map(permission=>({permission,scopeType:"ORGANIZATION",scopeId:null}))};
     const filter:MyWorkFilter={source:"ALL",priority:"ALL",search:"",page:1};
     const now=new Date("2026-12-29T20:00:00Z");
@@ -1598,6 +1598,90 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
       const actual=await db.$queryRaw<{id:string;dueOn:string}[]>(Prisma.sql`SELECT id,"dueOn"::text FROM (${qaScheduleAttentionQuery(organizationId,today)}) x ORDER BY id`);
       expect(actual, today).toEqual(expected);
     }
+  },60000);
+
+  it("governs PT accountability, submission-deadline revisions and exact current work across queues",async()=>{
+    const {organizationId,ownerId}=await createTenant(),foreign=await createTenant();
+    const reviewer=await db.user.create({data:{organizationId,email:"pt-reviewer@example.invalid",firstName:"PT",lastName:"Reviewer"}});
+    const inactive=await db.user.create({data:{organizationId,email:"pt-inactive@example.invalid",firstName:"Inactive",lastName:"Reviewer",status:"INACTIVE"}});
+    const scope={scopeType:"ORGANIZATION",scopeId:null} as const;
+    const context:AuthorizationContext={organizationId,userId:ownerId,userState:"ACTIVE",grants:["lab_test.read","lab_test.manage"].map(permission=>({...scope,permission}))};
+    const reader={...context,grants:[{...scope,permission:"lab_test.read"}]},managerOnly={...context,grants:[{...scope,permission:"lab_test.manage"}]};
+    const reporter={...reader,grants:[...reader.grants,{...scope,permission:"report.read"}]};
+    const outsider={...context,organizationId:foreign.organizationId,userId:foreign.ownerId};
+    const catalog=new LaboratoryTestMethodService(),service=new ProficiencyTestingService();
+    const test=await catalog.createTest(context,{organizationId,testCode:"PT-WORK",name:"Synthetic test"});
+    const method=await catalog.createMethod(context,{organizationId,laboratoryTestId:test.id,methodCode:"PT-WORK",name:"Synthetic method"});
+    const version=await catalog.createMethodVersion(context,{organizationId,laboratoryMethodId:method.id,versionLabel:"1",changeSummary:"Synthetic version"});
+    const program=await service.createProgram(context,{organizationId,laboratoryTestId:test.id,laboratoryMethodId:method.id,programCode:"PT-WORK",providerName:"Synthetic provider"});
+    const base={organizationId,proficiencyTestingProgramId:program.id,laboratoryMethodVersionId:version.id};
+    const initial="2000-01-01T09:00:00.000Z",revised="2099-01-01T09:00:00.000Z",now=new Date("2026-12-30T20:00:00Z");
+    const filter:MyWorkFilter={source:"PT_EVENT",priority:"ALL",search:"",page:1};
+    await expect(service.createEvent(context,{...base,eventCode:"INVALID",ownerUserId:foreign.ownerId})).rejects.toThrow("active user");
+    await expect(service.createEvent(managerOnly,{...base,eventCode:"DENIED",ownerUserId:ownerId})).rejects.toThrow("Access denied");
+    expect(await service.assignmentOwners(reader)).toEqual([]);
+    expect((await service.assignmentOwners(context)).map(x=>x.id).sort()).toEqual([ownerId,reviewer.id].sort());
+    const event=await service.createEvent(context,{...base,eventCode:"ASSIGNED",dueAt:initial,ownerUserId:ownerId});
+    const legacy=await service.createEvent(context,{...base,eventCode:"LEGACY"});
+    expect((await service.list(reader,organizationId))[0].events).toHaveLength(2);
+    expect((await service.eventRecord(reader,event.id))?.assignmentHistory).toMatchObject([{version:1,ownerUserId:ownerId,dueAt:expect.any(String)}]);
+    expect((await service.eventRecord(reader,legacy.id))?.assignmentHistory).toEqual([]);
+    expect((await listMyWork(reader,filter,now)).items).toMatchObject([{id:event.id,priority:"OVERDUE",dueOn:"2000-01-01"}]);
+    expect((await listSupervisorWork(context,filter,now)).items).toMatchObject([{id:event.id,priority:"OVERDUE"},{id:legacy.id,priority:"ATTENTION",stage:"Assignment required"}]);
+    await expect(listSupervisorWork(reader,filter,now)).rejects.toThrow("Access denied");
+    expect((await listMyWork({...reader,userId:reviewer.id},filter,now)).total).toBe(0);
+    expect((await listMyWork(outsider,filter,now)).total).toBe(0);
+    expect((await listInspectionReadiness(reporter,"PT")).sections[0]).toMatchObject({total:2,overdue:1});
+    expect((await collectReviewSnapshot(db,reader,"PT")).metrics).toMatchObject({"Active PT events needing assignment":1,"PT submissions needing a deadline":1});
+    const change={organizationId,proficiencyTestingEventId:event.id,ownerUserId:reviewer.id,expectedVersion:1,dueAt:revised,reason:"New provider deadline"};
+    await expect(service.reviseAssignment(reader,change)).rejects.toThrow("Access denied");
+    await expect(service.reviseAssignment(managerOnly,change)).rejects.toThrow("Access denied");
+    await expect(service.reviseAssignment(outsider,{...change,organizationId:foreign.organizationId})).rejects.toThrow("unavailable");
+    await expect(service.reviseAssignment(context,{...change,ownerUserId:inactive.id})).rejects.toThrow("active user");
+    const concurrent=await Promise.allSettled([service.reviseAssignment(context,change),service.reviseAssignment(context,change)]);
+    expect(concurrent.filter(x=>x.status==="fulfilled")).toHaveLength(1);expect(concurrent.filter(x=>x.status==="rejected")).toHaveLength(1);
+    expect((await service.eventRecord(reader,event.id))?.assignmentHistory?.map(x=>x.version)).toEqual([2,1]);
+    expect((await listMyWork(reader,filter,now)).total).toBe(0);
+    expect((await listMyWork({...reader,userId:reviewer.id},filter,now)).items).toMatchObject([{id:event.id,dueOn:"2099-01-01",priority:"UPCOMING"}]);
+    const history=(await service.eventRecord(reader,event.id))?.assignmentHistory??[];
+    expect(new Date(history[0].dueAt!).toISOString()).toBe(revised);expect(new Date(history[1].dueAt!).toISOString()).toBe(initial);
+    const eventFromList=(await service.list(reader,organizationId))[0].events.find(x=>x.id===event.id);
+    expect(new Date(eventFromList!.dueAt!).toISOString()).toBe(revised);
+    await expect(db.$executeRaw`UPDATE "ProficiencyTestingEvent" SET "dueAt"='2099-02-01' WHERE id=${event.id}::uuid`).rejects.toThrow();
+    await expect(db.$executeRaw`UPDATE "PtEventAssignment" SET reason='overwrite' WHERE "eventId"=${event.id}::uuid`).rejects.toThrow();
+    await expect(db.$executeRaw`DELETE FROM "PtEventAssignment" WHERE "eventId"=${event.id}::uuid`).rejects.toThrow();
+    await expect(db.$executeRaw`INSERT INTO "PtEventAssignment" ("organizationId","eventId",version,"ownerUserId","dueAt",reason,"actorUserId")
+      VALUES (${organizationId}::uuid,${event.id}::uuid,4,${ownerId}::uuid,${revised}::timestamptz,'Skip revision',${ownerId}::uuid)`).rejects.toThrow();
+    const input={organizationId,proficiencyTestingEventId:event.id};
+    await service.transitionEvent(context,{...input,toStatus:"OPEN",reason:"Open PT event"});
+    await service.submitResult(context,{...input,reportedResult:"Private synthetic result",reason:"Submitted"});
+    expect((await listMyWork({...reader,userId:reviewer.id},filter,now)).items).toMatchObject([{id:event.id,priority:"WAITING",dueOn:null}]);
+    await expect(service.reviseAssignment(context,{...change,expectedVersion:2,ownerUserId:ownerId,dueAt:"2099-02-01T09:00:00Z"})).rejects.toThrow("after submission");
+    await expect(db.$executeRaw`INSERT INTO "PtEventAssignment" ("organizationId","eventId",version,"ownerUserId","dueAt",reason,"actorUserId")
+      VALUES (${organizationId}::uuid,${event.id}::uuid,3,${ownerId}::uuid,'2099-02-01','Change after submission',${ownerId}::uuid)`).rejects.toThrow();
+    await expect(service.reviseAssignment(context,{...change,expectedVersion:2,reason:"No change"})).rejects.toThrow("Change the owner or submission deadline");
+    await db.user.update({where:{id:reviewer.id},data:{status:"INACTIVE"}});
+    expect((await listMyWork({...reader,userId:reviewer.id},filter,now)).total).toBe(0);
+    expect((await listSupervisorWork(context,filter,now)).items.find(x=>x.id===event.id)).toMatchObject({priority:"ATTENTION",stage:"Owner unavailable; reassignment required"});
+    await service.reviseAssignment(context,{...input,ownerUserId:ownerId,expectedVersion:2,reason:"Reassign inactive reviewer"});
+    await service.scoreEvent(context,{...input,outcome:"SATISFACTORY",scoreSummary:"Private provider summary",reason:"Recorded"});
+    expect((await listMyWork(reader,filter,now)).items).toMatchObject([{id:event.id,priority:"ATTENTION",stage:"Scored PT awaiting closure"}]);
+    expect(JSON.stringify(await listSupervisorWork(context,filter,now))).not.toMatch(/Private synthetic result|Private provider summary|New provider deadline/);
+    expect((await listInspectionReadiness(reporter,"PT")).sections[0].total).toBe(2);
+    await service.transitionEvent(context,{...input,toStatus:"CLOSED",reason:"Close verified score"});
+    const legacyInput={organizationId,proficiencyTestingEventId:legacy.id,ownerUserId:ownerId};
+    await service.reviseAssignment(context,{...legacyInput,expectedVersion:0,reason:"Assign existing event"});
+    expect((await listMyWork(reader,filter,now)).items).toMatchObject([{id:legacy.id,priority:"ATTENTION",stage:"Submission deadline not recorded"}]);
+    await service.reviseAssignment(context,{...legacyInput,expectedVersion:1,dueAt:revised,reason:"Record provider deadline"});
+    expect((await listMyWork(reader,filter,now)).items).toMatchObject([{id:legacy.id,priority:"UPCOMING",dueOn:"2099-01-01"}]);
+    expect((await collectReviewSnapshot(db,reader,"PT")).metrics).toMatchObject({"Active PT events needing assignment":0,"PT submissions needing a deadline":0});
+    await service.transitionEvent(context,{organizationId,proficiencyTestingEventId:legacy.id,toStatus:"CANCELLED",reason:"Cancel legacy event"});
+    expect((await listSupervisorWork(context,filter,now)).total).toBe(0);
+    expect((await listInspectionReadiness(reporter,"PT")).sections[0].total).toBe(0);
+    expect((await service.eventRecord(reader,event.id))?.assignmentHistory).toHaveLength(3);
+    expect(await service.eventRecord(outsider,event.id)).toBeNull();
+    expect(await db.auditEvent.count({where:{organizationId,action:"PT_EVENT_ASSIGNMENT_REVISED"}})).toBe(5);
+    await expect(service.reviseAssignment(context,{...input,ownerUserId:ownerId,expectedVersion:3,reason:"Terminal"})).rejects.toThrow("no longer active");
   },60000);
 
   it("checks PT evidence authorization and links one quality event per unsatisfactory score", async () => {

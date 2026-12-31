@@ -92,3 +92,47 @@ Regression coverage exercises exact links, stale/unavailable records, read-only 
   financial state. The newly added migrated database coverage must pass
   disposable CI. No new migration or external operation; deployment, merging
   and final comprehensive release audit remain deferred.
+
+## Batch 57 — accountable proficiency testing lifecycle
+
+- A PT coordinator can choose an optional accountable active laboratory user
+  when scheduling an event, or assign/reassign an existing nonterminal event
+  in its existing workspace with an explicit reason and expected revision.
+  Assigning a user is not a source permission grant. A member needs PT read
+  authority to see their assigned work; the coordinator needs both PT read
+  and manage. Assignment controls require same-origin browser mutations.
+- The existing submission deadline is reused for scheduled/open events. A
+  coordinator can record a missing deadline or correct it before submission,
+  in the same revision (including retaining the current owner). The original
+  deadline and each revision are retained; blank means retain, not erase.
+  After submission only owner changes are allowed. Submission, scoring,
+  corrective follow-up, linked signed quality-event closure and event status
+  guards remain independent; no duplicate tasks, corrective-action forms or
+  notifications are introduced.
+- Additive migration 20261230170000_pt_event_assignment creates PtEventAssignment
+  with exact tenant/event and tenant/user foreign keys, append-only history,
+  contiguous revision, original deadline protection, an active-owner guard,
+  and parent-event locking to serialize assignment against lifecycle changes.
+  The application writes the assignment and its audit receipt atomically.
+  Existing events are unassigned rather than attributing responsibility to
+  the author. There is no backfill or historical rewrite.
+- Personal and supervisor work now project actual active PT obligations by
+  current owner, current stage and effective deadline. Missing/inactive
+  ownership, missing submission deadline and scored closeout need attention.
+  Submitted, assigned events await provider score; a submission deadline
+  does not make later scoring overdue. Work links resolve the exact existing
+  PT event; missing targets are explicit. Completion/cancellation removes
+  the active obligation, preserving history. No result or scoring narrative,
+  provider payload or assignment reason enters the queue.
+- Inspection readiness includes all nonterminal PT events (including
+  satisfactory scored events not yet closed) and highlights assignment and
+  deadline gaps. Management review adds corresponding current aggregate
+  counts. The established readiness UTC-day display and worklist timestamp
+  deadline behavior remain; prior captured reports are unchanged.
+- HTTP, component, permission, migration-backed and lifecycle tests cover
+  direct and concurrent stale revisions, cross-tenant/inactive users, original
+  deadline protection, missing-deadline repair, post-submission freeze,
+  immutable receipts, exact source links, terminal states and report parity.
+  Migration and real-browser acceptance require further validation; no merge,
+  deployment, production migration, live payment/autopay, production QuickBooks
+  synchronization, real notification delivery or comprehensive release audit.

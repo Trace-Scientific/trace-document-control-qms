@@ -3,7 +3,7 @@ import type { AuthorizationContext, ScopeType } from "@/lib/security/authorizati
 import { allowedSupervisorSources,canFilterSupervisorPersonnel,supervisorWorkLink } from "./supervisor-work";
 import { myWorkSources, type MyWorkItem } from "./my-work";
 
-const keys=["training.read","training.manage","document.read","document.review.manage","document.distribute","quality_event.read","quality_event.manage","management_review.read","management_review.manage","personnel.read","qa.read","qa.manage","audit.read","audit.manage"];
+const keys=["training.read","training.manage","document.read","document.review.manage","document.distribute","quality_event.read","quality_event.manage","management_review.read","management_review.manage","personnel.read","qa.read","qa.manage","audit.read","audit.manage","lab_test.read","lab_test.manage"];
 const context=(permissions=keys,scopeType:ScopeType="ORGANIZATION",scopeId:string|null=null):AuthorizationContext=>({
   userId:"supervisor",organizationId:"lab",userState:"ACTIVE",
   grants:permissions.map(permission=>({permission,scopeType,scopeId})),
@@ -17,6 +17,9 @@ describe("supervisor source oversight authority",()=>{
     expect(allowedSupervisorSources(context(["audit.read"]))).toEqual([]);
     expect(allowedSupervisorSources(context(["audit.manage"]))).toEqual([]);
     expect(allowedSupervisorSources(context(["audit.read","audit.manage"]))).toEqual(["INTERNAL_AUDIT","AUDIT_FINDING"]);
+    expect(allowedSupervisorSources(context(["lab_test.read"]))).toEqual([]);
+    expect(allowedSupervisorSources(context(["lab_test.manage"]))).toEqual([]);
+    expect(allowedSupervisorSources(context(["lab_test.read","lab_test.manage"]))).toEqual(["PT_EVENT"]);
     expect(allowedSupervisorSources(context(["qa.read"]))).toEqual([]);
     expect(allowedSupervisorSources(context(["qa.manage"]))).toEqual([]);
     expect(allowedSupervisorSources(context(["qa.read","qa.manage"]))).toEqual(["QA_OBJECTIVE","QA_MEASUREMENT"]);

@@ -1,3 +1,4 @@
+import type { PtAssignmentEntry } from "./pt-work-assignment";
 import type { QualityEventFollowUp } from "../quality/system-follow-up";
 
 export const PT_QUALITY_EVENT_SOURCE = "PROFICIENCY_TESTING";
@@ -24,6 +25,7 @@ export interface PtProgram {
 
 export interface PtEventRecord {
   status: PtEvent["status"];
+  assignmentHistory?: PtAssignmentEntry[];
   submission: { reportedResult: string; submittedAt: string; evidence?: PtEvidence | null } | null;
   score: { outcome: "SATISFACTORY" | "UNSATISFACTORY"; scoreSummary: string; scoredAt: string; evidence?: PtEvidence | null } | null;
   followUps: { id: string; description: string; recordedAt: string; evidence?: PtEvidence | null }[];

@@ -1,3 +1,4 @@
+import { currentPtAssignmentJoin } from "../laboratory/pt-work-assignment";
 import { Prisma } from "@prisma/client";
 import { currentAuditAssignmentJoin } from "@/lib/audits/audit-work-assignment";
 import { qaScheduleAttentionQuery } from "@/lib/qa/schedule-attention-query";
@@ -70,6 +71,26 @@ function projection(source: Exclude<MyWorkSource,"QA_OBJECTIVE"|"QA_MEASUREMENT"
         AND ${finding?Prisma.sql`a.status='IN_PROGRESS' AND f.status<>'CLOSED'`:Prisma.sql`a.status IN ('PLANNED','IN_PROGRESS')`}
         ${only(Prisma.sql`h."ownerUserId"`,personal?.userId??null)}`;
     }
+    case "PT_EVENT": return Prisma.sql`
+      SELECT 'PT_EVENT',e.id,p.id,p."programCode"||' · '||e."eventCode",'Proficiency testing event',
+        CASE WHEN h.version IS NULL THEN 'Assignment required'
+          WHEN assignment_owner.status<>'ACTIVE' THEN 'Owner unavailable; reassignment required'
+          WHEN e.status IN ('SCHEDULED','OPEN') AND COALESCE(h."dueAt",e."dueAt") IS NULL THEN 'Submission deadline not recorded'
+          WHEN e.status='SCHEDULED' THEN 'Scheduled PT event'
+          WHEN e.status='OPEN' THEN 'Awaiting PT submission'
+          WHEN e.status='SUBMITTED' THEN 'Awaiting provider score'
+          WHEN s.outcome='UNSATISFACTORY' THEN 'Unsatisfactory PT awaiting closure'
+          ELSE 'Scored PT awaiting closure' END,
+        CASE WHEN e.status IN ('SCHEDULED','OPEN') THEN COALESCE(h."dueAt",e."dueAt") ELSE NULL::timestamptz END,
+        false,e.status='SUBMITTED' AND h.version IS NOT NULL AND assignment_owner.status='ACTIVE',
+        h.version IS NULL OR assignment_owner.status<>'ACTIVE' OR e.status='SCORED' OR
+          (e.status IN ('SCHEDULED','OPEN') AND COALESCE(h."dueAt",e."dueAt") IS NULL),h."ownerUserId",${none}
+      FROM "ProficiencyTestingEvent" e JOIN "ProficiencyTestingProgram" p ON p."organizationId"=e."organizationId" AND p.id=e."proficiencyTestingProgramId"
+      LEFT JOIN "ProficiencyTestingScore" s ON s."organizationId"=e."organizationId" AND s."proficiencyTestingEventId"=e.id
+      ${currentPtAssignmentJoin(Prisma.sql`e`)}
+      WHERE e."organizationId"=${organizationId}::uuid AND e.status NOT IN ('CLOSED','CANCELLED')
+        ${personal?Prisma.sql`AND assignment_owner.status='ACTIVE'`:Prisma.empty}
+        ${only(Prisma.sql`h."ownerUserId"`,personal?.userId??null)}`;
     case "RISK_REVIEW": return Prisma.sql`
       SELECT 'RISK_REVIEW',r.id,r.id,r."riskNumber",r.title,
         CASE WHEN a.score>=10 AND a.disposition<>'ACCEPTED' THEN 'High or critical risk under review' ELSE 'Scheduled risk reassessment' END,

@@ -6,6 +6,7 @@ import { GovernedEvidenceFilePicker } from "@/components/governed-evidence-file-
 import { QualitySourceFollowUpControl } from "./quality-source-follow-up";
 import { QaMeasurementFollowUp } from "@/components/qa-measurement-follow-up";
 import { ptEventTransitions } from "@/lib/laboratory/proficiency-testing-workspace";
+import type { PtAssignmentOwner } from "@/lib/laboratory/pt-work-assignment";
 import type { LaboratoryCatalog } from "@/lib/laboratory/catalog";
 import type { PtEvent, PtEventRecord, PtEvidence, PtProgram } from "@/lib/laboratory/proficiency-testing-workspace";
 
@@ -18,12 +19,12 @@ const statuses: Record<PtEvent["status"], string> = {
 const transitionLabels = { OPEN: "Open event", CANCELLED: "Cancel event", CLOSED: "Close event" };
 const displayTime = (value: string) => new Date(value).toLocaleString();
 
-type WorkspaceData = { programs: PtProgram[]; catalog: LaboratoryCatalog; canEscalate: boolean };
+type WorkspaceData = { programs: PtProgram[]; catalog: LaboratoryCatalog; canEscalate: boolean; canAssign: boolean; assignmentOwners: PtAssignmentOwner[] };
 type Save = (
   event: FormEvent<HTMLFormElement>,
   action: string,
   message: string,
-  fields?: Record<string, string>,
+  fields?: Record<string, string|number>,
   endpoint?: string,
 ) => Promise<void>;
 
@@ -90,12 +91,12 @@ export function ProficiencyTestingWorkspace({ canManage, initialEventId }: { can
       const result = await requestData<{ id?: string; eventNumber?: string; created?: boolean }>(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...values, ...fields, action, dueAt, evidenceFileId: values.evidenceFileId || undefined }),
+        body: JSON.stringify({ ...values, ...fields, action, dueAt, ownerUserId:values.ownerUserId||undefined, evidenceFileId: values.evidenceFileId || undefined }),
       });
       form.reset();
       if (action === "create_program" && result.id) setSelection({ programId: result.id, eventId: "" });
       if (action === "create_event" && result.id) {
-        setSelection({ programId: fields.proficiencyTestingProgramId, eventId: result.id });
+        setSelection({ programId: String(fields.proficiencyTestingProgramId), eventId: result.id });
       }
       setMessage(action === "escalate_event" && result.eventNumber
         ? `${result.created ? "Quality event created" : "Existing quality event"} · ${result.eventNumber}`
@@ -118,6 +119,7 @@ export function ProficiencyTestingWorkspace({ canManage, initialEventId }: { can
     {error && <p role="alert">{error}</p>}
     {loading && <p role="status">Loading proficiency testing…</p>}
     {data && <>
+      {!loading&&selection.eventId&&!event&&<p role="alert">The linked PT event is unavailable. Choose a permitted program or event.</p>}
       <section>
         <h3>Provider programs</h3>
         {data.programs.length === 0 ? <p>No proficiency testing programs have been recorded.</p> :
@@ -149,12 +151,12 @@ export function ProficiencyTestingWorkspace({ canManage, initialEventId }: { can
             </select>
           </label>}
         {event && <EventWorkspace key={event.id + ":" + loadedRevision} event={event} catalog={data.catalog}
-          canManage={canManage} canEscalate={data.canEscalate} busy={locked} save={save} onFollowUpChanged={()=>setRevision(value=>value+1)} />}
+          canManage={canManage} canEscalate={data.canEscalate} canAssign={data.canAssign} assignmentOwners={data.assignmentOwners} busy={locked} save={save} onFollowUpChanged={()=>setRevision(value=>value+1)} />}
         {canManage && program.status === "ACTIVE" && <details className="workspace-disclosure">
           <summary>Schedule an event</summary>
           <div className="workspace-disclosure-content">
             <fieldset disabled={locked}>
-              <ScheduleEvent key={loadedRevision} program={program} catalog={data.catalog} save={save} />
+              <ScheduleEvent key={loadedRevision} program={program} catalog={data.catalog} save={save} assignmentOwners={data.assignmentOwners} canAssign={data.canAssign} />
             </fieldset>
           </div>
         </details>}
@@ -196,7 +198,7 @@ function EnrollProgram({ catalog, save }: { catalog: LaboratoryCatalog; save: Sa
   </form>;
 }
 
-function ScheduleEvent({ program, catalog, save }: { program: PtProgram; catalog: LaboratoryCatalog; save: Save }) {
+function ScheduleEvent({ program, catalog, save,assignmentOwners,canAssign }: { program: PtProgram; catalog: LaboratoryCatalog; save: Save;assignmentOwners:PtAssignmentOwner[];canAssign:boolean }) {
   const versions = catalog.versions.filter(version => version.laboratoryMethodId === program.laboratoryMethodId);
   if (versions.length === 0) return <p>Add a version for this program’s method in Test and method setup.</p>;
   return <form onSubmit={event => save(event, "create_event", "Event scheduled.", {
@@ -209,13 +211,14 @@ function ScheduleEvent({ program, catalog, save }: { program: PtProgram; catalog
         {versions.map(version => <option key={version.id} value={version.id}>{version.versionLabel}</option>)}
       </select>
     </label>
-    <label>Due date and time (local)<input type="datetime-local" name="dueAt" /></label>
+    <label>Submission deadline (local date and time)<input type="datetime-local" name="dueAt" /></label>
+    {canAssign&&<PtOwnerSelect owners={assignmentOwners} optional/>}
     <button>Schedule event</button>
   </form>;
 }
 
-function EventWorkspace({ event, catalog, canManage, canEscalate, busy, save,onFollowUpChanged }: {
-  event: PtEvent; catalog: LaboratoryCatalog; canManage: boolean; canEscalate: boolean; busy: boolean; save: Save; onFollowUpChanged:()=>void;
+function EventWorkspace({ event, catalog, canManage, canEscalate, canAssign,assignmentOwners,busy, save,onFollowUpChanged }: {
+  event: PtEvent; catalog: LaboratoryCatalog; canManage: boolean; canEscalate: boolean; canAssign:boolean;assignmentOwners:PtAssignmentOwner[];busy: boolean; save: Save; onFollowUpChanged:()=>void;
 }) {
   const [record, setRecord] = useState<PtEventRecord | null>(null);
   const [error, setError] = useState("");
@@ -245,11 +248,12 @@ function EventWorkspace({ event, catalog, canManage, canEscalate, busy, save,onF
 
   return <section>
     <h4>{event.eventCode} · {statuses[status]}</h4>
-    {event.dueAt && <p>Due <time dateTime={event.dueAt}>{displayTime(event.dueAt)}</time></p>}
+    {event.dueAt && <p>Submission deadline <time dateTime={event.dueAt}>{displayTime(event.dueAt)}</time></p>}
     {methodVersion && <p>Method version {methodVersion.versionLabel}</p>}
     {error && <p role="alert">{error}</p>}
     {!record && !error && <p role="status">Loading event record…</p>}
     {record && <>
+      <PtAssignmentPanel eventId={event.id} record={record} canAssign={canAssign} owners={assignmentOwners} busy={busy} save={save}/>
       {canManage && status === "OPEN" && <section aria-label="Next step">
         <PtEvidenceForm busy={busy} legend="Record the reported result" label="Save reported result"
           onSubmit={form => save(form, "submit_result", "Reported result saved.", fields)}>
@@ -304,6 +308,36 @@ function EventWorkspace({ event, catalog, canManage, canEscalate, busy, save,onF
         </div>
       </details>}
     </>}
+  </section>;
+}
+
+function PtOwnerSelect({owners,optional=false,excludeId,defaultId}:{owners:PtAssignmentOwner[];optional?:boolean;excludeId?:string;defaultId?:string}){
+  return <label>Accountable owner<select name="ownerUserId" required={!optional} defaultValue={defaultId??""}>
+    <option value="">{optional?"Unassigned — choose later":"Select an owner"}</option>
+    {owners.filter(owner=>owner.id!==excludeId).map(owner=><option key={owner.id} value={owner.id}>{owner.firstName} {owner.lastName} ({owner.id.slice(0,8)})</option>)}
+  </select></label>;
+}
+
+export function PtAssignmentPanel({eventId,record,canAssign,owners,busy,save}:{eventId:string;record:PtEventRecord;canAssign:boolean;owners:PtAssignmentOwner[];busy:boolean;save:Save}){
+  const history=record.assignmentHistory??[],current=history[0];
+  const active=record.status!=="CLOSED"&&record.status!=="CANCELLED";
+  const canChangeDeadline=record.status==="SCHEDULED"||record.status==="OPEN";
+  return <section aria-label="PT event accountability">
+    <p><strong>Accountable owner:</strong> {current?current.ownerName:"Unassigned"}{current&&!current.ownerActive&&" (inactive)"}{active&&(!current||!current.ownerActive)&&" — assignment required"}</p>
+    {active&&canAssign&&<details className="workspace-disclosure">
+      <summary>{current?"Revise assignment":"Assign event"}</summary>
+      <form onSubmit={e=>save(e,"revise_assignment","Event assignment recorded.",{proficiencyTestingEventId:eventId,expectedVersion:current?.version??0})}>
+        <fieldset disabled={busy}>
+          <PtOwnerSelect owners={owners} excludeId={canChangeDeadline?undefined:current?.ownerUserId} defaultId={canChangeDeadline&&current?.ownerActive?current.ownerUserId:undefined}/>
+          {canChangeDeadline&&<label>Change submission deadline (local; leave blank to keep current)<input type="datetime-local" name="dueAt"/></label>}
+          <Field name="reason" maxLength={1000} multiline>Assignment reason</Field>
+          <button disabled={!owners.some(owner=>canChangeDeadline||owner.id!==current?.ownerUserId)}>Record assignment</button>
+        </fieldset>
+      </form>
+    </details>}
+    {history.length>0&&<details className="workspace-disclosure"><summary>Assignment history</summary>
+      <ul>{history.map(item=><li key={item.version}>Revision {item.version} · {item.ownerName} · Deadline: {item.dueAt?displayTime(item.dueAt):"Not recorded"} · {item.reason} · Recorded by {item.actorName} · <time dateTime={item.recordedAt}>{displayTime(item.recordedAt)}</time></li>)}</ul>
+    </details>}
   </section>;
 }
 

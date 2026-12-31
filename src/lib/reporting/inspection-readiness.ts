@@ -16,7 +16,7 @@ export const readinessSourceInfo:Record<ReadinessSource,{label:string;permission
   MANAGEMENT_REVIEW:{label:"Management review",permissions:["management_review.read"],workspace:"management-review",description:"Uncompleted follow-up actions for in-progress or completed management reviews."},
   AUDITS:{label:"Internal audits",permissions:["audit.read"],workspace:"audits",description:"Open and under-review audit findings."},
   ACCREDITATION:{label:"Accreditation evidence",permissions:["accreditation.read","requirement_evidence.read"],workspace:"audits",description:"Active-program requirements lacking current available mapped evidence or recorded internal compliant assessment."},
-  PT:{label:"Proficiency testing",permissions:["lab_test.read"],workspace:"pt",description:"Scheduled/open events, submitted events awaiting score, and open unsatisfactory results."},
+  PT:{label:"Proficiency testing",permissions:["lab_test.read"],workspace:"pt",description:"Scheduled/open events, submitted events awaiting score and scored events awaiting closure, including assignment and submission-deadline gaps."},
   VALIDATION:{label:"Validation",permissions:["lab_test.read"],workspace:"validation",description:"In-progress validation projects with missing or failed acceptance criteria."},
   EQUIPMENT:{label:"Equipment",permissions:["equipment.read"],workspace:"equipment",description:"Uncleared compliance holds and missing or overdue required active equipment schedules."},
   INVENTORY_QUALITY:{label:"Inventory & recalls",permissions:["inventory.read","quality_event.read"],workspace:"inventory",description:"Quarantined lots and open recall impact reviews."},

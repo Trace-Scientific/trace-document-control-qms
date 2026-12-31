@@ -4,12 +4,15 @@ import { authenticateRequest,AuthenticationRequiredError } from "@/lib/security/
 import { ProficiencyTestingError,ProficiencyTestingService } from "@/lib/laboratory/proficiency-testing";
 import { canEscalatePtEvent, escalatePtEvent } from "@/lib/laboratory/proficiency-testing-quality-event";
 import { QualityEventValidationError } from "@/lib/quality/events";
+import { canAssignPtEvent,ptAssignmentRevision } from "@/lib/laboratory/pt-work-assignment";
+import { isSameOriginBrowserMutation } from "@/lib/security/browser-mutation-origin";
 import { evaluateAuthorization } from "@/lib/security/authorization";
 
 const service=new ProficiencyTestingService();
 const schema=z.discriminatedUnion("action",[
   z.object({action:z.literal("create_program"),programCode:z.string().max(120),providerName:z.string().max(240),laboratoryTestId:z.string().uuid(),laboratoryMethodId:z.string().uuid()}),
-  z.object({action:z.literal("create_event"),proficiencyTestingProgramId:z.string().uuid(),eventCode:z.string().max(120),laboratoryMethodVersionId:z.string().uuid(),dueAt:z.string().datetime().nullish()}),
+  z.object({action:z.literal("create_event"),proficiencyTestingProgramId:z.string().uuid(),eventCode:z.string().max(120),laboratoryMethodVersionId:z.string().uuid(),dueAt:z.string().datetime().nullish(),ownerUserId:z.uuid().nullish()}).strict(),
+  ptAssignmentRevision,
   z.object({action:z.literal("transition_event"),proficiencyTestingEventId:z.string().uuid(),toStatus:z.enum(["OPEN","CANCELLED","CLOSED"]),reason:z.string().max(2000)}),
   z.object({action:z.literal("submit_result"),proficiencyTestingEventId:z.string().uuid(),reportedResult:z.string().max(10000),evidenceFileId:z.string().uuid().nullish(),reason:z.string().max(2000)}),
   z.object({action:z.literal("score_event"),proficiencyTestingEventId:z.string().uuid(),outcome:z.enum(["SATISFACTORY","UNSATISFACTORY"]),scoreSummary:z.string().max(10000),evidenceFileId:z.string().uuid().nullish(),reason:z.string().max(2000)}),
@@ -34,8 +37,9 @@ export async function GET(request: NextRequest) {
       return record ? reply({ data: record }) : reply({ error: "PT event not found" }, 404);
     }
     if (request.nextUrl.searchParams.get("view") === "workspace") {
-      const [programs, catalog] = await Promise.all([service.list(context, organizationId), service.catalog(context)]);
-      return reply({ data: { programs, catalog, canEscalate: canEscalatePtEvent(context) } });
+      const canAssign=canAssignPtEvent(context);
+      const [programs, catalog, assignmentOwners] = await Promise.all([service.list(context, organizationId), service.catalog(context), canAssign?service.assignmentOwners(context):Promise.resolve([])]);
+      return reply({ data: { programs, catalog, canEscalate: canEscalatePtEvent(context),canAssign,assignmentOwners } });
     }
     return reply({ data: await service.list(context, organizationId) });
   } catch (error) {
@@ -48,7 +52,7 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   try {
     const origin = request.headers.get("origin");
-    if (origin !== null && origin !== request.nextUrl.origin) return reply({ error: "Invalid origin" }, 403);
+    if (origin !== null && origin !== request.nextUrl.origin && !isSameOriginBrowserMutation(request)) return reply({ error: "Invalid origin" }, 403);
     const contentType = request.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
     if (contentType !== "application/json") return reply({ error: "JSON required" }, 415);
     const context = await authenticateRequest(request);
@@ -59,6 +63,10 @@ export async function POST(request: NextRequest) {
 
     const input = schema.parse(await request.json());
     if (input.action === "create_program") return reply({ data: await service.createProgram(context, { ...input, organizationId }) }, 201);
+    if (input.action === "revise_assignment" || input.action === "create_event" && input.ownerUserId) {
+      if(!canAssignPtEvent(context)||!isSameOriginBrowserMutation(request))return reply({error:"Access denied"},403);
+      if(input.action==="revise_assignment")return reply({data:await service.reviseAssignment(context,{...input,organizationId})});
+    }
     if (input.action === "create_event") return reply({ data: await service.createEvent(context, { ...input, organizationId }) }, 201);
     if (input.action === "transition_event") return reply({ data: await service.transitionEvent(context, { ...input, organizationId }) });
     if (input.action === "submit_result") return reply({ data: await service.submitResult(context, { ...input, organizationId }) });

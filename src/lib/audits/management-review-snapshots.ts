@@ -1,3 +1,4 @@
+import { currentPtAssignmentJoin } from "../laboratory/pt-work-assignment";
 import { qaScheduleAttentionQuery } from "../qa/schedule-attention-query";
 import { currentAuditAssignmentJoin } from "./audit-work-assignment";
 import { Prisma } from "@prisma/client";
@@ -34,13 +35,17 @@ async function ptMetrics(client: Prisma.TransactionClient, organizationId: strin
       count(*) FILTER (WHERE e.status = 'SCHEDULED')::int AS "Scheduled",
       count(*) FILTER (WHERE e.status = 'OPEN')::int AS "Open for reporting",
       count(*) FILTER (WHERE e.status = 'SUBMITTED')::int AS "Awaiting provider score",
-      count(*) FILTER (WHERE e.status IN ('SCHEDULED', 'OPEN') AND e."dueAt" < ${asOf})::int AS "Past-due PT events awaiting submission",
+      count(*) FILTER (WHERE e.status IN ('SCHEDULED', 'OPEN') AND COALESCE(h."dueAt",e."dueAt") < ${asOf})::int AS "Past-due PT events awaiting submission",
       count(*) FILTER (WHERE score.outcome = 'SATISFACTORY')::int AS "Satisfactory scores",
       count(*) FILTER (WHERE score.outcome = 'UNSATISFACTORY')::int AS "Unsatisfactory scores",
-      count(*) FILTER (WHERE e.status = 'SCORED' AND score.outcome = 'UNSATISFACTORY')::int AS "Unsatisfactory events still open"
+      count(*) FILTER (WHERE e.status = 'SCORED' AND score.outcome = 'UNSATISFACTORY')::int AS "Unsatisfactory events still open",
+      count(*) FILTER (WHERE e.status NOT IN ('CLOSED','CANCELLED') AND (h.version IS NULL OR assignment_owner.status<>'ACTIVE'))::int AS "Active PT events needing assignment",
+      count(*) FILTER (WHERE e.status IN ('SCHEDULED','OPEN') AND COALESCE(h."dueAt",e."dueAt") IS NULL)::int AS "PT submissions needing a deadline",
+      count(*) FILTER (WHERE e.status='SCORED')::int AS "Scored PT events awaiting closure"
     FROM "ProficiencyTestingEvent" e
     LEFT JOIN "ProficiencyTestingScore" score
       ON score."organizationId" = e."organizationId" AND score."proficiencyTestingEventId" = e.id
+    ${currentPtAssignmentJoin(Prisma.sql`e`)}
     WHERE e."organizationId" = ${organizationId}::uuid AND e.status <> 'CANCELLED'
   `;
   return metrics;

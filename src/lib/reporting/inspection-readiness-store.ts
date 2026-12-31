@@ -1,4 +1,5 @@
 import { currentAuditAssignmentJoin } from "../audits/audit-work-assignment";
+import { currentPtAssignmentJoin } from "../laboratory/pt-work-assignment";
 import { Prisma } from "@prisma/client";
 import { evaluatedCompetencyRequirementQuery } from "../training/competency-requirement-query";
 import { qaScheduleAttentionQuery } from "../qa/schedule-attention-query";
@@ -88,12 +89,17 @@ const projections:Record<ReadinessSource,Projection>={
     WHERE r."organizationId"=${org}::uuid AND p.status='ACTIVE' AND (NOT available.present OR assessment.outcome IS DISTINCT FROM 'COMPLIANT')`,
   PT:(org)=>Prisma.sql`
     SELECT e.id,e.id,${noId},p."programCode"||' · '||e."eventCode",
-      CASE WHEN e.status IN ('SCHEDULED','OPEN') THEN 'Awaiting PT submission' WHEN e.status='SUBMITTED' THEN 'Awaiting provider score' ELSE 'Unsatisfactory PT awaiting closure' END,
-      CASE WHEN e.status IN ('SCHEDULED','OPEN') THEN (e."dueAt" AT TIME ZONE 'UTC')::date::text ELSE NULL END,
-      e.status='SCORED'
+      CASE WHEN h.version IS NULL THEN 'PT event — assignment required'
+        WHEN assignment_owner.status<>'ACTIVE' THEN 'PT event — owner unavailable'
+        WHEN e.status IN ('SCHEDULED','OPEN') AND COALESCE(h."dueAt",e."dueAt") IS NULL THEN 'PT submission deadline not recorded'
+        WHEN e.status IN ('SCHEDULED','OPEN') THEN 'Awaiting PT submission' WHEN e.status='SUBMITTED' THEN 'Awaiting provider score'
+        WHEN s.outcome='UNSATISFACTORY' THEN 'Unsatisfactory PT awaiting closure' ELSE 'Scored PT awaiting closure' END,
+      CASE WHEN e.status IN ('SCHEDULED','OPEN') THEN (COALESCE(h."dueAt",e."dueAt") AT TIME ZONE 'UTC')::date::text ELSE NULL END,
+      e.status='SCORED' OR h.version IS NULL OR assignment_owner.status<>'ACTIVE' OR (e.status IN ('SCHEDULED','OPEN') AND COALESCE(h."dueAt",e."dueAt") IS NULL)
     FROM "ProficiencyTestingEvent" e JOIN "ProficiencyTestingProgram" p ON p."organizationId"=e."organizationId" AND p.id=e."proficiencyTestingProgramId"
     LEFT JOIN "ProficiencyTestingScore" s ON s."organizationId"=e."organizationId" AND s."proficiencyTestingEventId"=e.id
-    WHERE e."organizationId"=${org}::uuid AND (e.status IN ('SCHEDULED','OPEN','SUBMITTED') OR e.status='SCORED' AND s.outcome='UNSATISFACTORY')`,
+    ${currentPtAssignmentJoin(Prisma.sql`e`)}
+    WHERE e."organizationId"=${org}::uuid AND e.status NOT IN ('CLOSED','CANCELLED')`,
   VALIDATION:(org)=>Prisma.sql`
     SELECT p.id,p.id,${noId},p."projectNumber",
       CASE WHEN results.failed>0 THEN 'Failed validation criterion' ELSE 'Incomplete acceptance criteria' END,${noDate},results.failed>0
