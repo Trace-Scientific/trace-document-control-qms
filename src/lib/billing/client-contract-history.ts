@@ -28,6 +28,20 @@ function contractScope(accountId:string,filters:ContractHistoryFilter){
     ${utcDateFilter(Prisma.sql`s."startsAt"`,filters)}`;
 }
 
+function contractRecordColumns(observedAt:Date){
+  return Prisma.sql`s.id,pv.version AS "planVersion",lifecycle."activatedAt",${recordedContractTermsColumns},
+    CASE WHEN s.status IN ('EXPIRED','CANCELLED') OR s."endsAt"<=${observedAt} THEN 'ENDED'
+      WHEN s."startsAt">${observedAt} THEN 'FUTURE' ELSE 'CURRENT' END AS "termState"`;
+}
+
+/** Exact contract reads share the historical activation and tenant predicate. */
+export async function readClientContractById(tx:Prisma.TransactionClient,accountId:string,subscriptionId:string,observedAt:Date){
+  const [record]=await tx.$queryRaw<ClientContractRecord[]>(Prisma.sql`
+    SELECT ${contractRecordColumns(observedAt)} ${contractScope(accountId,{status:"ALL",page:1})}
+    AND s.id=${subscriptionId}::uuid LIMIT 1`);
+  return record??null;
+}
+
 export async function readClientContractHistory(tx:Prisma.TransactionClient,accountId:string,filters:ContractHistoryFilter,mode:"page"|"export"="page"){
   const [clock]=await tx.$queryRaw<{observedAt:Date}[]>`SELECT CURRENT_TIMESTAMP AS "observedAt"`;
   const scope=contractScope(accountId,filters);
@@ -35,9 +49,7 @@ export async function readClientContractHistory(tx:Prisma.TransactionClient,acco
   const pageSize=mode==="export"?contractHistoryExportLimit:contractHistoryPageSize;
   const offset=mode==="page"?(filters.page-1)*pageSize:0;
   const rows=await tx.$queryRaw<ClientContractRecord[]>(Prisma.sql`
-    SELECT s.id,pv.version AS "planVersion",lifecycle."activatedAt",${recordedContractTermsColumns},
-      CASE WHEN s.status IN ('EXPIRED','CANCELLED') OR s."endsAt"<=${clock.observedAt} THEN 'ENDED'
-        WHEN s."startsAt">${clock.observedAt} THEN 'FUTURE' ELSE 'CURRENT' END AS "termState"
+    SELECT ${contractRecordColumns(clock.observedAt)}
     ${scope}
     ORDER BY s."startsAt" DESC,s.id LIMIT ${pageSize} OFFSET ${offset}`);
   return {rows,total:count.total,page:filters.page,pageSize,hasMore:offset+rows.length<count.total,observedAt:clock.observedAt.toISOString()};

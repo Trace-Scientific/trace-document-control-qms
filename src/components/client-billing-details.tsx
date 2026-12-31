@@ -1,13 +1,15 @@
 "use client";
-import {useEffect,useState} from "react";
+import {useEffect,useRef,useState} from "react";
 import type { getClientPaymentAvailability } from "@/lib/billing/client-payment";
 import { formatReceivablesAmount } from "@/lib/platform/receivables-aging";
+import { ClientContractSchedule } from "./client-contract-schedule";
+import { downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
 import { ClientContractHistory,type ContractHistoryTarget } from "./client-contract-history";
 import { billingSupportLink } from "./client-billing-format";
 import type { EffectiveCustomerModule } from "@/lib/platform/customer-module-entitlements";
 import {capacityWarning,renewalWarning} from "@/lib/billing/capacity-warning";
 type ContractTerms={planName:string;status:string;startsAt:string;endsAt:string|null;cadence:string|null;currency:string|null;baseAmountCents:number|null;includedFullUsers:number|null;includedLimitedUsers:number|null;storageAllowanceGb:number|null;includedSites:number|null;contractedModules:{key:string;name:string}[]};
-type Subscription=ContractTerms & {nextScheduledBillingDate:string|null;renewalDate:string|null;renewalDateSource:string|null;renewalContract:ContractTerms|null;renewalContractAmbiguous:boolean};
+type Subscription=ContractTerms & {id:string;nextScheduledBillingDate:string|null;renewalDate:string|null;renewalDateSource:string|null;renewalContract:ContractTerms|null;renewalContractAmbiguous:boolean};
 type Amendment={id:string;currentAllowance:number;requestedAllowance:number;currentRecurringCents:number;revisedRecurringCents:number;currency:string;cadence:string;effectiveAt:string;activatedAt:string|null;cancelledAt:string|null};
 type SubscriptionView={canManageOrganization:boolean;amendments:Amendment[];amendmentSummary:{total:number;pending:number;activated:number;cancelled:number};subscription:Subscription|null;usage:{recordedStorageBytes:string;activeUsers:number;occupiedFullUsers:number;occupiedLimitedUsers:number;fullUsers:number;limitedUsers:number;nonBillableUsers:number;unclassifiedUsers:number;activeSites:number;activeDepartments:number;siteCapacity:number|null};effectiveModules:Pick<EffectiveCustomerModule,"key"|"name"|"entitled"|"source">[];availability:string;observedAt:string};
 type PaymentSnapshot = Awaited<ReturnType<typeof getClientPaymentAvailability>>;
@@ -37,8 +39,15 @@ function price(cents: number, currency: string) {
   return new Intl.NumberFormat(undefined, { style: "currency", currency }).format(cents / 100);
 }
 
-export function ClientSubscriptionPanel({onOpenContractInvoices}:{onOpenContractInvoices?:(contract:ContractHistoryTarget,trigger:HTMLButtonElement)=>void}={}) {
+export function ClientSubscriptionPanel({onOpenContractInvoices,onOpenInvoice}:{onOpenContractInvoices?:(contract:ContractHistoryTarget,trigger:HTMLButtonElement)=>void;
+  onOpenInvoice?:(id:string,number:string,trigger:HTMLButtonElement,contract:ContractHistoryTarget)=>void}={}) {
   const { data, error, refresh } = useBillingData<SubscriptionView>("/api/billing/subscription");
+  const [focusedContract,setFocusedContract]=useState<ContractHistoryTarget|null>(null);
+  const activityHeading=useRef<HTMLHeadingElement>(null),sourceTrigger=useRef<HTMLButtonElement|null>(null);
+  useEffect(()=>{if(focusedContract)activityHeading.current?.focus();},[focusedContract]);
+  function openContractActivity(contract:ContractHistoryTarget,trigger:HTMLButtonElement){sourceTrigger.current=trigger;setFocusedContract(contract);}
+  function clearContractActivity(){setFocusedContract(null);if(sourceTrigger.current?.isConnected)sourceTrigger.current.focus();sourceTrigger.current=null;}
+
   if (!data) return <section>
     <h2>Subscription and capacity</h2>
     {error ? <><p role="alert">{error}</p><button type="button" onClick={refresh}>Retry subscription</button></> : <p role="status">Loading subscription…</p>}
@@ -65,6 +74,7 @@ export function ClientSubscriptionPanel({onOpenContractInvoices}:{onOpenContract
     <p>Observed <time dateTime={data.observedAt}>{new Date(data.observedAt).toLocaleString(undefined, { timeZone: "UTC" })} UTC</time>.</p>
     {subscription ? <>
       <h3>{subscription.planName}</h3>
+      {subscription.id&&<button type="button" onClick={event=>openContractActivity({id:subscription.id,label:subscription.planName+" · starts "+date(subscription.startsAt)},event.currentTarget)}>Review current contract billing schedule and approved amendments</button>}
       <dl>
         <div><dt>Status</dt><dd>{subscription.status === "ACTIVE" ? "Active" : subscription.status === "SUSPENDED" ? "Suspended" : subscription.status}</dd></div>
         <div><dt>Next scheduled billing (UTC)</dt><dd>{date(subscription.nextScheduledBillingDate)}</dd></div>
@@ -187,33 +197,43 @@ export function ClientSubscriptionPanel({onOpenContractInvoices}:{onOpenContract
         </div>}
       </div>
     </details>
-    <ClientContractHistory onOpenInvoices={onOpenContractInvoices}/>
-    <ClientSeatAmendmentHistory total={amendmentSummary.total} pending={amendmentSummary.pending} />
+    <ClientContractHistory onOpenInvoices={onOpenContractInvoices} onOpenActivity={openContractActivity}/>
+    {focusedContract?<section className="module-section-stack" aria-labelledby="focused-contract-activity">
+      <h3 id="focused-contract-activity" tabIndex={-1} ref={activityHeading}>Contract activity: {focusedContract.label}</h3>
+      <button type="button" onClick={clearContractActivity}>Return to account-wide amendments and contracts</button>
+      <ClientContractSchedule key={"schedule:"+focusedContract.id} contract={focusedContract} onOpenInvoice={onOpenInvoice}/>
+      <ClientSeatAmendmentHistory key={"amendments:"+focusedContract.id} contract={focusedContract} total={amendmentSummary.total} pending={amendmentSummary.pending}/>
+    </section>:<ClientSeatAmendmentHistory key="account" total={amendmentSummary.total} pending={amendmentSummary.pending}/>}
+
   </section>;
 }
 
-function ClientSeatAmendmentHistory({total,pending}:{total:number;pending:number}) {
-  const [opened,setOpened] = useState(false);
-  const [status,setStatus] = useState(pending>0?"PENDING":"ALL");
+function ClientSeatAmendmentHistory({total,pending,contract}:{total:number;pending:number;contract?:ContractHistoryTarget}) {
+  const initialStatus=contract?"ALL":pending>0?"PENDING":"ALL";
+  const [opened,setOpened] = useState(Boolean(contract));
+  const [status,setStatus] = useState(initialStatus);
   const [start,setStart] = useState("");
   const [end,setEnd] = useState("");
-  const [applied,setApplied] = useState({status:pending>0?"PENDING":"ALL",start:"",end:""});
+  const [applied,setApplied] = useState({status:initialStatus,start:"",end:""});
   const [page,setPage] = useState(1);
+  const [dateError,setDateError]=useState("");
   const params = new URLSearchParams({status:applied.status});
+  if(contract)params.set("subscriptionId",contract.id);
   if(applied.start)params.set("start",applied.start);
   if(applied.end)params.set("end",applied.end);
   const scope=params.toString();
-  return <details className="workspace-disclosure" onToggle={event=>setOpened(event.currentTarget.open)}>
-    <summary>Approved amendments ({total}){pending>0&&` · ${pending} awaiting activation`}</summary>
+  return <details className="workspace-disclosure" open={opened} onToggle={event=>setOpened(event.currentTarget.open)}>
+    <summary>{contract?"Approved amendments for this contract":`Approved amendments (${total})${pending>0?` · ${pending} awaiting activation`:""}`}</summary>
     {opened&&<div className="workspace-disclosure-content">
-      <p>Capacity and recurring charges change on activation. Review approved amendments across the account, including cancelled and earlier contracts.</p>
-      <form className="admin-form" onSubmit={event=>{event.preventDefault();setApplied({status,start,end});setPage(1);}}>
+      <p>Capacity and recurring charges change on activation. {contract?"Only approved amendments attached to this exact contract are shown.":"Review approved amendments across the account, including cancelled and earlier contracts."}</p>
+      <form className="admin-form" onSubmit={event=>{event.preventDefault();if(start&&end&&start>end){setDateError("Enter a through date on or after the from date.");return;}setDateError("");setApplied({status,start,end});setPage(1);}}>
         <label>Status<select value={status} onChange={event=>setStatus(event.target.value)}><option value="ALL">All approved</option><option value="PENDING">Awaiting activation</option><option value="ACTIVATED">Activated</option><option value="CANCELLED">Cancelled</option></select></label>
-        <label>Effective from (UTC)<input type="date" value={start} max={end||undefined} onChange={event=>setStart(event.target.value)}/></label>
-        <label>Effective through (UTC)<input type="date" value={end} min={start||undefined} onChange={event=>setEnd(event.target.value)}/></label>
+        <label>Effective from (UTC)<input type="date" value={start} max={end||"9999-12-31"} onChange={event=>setStart(event.target.value)}/></label>
+        <label>Effective through (UTC)<input type="date" value={end} min={start||"0001-01-01"} max="9999-12-31" onChange={event=>setEnd(event.target.value)}/></label>
         <button type="submit">Apply filters</button>
-        <button type="button" onClick={()=>{setStatus("ALL");setStart("");setEnd("");setApplied({status:"ALL",start:"",end:""});setPage(1);}}>Clear filters</button>
+        <button type="button" onClick={()=>{setStatus("ALL");setStart("");setEnd("");setApplied({status:"ALL",start:"",end:""});setPage(1);setDateError("");}}>Clear filters</button>
       </form>
+      {dateError&&<p role="alert">{dateError}</p>}
       <ClientSeatAmendmentPage key={scope+":"+page} scope={scope} page={page} onPage={setPage}/>
     </div>}
   </details>;
@@ -221,10 +241,27 @@ function ClientSeatAmendmentHistory({total,pending}:{total:number;pending:number
 
 function ClientSeatAmendmentPage({scope,page,onPage}:{scope:string;page:number;onPage:(page:number)=>void}) {
   const endpoint="/api/billing/subscription/amendments?"+scope;
-  const {data,error,refresh}=useBillingData<{rows:Amendment[];total:number;pageSize:number;hasMore:boolean}>(endpoint+"&page="+page);
-  if(!data)return error?<p role="alert">{error} <button type="button" onClick={refresh}>Retry</button></p>:<p role="status">Loading approved amendments…</p>;
+  const {data,error,refresh}=useBillingData<{rows:Amendment[];total:number;summary:{total:number;pending:number;activated:number;cancelled:number};pageSize:number;hasMore:boolean;observedAt:string}>(endpoint+"&page="+page);
+  const [exporting,setExporting]=useState(false),[exportError,setExportError]=useState("");
+  const last=data?Math.min(1000000,Math.max(1,Math.ceil(data.total/data.pageSize))):page;
+  useEffect(()=>{if(page>last)onPage(last);},[page,last,onPage]);
+  async function exportCsv(){
+    if(exporting||!data)return;setExporting(true);setExportError("");
+    try{
+      const response=await fetch(endpoint+"&format=csv",{cache:"no-store"});
+      if(!response.ok){const body=await response.json().catch(()=>null);throw Error(body?.error??"Unable to export approved amendments.");}
+      if(!response.headers.get("content-type")?.startsWith("text/csv"))throw Error("Amendment CSV unavailable.");
+      downloadCommercialCsvFile("trace-qms-approved-seat-amendments.csv",await response.blob());
+    }catch(problem){setExportError(problem instanceof Error?problem.message:"Unable to export approved amendments.");}
+    finally{setExporting(false);}
+  }
+  if(!data||page>last)return error?<p role="alert">{error} <button type="button" onClick={refresh}>Retry</button></p>:<p role="status">Loading approved amendments…</p>;
   return <>
-    <p role="status">{data.total} matching approved amendments · Page {page} <a href={endpoint+"&format=csv"}>Export all matching amendments CSV</a></p>
+    <p aria-label="Approved amendment counts">Within selected contract/date scope: {data.summary.total} approved · {data.summary.pending} pending · {data.summary.activated} activated · {data.summary.cancelled} cancelled</p>
+    <p>Observed <time dateTime={data.observedAt}>{new Date(data.observedAt).toLocaleString(undefined,{timeZone:"UTC"})} UTC</time>.</p>
+    <p role="status">{data.total} matching approved amendments · Page {page} of {last}</p>
+    <button type="button" disabled={exporting} onClick={()=>void exportCsv()}>{exporting?"Exporting…":"Export all matching amendments CSV"}</button>
+    {exportError&&<p role="alert">{exportError}</p>}
     <div className="table-wrap"><table>
       <thead><tr><th scope="col">Effective date (UTC)</th><th scope="col">Full-user allowance</th><th scope="col">Previous recurring amount</th><th scope="col">Revised recurring amount</th><th scope="col">Status</th></tr></thead>
       <tbody>{data.rows.map(amendment=><tr key={amendment.id}>
@@ -232,11 +269,11 @@ function ClientSeatAmendmentPage({scope,page,onPage}:{scope:string;page:number;o
         <td>{price(amendment.currentRecurringCents,amendment.currency)}</td>
         <td>{price(amendment.revisedRecurringCents,amendment.currency)} / {amendment.cadence==="ANNUAL"?"year":"month"}</td>
         <td>{amendment.cancelledAt?"Cancelled "+date(amendment.cancelledAt):amendment.activatedAt?"Activated "+date(amendment.activatedAt):"Approved · awaiting activation"}</td>
-      </tr>)}{!data.rows.length&&<tr><td colSpan={5}>No amendments match the selected page and filters.</td></tr>}</tbody>
+      </tr>)}{!data.rows.length&&<tr><td colSpan={5}>No amendments match the selected filters.</td></tr>}</tbody>
     </table></div>
     <div className="module-action-row">
       <button type="button" disabled={page<=1} onClick={()=>onPage(page-1)}>Previous page</button>
-      <button type="button" disabled={!data.hasMore} onClick={()=>onPage(page+1)}>Next page</button>
+      <button type="button" disabled={!data.hasMore||page>=1000000} onClick={()=>onPage(page+1)}>Next page</button>
       <button type="button" onClick={refresh}>Refresh amendments</button>
     </div>
   </>;

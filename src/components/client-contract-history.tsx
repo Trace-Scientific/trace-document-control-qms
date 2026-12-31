@@ -13,7 +13,7 @@ const date=(value:string|null)=>value?.slice(0,10)??"Not recorded";
 function money(cents:number|null,currency:string|null){
   return cents!==null&&currency?new Intl.NumberFormat(undefined,{style:"currency",currency}).format(cents/100):"Not recorded";
 }
-export function ContractHistoryRecord({record,onOpenInvoices}:{record:Contract;onOpenInvoices?:OpenInvoices}){
+export function ContractHistoryRecord({record,onOpenInvoices,onOpenActivity}:{record:Contract;onOpenInvoices?:OpenInvoices;onOpenActivity?:OpenInvoices}){
   const label=record.planName+" · v"+record.planVersion+" · starts "+date(record.startsAt);
   return <details className="workspace-disclosure">
     <summary>{label} · {labels[record.status]??record.status}</summary>
@@ -30,13 +30,14 @@ export function ContractHistoryRecord({record,onOpenInvoices}:{record:Contract;o
     </dl>
     <h4>Recorded plan modules</h4>
     {record.contractedModules.length?<ul>{record.contractedModules.map(module=><li key={module.key}>{module.name}</li>)}</ul>:<p>No included modules recorded.</p>}
+    {onOpenActivity&&<button type="button" onClick={event=>onOpenActivity({id:record.id,label},event.currentTarget)}>Review billing schedule and approved amendments</button>}
     {onOpenInvoices&&<button type="button" onClick={event=>onOpenInvoices({id:record.id,label},event.currentTarget)}>View financial history for this contract</button>}
   </details>;
 }
 
 const defaults={status:"ALL",start:"",end:""};
 const endpoint="/api/billing/subscription/contracts";
-export function ClientContractHistory({onOpenInvoices}:{onOpenInvoices?:OpenInvoices}){
+export function ClientContractHistory({onOpenInvoices,onOpenActivity}:{onOpenInvoices?:OpenInvoices;onOpenActivity?:OpenInvoices}){
   const [opened,setOpened]=useState(false),[draft,setDraft]=useState(defaults),[applied,setApplied]=useState(defaults),[page,setPage]=useState(1);
   const [revision,setRevision]=useState(0),[result,setResult]=useState<{key:string;data:ContractHistory}|null>(null);
   const [error,setError]=useState<{key:string;message:string}|null>(null),[dateError,setDateError]=useState("");
@@ -92,7 +93,7 @@ export function ClientContractHistory({onOpenInvoices}:{onOpenInvoices?:OpenInvo
       {loadError?<p role="alert">{loadError}</p>:data?<>
         <p role="status">{data.total} matching contracts · Page {data.page} of {Math.min(10000,Math.max(1,Math.ceil(data.total/data.pageSize)))}</p>
         <p>Observed <time dateTime={data.observedAt}>{new Date(data.observedAt).toLocaleString(undefined,{timeZone:"UTC"})} UTC</time>.</p>
-        {data.rows.length?data.rows.map(row=><ContractHistoryRecord key={row.id} record={row} onOpenInvoices={onOpenInvoices}/>):<p>No previously activated contracts match.</p>}
+        {data.rows.length?data.rows.map(row=><ContractHistoryRecord key={row.id} record={row} onOpenInvoices={onOpenInvoices} onOpenActivity={onOpenActivity}/>):<p>No previously activated contracts match.</p>}
         <nav aria-label="Contract history pages"><button type="button" disabled={page<=1} onClick={()=>setPage(page-1)}>Previous</button>
           <button type="button" disabled={!data.hasMore||page>=10000} onClick={()=>setPage(page+1)}>Next</button></nav>
       </>:<p role="status">Loading contract history…</p>}

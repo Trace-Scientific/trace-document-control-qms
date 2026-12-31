@@ -104,7 +104,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
  const [exportingHistory, setExportingHistory] = useState<"details" | "totals" | null>(null);
  const [historyExportError, setHistoryExportError] = useState<{ query: string; message: string } | null>(null);
  const [historyError,setHistoryError]=useState("");
- const [selectedInvoice, setSelectedInvoice] = useState<{ id: string; number?: string } | null>(
+ const [selectedInvoice, setSelectedInvoice] = useState<{ id: string; number?: string; contract?:ContractHistoryTarget } | null>(
    initialInvoice ? { id: initialInvoice } : null,
  );
  const invoiceOrigin = useRef<HTMLButtonElement | null>(null);
@@ -201,6 +201,9 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
  function openInvoice(id: string, invoiceNumber: string, origin: HTMLButtonElement) {
    invoiceOrigin.current = origin;
    setSelectedInvoice({ id, number: invoiceNumber });
+ }
+ function openSubscriptionInvoice(id:string,invoiceNumber:string,origin:HTMLButtonElement,contract:ContractHistoryTarget){
+   invoiceOrigin.current=origin;setSelectedInvoice({id,number:invoiceNumber,contract});
  }
  function closeInvoice() {
    if (selectedInvoice && !invoiceOrigin.current) {
@@ -413,11 +416,11 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
    </details>}
    {canRead && selectedInvoice && <ClientInvoiceDetail key={selectedInvoice.id}
      invoiceId={selectedInvoice.id} invoiceNumber={selectedInvoice.number} canReviewPayments={canManagePayment}
-     returnLabel={section === "statements" ? "Back to statement" : section === "requests" ? "Back to billing requests" : "Back to financial history"}
+     returnLabel={section === "statements" ? "Back to statement" : section === "requests" ? "Back to billing requests" : section==="subscription"?"Back to subscription schedule":"Back to financial history"}
      onReturn={closeInvoice}
      onViewActivity={(nextKind, verifiedInvoiceNumber) => {
        showInvoiceActivity(nextKind, { invoice: { id: selectedInvoice.id, number: verifiedInvoiceNumber },
-         scope:section==="history"&&historyScope?.contract?{contract:historyScope.contract}:null });
+         scope:selectedInvoice.contract?{contract:selectedInvoice.contract}:section==="history"&&historyScope?.contract?{contract:historyScope.contract}:null });
        setSelectedInvoice(null);
        invoiceOrigin.current = null;
      }} />}
@@ -516,7 +519,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
         ) : null}
         {historyExportError?.query === historyFilterQuery && <p role="alert">{historyExportError.message}</p>}
         {activityOrigin && <button type="button" onClick={returnFromActivity}>
-          {activityOrigin.section === "statements" ? "Back to statement" : activityOrigin.section === "requests" ? "Back to billing requests" : activityOrigin.section === "subscription" ? "Back to contract history" : "Back to previous results"}
+          {activityOrigin.section === "statements" ? "Back to statement" : activityOrigin.section === "requests" ? "Back to billing requests" : activityOrigin.section === "subscription" ? "Back to subscription" : "Back to previous results"}
         </button>}
         <nav aria-label="Transaction types">{transactionTypes.map(([value, label]) =>
           <button type="button" key={value} aria-pressed={kind === value} onClick={() => navigate(value, 1)}>{label}</button>
@@ -713,8 +716,8 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
        {opened.includes("statements") && <ClientStatementPanel currencies={historyCurrencies} onOpenInvoice={openInvoice}
          onOpenPeriodInvoices={openStatementPeriodInvoices} />}
      </div>
-     <div id="billing-panel-subscription" hidden={section !== "subscription"}>
-       {opened.includes("subscription") && <ClientSubscriptionPanel onOpenContractInvoices={openContractInvoices}/>}
+     <div id="billing-panel-subscription" hidden={section !== "subscription" || selectedInvoice!==null}>
+       {opened.includes("subscription") && <ClientSubscriptionPanel onOpenContractInvoices={openContractInvoices} onOpenInvoice={openSubscriptionInvoice}/>}
      </div>
    </>}
    {(canRead||canOpenSettings)&&<div id="billing-panel-requests" hidden={section!=="requests"||selectedInvoice!==null}>

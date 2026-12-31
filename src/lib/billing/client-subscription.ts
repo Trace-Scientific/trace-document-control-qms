@@ -75,7 +75,7 @@ export async function readClientSubscription(tx: Prisma.TransactionClient, scope
  ORDER BY s."startsAt",s."id" LIMIT 2
  `;
  const renewalContract=successor.length===1?successor[0]:null;
- return {subscription:{...subscription,nextScheduledBillingDate:next?.scheduledAt??null,
+ return {subscription:{id,...subscription,nextScheduledBillingDate:next?.scheduledAt??null,
  renewalContract,renewalContractAmbiguous:successor.length>1,
  renewalDate:renewalContract?.startsAt??(successor.length===0?account[0]?.renewalAt??null:null),
  renewalDateSource:successor.length===1?"SUCCESSOR_CONTRACT":successor.length===0&&account[0]?.renewalAt?"CUSTOMER_ACCOUNT":null,scheduleComplete:schedule.complete},

@@ -1050,3 +1050,34 @@ autopay, production QuickBooks sync, real notification or migration is added.
   remain required. No live payments, actual autopay, production QuickBooks
   synchronization, real notification delivery, merging, deployment or final
   release audit.
+
+### Batch 66 — Customer contract billing schedule and approved amendments
+
+- **Subscription → Review billing schedule and approved amendments** opens one
+  shared contract detail panel for the current contract or any historically
+  contracted subscription in the authorized history. It is not a payment
+  execution or invoice creation workflow.
+- The schedule reuses the existing finite monthly/annual billing boundaries
+  and approved amendment pricing rules. It identifies ended/current/future
+  periods separately from recorded contract status, displays calculated base
+  amounts (not invoices, actual balances, due dates or promised future
+  charges), and marks unresolved/partial pricing for review. An incomplete
+  schedule is disclosed; at most 120 schedule periods are generated.
+- Exact account and subscription scope applies to issued invoice history
+  including previously issued voids. Unissued drafts and voided drafts are
+  excluded. Exact coverage and overlapping history are distinguished; existing
+  invoice detail opens from the schedule and returns to the selected contract.
+- Filter periods by UTC start date, current/future versus ended, and presence
+  of issued invoice history; use 25-row pages and export all matching bounded
+  periods. Approved seat amendments reuse the same existing status and date
+  workflow with an exact contract filter and an account-wide view. Separate
+  CSV exports record their scope, observation timestamp, counts and SHA-256
+  in the existing tenant audit trail. Private approval reasons, draft invoice
+  details and internal billing blockers are not returned.
+- Strict server-side filters and persisted organization-wide billing.read apply
+  to all reads and exports; foreign or uncontracted selections return the same
+  unavailable result. Test coverage checks scope, pricing, invoice concealment,
+  export receipts and revoked permissions on the migrated disposable database.
+  No new migration, payment execution, autopay, production accounting sync,
+  real notification delivery, deployment, merging or final release audit.
+  Browser acceptance remains deferred.

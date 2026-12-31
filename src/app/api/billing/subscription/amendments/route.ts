@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { ClientBillingAccessDenied, withClientBillingScope } from "@/lib/billing/client-authorization";
 import { amendmentCsvRows, amendmentExportLimit, amendmentFilters, amendmentPageInput, readClientSeatAmendments } from "@/lib/billing/client-seat-amendments";
+import { readClientContractById } from "@/lib/billing/client-contract-history";
 import { financialDownload } from "@/lib/billing/financial-download";
 import { AuthenticationRequiredError } from "@/lib/security/authenticated-request";
 
@@ -16,15 +17,17 @@ export async function GET(request: NextRequest) {
     const csv = z.literal("csv").optional().parse(format) === "csv";
     const filters = csv ? { ...amendmentFilters.parse(query), page: 1 } : amendmentPageInput.parse(query);
     return await withClientBillingScope(request, "billing.read", async (tx, actor) => {
+      if(filters.subscriptionId&&!(await readClientContractById(tx,actor.customerAccountId,filters.subscriptionId,new Date())))
+        return NextResponse.json({error:"Contract unavailable"},{status:404,headers});
       const result = await readClientSeatAmendments(tx, actor.customerAccountId, filters, csv ? "export" : "page");
       if (!csv) return NextResponse.json({ data: result }, { headers });
       if (result.hasMore) return NextResponse.json({ error: `More than ${amendmentExportLimit} amendments match. Narrow the effective date range.` }, { status: 422, headers });
-      const response = financialDownload("trace-qms-approved-seat-amendments.csv", amendmentCsvRows(result.rows));
+      const response = financialDownload("trace-qms-approved-seat-amendments.csv", amendmentCsvRows(result.rows,result.observedAt,filters.subscriptionId));
       const sha256 = createHash("sha256").update(new Uint8Array(await response.clone().arrayBuffer())).digest("hex");
       await tx.auditEvent.create({ data: {
         organizationId: actor.organizationId, actorUserId: actor.userId, action: "BILLING_DOCUMENT_EXPORTED",
         entityType: "CustomerAccount", entityId: actor.customerAccountId, metadata: {
-          kind: "seat-amendments", format: "csv", status: filters.status, start: filters.start ?? null, end: filters.end ?? null, rowCount: result.rows.length, sha256,
+          kind: "seat-amendments", format: "csv", subscriptionId:filters.subscriptionId??null,observedAt:result.observedAt,status: filters.status, start: filters.start ?? null, end: filters.end ?? null, rowCount: result.rows.length, sha256,
         },
       } });
       return response;

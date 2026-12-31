@@ -8,10 +8,11 @@ const record={id:"contract",planName:"Synthetic <Plan>",planVersion:2,status:"CA
 describe("customer subscription contract details",()=>{
   beforeEach(()=>vi.stubGlobal("React",React));afterEach(()=>vi.unstubAllGlobals());
   it("shows recorded status, term, explicit last-recorded terms and exact financial-history action",()=>{
-    const html=renderToStaticMarkup(<ContractHistoryRecord record={record} onOpenInvoices={vi.fn()}/>);
+    const html=renderToStaticMarkup(<ContractHistoryRecord record={record} onOpenInvoices={vi.fn()} onOpenActivity={vi.fn()}/>);
     expect(html).toContain("Synthetic &lt;Plan&gt;");expect(html).toContain("Ended term");expect(html).toContain("Last recorded base price");
     expect(html).toContain("Recorded plan modules");expect(html).toContain("Quality module");
     expect(html).toContain("View financial history for this contract");
+    expect(html).toContain("Review billing schedule and approved amendments");
   });
   it("preserves unknown allowance and activation values without claiming current access",()=>{
     const html=renderToStaticMarkup(<ContractHistoryRecord record={{...record,endsAt:null,currency:null,baseAmountCents:null}}/>);

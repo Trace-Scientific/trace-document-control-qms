@@ -77,6 +77,8 @@ import { RecordService } from "@/lib/records/records";
 import { GET as readSelectedRetention, POST as mutateSelectedRetention } from "@/app/api/records/[recordId]/retention/route";
 import { readRecordRegister, exportRecordRegister, recordRegisterPage, recordRegisterExportInput } from "@/lib/records/register";
 import { GET as clientContracts } from "@/app/api/billing/subscription/contracts/route";
+import { GET as clientSchedule } from "@/app/api/billing/subscription/contracts/[subscriptionId]/schedule/route";
+import type { ClientScheduleResult } from "@/lib/billing/client-contract-schedule";
 import { GET as clientSubscription } from "@/app/api/billing/subscription/route";
 import { POST as activate } from "@/app/api/platform/subscriptions/[subscriptionId]/seat-amendments/activate/route";
 import { POST as cancel } from "@/app/api/platform/subscriptions/[subscriptionId]/seat-amendments/cancel/route";
@@ -1202,6 +1204,85 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     await db.$executeRaw`DELETE FROM "UserRole" WHERE "organizationId"=${actor.organizationId}::uuid AND "userId"=${actor.userId}::uuid`;
     expect((await clientContracts(req(endpoint,customerAccountId))).status).toBe(403);
     expect((await clientContracts(req(endpoint+"?format=csv",customerAccountId))).status).toBe(403);
+  },30000);
+
+  it("reads exact contract schedules and approved amendments without exposing unissued invoices or other customers",async()=>{
+    const mine=await customer(),other=await customer(),{customerAccountId,subscriptionId,planVersionId,params}=mine;
+    const actor=labActors.get(customerAccountId)!;
+    const issued=await service.createDraftInvoice(reviewer,{subscriptionId,periodStartsAt:month(-3),reason});
+    const draft=await service.createDraftInvoice(reviewer,{subscriptionId,periodStartsAt:month(-2),reason});
+    const voidDraft=await service.createDraftInvoice(reviewer,{subscriptionId,periodStartsAt:month(-1),reason});
+    const dueAt=new Date(Date.now()+864000000);
+    await service.transitionInvoice(reviewer,{invoiceId:issued.id,action:"ISSUE",expectedStatus:"DRAFT",dueAt,reason});
+    await service.transitionInvoice(reviewer,{invoiceId:voidDraft.id,action:"VOID",expectedStatus:"DRAFT",reason});
+    const activatedId=await pastApproval(subscriptionId);
+    expect((await activate(req("/activate","reviewer",{amendmentId:activatedId}),params)).status).toBe(200);
+    const voidIssued=await service.createDraftInvoice(reviewer,{subscriptionId,periodStartsAt:month(0),reason});
+    await service.transitionInvoice(reviewer,{invoiceId:voidIssued.id,action:"ISSUE",expectedStatus:"DRAFT",dueAt,reason});
+    await service.transitionInvoice(reviewer,{invoiceId:voidIssued.id,action:"VOID",expectedStatus:"ISSUED",reason});
+    const proposed=await data<{id:string}>(await propose(req("/amendments","proposer",{
+      requestedAllowance:20,rateCents:800,effectiveAt:month(1).toISOString(),expectedLockVersion:1,reason,
+    }),params),201);
+    expect((await decide(req("/amendments","reviewer",{amendmentId:proposed.id,decision:"APPROVED",reason},"PATCH"),params)).status).toBe(200);
+
+    const create=async(status:string,start:number,end:number)=>{
+      const id=randomUUID();
+      await db.$executeRaw`INSERT INTO "Subscription" ("id","customerAccountId","planVersionId","status","startsAt","endsAt")
+        VALUES (${id}::uuid,${customerAccountId}::uuid,${planVersionId}::uuid,${status}::"SubscriptionStatus",${month(start)},${month(end)})`;
+      return id;
+    };
+    const historical=await create("ACTIVE",-6,-4),historicalApproval=await pastApproval(historical,month(-5));
+    const pending=await create("PENDING",6,7),cancelled=await create("PENDING",7,8);
+    await service.transitionSubscription(reviewer,{subscriptionId:cancelled,toStatus:"CANCELLED",expectedLockVersion:0,reason});
+    const schedule=(id:string,query="",account=customerAccountId)=>clientSchedule(req("/api/billing/subscription/contracts/"+id+"/schedule"+query,account),{params:Promise.resolve({subscriptionId:id})});
+    const current=await data<ClientScheduleResult>(await schedule(subscriptionId),200);
+    expect(current).toMatchObject({contract:{id:subscriptionId,status:"ACTIVE",termState:"CURRENT"},complete:true,total:9,periodCount:9,page:1,pageSize:25,hasMore:false,observedAt:expect.any(String)});
+    const at=(offset:number)=>current.rows.find(p=>p.startsAt===month(offset).toISOString());
+    expect(at(-3)).toMatchObject({calculatedBaseAmountCents:50000,pricingStatus:"CALCULATED",issuedInvoices:[{id:issued.id,status:"ISSUED",coverage:"EXACT"}]});
+    expect(at(-2)).toMatchObject({calculatedBaseAmountCents:50000,issuedInvoices:[]});
+    expect(at(-1)).toMatchObject({calculatedBaseAmountCents:54000,issuedInvoices:[]});
+    expect(at(0)).toMatchObject({calculatedBaseAmountCents:54000,issuedInvoices:[{id:voidIssued.id,status:"VOIDED",coverage:"EXACT"}]});
+    expect(at(1)).toMatchObject({calculatedBaseAmountCents:null,pricingStatus:"REVIEW_REQUIRED",issuedInvoices:[]});
+    expect(current.rows.flatMap(p=>p.issuedInvoices.map(i=>i.id))).not.toContain(draft.id);
+    expect(current.rows.flatMap(p=>p.issuedInvoices.map(i=>i.id))).not.toContain(voidDraft.id);
+    expect(JSON.stringify(current)).not.toContain(reason);
+    expect(await data(await schedule(subscriptionId,"?invoices=WITH_HISTORY"),200)).toMatchObject({total:2,rows:[{issuedInvoices:[{id:issued.id}]},{issuedInvoices:[{id:voidIssued.id}]}]});
+    const day=month(1).toISOString().slice(0,10);
+    expect(await data(await schedule(subscriptionId,"?window=CURRENT_FUTURE&start="+day+"&end="+day),200)).toMatchObject({total:1,rows:[{startsAt:month(1).toISOString(),pricingStatus:"REVIEW_REQUIRED"}]});
+    expect(await data(await schedule(historical),200)).toMatchObject({contract:{id:historical,termState:"ENDED"},total:2});
+    for(const id of [other.subscriptionId,pending,cancelled,randomUUID()]){
+      expect((await schedule(id)).status).toBe(404);
+      expect((await schedule(id,"?format=csv")).status).toBe(404);
+    }
+    expect((await schedule(subscriptionId,"",other.customerAccountId)).status).toBe(404);
+    for(const query of ["?format=csv&page=1","?page=6","?window=ENDED&window=ALL","?customerAccountId="+other.customerAccountId])
+      expect((await schedule(subscriptionId,query)).status).toBe(400);
+
+    const amendments="/api/billing/subscription/amendments";
+    const exact=async(id:string,query="")=>clientSeatAmendments(req(amendments+"?subscriptionId="+id+query,customerAccountId));
+    expect(await data(await clientSeatAmendments(req(amendments,customerAccountId)),200)).toMatchObject({total:3});
+    expect(await data(await exact(subscriptionId),200)).toMatchObject({total:2,summary:{total:2,pending:1,activated:1,cancelled:0},observedAt:expect.any(String),rows:[{id:proposed.id},{id:activatedId}]});
+    expect(await data(await exact(historical),200)).toMatchObject({total:1,rows:[{id:historicalApproval}]});
+    for(const id of [other.subscriptionId,pending,cancelled])expect((await exact(id)).status).toBe(404);
+    const exported=await schedule(subscriptionId,"?invoices=WITH_HISTORY&format=csv");
+    expect(exported.status).toBe(200);expect(exported.headers.get("cache-control")).toBe("private, no-store");
+    const csv=await exported.text();expect(csv.trimEnd().split("\r\n")).toHaveLength(3);expect(csv).toContain(subscriptionId);
+    expect(csv).not.toContain(reason);expect(csv).not.toContain(other.subscriptionId);
+    const amendmentExport=await exact(subscriptionId,"&status=ACTIVATED&format=csv");
+    expect(amendmentExport.status).toBe(200);
+    const amendmentCsv=await amendmentExport.text();expect(amendmentCsv.trimEnd().split("\r\n")).toHaveLength(2);expect(amendmentCsv).toContain(subscriptionId);
+    expect(amendmentCsv).not.toContain(historical);expect(amendmentCsv).not.toContain(reason);
+    const receipts=await db.$queryRaw<{metadata:Record<string,unknown>}[]>`SELECT metadata FROM "AuditEvent" WHERE "organizationId"=${actor.organizationId}::uuid
+      AND action='BILLING_DOCUMENT_EXPORTED' AND metadata->>'kind' IN ('contract-billing-schedule','seat-amendments')`;
+    expect(receipts).toHaveLength(2);
+    expect(receipts).toEqual(expect.arrayContaining([
+      expect.objectContaining({metadata:expect.objectContaining({kind:"contract-billing-schedule",subscriptionId,invoices:"WITH_HISTORY",rowCount:2,complete:true,sha256:createHash("sha256").update(csv).digest("hex")})}),
+      expect.objectContaining({metadata:expect.objectContaining({kind:"seat-amendments",subscriptionId,status:"ACTIVATED",rowCount:1,sha256:createHash("sha256").update(amendmentCsv).digest("hex")})}),
+    ]));
+    await db.$executeRaw`DELETE FROM "UserRole" WHERE "organizationId"=${actor.organizationId}::uuid AND "userId"=${actor.userId}::uuid`;
+    expect((await schedule(subscriptionId)).status).toBe(403);
+    expect((await schedule(subscriptionId,"?format=csv")).status).toBe(403);
+    expect((await exact(subscriptionId)).status).toBe(403);
   },30000);
 
   it("uses the same effective module decisions in customer billing and tenant access checks", async () => {

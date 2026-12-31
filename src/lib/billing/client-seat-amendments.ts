@@ -4,6 +4,7 @@ import { utcDate, utcDateFilter } from "./utc-date-filter";
 
 export const amendmentFilters = z.object({
   status: z.enum(["ALL", "PENDING", "ACTIVATED", "CANCELLED"]).default("ALL"),
+  subscriptionId: z.string().uuid().optional(),
   start: utcDate.optional(),
   end: utcDate.optional(),
 }).strict().refine(v => !v.start || !v.end || v.start <= v.end);
@@ -26,18 +27,20 @@ export async function readClientSeatAmendments(tx: Prisma.TransactionClient, cus
     LEFT JOIN "SubscriptionSeatAmendmentActivation" x ON x."amendmentId"=a."id"
     LEFT JOIN "SubscriptionSeatAmendmentCancellation" c ON c."amendmentId"=a."id"
     WHERE s."customerAccountId"=${customerAccountId}::uuid
+    ${filters.subscriptionId?Prisma.sql`AND s.id=${filters.subscriptionId}::uuid`:Prisma.empty}
     ${utcDateFilter(Prisma.sql`a."effectiveAt"`, filters)}
   `;
   const selected = filters.status === "PENDING" ? Prisma.sql`AND x."amendmentId" IS NULL AND c."amendmentId" IS NULL`
     : filters.status === "ACTIVATED" ? Prisma.sql`AND x."amendmentId" IS NOT NULL AND c."amendmentId" IS NULL`
       : filters.status === "CANCELLED" ? Prisma.sql`AND c."amendmentId" IS NOT NULL` : Prisma.empty;
-  const [summary] = await tx.$queryRaw<AmendmentSummary[]>(Prisma.sql`
+  const [snapshot] = await tx.$queryRaw<(AmendmentSummary & {observedAt:Date})[]>(Prisma.sql`
     SELECT COUNT(*)::int AS total,
       COUNT(*) FILTER (WHERE x."amendmentId" IS NULL AND c."amendmentId" IS NULL)::int AS pending,
       COUNT(*) FILTER (WHERE x."amendmentId" IS NOT NULL AND c."amendmentId" IS NULL)::int AS activated,
-      COUNT(*) FILTER (WHERE c."amendmentId" IS NOT NULL)::int AS cancelled
+      COUNT(*) FILTER (WHERE c."amendmentId" IS NOT NULL)::int AS cancelled, CURRENT_TIMESTAMP AS "observedAt"
     ${scope}
   `);
+  const {observedAt,...summary}=snapshot;
   const total = filters.status === "ALL" ? summary.total : filters.status === "PENDING" ? summary.pending
     : filters.status === "ACTIVATED" ? summary.activated : summary.cancelled;
   const pageSize = mode === "export" ? amendmentExportLimit : mode === "preview" ? 100 : 50;
@@ -48,12 +51,12 @@ export async function readClientSeatAmendments(tx: Prisma.TransactionClient, cus
     ${scope} ${selected}
     ORDER BY a."effectiveAt" DESC,a."id" LIMIT ${pageSize} OFFSET ${offset}
   `);
-  return { rows, summary, total, page: filters.page, pageSize, hasMore: offset + rows.length < total };
+  return { rows, summary, total, page: filters.page, pageSize, hasMore: offset + rows.length < total,observedAt:observedAt.toISOString() };
 }
 
-export function amendmentCsvRows(rows: readonly ClientSeatAmendment[]) {
+export function amendmentCsvRows(rows: readonly ClientSeatAmendment[],observedAt:string,subscriptionId?:string) {
   return [["Effective date (UTC)", "Previous full-user allowance", "Revised full-user allowance", "Currency",
-      "Previous recurring amount (cents)", "Revised recurring amount (cents)", "Billing cadence", "Status", "Activated at (UTC)", "Cancelled at (UTC)"],
+      "Previous recurring amount (cents)", "Revised recurring amount (cents)", "Billing cadence", "Status", "Activated at (UTC)", "Cancelled at (UTC)", "Selected contract ID", "Observed at (UTC)"],
     ...rows.map(a => [a.effectiveAt, a.currentAllowance, a.requestedAllowance, a.currency, a.currentRecurringCents,
-      a.revisedRecurringCents, a.cadence, a.cancelledAt ? "Cancelled" : a.activatedAt ? "Activated" : "Awaiting activation", a.activatedAt, a.cancelledAt])];
+      a.revisedRecurringCents, a.cadence, a.cancelledAt ? "Cancelled" : a.activatedAt ? "Activated" : "Awaiting activation", a.activatedAt, a.cancelledAt,subscriptionId??null,observedAt])];
 }
