@@ -22,7 +22,7 @@ export const readinessSourceInfo:Record<ReadinessSource,{label:string;permission
   INVENTORY_QUALITY:{label:"Inventory & recalls",permissions:["inventory.read","quality_event.read"],workspace:"inventory",description:"Quarantined lots and open recall impact reviews."},
   COMPETENCY_COVERAGE:{label:"Required competency coverage",permissions:["training.read","personnel.read"],workspace:"competency",description:"Current required employee–program pairs with missing initial assessments, nonqualifying or expired decisions, or assessment deadlines within 30 UTC days or past due. Separate from historical remediation records."},
   PERSONNEL:{label:"Personnel renewal",permissions:["personnel.read"],workspace:"personnel",description:"Active employees’ recorded, unsuperseded credentials and qualifications expiring within 30 UTC calendar days or already expired. Not a qualification determination."},
-  SUPPLIERS:{label:"Supplier qualification",permissions:["procurement.read"],workspace:"suppliers",description:"Active suppliers without a current qualified, in-date decision."},
+  SUPPLIERS:{label:"Supplier qualification",permissions:["procurement.read"],workspace:"suppliers",description:"Active suppliers with qualification, review-date or accountability gaps; reviews due within 30 days."},
 };
 
 export const readinessPreviewLimit=10;

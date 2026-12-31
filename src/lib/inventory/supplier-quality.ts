@@ -2,17 +2,19 @@ import { Prisma } from "@prisma/client";
 import { db } from "../db";
 import { evaluateAuthorization,requireAuthorization,type AuthorizationContext } from "../security/authorization";
 import { canLinkQualityFollowUp,canReadQualityFollowUp,type QualitySourceFollowUp } from "../quality/source-follow-up";
+import { currentSupplierAssignmentJoin,readSupplierAssignment,type SupplierAssignmentSummary } from "./supplier-qualification-assignment";
 import { qualitySourceFollowUpJson } from "../quality/source-follow-up-store";
 
 export class SupplierQualificationError extends Error {}
 export type SupplierDisposition="QUALIFIED"|"CONDITIONAL"|"NOT_QUALIFIED";
 export type SupplierAssessment={id:string;revision:number;disposition:SupplierDisposition;evidence:string;reviewDueOn:string;createdAt:Date;followUp:QualitySourceFollowUp|null};
-export type SupplierQualityRow={id:string;supplierNumber:string;name:string;status:string;latest:SupplierAssessment|null};
+export type SupplierQualityRow={id:string;supplierNumber:string;name:string;status:string;latest:SupplierAssessment|null;assignment:SupplierAssignmentSummary|null};
 type AssessmentInput={supplierId:string;expectedRevision:number;disposition:SupplierDisposition;evidence:string;reviewDueOn:string};
 export async function listSupplierQuality(context:AuthorizationContext,query:string,supplierId:string|undefined,page:number){
   const organizationId=context.organizationId;
   requireAuthorization(context,{organizationId,permission:"procurement.read"});
   const readQuality=canReadQualityFollowUp(context,"SUPPLIER_QUALIFICATION");
+  const canManage=evaluateAuthorization(context,{organizationId,permission:"procurement.manage"}).allowed;
   const projection=qualitySourceFollowUpJson("SUPPLIER_QUALIFICATION",Prisma.sql`q`,readQuality);
   return db.$transaction(async tx=>{
     const suppliers=await tx.$queryRaw<SupplierQualityRow[]>(Prisma.sql`
@@ -20,8 +22,10 @@ export async function listSupplierQuality(context:AuthorizationContext,query:str
         (SELECT jsonb_build_object('id',q.id,'revision',q.revision,'disposition',q.disposition,'evidence',q.evidence,
           'reviewDueOn',q."reviewDueOn"::text,'createdAt',q."createdAt",'followUp',${projection})
         FROM "SupplierQualification" q WHERE q."organizationId"=s."organizationId" AND q."supplierId"=s.id
-        ORDER BY q.revision DESC LIMIT 1) AS latest
-      FROM "Supplier" s WHERE s."organizationId"=${organizationId}::uuid
+        ORDER BY q.revision DESC LIMIT 1) AS latest,
+        CASE WHEN assignment.version IS NOT NULL THEN jsonb_build_object('version',assignment.version,'ownerUserId',assignment."ownerUserId",
+          'ownerName',concat_ws(' ',assignment_owner."firstName",assignment_owner."lastName"),'ownerActive',assignment_owner.status='ACTIVE') END AS assignment
+      FROM "Supplier" s ${currentSupplierAssignmentJoin(Prisma.sql`s`)} WHERE s."organizationId"=${organizationId}::uuid
         AND (${query}='' OR position(lower(${query}) in lower(s."supplierNumber"||' '||s.name))>0)
       ORDER BY s.name,s.id LIMIT 51 OFFSET ${(page-1)*50}
     `);
@@ -33,8 +37,9 @@ export async function listSupplierQuality(context:AuthorizationContext,query:str
       FROM "SupplierQualification" q WHERE q."organizationId"=${organizationId}::uuid AND q."supplierId"=${selected.id}::uuid
       ORDER BY q.revision DESC LIMIT 50
     `):[];
-    return {suppliers:suppliers.slice(0,50),hasNext:suppliers.length>50,selected:selected??null,history,
-      canManage:evaluateAuthorization(context,{organizationId,permission:"procurement.manage"}).allowed,
+    const assignment=selected?await readSupplierAssignment(tx,organizationId,selected.id,canManage&&selected.status==="ACTIVE"):null;
+    return {suppliers:suppliers.slice(0,50),hasNext:suppliers.length>50,selected:selected??null,history,assignment,
+      canManage,
       canLink:canLinkQualityFollowUp(context,"SUPPLIER_QUALIFICATION")};
   },{isolationLevel:Prisma.TransactionIsolationLevel.RepeatableRead});
 }

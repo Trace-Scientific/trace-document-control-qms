@@ -16,6 +16,7 @@ import { InventoryTraceabilityService } from "../inventory/inventory-traceabilit
 import { InventoryRecallControlService } from "../inventory/inventory-recall-controls";
 import { listLotDispositionHistory } from "../inventory/lot-disposition-history";
 import { listOperationalFollowUp } from "./operational-follow-up";
+import { reviseSupplierAssignment } from "../inventory/supplier-qualification-assignment";
 import { listSupplierQuality,recordSupplierQualification } from "../inventory/supplier-quality";
 import { EquipmentComplianceService } from "../equipment/compliance";
 import { PrismaEquipmentComplianceStore } from "../equipment/compliance-store";
@@ -124,7 +125,7 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     const tenant=await createTenant(),foreign=await createTenant(),{organizationId,ownerId}=tenant;
     const otherUser=await db.user.create({data:{organizationId,email:"other-work@example.invalid",firstName:"Other",lastName:"Owner"}});
     const context:AuthorizationContext={organizationId,userId:ownerId,userState:"ACTIVE",grants:[
-      "document.review.complete","document.acknowledge","quality_event.read","management_review.read","qa.read","audit.read","lab_test.read","equipment.read",
+      "document.review.complete","document.acknowledge","quality_event.read","management_review.read","qa.read","audit.read","lab_test.read","equipment.read","procurement.read",
     ].map(permission=>({permission,scopeType:"ORGANIZATION",scopeId:null}))};
     const filter:MyWorkFilter={source:"ALL",priority:"ALL",search:"",page:1};
     const now=new Date("2026-12-29T20:00:00Z");
@@ -246,6 +247,102 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     await db.acknowledgmentAssignment.update({where:{id:ack.id},data:{status:"CANCELLED"}});
     expect(await readAcknowledgmentOversight(supervisor,ack.id)).toBeNull();
   },60000);
+
+  it("keeps supplier qualification ownership, review deadlines and evidence consistent across work queues and snapshots",async()=>{
+    const tenant=await createTenant(),foreign=await createTenant(),{organizationId,ownerId}=tenant;
+    await db.user.update({where:{id:ownerId},data:{status:"ACTIVE"}});
+    await db.user.update({where:{id:foreign.ownerId},data:{status:"ACTIVE"}});
+    const next=await db.user.create({data:{organizationId,email:"supplier-assign-next@example.invalid",firstName:"Synthetic",lastName:"Reviewer",status:"ACTIVE"}});
+    const unavailable=await db.user.create({data:{organizationId,email:"supplier-assign-disabled@example.invalid",firstName:"Synthetic",lastName:"Unavailable",status:"INACTIVE"}});
+    const grants=(...keys:string[])=>keys.map(permission=>({permission,scopeType:"ORGANIZATION" as const,scopeId:null}));
+    const context:AuthorizationContext={organizationId,userId:ownerId,userState:"ACTIVE",
+      grants:grants("procurement.read","procurement.manage","report.read","management_review.manage","management_review.read")};
+    const reader={...context,grants:grants("procurement.read","report.read")},managerOnly={...context,grants:grants("procurement.manage")};
+    const other={...context,organizationId:foreign.organizationId,userId:foreign.ownerId};
+    const make=async(t:Tenant,number:string)=>{
+      const [row]=await db.$queryRaw<{id:string}[]>`INSERT INTO "Supplier" ("organizationId","supplierNumber",name,"createdByUserId")
+        VALUES (${t.organizationId}::uuid,${number},'Synthetic supplier',${t.ownerId}::uuid) RETURNING id`;return row.id;
+    };
+    const unassessed=await make(tenant,"SUP-UNASSESSED"),overdue=await make(tenant,"SUP-OVERDUE"),
+      upcoming=await make(tenant,"SUP-UPCOMING"),future=await make(tenant,"SUP-FUTURE"),
+      inactive=await make(tenant,"SUP-INACTIVE"),foreignId=await make(foreign,"SUP-FOREIGN");
+    const [clock]=await db.$queryRaw<{today:Date;soon:Date}[]>`SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date AS today,((CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date+5) AS soon`;
+    const now=clock.today,soon=clock.soon.toISOString().slice(0,10);
+    const assess=(supplierId:string,disposition:"QUALIFIED"|"CONDITIONAL"|"NOT_QUALIFIED",reviewDueOn:string,expectedRevision=0)=>recordSupplierQualification(context,
+      {supplierId,disposition,reviewDueOn,expectedRevision,evidence:"Private supplier qualification evidence"});
+    await assess(overdue,"CONDITIONAL","2000-01-01");
+    await assess(upcoming,"QUALIFIED",soon);
+    await assess(future,"QUALIFIED","2099-01-01");
+    const assign=(supplierId:string,ownerUserId:string=ownerId,expectedVersion=0)=>reviseSupplierAssignment(context,{supplierId,ownerUserId,expectedVersion,reason:"Private synthetic assignment reason"});
+    await expect(reviseSupplierAssignment(reader,{supplierId:overdue,ownerUserId:ownerId,expectedVersion:0,reason:"No management authority"})).rejects.toThrow("Access denied");
+    await expect(reviseSupplierAssignment(managerOnly,{supplierId:overdue,ownerUserId:ownerId,expectedVersion:0,reason:"No read authority"})).rejects.toThrow("Access denied");
+    await expect(assign(foreignId)).rejects.toThrow("active supplier");
+    await expect(assign(overdue,foreign.ownerId)).rejects.toThrow("active user");
+    await expect(assign(overdue,unavailable.id)).rejects.toThrow("active user");
+    const initial=await assign(overdue);expect(initial.version).toBe(1);
+    await assign(upcoming);await assign(inactive);
+    await db.$executeRaw`UPDATE "Supplier" SET status='INACTIVE' WHERE "organizationId"=${organizationId}::uuid AND id=${inactive}::uuid`;
+    await expect(assign(inactive,next.id,1)).rejects.toThrow("active supplier");
+    await expect(assign(overdue,ownerId,1)).rejects.toThrow("different accountable owner");
+    const filter:MyWorkFilter={source:"SUPPLIER_QUALIFICATION",priority:"ALL",search:"",page:1};
+    const owned=await listMyWork(reader,filter,now);
+    expect(owned.total).toBe(2);
+    expect(owned.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({id:overdue,priority:"OVERDUE",dueOn:"2000-01-01",stage:expect.stringContaining("Conditional supplier")}),
+      expect.objectContaining({id:upcoming,priority:"UPCOMING",dueOn:soon,stage:expect.stringContaining("Review due within 30 days")})]));
+    const all=await listSupervisorWork(context,filter,now);
+    expect(all.total).toBe(4);expect(all.items.map(row=>row.id).sort()).toEqual([unassessed,overdue,upcoming,future].sort());
+    expect(all.items.find(row=>row.id===unassessed)).toMatchObject({priority:"ATTENTION",stage:expect.stringContaining("Assignment required")});
+    expect(all.items.find(row=>row.id===future)).toMatchObject({priority:"ATTENTION"});
+    expect(JSON.stringify(all)).not.toMatch(/Private supplier qualification evidence|Private synthetic assignment reason|SUP-FOREIGN/);
+    await expect(listSupervisorWork(reader,filter,now)).rejects.toThrow("Access denied");
+    expect((await listMyWork({...reader,userId:next.id},filter,now)).total).toBe(0);
+    const view=await listSupplierQuality(reader,"",overdue,1);
+    expect(view.assignment?.history).toMatchObject([{version:1,ownerUserId:ownerId,ownerActive:true}]);
+    expect(view.assignment?.owners).toEqual([]);
+    expect(view.suppliers.find(row=>row.id===overdue)?.assignment).toMatchObject({version:1,ownerUserId:ownerId});
+    expect((await listSupplierQuality(context,"",overdue,1)).assignment?.owners.map(u=>u.id)).toEqual(expect.arrayContaining([ownerId,next.id]));
+    expect((await listSupplierQuality(context,"",overdue,1)).assignment?.owners.map(u=>u.id)).not.toContain(unavailable.id);
+    expect((await listSupplierQuality(other,"",overdue,1)).assignment).toBeNull();
+    const readiness=(await listInspectionReadiness(reader,"SUPPLIERS")).sections[0];
+    expect(readiness.total).toBe(4);expect(readiness.overdue).toBe(1);
+    expect(readiness.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({id:unassessed,issue:"Supplier not assessed"}),
+      expect.objectContaining({id:overdue,issue:"Overdue qualification review"}),
+      expect.objectContaining({id:upcoming,issue:"Supplier qualification review due within 30 days"}),
+      expect.objectContaining({id:future,issue:"Supplier qualification accountability gap"})]));
+    expect((await collectReviewSnapshot(db,reader,"SUPPLIERS")).metrics).toEqual({
+      "Active suppliers":4,"Suppliers not assessed":1,"Conditional suppliers":1,"Not-qualified suppliers":0,
+      "Overdue supplier qualification reviews":1,"Supplier reviews due within 30 days":1,"Suppliers needing owner assignment":2,"Distinct suppliers needing attention":3});
+    await expect(collectReviewSnapshot(db,managerOnly,"SUPPLIERS")).rejects.toThrow("Access denied");
+    const reviewService=new ManagementReviewService(),review=await reviewService.createReview(context,{organizationId,reviewNumber:"MR-SUPPLIERS",title:"Synthetic supplier review"});
+    const recorded=await reviewService.addSourceSnapshot(context,{managementReviewId:review.id,source:"SUPPLIERS"});
+    expect(recorded.created).toBe(true);
+    expect(await reviewService.addSourceSnapshot(context,{managementReviewId:review.id,source:"SUPPLIERS"})).toMatchObject({id:recorded.id,created:false});
+    expect((await getManagementReview(context,review.id))?.inputs).toMatchObject([{id:recorded.id,snapshotSource:"SUPPLIERS"}]);
+    const outcomes=await Promise.allSettled([assign(overdue,next.id,1),assign(overdue,next.id,1)]);
+    expect(outcomes.filter(result=>result.status==="fulfilled")).toHaveLength(1);
+    expect(outcomes.filter(result=>result.status==="rejected")).toHaveLength(1);
+    expect((await listMyWork(reader,filter,now)).items.map(row=>row.id)).toEqual([upcoming]);
+    expect((await listMyWork({...reader,userId:next.id},filter,now)).items).toMatchObject([{id:overdue}]);
+    await expect(assign(overdue,ownerId,1)).rejects.toThrow("changed");
+    await db.user.update({where:{id:next.id},data:{status:"INACTIVE"}});
+    expect((await listMyWork({...reader,userId:next.id},filter,now)).total).toBe(0);
+    expect((await listSupervisorWork(context,filter,now)).items.find(row=>row.id===overdue)?.stage).toContain("Owner unavailable");
+    expect((await listSupplierQuality(context,"",overdue,1)).assignment?.history).toMatchObject([
+      {version:2,ownerUserId:next.id,ownerActive:false},{version:1,ownerUserId:ownerId}]);
+    await assign(overdue,ownerId,2);
+    await assess(overdue,"QUALIFIED","2099-01-01",1);
+    expect((await listMyWork(reader,filter,now)).items.find(row=>row.id===overdue)).toMatchObject({priority:"UPCOMING",dueOn:"2099-01-01"});
+    expect((await listInspectionReadiness(reader,"SUPPLIERS")).sections[0].items.map(row=>row.id)).not.toContain(overdue);
+    await expect(db.$executeRaw`UPDATE "SupplierQualificationAssignment" SET reason='Overwrite' WHERE "supplierId"=${overdue}::uuid`).rejects.toThrow();
+    await expect(db.$executeRaw`DELETE FROM "SupplierQualificationAssignment" WHERE "supplierId"=${overdue}::uuid`).rejects.toThrow();
+    await expect(db.$executeRaw`INSERT INTO "SupplierQualificationAssignment" ("organizationId","supplierId",version,"ownerUserId","actorUserId",reason)
+      VALUES (${organizationId}::uuid,${overdue}::uuid,4,${foreign.ownerId}::uuid,${ownerId}::uuid,'Cross tenant')`).rejects.toThrow();
+    expect(await db.auditEvent.count({where:{organizationId,entityId:overdue,action:"SUPPLIER_QUALIFICATION_ASSIGNMENT_REVISED"}})).toBe(3);
+    expect((await listSupplierQuality(reader,"",overdue,1)).history.map(row=>row.revision)).toEqual([2,1]);
+    expect((await listSupplierQuality(reader,"",inactive,1)).selected?.status).toBe("INACTIVE");
+  },30000);
 
   it("captures permission-scoped inspection references across all categories, verifies immutable packets, and preserves source authority",async()=>{
     const tenant=await createTenant(),foreign=await createTenant(),{organizationId,ownerId}=tenant;

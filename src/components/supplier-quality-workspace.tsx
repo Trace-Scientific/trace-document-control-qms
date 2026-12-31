@@ -1,9 +1,11 @@
 "use client";
 import { useEffect,useRef,useState,type FormEvent } from "react";
 import type { SupplierAssessment,SupplierQualityRow } from "@/lib/inventory/supplier-quality";
+import type { SupplierAssignmentDetail } from "@/lib/inventory/supplier-qualification-assignment";
+import { SupplierAssignmentPanel } from "./supplier-assignment-panel";
 import { QualitySourceFollowUpControl } from "./quality-source-follow-up";
 
-type View={suppliers:SupplierQualityRow[];hasNext:boolean;selected:Pick<SupplierQualityRow,"id"|"supplierNumber"|"name"|"status">|null;history:SupplierAssessment[];canManage:boolean;canLink:boolean};
+type View={suppliers:SupplierQualityRow[];hasNext:boolean;selected:Pick<SupplierQualityRow,"id"|"supplierNumber"|"name"|"status">|null;history:SupplierAssessment[];assignment:SupplierAssignmentDetail|null;canManage:boolean;canLink:boolean};
 export function SupplierQualityWorkspace({today,initialSupplierId}:{today:string;initialSupplierId?:string}){
   const [search,setSearch]=useState(""),[query,setQuery]=useState(""),[page,setPage]=useState(1),[selected,setSelected]=useState(initialSupplierId??"");
   const [view,setView]=useState<View>(),[revision,setRevision]=useState(0),[loading,setLoading]=useState(true),[saving,setSaving]=useState(false),[notice,setNotice]=useState(""),[error,setError]=useState("");
@@ -24,17 +26,18 @@ export function SupplierQualityWorkspace({today,initialSupplierId}:{today:string
     }).catch(e=>{if(!controller.signal.aborted){setError(e instanceof Error?e.message:"Unable to load suppliers.");setLoading(false);}});
     return ()=>controller.abort();
   },[query,page,selected,revision]);
-  async function submit(event:FormEvent<HTMLFormElement>,operation:"REGISTER"|"ASSESS"){
+  async function submit(event:FormEvent<HTMLFormElement>,operation:"REGISTER"|"ASSESS"|"ASSIGN"){
     event.preventDefault();if(loading||saving||error||!view?.canManage)return;
     const form=event.currentTarget,data=new FormData(form);
     const payload=operation==="REGISTER"?{operation,supplierNumber:data.get("supplierNumber"),name:data.get("name")}:
+      operation==="ASSIGN"?{operation,supplierId:view.selected?.id,expectedVersion:view.assignment?.history[0]?.version??0,ownerUserId:data.get("ownerUserId"),reason:data.get("reason")}:
       {operation,supplierId:view.selected?.id,expectedRevision:view.history[0]?.revision??0,disposition:data.get("disposition"),evidence:data.get("evidence"),reviewDueOn:data.get("reviewDueOn")};
     setSaving(true);setNotice("");
     try{
       const response=await fetch("/api/inventory/supplier-quality",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(payload)});
       const body=await response.json();if(!response.ok||!body.data?.id)throw new Error(body.error??"Record outcome unconfirmed.");
       if(operation==="REGISTER"){setSelected(body.data.id);setQuery("");setSearch("");setPage(1);}
-      form.reset();setNotice(operation==="REGISTER"?"Supplier registered.":"Qualification revision recorded.");refresh();
+      form.reset();setNotice(operation==="REGISTER"?"Supplier registered.":operation==="ASSIGN"?"Accountable owner revision recorded.":"Qualification revision recorded.");refresh();
     }catch(e){setNotice((e instanceof Error?e.message:"Outcome unconfirmed.")+" Refresh records before retrying.");refresh();}
     finally{setSaving(false);}
   }
@@ -47,9 +50,9 @@ export function SupplierQualityWorkspace({today,initialSupplierId}:{today:string
       <label>Search supplier<input value={search} onChange={e=>setSearch(e.target.value)} maxLength={120}/></label>
       <button disabled={loading||saving}>Search</button></form>
     {view&&<>
-      <div className="table-wrap"><table><thead><tr><th>Supplier</th><th>Qualification</th><th>Review due</th><th>Action</th></tr></thead><tbody>
+      <div className="table-wrap"><table><thead><tr><th>Supplier</th><th>Qualification</th><th>Review due</th><th>Accountable owner</th><th>Action</th></tr></thead><tbody>
         {view.suppliers.map(s=><tr key={s.id}><td>{s.supplierNumber} · {s.name}</td><td>{s.latest?.disposition.replaceAll("_"," ")??"Not assessed"}</td>
-          <td>{s.latest?.reviewDueOn??"—"} {s.latest&&s.latest.reviewDueOn<today&&"· overdue"}</td><td><button type="button" disabled={disabled} onClick={()=>{setSelected(s.id);refresh();}}>Review</button></td></tr>)}
+          <td>{s.latest?.reviewDueOn??"—"} {s.latest&&s.latest.reviewDueOn<today&&"· overdue"}</td><td>{s.assignment? s.assignment.ownerName+(s.assignment.ownerActive?"":" · unavailable") : "Unassigned"}</td><td><button type="button" disabled={disabled} onClick={()=>{setSelected(s.id);refresh();}}>Review</button></td></tr>)}
       </tbody></table></div>
       <div className="module-action-row"><button disabled={page===1||disabled} onClick={()=>{setPage(p=>p-1);refresh();}}>Previous</button><span>Page {page}</span>
         <button disabled={!view.hasNext||disabled} onClick={()=>{setPage(p=>p+1);refresh();}}>Next</button></div>
@@ -59,6 +62,8 @@ export function SupplierQualityWorkspace({today,initialSupplierId}:{today:string
       {selected&&!loading&&!error&&(!view?.selected||view.selected.id!==selected)&&<p role="status">The selected supplier is unavailable. Select another supplier explicitly.</p>}
       {view.selected?.id===selected&&!loading&&!error&&<section className="module-section-stack" key={view.selected.id}>
         <h4 ref={detailHeading} tabIndex={-1}>{view.selected.supplierNumber} · {view.selected.name}</h4><button type="button" className="secondary-button" disabled={disabled} onClick={()=>{setSelected("");refresh();}}>Close selected supplier</button>
+        <SupplierAssignmentPanel assignment={view.assignment} active={view.selected.status==="ACTIVE"} canManage={view.canManage}
+          disabled={disabled} onSubmit={e=>void submit(e,"ASSIGN")}/>
         {view.canManage&&view.selected.status==="ACTIVE"&&<form className="admin-form" onSubmit={e=>void submit(e,"ASSESS")}>
           <fieldset disabled={disabled}><legend>Record new qualification revision</legend>
             <label>Disposition<select name="disposition" required defaultValue=""><option value="">Select disposition</option><option value="QUALIFIED">Qualified</option><option value="CONDITIONAL">Conditional</option><option value="NOT_QUALIFIED">Not qualified</option></select></label>

@@ -191,3 +191,42 @@ Regression coverage exercises exact links, stale/unavailable records, read-only 
   revisions, inactivity, aggregate parity and unresolved retirement work.
   Migration-backed verification and later real-browser acceptance remain
   required; no financial integrations, deployment, merge or final release audit.
+
+### Batch 61 — Accountable supplier qualification and renewal work
+
+- In the existing Supplier Qualification workspace, assign or reassign an
+  accountable active laboratory user independently of the qualification
+  decision. The selected supplier shows the current owner, unavailable-owner
+  warning, reasoned assignment form and most recent 50 historical revisions;
+  the register lists each supplier's current accountable owner. Read-only
+  staff see history but not the user selection directory or write controls.
+- The additive migration 20261231100000_supplier_qualification_accountability
+  uses tenant-bound foreign keys, a supplier row lock, strictly ordered
+  versions, active-owner validation, and append-only mutation guards.
+  Each successful revision and its audit receipt are atomic. No missing
+  assignment is backfilled or inferred; inactive suppliers preserve history
+  but accept no new assignments. Assignment conveys no source permission.
+- My Work, Supervisor Work, Inspection Readiness and Management Review now
+  consume one canonical active-supplier projection. Latest assessment review date
+  and disposition remain authoritative; a supplier has at most one shared
+  obligation. Unassessed, conditional, not-qualified, overdue and
+  unassigned/unavailable-owner conditions remain visible. Readiness includes
+  reviews due within 30 days, and Management Review captures distinct
+  supplier counts with existing audited snapshot/idempotency handling.
+  Personal work requires current source read permission and active ownership;
+  supervisor work requires paired procurement read/manage permissions.
+- Risk assessment: assigning an owner neither qualifies a supplier nor
+  changes purchasing eligibility, procurement access, prior assessment or
+  linked quality-event disposition/signature. The work and readiness views
+  omit private evidence/reasons, retain tenant boundaries, and do not
+  create any parallel task, CAPA, purchase order or external notification.
+  Qualification evidence and quality follow-up remain in the existing
+  supplier workspace. Only the latest immutable assessment determines
+  the displayed review date. Older revisions remain readable history.
+- HTTP, component, query isolation and migrated PostgreSQL tests cover
+  stale/concurrent assignment, inactive/cross-tenant users and suppliers,
+  authorization, reassessment, historical immutability, personal/supervisor
+  work and readiness/snapshot parity. Disposable migrated PostgreSQL CI and
+  subsequent browser acceptance remain required. No release, production
+  integration, live payments, actual autopay, QuickBooks synchronization,
+  real notification delivery or comprehensive release audit.

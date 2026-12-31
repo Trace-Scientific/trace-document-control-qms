@@ -1,3 +1,4 @@
+import { supplierWorkProjection } from "../inventory/supplier-qualification-assignment";
 import { currentAuditAssignmentJoin } from "../audits/audit-work-assignment";
 import { equipmentWorkProjection } from "../equipment/assignment";
 import { validationWorkProjection } from "../laboratory/validation-assignment";
@@ -145,11 +146,14 @@ const projections:Record<ReadinessSource,Projection>={
     WHERE q."organizationId"=${org}::uuid AND e.status='ACTIVE' AND q."qualifiedAt"<=${today}::date AND q."expiresAt"<=${today}::date+30
       AND NOT EXISTS(SELECT 1 FROM "EmployeeQualification" n WHERE n."organizationId"=q."organizationId" AND n."renewsId"=q.id)`,
   SUPPLIERS:(org,today)=>Prisma.sql`
-    SELECT s.id,q.id,${noId},s."supplierNumber",CASE WHEN q.id IS NULL THEN 'Supplier not assessed'
-      WHEN q."reviewDueOn"<${today}::date THEN 'Overdue qualification review' ELSE 'Supplier qualification deficiency' END,q."reviewDueOn"::text,
-      COALESCE(q.disposition='NOT_QUALIFIED',false)
-    FROM "Supplier" s LEFT JOIN LATERAL (SELECT * FROM "SupplierQualification" q WHERE q."organizationId"=s."organizationId" AND q."supplierId"=s.id ORDER BY q.revision DESC LIMIT 1) q ON true
-    WHERE s."organizationId"=${org}::uuid AND s.status='ACTIVE' AND (q.id IS NULL OR q.disposition<>'QUALIFIED' OR q."reviewDueOn"<${today}::date)`,
+    SELECT w.id,w."qualificationId",${noId},w."supplierNumber",
+      CASE WHEN w."qualificationId" IS NULL THEN 'Supplier not assessed'
+        WHEN w."dueOn"<${today}::date THEN 'Overdue qualification review'
+        WHEN w.disposition<>'QUALIFIED' THEN 'Supplier qualification deficiency'
+        WHEN w."assignmentGap" THEN 'Supplier qualification accountability gap'
+        ELSE 'Supplier qualification review due within 30 days' END,w."dueOn"::text,w.attention
+    FROM (${supplierWorkProjection(org,today)}) w
+    WHERE w.attention OR w."dueOn"<=${today}::date+30`,
 };
 type Reader=Prisma.TransactionClient;
 export async function captureReadinessSections(tx:Reader,context:AuthorizationContext,selected:readonly ReadinessSource[],asOf:Date,limit:number,offset=0){

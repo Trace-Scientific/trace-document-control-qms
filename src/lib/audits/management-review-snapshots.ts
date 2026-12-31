@@ -1,3 +1,4 @@
+import { supplierWorkProjection } from "../inventory/supplier-qualification-assignment";
 import { equipmentWorkProjection } from "../equipment/assignment";
 import { validationWorkProjection } from "../laboratory/validation-assignment";
 import { currentPtAssignmentJoin } from "../laboratory/pt-work-assignment";
@@ -22,6 +23,7 @@ const permissions: Record<ReviewSnapshotSource, string[]> = {
   COMPETENCY_COVERAGE:["training.read","personnel.read"],
   QA_SCHEDULE:["qa.read"],
   VALIDATION:["lab_test.read"],
+  SUPPLIERS:["procurement.read"],
 };
 
 export function readableReviewSnapshotSources(context: AuthorizationContext) {
@@ -216,6 +218,20 @@ async function validationMetrics(client:Prisma.TransactionClient,organizationId:
   `);
   return metrics;
 }
+async function supplierMetrics(client:Prisma.TransactionClient,organizationId:string,asOf:Date):Promise<Metrics>{
+  const today=asOf.toISOString().slice(0,10);
+  const [metrics]=await client.$queryRaw<Metrics[]>(Prisma.sql`
+    SELECT count(*)::int AS "Active suppliers",
+      count(*) FILTER(WHERE "qualificationId" IS NULL)::int AS "Suppliers not assessed",
+      count(*) FILTER(WHERE disposition='CONDITIONAL')::int AS "Conditional suppliers",
+      count(*) FILTER(WHERE disposition='NOT_QUALIFIED')::int AS "Not-qualified suppliers",
+      count(*) FILTER(WHERE "dueOn"<${today}::date)::int AS "Overdue supplier qualification reviews",
+      count(*) FILTER(WHERE "dueOn">=${today}::date AND "dueOn"<=${today}::date+30)::int AS "Supplier reviews due within 30 days",
+      count(*) FILTER(WHERE "assignmentGap")::int AS "Suppliers needing owner assignment",
+      count(*) FILTER(WHERE attention OR "dueOn"<${today}::date)::int AS "Distinct suppliers needing attention"
+    FROM (${supplierWorkProjection(organizationId,today)}) w`);
+  return metrics;
+}
 const readMetrics: Record<ReviewSnapshotSource, (client: Prisma.TransactionClient, organizationId: string, asOf: Date) => Promise<Metrics>> = {
   PT: ptMetrics,
   TRAINING: trainingMetrics,
@@ -228,6 +244,7 @@ const readMetrics: Record<ReviewSnapshotSource, (client: Prisma.TransactionClien
   COMPETENCY_COVERAGE:competencyCoverageMetrics,
   QA_SCHEDULE:qaScheduleMetrics,
   VALIDATION:validationMetrics,
+  SUPPLIERS:supplierMetrics,
 };
 
 export async function collectReviewSnapshot(client: Prisma.TransactionClient, context: AuthorizationContext, source: ReviewSnapshotSource) {

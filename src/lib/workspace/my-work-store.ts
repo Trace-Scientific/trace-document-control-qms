@@ -1,3 +1,4 @@
+import { supplierWorkProjection } from "../inventory/supplier-qualification-assignment";
 import { equipmentWorkProjection } from "../equipment/assignment";
 import { validationWorkProjection } from "../laboratory/validation-assignment";
 import { currentPtAssignmentJoin } from "../laboratory/pt-work-assignment";
@@ -12,7 +13,7 @@ import { allowedMyWorkSources, myWorkPageSize, type MyWorkFilter, type MyWorkPag
 
 // Read-only projections of the existing personal queues. No evidence, course
 // contents, credentials, completion details, or reviewer/employee PII are returned.
-function projection(source: Exclude<MyWorkSource,"QA_OBJECTIVE"|"QA_MEASUREMENT"|"EQUIPMENT">, organizationId: string, personal: { userId: string; employeeId: string | null } | null): Prisma.Sql {
+function projection(source: Exclude<MyWorkSource,"QA_OBJECTIVE"|"QA_MEASUREMENT"|"EQUIPMENT"|"SUPPLIER_QUALIFICATION">, organizationId: string, personal: { userId: string; employeeId: string | null } | null): Prisma.Sql {
   const none = Prisma.sql`NULL::uuid`;
   const only = (column: Prisma.Sql, id: string | null) => personal ? Prisma.sql`AND ${column}=${id}::uuid` : Prisma.empty;
   switch (source) {
@@ -142,11 +143,15 @@ async function readWork<T extends MyWorkItem=MyWorkItem>(
   tx: Prisma.TransactionClient, organizationId: string, availableSources: MyWorkSource[], filter: SupervisorWorkFilter,
   now: Date, personal: {userId:string;employeeId:string|null}|null, personnelFilters = false
 ) {
-  const parts=availableSources.filter(source=>source!=="QA_OBJECTIVE"&&source!=="QA_MEASUREMENT"&&source!=="EQUIPMENT").map(source=>projection(source,organizationId,personal));
+  const parts=availableSources.filter(source=>source!=="QA_OBJECTIVE"&&source!=="QA_MEASUREMENT"&&source!=="EQUIPMENT"&&source!=="SUPPLIER_QUALIFICATION").map(source=>projection(source,organizationId,personal));
   if(availableSources.includes("EQUIPMENT"))parts.push(Prisma.sql`
       SELECT 'EQUIPMENT',w.id,w.id,w."equipmentNumber",w.title,w.stage,w."dueOn"::timestamp AT TIME ZONE 'UTC',
         true,false,w.attention,w."ownerUserId",NULL::uuid
       FROM (${equipmentWorkProjection(organizationId,now.toISOString().slice(0,10),personal?.userId)}) w`);
+  if(availableSources.includes("SUPPLIER_QUALIFICATION"))parts.push(Prisma.sql`
+      SELECT 'SUPPLIER_QUALIFICATION',w.id,w.id,w."supplierNumber",w.title,w.stage,w."dueOn"::timestamp AT TIME ZONE 'UTC',
+        true,false,w.attention,w."ownerUserId",NULL::uuid
+      FROM (${supplierWorkProjection(organizationId,now.toISOString().slice(0,10),personal?.userId)}) w`);
   // Both QA work types share one query; personal ownership is pushed into the
   // source projection before aggregating measurement ranges.
   const qaSources=availableSources.filter(source=>source==="QA_OBJECTIVE"||source==="QA_MEASUREMENT");

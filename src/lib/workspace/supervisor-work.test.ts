@@ -3,7 +3,7 @@ import type { AuthorizationContext, ScopeType } from "@/lib/security/authorizati
 import { allowedSupervisorSources,canFilterSupervisorPersonnel,supervisorWorkLink } from "./supervisor-work";
 import { myWorkSources, type MyWorkItem } from "./my-work";
 
-const keys=["training.read","training.manage","document.read","document.review.manage","document.distribute","quality_event.read","quality_event.manage","management_review.read","management_review.manage","personnel.read","qa.read","qa.manage","audit.read","audit.manage","lab_test.read","lab_test.manage","equipment.read","equipment.manage"];
+const keys=["training.read","training.manage","document.read","document.review.manage","document.distribute","quality_event.read","quality_event.manage","management_review.read","management_review.manage","personnel.read","qa.read","qa.manage","audit.read","audit.manage","lab_test.read","lab_test.manage","equipment.read","equipment.manage","procurement.read","procurement.manage"];
 const context=(permissions=keys,scopeType:ScopeType="ORGANIZATION",scopeId:string|null=null):AuthorizationContext=>({
   userId:"supervisor",organizationId:"lab",userState:"ACTIVE",
   grants:permissions.map(permission=>({permission,scopeType,scopeId})),
@@ -23,6 +23,9 @@ describe("supervisor source oversight authority",()=>{
     expect(allowedSupervisorSources(context(["equipment.read"]))).toEqual([]);
     expect(allowedSupervisorSources(context(["equipment.manage"]))).toEqual([]);
     expect(allowedSupervisorSources(context(["equipment.read","equipment.manage"]))).toEqual(["EQUIPMENT"]);
+    expect(allowedSupervisorSources(context(["procurement.read"]))).toEqual([]);
+    expect(allowedSupervisorSources(context(["procurement.manage"]))).toEqual([]);
+    expect(allowedSupervisorSources(context(["procurement.read","procurement.manage"]))).toEqual(["SUPPLIER_QUALIFICATION"]);
     expect(allowedSupervisorSources(context(["qa.read"]))).toEqual([]);
     expect(allowedSupervisorSources(context(["qa.manage"]))).toEqual([]);
     expect(allowedSupervisorSources(context(["qa.read","qa.manage"]))).toEqual(["QA_OBJECTIVE","QA_MEASUREMENT"]);
@@ -53,6 +56,7 @@ describe("supervisor source oversight authority",()=>{
     expect(supervisorWorkLink({...item,source:"QA_OBJECTIVE"})).toMatchObject({href:"/qa?planId=parent&section=objectives&objectiveId=assignment",label:"Open objective review"});
     expect(supervisorWorkLink({...item,source:"QA_MEASUREMENT",dueOn:"2024-02-29"}).href).toContain("windowEnd=2024-02-29");
     expect(supervisorWorkLink({...item,source:"RISK_REVIEW"}).href).toContain("riskRecord=assignment");
+    expect(supervisorWorkLink({...item,source:"SUPPLIER_QUALIFICATION"})).toEqual({href:"/?inspectionTarget=suppliers&supplierRecord=assignment#operational-workspaces",label:"Open supplier qualification"});
     expect(supervisorWorkLink({...item,source:"EQUIPMENT"})).toMatchObject({href:"/?inspectionTarget=equipment&equipmentRecord=assignment#operational-workspaces",label:"Open equipment record"});
     expect(supervisorWorkLink({...item,source:"VALIDATION_PROJECT"})).toMatchObject({href:"/?validationProject=assignment#operational-workspaces",label:"Open validation project"});
     expect(supervisorWorkLink({...item,source:"MANAGEMENT_REVIEW"}).href).toContain("managementReview=parent&managementReviewAction=assignment");
