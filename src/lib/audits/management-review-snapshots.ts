@@ -1,4 +1,5 @@
 import { qaScheduleAttentionQuery } from "../qa/schedule-attention-query";
+import { currentAuditAssignmentJoin } from "./audit-work-assignment";
 import { Prisma } from "@prisma/client";
 import { evaluatedCompetencyRequirementQuery } from "../training/competency-requirement-query";
 import { materialLotQualityProjection,materialRecallQualityProjection } from "../inventory/quality-follow-up-projections";
@@ -82,15 +83,28 @@ async function documentMetrics(client: Prisma.TransactionClient, organizationId:
   return metrics;
 }
 
-async function auditMetrics(client: Prisma.TransactionClient, organizationId: string): Promise<Metrics> {
+async function auditMetrics(client: Prisma.TransactionClient, organizationId: string, asOf:Date): Promise<Metrics> {
+  const today=asOf.toISOString().slice(0,10);
   const [metrics] = await client.$queryRaw<Metrics[]>`
-    SELECT count(DISTINCT a.id) FILTER (WHERE a.status = 'PLANNED')::int AS "Planned audits",
-      count(DISTINCT a.id) FILTER (WHERE a.status = 'IN_PROGRESS')::int AS "Audits in progress",
-      count(DISTINCT a.id) FILTER (WHERE a.status = 'COMPLETED')::int AS "Completed audits",
-      count(f.id) FILTER (WHERE f.status <> 'CLOSED')::int AS "Unclosed findings",
-      count(f.id) FILTER (WHERE f.status <> 'CLOSED' AND f.severity IN ('MAJOR', 'CRITICAL'))::int AS "Unclosed major or critical findings"
-    FROM "Audit" a LEFT JOIN "AuditFinding" f ON f."organizationId" = a."organizationId" AND f."auditId" = a.id
-    WHERE a."organizationId" = ${organizationId}::uuid AND a.status <> 'CANCELLED'
+    WITH audits AS (
+      SELECT a.id,a.status,h."dueOn",h.version,assignment_owner.status AS owner_status
+      FROM "Audit" a ${currentAuditAssignmentJoin(Prisma.sql`a`,null)}
+      WHERE a."organizationId"=${organizationId}::uuid AND a.status<>'CANCELLED'
+    ), findings AS (
+      SELECT f.id,f.status,f.severity,h."dueOn",h.version,assignment_owner.status AS owner_status
+      FROM "AuditFinding" f JOIN "Audit" a ON a."organizationId"=f."organizationId" AND a.id=f."auditId"
+      ${currentAuditAssignmentJoin(Prisma.sql`a`,Prisma.sql`f.id`)}
+      WHERE f."organizationId"=${organizationId}::uuid AND a.status<>'CANCELLED'
+    )
+    SELECT (SELECT count(*)::int FROM audits WHERE status='PLANNED') AS "Planned audits",
+      (SELECT count(*)::int FROM audits WHERE status='IN_PROGRESS') AS "Audits in progress",
+      (SELECT count(*)::int FROM audits WHERE status='COMPLETED') AS "Completed audits",
+      (SELECT count(*)::int FROM findings WHERE status<>'CLOSED') AS "Unclosed findings",
+      (SELECT count(*)::int FROM findings WHERE status<>'CLOSED' AND severity IN ('MAJOR','CRITICAL')) AS "Unclosed major or critical findings",
+      (SELECT count(*)::int FROM audits WHERE status IN ('PLANNED','IN_PROGRESS') AND (version IS NULL OR owner_status<>'ACTIVE')) AS "Active audits needing assignment",
+      (SELECT count(*)::int FROM audits WHERE status IN ('PLANNED','IN_PROGRESS') AND "dueOn"<${today}::date) AS "Overdue active audits",
+      (SELECT count(*)::int FROM findings WHERE status<>'CLOSED' AND (version IS NULL OR owner_status<>'ACTIVE')) AS "Unclosed findings needing assignment",
+      (SELECT count(*)::int FROM findings WHERE status<>'CLOSED' AND "dueOn"<${today}::date) AS "Overdue unclosed findings"
   `;
   return metrics;
 }

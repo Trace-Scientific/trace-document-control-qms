@@ -124,7 +124,7 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     const tenant=await createTenant(),foreign=await createTenant(),{organizationId,ownerId}=tenant;
     const otherUser=await db.user.create({data:{organizationId,email:"other-work@example.invalid",firstName:"Other",lastName:"Owner"}});
     const context:AuthorizationContext={organizationId,userId:ownerId,userState:"ACTIVE",grants:[
-      "document.review.complete","document.acknowledge","quality_event.read","management_review.read","qa.read",
+      "document.review.complete","document.acknowledge","quality_event.read","management_review.read","qa.read","audit.read",
     ].map(permission=>({permission,scopeType:"ORGANIZATION",scopeId:null}))};
     const filter:MyWorkFilter={source:"ALL",priority:"ALL",search:"",page:1};
     const now=new Date("2026-12-29T20:00:00Z");
@@ -600,7 +600,7 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     await expect(follow.options(other,"RISK_RECORD",risk.id)).resolves.toBeNull();
     const audit=await audits.createAudit(context,{organizationId,auditNumber:"AUD-LINK",title:"Synthetic audit",scope:"Synthetic scope"});
     await audits.transitionAudit(context,{organizationId,auditId:audit.id,toStatus:"IN_PROGRESS",reason:"Begin audit"});
-    const finding=await audits.addFinding(context,{organizationId,auditId:audit.id,findingNumber:"F-LINK",severity:"MAJOR",description:"Shared issue"});
+    const finding=await audits.addFinding(context,{organizationId,auditId:audit.id,findingNumber:"F-LINK",severity:"MAJOR",description:"Shared issue",assignment:{ownerUserId:ownerId,dueOn:"2027-01-05"}});
     const foreignEvent=await createEvent(foreign,"QE-FOREIGN");
     await expect(follow.link(context,{source:"AUDIT_FINDING",sourceId:finding.id,operation:"REUSE",eventId:foreignEvent,reason:"Invalid foreign event"})).rejects.toThrow("available quality event");
     await expect(follow.link(context,{source:"AUDIT_FINDING",sourceId:finding.id,operation:"REUSE",eventId,reason:"Same root cause"})).resolves.toMatchObject({created:false,linked:true,followUp:{eventId}});
@@ -1410,6 +1410,86 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     expect((await exportInspectionReadinessPacket(context,packet.id))?.bytes.equals(bytes)).toBe(true);
     expect(await service.addSourceSnapshot(context,{managementReviewId:review.id,source:"QA_SCHEDULE"})).toMatchObject({created:true});
   });
+
+  it("governs audit and finding assignment history, exact worklists and reporting without duplicate tasks",async()=>{
+    const {organizationId,ownerId}=await createTenant(),foreign=await createTenant();
+    const other=await db.user.create({data:{organizationId,email:"audit-assignee@example.invalid",firstName:"Audit",lastName:"Reviewer",status:"ACTIVE"}});
+    const inactive=await db.user.create({data:{organizationId,email:"inactive-audit@example.invalid",firstName:"Inactive",lastName:"Reviewer",status:"INACTIVE"}});
+    const context:AuthorizationContext={organizationId,userId:ownerId,userState:"ACTIVE",grants:["audit.read","audit.manage"].map(permission=>({permission,scopeType:"ORGANIZATION",scopeId:null}))};
+    const reader={...context,grants:context.grants.filter(g=>g.permission==="audit.read")};
+    const managerOnly={...context,grants:context.grants.filter(g=>g.permission==="audit.manage")};
+    const outsider={...context,organizationId:foreign.organizationId,userId:foreign.ownerId};
+    const service=new AuditAccreditationService(),now=new Date("2026-12-30T20:00:00Z"),filter:MyWorkFilter={source:"ALL",priority:"ALL",search:"",page:1};
+    const base={organizationId,auditNumber:"AUD-ASSIGNED",title:"Assigned audit",scope:"Private audit scope"};
+    const initial={ownerUserId:ownerId,dueOn:"2000-01-01"};
+    await expect(service.createAudit(context,{...base,auditNumber:"REJECT-FOREIGN",assignment:{...initial,ownerUserId:foreign.ownerId}})).rejects.toThrow("active user");
+    await expect(service.createAudit(managerOnly,{...base,auditNumber:"REJECT-MANAGER",assignment:initial})).rejects.toThrow("Access denied");
+    expect((await listAccreditationWork(reader)).audits).toEqual([]);
+    expect((await listAccreditationWork(reader)).assignmentOwners).toEqual([]);
+    expect((await listAccreditationWork(context)).assignmentOwners.map(u=>u.id).sort()).toEqual([ownerId,other.id].sort());
+    const audit=await service.createAudit(context,{...base,assignment:initial});
+    const unassigned=await service.createAudit(context,{...base,auditNumber:"AUD-LEGACY",title:"Legacy unassigned"});
+    expect((await getAuditRecord(reader,unassigned.id))?.assignmentHistory).toEqual([]);
+    expect((await getAuditRecord(reader,audit.id))?.assignmentHistory).toMatchObject([{version:1,ownerUserId:ownerId,dueOn:"2000-01-01"}]);
+    expect((await listMyWork(reader,filter,now)).items).toMatchObject([{id:audit.id,source:"INTERNAL_AUDIT",priority:"OVERDUE"}]);
+    expect((await listSupervisorWork(context,filter,now)).items).toMatchObject([
+      {id:audit.id,priority:"OVERDUE"},{id:unassigned.id,priority:"ATTENTION",stage:"Assignment required"}]);
+    expect((await listMyWork(outsider,filter,now)).total).toBe(0);
+    await expect(listSupervisorWork(reader,filter,now)).rejects.toThrow("Access denied");
+    await service.transitionAudit(context,{organizationId,auditId:audit.id,toStatus:"IN_PROGRESS",reason:"Start audit"});
+    const finding=await service.addFinding(context,{organizationId,auditId:audit.id,findingNumber:"F-ASSIGNED",severity:"MAJOR",description:"Private finding text",assignment:{ownerUserId:other.id,dueOn:"2000-01-02"}});
+    const missing=await service.addFinding(context,{organizationId,auditId:audit.id,findingNumber:"F-UNASSIGNED",severity:"MINOR",description:"Private unassigned finding"});
+    const assignedToOther=await listMyWork({...reader,userId:other.id},filter,now);
+    expect(assignedToOther.items).toMatchObject([{id:finding.id,parentId:audit.id,source:"AUDIT_FINDING",priority:"OVERDUE"}]);
+    expect(JSON.stringify(await listSupervisorWork(context,filter,now))).not.toMatch(/Private audit scope|Private finding text|Private unassigned finding/);
+    expect((await listSupervisorWork(context,filter,now)).sourceCounts).toEqual({INTERNAL_AUDIT:2,AUDIT_FINDING:2});
+    const readiness=(await listInspectionReadiness(reader,"AUDITS")).sections[0];
+    expect(readiness).toMatchObject({total:2,overdue:1,items:[{id:finding.id,dueOn:"2000-01-02"},{id:missing.id,issue:"Unclosed audit finding — assignment required",attention:true}]});
+    expect(JSON.stringify(readiness)).not.toMatch(/Private|Audit Reviewer|Synthetic Owner/);
+    expect((await collectReviewSnapshot(db,reader,"AUDITS")).metrics).toMatchObject({
+      "Planned audits":1,"Audits in progress":1,"Unclosed findings":2,"Active audits needing assignment":1,
+      "Overdue active audits":1,"Unclosed findings needing assignment":1,"Overdue unclosed findings":1,
+    });
+    const revision={organizationId,auditId:audit.id,findingId:finding.id,expectedVersion:1,ownerUserId:ownerId,dueOn:"2099-12-31",reason:"New accountable owner"};
+    await expect(service.reviseAssignment(reader,revision)).rejects.toThrow("Access denied");
+    await expect(service.reviseAssignment(managerOnly,revision)).rejects.toThrow("Access denied");
+    await expect(service.reviseAssignment(outsider,{...revision,organizationId:foreign.organizationId})).rejects.toThrow("unavailable");
+    await expect(service.reviseAssignment(context,{...revision,auditId:unassigned.id})).rejects.toThrow("unavailable");
+    await expect(service.reviseAssignment(context,{...revision,ownerUserId:inactive.id})).rejects.toThrow("active user");
+    await expect(service.reviseAssignment(context,{...revision,ownerUserId:foreign.ownerId})).rejects.toThrow("active user");
+    await expect(service.reviseAssignment(context,{...revision,ownerUserId:other.id,dueOn:"2000-01-02"})).rejects.toThrow("Change the owner");
+    const concurrent=await Promise.allSettled([service.reviseAssignment(context,revision),service.reviseAssignment(context,revision)]);
+    expect(concurrent.filter(r=>r.status==="fulfilled")).toHaveLength(1);
+    expect(concurrent.filter(r=>r.status==="rejected")).toHaveLength(1);
+    expect((await getAuditRecord(reader,audit.id))?.findings.find(f=>f.id===finding.id)?.assignmentHistory).toMatchObject([
+      {version:2,ownerUserId:ownerId,dueOn:"2099-12-31",reason:"New accountable owner"},
+      {version:1,ownerUserId:other.id,dueOn:"2000-01-02"},
+    ]);
+    expect((await listMyWork({...reader,userId:other.id},filter,now)).total).toBe(0);
+    expect((await listMyWork(reader,{...filter,source:"AUDIT_FINDING"},now)).items).toMatchObject([{id:finding.id,priority:"ATTENTION"}]);
+    await expect(db.$executeRaw`UPDATE "AuditWorkAssignment" SET reason='overwrite' WHERE "organizationId"=${organizationId}::uuid AND "findingId"=${finding.id}::uuid`).rejects.toThrow();
+    await expect(db.$executeRaw`DELETE FROM "AuditWorkAssignment" WHERE "organizationId"=${organizationId}::uuid AND "auditId"=${audit.id}::uuid`).rejects.toThrow();
+    await expect(db.$executeRaw`INSERT INTO "AuditWorkAssignment" ("organizationId","auditId","findingId",version,"ownerUserId","dueOn",reason,"actorUserId")
+      VALUES (${organizationId}::uuid,${audit.id}::uuid,${finding.id}::uuid,4,${ownerId}::uuid,'2099-12-30','Skip revision',${ownerId}::uuid)`).rejects.toThrow();
+    expect(await db.auditEvent.count({where:{organizationId,action:"AUDIT_WORK_ASSIGNMENT_REVISED"}})).toBe(3);
+    await service.reviseAssignment(context,{organizationId,auditId:unassigned.id,expectedVersion:0,ownerUserId:other.id,dueOn:"2099-01-01",reason:"Assign legacy audit"});
+    await db.user.update({where:{id:other.id},data:{status:"INACTIVE"}});
+    expect((await listSupervisorWork(context,filter,now)).items.find(i=>i.id===unassigned.id)).toMatchObject({priority:"ATTENTION",stage:"Owner unavailable; reassignment required"});
+    expect((await getAuditRecord(reader,unassigned.id))?.assignmentHistory[0].ownerActive).toBe(false);
+    await expect(service.transitionAudit(context,{organizationId,auditId:audit.id,toStatus:"COMPLETED",reason:"Premature closure"})).rejects.toThrow("findings remain open");
+    for(const id of [finding.id,missing.id]){
+      await service.transitionFinding(context,{organizationId,auditFindingId:id,toStatus:"UNDER_REVIEW",reason:"Review finding"});
+      await service.transitionFinding(context,{organizationId,auditFindingId:id,toStatus:"CLOSED",reason:"Verified finding"});
+    }
+    await expect(service.reviseAssignment(context,{...revision,expectedVersion:2,dueOn:"2099-12-30"})).rejects.toThrow("no longer open");
+    await service.transitionAudit(context,{organizationId,auditId:audit.id,toStatus:"COMPLETED",reason:"Complete audit"});
+    await expect(service.reviseAssignment(context,{organizationId,auditId:audit.id,expectedVersion:1,...initial,reason:"Closed audit"})).rejects.toThrow("no longer active");
+    await service.transitionAudit(context,{organizationId,auditId:unassigned.id,toStatus:"CANCELLED",reason:"Cancel audit"});
+    expect((await listSupervisorWork(context,filter,now)).total).toBe(0);
+    expect((await getAuditRecord(reader,audit.id))?.findings.find(f=>f.id===finding.id)?.assignmentHistory).toHaveLength(2);
+    expect((await listInspectionReadiness(reader,"AUDITS")).sections[0].total).toBe(0);
+    expect(await getAuditRecord(outsider,audit.id)).toBeNull();
+  },60000);
 
   it("routes current assigned QA and risk obligations through personal and supervisor queues",async()=>{
     const {organizationId,ownerId}=await createTenant();

@@ -1,3 +1,4 @@
+import { currentAuditAssignmentJoin } from "../audits/audit-work-assignment";
 import { Prisma } from "@prisma/client";
 import { evaluatedCompetencyRequirementQuery } from "../training/competency-requirement-query";
 import { qaScheduleAttentionQuery } from "../qa/schedule-attention-query";
@@ -69,8 +70,12 @@ const projections:Record<ReadinessSource,Projection>={
     FROM "ManagementReviewAction" a JOIN "ManagementReview" r ON r."organizationId"=a."organizationId" AND r.id=a."managementReviewId"
     WHERE a."organizationId"=${org}::uuid AND r.status IN ('IN_PROGRESS','COMPLETED') AND a.status IN ('OPEN','IN_PROGRESS')`,
   AUDITS:(org)=>Prisma.sql`
-    SELECT f.id,a.id,${noId},a."auditNumber"||' · '||f."findingNumber",'Unclosed audit finding',${noDate},f.severity IN ('MAJOR','CRITICAL')
+    SELECT f.id,a.id,${noId},a."auditNumber"||' · '||f."findingNumber",
+      CASE WHEN h.version IS NULL THEN 'Unclosed audit finding — assignment required'
+        WHEN assignment_owner.status <> 'ACTIVE' THEN 'Unclosed audit finding — reassignment required' ELSE 'Unclosed audit finding' END,
+      h."dueOn"::text,(h.version IS NULL OR assignment_owner.status <> 'ACTIVE' OR f.severity IN ('MAJOR','CRITICAL'))
     FROM "AuditFinding" f JOIN "Audit" a ON a."organizationId"=f."organizationId" AND a.id=f."auditId"
+    ${currentAuditAssignmentJoin(Prisma.sql`a`,Prisma.sql`f.id`)}
     WHERE f."organizationId"=${org}::uuid AND a.status<>'CANCELLED' AND f.status<>'CLOSED'`,
   ACCREDITATION:(org,_today,asOf)=>Prisma.sql`
     SELECT r.id,p.id,${noId},p."programCode"||' · '||r."requirementCode",

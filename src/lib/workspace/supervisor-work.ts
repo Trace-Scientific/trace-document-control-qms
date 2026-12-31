@@ -8,6 +8,7 @@ const oversightPermissions: Record<MyWorkSource, readonly string[]> = {
   CAPA: ["quality_event.read", "quality_event.manage"],
   MANAGEMENT_REVIEW: ["management_review.read", "management_review.manage"],
   QA_OBJECTIVE:["qa.read","qa.manage"], QA_MEASUREMENT:["qa.read","qa.manage"], RISK_REVIEW:["quality_event.read","quality_event.manage"],
+  INTERNAL_AUDIT:["audit.read","audit.manage"], AUDIT_FINDING:["audit.read","audit.manage"],
 };
 function hasOrganizationGrant(context: AuthorizationContext, permission: string) {
   return evaluateAuthorization(context, { organizationId: context.organizationId, permission }).allowed;
@@ -38,6 +39,8 @@ export function supervisorWorkLink(item: MyWorkItem): {href:string;label:string}
     case "CAPA": return {href:"/?qualityEvent="+encodeURIComponent(item.parentId??"")+"&capaAction="+id+"#operational-workspaces",label:"CAPA action"};
     case "QA_OBJECTIVE": return {href:myWorkLink(item)!,label:"Open objective review"};
     case "QA_MEASUREMENT": return {href:myWorkLink(item)!,label:"Open measurement schedule"};
+    case "INTERNAL_AUDIT": return {href:myWorkLink(item)!,label:"Open audit"};
+    case "AUDIT_FINDING": return {href:myWorkLink(item)!,label:"Open audit finding"};
     case "RISK_REVIEW": return {href:myWorkLink(item)!,label:"Open risk register"};
     case "MANAGEMENT_REVIEW": return {href:"/?managementReview="+encodeURIComponent(item.parentId??"")+"&managementReviewAction="+id+"#operational-workspaces",label:"Review follow-up"};
   }

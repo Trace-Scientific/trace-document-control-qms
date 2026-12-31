@@ -1,4 +1,5 @@
 import { Prisma } from "@prisma/client";
+import { currentAuditAssignmentJoin } from "@/lib/audits/audit-work-assignment";
 import { qaScheduleAttentionQuery } from "@/lib/qa/schedule-attention-query";
 import { db } from "@/lib/db";
 import { readCustomerModuleEntitlements } from "@/lib/platform/customer-module-entitlements";
@@ -50,6 +51,25 @@ function projection(source: Exclude<MyWorkSource,"QA_OBJECTIVE"|"QA_MEASUREMENT"
         FROM "QualityEffectivenessCheck" c WHERE c."organizationId"=a."organizationId" AND c."eventId"=a."eventId" AND c."capaActionId"=a.id AND a.status='COMPLETED') checks ON true
       WHERE a."organizationId"=${organizationId}::uuid ${only(Prisma.sql`a."ownerUserId"`,personal?.userId??null)} AND q.status<>'CLOSED'
         AND (a.status='OPEN' OR checks.passed IS NOT TRUE)`;
+    case "INTERNAL_AUDIT":
+    case "AUDIT_FINDING": {
+      const finding=source==="AUDIT_FINDING";
+      // Assignment revisions are the only ownership authority. Unassigned
+      // active records appear in supervisor oversight, never in personal work.
+      return Prisma.sql`
+      SELECT ${source}::text,${finding?Prisma.sql`f.id`:Prisma.sql`a.id`},a.id,
+        ${finding?Prisma.sql`a."auditNumber"||' · '||f."findingNumber"`:Prisma.sql`a."auditNumber"`},left(a.title,240),
+        CASE WHEN h.version IS NULL THEN 'Assignment required'
+          WHEN assignment_owner.status <> 'ACTIVE' THEN 'Owner unavailable; reassignment required'
+          ELSE ${finding?Prisma.sql`CASE f.status WHEN 'UNDER_REVIEW' THEN 'Finding under review' ELSE 'Open finding' END`:Prisma.sql`CASE a.status WHEN 'PLANNED' THEN 'Planned audit' ELSE 'Audit in progress' END`} END,
+        h."dueOn"::timestamp AT TIME ZONE 'UTC',true,false,
+        h.version IS NULL OR assignment_owner.status <> 'ACTIVE' ${finding?Prisma.sql`OR f.severity IN ('MAJOR','CRITICAL')`:Prisma.empty},h."ownerUserId",${none}
+      FROM "Audit" a ${finding?Prisma.sql`JOIN "AuditFinding" f ON f."organizationId"=a."organizationId" AND f."auditId"=a.id`:Prisma.empty}
+      ${currentAuditAssignmentJoin(Prisma.sql`a`,finding?Prisma.sql`f.id`:null)}
+      WHERE a."organizationId"=${organizationId}::uuid
+        AND ${finding?Prisma.sql`a.status='IN_PROGRESS' AND f.status<>'CLOSED'`:Prisma.sql`a.status IN ('PLANNED','IN_PROGRESS')`}
+        ${only(Prisma.sql`h."ownerUserId"`,personal?.userId??null)}`;
+    }
     case "RISK_REVIEW": return Prisma.sql`
       SELECT 'RISK_REVIEW',r.id,r.id,r."riskNumber",r.title,
         CASE WHEN a.score>=10 AND a.disposition<>'ACCEPTED' THEN 'High or critical risk under review' ELSE 'Scheduled risk reassessment' END,
