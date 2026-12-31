@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { GovernedEvidenceFilePicker } from "./governed-evidence-file-picker";
 import { DemoTrainingLesson } from "./demo-training-lesson";
-import { TrainingAssessmentReport } from "./training-assessment-report";
+import { TrainingEvidenceHistory, type TrainingEvidenceTarget } from "./training-evidence-history";
 import { AssignedTrainingVersionDisclosure, AssignedTrainingVersionPreview } from "./assigned-training-version-preview";
 import type { RemediationCoverage } from "@/lib/training/competency-remediation";
 import type { CompetencyCoverage } from "@/lib/training/competency-coverage";
@@ -18,7 +18,6 @@ type ReviewContent = { lessons: { heading: string; content: string }[]; assessme
 type CourseReview = { id: string; courseId: string; draftRevision: number; status: string; submittedAt: string; submittedByUserId?: string };
 type CoursePublication = { id: string; courseId: string; version: number; publishedAt: string };
 type AssessmentResult = { assignmentId: string; submittedAt: string; passed: boolean; scorePercent: number };
-type Completion = { id: string; assignmentId: string; employeeId: string; courseId: string; completedAt: string; result: string | null; fileId: string | null; evidenceName?: string | null; evidenceStatus?: string | null };
 const courseCategories = ["All categories", "Safety & OSHA", "HIPAA & Compliance", "Quality Management", "Laboratory Operations", "Clinical Disciplines", "Leadership & Personnel", "Uncategorized"] as const;
 type CourseCategory = (typeof courseCategories)[number];
 
@@ -32,7 +31,7 @@ function courseCategory(course: Course): CourseCategory {
 type Section = "assignments" | "assign" | "complete" | "history" | "lifecycle" | "courses";
 const sections = [
   { id: "assignments", label: "Training assignments" },
-  { id: "history", label: "Completion history" },
+  { id: "history", label: "Training evidence history" },
   { id: "courses", label: "Course configuration" },
 ] as const;
 const trainingActions = [
@@ -96,7 +95,6 @@ export function TrainingManagementWorkspace({ canManage, today, initialAssignmen
   const [renewalCourseId, setRenewalCourseId] = useState("");
   const [renewalMonths, setRenewalMonths] = useState("12");
   const [assignments, setAssignments] = useState<Assignment[]>([]);
-  const [completions, setCompletions] = useState<Completion[]>([]);
   const [assessmentResults, setAssessmentResults] = useState<AssessmentResult[]>([]);
   const [overviewStatus, setOverviewStatus] = useState<"loading" | "ready" | "error">("loading");
   const [assessmentReportStatus, setAssessmentReportStatus] = useState<"loading" | "ready" | "error">("loading");
@@ -110,7 +108,6 @@ export function TrainingManagementWorkspace({ canManage, today, initialAssignmen
   const [selectedAssignmentEmployees, setSelectedAssignmentEmployees] = useState<string[]>([]);
   const assignmentSubmission = useRef<{ signature: string; submissionId: string } | null>(null);
   const [renewalForecastOpened, setRenewalForecastOpened] = useState(false);
-  const [assessmentReportOpened, setAssessmentReportOpened] = useState(false);
   const [section, setSection] = useState<Section>("assignments");
   const trainingActionsMenu = useRef<HTMLDetailsElement>(null);
   const assignmentFormHeading = useRef<HTMLHeadingElement>(null);
@@ -136,11 +133,11 @@ export function TrainingManagementWorkspace({ canManage, today, initialAssignmen
   const [assignmentEmployeeId, setAssignmentEmployeeId] = useState("");
   const [assignmentQuery, setAssignmentQuery] = useState("");
   const [assignmentStatus, setAssignmentStatus] = useState("ALL");
+  const [assignmentPaging,setAssignmentPaging]=useState({scope:"",page:1});
   const [lifecycleAssignmentId, setLifecycleAssignmentId] = useState("");
   const [lifecycleAction, setLifecycleAction] = useState<"" | "cancel" | "reassign" | "amend-due-date">("");
   const lifecycleHeading = useRef<HTMLHeadingElement>(null);
-  const [completionQuery, setCompletionQuery] = useState("");
-  const [completionEvidence, setCompletionEvidence] = useState("ALL");
+  const [historyTarget,setHistoryTarget]=useState<TrainingEvidenceTarget|null>(null);
   const [courseQuery, setCourseQuery] = useState("");
   const [courseStatusFilter, setCourseStatusFilter] = useState("ACTIVE");
   const [courseCategoryFilter, setCourseCategoryFilter] = useState<CourseCategory>("All categories");
@@ -199,24 +196,22 @@ export function TrainingManagementWorkspace({ canManage, today, initialAssignmen
   async function load(preserveNotice = false) {
     setOverviewStatus("loading");
     try {
-    const [employeeResponse, courseResponse, assignmentResponse, completionResponse] = await Promise.all([
+    const [employeeResponse, courseResponse, assignmentResponse] = await Promise.all([
       fetch("/api/personnel", { credentials: "same-origin", cache: "no-store" }),
       fetch("/api/training/courses", { credentials: "same-origin", cache: "no-store" }),
       fetch("/api/training/assignments", { credentials: "same-origin", cache: "no-store" }),
-      fetch("/api/training/completions", { credentials: "same-origin", cache: "no-store" }),
     ]);
-    if ((!employeeResponse.ok && employeeResponse.status !== 403) || !courseResponse.ok || !assignmentResponse.ok || !completionResponse.ok) {
+    if ((!employeeResponse.ok && employeeResponse.status !== 403) || !courseResponse.ok || !assignmentResponse.ok) {
       setOverviewStatus("error");
       if (!preserveNotice) setNotice("Training data could not be refreshed. Reload before making governed changes.");
       return false;
     }
-    const [employeeBody, courseBody, assignmentBody, completionBody] = await Promise.all([
-      employeeResponse.ok ? employeeResponse.json() : { data: [] }, courseResponse.json(), assignmentResponse.json(), completionResponse.json(),
+    const [employeeBody, courseBody, assignmentBody] = await Promise.all([
+      employeeResponse.ok ? employeeResponse.json() : { data: [] }, courseResponse.json(), assignmentResponse.json(),
     ]);
     setEmployees(employeeBody.data ?? []);
     setCourses(courseBody.data ?? []);
     setAssignments(assignmentBody.data ?? []);
-    setCompletions(completionBody.data ?? []);
     setOverviewStatus("ready");
     return true;
     } catch { setOverviewStatus("error"); if (!preserveNotice) setNotice("Training data could not be refreshed."); return false; }
@@ -228,21 +223,19 @@ export function TrainingManagementWorkspace({ canManage, today, initialAssignmen
       fetch("/api/personnel", { credentials: "same-origin", cache: "no-store" }),
       fetch("/api/training/courses", { credentials: "same-origin", cache: "no-store" }),
       fetch("/api/training/assignments", { credentials: "same-origin", cache: "no-store" }),
-      fetch("/api/training/completions", { credentials: "same-origin", cache: "no-store" }),
-    ]).then(async ([employeeResponse, courseResponse, assignmentResponse, completionResponse]) => {
+    ]).then(async ([employeeResponse, courseResponse, assignmentResponse]) => {
       if (cancelled) return;
-      if ((!employeeResponse.ok && employeeResponse.status !== 403) || !courseResponse.ok || !assignmentResponse.ok || !completionResponse.ok) {
+      if ((!employeeResponse.ok && employeeResponse.status !== 403) || !courseResponse.ok || !assignmentResponse.ok) {
         if (!cancelled) { setOverviewStatus("error"); setNotice("Training data could not be refreshed. Reload before making governed changes."); }
         return;
       }
-      const [employeeBody, courseBody, assignmentBody, completionBody] = await Promise.all([
-        employeeResponse.ok ? employeeResponse.json() : { data: [] }, courseResponse.json(), assignmentResponse.json(), completionResponse.json(),
+      const [employeeBody, courseBody, assignmentBody] = await Promise.all([
+        employeeResponse.ok ? employeeResponse.json() : { data: [] }, courseResponse.json(), assignmentResponse.json(),
       ]);
       if (!cancelled) {
         setEmployees(employeeBody.data ?? []);
         setCourses(courseBody.data ?? []);
         setAssignments(assignmentBody.data ?? []);
-        setCompletions(completionBody.data ?? []);
         setOverviewStatus("ready");
       }
     }).catch(() => { if (!cancelled) setOverviewStatus("error"); });
@@ -375,7 +368,7 @@ export function TrainingManagementWorkspace({ canManage, today, initialAssignmen
     && (!competencyAttentionOnly || coverageState !== "ready" || Boolean(row.remediation?.open) || (row.competency && (
       row.competency.missingInitial + row.competency.expired + row.competency.conditional + row.competency.notQualified + row.competency.pastDue > 0
     ))) && employeeOverviewQuery.trim().toLowerCase().split(/\s+/).filter(Boolean).every(word => `${row.employee.employeeNumber} ${row.employee.firstName} ${row.employee.lastName}`.toLowerCase().includes(word))).sort((a, b) => b.overdue - a.overdue || b.outstanding - a.outstanding || a.employee.lastName.localeCompare(b.employee.lastName));
-  const queryWords = assignmentQuery.trim().toLowerCase().split(/\\s+/).filter(Boolean);
+  const queryWords = assignmentQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const visibleAssignments = assignments.map((assignment) => {
     const dueTime = dateOnlyTime(assignment.dueAt);
     const status = assignment.status === "ASSIGNED" && dueTime !== null
@@ -396,15 +389,10 @@ export function TrainingManagementWorkspace({ canManage, today, initialAssignmen
     return queryWords.every((word) => searchText.includes(word));
   });
 
-  const visibleCompletions = completions.filter((completion) => {
-    const employee = employeeById.get(completion.employeeId);
-    const course = courseById.get(completion.courseId);
-    const searchText = `${employee?.employeeNumber ?? ""} ${employee?.firstName ?? ""} ${employee?.lastName ?? ""} ${course?.code ?? ""} ${course?.title ?? ""} ${completion.result ?? ""}`.toLowerCase();
-    if (!completionQuery.trim().toLowerCase().split(/\s+/).filter(Boolean).every((word) => searchText.includes(word))) return false;
-    if (completionEvidence === "ATTACHED") return Boolean(completion.fileId);
-    if (completionEvidence === "MISSING") return !completion.fileId;
-    return true;
-  });
+  const assignmentScope=JSON.stringify([targetAssignmentId,assignmentEmployeeId,assignmentQuery,assignmentStatus]);
+  const assignmentLastPage=Math.max(1,Math.ceil(visibleAssignments.length/50));
+  const assignmentPage=assignmentPaging.scope===assignmentScope?Math.min(assignmentPaging.page,assignmentLastPage):1;
+  const pagedAssignments=visibleAssignments.slice((assignmentPage-1)*50,assignmentPage*50);
 
   function addDraftLesson(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -599,6 +587,14 @@ export function TrainingManagementWorkspace({ canManage, today, initialAssignmen
     refreshCompetencyCoverage();
   }
 
+  function openTrainingEvidence(assignment:Assignment,employeeLabel:string,courseLabel:string){
+    setHistoryTarget({id:assignment.id,label:courseLabel+" · "+employeeLabel,kind:assignment.status==="COMPLETED"||!canManage?"COMPLETIONS":"ASSESSMENTS"});
+    setSection("history");
+  }
+  function openAssignmentFromEvidence(id:string){
+    setTargetAssignmentId(id);setAssignmentEmployeeId("");setAssignmentStatus("ALL");setAssignmentQuery("");
+    setHistoryTarget(null);backToTrainingAssignments();void load();
+  }
   function startLifecycle(assignment: Assignment) {
     setLifecycleAssignmentId(assignment.id);
     setLifecycleAction("");
@@ -615,6 +611,7 @@ export function TrainingManagementWorkspace({ canManage, today, initialAssignmen
       if (restoreMenuFocus) actionMenu.querySelector("summary")?.focus();
     }
     if (nextSection === section) return;
+    if(nextSection==="history")setHistoryTarget(null);
     setPreselectedCourseId("");
     selectCompletionAssignment("");
     setCompletionFromAssignment(false);
@@ -756,6 +753,7 @@ export function TrainingManagementWorkspace({ canManage, today, initialAssignmen
           </p>}
           {canManage && assessmentReportStatus === "ready" && awaitingVerification.length > 0 &&
             <button type="button" disabled={busy} onClick={() => {
+              setTargetAssignmentId("");
               setAssignmentEmployeeId("");
               setAssignmentQuery("");
               setAssignmentStatus("AWAITING_VERIFICATION");
@@ -792,7 +790,7 @@ export function TrainingManagementWorkspace({ canManage, today, initialAssignmen
       <div className="table-wrap">
         <table>
           <thead><tr><th>Employee</th><th>Course</th><th>Assigned</th><th>Due</th><th>Status</th><th>Lifecycle evidence</th>{canManage && <th>Action</th>}</tr></thead>
-          <tbody>{visibleAssignments.map(({ assignment, status, employeeLabel, courseLabel }) => (
+          <tbody>{pagedAssignments.map(({ assignment, status, employeeLabel, courseLabel }) => (
             <tr key={assignment.id}>
               <td>{employeeLabel}</td><td>{courseLabel}{canManage && assignment.publishedVersionId && <div>
                 <button type="button" aria-expanded={pinnedPreviewAssignmentId === assignment.id}
@@ -802,7 +800,7 @@ export function TrainingManagementWorkspace({ canManage, today, initialAssignmen
               </div>}{["DEMO-HIPAA", "DEMO-BBP"].includes(courseById.get(assignment.courseId)?.code ?? "") && <div className="training-assignment-preview-action"><button type="button" className="training-lesson-button" aria-expanded={previewAssignmentId === assignment.id} onClick={() => setPreviewAssignmentId(previewAssignmentId === assignment.id ? "" : assignment.id)}>{previewAssignmentId === assignment.id ? "Hide lessons" : "Open practice lessons"}</button></div>}</td>
               <td>{formatDateOnly(assignment.assignedAt)}</td><td>{formatDateOnly(assignment.dueAt)}</td>
               <td>{status}{canManage && assignment.status === "ASSIGNED" && passingIds.has(assignment.id) &&
-                <div>Passed · awaiting verification</div>}</td><td>{assignment.cancelReason ?? "—"}{(assignment.dueDateVersion ?? 0) > 0 && <TrainingDueDateHistory key={assignment.id+":"+assignment.dueDateVersion} assignmentId={assignment.id} />}</td>
+                <div>Passed · awaiting verification</div>}</td><td>{assignment.cancelReason ?? "—"}{(assignment.dueDateVersion ?? 0) > 0 && <TrainingDueDateHistory key={assignment.id+":"+assignment.dueDateVersion} assignmentId={assignment.id} />}{(canManage||assignment.status==="COMPLETED")&&<div><button type="button" disabled={busy} onClick={()=>openTrainingEvidence(assignment,employeeLabel,courseLabel)}>View training evidence</button></div>}</td>
               {canManage && <td>{assignment.status === "ASSIGNED" && <>
                 <button type="button" disabled={busy}
                   aria-label={`${passingIds.has(assignment.id) ? "Verify" : "Record"} completion for ${courseLabel} assigned to ${employeeLabel}`}
@@ -822,9 +820,14 @@ export function TrainingManagementWorkspace({ canManage, today, initialAssignmen
           </td></tr>}</tbody>
         </table>
       </div>
-      {canManage && pinnedPreviewAssignmentId && visibleAssignments.some(({ assignment }) => assignment.id === pinnedPreviewAssignmentId) &&
+      {overviewStatus==="ready"&&<div className="module-action-row">
+        <p role="status">{visibleAssignments.length} matching assignments · Page {assignmentPage} of {assignmentLastPage}</p>
+        <button type="button" disabled={assignmentPage===1||busy} onClick={()=>setAssignmentPaging({scope:assignmentScope,page:assignmentPage-1})}>Previous assignment page</button>
+        <button type="button" disabled={assignmentPage>=assignmentLastPage||busy} onClick={()=>setAssignmentPaging({scope:assignmentScope,page:assignmentPage+1})}>Next assignment page</button>
+      </div>}
+      {canManage && pinnedPreviewAssignmentId && pagedAssignments.some(({ assignment }) => assignment.id === pinnedPreviewAssignmentId) &&
         <AssignedTrainingVersionPreview key={pinnedPreviewAssignmentId} assignmentId={pinnedPreviewAssignmentId} />}
-      {previewAssignmentId && (() => {
+      {previewAssignmentId && pagedAssignments.some(({assignment})=>assignment.id===previewAssignmentId) && (() => {
         const assignment = assignments.find((item) => item.id === previewAssignmentId);
         const course = assignment ? courseById.get(assignment.courseId) : undefined;
         const employee = assignment ? employeeById.get(assignment.employeeId) : undefined;
@@ -876,7 +879,7 @@ export function TrainingManagementWorkspace({ canManage, today, initialAssignmen
             {showRemediation && <>
               <td>{row.remediation?.open ?? 0}</td><td>{row.remediation?.pastDue ?? 0}</td><td>{row.remediation?.closed ?? 0}</td>
             </>}
-            <td><button type="button" onClick={() => { setAssignmentEmployeeId(row.employee.id); setAssignmentQuery(""); setAssignmentStatus("ALL"); document.getElementById("training-assignment-list")?.scrollIntoView({ block: "start" }); }}>View assignments</button></td>
+            <td><button type="button" onClick={() => { setTargetAssignmentId(""); setAssignmentEmployeeId(row.employee.id); setAssignmentQuery(""); setAssignmentStatus("ALL"); document.getElementById("training-assignment-list")?.scrollIntoView({ block: "start" }); }}>View assignments</button></td>
           </tr>)}</tbody>
         </table></div>
         {!employeeOverview.length && <p>No visible active employees match these filters.</p>}
@@ -958,10 +961,9 @@ export function TrainingManagementWorkspace({ canManage, today, initialAssignmen
       </form>
     </div>}
 
-    {section === "history" && <div className="module-section-stack"><div className="section-heading"><div><h3>Completion history</h3><p>Review immutable training completion results, event timestamps, and governed evidence references.</p></div></div><div className="admin-form"><label>Search completions<input type="search" value={completionQuery} onChange={(event) => setCompletionQuery(event.target.value)} placeholder="Employee, course, or result" /></label><label>Evidence attachment<select value={completionEvidence} onChange={(event) => setCompletionEvidence(event.target.value)}><option value="ALL">All records</option><option value="ATTACHED">With attached evidence</option><option value="MISSING">Without attached evidence</option></select></label></div><p>Attachment status is informational. An attached file does not by itself establish verified competency or approval.</p><div className="table-wrap"><table><thead><tr><th>Employee</th><th>Course</th><th>Completed at</th><th>Result</th><th>Evidence</th></tr></thead><tbody>{visibleCompletions.map((completion) => {
-      const employee = employeeById.get(completion.employeeId); const course = courseById.get(completion.courseId);
-      return <tr key={completion.id}><td>{employee ? `${employee.employeeNumber} · ${employee.lastName}, ${employee.firstName}` : completion.employeeId}</td><td>{course ? `${course.code} · ${course.title}` : completion.courseId}</td><td>{new Date(completion.completedAt).toLocaleString()}</td><td>{completion.result ?? "—"}</td><td>{completion.fileId ? `${completion.evidenceName ?? "Attached file"} · ${completion.evidenceStatus ?? "Linked"}` : "—"}</td></tr>;
-    })}{!visibleCompletions.length && <tr><td colSpan={5}>{completions.length ? "No completion records match the selected filters." : "No training completions have been recorded."}</td></tr>}</tbody></table></div></div>}
+    {section==="history"&&<TrainingEvidenceHistory key={historyTarget?.id??"all"} canManage={canManage} courses={courses}
+      target={historyTarget} onClearTarget={()=>setHistoryTarget(null)} onReturn={()=>{setHistoryTarget(null);backToTrainingAssignments();}}
+      onOpenAssignment={openAssignmentFromEvidence}/>}
 
     {section === "lifecycle" && canManage && <div className="module-section-stack">
       <div className="section-heading"><h3 ref={lifecycleHeading} tabIndex={-1}>Manage training assignment</h3></div>
@@ -1115,11 +1117,5 @@ export function TrainingManagementWorkspace({ canManage, today, initialAssignmen
         </form>
       </details>}
     </div>}
-    {canManage && <details className="workspace-disclosure" onToggle={event => {
-      if (event.currentTarget.open) setAssessmentReportOpened(true);
-    }}>
-      <summary>Employee assessment results</summary>
-      <div className="workspace-disclosure-content">{assessmentReportOpened && <TrainingAssessmentReport />}</div>
-    </details>}
   </section>;
 }

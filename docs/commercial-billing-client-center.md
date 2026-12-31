@@ -1081,3 +1081,38 @@ autopay, production QuickBooks sync, real notification or migration is added.
   No new migration, payment execution, autopay, production accounting sync,
   real notification delivery, deployment, merging or final release audit.
   Browser acceptance remains deferred.
+
+### Batch 67 — Consolidated training evidence history
+
+- **Training management → Training evidence history** replaces the separate
+  recent-100 assessment disclosure and unbounded completion-history download.
+  Completion records and manager-only assessment attempts remain distinct
+  views; a passing attempt is not an official completion, certificate,
+  qualification or competency decision.
+- One server-side selector supports literal multiword search, exact assignment,
+  employee and course scope, inclusive UTC event dates, attachment availability
+  (including missing or no longer available) or assessment outcome/publication
+  binding filters. Both views have exact filtered counts, a transaction-observed
+  timestamp, stable 50-row pages, refresh and empty-page recovery.
+- Assignment rows open their exact evidence history, and evidence rows return to
+  their exact assignment. Existing completion and lifecycle commands and
+  immutable records are unchanged. The assignment list itself pages its
+  existing snapshot in groups of 50; the verification queue and employee drill-in
+  clear unrelated exact selection filters. Completion history is loaded only
+  when requested, not alongside every assignment-management request.
+- Completion history retains organization-wide training.read, and employee
+  names require existing personnel.read. Assessment history retains the
+  organization-wide training.manage boundary of the old report. Reasoned CSV
+  exports additionally require both training.read and training.manage, use
+  the same exact scope and a 10,000-row limit, and capture actor, reason,
+  scope, observation, row count and SHA-256 in the append-only audit trail.
+  No assessment answers, publication contents, storage identifiers, file
+  contents or private provider information are returned. An attachment's
+  availability is a current observation, not evidence of its historic review.
+- A mismatched assessment/assigned publication or inconsistent employee/course
+  binding is labeled for review, never treated as proof that completion is
+  eligible. The existing completion service remains the authority. Existing
+  legacy read API contracts are preserved; no schema migration, notification
+  delivery, live payments, actual autopay, production QuickBooks sync,
+  merge, deployment or final release audit. Migrated database CI and browser
+  acceptance remain required.
