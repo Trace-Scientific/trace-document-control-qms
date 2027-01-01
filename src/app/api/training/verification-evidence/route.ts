@@ -1,4 +1,5 @@
 import {trainingVerificationEvidenceJoin} from "@/lib/training/verification-evidence-sql";
+import {z} from "zod";
 import {Prisma} from "@prisma/client";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
@@ -10,6 +11,11 @@ export async function GET(request: NextRequest) {
     const context = await authenticateRequest(request);
     requireAuthorization(context, { organizationId: context.organizationId, permission: "training.manage" });
 
+    const params=request.nextUrl.searchParams;
+    const assignmentIds=params.getAll("assignmentId");
+    if(assignmentIds.length>1||(assignmentIds.length===1&&!z.uuid().safeParse(assignmentIds[0]).success))
+      return NextResponse.json({error:"Invalid assignment reference"},{status:422,headers:{"Cache-Control":"private, no-store"}});
+    const assignmentId=assignmentIds[0];
     // Match the assignment and publication used by the completion service. An
     // earlier pass remains valid when the learner submits a later failed attempt.
     const attempts = await db.$queryRaw<Array<{
@@ -24,6 +30,7 @@ export async function GET(request: NextRequest) {
       WHERE a."organizationId" = ${context.organizationId}::uuid
         AND a."status" = 'ASSIGNED'
         AND a."publishedVersionId" IS NOT NULL
+        ${assignmentId?Prisma.sql`AND a.id=${assignmentId}::uuid`:Prisma.empty}
     `);
     return NextResponse.json({ data: { attempts } }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {

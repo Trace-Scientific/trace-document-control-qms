@@ -1865,3 +1865,37 @@ autopay, production QuickBooks sync, real notification or migration is added.
   TypeScript and ESLint, CSS parsing and 205 non-database Node script tests
   passed. New migrated training-register integration is guarded locally.
   Implementation coverage remains 19/20 (95%).
+
+### Batch 86 — Training dashboard and exact action handoffs (core QMS)
+- Replace full assignment-history and organization-wide assessment evidence
+  downloads from Training Management with tenant-scoped repeatable-read UTC
+  grouped counts (overall and by course; by employee only with personnel
+  READ). Cancelled assignments are excluded; the six lifecycle/due buckets
+  reconcile and manager-only awaiting-verification counts use the same
+  pinned-publication predicate as the register. The client rejects malformed
+  projections, mismatched bucket totals, duplicate groups and restricted
+  information. Existing personnel/course catalogs and competency coverage
+  still have their own load paths; no claim of universal pagination.
+- Replace redundant full-list completion/lifecycle assignment selectors with
+  Training actions → Find open assignments and row actions on the paged
+  register. The All open assignments filter includes outstanding assignments
+  with each due state, independent of the deadline. Each completion or
+  lifecycle form freshly reads the exact open assignment; missing or closed
+  records cannot open the form. Assessment evidence is fetched only for that
+  exact assignment; the legacy API remains available for other callers.
+  Refresh resets the selected form; save and back navigation refresh the
+  register. No alteration to eligibility, evidence-file, audited lifecycle
+  or optimistic deadline version controls.
+- Risk: incorrect aggregate counts, employee identity disclosure, stale/mis-
+  scoped target, or missing assessment evidence. Mitigated by shared UTC state
+  SQL, strict same-tenant joins and permission gates, exact role-scoped and
+  reconciled projections, request cancellation, keyed observations, existing
+  authoritative mutation checks, focused unit tests and guarded migrated
+  database tests. No new schema or live integration, publication, deployment,
+  merge or release audit. Navy & Orange and governed draft guidance retained.
+  Authenticated browser acceptance remains to be performed.
+- Local Batch 86 regression: 2,838 passed / 212 guarded skips
+  (469 passing / 17 skipped files), zero failures. Seventeen focused tests
+  passed; TypeScript and changed-file ESLint passed. The expanded summary and
+  exact-action migrated PostgreSQL assertions require the isolated CI database.
+  Implementation coverage remains 19/20 (95%).

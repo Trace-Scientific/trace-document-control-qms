@@ -1,6 +1,6 @@
 import {z} from "zod";
 
-export const assignmentRegisterStatuses=["ALL","ASSIGNED","OVERDUE","DUE_SOON","UNSCHEDULED","AWAITING_VERIFICATION","COMPLETED","CANCELLED"] as const;
+export const assignmentRegisterStatuses=["ALL","OPEN","ASSIGNED","OVERDUE","DUE_SOON","UNSCHEDULED","AWAITING_VERIFICATION","COMPLETED","CANCELLED"] as const;
 export type AssignmentRegisterStatus=typeof assignmentRegisterStatuses[number];
 export const assignmentRegisterPageSize=50,assignmentRegisterExportLimit=10000,assignmentRegisterMaxPage=100000;
 export const assignmentRegisterFilters=z.object({
@@ -57,6 +57,6 @@ export function verifyAssignmentRegisterPage(value:unknown,filters:AssignmentReg
     (!v.employeeNamesVisible&&r.employeeLabel!==null)||(!v.verificationVisible&&r.hasPassingAssessment!==null)||
     (r.hasPassingAssessment===true&&(r.status!=="ASSIGNED"||!r.publishedVersionId))||
     (r.status!=="ASSIGNED"&&r.hasPassingAssessment!==null)||
-    (filters.status==="AWAITING_VERIFICATION"?r.hasPassingAssessment!==true:filters.status!=="ALL"&&r.state!==filters.status)))return fail();
+    (filters.status==="AWAITING_VERIFICATION"?r.hasPassingAssessment!==true:filters.status==="OPEN"?r.status!=="ASSIGNED":filters.status!=="ALL"&&r.state!==filters.status)))return fail();
   return v;
 }

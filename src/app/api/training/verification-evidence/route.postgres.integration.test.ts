@@ -3,6 +3,8 @@ import { NextRequest } from "next/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { db } from "@/lib/db";
 import type { AuthorizationContext } from "@/lib/security/authorization";
+import {GET as getSummary} from "../assignment-summary/route";
+import {verifyAssignmentSummary} from "@/lib/training/assignment-summary-scope";
 import {GET as getRegister,POST as exportRegister} from "../assignment-register/route";
 import { GET as getAssessmentReport } from "../assessment-report/route";
 import { GET as evidenceHistory, POST as exportEvidence } from "../evidence-history/route";
@@ -239,10 +241,21 @@ describe.skipIf(!enabled)("training verification evidence in migrated PostgreSQL
     const get=async(query="")=>{const response=await getRegister(new NextRequest(endpoint+query));expect(response.status,await response.clone().text()).toBe(200);return (await response.json()).data;};
     const post=(body:object,origin="https://synthetic.example.invalid")=>exportRegister(new NextRequest(endpoint,{method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},body:JSON.stringify(body)}));
     authenticateRequest.mockResolvedValue(manager);
+    const summaryRequest=new NextRequest("https://synthetic.example.invalid/api/training/assignment-summary");
+    const readSummary=async(canManage:boolean)=>{const response=await getSummary(summaryRequest);expect(response.status,await response.clone().text()).toBe(200);return verifyAssignmentSummary((await response.json()).data,canManage);};
+    const counts={completed:1,open:54,overdue:20,dueSoon:31,unscheduled:2,scheduled:1};
+    expect(await readSummary(true)).toMatchObject({counts,byCourse:[{id:own.courseId,...counts}],byEmployee:[{id:own.employeeId,...counts}],awaitingVerification:1});
+    const exactEvidence=(id:string)=>GET(new NextRequest(request.url+"?assignmentId="+id));
+    expect((await (await exactEvidence(passed)).json()).data).toMatchObject({attempts:[{assignmentId:passed,passed:true,scorePercent:100}]});
+    for(const id of [closed,foreign,wrongVersion])expect((await (await exactEvidence(id)).json()).data).toEqual({attempts:[]});
+    expect((await exactEvidence("invalid")).status).toBe(422);
+    expect((await GET(new NextRequest(request.url+"?assignmentId="+passed+"&assignmentId="+wrongVersion))).status).toBe(422);
     const p1=await get(),p2=await get("?page=2");
     expect(p1).toMatchObject({total:55,page:1,pageSize:50,hasMore:true,employeeNamesVisible:true,verificationVisible:true});
     expect(p2).toMatchObject({total:55,page:2,hasMore:false});expect(p2.rows).toHaveLength(5);
     const ids=[...p1.rows,...p2.rows].map((r:{id:string})=>r.id);expect(new Set(ids).size).toBe(55);expect(ids).not.toContain(foreign);
+    expect(await get("?status=OPEN")).toMatchObject({total:54});
+    expect(await get("?status=OPEN&assignmentId="+closed)).toMatchObject({total:0,rows:[]});
     expect(await get("?status=OVERDUE")).toMatchObject({total:20});
     expect(await get("?status=DUE_SOON")).toMatchObject({total:31});
     expect(await get("?status=ASSIGNED")).toMatchObject({total:1});
@@ -265,12 +278,34 @@ describe.skipIf(!enabled)("training verification evidence in migrated PostgreSQL
       SELECT metadata,reason,"newHash" FROM "AuditEvent" WHERE "organizationId"=${org}::uuid AND action='TRAINING_ASSIGNMENT_REGISTER_EXPORTED'`;
     expect(receipt).toMatchObject({reason:"Synthetic register inspection",newHash:sha,metadata:{courseId:own.courseId,rowCount:55,sha256:sha}});
     authenticateRequest.mockResolvedValue(viewer);
+    expect(await readSummary(false)).toMatchObject({counts,byCourse:[{id:own.courseId,...counts}],byEmployee:[],employeeNamesVisible:false,verificationVisible:false,awaitingVerification:null});
+    expect((await exactEvidence(passed)).status).toBe(403);
     expect(await get("?assignmentId="+passed)).toMatchObject({employeeNamesVisible:false,verificationVisible:false,rows:[{employeeLabel:null,hasPassingAssessment:null}]});
     expect(await get("?query=EMP-1")).toMatchObject({total:0});
     expect((await getRegister(new NextRequest(endpoint+"?status=AWAITING_VERIFICATION"))).status).toBe(403);
     expect((await post({reason:"Not allowed"})).status).toBe(403);
     authenticateRequest.mockResolvedValue({...viewer,grants:[{permission:"training.read",scopeType:"SITE",scopeId:randomUUID()}]});
     expect((await getRegister(new NextRequest(endpoint))).status).toBe(403);
+    expect((await getSummary(summaryRequest)).status).toBe(403);
+    authenticateRequest.mockResolvedValue({...other.context,grants:manager.grants});
+    expect(await readSummary(true)).toMatchObject({counts:{completed:0,open:1,overdue:0,dueSoon:0,unscheduled:1,scheduled:0},byCourse:[{id:other.courseId}],byEmployee:[{id:other.employeeId}],awaitingVerification:1});
+  },30000);
+
+  it("returns a zero-count summary for an empty or cancelled-only tenant, with no phantom groups",async()=>{
+    const own=await createTenant();
+    authenticateRequest.mockResolvedValue({...own.context,grants:[...own.context.grants,{permission:"training.read",scopeType:"ORGANIZATION",scopeId:null},{permission:"personnel.read",scopeType:"ORGANIZATION",scopeId:null}]});
+    const req=new NextRequest("https://synthetic.example.invalid/api/training/assignment-summary");
+    const check=async()=>{const res=await getSummary(req);expect(res.status,await res.clone().text()).toBe(200);expect(verifyAssignmentSummary((await res.json()).data,true)).toMatchObject({counts:{completed:0,open:0,overdue:0,dueSoon:0,unscheduled:0,scheduled:0},byCourse:[],byEmployee:[],awaitingVerification:0});};
+    await check();
+    // Use the existing audited cancellation workflow instead of direct history mutation.
+    const assignmentId=await addAssignment(own);
+    const cancellation=await amendDueDate(new NextRequest("https://synthetic.example.invalid/api/training/lifecycle",{
+      method:"POST",headers:{Origin:"https://synthetic.example.invalid","Content-Type":"application/json"},
+      body:JSON.stringify({action:"cancel",assignmentId,reason:"Synthetic cancelled assignment"}),
+    }));
+    expect(cancellation.status,await cancellation.clone().text()).toBe(200);
+    await check();
+    expect((await getSummary(new NextRequest(req.url+"?organizationId="+own.context.organizationId))).status).toBe(422);
   },30000);
 
   it("reconciles complete paginated assessment and official completion history by exact tenant and assignment",async()=>{

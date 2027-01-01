@@ -34,6 +34,12 @@ describe("training assignment register",()=>{
     const unscoped=assignmentRegisterFilters.parse({});
     expect(verifyAssignmentRegisterPage({...page,filters:unscoped,employeeNamesVisible:false,verificationVisible:false,rows:[{...row,employeeLabel:null,hasPassingAssessment:null}]},unscoped,1,false).rows[0].employeeLabel).toBeNull();
   });
+  it("includes every open due state but rejects completed rows in the OPEN worklist",()=>{
+    const open=assignmentRegisterFilters.parse({status:"OPEN"});
+    expect(verifyAssignmentRegisterPage({...page,filters:open},open,1,true).total).toBe(1);
+    expect(()=>verifyAssignmentRegisterPage({...page,filters:open,rows:[{...row,status:"COMPLETED",state:"COMPLETED",hasPassingAssessment:null}]},open,1,true)).toThrow();
+    expect(assignmentRegisterQuerySql(organizationId,open,{employeeNamesVisible:false,verificationVisible:false}).scope.text).toContain("AND a.status='ASSIGNED'");
+  });
   it("binds organization and literal search parameters and avoids assessment evidence joins for viewers",()=>{
     const query=assignmentRegisterQuerySql(organizationId,filters,{employeeNamesVisible:true,verificationVisible:true});
     expect(query.scope.text).toContain('a."organizationId"=');

@@ -31,7 +31,7 @@ Management controls are shown only to users with the required personnel permissi
     title: "Training and competency",
     changeSummary: "Initial launch operating guidance.",
     body: `Training management
-The Training & competency module separates governed training assignment, completion, history, lifecycle actions, and course configuration.
+The Training & competency module provides a shared paged assignment register with governed completion, history, lifecycle actions and course configuration. Use Training actions → Find open assignments and the existing row actions instead of a separate assignment selector.
 
 Courses
 Authorized users configure governed training courses. Only active courses should be used for new assignments.

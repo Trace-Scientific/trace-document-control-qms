@@ -17,15 +17,18 @@ function access(context:AuthorizationContext,filters:AssignmentRegisterFilters,e
   return {employeeNamesVisible:evaluateAuthorization(context,{organizationId,permission:"personnel.read"}).allowed,
     verificationVisible:evaluateAuthorization(context,{organizationId,permission:"training.manage"}).allowed};
 }
+export function assignmentRegisterStateSql(){
+  const today=Prisma.sql`(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date`;
+  return Prisma.sql`CASE WHEN a.status<>'ASSIGNED' THEN a.status::text WHEN a."dueAt" IS NULL THEN 'UNSCHEDULED'
+    WHEN a."dueAt"<${today} THEN 'OVERDUE' WHEN a."dueAt"<=${today}+30 THEN 'DUE_SOON' ELSE 'ASSIGNED' END`;
+}
 export function assignmentRegisterQuerySql(organizationId:string,filters:AssignmentRegisterFilters,visibility:Visibility){
   const employeeLabel=visibility.employeeNamesVisible?Prisma.sql`e."employeeNumber" || ' · ' || e."lastName" || ', ' || e."firstName"`:Prisma.sql`NULL::text`;
-  const today=Prisma.sql`(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date`;
-  const state=Prisma.sql`CASE WHEN a.status<>'ASSIGNED' THEN a.status::text WHEN a."dueAt" IS NULL THEN 'UNSCHEDULED'
-    WHEN a."dueAt"<${today} THEN 'OVERDUE' WHEN a."dueAt"<=${today}+30 THEN 'DUE_SOON' ELSE 'ASSIGNED' END`;
+  const state=assignmentRegisterStateSql();
   const passed=visibility.verificationVisible?Prisma.sql`CASE WHEN a.status='ASSIGNED' THEN COALESCE(evidence.passed,FALSE) ELSE NULL END`:Prisma.sql`NULL::boolean`;
   const searchable=Prisma.sql`concat_ws(' ',a."employeeId"::text,${employeeLabel},c.code,c.title,a.id::text)`;
   const words=filters.query.split(/\s+/u).filter(Boolean);
-  const filterStatus=filters.status==="ALL"?Prisma.empty:filters.status==="AWAITING_VERIFICATION"?Prisma.sql`AND (${passed}) IS TRUE`:Prisma.sql`AND (${state})=${filters.status}`;
+  const filterStatus=filters.status==="ALL"?Prisma.empty:filters.status==="OPEN"?Prisma.sql`AND a.status='ASSIGNED'`:filters.status==="AWAITING_VERIFICATION"?Prisma.sql`AND (${passed}) IS TRUE`:Prisma.sql`AND (${state})=${filters.status}`;
   const scope=Prisma.sql`FROM "TrainingAssignment" a
     JOIN "Employee" e ON e."organizationId"=a."organizationId" AND e.id=a."employeeId"
     JOIN "TrainingCourse" c ON c."organizationId"=a."organizationId" AND c.id=a."courseId"
