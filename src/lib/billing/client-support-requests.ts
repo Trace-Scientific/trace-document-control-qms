@@ -1,3 +1,5 @@
+import type { BillingTransactionReference } from "../platform/help-support-request";
+
 export const billingRequestStatuses=["ALL","ACTIVE","OPEN","ACKNOWLEDGED","CLOSED"] as const;
 export type BillingRequestStatus=typeof billingRequestStatuses[number];
 export type BillingRequestFilter={status:BillingRequestStatus;search:string;page:number};
@@ -16,6 +18,7 @@ export function billingRequestMatchCount(counts:BillingRequestCounts,status:Bill
 export function billingRequestPageCount(matched:number){
   return Math.min(billingRequestMaximumPage,Math.max(1,Math.ceil(matched/billingRequestPageSize)));
 }
-export function billingRequestQuery(filter:BillingRequestFilter,invoiceId?:string){
-  return new URLSearchParams({status:filter.status,search:filter.search,page:String(filter.page),...(invoiceId?{invoiceId}:{})}).toString();
+export function billingRequestQuery(filter:BillingRequestFilter,invoiceId?:string,transaction?:BillingTransactionReference){
+  return new URLSearchParams({status:filter.status,search:filter.search,page:String(filter.page),...(invoiceId?{invoiceId}:{}),
+    ...(transaction?{transactionKind:transaction.kind,transactionId:transaction.id}:{})}).toString();
 }

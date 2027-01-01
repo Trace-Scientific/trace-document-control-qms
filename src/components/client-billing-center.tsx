@@ -453,7 +453,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId, linkedTransa
      </div>
    </details>}
    {canRead && selectedSettlement && <ClientSettlementDetail key={selectedSettlement.kind + ":" + selectedSettlement.id}
-     target={selectedSettlement} returnLabel={section === "statements" ? "Back to statement" : historyOpened ? "Back to financial history" : "View financial history"}
+     target={selectedSettlement} returnLabel={section === "statements" ? "Back to statement" : section==="requests"?"Back to billing requests":historyOpened ? "Back to financial history" : "View financial history"}
      onReturn={closeSettlement} />}
    {canRead && selectedInvoice && <ClientInvoiceDetail key={selectedInvoice.id}
      invoiceId={selectedInvoice.id} invoiceNumber={selectedInvoice.number} canReviewPayments={canManagePayment}
@@ -766,9 +766,9 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId, linkedTransa
        {opened.includes("subscription") && <ClientSubscriptionPanel onOpenContractInvoices={openContractInvoices} onOpenInvoice={openSubscriptionInvoice}/>}
      </div>
    </>}
-   {(canRead||canOpenSettings)&&<div id="billing-panel-requests" hidden={section!=="requests"||selectedInvoice!==null}>
-     {opened.includes("requests")&&<ClientBillingRequestsPanel canReadInvoices={canRead} visible={section==="requests"&&!selectedInvoice}
-       onOpenInvoice={canRead?openInvoice:undefined}/>}
+   {(canRead||canOpenSettings)&&<div id="billing-panel-requests" hidden={section!=="requests"||selectedInvoice!==null||selectedSettlement!==null}>
+     {opened.includes("requests")&&<ClientBillingRequestsPanel canReadInvoices={canRead} visible={section==="requests"&&!selectedInvoice&&!selectedSettlement}
+       onOpenInvoice={canRead?openInvoice:undefined} onOpenSettlement={canRead?openSettlement:undefined}/>}
    </div>}
    {canOpenSettings && <div id="billing-panel-settings" hidden={section !== "settings"}>
      {opened.includes("settings") && <>

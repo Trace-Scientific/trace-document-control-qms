@@ -1,5 +1,5 @@
 "use client";
-import {useEffect,useRef,useState} from "react";
+import {useCallback,useEffect,useRef,useState} from "react";
 import type { getClientPaymentAvailability } from "@/lib/billing/client-payment";
 import { formatReceivablesAmount } from "@/lib/platform/receivables-aging";
 import { ClientContractSchedule } from "./client-contract-schedule";
@@ -7,6 +7,7 @@ import { downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
 import { ClientContractHistory,type ContractHistoryTarget } from "./client-contract-history";
 import { billingSupportLink } from "./client-billing-format";
 import type { EffectiveCustomerModule } from "@/lib/platform/customer-module-entitlements";
+import { verifyAmendmentObservation } from "./billing-observations";
 import {capacityWarning,renewalWarning} from "@/lib/billing/capacity-warning";
 type ContractTerms={planName:string;status:string;startsAt:string;endsAt:string|null;cadence:string|null;currency:string|null;baseAmountCents:number|null;includedFullUsers:number|null;includedLimitedUsers:number|null;storageAllowanceGb:number|null;includedSites:number|null;contractedModules:{key:string;name:string}[]};
 type Subscription=ContractTerms & {id:string;nextScheduledBillingDate:string|null;renewalDate:string|null;renewalDateSource:string|null;renewalContract:ContractTerms|null;renewalContractAmbiguous:boolean};
@@ -16,12 +17,13 @@ type PaymentSnapshot = Awaited<ReturnType<typeof getClientPaymentAvailability>>;
 type PaymentView = Omit<PaymentSnapshot, "invoice"> & {
   invoice: (Omit<NonNullable<PaymentSnapshot["invoice"]>, "dueAt"> & { dueAt: string }) | null;
 };
-function useBillingData<T>(path:string){
- const [data,setData]=useState<T|null>(null);const [error,setError]=useState("");
- const [revision,setRevision]=useState(0);
- function refresh(){setData(null);setError("");setRevision(value=>value+1);}
- useEffect(()=>{const controller=new AbortController();fetch(path,{cache:"no-store",signal:controller.signal}).then(async r=>{if(!r.ok)throw new Error(r.status===403?"Permission required":r.status===401?"Sign in required":"Information unavailable");return (await r.json()).data as T;}).then(v=>{if(!controller.signal.aborted)setData(v);}).catch(e=>{if(!controller.signal.aborted)setError(e.message);});return()=>controller.abort();},[path,revision]);
- return {data,error,refresh};
+function useBillingData<T>(path:string,verify?:(value:unknown)=>void){
+ const [result,setResult]=useState<{key:string;data:T}|null>(null);
+ const [failure,setFailure]=useState<{key:string;error:string}|null>(null);
+ const [revision,setRevision]=useState(0),key=path+":"+revision;
+ function refresh(){setRevision(value=>value+1);}
+ useEffect(()=>{const controller=new AbortController();fetch(path,{cache:"no-store",signal:controller.signal}).then(async r=>{if(!r.ok)throw new Error(r.status===403?"Permission required":r.status===401?"Sign in required":"Information unavailable");return (await r.json()).data as T;}).then(v=>{if(controller.signal.aborted)return;verify?.(v);setResult({key,data:v});setFailure(null);}).catch(e=>{if(!controller.signal.aborted)setFailure({key,error:e instanceof Error?e.message:"Information unavailable"});});return()=>controller.abort();},[path,key,verify]);
+ return {data:result?.key===key?result.data:null,error:failure?.key===key?failure.error:"",refresh};
 }
 function date(v:string|null){return v?.slice(0,10)??"Not recorded";}
 const capacityLabels = {
@@ -216,6 +218,7 @@ export function ClientSeatAmendmentHistory({total,pending,contract,initiallyExpa
   const [end,setEnd] = useState("");
   const [applied,setApplied] = useState({status:initialStatus,start:"",end:""});
   const [page,setPage] = useState(1);
+  const [filterRevision,setFilterRevision]=useState(0);
   const [dateError,setDateError]=useState("");
   const params = new URLSearchParams({status:applied.status});
   if(contract)params.set("subscriptionId",contract.id);
@@ -226,22 +229,26 @@ export function ClientSeatAmendmentHistory({total,pending,contract,initiallyExpa
     <summary>{contract?"Approved amendments for this contract":`Approved amendments (${total})${pending>0?` · ${pending} awaiting activation`:""}`}</summary>
     {opened&&<div className="workspace-disclosure-content">
       <p>Capacity and recurring charges change on activation. {contract?"Only approved amendments attached to this exact contract are shown.":"Review approved amendments across the account, including cancelled and earlier contracts."}</p>
-      <form className="admin-form" onSubmit={event=>{event.preventDefault();if(start&&end&&start>end){setDateError("Enter a through date on or after the from date.");return;}setDateError("");setApplied({status,start,end});setPage(1);}}>
+      <form className="admin-form" onSubmit={event=>{event.preventDefault();if(start&&end&&start>end){setDateError("Enter a through date on or after the from date.");return;}setDateError("");setApplied({status,start,end});setPage(1);setFilterRevision(value=>value+1);}}>
         <label>Status<select value={status} onChange={event=>setStatus(event.target.value)}><option value="ALL">All approved</option><option value="PENDING">Awaiting activation</option><option value="ACTIVATED">Activated</option><option value="CANCELLED">Cancelled</option></select></label>
         <label>Effective from (UTC)<input type="date" value={start} max={end||"9999-12-31"} onChange={event=>setStart(event.target.value)}/></label>
         <label>Effective through (UTC)<input type="date" value={end} min={start||"0001-01-01"} max="9999-12-31" onChange={event=>setEnd(event.target.value)}/></label>
         <button type="submit">Apply filters</button>
-        <button type="button" onClick={()=>{setStatus("ALL");setStart("");setEnd("");setApplied({status:"ALL",start:"",end:""});setPage(1);setDateError("");}}>Clear filters</button>
+        <button type="button" onClick={()=>{setStatus("ALL");setStart("");setEnd("");setApplied({status:"ALL",start:"",end:""});setPage(1);setDateError("");setFilterRevision(value=>value+1);}}>Clear filters</button>
       </form>
       {dateError&&<p role="alert">{dateError}</p>}
-      <ClientSeatAmendmentPage key={scope+":"+page} scope={scope} page={page} onPage={setPage}/>
+      <ClientSeatAmendmentPage key={scope+":"+page+":"+filterRevision} scope={scope} page={page} onPage={setPage}/>
     </div>}
   </details>;
 }
 
 function ClientSeatAmendmentPage({scope,page,onPage}:{scope:string;page:number;onPage:(page:number)=>void}) {
   const endpoint="/api/billing/subscription/amendments?"+scope;
-  const {data,error,refresh}=useBillingData<{rows:Amendment[];total:number;summary:{total:number;pending:number;activated:number;cancelled:number};pageSize:number;hasMore:boolean;observedAt:string}>(endpoint+"&page="+page);
+  const verify=useCallback((value:unknown)=>{
+    const applied=new URLSearchParams(scope);
+    verifyAmendmentObservation(value,{status:applied.get("status")??"ALL",subscriptionId:applied.get("subscriptionId"),start:applied.get("start")??"",end:applied.get("end")??""},page);
+  },[scope,page]);
+  const {data,error,refresh}=useBillingData<{rows:Amendment[];total:number;summary:{total:number;pending:number;activated:number;cancelled:number};pageSize:number;hasMore:boolean;observedAt:string}>(endpoint+"&page="+page,verify);
   const [exporting,setExporting]=useState(false),[exportError,setExportError]=useState("");
   const exportLock=useRef(false);
   const last=data?Math.min(1000000,Math.max(1,Math.ceil(data.total/data.pageSize))):page;

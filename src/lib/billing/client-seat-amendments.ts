@@ -13,7 +13,7 @@ export const amendmentPageInput = amendmentFilters.safeExtend({
 });
 export const amendmentExportLimit = 10000;
 export type ClientSeatAmendment = {
-  id: string; currentAllowance: number; requestedAllowance: number;
+  id: string; subscriptionId: string; currentAllowance: number; requestedAllowance: number;
   currentRecurringCents: number; revisedRecurringCents: number; currency: string; cadence: string;
   effectiveAt: Date; activatedAt: Date | null; cancelledAt: Date | null;
 };
@@ -46,12 +46,13 @@ export async function readClientSeatAmendments(tx: Prisma.TransactionClient, cus
   const pageSize = mode === "export" ? amendmentExportLimit : mode === "preview" ? 100 : 50;
   const offset = mode === "page" ? (filters.page-1)*pageSize : 0;
   const rows = await tx.$queryRaw<ClientSeatAmendment[]>(Prisma.sql`
-    SELECT a."id",a."currentAllowance",a."requestedAllowance",a."currentRecurringCents",a."revisedRecurringCents",
+    SELECT a."id",a."subscriptionId",a."currentAllowance",a."requestedAllowance",a."currentRecurringCents",a."revisedRecurringCents",
       a."currency",a."cadence",a."effectiveAt",x."createdAt" AS "activatedAt",c."createdAt" AS "cancelledAt"
     ${scope} ${selected}
     ORDER BY a."effectiveAt" DESC,a."id" LIMIT ${pageSize} OFFSET ${offset}
   `);
-  return { rows, summary, total, page: filters.page, pageSize, hasMore: offset + rows.length < total,observedAt:observedAt.toISOString() };
+  return { rows, summary, total, page: filters.page, pageSize, hasMore: offset + rows.length < total,observedAt:observedAt.toISOString(),
+    filters:{status:filters.status,subscriptionId:filters.subscriptionId?.toLowerCase()??null,start:filters.start??null,end:filters.end??null} };
 }
 
 export function amendmentCsvRows(rows: readonly ClientSeatAmendment[],observedAt:string,subscriptionId?:string) {

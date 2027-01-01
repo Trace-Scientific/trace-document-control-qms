@@ -10,5 +10,6 @@ describe("billing request status and pagination",()=>{
     expect([0,1,25,26,250000,250001].map(billingRequestPageCount)).toEqual([1,1,1,2,10000,10000]);
     const query=new URLSearchParams(billingRequestQuery({status:"OPEN",search:"A & %",page:2},"invoice"));
     expect(Object.fromEntries(query)).toEqual({status:"OPEN",search:"A & %",page:"2",invoiceId:"invoice"});
+    expect(Object.fromEntries(new URLSearchParams(billingRequestQuery({status:"ACTIVE",search:"",page:1},"invoice",{kind:"credit",id:"credit-id"})))).toEqual({status:"ACTIVE",search:"",page:"1",invoiceId:"invoice",transactionKind:"credit",transactionId:"credit-id"});
   });
 });

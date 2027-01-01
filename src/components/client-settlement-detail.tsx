@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { ClientBillingRequestsPanel } from "./client-billing-requests";
 import type { ClientSettlementDetail } from "@/lib/billing/client-financial-document";
 import { billingInvoiceLink, billingTransactionLink, billingTransactionSupportLink, money } from "./client-billing-format";
 
@@ -35,6 +36,7 @@ export function ClientSettlementDetail({ target, returnLabel, onReturn }: {
   target: SettlementTarget; returnLabel: string; onReturn: () => void;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
+  const [requestsOpened,setRequestsOpened]=useState(false);
   const [revision, setRevision] = useState(0);
   const [data, setData] = useState<SettlementView | null>(null);
   const [error, setError] = useState("");
@@ -77,7 +79,13 @@ export function ClientSettlementDetail({ target, returnLabel, onReturn }: {
         {copyResult === "copied" && <p role="status">Transaction link copied. The recipient must have billing access to this account.</p>}
         {copyResult === "manual" && <label>Copy this transaction link<textarea ref={manualCopy} readOnly value={copiedLink}/></label>}
         <p><a href={billingInvoiceLink(data.invoiceId)} target="_blank" rel="noopener">Open related invoice (new tab)</a></p>
-        <p><a href={billingTransactionSupportLink(data.invoiceId, {kind:data.kind,id:data.id})}>Ask about this transaction</a></p></>
+        <p><a href={billingTransactionSupportLink(data.invoiceId, {kind:data.kind,id:data.id})}>Ask about this transaction</a></p>
+        <details className="workspace-disclosure" open={requestsOpened} onToggle={event=>setRequestsOpened(event.currentTarget.open)}>
+          <summary>View my requests for this {kind==="receipt"?"payment receipt":"credit memo"}</summary>
+          {requestsOpened&&<div className="workspace-disclosure-content">
+            <ClientBillingRequestsPanel key={data.invoiceId+":"+data.kind+":"+data.id} invoiceId={data.invoiceId} transaction={{kind:data.kind,id:data.id}} canReadInvoices showNewRequest={false}/>
+          </div>}
+        </details></>
       : <p role="status">Loading transaction…</p>}
   </section>;
 }

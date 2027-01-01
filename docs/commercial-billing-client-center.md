@@ -1600,3 +1600,44 @@ autopay, production QuickBooks sync, real notification or migration is added.
 - Estimated implementation coverage advances to 19/20 equal-weight areas
   (95%); final user acceptance, documentation approval and live activation
   are excluded from that planning measure.
+
+
+### Batch 79 — Exact transaction support and verified billing observations
+
+- Connect the existing requester-owned billing worklist to exact payment receipts
+  and credit memos. Require the complete invoice/transaction scope, active billing
+  read permission and a verified recorded settlement within the current account.
+  Apply the same scope to paginated rows and counts; reject malformed, wrong-kind,
+  wrong-invoice and foreign transaction links. Preserve requester isolation and
+  staff/private request boundaries. Open the referenced transaction from the
+  account worklist and return to that view; inline related requests reuse the
+  existing cases and published responses instead of introducing a second queue.
+- Bind approved seat amendment and staff payment/credit activity results to the
+  applied filters, exact recorded contract/account, page and expected counts.
+  Refuse mismatched or malformed results before rendering source links or enabling
+  export; re-applying identical filters refreshes the observation. Staff reference
+  search remains private to the authorized view, not persisted in audit metadata.
+  Existing exports retain server authorization and audit controls.
+- The Batch 78 exact checkpoint `d10285bafa8abb82195e89300d309ae3445009be`
+  finished six successful and three unsuccessful workflows. The failed migrated
+  PostgreSQL assertion expected only `{published: 0}` although the Batch 78
+  publication response intentionally includes the exact documentation source
+  fingerprint. Correct the assertion to require both; preserve all existing
+  authorization, immutable history and controlled publication checks.
+- Risk: stale cross-account or cross-transaction observations could lead to
+  incorrect record follow-up or financial exports. Exact server-side account,
+  transaction and requester verification and fail-closed applied response
+  matching mitigate the risk; no financial or regulated history is changed.
+- Extend route, response-validation and migrated PostgreSQL regression coverage
+  for exact scope, requester isolation, permission revocation, filter/page
+  echoes and scope mismatch. Local Vitest regression: 2,731 passed, 208 guarded
+  skips (455 passing / 17 skipped files), zero failures; final TypeScript and
+  changed-file ESLint passed; 205 non-database Node script tests passed.
+  Final targeted regression including updated sources and route tests: 80 passed.
+  The new migrated database assertions and corrected Help assertion require
+  exact-head CI. Authenticated browser acceptance remains open.
+- Update shared manual/Help guidance through Batch 79. No assembly, content
+  publication, data migration, live payment, actual autopay, production
+  QuickBooks synchronization, real delivery, merge, deployment or release audit.
+  Estimated implementation coverage remains 19/20 equal-weight areas (95%),
+  pending further closure of billing and external integration scope.

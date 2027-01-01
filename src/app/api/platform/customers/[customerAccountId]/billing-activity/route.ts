@@ -49,7 +49,8 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
           ORDER BY "currency"
         `;
         const totals = await summarizeBillingSettlementHistory(tx, accountId, filters, reference);
-        return NextResponse.json({ data:{...data,pageSize:historyPageSize,matchingRows:totals.reduce((n,row)=>n+BigInt(row.transactionCount),0n).toString()}, totals, currencies: currencies.map(row => row.currency) }, { headers });
+        return NextResponse.json({ customerAccountId:account.id, filters:{kind:filters.kind,currency:filters.currency??null,status:filters.status??null,number:filters.number??null,start:filters.start??null,end:filters.end??null,reference:reference??null},
+          data:{...data,pageSize:historyPageSize,matchingRows:totals.reduce((n,row)=>n+BigInt(row.transactionCount),0n).toString()}, totals, currencies: currencies.map(row => row.currency) }, { headers });
       }
       const totalsOnly = format === "totals-csv";
       let rows: ReturnType<typeof billingSettlementCsvRows>;

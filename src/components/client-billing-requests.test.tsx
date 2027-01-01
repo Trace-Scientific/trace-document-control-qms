@@ -22,6 +22,14 @@ describe("billing request navigation",()=>{
     expect(renderToStaticMarkup(<BillingRequestsTable items={[linked]} invoiceScoped/>)).toContain("Open linked payment receipt");
     expect(renderToStaticMarkup(<BillingRequestsTable items={[linked]}/>)).not.toContain("payment-id");
   });
+  it("keeps transaction navigation in the billing workspace and omits self-links in exact history",()=>{
+    const linked={...item,billingTransaction:{kind:"credit" as const,id:"credit-id"}};
+    const focused=renderToStaticMarkup(<BillingRequestsTable items={[linked]} onOpenInvoice={vi.fn()} onOpenSettlement={vi.fn()}/>);
+    expect(focused).toContain("Open linked credit memo</button>");expect(focused).not.toContain("/billing?credit=");
+    expect(renderToStaticMarkup(<BillingRequestsTable items={[linked]} invoiceScoped transactionScoped/>)).not.toContain("Open linked credit memo");
+    const panel=renderToStaticMarkup(<ClientBillingRequestsPanel invoiceId="invoice" transaction={{kind:"credit",id:"credit-id"}} canReadInvoices showNewRequest={false}/>);
+    expect(panel).toContain("Requests for this credit memo");expect(panel).not.toContain("New billing request");
+  });
   it("uses the existing Help Center to submit and does not offer an unverified invoice submission",()=>{
     const general=renderToStaticMarkup(<ClientBillingRequestsPanel canReadInvoices={false}/>);
     expect(general).toContain("New billing request");expect(general).toContain("/help?context=billing&amp;tab=support");

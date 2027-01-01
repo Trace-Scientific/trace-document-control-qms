@@ -34,6 +34,18 @@ describe("billing request worklist API",()=>{
     mocks.scope.mockRejectedValue(new ClientBillingAccessDenied());
     expect((await GET(request())).status).toBe(403);
   });
+  it("requires the complete transaction scope and billing read before exact lookup",async()=>{
+    const transactionId="10000000-0000-4000-8000-000000000002";
+    const exact="?invoiceId="+invoiceId+"&transactionKind=receipt&transactionId="+transactionId;
+    for(const query of ["?transactionKind=receipt&transactionId="+transactionId,"?invoiceId="+invoiceId+"&transactionKind=receipt",
+      "?invoiceId="+invoiceId+"&transactionId="+transactionId,exact+"&transactionId="+transactionId,exact.replace("receipt","invoice")])
+      expect((await GET(request(query))).status).toBe(400);
+    expect(mocks.scope).not.toHaveBeenCalled();
+    expect((await GET(request(exact))).status).toBe(200);
+    expect(mocks.read).toHaveBeenCalledWith(scope,{tx,customerAccountId:scope.customerAccountId,invoiceId,transaction:{kind:"receipt",id:transactionId}},{status:"ALL",search:"",page:1});
+    grant(["billing.contacts.manage"]);expect((await GET(request(exact))).status).toBe(403);
+    expect(mocks.read).toHaveBeenCalledTimes(1);
+  });
   it("does not fall back to account-wide requests if the requested invoice is unavailable",async()=>{
     mocks.read.mockRejectedValue(new HelpSupportInvoiceUnavailable());
     expect((await GET(request("?invoiceId="+invoiceId))).status).toBe(404);

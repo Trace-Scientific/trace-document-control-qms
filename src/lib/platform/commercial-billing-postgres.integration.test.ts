@@ -1064,7 +1064,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     ]));
     const released = await data<{ published: number }>(await editBaseline("publish"), 200);
     expect(released.published).toBe(readyStates.filter((row) => row.publicationState === "READY").length);
-    expect(await data(await editBaseline("publish"), 200)).toEqual({ published: 0 });
+    expect(await data(await editBaseline("publish"), 200)).toEqual({ published: 0, sourceDigest: getManualSourceManifest().sourceDigest });
     await expect(help.getPublishedArticle(archived.slug)).rejects.toThrow("Published help article not found");
     expect(await help.getPublishedArticle(newer.slug)).toMatchObject({ body: "Synthetic independently released operating guidance." });
     const reviewed = await help.getPublishedArticle(contactsSlug);
@@ -1279,7 +1279,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const amendments="/api/billing/subscription/amendments";
     const exact=async(id:string,query="")=>clientSeatAmendments(req(amendments+"?subscriptionId="+id+query,customerAccountId));
     expect(await data(await clientSeatAmendments(req(amendments,customerAccountId)),200)).toMatchObject({total:3});
-    expect(await data(await exact(subscriptionId),200)).toMatchObject({total:2,summary:{total:2,pending:1,activated:1,cancelled:0},observedAt:expect.any(String),rows:[{id:proposed.id},{id:activatedId}]});
+    expect(await data(await exact(subscriptionId),200)).toMatchObject({total:2,summary:{total:2,pending:1,activated:1,cancelled:0},observedAt:expect.any(String),filters:{status:"ALL",subscriptionId,start:null,end:null},rows:[{id:proposed.id,subscriptionId},{id:activatedId,subscriptionId}]});
     expect(await data(await exact(historical),200)).toMatchObject({total:1,rows:[{id:historicalApproval}]});
     for(const id of [other.subscriptionId,pending,cancelled])expect((await exact(id)).status).toBe(404);
     const exported=await schedule(subscriptionId,"?invoices=WITH_HISTORY&format=csv");
@@ -3455,7 +3455,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
         { params: Promise.resolve({ customerAccountId }) });
     const all = await read("kind=PAYMENTS");
     expect(all.headers.get("cache-control")).toBe("private, no-store");
-    expect(await all.json()).toMatchObject({ currencies: ["USD"], data: { matchingRows:"2",pageSize:50,rows: expect.arrayContaining([
+    expect(await all.json()).toMatchObject({ customerAccountId:account.customerAccountId,filters:{kind:"PAYMENTS",status:null,currency:null,number:null,start:null,end:null,reference:null},currencies: ["USD"], data: { matchingRows:"2",pageSize:50,rows: expect.arrayContaining([
       expect.objectContaining({ id: payment.id, invoiceId: invoice.id, reference: "=ACH_%_1789", netAmountCents: 0, reversedAt: expect.any(String) }),
       expect.objectContaining({ id: otherPayment.id, invoiceId: anotherInvoice.id, netAmountCents: 2200, reversedAt: null }),
     ]) } });
@@ -3478,6 +3478,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const filtered = await read(query);
     expect(filtered.status).toBe(200);
     expect(await filtered.json()).toMatchObject({
+      customerAccountId:account.customerAccountId,filters:{kind:"PAYMENTS",status:"REVERSED",currency:"USD",number:invoice.invoiceNumber,start:receivedDay,end:receivedDay,reference:"ach_%"},
       data: { matchingRows:"1",pageSize:50,rows: [{ id: payment.id, amountCents: 1400, netAmountCents: 0 }] },
       totals: [{ currency: "USD", transactionCount: "1", originalCents: "1400", reversedCents: "1400", netCents: "0" }],
     });
@@ -4438,13 +4439,40 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect((await read(receiptRequest.id,noGrant.id)).status).toBe(404);
     const search=await data(await readClientBillingRequests(req("/api/billing/requests?search="+payment.id,mine.customerAccountId)),200);
     expect(search).toMatchObject({matched:1,items:[{id:receiptRequest.id,billingTransaction:input.billingTransaction}]});
+    const path="/api/billing/requests",exact=(kind:"receipt"|"credit",id:string,invoiceId=invoice.id,extra="",who:string=mine.customerAccountId)=>
+      readClientBillingRequests(req(path+"?"+new URLSearchParams({invoiceId,transactionKind:kind,transactionId:id})+extra,who));
+    const receiptHistory=await data(await exact("receipt",payment.id,invoice.id,"&status=ACTIVE"),200);
+    expect(receiptHistory).toMatchObject({filters:{status:"ACTIVE",search:""},transaction:input.billingTransaction,
+      invoice:{id:invoice.id},matched:1,counts:{open:1,acknowledged:0,closed:0,total:1},page:1,pageSize:25,items:[{id:receiptRequest.id,billingTransaction:input.billingTransaction}]});
+    expect(await data(await exact("credit",credit.id),200)).toMatchObject({transaction:creditContext,matched:1,items:[{id:creditRequest.id,billingTransaction:creditContext}]});
+    expect(await data(await exact("receipt",payment.id,invoice.id,"&page=2"),200)).toMatchObject({matched:1,page:2,items:[]});
+    expect(await data(await exact("receipt",payment.id,invoice.id,"&status=CLOSED"),200)).toMatchObject({matched:0,items:[]});
+    expect(await data(await exact("receipt",payment.id,invoice.id,"&search=unmatched"),200)).toMatchObject({matched:0,items:[]});
+    for(const query of ["?transactionKind=receipt&transactionId="+payment.id,"?invoiceId="+invoice.id+"&transactionKind=receipt","?invoiceId="+invoice.id+"&transactionId="+payment.id])
+      expect((await readClientBillingRequests(req(path+query,mine.customerAccountId))).status).toBe(400);
+    expect((await exact("receipt",payment.id,wrongInvoice.id)).status).toBe(404);
+    expect((await exact("credit",payment.id)).status).toBe(404);
+    expect((await exact("receipt",randomUUID())).status).toBe(404);
+    expect((await exact("receipt",payment.id,invoice.id,"",foreign.customerAccountId)).status).toBe(404);
+    expect((await exact("receipt",payment.id,invoice.id,"",noGrant.id)).status).toBe(403);
+    expect((await exact("receipt",payment.id,invoice.id,"&transactionId="+payment.id)).status).toBe(400);
+    const role=await db.role.findFirstOrThrow({where:{organizationId:actor.organizationId,name:"Billing viewer"}});
+    const peer=await db.user.create({data:{organizationId:actor.organizationId,email:`${randomUUID()}@example.invalid`,firstName:"Synthetic",lastName:"Transaction peer",status:"ACTIVE"}});
+    labActors.set(peer.id,{organizationId:actor.organizationId,userId:peer.id});
+    await db.$executeRaw`INSERT INTO "UserRole" ("organizationId","userId","roleId","scopeType")
+      VALUES (${actor.organizationId}::uuid,${peer.id}::uuid,${role.id}::uuid,'ORGANIZATION')`;
+    expect(await data(await exact("receipt",payment.id,invoice.id,"",peer.id),200)).toMatchObject({matched:0,items:[]});
+    const peerReceipt=await data<{id:string}>(await submit({...input,submissionKey:randomUUID()},peer.id),201);
+    expect(await data(await exact("receipt",payment.id,invoice.id,"",peer.id),200)).toMatchObject({matched:1,items:[{id:peerReceipt.id}]});
+    expect(await data(await exact("receipt",payment.id),200)).toMatchObject({matched:1,items:[{id:receiptRequest.id}]});
+
     const intake="/api/platform/support/intake?status=OPEN";
     const support=await data<{id:string;billingTransaction:unknown}[]>(await readHelpIntake(req(intake,"b71-support")),200);
     expect(support.find(row=>row.id===receiptRequest.id)?.billingTransaction).toBeNull();
     const billing=await data<{id:string;billingTransaction:unknown}[]>(await readHelpIntake(req(intake,"b71-billing-support")),200);
     expect(billing.find(row=>row.id===receiptRequest.id)).toMatchObject({billingInvoiceId:invoice.id,billingTransaction:input.billingTransaction});
     expect(await data(await readBillingWorklist(req("/api/platform/support/billing-worklist?invoiceId="+invoice.id,"b71-billing-support")),200)).toMatchObject({
-      total:2,items:expect.arrayContaining([expect.objectContaining({id:receiptRequest.id,billingTransaction:input.billingTransaction})])
+      total:3,items:expect.arrayContaining([expect.objectContaining({id:receiptRequest.id,billingTransaction:input.billingTransaction})])
     });
     // Database guards reject a new mismatched transaction and any post-submission replacement.
     await expect(db.$executeRaw`UPDATE "HelpSupportRequest" SET "billingPaymentId"=NULL WHERE id=${receiptRequest.id}::uuid`).rejects.toThrow(/immutable/);
@@ -4457,6 +4485,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(revoked[0].id).toBe(receiptRequest.id);
     expect(revoked[0]).not.toHaveProperty("billingInvoice");expect(revoked[0]).not.toHaveProperty("billingTransaction");
     expect((await submit(input)).status).toBe(404);
+    expect((await exact("receipt",payment.id)).status).toBe(403);
   }, 30000);
 
   it("reconciles current and overdue balances by currency and authorizes direct downloads", async () => {

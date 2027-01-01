@@ -34,7 +34,7 @@ export function sanitizeHelpDiagnosticContext(input: { applicationVersion?: stri
   };
 }
 
-type HelpHistoryBillingScope={tx:Prisma.TransactionClient;customerAccountId?:string;invoiceId?:string};
+type HelpHistoryBillingScope={tx:Prisma.TransactionClient;customerAccountId?:string;invoiceId?:string;transaction?:BillingTransactionReference};
 type HelpHistoryActor=Pick<AuthorizationContext,"organizationId"|"userId">;
 
 export async function listOwnHelpSupportRequests(
@@ -52,14 +52,14 @@ export async function listOwnHelpSupportRequests(
  * and aggregates; it never creates a parallel case or accesses staff notes. */
 export async function listOwnBillingSupportWorklist(context:HelpHistoryActor,billing:HelpHistoryBillingScope,filter:BillingRequestFilter){
   if(!Number.isInteger(filter.page)||filter.page<1||filter.page>billingRequestMaximumPage)throw new HelpSupportRequestValidationError("Invalid request page");
-  const {data,counts,invoice}=await readOwnHelpSupportRequests(context,undefined,billing,undefined,filter);
+  const {data,counts,invoice,transaction}=await readOwnHelpSupportRequests(context,undefined,billing,undefined,filter);
   if(!counts)throw Error("Billing request counts unavailable");
-  return {items:data,counts,matched:billingRequestMatchCount(counts,filter.status),page:filter.page,pageSize:billingRequestPageSize,invoice};
+  return {items:data,counts,matched:billingRequestMatchCount(counts,filter.status),page:filter.page,pageSize:billingRequestPageSize,invoice,transaction,filters:{status:filter.status,search:filter.search}};
 }
 
 async function readOwnHelpSupportRequests(
   context:HelpHistoryActor,requestId?:string,billing?:HelpHistoryBillingScope,before?:string,worklist?:BillingRequestFilter,
-):Promise<{data:HelpSupportRequestHistoryRecord[];nextBefore:string|null;counts?:BillingRequestCounts;invoice:HelpSupportBillingInvoice|null}>{
+):Promise<{data:HelpSupportRequestHistoryRecord[];nextBefore:string|null;counts?:BillingRequestCounts;invoice:HelpSupportBillingInvoice|null;transaction:BillingTransactionReference|null}>{
   const client = billing?.tx ?? db;
   let invoice:HelpSupportBillingInvoice|null=null;
   if (billing?.invoiceId) {
@@ -71,6 +71,13 @@ async function readOwnHelpSupportRequests(
     if (!verifiedInvoice) throw new HelpSupportInvoiceUnavailable();
     invoice=verifiedInvoice;
   }
+  let transaction:BillingTransactionReference|null=null;
+  if(billing?.transaction){
+    if(!billing.customerAccountId||!invoice||!worklist)throw new HelpSupportInvoiceUnavailable();
+    const verified=await readClientSettlementDetail(billing.tx,billing.customerAccountId,billing.transaction,invoice.id);
+    if(!verified)throw new HelpSupportInvoiceUnavailable();
+    transaction={kind:verified.kind,id:verified.id};
+  }
   const invoiceAccess=billing?.customerAccountId;
   // Literal search across the requesting user's subject and request reference,
   // plus invoice and transaction identifiers only when the current billing scope permits them.
@@ -79,6 +86,8 @@ async function readOwnHelpSupportRequests(
   const baseScope=Prisma.sql`"organizationId"=${context.organizationId}::uuid AND "submittedByUserId"=${context.userId}::uuid
     ${worklist||billing?.invoiceId?Prisma.sql`AND request."category" = 'BILLING'`:Prisma.empty}
     ${billing?.invoiceId?Prisma.sql`AND request."billingInvoiceId" = ${billing.invoiceId}::uuid`:Prisma.empty}
+    ${transaction?.kind==="receipt"?Prisma.sql`AND request."billingPaymentId" = ${transaction.id}::uuid`
+      :transaction?.kind==="credit"?Prisma.sql`AND request."billingCreditId" = ${transaction.id}::uuid`:Prisma.empty}
     ${search?Prisma.sql`AND (strpos(lower(request.subject),lower(${search}))>0 ${requestReferenceSearch?Prisma.sql`OR strpos(lower(request.id::text),lower(${search}))=1`:Prisma.empty}
       ${invoiceAccess?Prisma.sql`OR EXISTS(SELECT 1 FROM "CommercialInvoice" i WHERE i.id=request."billingInvoiceId"
         AND i."customerAccountId"=${invoiceAccess}::uuid AND i."issuedAt" IS NOT NULL AND i.status IN ('ISSUED','VOIDED')
@@ -135,7 +144,7 @@ async function readOwnHelpSupportRequests(
   return {
     data: page.map(({ billingInvoice, billingTransaction, ...item }) => billingInvoice ? { ...item, billingInvoice, ...(billingTransaction ? { billingTransaction } : {}) } : item),
     nextBefore: !worklist&&results.length > 100 ? page[page.length - 1].id : null,
-    counts,invoice,
+    counts,invoice,transaction,
   };
 }
 
