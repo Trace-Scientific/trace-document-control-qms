@@ -84,7 +84,7 @@ Available actions depend on the user's quality permissions and the event's curre
     title: "Laboratory operations",
     changeSummary: "Initial launch operating guidance.",
     body: `Laboratory operations
-The Laboratory operations module currently provides governed equipment-management functions.
+The Laboratory operations module provides governed equipment-management and related laboratory functions according to entitlement and permission.
 
 Equipment register
 Authorized users may register equipment with equipment number, name, manufacturer, model, serial number, received date, and applicable calibration or maintenance requirements.

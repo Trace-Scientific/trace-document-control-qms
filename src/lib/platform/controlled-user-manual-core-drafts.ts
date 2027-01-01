@@ -83,13 +83,13 @@ Do not attempt to overwrite or reinterpret historical controlled versions. Super
     title: "Review queues and approval assignments",
     changeSummary: "Initial launch operating guidance.",
     body: `Review queue
-The Review queue workspace separates Periodic reviews, Overdue, and—when permitted—Approval assignments.
+The Review queue workspace separates My periodic reviews, Organization reviews, and—when permitted—Approval assignments.
 
 Periodic reviews
 Periodic reviews show current effective versions scheduled for review. Review due dates and status identify scheduled work.
 
 Overdue
-The Overdue view shows periodic reviews that have passed their controlled due date. An overdue indicator does not itself alter document effectiveness or authorize a user to approve a document.
+The overdue status filter shows periodic reviews that have passed their controlled due date. An overdue indicator does not itself alter document effectiveness or authorize a user to approve a document.
 
 Approval assignments
 Authorized review managers can assign eligible final approvers after required review stages. Assignment does not substitute for the approver's own review and signature.

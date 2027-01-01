@@ -60,7 +60,8 @@ import { GET as readHelpIntake, POST as actOnHelpIntake } from "@/app/api/platfo
 import { GET as recommendedHelp } from "@/app/api/help/recommendations/route";
 import { GET as publishedHelp } from "@/app/api/help/articles/[slug]/route";
 import { HelpContentService } from "./help-content";
-import { POST as assembleManual } from "@/app/api/platform/help/manuals/assemble-reviewed-draft/route";
+import { getManualSourceManifest } from "@/lib/platform/manual-source-manifest";
+import { GET as previewManual, POST as assembleManual } from "@/app/api/platform/help/manuals/assemble-reviewed-draft/route";
 import { POST as publishManual } from "@/app/api/platform/help/manual-releases/[releaseId]/publish/route";
 import { CONTROLLED_USER_MANUAL } from "./controlled-user-manual";
 import { GET as readHelpBaseline, POST as changeHelpBaseline } from "@/app/api/platform/help/reviewed-baseline/route";
@@ -979,7 +980,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const help = new HelpContentService();
     const baselinePath = "/api/platform/help/reviewed-baseline";
     const editBaseline = (action: "assemble" | "publish", actor = "help-editor") =>
-      changeHelpBaseline(req(baselinePath, actor, { action, reason }));
+      changeHelpBaseline(req(baselinePath, actor, { action, reason, expectedSourceDigest: getManualSourceManifest().sourceDigest }));
     const contactsSlug = "billing-contacts-and-access";
     const category = await help.createCategory(editor, { code: "SYNTHETIC_BILLING_HELP", name: "Synthetic Help", reason });
     const legacy = await help.createArticle(editor, {
@@ -996,6 +997,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect((await readHelpBaseline(req(baselinePath + "?slug=" + contactsSlug, "viewer"))).status).toBe(403);
     const preview = await readHelpBaseline(req(baselinePath + "?slug=" + contactsSlug, "help-editor"));
     expect(preview.headers.get("cache-control")).toBe("private, no-store");
+    expect(preview.headers.get("X-Trace-Documentation-Source")).toBe(getManualSourceManifest().sourceDigest);
     expect(await data(preview, 200)).toMatchObject({
       slug: contactsSlug, body: expect.stringContaining("Billing Contact Manager includes read access"),
     });
@@ -1089,7 +1091,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const help = new HelpContentService();
     const editor = await platformActor("manual-editor", ["platform.help.manage"]);
     const assemble = (actor: string, version?: string) => assembleManual(req(
-      "/api/platform/help/manuals/assemble-reviewed-draft", actor, { reason, version },
+      "/api/platform/help/manuals/assemble-reviewed-draft", actor, { reason, version, expectedSourceDigest: getManualSourceManifest().sourceDigest },
     ));
     const publish = (actor: string, releaseId: string, expectedLockVersion: number, effectiveAt?: string) => publishManual(
       req(`/api/platform/help/manual-releases/${releaseId}/publish`, actor, { reason, expectedLockVersion, effectiveAt }),
@@ -1103,6 +1105,12 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     };
     const manualCode = CONTROLLED_USER_MANUAL.code;
 
+    const previewPath = "/api/platform/help/manuals/assemble-reviewed-draft";
+    expect((await previewManual(req(previewPath, "viewer"))).status).toBe(403);
+    const candidate = await previewManual(req(previewPath, "manual-editor"));
+    expect(candidate.headers.get("cache-control")).toBe("no-store");
+    expect(await data(candidate, 200)).toEqual(getManualSourceManifest());
+    expect((await assembleManual(req(previewPath, "manual-editor", { reason, version:"1.0", expectedSourceDigest:"0".repeat(64) }))).status).toBe(409);
     expect((await assemble("viewer", "1.0")).status).toBe(403);
     expect((await assemble("manual-editor", "01.0")).status).toBe(409);
     const initial = await data<{ releaseId: string; sectionRevisionIds: string[]; version: string }>(

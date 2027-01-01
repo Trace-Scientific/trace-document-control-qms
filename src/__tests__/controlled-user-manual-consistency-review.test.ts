@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CONTROLLED_USER_MANUAL } from "@/lib/platform/controlled-user-manual";
+import { launchGuidanceChangeSummary, launchWorkflowGuidance } from "@/lib/platform/launch-workflow-guidance";
 import { CONTROLLED_USER_MANUAL_DRAFTS, getControlledUserManualDraft } from "@/lib/platform/controlled-user-manual-drafts";
 
 describe("UM-QMS-001 consistency-reviewed draft set", () => {
@@ -17,14 +18,10 @@ describe("UM-QMS-001 consistency-reviewed draft set", () => {
   });
 
   it("keeps every section substantive and traceable as a launch draft", () => {
-    const updates = new Map([
-      ["UM-03", "Adds the unified personal work center and source-workflow navigation."],
-      ["UM-11", "Adds inspection readiness, reference packets, billing reconciliation, and sandbox payment boundaries."],
-      ["UM-12", "Adds laboratory setup, safe role presets, scoped access, and billing guidance."],
-    ]);
     for (const section of CONTROLLED_USER_MANUAL_DRAFTS) {
-      expect(section.changeSummary).toBe(updates.get(section.sectionCode) ?? "Initial launch operating guidance.");
+      expect(section.changeSummary).toBe(launchGuidanceChangeSummary);
       expect(section.body.trim().length).toBeGreaterThan(250);
+      expect(section.body).toContain(launchWorkflowGuidance[section.sectionCode]);
     }
   });
 

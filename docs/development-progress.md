@@ -1,8 +1,8 @@
 # Trace Scientific QMS — development progress
 
-Date: December 31, 2026. Checkpoint: Batch 77 exact document folder detail and applied billing observations (draft PR #785).
+Date: January 1, 2027. Checkpoint: Batch 78 synchronized manual and Help source workflows (draft PR #785).
 
-**Estimated implementation progress: 92.5% (rounded to 93%).** This is a
+**Estimated implementation progress: 95%.** This is a
 planning estimate, not a requirements-level acceptance result or production
 readiness percentage. The equal-weight rubric below counts an area as 1 when
 its functional foundation and principal workflow are present in the draft or
@@ -33,15 +33,15 @@ and exact-head CI evidence are different levels of verification.
 | Platform administration/customer onboarding | 1 | Separate platform identity and roles, licensing and onboarding |
 | Billing/subscriptions and operational follow-up | 0.5 | Substantial client and platform workflows, including exact receipt/credit review and linked support handoff (Batches 70–71), scope-bound financial history (Batch 74), exact invoice-linked contract terms and schedule (Batch 75), and related invoice and approved amendment review (Batch 76), and scope-validated statement and contract previews (Batch 77); residual integration and workflow gaps; synthetic only for payments |
 | External integration completion | 0.5 | Provider-neutral, QuickBooks and payment rehearsal foundations; actual provider acceptance and activation gated |
-| Controlled manual and Help | 0.5 | Draft manual/help and existing topic content; final workflow reconciliation and controlled approval pending |
-| **Total** | **18.5 / 20** | **92.5% estimated implementation coverage** |
+| Controlled manual and Help | 1 | All 16 manual sections and 19 Help topics updated with shared current-workflow guidance, candidate preview, cross-topic coverage and source-fingerprint controls (Batch 78); controlled approval and final user acceptance remain separate gates |
+| **Total** | **19 / 20** | **95% estimated implementation coverage** |
 
 Reference: repository AGENTS.md mission; validation traceability matrices
 (UR-001 through UR-033); existing commercial billing scope and batch log;
 Batch 72 exact draft checkpoint `ed0068008b7ab3413b7ae6f2d9d35c06be5034d9` (all nine workflow runs succeeded) and Batch 73 integrated folder navigation and Navy & Orange visual modernization, followed by stronger typography and higher-contrast supporting text. The 20 areas are an explicitly
 chosen planning denominator, not an official requirements inventory. Work
 remaining in a scored area may still be material; re-score only when the
-underlying scope/evidence changes. Batch 73 original checkpoint `88d20bf4df743846c2f9955ff220f771afe44b04` passed all nine workflows. Batch 74 completes the remaining three report-to-library destinations and strengthens Billing Center history display/export scoping. Batch 75 adds bounded, searchable, atomic document filing and invoice-to-exact-contract context without new ledger or provider actions. Batch 76 makes initial folder placement atomic with draft creation, removes unbounded folder-ID expansion in the library, introduces paged unbound attachment selection and reuses approved amendment history from invoice details. Batch 77 adds exact folder placement and audited identity filing directly from document detail, and scope-validated statement and contract history, with downloads gated by verified applied results. These improvements do not close another partial area, so the numerator remains 18.5. Do not use this estimate to claim regulatory
+underlying scope/evidence changes. Batch 73 original checkpoint `88d20bf4df743846c2f9955ff220f771afe44b04` passed all nine workflows. Batch 74 completes the remaining three report-to-library destinations and strengthens Billing Center history display/export scoping. Batch 75 adds bounded, searchable, atomic document filing and invoice-to-exact-contract context without new ledger or provider actions. Batch 76 makes initial folder placement atomic with draft creation, removes unbounded folder-ID expansion in the library, introduces paged unbound attachment selection and reuses approved amendment history from invoice details. Batch 77 adds exact folder placement and audited identity filing directly from document detail, and scope-validated statement and contract history, with downloads gated by verified applied results. Batch 77 exact checkpoint passed all nine workflow runs. Batch 78 closes the controlled manual/Help implementation portion by reconciling all section and topic sources, making their exact draft text inspectable and binding documented assembly operations to the observed source fingerprint. Drafts are not published or approved; subsequent functional changes require corresponding guidance updates. The numerator therefore advances to 19. Do not use this estimate to claim regulatory
 compliance, validation or commercial availability.
 
 ## Remaining work
@@ -49,12 +49,13 @@ compliance, validation or commercial availability.
 1. Batch 73, its typography refinement, Batch 74 and Batch 75 exact checkpoints
    passed all nine workflow runs each. Batch 75 exact checkpoint
    `6b9a565ced4289e2fa825544a7d4348a8dfa2721` is fully CI verified including
-   migrated PostgreSQL placement and invoice contract integration. Batch 76 exact-head workflow observation at Batch 77 staging: six of nine succeeded; three CI runs pending. Confirm remaining Batch 76 and Batch 77 workflows; exercise initial filing, direct folder filing/browsing, rollback, bounded attachment selection, stale lock handling, linked contract activity and current statement/contract previews in authenticated acceptance. No folders have been created in a live tenant.
+   migrated PostgreSQL placement and invoice contract integration. Batch 76 and Batch 77 exact checkpoints passed all nine workflow runs each. Confirm Batch 78 workflows; exercise initial filing, direct folder filing/browsing, rollback, bounded attachment selection, stale lock handling, linked contract activity and current statement/contract previews in authenticated acceptance. No folders have been created in a live tenant.
 2. Finish identified Billing Center and core QMS workflow gaps, usability
    consistency and remaining cross-module report needs. Reconcile user stories
    against actual code, and remove redundant steps without weakening controls.
-3. Reconcile controlled manual/Help and development handoff with the final
-   functional build. Retain documentation approval as a separate gate.
+3. Maintain manual/Help source reconciliation as future workflows change.
+   Perform controlled documentation approval and authenticated workflow
+   acceptance only in the separately authorized release process.
 4. After explicit authorization: perform exact-candidate acceptance,
    independent security and regulatory validation, backup/restore and
    environment readiness, merge and deployment planning. External provider

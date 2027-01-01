@@ -5,6 +5,8 @@ import { CONTROLLED_USER_MANUAL, INITIAL_DRAFT_VERSION, MANUAL_DRAFT_VERSION_PAT
 import { CONTROLLED_USER_MANUAL_DRAFTS } from "@/lib/platform/controlled-user-manual-drafts";
 import { HelpContentConflictError, HelpContentValidationError } from "@/lib/platform/help-content";
 
+import { getManualSourceManifest } from "./manual-source-manifest";
+
 const versionPattern = new RegExp(`^${MANUAL_DRAFT_VERSION_PATTERN}$`);
 
 async function writeAudit(
@@ -27,9 +29,14 @@ async function writeAudit(
 }
 
 export class ControlledUserManualAssemblyService {
-  async assembleReviewedDraft(context: PlatformAuthorizationContext, reason: string, requestedVersion = INITIAL_DRAFT_VERSION) {
+  async assembleReviewedDraft(context: PlatformAuthorizationContext, reason: string, requestedVersion = INITIAL_DRAFT_VERSION, expectedSourceDigest?: string) {
     requirePlatformAuthorization(context, { permission: "platform.help.manage" });
     if (!reason.trim()) throw new HelpContentValidationError("A reason is required");
+
+    const sourceDigest = getManualSourceManifest().sourceDigest;
+    if (expectedSourceDigest !== sourceDigest) {
+      throw new HelpContentConflictError("Documentation source changed. Refresh the candidate preview before assembly.");
+    }
 
     const version = requestedVersion.trim();
     if (!versionPattern.test(version)) {
@@ -212,6 +219,7 @@ export class ControlledUserManualAssemblyService {
       if (changed) {
         await writeAudit(tx, context, "manual.reviewed_draft.assembled", "UserManualRelease", releaseId, reason, {
           manualCode: CONTROLLED_USER_MANUAL.code,
+          sourceDigest,
           version,
           sectionCount: revisionIds.length,
           sectionRevisionIds: revisionIds,
@@ -230,6 +238,7 @@ export class ControlledUserManualAssemblyService {
         releaseId,
         version,
         status: "DRAFT" as const,
+        sourceDigest,
         effectiveAt,
         sectionCount: revisionIds.length,
         sectionRevisionIds: revisionIds,

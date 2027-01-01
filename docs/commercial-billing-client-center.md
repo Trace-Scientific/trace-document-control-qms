@@ -1556,3 +1556,47 @@ autopay, production QuickBooks sync, real notification or migration is added.
   Navy & Orange retained. Live payments, actual autopay, production
   QuickBooks synchronization, real delivery, deployment, merging and final
   release audit remain disabled/deferred. Estimate 18.5/20 (92.5%).
+
+
+### Batch 78 — Current-workflow manual and Help candidate source
+
+- Reconcile every one of the 16 UM-QMS-001 section sources and 19 existing
+  Help topics through the Batch 77 workflow checkpoint. Centralize the
+  updated guidance and explicit section/topic mapping; retain prior
+  authority boundaries. Include document hierarchy, initial and bulk
+  filing, exact identity context and eligible attachment selection, personal
+  work/review queues, quality/operational source records, linked follow-up,
+  current billing statement and contract observations, and sandbox limits.
+- Add a platform-help-management-only, no-store candidate manifest that
+  displays exact ordered manual section text, linked Help topics, section
+  and article SHA-256 fingerprints and a combined deterministic source
+  fingerprint. This is source review, not a database release inventory.
+- Require the fingerprint observed by the author before manual assembly,
+  Help baseline assembly or the existing separately controlled Help
+  publication operation; reject missing/changed source before database
+  transactions. Preserve the existing immutable revision and draft/effective
+  release controls and publication checks. Record the accepted fingerprint
+  in assembly audit evidence; existing Help status/preview returns the
+  candidate fingerprint without changing its data shape.
+- Add explicit current-source displays and guarded submission/preview
+  controls to the platform manual and Help panels. No automatic assembly,
+  publication, effective-date change, real customer notification, or
+  migration. Browser acceptance and independent documentation approval
+  remain open. Candidate hashes are not signatures or compliance evidence.
+- Risk: stale or inconsistent guidance could mislead an operator or be
+  assembled into the wrong candidate release. Shared typed coverage, exact
+  ordered source fingerprints, server permission checks, stale-source
+  rejection before writes, and existing append-only revision history and
+  explicit publication controls mitigate this risk.
+- Batch 77 exact checkpoint `64def6158c4e603b65cc5c2490f4720c2c07d604`:
+  all nine GitHub workflow runs successful. Batch 78 local final regression:
+  2,690 passed / 208 guarded skips (455 passing, 17 skipped files), zero
+  Vitest failures; TypeScript and changed-file ESLint passed; 205 non-DB
+  script tests passed. Isolated PostgreSQL script attempts could not connect
+  to the unavailable local test database; migrated integration remains
+  pending on exact-head GitHub CI. No live
+  database accessed, no merge, deployment, actual autopay, live payment,
+  production QuickBooks synchronization or final release audit.
+- Estimated implementation coverage advances to 19/20 equal-weight areas
+  (95%); final user acceptance, documentation approval and live activation
+  are excluded from that planning measure.
