@@ -15,7 +15,7 @@ describe("document register download route",()=>{
     expect((await GET(request())).status).toBe(401);expect(exportRegister).not.toHaveBeenCalled();
   });
   it("rejects duplicate, unsupported, invalid and cross-tenant parameters",async()=>{
-    for(const query of ["status=DRAFT&status=EFFECTIVE","status=UNKNOWN","folderId=bad","organizationId=other","cursor=abc","limit=1","attachment=unbound"]){
+    for(const query of ["status=DRAFT&status=EFFECTIVE","status=UNKNOWN","folderId=bad","organizationId=other","cursor=abc","limit=1","attachment=unbound","includeSubfolders=true","folderId=unfiled&includeSubfolders=true","includeSubfolders=false"]){
       expect((await GET(request(query))).status).toBe(422);
     }
     expect(exportRegister).not.toHaveBeenCalled();

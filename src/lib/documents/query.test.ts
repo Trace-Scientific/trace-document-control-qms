@@ -18,3 +18,14 @@ it("requires read and create for unbound draft candidates and forwards exact sco
   await service.list(manager,{organizationId:"org-1",status:"DRAFT",attachment:"unbound",query:" 100%_ ",limit:25,folderId:"unfiled"});
   expect(f.calls[0]).toMatchObject({organizationId:"org-1",status:"DRAFT",attachment:"unbound",query:"100%_",limit:26,folderId:"unfiled"});
 });
+
+it("applies recursive scope, current or review-date status only after tenant authorization",async()=>{
+  const f=fixture(),service=new DocumentQueryService(f.store),folderId="10000000-0000-4000-8000-000000000001";
+  for(const status of ["CURRENT","REVIEW_DUE"] as const){
+    await service.list(reader,{organizationId:"org-1",folderId,includeSubfolders:"true",status});
+    expect(f.calls.at(-1)).toMatchObject({organizationId:"org-1",folderId,includeSubfolders:"true",status});
+  }
+  for(const folderId of [undefined,"unfiled"])await expect(service.list(reader,{organizationId:"org-1",folderId,includeSubfolders:"true"})).rejects.toBeInstanceOf(DocumentCursorError);
+  await expect(service.list(reader,{organizationId:"foreign",folderId,includeSubfolders:"true"})).rejects.toThrow("Access denied");
+  expect(f.calls).toHaveLength(2);
+});

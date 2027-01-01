@@ -3,11 +3,11 @@ import { z } from "zod";
 import { authenticateRequest,AuthenticationRequiredError } from "@/lib/security/authenticated-request";
 import { DocumentCursorError,DocumentQueryService } from "@/lib/documents/query";
 import { PrismaDocumentQueryStore } from "@/lib/documents/query-store";
-import { documentLibraryScope } from "@/lib/documents/library-scope";
+import { documentLibraryScope,validFolderScope } from "@/lib/documents/library-scope";
 const input=documentLibraryScope.extend({
   attachment:z.literal("unbound").optional(),
   limit:z.coerce.number().int().min(1).max(100).default(25),cursor:z.string().max(500).optional(),
-}).strict().refine(v=>v.attachment!=="unbound"||v.status==="DRAFT");
+}).strict().refine(validFolderScope).refine(v=>v.attachment!=="unbound"||v.status==="DRAFT");
 const service=new DocumentQueryService(new PrismaDocumentQueryStore());
 const headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff",Vary:"Cookie"};
 const fail=(error:string,status:number)=>NextResponse.json({error},{status,headers});

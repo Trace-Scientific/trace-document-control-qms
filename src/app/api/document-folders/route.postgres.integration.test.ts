@@ -15,7 +15,7 @@ vi.mock("@/lib/security/authenticated-request",async original=>({...await origin
 const enabled=process.env.RUN_DEMO_FIXTURE_INTEGRATION==="1";
 const expected="postgresql://trace_qms_test:local_integration_test_only@127.0.0.1:5433/trace_qms_integration_test?schema=public";
 const origin="https://synthetic.example.invalid",base=origin+"/api/document-folders";
-async function lab(){
+async function lab(reviewDueAt?:Date){
   const org=await db.organization.create({data:{loginCode:"folders-"+randomUUID(),legalName:"Synthetic folder lab",displayName:"Synthetic folder lab"}});
   const user=await db.user.create({data:{organizationId:org.id,email:"folder-reviewer@example.invalid",firstName:"Synthetic",lastName:"Reviewer",status:"ACTIVE"}});
   const context:AuthorizationContext={organizationId:org.id,userId:user.id,userState:"ACTIVE",grants:["document.read","document.create"].map(permission=>({permission,scopeType:"ORGANIZATION",scopeId:null}))};
@@ -23,7 +23,7 @@ async function lab(){
   const makeDoc=async(number:string)=>db.document.create({data:{organizationId:org.id,documentTypeId:type.id,documentNumber:number,title:"Synthetic "+number}});
   const first=await makeDoc("FOL-001"),second=await makeDoc("FOL-002");
   const v1=await db.documentVersion.create({data:{organizationId:org.id,documentId:first.id,versionNumber:1,revisionLabel:"1.0",status:"SUPERSEDED",authoredByUserId:user.id,effectiveAt:new Date("2025-01-01"),contentHash:"a".repeat(64),changeSummary:"Synthetic prior"}});
-  const v2=await db.documentVersion.create({data:{organizationId:org.id,documentId:first.id,versionNumber:2,revisionLabel:"2.0",status:"EFFECTIVE",authoredByUserId:user.id,effectiveAt:new Date("2026-01-01"),contentHash:"b".repeat(64),changeSummary:"Synthetic current"}});
+  const v2=await db.documentVersion.create({data:{organizationId:org.id,documentId:first.id,versionNumber:2,revisionLabel:"2.0",status:"EFFECTIVE",authoredByUserId:user.id,effectiveAt:new Date("2026-01-01"),reviewDueAt,contentHash:"b".repeat(64),changeSummary:"Synthetic current"}});
   await db.document.update({where:{id:first.id},data:{currentVersionId:v2.id}});
   await db.documentVersion.create({data:{organizationId:org.id,documentId:second.id,versionNumber:1,revisionLabel:"0.1",status:"DRAFT",authoredByUserId:user.id,contentHash:"c".repeat(64),changeSummary:"Synthetic draft"}});
   return {context,first,second,v1,v2};
@@ -96,6 +96,48 @@ describe.skipIf(!enabled)("document folder navigation and audited starter setup 
     expect((await download("folderId="+analytical)).status).toBe(403);
     authenticateRequest.mockResolvedValue({...other.context,grants:exporter.grants});
     expect((await download("folderId="+analytical)).status).toBe(409);
+    expect(await db.auditEvent.count({where:{organizationId:other.context.organizationId,action:"DOCUMENT_REGISTER_EXPORTED"}})).toBe(0);
+  });
+  it("integrates named-folder subtrees, current and elapsed review-date filters, exact CSV and tenant isolation",async()=>{
+    const own=await lab(new Date("2026-02-01")),other=await lab();
+    const exporter={...own.context,grants:[...own.context.grants,{permission:"report.export",scopeType:"ORGANIZATION" as const,scopeId:null}]};
+    authenticateRequest.mockResolvedValue(exporter);
+    const makeFolder=async(name:string,parentFolderId:string|null=null)=>(await (await post({operation:"CREATE_FOLDER",parentFolderId,name})).json()).data.id as string;
+    const parent=await makeFolder("Technical"),analytical=await makeFolder("Analytical",parent),pcr=await makeFolder("PCR",analytical),admin=await makeFolder("Administrative");
+    expect((await post({operation:"PLACE_DOCUMENT",documentId:own.first.id,folderId:pcr})).status).toBe(200);
+    expect((await post({operation:"PLACE_DOCUMENT",documentId:own.second.id,folderId:parent})).status).toBe(200);
+    const scope="folderId="+parent+"&includeSubfolders=true";
+    const direct=await register("folderId="+parent);
+    expect(direct.items.map((r:{documentId:string})=>r.documentId)).toEqual([own.second.id]);
+    const all=await register(scope);expect(all.items).toHaveLength(3);
+    expect(all.items.map((r:{id:string})=>r.id)).toContain(own.v1.id);
+    const page1=await register(scope+"&status=CURRENT&limit=1");
+    expect(page1.items).toHaveLength(1);expect(page1.nextCursor).toBeTruthy();
+    const page2=await register(scope+"&status=CURRENT&limit=1&cursor="+encodeURIComponent(page1.nextCursor));
+    expect(page2.items).toHaveLength(1);expect(page2.nextCursor).toBeNull();
+    const current=[...page1.items,...page2.items];
+    expect(current.map(r=>r.status).sort()).toEqual(["DRAFT","EFFECTIVE"]);
+    expect((await register(scope+"&status=REVIEW_DUE")).items.map((r:{id:string})=>r.id)).toEqual([own.v2.id]);
+    expect((await register(scope+"&status=CURRENT&documentId="+own.first.id+"&query=FOL-001")).items.map((r:{id:string})=>r.id)).toEqual([own.v2.id]);
+    const download=(params:string)=>exportRegister(new NextRequest(origin+"/api/documents/register-export?"+params));
+    const response=await download(scope+"&status=CURRENT");
+    expect(response.status).toBe(200);expect(response.headers.get("x-register-row-count")).toBe("2");
+    const csv=await response.text(),digest=createHash("sha256").update(csv).digest("hex");
+    expect(csv).toContain("Technical / Analytical / PCR");expect(csv).toContain(own.v2.id);expect(csv).not.toContain(own.v1.id);expect(csv).not.toContain(other.v2.id);
+    expect(response.headers.get("x-content-sha256")).toBe(digest);
+    expect(await db.auditEvent.findFirst({where:{organizationId:own.context.organizationId,action:"DOCUMENT_REGISTER_EXPORTED",newHash:digest}})).toMatchObject({metadata:{folderId:parent,includeSubfolders:true,status:"CURRENT",rowCount:2,sha256:digest}});
+    expect((await download(scope+"&status=REVIEW_DUE")).headers.get("x-register-row-count")).toBe("1");
+    for(const invalid of ["includeSubfolders=true","folderId=unfiled&includeSubfolders=true",scope+"&attachment=unbound&status=CURRENT"]){
+      expect((await documents(new NextRequest(origin+"/api/documents?"+invalid))).status).toBe(422);
+      expect((await download(invalid)).status).toBe(422);
+    }
+    expect((await post({operation:"MOVE_FOLDER",folderId:analytical,parentFolderId:admin})).status).toBe(200);
+    expect((await register(scope)).items.map((r:{documentId:string})=>r.documentId)).toEqual([own.second.id]);
+    expect((await register("folderId="+admin+"&includeSubfolders=true")).items).toHaveLength(2);
+    expect(await db.documentVersion.findUnique({where:{id:own.v2.id}})).toMatchObject({status:"EFFECTIVE",contentHash:own.v2.contentHash});
+    authenticateRequest.mockResolvedValue({...other.context,grants:exporter.grants});
+    expect((await register(scope)).items).toEqual([]);
+    expect((await download(scope)).status).toBe(409);
     expect(await db.auditEvent.count({where:{organizationId:other.context.organizationId,action:"DOCUMENT_REGISTER_EXPORTED"}})).toBe(0);
   });
   it("paginates literal identity filing and atomically audits exact selected placements, conflicts and retries",async()=>{

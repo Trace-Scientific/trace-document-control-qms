@@ -25,9 +25,10 @@ export function DocumentRegisterDownload({params,disabled}:{params:string;disabl
       if(!controller.signal.aborted){setBusy(false);active.current=null;}
     }
   }
+  const includesSubfolders=new URLSearchParams(params).get("includeSubfolders")==="true";
   return <div className="toolbar document-library-toolbar">
     <button type="button" className="secondary-button" onClick={download} disabled={disabled||busy}>{busy?"Preparing register…":"Download document register (CSV)"}</button>
-    <span>All revisions matching the current folder, search and status; metadata only.</span>
+    <span>{includesSubfolders?"All revisions matching this folder and its subfolders, search and status; metadata only.":"All revisions matching the current folder, search and status; metadata only."}</span>
     {message&&<span role={error?"alert":"status"}>{message}</span>}
   </div>;
 }

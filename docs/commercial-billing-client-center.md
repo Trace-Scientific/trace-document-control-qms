@@ -1716,3 +1716,42 @@ autopay, production QuickBooks sync, real notification or migration is added.
   zero failures; 205 non-database Node script tests passed; TypeScript and
   changed-file ESLint passed. Migrated PostgreSQL integration for the new
   register and authenticated browser acceptance remain pending.
+
+### Batch 82 — Hierarchical document scope and operational revision filters
+
+- Document readers may explicitly include the selected named folder and its
+  descendants in the same library register. Direct placement remains the
+  default. Unfiled and All documents cannot request descendant expansion.
+  Descendant IDs are resolved by recursive SQL inside the selected tenant, using
+  a deduplicating UNION and the existing parent/placement indexes; page limits
+  and opaque revision cursors are preserved. Folder badges remain direct
+  identity counts; the selected scope shows the separate subtree identity
+  count, not a revision or filtered-result count.
+- Add Current and in-process (draft, in review, approved, effective) to hide
+  superseded and retired revisions without altering them. Add Review date passed
+  for effective revisions with a recorded review timestamp earlier than the
+  database observation time; this criterion does not assert assignment state
+  or periodic review completion. Keep the existing review queue authoritative.
+- The library and authorized complete CSV share scope, search, lifecycle and
+  linked-document predicates. Audit explicitly records the inclusion mode,
+  current filter, row count, UTC observation and actual file digest. CSV
+  verifies returned scope membership, lifecycle and exact linked identity for
+  each row; the 5,000 revision cap, permission checks and no-store remain.
+  A folder change resets the subtree toggle and pagination; direct detail
+  browsing and filing remain exact. No revision, placement or review is
+  modified by selecting these read filters. Reuse Navy & Orange styling.
+- Risk: ambiguous counts or incorrect descendant scope could mislead quality
+  review or disclose metadata. Mitigate with tenant-scoped relational traversal,
+  explicit controls and counts, shared filters, UTC observation, per-row
+  checks, export audit and tests. No migration or live tenant mutation. Shared
+  manual/Help source updated but not published. No payment activation, actual
+  autopay, production QuickBooks, delivery, merge, deployment or release audit.
+  Implementation coverage remains 19/20 (95%).
+- Batch 81 exact checkpoint `4f48aaa0ee0eb6c24a3da6cd79a2dfb48e35c3b5`:
+  all nine GitHub workflow runs succeeded, including migrated PostgreSQL
+  document-register integration.
+- Local Batch 82 full regression: 2,793 Vitest passed / 210 guarded skips
+  (462 passing / 17 skipped files), zero failures; 31 final focused tests,
+  205 non-database Node script tests, TypeScript, changed-file ESLint and CSS
+  parsing passed. New migrated PostgreSQL and authenticated browser
+  acceptance remain pending.

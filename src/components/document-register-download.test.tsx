@@ -13,3 +13,10 @@ describe("document register download control",()=>{
     expect(renderToStaticMarkup(<DocumentRegisterDownload params="status=EFFECTIVE" disabled/>)).toContain("disabled");
   });
 });
+
+it("explicitly describes subfolder scope in the download control",()=>{
+  vi.stubGlobal("React",React);
+  try{
+    expect(renderToStaticMarkup(<DocumentRegisterDownload params="folderId=root&includeSubfolders=true&status=CURRENT" disabled={false}/>)).toContain("this folder and its subfolders");
+  }finally{vi.unstubAllGlobals();}
+});

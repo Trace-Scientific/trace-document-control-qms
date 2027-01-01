@@ -310,6 +310,7 @@ export function DocumentControlDashboard({
     [documentsError, setDocumentsError] = useState("");
   const [focusedDocumentId,setFocusedDocumentId]=useState(initialDocumentId??"");
   const [folderSelection,setFolderSelection]=useState<FolderSelection>(allDocuments);
+  const [includeSubfolders,setIncludeSubfolders]=useState(false);
   const [documentResultKey,setDocumentResultKey]=useState(""),[documentErrorKey,setDocumentErrorKey]=useState("");
   const [query, setQuery] = useState(""),
     [filter, setFilter] = useState("ALL"),
@@ -383,7 +384,7 @@ export function DocumentControlDashboard({
       detailHeading.current?.focus();
     }
   }, [detail, documentSection]);
-  const documentScopeKey=JSON.stringify([live?.organizationId,folderSelection.id,focusedDocumentId,query,filter,cursor,documentReload]);
+  const documentScopeKey=JSON.stringify([live?.organizationId,folderSelection.id,includeSubfolders,focusedDocumentId,query,filter,cursor,documentReload]);
   const documentsPending=Boolean(live?.capabilities.canReadDocuments&&documentResultKey!==documentScopeKey&&documentErrorKey!==documentScopeKey)||documentsLoading;
   const scopedError=documentErrorKey===documentScopeKey?documentsError:"";
   const visible = useMemo(
@@ -453,7 +454,7 @@ export function DocumentControlDashboard({
       timer = setTimeout(() => {
         setDocumentsLoading(true);
         setDocumentsError("");
-        const params = documentLibraryParams({folderId:folderSelection.id,documentId:focusedDocumentId,query,filter});
+        const params = documentLibraryParams({folderId:folderSelection.id,documentId:focusedDocumentId,query,filter,includeSubfolders});
         params.set("limit","25");
         if (cursor) params.set("cursor", cursor);
         fetch(`/api/documents?${params}`, {
@@ -489,7 +490,7 @@ export function DocumentControlDashboard({
     };
   }, [
     live?.capabilities.canReadDocuments,
-    documentScopeKey,folderSelection.id,focusedDocumentId,
+    documentScopeKey,folderSelection.id,includeSubfolders,focusedDocumentId,
     query,
     filter,
     cursor,
@@ -497,8 +498,11 @@ export function DocumentControlDashboard({
   ]);
   const selectDocumentFolder=useCallback((folder:FolderSelection)=>{
     setFolderSelection(folder);
-    if(folderSelection.id!==folder.id){setCursor(null);setCursorHistory([]);setNextCursor(null);}
+    if(folderSelection.id!==folder.id){setIncludeSubfolders(false);setCursor(null);setCursorHistory([]);setNextCursor(null);}
   },[folderSelection.id]);
+  const changeFolderScope=useCallback((value:boolean)=>{
+    setIncludeSubfolders(value);setCursor(null);setCursorHistory([]);setNextCursor(null);
+  },[]);
   const foldersChanged=useCallback(()=>{
     setDocumentReload(n=>n+1);setCursor(null);setCursorHistory([]);setNextCursor(null);
   },[]);
@@ -584,7 +588,7 @@ export function DocumentControlDashboard({
     }
     setDetail(null);setDetailError("");setApprovalOpen(false);setRevisionOpen(false);setReviewAssignmentNotice("");
     returnFromNotificationDetail.current=false;
-    setAttachmentDraft(null);setFocusedDocumentId("");selectDocumentFolder(folder);resetDocumentQuery("","ALL");
+    setAttachmentDraft(null);setFocusedDocumentId("");selectDocumentFolder(folder);setIncludeSubfolders(false);resetDocumentQuery("","ALL");
     setDocumentSection("library");setView("Documents");setDocumentSearchJump(value=>value+1);
   }
   function openFilesForDraft() {
@@ -1301,19 +1305,20 @@ export function DocumentControlDashboard({
             </>}
             <div className={"document-library-layout"+(live?.capabilities.canReadDocuments?" has-folder-navigation":"")} hidden={documentSection==="files"&&Boolean(live?.capabilities.canReadDocuments)}>
               {live?.capabilities.canReadDocuments&&<DocumentFolderNavigation key={live.organizationId} organizationId={live.organizationId} selection={folderSelection}
-                canManage={live.capabilities.canCreateDocuments} revision={documentReload} onSelect={selectDocumentFolder} onChanged={foldersChanged}/>}
+                canManage={live.capabilities.canCreateDocuments} revision={documentReload} onSelect={selectDocumentFolder} onChanged={foldersChanged}
+                includeSubfolders={includeSubfolders} onIncludeSubfolders={changeFolderScope}/>}
             <section className="panel documents-panel" id="controlled-document-library">
               <div className="panel-header">
                 <div>
                   <h2>{folderSelection.id?folderSelection.label:"Controlled documents"}</h2>
                   <p>
                     {live
-                      ? folderSelection.id?"Current and in-process revisions in this folder":"Tenant-scoped current and in-process versions"
+                      ? folderSelection.id?(includeSubfolders?"Matching revisions in this folder and its subfolders":"Matching revisions in this folder"):"Matching tenant-scoped controlled revisions"
                       : "Demonstration current and in-process versions"}
                   </p>
                 </div>
               </div>
-              {live?.capabilities.canExportDocumentRegister&&<DocumentRegisterDownload key={documentScopeKey} params={documentLibraryParams({folderId:folderSelection.id,documentId:focusedDocumentId,query,filter}).toString()} disabled={documentsPending||!!scopedError}/>}
+              {live?.capabilities.canExportDocumentRegister&&<DocumentRegisterDownload key={documentScopeKey} params={documentLibraryParams({folderId:folderSelection.id,documentId:focusedDocumentId,query,filter,includeSubfolders}).toString()} disabled={documentsPending||!!scopedError}/>}
               {live?.capabilities.canReadDocuments&&focusedDocumentId&&<div className="notice" role="status"><strong>Linked document</strong><p>Showing revisions of the exact document from your report. Clear the linked document to browse the full library.</p><button type="button" className="secondary-button" onClick={()=>{setFocusedDocumentId("");resetDocumentQuery("","ALL");documentSearch.current?.focus();}}>Clear linked document</button></div>}
               {(!live || live.capabilities.canReadDocuments) && <div className="toolbar document-library-toolbar">
                 <div className="table-search">
@@ -1337,7 +1342,9 @@ export function DocumentControlDashboard({
                   }
                   aria-label="Filter by status"
                 >
-                  <option value="ALL">All documents</option>
+                  <option value="ALL">All revisions</option>
+                  {live&&<option value="CURRENT">Current and in-process</option>}
+                  {live&&<option value="REVIEW_DUE">Review date passed</option>}
                   <option value="EFFECTIVE">Effective</option>
                   <option value="IN_REVIEW">In review</option>
                   <option value="APPROVED">Approved</option>
@@ -1352,6 +1359,7 @@ export function DocumentControlDashboard({
                   }}>Clear search and filters</button>
                 )}
               </div>}
+              {live&&filter==="REVIEW_DUE"&&<p className="folder-count-note">Effective revisions with a recorded review date before now. Use Review queue for assignment and completion status.</p>}
               {scopedError && (
                 <div className="permission-state">
                   <Icon name="shield" />
@@ -1420,7 +1428,7 @@ export function DocumentControlDashboard({
                       <div className="empty-state">
                         <Icon name="file" />
                         <strong>No documents found</strong>
-                        <span>{focusedDocumentId?"No revisions of the linked document are available within these filters.":folderSelection.id?"This folder has no matching revisions. Try a different folder or filter.":"Adjust the search or status filter."}</span>
+                        <span>{focusedDocumentId?"No revisions of the linked document are available within these filters.":folderSelection.id?(includeSubfolders?"This folder and its subfolders have no matching revisions. Try a different folder or filter.":"This folder has no matching revisions. Try a different folder or filter."):"Adjust the search or status filter."}</span>
                       </div>
                     )}
                   </div>

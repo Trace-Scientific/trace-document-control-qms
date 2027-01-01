@@ -137,6 +137,10 @@ nav.document-library-tabs svg {width:16px;height:16px;}
 .folder-nav-item .folder-count {margin-inline-start:auto;flex:none;color:var(--muted);font-variant-numeric:tabular-nums;font-size:12px;}
 .folder-nav-item:hover,.folder-nav-item[aria-pressed="true"] {background:var(--surface-accent);color:var(--blue);}
 .folder-nav-item[aria-pressed="true"] {border-color:#cbd9e7;box-shadow:inset 3px 0 var(--brand-orange);font-weight:650;}
+.folder-scope-selector {display:grid;gap:6px;margin-top:12px;padding:10px;border:1px solid var(--line);border-radius:10px;background:var(--surface-accent);}
+.folder-scope-selector label {display:flex;align-items:center;gap:8px;font-size:13px;font-weight:650;color:var(--ink);cursor:pointer;}
+.folder-scope-selector input[type="checkbox"] {width:17px;height:17px;flex:none;accent-color:var(--brand-orange-ink);}
+.folder-scope-selector p {margin:0;color:var(--muted);font-size:12px;font-weight:550;line-height:1.45;}
 .folder-feedback {padding:9px 6px;color:var(--muted);font-size:12px;overflow-wrap:anywhere;}
 .folder-actions {display:grid;gap:8px;margin-top:12px;padding-top:12px;border-top:1px solid var(--line);}
 .folder-actions > button {display:flex;align-items:center;gap:8px;min-height:39px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;

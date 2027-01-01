@@ -1,7 +1,7 @@
 "use client";
 
 import {useEffect,useMemo,useRef,useState} from "react";
-import {allDocuments,unfiledDocuments,orderedFolders,hasLaboratoryFolderTemplate,type FolderSelection,type FolderTree} from "@/lib/folders/library-tree";
+import {allDocuments,unfiledDocuments,orderedFolders,folderSubtreeCount,hasLaboratoryFolderTemplate,type FolderSelection,type FolderTree} from "@/lib/folders/library-tree";
 import {DocumentFolderManager} from "./document-folder-manager";
 import {Icon} from "./icon";
 
@@ -19,7 +19,17 @@ export function FolderTreeList({tree,selection,onSelect}:{tree:FolderTree;select
   </div>;
 }
 
-export function DocumentFolderNavigation({organizationId,selection,canManage,revision,onSelect,onChanged}:{organizationId:string;selection:FolderSelection;canManage:boolean;revision:number;onSelect:(folder:FolderSelection)=>void;onChanged:()=>void}){
+export function FolderScopeSelector({tree,selection,includeSubfolders,onChange}:{tree:FolderTree;selection:FolderSelection;includeSubfolders:boolean;onChange:(value:boolean)=>void}){
+  const folder=tree.folders.find(folder=>folder.id===selection.id);
+  if(!folder)return null;
+  const total=folderSubtreeCount(tree.folders,folder.id),count=includeSubfolders?total:folder.documentCount;
+  return <div className="folder-scope-selector">
+    <label><input type="checkbox" checked={includeSubfolders} onChange={event=>onChange(event.target.checked)}/> Include subfolders</label>
+    <p aria-live="polite">{count} document {count===1?"identity":"identities"} in scope{includeSubfolders?" (including subfolders)":""}, before search and status filters.</p>
+  </div>;
+}
+
+export function DocumentFolderNavigation({organizationId,selection,canManage,revision,onSelect,onChanged,includeSubfolders=false,onIncludeSubfolders}:{organizationId:string;selection:FolderSelection;canManage:boolean;revision:number;onSelect:(folder:FolderSelection)=>void;onChanged:()=>void;includeSubfolders?:boolean;onIncludeSubfolders?:(value:boolean)=>void}){
   const [response,setResponse]=useState<{key:string;tree:FolderTree}|null>(null),[failure,setFailure]=useState<{key:string;error:string}|null>(null);
   const [refresh,setRefresh]=useState(0),[working,setWorking]=useState(false),[notice,setNotice]=useState("");
   const lock=useRef(false),key=organizationId+":"+revision+":"+refresh;
@@ -57,7 +67,8 @@ export function DocumentFolderNavigation({organizationId,selection,canManage,rev
     {error?<p role="alert" className="folder-feedback">{error}</p>:!tree?<p role="status" className="folder-feedback">Loading folders…</p>:<>
       <FolderTreeList tree={tree} selection={selection} onSelect={onSelect}/>
       {!tree.folders.length&&<p className="folder-feedback">{canManage?"No folders yet. Set up a laboratory structure or create custom folders.":"No folders yet. Ask your document administrator to create them."}</p>}
-      <p className="folder-count-note">Counts are for documents in each folder, not revisions or subfolder totals.</p>
+      <p className="folder-count-note">Folder badges count documents directly filed in each folder, not revisions or subfolder totals.</p>
+      {onIncludeSubfolders&&<FolderScopeSelector tree={tree} selection={selection} includeSubfolders={includeSubfolders} onChange={onIncludeSubfolders}/>}
     </>}
     {canManage&&<div className="folder-actions">
       <DocumentFolderManager onChanged={onChanged} initialFolderId={selection.id}/>

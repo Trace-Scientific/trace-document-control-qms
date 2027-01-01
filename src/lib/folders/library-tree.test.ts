@@ -1,5 +1,5 @@
 import {describe,expect,it} from "vitest";
-import {hasLaboratoryFolderTemplate,laboratoryFolderTemplate,orderedFolders,type FolderNode} from "./library-tree";
+import {folderSubtreeCount,folderSubtreeIds,hasLaboratoryFolderTemplate,laboratoryFolderTemplate,orderedFolders,type FolderNode} from "./library-tree";
 const node=(id:string,name:string,parentFolderId:string|null=null,documentCount=0):FolderNode=>({id,name,parentFolderId,documentCount});
 describe("library folder hierarchy",()=>{
   it("keeps roots and nested sibling order stable, with direct identity counts and full paths",()=>{
@@ -19,4 +19,13 @@ describe("library folder hierarchy",()=>{
     expect(hasLaboratoryFolderTemplate(folders.filter(f=>f.id!=="Analytical"))).toBe(false);
     expect(hasLaboratoryFolderTemplate(folders.map(f=>f.id==="Analytical"?{...f,parentFolderId:null}:f))).toBe(false);
   });
+});
+
+it("counts direct and nested identities once, even with corrupt cycles",()=>{
+  const folders=[node("root","Technical",null,1),node("child","Analytical","root",2),node("grand","PCR","child",3),node("other","Admin",null,10)];
+  expect([...folderSubtreeIds(folders,"root")].sort()).toEqual(["child","grand","root"]);
+  expect(folderSubtreeCount(folders,"root")).toBe(6);
+  expect(folderSubtreeCount(folders,"child")).toBe(5);
+  expect(folderSubtreeCount(folders,"missing")).toBe(0);
+  expect(folderSubtreeCount([node("a","A","b",1),node("b","B","a",2)],"a")).toBe(3);
 });

@@ -1,3 +1,4 @@
+import { type DocumentLibraryScope,validFolderScope } from "./library-scope";
 import {
   requireAuthorization,
   type AuthorizationContext,
@@ -59,8 +60,9 @@ export interface DocumentQueryStore {
   list(input: {
     organizationId: string;
     query?: string;
-    status?: ListedStatus;
+    status?: DocumentLibraryScope["status"];
     folderId?: string;
+    includeSubfolders?: "true";
     documentId?: string;
     attachment?: "unbound";
     limit: number;
@@ -86,8 +88,9 @@ export class DocumentQueryService {
     input: {
       organizationId: string;
       query?: string;
-      status?: ListedStatus;
+      status?: DocumentLibraryScope["status"];
       folderId?: string;
+      includeSubfolders?: "true";
       documentId?: string;
       attachment?: "unbound";
       limit?: number;
@@ -98,6 +101,7 @@ export class DocumentQueryService {
       organizationId: input.organizationId,
       permission: "document.read",
     });
+    if(!validFolderScope(input))throw new DocumentCursorError();
     if(input.attachment==="unbound"){
       requireAuthorization(context,{organizationId:input.organizationId,permission:"document.create"});
       if(input.status!=="DRAFT")throw new DocumentCursorError();
@@ -109,6 +113,7 @@ export class DocumentQueryService {
       query: input.query?.trim() || undefined,
       status: input.status,
       folderId: input.folderId,
+      includeSubfolders: input.includeSubfolders,
       documentId: input.documentId,
       attachment: input.attachment,
       limit: limit + 1,

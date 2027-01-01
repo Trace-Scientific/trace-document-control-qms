@@ -1,7 +1,7 @@
 import React from "react";
 import {renderToStaticMarkup} from "react-dom/server";
 import {afterEach,beforeEach,describe,expect,it,vi} from "vitest";
-import {FolderTreeList,DocumentFolderNavigation} from "./document-folder-navigation";
+import {FolderScopeSelector,FolderTreeList,DocumentFolderNavigation} from "./document-folder-navigation";
 import {DocumentsContentTabs} from "./documents-content-tabs";
 import {allDocuments} from "@/lib/folders/library-tree";
 describe("document library folder navigation",()=>{
@@ -22,5 +22,18 @@ describe("document library folder navigation",()=>{
   it("preserves the original two document content sections in the compact navigation",()=>{
     const html=renderToStaticMarkup(<DocumentsContentTabs section="library" onSelect={vi.fn()}/>);
     expect(html).toContain('class="document-library-tabs"');expect(html).toContain("Library");expect(html).toContain("Files");expect(html).toContain('aria-current="page"');
+  });
+});
+
+describe("folder scope selector",()=>{
+  beforeEach(()=>vi.stubGlobal("React",React));afterEach(()=>vi.unstubAllGlobals());
+  const tree={totalDocuments:7,unfiledDocuments:1,folders:[{id:"technical",name:"Technical",parentFolderId:null,documentCount:1},{id:"analytical",name:"Analytical",parentFolderId:"technical",documentCount:2},{id:"pcr",name:"PCR",parentFolderId:"analytical",documentCount:3}]};
+  const selection={id:"technical",label:"Technical"};
+  it("distinguishes direct and subtree identity counts without changing folder badges",()=>{
+    const direct=renderToStaticMarkup(<FolderScopeSelector tree={tree} selection={selection} includeSubfolders={false} onChange={vi.fn()}/>);
+    expect(direct).toContain("1 document identity in scope");expect(direct).not.toContain("checked");
+    const recursive=renderToStaticMarkup(<FolderScopeSelector tree={tree} selection={selection} includeSubfolders onChange={vi.fn()}/>);
+    expect(recursive).toContain("6 document identities in scope");expect(recursive).toContain("checked");
+    expect(renderToStaticMarkup(<FolderScopeSelector tree={tree} selection={allDocuments} includeSubfolders={false} onChange={vi.fn()}/>)).toBe("");
   });
 });

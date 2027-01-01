@@ -1,7 +1,7 @@
 import {describe,expect,it,vi} from "vitest";
 import {createHash} from "node:crypto";
 import type {AuthorizationContext} from "../security/authorization";
-import {documentLibraryParams,documentLibraryScope} from "./library-scope";
+import {documentLibraryParams,documentLibraryScope,validFolderScope} from "./library-scope";
 import {documentRegisterLimit,DocumentRegisterError,exportDocumentRegister,renderDocumentRegister} from "./register-export";
 const {transaction,queryRaw,audit}=vi.hoisted(()=>({transaction:vi.fn(),queryRaw:vi.fn(),audit:vi.fn()}));
 vi.mock("../db",()=>({db:{$transaction:transaction}}));
@@ -53,5 +53,45 @@ describe("document register scope",()=>{
     queryRaw.mockReset().mockResolvedValueOnce([{observedAt:when}]).mockResolvedValueOnce(folders).mockResolvedValueOnce([row]);
     audit.mockReset().mockRejectedValue(new Error("Audit failed"));
     await expect(exportDocumentRegister(context,{organizationId:org,scope:{}})).rejects.toThrow("Audit failed");
+  });
+});
+
+describe("recursive folder and lifecycle register scope",()=>{
+  it("validates named-folder recursion and builds matching request filters",()=>{
+    const params=documentLibraryParams({query:"",filter:"CURRENT",folderId:parent,documentId:"",includeSubfolders:true});
+    expect(documentLibraryScope.strict().refine(validFolderScope).parse(Object.fromEntries(params))).toEqual({folderId:parent,includeSubfolders:"true",status:"CURRENT"});
+    for(const folderId of ["","unfiled"]){
+      expect(documentLibraryParams({query:"",filter:"ALL",folderId,documentId:"",includeSubfolders:true}).has("includeSubfolders")).toBe(false);
+      expect(documentLibraryScope.strict().refine(validFolderScope).safeParse({folderId:folderId||undefined,includeSubfolders:"true"}).success).toBe(false);
+    }
+  });
+  it("proves subtree membership, lifecycle scope and actual path for every exported row",()=>{
+    const rootRow={...row,folderId:parent,id:"parent-revision"};
+    const csv=renderDocumentRegister([row,rootRow],folders,{folderId:parent,includeSubfolders:"true",status:"CURRENT"},when);
+    expect(csv).toContain('"Folder scope (including subfolders)","Technical"');
+    expect(csv).toContain('"Status","Current and in-process"');
+    expect(csv).toContain('"Technical / Analytical"');
+    expect(()=>renderDocumentRegister([row],folders,{folderId:parent},when)).toThrow("scope could not be verified");
+    expect(()=>renderDocumentRegister([rootRow],folders,{folderId:folder,includeSubfolders:"true"},when)).toThrow("scope could not be verified");
+    expect(()=>renderDocumentRegister([{...row,status:"SUPERSEDED"}],folders,{status:"CURRENT"},when)).toThrow("scope could not be verified");
+    expect(()=>renderDocumentRegister([row],folders,{folderId:"unfiled"},when)).toThrow("scope could not be verified");
+    expect(()=>renderDocumentRegister([row],folders,{documentId:org},when)).toThrow("scope could not be verified");
+  });
+  it("restricts review-date filter to elapsed dates of effective revisions",()=>{
+    const due={...row,reviewDueAt:new Date(when.getTime()-1)};
+    expect(renderDocumentRegister([due],folders,{status:"REVIEW_DUE"},when)).toContain("Review date passed (effective revisions)");
+    for(const invalid of [row,{...due,status:"DRAFT" as const},{...due,reviewDueAt:when},{...due,reviewDueAt:new Date(when.getTime()+1)}])
+      expect(()=>renderDocumentRegister([invalid],folders,{status:"REVIEW_DUE"},when)).toThrow("scope could not be verified");
+  });
+  it("executes tenant-scoped recursive SQL and audits the exact inclusion mode",async()=>{
+    queryRaw.mockReset().mockResolvedValueOnce([{observedAt:when}]).mockResolvedValueOnce(folders).mockResolvedValueOnce([row]);
+    audit.mockReset().mockResolvedValue({});
+    const result=await exportDocumentRegister(context,{organizationId:org,scope:{folderId:parent,includeSubfolders:"true",status:"CURRENT"}});
+    const sql=queryRaw.mock.calls[2][0];
+    expect(sql.sql).toContain("WITH RECURSIVE folder_scope");
+    expect(sql.sql).toContain('child."organizationId"');
+    expect(sql.sql).toContain("IN (SELECT id FROM folder_scope)");
+    expect(sql.values).toEqual([org,parent,org,org,"DRAFT","IN_REVIEW","APPROVED","EFFECTIVE",documentRegisterLimit+1]);
+    expect(audit).toHaveBeenCalledWith({data:expect.objectContaining({newHash:result.sha256,metadata:expect.objectContaining({folderId:parent,includeSubfolders:true,status:"CURRENT",rowCount:1})})});
   });
 });

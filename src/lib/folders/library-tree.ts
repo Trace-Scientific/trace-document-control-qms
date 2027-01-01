@@ -47,3 +47,26 @@ export function hasLaboratoryFolderTemplate(folders:readonly FolderNode[]){
     return parent&&node.children.every(name=>find(name,parent.id));
   });
 }
+
+/** Exactly one tenant's selected root plus descendants; cycles cannot inflate counts. */
+export function folderSubtreeIds(folders:readonly Pick<FolderNode,"id"|"parentFolderId">[],rootId:string){
+  if(!folders.some(folder=>folder.id===rootId))return new Set<string>();
+  const children=new Map<string,string[]>();
+  for(const folder of folders){
+    if(!folder.parentFolderId)continue;
+    const list=children.get(folder.parentFolderId)??[];
+    list.push(folder.id);children.set(folder.parentFolderId,list);
+  }
+  const visited=new Set<string>(),pending=[rootId];
+  while(pending.length){
+    const id=pending.pop()!;
+    if(visited.has(id))continue;
+    visited.add(id);
+    for(const child of children.get(id)??[])pending.push(child);
+  }
+  return visited;
+}
+export function folderSubtreeCount(folders:readonly FolderNode[],rootId:string) {
+  const ids=folderSubtreeIds(folders,rootId);
+  return folders.reduce((count,folder)=>count+(ids.has(folder.id)?folder.documentCount:0),0);
+}
