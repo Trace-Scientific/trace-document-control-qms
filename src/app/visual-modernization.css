@@ -257,3 +257,17 @@ nav.document-library-tabs svg {width:16px;height:16px;}
 .document-filing-panel .folder-inline-form {display:grid;gap:12px;padding:14px;border:1px solid var(--line);border-radius:var(--control-radius);background:var(--surface);}
 .document-filing-panel .folder-inline-form ul {margin:0;padding-left:24px;max-height:180px;overflow:auto;overflow-wrap:anywhere;font-size:13px;}
 .document-filing-panel .folder-inline-form > label {width:100%;}
+
+/* Batch 76: keep folder and attachment selection readable in their existing journeys. */
+.draft-folder-field {display:grid;gap:6px;min-width:0;}
+.draft-folder-field p {font-size:13px;font-weight:var(--support-weight);color:var(--muted);margin:0;}
+.attachment-draft-picker {display:grid;gap:12px;padding:18px;margin:16px;border:1px solid var(--line);border-radius:var(--panel-radius);background:var(--surface-subtle);}
+.attachment-draft-picker h3 {margin:0;color:var(--heading);font-size:17px;}
+.attachment-draft-picker p {margin:0;font-size:13px;color:var(--ink);}
+.attachment-draft-picker .admin-form {display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px;}
+.attachment-draft-picker .admin-form label {flex:1 1 230px;}
+.attachment-draft-picker fieldset {display:grid;gap:6px;min-width:0;border:1px solid var(--line);border-radius:var(--control-radius);padding:10px;}
+.attachment-draft-picker fieldset label {display:flex;align-items:center;gap:10px;padding:10px;border-radius:var(--control-radius);background:var(--surface);font-size:13px;cursor:pointer;}
+.attachment-draft-picker fieldset label:has(input:checked) {outline:2px solid var(--blue);}
+.attachment-draft-picker fieldset label span span {display:block;margin-top:3px;color:var(--muted);overflow-wrap:anywhere;}
+.attachment-draft-picker input[type="radio"] {width:18px;height:18px;flex:0 0 auto;accent-color:var(--blue);}

@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { ClientBillingRequestsPanel } from "./client-billing-requests";
 import { ContractHistoryRecord,type SerializedClientContract } from "./client-contract-history";
 import { ClientContractSchedule } from "./client-contract-schedule";
-import { ClientPaymentPanel } from "./client-billing-details";
+import { ClientPaymentPanel,ClientSeatAmendmentHistory } from "./client-billing-details";
 import type { ClientInvoiceHistoryRow } from "@/lib/billing/client-history";
 import { billingInvoiceLink, billingSupportHistoryLink, billingSupportLink, date, invoicePaymentReference, invoiceStatuses, money } from "./client-billing-format";
 
@@ -14,7 +14,7 @@ type InvoiceDetail = {
       : ClientInvoiceHistoryRow[Key];
 } & {contract:SerializedClientContract|null};
 
-export function InvoiceLinkedContract({contract}:{contract:SerializedClientContract|null}){
+export function InvoiceLinkedContract({contract,currentInvoiceId}:{contract:SerializedClientContract|null;currentInvoiceId?:string}){
   const [scheduleOpened,setScheduleOpened]=useState(false);
   if(!contract)return null;
   const target={id:contract.id,label:contract.planName+" · v"+contract.planVersion+" · starts "+contract.startsAt.slice(0,10)};
@@ -24,8 +24,9 @@ export function InvoiceLinkedContract({contract}:{contract:SerializedClientContr
     <ContractHistoryRecord record={contract}/>
     <details className="workspace-disclosure" onToggle={event=>setScheduleOpened(event.currentTarget.open)}>
       <summary>Review this contract’s billing schedule</summary>
-      {scheduleOpened&&<div className="workspace-disclosure-content"><ClientContractSchedule key={contract.id} contract={target}/></div>}
+      {scheduleOpened&&<div className="workspace-disclosure-content"><ClientContractSchedule key={contract.id} contract={target} currentInvoiceId={currentInvoiceId}/></div>}
     </details>
+    <ClientSeatAmendmentHistory key={"amendments:"+contract.id} contract={target} total={0} pending={0} initiallyExpanded={false}/>
   </section>;
 }
 
@@ -125,7 +126,7 @@ export function ClientInvoiceDetail({ invoiceId, invoiceNumber, returnLabel, onR
         <button type="button" onClick={() => onViewActivity("PAYMENTS", invoice.invoiceNumber)}>View payments</button>
         <button type="button" onClick={() => onViewActivity("CREDITS", invoice.invoiceNumber)}>View credits</button>
       </nav>}
-      {invoice.contract&&<InvoiceLinkedContract key={invoice.contract.id} contract={invoice.contract}/>}
+      {invoice.contract&&<InvoiceLinkedContract key={invoice.contract.id} contract={invoice.contract} currentInvoiceId={invoice.id}/>}
       {payment && canReviewPayments && <details className="workspace-disclosure" onToggle={event => {
         if (event.currentTarget.open) setPaymentOptionsOpened(true);
       }}>

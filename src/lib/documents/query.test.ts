@@ -7,3 +7,14 @@ function fixture(){const calls:unknown[]=[];const store:DocumentQueryStore={asyn
 describe("document query",()=>{it("enforces tenant authorization and returns an opaque next cursor",async()=>{const f=fixture(),service=new DocumentQueryService(f.store);const result=await service.list(reader,{organizationId:"org-1",limit:2,query:" SOP "});expect(result.items).toHaveLength(2);expect(result.nextCursor).toBeTruthy();expect(f.calls[0]).toMatchObject({organizationId:"org-1",query:"SOP",limit:3});await expect(service.list(reader,{organizationId:"org-2"})).rejects.toThrow("Access denied");});it("rejects malformed cursors before querying",async()=>{await expect(new DocumentQueryService(fixture().store).list(reader,{organizationId:"org-1",cursor:"not-a-cursor"})).rejects.toBeInstanceOf(DocumentCursorError);});it("loads tenant-scoped detail and version history",async()=>{const result=await new DocumentQueryService(fixture().store).detail(reader,{organizationId:"org-1",versionId:"10000000-0000-4000-8000-000000000001"});expect(result.selected.contentText).toBe("Controlled content");expect(result.versions).toHaveLength(1);await expect(new DocumentQueryService(fixture().store).detail(reader,{organizationId:"org-1",versionId:"20000000-0000-4000-8000-000000000001"})).rejects.toThrow("Access denied");});});
 
 it("passes exact document identity and folder intersection through tenant authorization",async()=>{const f=fixture(),service=new DocumentQueryService(f.store);const documentId="10000000-0000-4000-8000-000000000001";await service.list(reader,{organizationId:"org-1",documentId,folderId:"unfiled"});expect(f.calls[0]).toMatchObject({organizationId:"org-1",documentId,folderId:"unfiled"});await expect(service.list({...reader,grants:[]},{organizationId:"org-1",documentId})).rejects.toThrow("Access denied");expect(f.calls).toHaveLength(1);});
+
+it("requires read and create for unbound draft candidates and forwards exact scope",async()=>{
+  const f=fixture(),service=new DocumentQueryService(f.store);
+  await expect(service.list(reader,{organizationId:"org-1",status:"DRAFT",attachment:"unbound"})).rejects.toThrow("Access denied");
+  const manager:AuthorizationContext={...reader,grants:[...reader.grants,{permission:"document.create",scopeType:"ORGANIZATION",scopeId:null}]};
+  await expect(service.list(manager,{organizationId:"org-1",status:"EFFECTIVE",attachment:"unbound"})).rejects.toBeInstanceOf(DocumentCursorError);
+  await expect(service.list(manager,{organizationId:"other",status:"DRAFT",attachment:"unbound"})).rejects.toThrow("Access denied");
+  expect(f.calls).toHaveLength(0);
+  await service.list(manager,{organizationId:"org-1",status:"DRAFT",attachment:"unbound",query:" 100%_ ",limit:25,folderId:"unfiled"});
+  expect(f.calls[0]).toMatchObject({organizationId:"org-1",status:"DRAFT",attachment:"unbound",query:"100%_",limit:26,folderId:"unfiled"});
+});

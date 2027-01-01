@@ -15,6 +15,7 @@ import {
 } from "@/lib/documents/service";
 import { DocumentLifecycleError } from "@/lib/documents/lifecycle";
 import { createHash } from "node:crypto";
+import {isSameOriginBrowserMutation} from "@/lib/security/browser-mutation-origin";
 
 const uuid = z.string().uuid();
 const createDraft = z.object({
@@ -26,7 +27,8 @@ const createDraft = z.object({
   revisionLabel: z.string().trim().min(1).max(50),
   contentText: z.string().trim().min(1).max(1_000_000),
   changeSummary: z.string().trim().min(1).max(4000),
-});
+  folderId: uuid.nullable().optional(),
+}).strict();
 const transition = z.object({
   operation: z.literal("TRANSITION"),
   versionId: uuid,
@@ -71,6 +73,8 @@ export async function POST(request: NextRequest) {
   try {
     const context = await authenticateRequest(request);
     const command = commandSchema.parse(await request.json());
+    if(command.operation==="CREATE_DRAFT"&&command.folderId&&!isSameOriginBrowserMutation(request))
+      return NextResponse.json({error:"Invalid request origin"},{status:403});
     const result =
       command.operation === "CREATE_DRAFT"
         ? await service.createDraft(context, {

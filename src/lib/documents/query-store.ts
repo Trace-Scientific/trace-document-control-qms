@@ -1,101 +1,31 @@
 import { Prisma } from "@prisma/client";
 import { db } from "../db";
-import type { DocumentQueryStore } from "./query";
+import type { DocumentQueryStore,ListedDocumentVersion } from "./query";
 export class PrismaDocumentQueryStore implements DocumentQueryStore {
   async list(input: Parameters<DocumentQueryStore["list"]>[0]) {
-    const folderDocumentIds = input.folderId==="unfiled"
-      ? await db.$queryRaw<Array<{documentId:string}>>(Prisma.sql`SELECT d.id AS "documentId" FROM "Document" d
-        WHERE d."organizationId"=${input.organizationId}::uuid AND NOT EXISTS (SELECT 1 FROM "DocumentFolderPlacement" p
-          WHERE p."organizationId"=d."organizationId" AND p."documentId"=d.id)`)
-      : input.folderId
-      ? await db.$queryRaw<Array<{ documentId: string }>>(Prisma.sql`
-          SELECT "documentId" FROM "DocumentFolderPlacement"
-          WHERE "organizationId"=${input.organizationId}::uuid AND "folderId"=${input.folderId}::uuid`)
-      : null;
-    return db.documentVersion
-      .findMany({
-        where: {
-          organizationId: input.organizationId,
-          status: input.status,
-          documentId: folderDocumentIds ? { in: folderDocumentIds.map((row) => row.documentId) } : undefined,
-          AND: [
-            input.documentId ? {documentId: input.documentId} : {},
-            input.cursor
-              ? {
-                  OR: [
-                    { createdAt: { lt: input.cursor.createdAt } },
-                    {
-                      createdAt: input.cursor.createdAt,
-                      id: { lt: input.cursor.id },
-                    },
-                  ],
-                }
-              : {},
-            input.query
-              ? {
-                  OR: [
-                    {
-                      document: {
-                        documentNumber: {
-                          contains: input.query,
-                          mode: "insensitive",
-                        },
-                      },
-                    },
-                    {
-                      document: {
-                        title: { contains: input.query, mode: "insensitive" },
-                      },
-                    },
-                    {
-                      document: {
-                        documentType: {
-                          name: { contains: input.query, mode: "insensitive" },
-                        },
-                      },
-                    },
-                  ],
-                }
-              : {},
-          ],
-        },
-        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-        take: input.limit,
-        select: {
-          id: true,
-          documentId: true,
-          versionNumber: true,
-          revisionLabel: true,
-          status: true,
-          effectiveAt: true,
-          reviewDueAt: true,
-          createdAt: true,
-          document: {
-            select: {
-              documentNumber: true,
-              title: true,
-              documentType: { select: { name: true } },
-            },
-          },
-          author: { select: { firstName: true, lastName: true } },
-        },
-      })
-      .then((rows) =>
-        rows.map((row) => ({
-          id: row.id,
-          documentId: row.documentId,
-          documentNumber: row.document.documentNumber,
-          title: row.document.title,
-          type: row.document.documentType.name,
-          versionNumber: row.versionNumber,
-          revisionLabel: row.revisionLabel,
-          status: row.status,
-          owner: `${row.author.firstName} ${row.author.lastName}`,
-          effectiveAt: row.effectiveAt,
-          reviewDueAt: row.reviewDueAt,
-          createdAt: row.createdAt,
-        })),
-      );
+    // Use relational predicates in the bounded database query rather than
+    // materializing every document identity in a folder before paging.
+    return db.$queryRaw<ListedDocumentVersion[]>(Prisma.sql`
+      SELECT v.id,v."documentId",d."documentNumber",d.title,t.name AS type,
+        v."versionNumber",v."revisionLabel",v.status::text AS status,
+        u."firstName"||' '||u."lastName" AS owner,v."effectiveAt",v."reviewDueAt",v."createdAt"
+        ${input.attachment==="unbound"?Prisma.sql`,v."lockVersion"`:Prisma.empty}
+      FROM "DocumentVersion" v
+      JOIN "Document" d ON d."organizationId"=v."organizationId" AND d.id=v."documentId"
+      JOIN "DocumentType" t ON t."organizationId"=d."organizationId" AND t.id=d."documentTypeId"
+      JOIN "User" u ON u."organizationId"=v."organizationId" AND u.id=v."authoredByUserId"
+      WHERE v."organizationId"=${input.organizationId}::uuid
+        ${input.status?Prisma.sql`AND v.status=${input.status}::"DocumentVersionStatus"`:Prisma.empty}
+        ${input.documentId?Prisma.sql`AND v."documentId"=${input.documentId}::uuid`:Prisma.empty}
+        ${input.attachment==="unbound"?Prisma.sql`AND v."fileId" IS NULL AND v.status='DRAFT'`:Prisma.empty}
+        ${input.folderId==="unfiled"?Prisma.sql`AND NOT EXISTS(SELECT 1 FROM "DocumentFolderPlacement" p WHERE
+          p."organizationId"=v."organizationId" AND p."documentId"=v."documentId")`
+          :input.folderId?Prisma.sql`AND EXISTS(SELECT 1 FROM "DocumentFolderPlacement" p WHERE
+          p."organizationId"=v."organizationId" AND p."documentId"=v."documentId" AND p."folderId"=${input.folderId}::uuid)`:Prisma.empty}
+        ${input.cursor?Prisma.sql`AND (v."createdAt",v.id)<(${input.cursor.createdAt},${input.cursor.id}::uuid)`:Prisma.empty}
+        ${input.query?Prisma.sql`AND (strpos(lower(d."documentNumber"),lower(${input.query}))>0 OR
+          strpos(lower(d.title),lower(${input.query}))>0 OR strpos(lower(t.name),lower(${input.query}))>0)`:Prisma.empty}
+      ORDER BY v."createdAt" DESC,v.id DESC LIMIT ${input.limit}`);
   }
   async listTypes(organizationId: string) {
     return db.documentType.findMany({

@@ -16,8 +16,9 @@ import {
 import { diffLines } from "@/lib/documents/diff";
 import { AccessAdministration } from "./access-administration";
 import { ControlledFiles } from "./controlled-files";
+import {DraftFolderField} from "./draft-folder-field";
 import {DocumentFolderNavigation} from "./document-folder-navigation";
-import {allDocuments,type FolderSelection} from "@/lib/folders/library-tree";
+import {allDocuments,unfiledDocuments,type FolderSelection} from "@/lib/folders/library-tree";
 import { DocumentsContentTabs, type DocumentContentSection } from "./documents-content-tabs";
 import { AcknowledgmentDistribution } from "./acknowledgment-distribution";
 import { AcknowledgmentOversight } from "./acknowledgment-oversight";
@@ -339,6 +340,7 @@ export function DocumentControlDashboard({
   const [notificationDetailJump, setNotificationDetailJump] = useState(0);
   const [uploadFocusRequest, setUploadFocusRequest] = useState(0);
   const [draftError, setDraftError] = useState("");
+  const [draftFolder,setDraftFolder]=useState<FolderSelection>(unfiledDocuments),[draftFolderReady,setDraftFolderReady]=useState(true);
   const [draftNeedsRefresh, setDraftNeedsRefresh] = useState(false);
   const [attachmentDraft, setAttachmentDraft] = useState<Pick<DetailVersion, "id" | "documentNumber" | "title" | "revisionLabel"> | null>(null);
   const uploadInput = useRef<HTMLInputElement>(null);
@@ -827,7 +829,7 @@ export function DocumentControlDashboard({
 
   async function createDraft(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!live?.capabilities.canCreateDocuments || submitting || savingDraft.current || draftNeedsRefresh) return;
+    if (!live?.capabilities.canCreateDocuments || submitting || savingDraft.current || draftNeedsRefresh||!draftFolderReady) return;
     const form = new FormData(event.currentTarget);
     const documentNumber = String(form.get("number"));
     setDraftError("");
@@ -848,6 +850,7 @@ export function DocumentControlDashboard({
           revisionLabel: "0.1",
           contentText: String(form.get("content")),
           changeSummary: String(form.get("summary")),
+          folderId:live.capabilities.canReadDocuments&&draftFolder.id!=="unfiled"?draftFolder.id||null:null,
         }),
       });
       const body = await response.json().catch(() => null);
@@ -863,7 +866,7 @@ export function DocumentControlDashboard({
       window.dispatchEvent(new CustomEvent("trace-qms:open-controlled-submission", {
         detail: { documentNumber, versionId: body.data.id },
       }));
-      selectDocumentFolder(allDocuments);resetDocumentQuery("", "ALL");
+      selectDocumentFolder(draftFolder.id&&draftFolder.id!=="unfiled"?draftFolder:allDocuments);setFocusedDocumentId("");resetDocumentQuery("", "ALL");
       setDocumentReload(value => value + 1);
       setNotice(`${documentNumber} was saved as draft v0.1. Choose reviewers and a final approver when you’re ready to submit it.`);
     } catch {
@@ -1229,6 +1232,8 @@ export function DocumentControlDashboard({
                     if (addDocumentMenu.current) addDocumentMenu.current.open = false;
                     setDraftError("");
                     setDraftNeedsRefresh(false);
+                    const selected=live.capabilities.canReadDocuments&&folderSelection.id?folderSelection:unfiledDocuments;
+                    setDraftFolder(selected);setDraftFolderReady(selected.id==="unfiled");
                     setDialog(true);
                   }}>Write a draft</button>
                   {live.capabilities.canReadDocuments && <button type="button" onClick={() => {
@@ -1280,7 +1285,7 @@ export function DocumentControlDashboard({
               }} />
               <ControlledFiles canCreate={live.capabilities.canCreateDocuments} hidden={documentSection !== "files"}
                 uploadInputRef={uploadInput} draftRevision={documentReload}
-                targetDraft={attachmentDraft} onReturnToDraft={returnToAttachmentDraft} />
+                targetDraft={attachmentDraft} onReturnToDraft={returnToAttachmentDraft} onAttachmentChanged={foldersChanged} />
             </>}
             <div className={"document-library-layout"+(live?.capabilities.canReadDocuments?" has-folder-navigation":"")} hidden={documentSection==="files"&&Boolean(live?.capabilities.canReadDocuments)}>
               {live?.capabilities.canReadDocuments&&<DocumentFolderNavigation key={live.organizationId} organizationId={live.organizationId} selection={folderSelection}
@@ -2007,6 +2012,8 @@ export function DocumentControlDashboard({
                     </select>
                   </label>
                 </div>
+                {live.capabilities.canReadDocuments&&<DraftFolderField organizationId={live.organizationId} selection={draftFolder}
+                  onSelection={selection=>{setDraftFolder(selection);setDraftFolderReady(true);}} onReady={setDraftFolderReady} disabled={submitting}/>}
                 <label>
                   Initial document content
                   <textarea name="content" required maxLength={1000000} />
@@ -2022,7 +2029,7 @@ export function DocumentControlDashboard({
                   <button
                     className="primary-button"
                     type="submit"
-                    disabled={submitting || draftNeedsRefresh || !documentTypes.length}
+                    disabled={submitting || draftNeedsRefresh || !documentTypes.length || !draftFolderReady}
                   >
                     {submitting ? "Creating…" : "Create draft"}
                   </button>

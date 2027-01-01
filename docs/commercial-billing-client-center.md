@@ -1456,3 +1456,56 @@ autopay, production QuickBooks sync, real notification or migration is added.
   sync, real delivery, deployment, merge or final release audit. Estimate
   remains 18.5/20 (92.5%) because this batch improves already-scored areas
   but does not close another partial functional area.
+
+
+### Batch 76 — Integrated draft filing, bounded attachment selection and invoice contract activity
+
+- Write a controlled draft directly into an optional verified folder, with the
+  current library folder preselected. Unfiled remains available. Creation
+  with a folder requires the existing document.create and organization
+  document.read grants and same-origin browser request; the document identity,
+  first draft revision, creation audit and initial placement audit commit
+  within one transaction. A missing/foreign folder or denial leaves no draft
+  or audit residue. Reuse the existing placement transaction helper; no
+  change to version approvals, distribution or signatures.
+- The document register now uses bounded database joins and exact relational
+  folder/unfiled predicates, rather than expanding every document identity
+  in a folder into an in-memory list. Search title, number and type literally
+  and case-insensitively; cursor ordering remains creation date + exact ID.
+  Explicit duplicate/unknown query inputs are rejected; current tenant
+  remains server-derived. No schema migration.
+- Replace each file row's first-25-drafts dropdown with a single focused,
+  searchable 25-revision cursor-paged picker for the chosen available file.
+  Require read plus create grants; candidate list includes only unbound draft
+  revisions and their observed lock. Clear selections on query/page/refresh
+  changes; verify the selected lock, current revision state and file again
+  before invoking the existing attachment command. Keep focused exact-draft
+  upload/binding and allow return to the attached draft. No scanner bypass,
+  new storage writes in tests or replacement of existing attachments.
+- From invoice detail, reuse the exact recorded contract's approved
+  amendment history on demand; retain the existing schedule export.
+  Schedule distinguishes the current invoice from other issued/voided
+  invoice links. Other invoices open in a new tab at the exact authorized
+  destination, preserving the original review. Validate contract identity,
+  requested page and pagination metadata before rendering; guard duplicate
+  schedule/amendment exports. Never substitute a different subscription or
+  use calculated schedule values as payment amounts.
+- Risk assessment: scope loss or stale candidate could attach a file or
+  place a document incorrectly; same-transaction placement, existing tenant
+  grants, expected lock, status and scan enforcement, scoped cursors,
+  explicit exact revision selection and append-only audit mitigate this.
+  Browser/keyboard acceptance including folder-picker failure and concurrent
+  edits remains open. Verify performance under realistic tenant volume; no
+  production-scale benchmark is claimed.
+- Local full regression: 2,663 passed / 207 guarded skips (452 passing,
+  17 skipped files), zero failures. 30 focused tests passed; typecheck,
+  changed-file lint, CSS parse and diff check passed. Added guarded
+  migrated PostgreSQL coverage for atomic initial folder placement/rollback,
+  foreign or unavailable folders, permission and origin denial, attachment
+  filter/lock, 30-draft pagination, wildcard literals and tenant isolation.
+  Batch 75 exact-head all nine GitHub workflows succeeded. Batch 76 remote
+  verification pending at staging; no live database accessed.
+- Navy & Orange and stronger typography retained. No live payments, actual
+  autopay, production QuickBooks synchronization, real delivery, deployment,
+  merge or final release audit. Overall planning estimate remains 18.5/20
+  (92.5%) rather than a production-ready claim.

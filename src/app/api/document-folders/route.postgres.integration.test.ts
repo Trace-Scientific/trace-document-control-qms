@@ -6,6 +6,8 @@ import type {AuthorizationContext} from "@/lib/security/authorization";
 import {AuthenticationRequiredError} from "@/lib/security/authenticated-request";
 import {GET as folders,POST as change} from "./route";
 import {GET as documents} from "../documents/route";
+import {POST as command} from "../documents/commands/route";
+import {PrismaDocumentFileAttachmentStore} from "@/lib/documents/file-attachment-store";
 
 const {authenticateRequest}=vi.hoisted(()=>({authenticateRequest:vi.fn()}));
 vi.mock("@/lib/security/authenticated-request",async original=>({...await original<typeof import("@/lib/security/authenticated-request")>(),authenticateRequest}));
@@ -117,6 +119,57 @@ describe.skipIf(!enabled)("document folder navigation and audited starter setup 
     expect((await bulk(null,rows)).status).toBe(403);
     authenticateRequest.mockResolvedValueOnce({...own.context,grants:own.context.grants.slice(1)});
     expect((await bulk(null,rows)).status).toBe(403);
+  },30000);
+  it("creates a filed draft and placement audit atomically, then pages only unbound drafts with exact tenant/folder scope",async()=>{
+    const own=await lab(),other=await lab();
+    authenticateRequest.mockResolvedValue(other.context);
+    const foreign=(await (await post({operation:"CREATE_FOLDER",parentFolderId:null,name:"Foreign"})).json()).data.id;
+    authenticateRequest.mockResolvedValue(own.context);
+    const local=(await (await post({operation:"CREATE_FOLDER",parentFolderId:null,name:"Analytical"})).json()).data.id;
+    const create=async(number:string,folderId:string|null,requestOrigin=origin,extra={})=>command(new NextRequest(origin+"/api/documents/commands",{
+      method:"POST",headers:{origin:requestOrigin,"content-type":"application/json"},body:JSON.stringify({operation:"CREATE_DRAFT",documentTypeId:own.first.documentTypeId,
+      documentNumber:number,title:"Synthetic 100%_ review",versionNumber:1,revisionLabel:"0.1",contentText:"Synthetic content",changeSummary:"Initial draft",folderId,...extra})}));
+    const counts=async()=>Promise.all([db.document.count({where:{organizationId:own.context.organizationId}}),
+      db.documentVersion.count({where:{organizationId:own.context.organizationId}}),db.auditEvent.count({where:{organizationId:own.context.organizationId}})]);
+    const before=await counts();
+    expect((await create("FORBIDDEN-1",foreign)).status).toBe(403);
+    expect((await create("FORBIDDEN-2",randomUUID())).status).toBe(403);
+    expect((await create("FORBIDDEN-3",local,"https://foreign.example.invalid")).status).toBe(403);
+    expect((await create("FORBIDDEN-4",local,origin,{organizationId:other.context.organizationId})).status).toBe(422);
+    authenticateRequest.mockResolvedValueOnce({...own.context,grants:own.context.grants.filter(g=>g.permission==="document.create")});
+    expect((await create("FORBIDDEN-5",local)).status).toBe(403);
+    expect(await counts()).toEqual(before);
+    const saved=await create("CREATED-1",local);expect(saved.status).toBe(200);
+    const draft=(await saved.json()).data;
+    expect(draft).toMatchObject({status:"DRAFT",revisionLabel:"0.1",lockVersion:0});
+    expect(await counts()).toEqual([before[0]+1,before[1]+1,before[2]+2]);
+    expect(await db.auditEvent.findFirst({where:{organizationId:own.context.organizationId,entityId:draft.documentId,action:"DOCUMENT_FOLDER_PLACEMENT_CHANGED"}}))
+      .toMatchObject({reason:"Initial folder selected during draft creation",actorUserId:own.context.userId,metadata:{priorFolderId:null,folderId:local,source:"DRAFT_CREATION",selectionSize:1}});
+    expect((await register("folderId="+local+"&attachment=unbound&status=DRAFT")).items).toMatchObject([{id:draft.id,lockVersion:0,status:"DRAFT"}]);
+    expect((await register("folderId=unfiled&documentId="+draft.documentId)).items).toEqual([]);
+    const file=await db.fileObject.create({data:{organizationId:own.context.organizationId,storageKey:"synthetic/"+randomUUID(),originalName:"synthetic.txt",
+      mimeType:"text/plain",status:"AVAILABLE",sizeBytes:8,sha256:"d".repeat(64),uploadedByUserId:own.context.userId}});
+    expect(await new PrismaDocumentFileAttachmentStore().attach({organizationId:own.context.organizationId,versionId:draft.id,
+      expectedLockVersion:0,fileId:file.id,actorUserId:own.context.userId,sha256:file.sha256,originalName:file.originalName,occurredAt:new Date()})).toBe(true);
+    expect((await register("folderId="+local+"&attachment=unbound&status=DRAFT")).items).toEqual([]);
+    expect((await register("folderId="+local+"&status=DRAFT")).items).toHaveLength(1);
+    const ids=Array.from({length:30},()=>randomUUID());
+    await db.document.createMany({data:ids.map((id,n)=>({id,organizationId:own.context.organizationId,documentTypeId:own.first.documentTypeId,
+      documentNumber:"PAGING-"+n,title:"Synthetic 100%_ review"}))});
+    await db.documentVersion.createMany({data:ids.map(documentId=>({organizationId:own.context.organizationId,documentId,
+      versionNumber:1,revisionLabel:"0.1",status:"DRAFT",authoredByUserId:own.context.userId,contentHash:"e".repeat(64),changeSummary:"Synthetic paging"}))});
+    const first=await register("status=DRAFT&attachment=unbound&query=100%25_&limit=25");
+    const second=await register("status=DRAFT&attachment=unbound&query=100%25_&limit=25&cursor="+encodeURIComponent(first.nextCursor));
+    expect(first.items).toHaveLength(25);expect(second.items).toHaveLength(5);expect(second.nextCursor).toBeNull();
+    expect(new Set([...first.items,...second.items].map(r=>r.documentId))).toEqual(new Set(ids));
+    expect((await register("query=100%25_&folderId=unfiled&status=DRAFT&attachment=unbound")).items).toHaveLength(25);
+    expect((await register("query=100%25x&status=DRAFT&attachment=unbound")).items).toEqual([]);
+    expect((await documents(new NextRequest(origin+"/api/documents?status=EFFECTIVE&attachment=unbound"))).status).toBe(422);
+    expect((await documents(new NextRequest(origin+"/api/documents?status=DRAFT&attachment=unbound&attachment=unbound"))).status).toBe(422);
+    authenticateRequest.mockResolvedValueOnce({...own.context,grants:own.context.grants.filter(g=>g.permission==="document.read")});
+    expect((await documents(new NextRequest(origin+"/api/documents?status=DRAFT&attachment=unbound"))).status).toBe(403);
+    authenticateRequest.mockResolvedValue(other.context);
+    expect((await register("status=DRAFT&attachment=unbound&documentId="+draft.documentId)).items).toEqual([]);
   },30000);
   it("rejects foreign origins, forbidden scope, malformed/duplicate selectors and caller-supplied tenant context",async()=>{
     const own=await lab();authenticateRequest.mockResolvedValue(own.context);

@@ -1,8 +1,9 @@
 "use client";
 
-import {useEffect,useState} from "react";
+import {useEffect,useRef,useState} from "react";
 import type {ClientSchedulePeriod,ClientScheduleResult} from "@/lib/billing/client-contract-schedule";
 import type {ContractHistoryTarget} from "./client-contract-history";
+import {billingInvoiceLink} from "./client-billing-format";
 import {downloadCommercialCsvFile} from "@/lib/platform/commercial-csv";
 
 type InvoiceOpener=(id:string,number:string,trigger:HTMLButtonElement,contract:ContractHistoryTarget)=>void;
@@ -11,7 +12,7 @@ const windows={ALL:"All period windows",CURRENT_FUTURE:"Current and future perio
 const invoiceStates={ALL:"All periods",WITH_HISTORY:"With issued invoice history",WITHOUT_HISTORY:"Without issued invoice history"};
 const terms={CURRENT:"Current window",FUTURE:"Future window",ENDED:"Ended window"};
 const date=(value:string)=>value.slice(0,10)+(value.slice(11,23)==="00:00:00.000"?"":" "+value.slice(11,19));
-export function ContractScheduleTable({rows,contract,onOpenInvoice}:{rows:ClientSchedulePeriod[];contract:ContractHistoryTarget;onOpenInvoice?:InvoiceOpener}){
+export function ContractScheduleTable({rows,contract,onOpenInvoice,currentInvoiceId}:{rows:ClientSchedulePeriod[];contract:ContractHistoryTarget;onOpenInvoice?:InvoiceOpener;currentInvoiceId?:string}){
   return <div className="table-wrap"><table aria-label="Recorded contract billing periods">
     <thead><tr><th scope="col">Period (UTC, end exclusive)</th><th scope="col">Scheduled date (UTC)</th><th scope="col">Calculated base amount</th><th scope="col">Issued invoice history</th></tr></thead>
     <tbody>{rows.map(row=><tr key={row.startsAt}>
@@ -19,17 +20,30 @@ export function ContractScheduleTable({rows,contract,onOpenInvoice}:{rows:Client
       <td><time dateTime={row.scheduledAt}>{date(row.scheduledAt)}</time></td>
       <td>{row.calculatedBaseAmountCents===null?"Requires review":new Intl.NumberFormat(undefined,{style:"currency",currency:row.currency}).format(row.calculatedBaseAmountCents/100)}</td>
       <td>{row.issuedInvoices.length?<ul>{row.issuedInvoices.map(invoice=><li key={invoice.id}>
-        {onOpenInvoice?<button type="button" className="link-button" onClick={event=>onOpenInvoice(invoice.id,invoice.invoiceNumber,event.currentTarget,contract)}>Invoice {invoice.invoiceNumber}</button>:<>Invoice {invoice.invoiceNumber}</>}
+        {invoice.id===currentInvoiceId?<span aria-current="true">Invoice {invoice.invoiceNumber} (current invoice)</span>
+          :onOpenInvoice?<button type="button" className="link-button" onClick={event=>onOpenInvoice(invoice.id,invoice.invoiceNumber,event.currentTarget,contract)}>Invoice {invoice.invoiceNumber}</button>
+          :currentInvoiceId?<a href={billingInvoiceLink(invoice.id)} target="_blank" rel="noopener">Invoice {invoice.invoiceNumber} (opens in a new tab)</a>:<>Invoice {invoice.invoiceNumber}</>}
         {" · "}{invoice.status==="VOIDED"?"Voided after issue":"Issued"}{invoice.coverage==="OVERLAPS"&&<div>Overlaps: {date(invoice.startsAt)} – {date(invoice.endsAt)} UTC</div>}
       </li>)}</ul>:<span>No issued invoice recorded</span>}</td>
     </tr>)}</tbody>
   </table></div>;
 }
 
-export function ClientContractSchedule({contract,onOpenInvoice}:{contract:ContractHistoryTarget;onOpenInvoice?:InvoiceOpener}){
+export function validateContractScheduleObservation(value:unknown,contractId:string,page:number):ClientScheduleResult{
+  const body=value as ClientScheduleResult|null;
+  if(!body||body.contract?.id!==contractId||body.page!==page||body.pageSize!==25||
+    !Array.isArray(body.rows)||body.rows.length>body.pageSize||!Number.isSafeInteger(body.total)||body.total<0||
+    !Number.isSafeInteger(body.periodCount)||body.periodCount<body.total||typeof body.hasMore!=="boolean"||
+    typeof body.observedAt!=="string"||!Number.isFinite(Date.parse(body.observedAt)))
+    throw Error("Contract schedule does not match the selected contract and page.");
+  return body;
+}
+
+export function ClientContractSchedule({contract,onOpenInvoice,currentInvoiceId}:{contract:ContractHistoryTarget;onOpenInvoice?:InvoiceOpener;currentInvoiceId?:string}){
   const [draft,setDraft]=useState(defaults),[applied,setApplied]=useState(defaults),[page,setPage]=useState(1),[revision,setRevision]=useState(0);
   const [result,setResult]=useState<{key:string;data:ClientScheduleResult}|null>(null),[failure,setFailure]=useState<{key:string;message:string}|null>(null);
   const [dateError,setDateError]=useState(""),[exporting,setExporting]=useState(false),[exportError,setExportError]=useState<{scope:string;message:string}|null>(null);
+  const exportLock=useRef(false);
   const scope=new URLSearchParams({window:applied.window,invoices:applied.invoices,...(applied.start?{start:applied.start}:{}),...(applied.end?{end:applied.end}:{})}).toString();
   const endpoint="/api/billing/subscription/contracts/"+encodeURIComponent(contract.id)+"/schedule";
   const key=endpoint+"?"+scope+"&page="+page+":"+revision,data=result?.key===key?result.data:null,error=failure?.key===key?failure.message:"";
@@ -37,23 +51,23 @@ export function ClientContractSchedule({contract,onOpenInvoice}:{contract:Contra
     const controller=new AbortController();
     void fetch(endpoint+"?"+scope+"&page="+page,{cache:"no-store",signal:controller.signal}).then(async response=>{
       if(!response.ok)throw Error(response.status===403?"Billing access denied.":response.status===404?"Contract unavailable.":"Unable to load contract billing schedule.");
-      const body=(await response.json()).data as ClientScheduleResult;
+      const body=validateContractScheduleObservation((await response.json()).data,contract.id,page);
       if(controller.signal.aborted)return;
       const last=Math.min(5,Math.max(1,Math.ceil(body.total/body.pageSize)));
       if(page>last){setPage(last);return;}
       setResult({key,data:body});setFailure(null);
     }).catch(problem=>{if(!controller.signal.aborted){setFailure({key,message:problem.message});setResult(null);}});
     return()=>controller.abort();
-  },[endpoint,scope,page,key]);
+  },[endpoint,scope,page,key,contract.id]);
   async function exportCsv(){
-    if(exporting||!data)return;setExporting(true);setExportError(null);
+    if(exportLock.current||!data)return;exportLock.current=true;setExporting(true);setExportError(null);
     try{
       const response=await fetch(endpoint+"?"+scope+"&format=csv",{cache:"no-store"});
       if(!response.ok){const body=await response.json().catch(()=>null);throw Error(body?.error??"Unable to export schedule.");}
       if(!response.headers.get("content-type")?.startsWith("text/csv"))throw Error("Schedule CSV unavailable.");
       downloadCommercialCsvFile("trace-qms-contract-billing-schedule.csv",await response.blob());
     }catch(problem){setExportError({scope,message:problem instanceof Error?problem.message:"Unable to export schedule."});}
-    finally{setExporting(false);}
+    finally{exportLock.current=false;setExporting(false);}
   }
   return <section aria-label="Contract billing schedule">
     <h4>Recorded billing schedule</h4>
@@ -82,7 +96,7 @@ export function ClientContractSchedule({contract,onOpenInvoice}:{contract:Contra
       {!data.complete&&<p role="status">Schedule is incomplete: {data.reason??"Terms require review"}.</p>}
       {data.contract.status!=="ACTIVE"&&<p>Recorded periods for a non-active contract do not indicate future billing.</p>}
       <p role="status">{data.total} matching periods out of {data.periodCount} calculated · Page {data.page} of {Math.max(1,Math.ceil(data.total/data.pageSize))}</p>
-      {data.rows.length?<ContractScheduleTable rows={data.rows} contract={contract} onOpenInvoice={onOpenInvoice}/>:<p>{data.periodCount?"No recorded periods match these filters.":"No calculable billing schedule is currently recorded."}</p>}
+      {data.rows.length?<ContractScheduleTable rows={data.rows} contract={contract} onOpenInvoice={onOpenInvoice} currentInvoiceId={currentInvoiceId}/>:<p>{data.periodCount?"No recorded periods match these filters.":"No calculable billing schedule is currently recorded."}</p>}
       <p>Only previously issued invoices are listed. An empty invoice reference does not establish whether a charge is due.</p>
       {data.periodCount>0&&<nav aria-label="Billing schedule pages"><button type="button" disabled={page===1} onClick={()=>setPage(page-1)}>Previous page</button>
         <button type="button" disabled={!data.hasMore||page>=5} onClick={()=>setPage(page+1)}>Next page</button></nav>}

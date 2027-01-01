@@ -208,9 +208,9 @@ export function ClientSubscriptionPanel({onOpenContractInvoices,onOpenInvoice}:{
   </section>;
 }
 
-function ClientSeatAmendmentHistory({total,pending,contract}:{total:number;pending:number;contract?:ContractHistoryTarget}) {
+export function ClientSeatAmendmentHistory({total,pending,contract,initiallyExpanded=Boolean(contract)}:{total:number;pending:number;contract?:ContractHistoryTarget;initiallyExpanded?:boolean}) {
   const initialStatus=contract?"ALL":pending>0?"PENDING":"ALL";
-  const [opened,setOpened] = useState(Boolean(contract));
+  const [opened,setOpened] = useState(initiallyExpanded);
   const [status,setStatus] = useState(initialStatus);
   const [start,setStart] = useState("");
   const [end,setEnd] = useState("");
@@ -243,17 +243,18 @@ function ClientSeatAmendmentPage({scope,page,onPage}:{scope:string;page:number;o
   const endpoint="/api/billing/subscription/amendments?"+scope;
   const {data,error,refresh}=useBillingData<{rows:Amendment[];total:number;summary:{total:number;pending:number;activated:number;cancelled:number};pageSize:number;hasMore:boolean;observedAt:string}>(endpoint+"&page="+page);
   const [exporting,setExporting]=useState(false),[exportError,setExportError]=useState("");
+  const exportLock=useRef(false);
   const last=data?Math.min(1000000,Math.max(1,Math.ceil(data.total/data.pageSize))):page;
   useEffect(()=>{if(page>last)onPage(last);},[page,last,onPage]);
   async function exportCsv(){
-    if(exporting||!data)return;setExporting(true);setExportError("");
+    if(exportLock.current||!data)return;exportLock.current=true;setExporting(true);setExportError("");
     try{
       const response=await fetch(endpoint+"&format=csv",{cache:"no-store"});
       if(!response.ok){const body=await response.json().catch(()=>null);throw Error(body?.error??"Unable to export approved amendments.");}
       if(!response.headers.get("content-type")?.startsWith("text/csv"))throw Error("Amendment CSV unavailable.");
       downloadCommercialCsvFile("trace-qms-approved-seat-amendments.csv",await response.blob());
     }catch(problem){setExportError(problem instanceof Error?problem.message:"Unable to export approved amendments.");}
-    finally{setExporting(false);}
+    finally{exportLock.current=false;setExporting(false);}
   }
   if(!data||page>last)return error?<p role="alert">{error} <button type="button" onClick={refresh}>Retry</button></p>:<p role="status">Loading approved amendments…</p>;
   return <>

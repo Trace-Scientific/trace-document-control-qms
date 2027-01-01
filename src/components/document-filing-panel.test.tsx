@@ -20,7 +20,7 @@ describe("folder filing and linked invoice contract",()=>{
       includedFullUsers:10,includedLimitedUsers:2,includedSites:1,storageAllowanceGb:null,contractedModules:[]};
     const html=renderToStaticMarkup(<InvoiceLinkedContract contract={contract}/>);
     expect(html).toContain("Historical laboratory contract");expect(html).toContain("Cancelled");expect(html).toContain("last recorded terms");
-    expect(html).toContain("Review this contract");expect(html).not.toContain("Loading contract schedule");
+    expect(html).toContain("Review this contract");expect(html).toContain("Approved amendments for this contract");expect(html).not.toContain("Loading approved amendments");expect(html).not.toContain("Loading contract schedule");
     expect(renderToStaticMarkup(<InvoiceLinkedContract contract={null}/>)).toBe("");
   });
 });
