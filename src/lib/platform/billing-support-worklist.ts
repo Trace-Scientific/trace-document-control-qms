@@ -1,3 +1,4 @@
+import type { BillingTransactionReference } from "./help-support-request";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { requirePlatformAuthorization, type PlatformAuthorizationContext } from "./authorization";
@@ -33,7 +34,7 @@ export type BillingWorklistItem = {
   assignedToIdentityId:string|null;assigneeName:string|null;assignedAt:string|null;
   assignmentRevision:number; responseDueAt:string|null;closureDueAt:string|null;
   responseSlaState:SlaState;closureSlaState:SlaState; customerResolution:string|null;
-  billingInvoiceNumber:string|null;linkedSupportCaseId:string|null;linkedSupportCaseNumber:string|null;
+  billingInvoiceNumber:string|null;billingInvoiceId?:string|null;billingTransaction?:BillingTransactionReference|null;linkedSupportCaseId:string|null;linkedSupportCaseNumber:string|null;
   ownerEligible:boolean; canFollowUp:boolean; followUpSequence:number; followUpOutcome:BillingFollowUpOutcome|null;
   nextFollowUpAt:string|null; followUpDue:boolean;
 };
@@ -70,6 +71,9 @@ export async function readBillingWorklist(tx:Prisma.TransactionClient,context:Pl
           WHEN h."closedAt" IS NOT NULL THEN CASE WHEN h."closedAt"<=h."closureDueAt" THEN 'MET' ELSE 'LATE' END
           WHEN h."closureDueAt"<CURRENT_TIMESTAMP THEN 'OVERDUE' ELSE 'ON_TRACK' END AS "closureSlaState",
         r."message" AS "customerResolution",i."invoiceNumber"::text AS "billingInvoiceNumber",
+        i."id" AS "billingInvoiceId",
+        CASE WHEN i."id" IS NOT NULL AND h."billingPaymentId" IS NOT NULL THEN jsonb_build_object('kind','receipt','id',h."billingPaymentId")
+             WHEN i."id" IS NOT NULL AND h."billingCreditId" IS NOT NULL THEN jsonb_build_object('kind','credit','id',h."billingCreditId") END AS "billingTransaction",
         sc."id" AS "linkedSupportCaseId",sc."caseNumber" AS "linkedSupportCaseNumber",
         EXISTS(SELECT 1 FROM "PlatformMembership" pm WHERE pm."identityId"=pi."id" AND pi."status"='ACTIVE' AND pm."status"='ACTIVE'
           AND 2=(SELECT count(DISTINCT pp."key") FROM "PlatformMembershipRole" pmr
@@ -120,10 +124,10 @@ export function billingWorklistCsv(report:BillingWorklist,input:BillingWorklistI
   const utc=(value:string|null)=>value?new Date(value).toISOString():null;
   return [["Snapshot UTC","Status filter","Focus filter","Request ID","Organization","Status","Priority","Invoice",
     "Owner","Owner eligible","Assignment revision","Submitted UTC","Response due UTC","Response SLA","Closure due UTC","Closure SLA",
-    "Current follow-up outcome","Next follow-up UTC","Follow-up due"],
+    "Current follow-up outcome","Next follow-up UTC","Follow-up due","Transaction kind","Transaction ID"],
     ...report.items.map(r=>[report.asOf,input.status,input.focus,r.id,r.organizationName,r.status,r.priority,r.billingInvoiceNumber,
       r.assigneeName,r.ownerEligible,r.assignmentRevision,utc(r.submittedAt),utc(r.responseDueAt),r.responseSlaState,utc(r.closureDueAt),r.closureSlaState,
-      r.followUpOutcome,utc(r.nextFollowUpAt),r.followUpDue])];
+      r.followUpOutcome,utc(r.nextFollowUpAt),r.followUpDue,r.billingTransaction?.kind??null,r.billingTransaction?.id??null])];
 }
 
 export async function readBillingFollowUpHistory(tx:Prisma.TransactionClient,context:PlatformAuthorizationContext,requestId:string,before?:string) {

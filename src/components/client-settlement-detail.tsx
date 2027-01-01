@@ -2,9 +2,9 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { ClientSettlementDetail } from "@/lib/billing/client-financial-document";
-import { money } from "./client-billing-format";
+import { billingInvoiceLink, billingTransactionLink, billingTransactionSupportLink, money } from "./client-billing-format";
 
-export type SettlementTarget = Pick<ClientSettlementDetail, "kind" | "id" | "invoiceId" | "invoiceNumber">;
+export type SettlementTarget = Pick<ClientSettlementDetail, "kind" | "id"> & Partial<Pick<ClientSettlementDetail, "invoiceId" | "invoiceNumber">>;
 export type SettlementOpener = (target: SettlementTarget, trigger: HTMLButtonElement) => void;
 export type SettlementView = Omit<ClientSettlementDetail, "transactionAt" | "recordedAt" | "reversedAt"> & {
   transactionAt: string; recordedAt: string; reversedAt: string | null;
@@ -38,8 +38,12 @@ export function ClientSettlementDetail({ target, returnLabel, onReturn }: {
   const [revision, setRevision] = useState(0);
   const [data, setData] = useState<SettlementView | null>(null);
   const [error, setError] = useState("");
+  const [copyResult, setCopyResult] = useState<"copied" | "manual" | null>(null);
+  const manualCopy = useRef<HTMLTextAreaElement>(null);
+  const [copiedLink, setCopiedLink] = useState("");
   const { id, kind, invoiceId } = target;
   useEffect(() => { heading.current?.focus(); }, []);
+  useEffect(() => { if (copyResult === "manual") manualCopy.current?.select(); }, [copyResult]);
   useEffect(() => {
     const controller = new AbortController();
     fetch("/api/billing/transactions/" + kind + "/" + encodeURIComponent(id), { cache: "no-store", signal: controller.signal })
@@ -48,21 +52,32 @@ export function ClientSettlementDetail({ target, returnLabel, onReturn }: {
           response.status === 401 ? "Sign in to view this transaction." :
           response.status === 403 ? "Billing access denied." : "Unable to load the transaction.");
         const body = await response.json() as { data?: SettlementView };
-        if (body.data?.id !== id || body.data.kind !== kind || body.data.invoiceId !== invoiceId) throw Error("Transaction not found.");
+        if (body.data?.id !== id || body.data.kind !== kind || (invoiceId && body.data.invoiceId !== invoiceId)) throw Error("Transaction not found.");
         if (!controller.signal.aborted) setData(body.data);
       }).catch(problem => { if (!controller.signal.aborted) setError(problem.message); });
     return () => controller.abort();
   }, [id, kind, invoiceId, revision]);
   function reload() {
-    setData(null); setError(""); setRevision(value => value + 1); heading.current?.focus();
+    setData(null); setError(""); setCopyResult(null); setRevision(value => value + 1); heading.current?.focus();
+  }
+  async function copyLink() {
+    if (!data) return;
+    const url = new URL(billingTransactionLink(data.kind, data.id), window.location.origin).href;
+    try { await navigator.clipboard.writeText(url); setCopyResult("copied"); }
+    catch { setCopiedLink(url); setCopyResult("manual"); }
   }
   return <section aria-labelledby="billing-settlement-heading">
     <h2 id="billing-settlement-heading" ref={heading} tabIndex={-1}>
-      {kind === "receipt" ? "Payment receipt" : "Credit memo"} · Invoice {target.invoiceNumber}
+      {kind === "receipt" ? "Payment receipt" : "Credit memo"}{data ? ` · Invoice ${data.invoiceNumber}` : target.invoiceNumber ? ` · Invoice ${target.invoiceNumber}` : ""}
     </h2>
     <button type="button" onClick={onReturn}>{returnLabel}</button>
     {error ? <><p role="alert">{error}</p><button type="button" onClick={reload}>Retry transaction</button></>
-      : data ? <><button type="button" onClick={reload}>Refresh transaction</button><SettlementReview data={data}/></>
+      : data ? <><button type="button" onClick={reload}>Refresh transaction</button><SettlementReview data={data}/>
+        <button type="button" onClick={() => void copyLink()}>Copy transaction link</button>
+        {copyResult === "copied" && <p role="status">Transaction link copied. The recipient must have billing access to this account.</p>}
+        {copyResult === "manual" && <label>Copy this transaction link<textarea ref={manualCopy} readOnly value={copiedLink}/></label>}
+        <p><a href={billingInvoiceLink(data.invoiceId)} target="_blank" rel="noopener">Open related invoice (new tab)</a></p>
+        <p><a href={billingTransactionSupportLink(data.invoiceId, {kind:data.kind,id:data.id})}>Ask about this transaction</a></p></>
       : <p role="status">Loading transaction…</p>}
   </section>;
 }

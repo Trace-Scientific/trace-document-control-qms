@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import type { AuthorizationContext } from "@/lib/security/authorization";
 import { db } from "@/lib/db";
+import { readClientSettlementDetail, type ClientSettlementDetail } from "../billing/client-financial-document";
 import { billingRequestMatchCount,billingRequestMaximumPage,billingRequestPageSize,type BillingRequestCounts,type BillingRequestFilter } from "../billing/client-support-requests";
 
 export const HELP_SUPPORT_CATEGORIES = ["GENERAL","ACCESS","DOCUMENTS","TRAINING","QUALITY","LABORATORY","REPORTING","TECHNICAL","BILLING"] as const;
@@ -10,9 +11,10 @@ export type HelpSupportPriority = (typeof HELP_SUPPORT_PRIORITIES)[number];
 
 export type HelpSupportRequestRecord = { id: string; status: "OPEN" | "ACKNOWLEDGED" | "CLOSED"; submittedAt: Date };
 export type HelpSupportBillingInvoice = { id: string; number: string };
+export type BillingTransactionReference = Pick<ClientSettlementDetail, "kind" | "id">;
 export type HelpSupportRequestHistoryRecord = HelpSupportRequestRecord & {
   subject: string; category: HelpSupportCategory; priority: HelpSupportPriority; acknowledgedAt: Date | null;
-  closedAt: Date | null; customerResolution: string | null; billingInvoice?: HelpSupportBillingInvoice;
+  closedAt: Date | null; customerResolution: string | null; billingInvoice?: HelpSupportBillingInvoice; billingTransaction?: BillingTransactionReference;
 };
 
 const SAFE_PAGE_CONTEXTS = new Set(["documents","review-queue","administration","records","personnel","training","quality","laboratory","reporting","billing","help"]);
@@ -71,7 +73,7 @@ async function readOwnHelpSupportRequests(
   }
   const invoiceAccess=billing?.customerAccountId;
   // Literal search across the requesting user's subject and request reference,
-  // plus the invoice number only when the current billing scope permits it.
+  // plus invoice and transaction identifiers only when the current billing scope permits them.
   const search=worklist?.search??"";
   const requestReferenceSearch=/^[0-9a-f-]{8,36}$/i.test(search);
   const baseScope=Prisma.sql`"organizationId"=${context.organizationId}::uuid AND "submittedByUserId"=${context.userId}::uuid
@@ -80,7 +82,7 @@ async function readOwnHelpSupportRequests(
     ${search?Prisma.sql`AND (strpos(lower(request.subject),lower(${search}))>0 ${requestReferenceSearch?Prisma.sql`OR strpos(lower(request.id::text),lower(${search}))=1`:Prisma.empty}
       ${invoiceAccess?Prisma.sql`OR EXISTS(SELECT 1 FROM "CommercialInvoice" i WHERE i.id=request."billingInvoiceId"
         AND i."customerAccountId"=${invoiceAccess}::uuid AND i."issuedAt" IS NOT NULL AND i.status IN ('ISSUED','VOIDED')
-        AND i."invoiceNumber"::text=${search})`:Prisma.empty})`:Prisma.empty}`;
+        AND (i."invoiceNumber"::text=${search} OR (${requestReferenceSearch} AND (strpos(lower(request."billingPaymentId"::text),lower(${search}))=1 OR strpos(lower(request."billingCreditId"::text),lower(${search}))=1))))`:Prisma.empty})`:Prisma.empty}`;
   const scope=Prisma.sql`${baseScope}
     ${worklist?.status==="ACTIVE"?Prisma.sql`AND request.status IN ('OPEN','ACKNOWLEDGED')`
       :worklist&&worklist.status!=="ALL"?Prisma.sql`AND request.status::text=${worklist.status}`:Prisma.empty}`;
@@ -99,8 +101,8 @@ async function readOwnHelpSupportRequests(
     `);
     if (!anchor) throw new HelpSupportHistoryCursorUnavailable();
   }
-  const results = await client.$queryRaw<(Omit<HelpSupportRequestHistoryRecord, "billingInvoice"> & {
-    billingInvoice?: HelpSupportBillingInvoice | null;
+  const results = await client.$queryRaw<(Omit<HelpSupportRequestHistoryRecord, "billingInvoice" | "billingTransaction"> & {
+    billingInvoice?: HelpSupportBillingInvoice | null; billingTransaction?: BillingTransactionReference | null;
   })[]>(Prisma.sql`
     SELECT "id","subject","category","priority","status"::text AS "status","submittedAt","acknowledgedAt","closedAt",
       (SELECT resolution."message" FROM "BillingSupportResolution" resolution
@@ -110,7 +112,10 @@ async function readOwnHelpSupportRequests(
        FROM "CommercialInvoice" invoice
        WHERE invoice."id" = request."billingInvoiceId" AND request."category" = 'BILLING'
          AND invoice."customerAccountId" = ${invoiceAccess}::uuid
-         AND invoice."issuedAt" IS NOT NULL AND invoice."status" IN ('ISSUED', 'VOIDED')) AS "billingInvoice"
+         AND invoice."issuedAt" IS NOT NULL AND invoice."status" IN ('ISSUED', 'VOIDED')) AS "billingInvoice",
+      CASE WHEN request."billingPaymentId" IS NOT NULL THEN jsonb_build_object('kind','receipt','id',request."billingPaymentId")
+      WHEN request."billingCreditId" IS NOT NULL THEN jsonb_build_object('kind','credit','id',request."billingCreditId")
+      ELSE NULL END AS "billingTransaction"
     ` : Prisma.empty}
     FROM "HelpSupportRequest" request
     WHERE ${scope}
@@ -128,7 +133,7 @@ async function readOwnHelpSupportRequests(
   `);
   const page = worklist?results:results.slice(0,100);
   return {
-    data: page.map(({ billingInvoice, ...item }) => billingInvoice ? { ...item, billingInvoice } : item),
+    data: page.map(({ billingInvoice, billingTransaction, ...item }) => billingInvoice ? { ...item, billingInvoice, ...(billingTransaction ? { billingTransaction } : {}) } : item),
     nextBefore: !worklist&&results.length > 100 ? page[page.length - 1].id : null,
     counts,invoice,
   };
@@ -147,7 +152,7 @@ export async function createHelpSupportRequest(
     browserFamily?: string | null;
     correlationId?: string | null;
   },
-  invoice?: { id: string; customerAccountId: string; tx: Prisma.TransactionClient },
+  invoice?: { id: string; customerAccountId: string; tx: Prisma.TransactionClient; transaction?: BillingTransactionReference },
 ): Promise<HelpSupportRequestRecord & { replayed: boolean }> {
   const subject = input.subject.trim();
   const description = input.description.trim();
@@ -164,17 +169,21 @@ export async function createHelpSupportRequest(
         WHERE "id" = ${invoice.id}::uuid AND "customerAccountId" = ${invoice.customerAccountId}::uuid
           AND "issuedAt" IS NOT NULL AND "status" IN ('ISSUED', 'VOIDED')
       `;
-      if (!authorizedInvoice) throw new HelpSupportInvoiceUnavailable();
+      if (!authorizedInvoice || (invoice.transaction && input.category !== "BILLING")) throw new HelpSupportInvoiceUnavailable();
+      if (invoice.transaction && !await readClientSettlementDetail(tx, invoice.customerAccountId, invoice.transaction, invoice.id))
+        throw new HelpSupportInvoiceUnavailable();
     }
+    const paymentId = invoice?.transaction?.kind === "receipt" ? invoice.transaction.id : null;
+    const creditId = invoice?.transaction?.kind === "credit" ? invoice.transaction.id : null;
     const rows = await tx.$queryRaw<HelpSupportRequestRecord[]>(Prisma.sql`
       INSERT INTO "HelpSupportRequest" (
         "id","organizationId","submittedByUserId","subject","description","category","priority",
-        "applicationVersion","pageContext","browserFamily","correlationId","billingInvoiceId","submissionKey"
+        "applicationVersion","pageContext","browserFamily","correlationId","billingInvoiceId","submissionKey","billingPaymentId","billingCreditId"
       ) VALUES (
         gen_random_uuid(),${context.organizationId}::uuid,${context.userId}::uuid,
         ${subject},${description},${input.category},${input.priority},
         ${diagnostic.applicationVersion},${diagnostic.pageContext},${diagnostic.browserFamily},${diagnostic.correlationId},
-        ${invoice?.id ?? null}::uuid,${input.submissionKey ?? null}::uuid
+        ${invoice?.id ?? null}::uuid,${input.submissionKey ?? null}::uuid,${paymentId}::uuid,${creditId}::uuid
       )
       ON CONFLICT ("organizationId", "submittedByUserId", "submissionKey") DO NOTHING
       RETURNING "id","status"::text AS "status","submittedAt"
@@ -193,6 +202,8 @@ export async function createHelpSupportRequest(
           AND "browserFamily" IS NOT DISTINCT FROM ${diagnostic.browserFamily}::text
           AND "correlationId" IS NOT DISTINCT FROM ${diagnostic.correlationId}::text
           AND "billingInvoiceId" IS NOT DISTINCT FROM ${invoice?.id ?? null}::uuid
+          AND "billingPaymentId" IS NOT DISTINCT FROM ${paymentId}::uuid
+          AND "billingCreditId" IS NOT DISTINCT FROM ${creditId}::uuid
       `;
       if (!existing) throw new HelpSupportSubmissionConflict();
       return { ...existing, replayed: true };
@@ -212,6 +223,7 @@ export async function createHelpSupportRequest(
           applicationVersion: diagnostic.applicationVersion,
           correlationIdPresent: Boolean(diagnostic.correlationId),
           ...(invoice ? { billingInvoiceId: invoice.id } : {}),
+          ...(invoice?.transaction ? { billingTransaction: invoice.transaction } : {}),
         },
       },
     });

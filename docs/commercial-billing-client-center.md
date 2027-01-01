@@ -1219,3 +1219,43 @@ autopay, production QuickBooks sync, real notification or migration is added.
   TypeScript and targeted ESLint passed. Exact-head migrated DB and browser
   acceptance pending. No live payments, actual autopay, production QuickBooks,
   real notifications, deployment, merge, or final release audit was enabled.
+
+### Batch 71 — Exact transaction support handoff and reusable links
+
+- Added validated, mutually exclusive receipt/credit/invoice links to the
+  existing Billing Center. Customers can copy the exact transaction link,
+  open its related invoice, or start a Help Center billing request from its
+  verified detail. Link possession never grants access; every financial
+  record is read through persisted organization-wide billing permission.
+- The existing Help Center checks both invoice and transaction before
+  enabling submission, displays original and net applied amounts as current
+  ledger observations, and permits explicitly removing unavailable context
+  rather than silently converting an invalid link into an invoice-only
+  request. The request stores identifiers only, not copies of provider
+  references, bank information, private reasons or financial amounts.
+- The same existing support request, response, assignment and follow-up
+  workflow is reused. The optional structured reference must match an
+  issued/currently or previously issued invoice in the requester's account;
+  the existing idempotency key binds the exact payment or credit reference
+  as well as the original request fields. Submission is audited atomically.
+  General and invoice-only requests remain compatible.
+- Added an additive migration with nullable reference columns, kind/category
+  constraints, composite invoice/transaction foreign keys, scoped indexes
+  and an immutable-reference trigger. It preserves existing requests and
+  financial history; no migration rewrites, new ledger writes or new
+  workflows. The requester's own history and billing worklist expose linked
+  transactions only under current billing authorization; search can match
+  authorized transaction IDs. Platform billing support can open the exact
+  current audited transaction document; support-only roles cannot see the
+  structured identifier. The existing minimized billing worklist CSV adds
+  transaction kind and ID without private notes or responses.
+- Local regression: 2,630 passed, 201 guarded tests skipped; TypeScript and
+  changed-file ESLint passed. Route/render coverage exercises link validation,
+  malformed and ambiguous contexts, same-origin submission, permission
+  boundaries and request compatibility. The existing guarded commercial
+  billing PostgreSQL integration adds exact replay/conflict, both kinds,
+  wrong invoice/tenant, requester and staff permissions, revocation, audit
+  and database reference-immutability cases. Exact-head migrated PostgreSQL
+  and authenticated browser acceptance remain pending. No live payment,
+  actual autopay, production QuickBooks, real notification delivery,
+  deployment, merge or final release audit is enabled.

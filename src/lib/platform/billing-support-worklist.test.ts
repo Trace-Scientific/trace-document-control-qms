@@ -11,7 +11,7 @@ const row:BillingWorklistItem={id:"synthetic-id",organizationName:"=unsafe organ
   submittedAt:"2030-01-02T08:00:00-08:00",acknowledgedAt:"2030-01-02T19:00:00Z",closedAt:null,
   assignedToIdentityId:"internal id",assigneeName:"Owner",assignedAt:"2030-01-02T17:00:00Z",assignmentRevision:1,
   responseDueAt:"2030-01-02T18:00:00Z",closureDueAt:null,responseSlaState:"LATE",closureSlaState:"NONE",
-  customerResolution:"private response",billingInvoiceNumber:"INV-1",linkedSupportCaseId:null,linkedSupportCaseNumber:null,
+  customerResolution:"private response",billingInvoiceNumber:"INV-1",billingTransaction:{kind:"receipt",id:"transaction-id"},linkedSupportCaseId:null,linkedSupportCaseNumber:null,
   ownerEligible:true,canFollowUp:true,followUpSequence:1,followUpOutcome:"WAITING_INTERNAL",
   nextFollowUpAt:"2030-01-03T00:00:00Z",followUpDue:false};
 describe("billing support worklist",()=>{
@@ -47,7 +47,7 @@ describe("billing support worklist",()=>{
       billingWorklistInput.parse({format:"csv",focus:"MINE"})));
     expect(csv).toContain("2030-01-02T16:00:00.000Z");
     expect(csv).toContain("'=unsafe organization");
-    expect(csv).toContain("INV-1");expect(csv).toContain("LATE");expect(csv).toContain("WAITING_INTERNAL");
+    expect(csv).toContain("Transaction kind");expect(csv).toContain("transaction-id");expect(csv).toContain("INV-1");expect(csv).toContain("LATE");expect(csv).toContain("WAITING_INTERNAL");
     for(const prohibited of ["private requester","private subject","private description","private correlation","private response","internal id"])
       expect(csv).not.toContain(prohibited);
   });

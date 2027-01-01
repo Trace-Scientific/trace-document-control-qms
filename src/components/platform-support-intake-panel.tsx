@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { BillingWorklist, BillingWorklistItem, BillingFollowUpInput, FollowUpHistoryItem } from "@/lib/platform/billing-support-worklist";
+import type { BillingTransactionReference } from "@/lib/platform/help-support-request";
 import type { HelpSupportBillingCustomer } from "@/lib/platform/help-support-queue";
 import styles from "./platform-administration-shell.module.css";
 
@@ -17,6 +18,8 @@ type Intake = {
   closureSlaState: "NONE" | "ON_TRACK" | "OVERDUE" | "MET" | "LATE";
   customerResolution: string | null;
   billingInvoiceNumber: string | null;
+  billingInvoiceId?: string | null;
+  billingTransaction?: BillingTransactionReference | null;
   linkedSupportCaseId: string | null; linkedSupportCaseNumber: string | null;
   ownerEligible?: boolean; canFollowUp?: boolean; followUpSequence?: number; followUpOutcome?: BillingWorklistItem["followUpOutcome"]; nextFollowUpAt?: string | null; followUpDue?: boolean;
 };
@@ -222,6 +225,10 @@ export function PlatformSupportIntakePanel({ onOpenBilling, canResolveBilling = 
         <p>{item.description}</p>
         <p><strong>Customer:</strong> {item.organizationName}</p>
         {item.billingInvoiceNumber && <p><strong>Invoice:</strong> {item.billingInvoiceNumber}</p>}
+        {item.billingInvoiceId && item.billingTransaction && <p><strong>{item.billingTransaction.kind === "receipt" ? "Payment receipt" : "Credit memo"}:</strong> {item.billingTransaction.id} · <a
+          href={"/api/platform/invoices/" + encodeURIComponent(item.billingInvoiceId) + "/document?" + new URLSearchParams({
+            kind:item.billingTransaction.kind,documentId:item.billingTransaction.id,format:"print"})}
+          target="_blank" rel="noopener">Open current transaction document (new tab)</a></p>}
         <p><strong>Submitted by:</strong> {item.submittedByName || "Tenant user"}</p>
         <p><strong>Owner:</strong> {item.assigneeName || "Unassigned"}</p>
         <p><strong>Submitted:</strong> {new Date(item.submittedAt).toLocaleString()}</p>

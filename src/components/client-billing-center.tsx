@@ -62,21 +62,24 @@ type ActivityOrigin = {
  scope: HistoryScope | null; invoice: HistoryInvoice | null;
 } & ({ section: "statements" | "requests" | "subscription"; trigger: HTMLButtonElement } | { section: "history" });
 async function read<T>(url:string,signal:AbortSignal):Promise<T>{const response=await fetch(url,{cache:"no-store",signal});if(!response.ok)throw new Error(response.status===403?"Billing access denied":response.status===401?"Sign in to view billing":"Unable to load billing information");return (await response.json()).data as T;}
-export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
+export function ClientBillingCenter({ permissions, linkedInvoiceId, linkedTransaction }: {
  permissions: readonly ClientBillingPermission[];
  linkedInvoiceId?: string;
+ linkedTransaction?: SettlementTarget;
 }) {
  const canRead = permissions.includes("billing.read");
  const canEditContacts = permissions.includes("billing.contacts.manage");
  const canManagePayment = permissions.includes("billing.payment.manage");
  const canOpenSettings = canEditContacts || canManagePayment;
  const initialInvoice = canRead ? linkedInvoiceId : undefined;
- const initialSection = canRead ? initialInvoice ? "history" : "overview" : "settings";
+ const initialTransaction = canRead ? linkedTransaction : undefined;
+ const initialRecord = initialInvoice || initialTransaction;
+ const initialSection = canRead ? initialRecord ? "history" : "overview" : "settings";
  const [section, setSection] = useState<BillingSection>(initialSection);
- const [opened, setOpened] = useState<BillingSection[]>(initialInvoice ? [] : [initialSection]);
+ const [opened, setOpened] = useState<BillingSection[]>(initialRecord ? [] : [initialSection]);
  const [paymentSettingsOpened, setPaymentSettingsOpened] = useState(false);
  const historyOpened = canRead && opened.includes("history");
- const loadOverview = canRead && (!initialInvoice || historyOpened || opened.includes("overview") || opened.includes("statements"));
+ const loadOverview = canRead && (!initialRecord || historyOpened || opened.includes("overview") || opened.includes("statements"));
 
  function showSection(next: BillingSection) {
    setSection(next);
@@ -90,7 +93,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
  const [overviewError,setOverviewError]=useState("");
  const [overviewRefresh,setOverviewRefresh]=useState(0);
  const [historyRefresh,setHistoryRefresh]=useState(0);
- const [kind,setKind]=useState<Kind>("INVOICES");
+ const [kind,setKind]=useState<Kind>(initialTransaction?.kind === "receipt" ? "PAYMENTS" : initialTransaction?.kind === "credit" ? "CREDITS" : "INVOICES");
  const [page,setPage]=useState(1);
  const [numberDraft,setNumberDraft]=useState("");
  const [number,setNumber]=useState("");
@@ -108,7 +111,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
  const [selectedInvoice, setSelectedInvoice] = useState<{ id: string; number?: string; contract?:ContractHistoryTarget } | null>(
    initialInvoice ? { id: initialInvoice } : null,
  );
- const [selectedSettlement, setSelectedSettlement] = useState<SettlementTarget | null>(null);
+ const [selectedSettlement, setSelectedSettlement] = useState<SettlementTarget | null>(initialTransaction ?? null);
  const settlementOrigin = useRef<HTMLButtonElement | null>(null);
  const settlementReturnFocus = useRef<HTMLButtonElement | null>(null);
  const invoiceOrigin = useRef<HTMLButtonElement | null>(null);
@@ -165,7 +168,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
    return()=>c.abort();
  },[historyOpened,historyFilterQuery,page,historyRefresh]);
  useEffect(() => {
-   if (section === "history" && !selectedInvoice && focusHistory.current) {
+   if (section === "history" && !selectedInvoice && !selectedSettlement && focusHistory.current) {
      focusHistory.current = false;
      historyHeading.current?.focus();
    }
@@ -175,7 +178,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
      if (trigger.isConnected) trigger.focus();
      else if (section === "overview") overviewHeading.current?.focus();
    }
- }, [section, selectedInvoice]);
+ }, [section, selectedInvoice, selectedSettlement]);
  useEffect(() => {
    if (!selectedInvoice && invoiceReturnFocus.current) {
      invoiceReturnFocus.current.focus();
@@ -195,6 +198,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
    setSelectedSettlement(target);
  }
  function closeSettlement() {
+   if (selectedSettlement && !settlementOrigin.current) { focusHistory.current = true; showSection("history"); }
    settlementReturnFocus.current = settlementOrigin.current;
    settlementOrigin.current = null;
    setSelectedSettlement(null);
@@ -438,7 +442,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
      </div>
    </details>}
    {canRead && selectedSettlement && <ClientSettlementDetail key={selectedSettlement.kind + ":" + selectedSettlement.id}
-     target={selectedSettlement} returnLabel={section === "statements" ? "Back to statement" : "Back to financial history"}
+     target={selectedSettlement} returnLabel={section === "statements" ? "Back to statement" : historyOpened ? "Back to financial history" : "View financial history"}
      onReturn={closeSettlement} />}
    {canRead && selectedInvoice && <ClientInvoiceDetail key={selectedInvoice.id}
      invoiceId={selectedInvoice.id} invoiceNumber={selectedInvoice.number} canReviewPayments={canManagePayment}

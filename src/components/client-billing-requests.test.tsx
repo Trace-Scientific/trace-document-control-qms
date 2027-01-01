@@ -16,6 +16,12 @@ describe("billing request navigation",()=>{
     expect(renderToStaticMarkup(<BillingRequestsTable items={[item]}/>)).not.toContain("INV-100");
     expect(renderToStaticMarkup(<BillingRequestsTable items={[item]} invoiceScoped onOpenInvoice={vi.fn()}/>)).not.toContain("INV-100");
   });
+  it("opens a specific transaction only in an authorized billing view, even within an invoice scope",()=>{
+    const linked={...item,billingTransaction:{kind:"receipt" as const,id:"payment-id"}};
+    expect(renderToStaticMarkup(<BillingRequestsTable items={[linked]} onOpenInvoice={vi.fn()}/>)).toContain("/billing?receipt=payment-id");
+    expect(renderToStaticMarkup(<BillingRequestsTable items={[linked]} invoiceScoped/>)).toContain("Open linked payment receipt");
+    expect(renderToStaticMarkup(<BillingRequestsTable items={[linked]}/>)).not.toContain("payment-id");
+  });
   it("uses the existing Help Center to submit and does not offer an unverified invoice submission",()=>{
     const general=renderToStaticMarkup(<ClientBillingRequestsPanel canReadInvoices={false}/>);
     expect(general).toContain("New billing request");expect(general).toContain("/help?context=billing&amp;tab=support");

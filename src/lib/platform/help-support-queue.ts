@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
+import type { BillingTransactionReference } from "./help-support-request";
 import { evaluatePlatformAuthorization, requirePlatformAuthorization, type PlatformAuthorizationContext } from "@/lib/platform/authorization";
 
 export type HelpSupportQueueStatus = "OPEN" | "ACKNOWLEDGED" | "CLOSED";
@@ -31,6 +32,8 @@ export type HelpSupportQueueRecord = {
   closureSlaState: "NONE" | "ON_TRACK" | "OVERDUE" | "MET" | "LATE";
   customerResolution: string | null;
   billingInvoiceNumber: string | null;
+  billingInvoiceId?: string | null;
+  billingTransaction?: BillingTransactionReference | null;
   linkedSupportCaseId: string | null;
   linkedSupportCaseNumber: string | null;
 };
@@ -88,6 +91,9 @@ export class HelpSupportQueueService {
                ELSE 'ON_TRACK'
              END AS "closureSlaState",
              resolution."message" AS "customerResolution", invoice."invoiceNumber"::text AS "billingInvoiceNumber",
+             invoice."id" AS "billingInvoiceId",
+             CASE WHEN invoice."id" IS NOT NULL AND h."billingPaymentId" IS NOT NULL THEN jsonb_build_object('kind','receipt','id',h."billingPaymentId")
+                  WHEN invoice."id" IS NOT NULL AND h."billingCreditId" IS NOT NULL THEN jsonb_build_object('kind','credit','id',h."billingCreditId") END AS "billingTransaction",
              sc."id" AS "linkedSupportCaseId",
              sc."caseNumber" AS "linkedSupportCaseNumber"
       FROM "HelpSupportRequest" h

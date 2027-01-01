@@ -4377,6 +4377,69 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     `).toEqual([{ currency: "USD" }]);
   });
 
+  it("binds exact payment and credit context to the existing billing request, idempotency and permission boundaries", async () => {
+    const reviewer=await platformActor("b71-reviewer",["platform.subscription.read","platform.subscription.manage"]);
+    await platformActor("b71-support",["platform.support.request"]);
+    await platformActor("b71-billing-support",["platform.support.request","platform.subscription.read","platform.organization.read"]);
+    const mine=await customer(), foreign=await customer();
+    async function invoiceFor(subscriptionId:string,offset:number){
+      const invoice=await service.createDraftInvoice(reviewer,{subscriptionId,periodStartsAt:month(offset),reason});
+      await service.transitionInvoice(reviewer,{invoiceId:invoice.id,action:"ISSUE",expectedStatus:"DRAFT",dueAt:new Date(Date.now()+864000000),reason});
+      return invoice;
+    }
+    const invoice=await invoiceFor(mine.subscriptionId,-2), otherInvoice=await invoiceFor(foreign.subscriptionId,-2);
+    const wrongInvoice=await invoiceFor(mine.subscriptionId,-1);
+    const payment=await service.recordInvoicePayment(reviewer,{invoiceId:invoice.id,amountCents:1000,method:"ACH",receivedAt:new Date(Date.now()-1000),reference:"synthetic-b71-payment",reason});
+    const credit=await service.recordInvoiceCredit(reviewer,{invoiceId:invoice.id,amountCents:500,reference:"synthetic-b71-credit",reason});
+    const actor=labActors.get(mine.customerAccountId)!;
+    const noGrant=await db.user.create({data:{organizationId:actor.organizationId,email:`${randomUUID()}@example.invalid`,firstName:"Synthetic",lastName:"No billing",status:"ACTIVE"}});
+    labActors.set(noGrant.id,{organizationId:actor.organizationId,userId:noGrant.id});
+    const input={subject:"Question about a payment receipt",description:"Please explain this synthetic transaction.",category:"BILLING",priority:"NORMAL",submissionKey:randomUUID(),
+      billingInvoiceId:invoice.id,billingTransaction:{kind:"receipt",id:payment.id}};
+    const submit=(body:object=input,who:string=mine.customerAccountId,requestOrigin=origin)=>submitHelpRequest(req("/api/help/support-requests",who,body,"POST",requestOrigin));
+    expect((await submit({...input,billingInvoiceId:undefined})).status).toBe(400);
+    expect((await submit({...input,category:"GENERAL"})).status).toBe(400);
+    expect((await submit({...input,billingTransaction:{kind:"invoice",id:payment.id}})).status).toBe(400);
+    expect((await submit({...input,billingTransaction:{kind:"receipt",id:credit.id}})).status).toBe(404);
+    expect((await submit({...input,billingInvoiceId:wrongInvoice.id})).status).toBe(404);
+    expect((await submit({...input,billingInvoiceId:otherInvoice.id},foreign.customerAccountId)).status).toBe(404);
+    expect((await submit(input,foreign.customerAccountId)).status).toBe(404);
+    expect((await submit(input,noGrant.id)).status).toBe(404);
+    expect((await submit(input,mine.customerAccountId,"https://foreign.example.test")).status).toBe(403);
+    const receiptRequest=await data<{id:string}>(await submit(),201);
+    expect(await data(await submit(),200)).toMatchObject({id:receiptRequest.id});
+    const creditContext={kind:"credit",id:credit.id};
+    expect((await submit({...input,billingTransaction:creditContext})).status).toBe(409);
+    expect((await submit({...input,billingTransaction:undefined})).status).toBe(409);
+    const creditRequest=await data<{id:string}>(await submit({...input,billingTransaction:creditContext,submissionKey:randomUUID()}),201);
+    const read=(id:string,who:string=mine.customerAccountId)=>listHelpRequests(req("/api/help/support-requests?id="+id,who));
+    expect(await data(await read(receiptRequest.id),200)).toMatchObject([{id:receiptRequest.id,billingInvoice:{id:invoice.id},billingTransaction:input.billingTransaction}]);
+    expect(await data(await read(creditRequest.id),200)).toMatchObject([{id:creditRequest.id,billingTransaction:creditContext}]);
+    expect((await read(receiptRequest.id,foreign.customerAccountId)).status).toBe(404);
+    expect((await read(receiptRequest.id,noGrant.id)).status).toBe(404);
+    const search=await data(await readClientBillingRequests(req("/api/billing/requests?search="+payment.id,mine.customerAccountId)),200);
+    expect(search).toMatchObject({matched:1,items:[{id:receiptRequest.id,billingTransaction:input.billingTransaction}]});
+    const intake="/api/platform/support/intake?status=OPEN";
+    const support=await data<{id:string;billingTransaction:unknown}[]>(await readHelpIntake(req(intake,"b71-support")),200);
+    expect(support.find(row=>row.id===receiptRequest.id)?.billingTransaction).toBeNull();
+    const billing=await data<{id:string;billingTransaction:unknown}[]>(await readHelpIntake(req(intake,"b71-billing-support")),200);
+    expect(billing.find(row=>row.id===receiptRequest.id)).toMatchObject({billingInvoiceId:invoice.id,billingTransaction:input.billingTransaction});
+    expect(await data(await readBillingWorklist(req("/api/platform/support/billing-worklist?invoiceId="+invoice.id,"b71-billing-support")),200)).toMatchObject({
+      total:2,items:expect.arrayContaining([expect.objectContaining({id:receiptRequest.id,billingTransaction:input.billingTransaction})])
+    });
+    // Database guards reject a new mismatched transaction and any post-submission replacement.
+    await expect(db.$executeRaw`UPDATE "HelpSupportRequest" SET "billingPaymentId"=NULL WHERE id=${receiptRequest.id}::uuid`).rejects.toThrow(/immutable/);
+    await expect(db.$executeRaw`INSERT INTO "HelpSupportRequest" ("id","organizationId","submittedByUserId","subject","description","category","priority","billingInvoiceId","billingPaymentId")
+      VALUES(gen_random_uuid(),${actor.organizationId}::uuid,${actor.userId}::uuid,'Synthetic mismatch','Synthetic mismatch transaction','BILLING','NORMAL',${wrongInvoice.id}::uuid,${payment.id}::uuid)`).rejects.toThrow();
+    expect(await db.auditEvent.findMany({where:{organizationId:actor.organizationId,entityId:receiptRequest.id,action:"HELP_SUPPORT_REQUEST_SUBMITTED"}})).toMatchObject([{metadata:{billingInvoiceId:invoice.id,billingTransaction:input.billingTransaction}}]);
+    // The requester retains their request and public resolution after permission revocation, but not the billing identifiers.
+    await db.$executeRaw`DELETE FROM "UserRole" WHERE "organizationId"=${actor.organizationId}::uuid AND "userId"=${actor.userId}::uuid`;
+    const revoked=await data<{id:string;billingInvoice?:unknown;billingTransaction?:unknown}[]>(await read(receiptRequest.id),200);
+    expect(revoked[0].id).toBe(receiptRequest.id);
+    expect(revoked[0]).not.toHaveProperty("billingInvoice");expect(revoked[0]).not.toHaveProperty("billingTransaction");
+    expect((await submit(input)).status).toBe(404);
+  }, 30000);
+
   it("reconciles current and overdue balances by currency and authorizes direct downloads", async () => {
     const { customerAccountId, subscriptionId, planVersionId } = await customer();
     const other = await customer();

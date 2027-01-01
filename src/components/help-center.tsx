@@ -3,15 +3,16 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import styles from "./help-center.module.css";
-import { billingInvoiceLink, billingSupportSubject, invoicePaymentReference, type ClientInvoicePaymentSnapshot } from "./client-billing-format";
+import { billingInvoiceLink, billingSupportSubject, billingTransactionLink, parseTransactionSupportReference, invoicePaymentReference, money, type ClientInvoicePaymentSnapshot } from "./client-billing-format";
 import { ClientInvoiceDetail } from "./client-invoice-detail";
-import type { HelpSupportBillingInvoice } from "@/lib/platform/help-support-request";
+import type { SettlementView } from "./client-settlement-detail";
+import type { HelpSupportBillingInvoice, BillingTransactionReference } from "@/lib/platform/help-support-request";
 
 type ArticleSummary = { slug: string; title: string; summary: string; categoryName: string; revisionNumber: number; publishedAt: string };
 type ArticleDetail = ArticleSummary & { body: string; changeSummary: string };
 type ManualSummary = { manualCode: string; manualName: string; version: string; effectiveAt: string; releaseNotes: string; publishedAt: string; releaseApplicability: unknown };
 type ManualDetail = ManualSummary & { sections: { sectionCode: string; title: string; revisionNumber: number; body: string; changeSummary: string; displayOrder: number }[] };
-type SupportHistoryItem = { id: string; subject: string; category: string; priority: string; status: "OPEN" | "ACKNOWLEDGED" | "CLOSED"; submittedAt: string; acknowledgedAt: string | null; closedAt: string | null; customerResolution: string | null; billingInvoice?: HelpSupportBillingInvoice };
+type SupportHistoryItem = { id: string; subject: string; category: string; priority: string; status: "OPEN" | "ACKNOWLEDGED" | "CLOSED"; submittedAt: string; acknowledgedAt: string | null; closedAt: string | null; customerResolution: string | null; billingInvoice?: HelpSupportBillingInvoice; billingTransaction?: BillingTransactionReference };
 type HelpRecommendation = { key:string; label:string; description:string; query:string; context:string; articleSlug:string };
 
 const contextualSearch: Record<string, { label: string; query: string; articleSlug: string }> = {
@@ -45,6 +46,10 @@ export function HelpCenter() {
   const [supportInvoiceId, setSupportInvoiceId] = useState<string | null>(null);
   const [supportInvoice, setSupportInvoice] = useState<(ClientInvoicePaymentSnapshot & { id: string }) | null>(null);
   const [supportInvoiceError, setSupportInvoiceError] = useState(false);
+  const [supportTransactionRef, setSupportTransactionRef] = useState<BillingTransactionReference | "invalid" | null>(null);
+  const [supportTransaction, setSupportTransaction] = useState<SettlementView | null>(null);
+  const [supportTransactionError, setSupportTransactionError] = useState(false);
+  const transactionReady = supportTransactionRef === null || supportTransaction !== null;
   const [supportSubmitting, setSupportSubmitting] = useState(false);
   const [pendingSubmission, setPendingSubmission] = useState<string | null>(null);
   const supportInFlight = useRef(false);
@@ -80,9 +85,13 @@ export function HelpCenter() {
       if (requestId !== null || requestedTab === "history") openHistory(requestId, requestId === null && rawContext === "billing" ? params.get("invoice") : null);
       else if (rawContext === "billing" && requestedTab === "support") {
         setTab("support");
-        const invoiceId = params.get("invoice");
+        const invoiceId = params.get("invoice")?.toLowerCase() ?? null;
+        const transaction = parseTransactionSupportReference(params);
         setSupportInvoiceId(invoiceId);
-        setSupportSubject(billingSupportSubject(params.get("topic"), invoiceId));
+        setSupportTransactionRef(transaction);
+        setSupportSubject(transaction && transaction !== "invalid"
+          ? transaction.kind === "receipt" ? "Question about a payment receipt" : "Question about a credit memo"
+          : billingSupportSubject(params.get("topic"), invoiceId));
       }
       if (initialQuery) setQuery(initialQuery);
       void loadArticles(initialQuery).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Help articles could not be loaded."));
@@ -136,15 +145,19 @@ export function HelpCenter() {
     url.searchParams.set("tab", "history");
     url.searchParams.set("request", id);
     url.searchParams.delete("invoice");
+    url.searchParams.delete("transaction");
+    url.searchParams.delete("transactionKind");
     window.history.replaceState(window.history.state, "", url);
     openHistory(id);
   }
 
   function showAllSupportRequests() {
     const url = new URL(window.location.href);
-    if (url.searchParams.has("request") || url.searchParams.has("invoice")) {
+    if (url.searchParams.has("request") || url.searchParams.has("invoice") || url.searchParams.has("transaction") || url.searchParams.has("transactionKind")) {
       url.searchParams.delete("request");
       url.searchParams.delete("invoice");
+      url.searchParams.delete("transaction");
+      url.searchParams.delete("transactionKind");
       url.searchParams.set("tab", "history");
       window.history.replaceState(window.history.state, "", url);
     }
@@ -192,19 +205,39 @@ export function HelpCenter() {
     return () => controller.abort();
   }, [supportInvoiceId]);
 
+  useEffect(() => {
+    if (!supportTransactionRef || supportTransactionRef === "invalid" || !supportInvoiceId) return;
+    const controller = new AbortController();
+    void fetch("/api/billing/transactions/" + supportTransactionRef.kind + "/" + encodeURIComponent(supportTransactionRef.id),
+      { cache: "no-store", signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) throw Error("Transaction unavailable");
+        const {data} = await response.json() as {data?: SettlementView};
+        if (data?.id !== supportTransactionRef.id || data.kind !== supportTransactionRef.kind || data.invoiceId !== supportInvoiceId)
+          throw Error("Transaction unavailable");
+        if (!controller.signal.aborted) setSupportTransaction(data);
+      }).catch(() => { if (!controller.signal.aborted) setSupportTransactionError(true); });
+    return () => controller.abort();
+  }, [supportInvoiceId, supportTransactionRef]);
+
   function clearBillingSupportContext() {
     const url = new URL(window.location.href);
     url.searchParams.delete("invoice");
     url.searchParams.delete("topic");
+    url.searchParams.delete("transaction");
+    url.searchParams.delete("transactionKind");
     window.history.replaceState(window.history.state, "", url);
     setSupportInvoiceId(null);
     setSupportInvoice(null);
     setSupportInvoiceError(false);
+    setSupportTransactionRef(null);
+    setSupportTransaction(null);
+    setSupportTransactionError(false);
   }
 
   async function submitSupportRequest(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (supportInFlight.current || (supportInvoiceId !== null && !supportInvoice)) return;
+    if (supportInFlight.current || (supportInvoiceId !== null && !supportInvoice) || !transactionReady) return;
     const formElement = event.currentTarget;
     supportInFlight.current = true;
     setSupportSubmitting(true);
@@ -222,6 +255,7 @@ export function HelpCenter() {
           description: String(form.get("description") ?? ""),
           category: supportInvoice ? "BILLING" : String(form.get("category") ?? "GENERAL"),
           ...(supportInvoice ? { billingInvoiceId: supportInvoice.id } : {}),
+          ...(supportTransaction ? {billingTransaction:{kind:supportTransaction.kind,id:supportTransaction.id}} : {}),
           priority: String(form.get("priority") ?? "NORMAL"),
           pageContext,
           browserFamily,
@@ -376,18 +410,24 @@ export function HelpCenter() {
           <h2>Contact Trace QMS support</h2>
           <p className={styles.muted}>Describe the problem without including passwords, credentials, patient information, controlled document content, or other regulated record data.</p>
           {pageContext === "billing" && <p className={styles.muted}>Keep card and bank details out of the request.</p>}
-          {supportInvoiceId !== null && <div className={styles.notice}>
+          {(supportInvoiceId !== null || supportTransactionRef !== null) && <div className={styles.notice}>
             {supportInvoice ? <>
               <p>Invoice {supportInvoice.invoiceNumber} will be included.
                 {" "}<a href={billingInvoiceLink(supportInvoice.id)} target="_blank" rel="noopener">Open invoice in Billing Center (new tab)</a>
               </p>
               {supportPayment && <p>Balance due {supportPayment.balance} · Due {supportPayment.due} UTC</p>}
             </>
-              : supportInvoiceError ? <p role="alert">This invoice reference is unavailable.</p> : <p role="status">Checking invoice reference…</p>}
+              : supportInvoiceId !== null ? supportInvoiceError ? <p role="alert">This invoice reference is unavailable.</p> : <p role="status">Checking invoice reference…</p> : null}
+            {supportTransactionRef !== null && (supportTransaction && supportInvoice ? <p>
+              {supportTransaction.kind === "receipt" ? "Payment receipt" : "Credit memo"} {supportTransaction.id} will be included ·
+              {" "}{money(supportTransaction.amountCents,supportTransaction.currency)} original; {money(supportTransaction.netAmountCents,supportTransaction.currency)} net applied ·
+              {" "}<a href={billingTransactionLink(supportTransaction.kind,supportTransaction.id)} target="_blank" rel="noopener">Open transaction (new tab)</a>
+            </p> : supportTransactionError || supportTransactionRef === "invalid" ? <p role="alert">This transaction reference is unavailable. Remove the reference to submit a general request.</p>
+              : <p role="status">Checking transaction reference…</p>)}
             <button className={styles.tab} type="button" disabled={supportSubmitting || pendingSubmission !== null} onClick={() => {
               clearBillingSupportContext();
               setSupportError(null);
-            }}>Remove invoice reference</button>
+            }}>{supportTransactionRef ? "Remove invoice and transaction references" : "Remove invoice reference"}</button>
           </div>}
           {supportError ? <div className={styles.notice} role="alert">{supportError}</div> : null}
           {submittedRequestId && <div className={styles.notice} role="status">
@@ -396,13 +436,13 @@ export function HelpCenter() {
           </div>}
           <form key={pageContext} className={styles.supportForm} onSubmit={submitSupportRequest}>
             <fieldset disabled={supportSubmitting || pendingSubmission !== null}>
-              <label>Category<select name="category" disabled={supportInvoiceId !== null} defaultValue={pageContext === "billing" ? "BILLING" : "GENERAL"}><option value="GENERAL">General</option><option value="BILLING">Billing</option><option value="ACCESS">Access</option><option value="DOCUMENTS">Documents</option><option value="TRAINING">Training</option><option value="QUALITY">Quality</option><option value="LABORATORY">Laboratory</option><option value="REPORTING">Reporting</option><option value="TECHNICAL">Technical</option></select></label>
+              <label>Category<select name="category" disabled={supportInvoiceId !== null || supportTransactionRef !== null} defaultValue={pageContext === "billing" ? "BILLING" : "GENERAL"}><option value="GENERAL">General</option><option value="BILLING">Billing</option><option value="ACCESS">Access</option><option value="DOCUMENTS">Documents</option><option value="TRAINING">Training</option><option value="QUALITY">Quality</option><option value="LABORATORY">Laboratory</option><option value="REPORTING">Reporting</option><option value="TECHNICAL">Technical</option></select></label>
               <label>Priority<select name="priority" defaultValue="NORMAL"><option value="LOW">Low</option><option value="NORMAL">Normal</option><option value="HIGH">High</option></select></label>
               <label>Subject<input name="subject" value={supportSubject} onChange={event => setSupportSubject(event.target.value)} required minLength={3} maxLength={200} /></label>
               <label>Description<textarea name="description" required minLength={10} maxLength={4000} rows={8} /></label>
             </fieldset>
             <p className={styles.meta}>Safe diagnostic context included automatically: current QMS workspace and browser family only.</p>
-            <button type="submit" disabled={supportSubmitting || (supportInvoiceId !== null && !supportInvoice)}>{supportSubmitting ? "Submitting…" : pendingSubmission ? "Retry same request" : "Submit support request"}</button>
+            <button type="submit" disabled={supportSubmitting || (supportInvoiceId !== null && !supportInvoice) || !transactionReady}>{supportSubmitting ? "Submitting…" : pendingSubmission ? "Retry same request" : "Submit support request"}</button>
           </form>
       </section>
 
@@ -431,6 +471,8 @@ export function HelpCenter() {
                   <h4>Response from Trace QMS</h4>
                   <p style={{ whiteSpace: "pre-wrap" }}>{item.customerResolution}</p>
                 </div>}
+                {item.billingInvoice && item.billingTransaction && <p><a href={billingTransactionLink(item.billingTransaction.kind,item.billingTransaction.id)}>
+                  Open linked {item.billingTransaction.kind === "receipt" ? "payment receipt" : "credit memo"}</a></p>}
                 {item.billingInvoice && <button className={styles.tab} type="button"
                   onClick={event => {
                     invoiceOrigin.current = event.currentTarget;

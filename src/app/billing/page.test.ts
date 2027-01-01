@@ -19,8 +19,9 @@ vi.mock("@/lib/billing/client-authorization", () => ({
 }));
 vi.mock("@/lib/billing/stripe-sandbox-workbench",()=>({workbenchPolicy:sandboxPolicy,getSandboxWorkbenchAccess:getSandboxAccess}));
 vi.mock("@/components/client-billing-center", () => ({
-  ClientBillingCenter: ({ linkedInvoiceId }: { linkedInvoiceId?: string }) =>
-    React.createElement("section", { "data-linked-invoice": linkedInvoiceId }),
+  ClientBillingCenter: ({ linkedInvoiceId, linkedTransaction }: { linkedInvoiceId?: string; linkedTransaction?: {kind:string;id:string} }) =>
+    React.createElement("section", { "data-linked-invoice": linkedInvoiceId,
+      "data-linked-transaction": linkedTransaction?.id, "data-kind": linkedTransaction?.kind }),
 }));
 
 const invoiceId = "b11d8713-5f75-4d98-a510-01b0d0547974";
@@ -68,4 +69,19 @@ it("hides the sandbox link unless explicit policy and scoped access are availabl
   expect(await renderInvoiceLink(invoiceId)).not.toContain("/billing/sandbox");
   getSandboxAccess.mockResolvedValue({actorUserId:invoiceId});
   expect(await renderInvoiceLink(invoiceId)).toContain("/billing/sandbox");
+});
+
+it.each(["receipt","credit"] as const)("opens a validated exact %s link without invoice or account parameters",async kind=>{
+  const html=renderToStaticMarkup(await BillingPage({searchParams:Promise.resolve({[kind]:invoiceId.toUpperCase()})}));
+  expect(html).toContain(`data-linked-transaction="${invoiceId}"`);
+  expect(html).toContain(`data-kind="${kind}"`);expect(html).not.toContain("data-linked-invoice");
+});
+it.each([{receipt:[invoiceId,invoiceId]},{receipt:"invalid"},{receipt:invoiceId,credit:invoiceId},{invoice:invoiceId,credit:invoiceId}])("rejects ambiguous or malformed transaction links",async searchParams=>{
+  const html=renderToStaticMarkup(await BillingPage({searchParams:Promise.resolve(searchParams)}));
+  expect(html).toContain("This billing reference is invalid.");expect(html).not.toContain("data-linked-transaction");expect(html).not.toContain("data-linked-invoice");
+});
+it("does not initialize a transaction detail without billing read permission",async()=>{
+  getPermissions.mockResolvedValue(["billing.contacts.manage"]);
+  const html=renderToStaticMarkup(await BillingPage({searchParams:Promise.resolve({receipt:invoiceId})}));
+  expect(html).not.toContain("data-linked-transaction");
 });

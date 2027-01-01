@@ -3,7 +3,7 @@
 import {useEffect,useState,type FormEvent} from "react";
 import type { HelpSupportBillingInvoice,HelpSupportRequestHistoryRecord } from "@/lib/platform/help-support-request";
 import {billingRequestMatchCount,billingRequestPageCount,billingRequestQuery,billingRequestStatuses,type BillingRequestCounts,type BillingRequestFilter,type BillingRequestStatus} from "@/lib/billing/client-support-requests";
-import {billingSupportLink} from "./client-billing-format";
+import {billingSupportLink,billingTransactionLink} from "./client-billing-format";
 
 type RequestRow=Omit<HelpSupportRequestHistoryRecord,"submittedAt"|"acknowledgedAt"|"closedAt">&{
   submittedAt:string;acknowledgedAt:string|null;closedAt:string|null;
@@ -25,6 +25,8 @@ export function BillingRequestsTable({items,onOpenInvoice,invoiceScoped=false}:{
     <tbody>{items.map(item=><tr key={item.id}>
       <td><strong>{item.subject}</strong><p>{item.priority==="HIGH"?"High priority":item.priority==="LOW"?"Low priority":"Normal priority"} · {item.id.slice(0,8)}</p>
         <a href={"/help?"+new URLSearchParams({request:item.id})}>Open request</a>
+        {(showInvoice||invoiceScoped)&&item.billingInvoice&&item.billingTransaction&&<p><a href={billingTransactionLink(item.billingTransaction.kind,item.billingTransaction.id)}>
+          Open linked {item.billingTransaction.kind==="receipt"?"payment receipt":"credit memo"}</a></p>}
         {item.customerResolution&&<details className="workspace-disclosure"><summary>View published response</summary><p style={{whiteSpace:"pre-wrap"}}>{item.customerResolution}</p></details>}
       </td>
       <td>{statusLabels[item.status]}</td>
@@ -70,7 +72,7 @@ export function ClientBillingRequestsPanel({invoiceId,canReadInvoices,visible=tr
       <label>Status<select value={filter.status} onChange={event=>changeStatus(event.target.value as BillingRequestStatus)}>
         {billingRequestStatuses.map(status=><option key={status} value={status}>{statusLabels[status]}</option>)}
       </select></label>
-      <label>Search requests<input type="search" value={draft} placeholder={canReadInvoices&&!invoiceId?"Subject, request reference or invoice":"Subject or request reference"}
+      <label>Search requests<input type="search" value={draft} placeholder={canReadInvoices&&!invoiceId?"Subject, request, invoice or transaction ID":"Subject or request reference"}
         maxLength={200} onChange={event=>setDraft(event.target.value)} /></label>
       <button type="submit">Search</button>
       <button type="button" disabled={!filter.search&&!draft&&filter.status==="ALL"} onClick={()=>{setDraft("");setFilter(initialFilter);}}>Clear filters</button>

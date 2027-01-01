@@ -1,5 +1,7 @@
 import { invoiceDueWindowDays } from "@/lib/billing/client-aging-buckets";
 import type { ClientInvoiceHistoryRow } from "@/lib/billing/client-history";
+import type { BillingTransactionReference } from "@/lib/platform/help-support-request";
+import { z } from "zod";
 import { formatReceivablesAmount } from "@/lib/platform/receivables-aging";
 
 const billingSupportSubjects = {
@@ -13,6 +15,24 @@ type BillingSupportTopic = keyof typeof billingSupportSubjects;
 
 export function billingInvoiceLink(invoiceId: string) {
   return "/billing?" + new URLSearchParams({ invoice: invoiceId });
+}
+
+export function billingTransactionLink(kind: BillingTransactionReference["kind"], id: string) {
+  return "/billing?" + new URLSearchParams({ [kind]: id });
+}
+
+export function billingTransactionSupportLink(invoiceId: string, transaction: BillingTransactionReference) {
+  return "/help?" + new URLSearchParams({ context: "billing", tab: "support",
+    topic: "invoice-question", invoice: invoiceId, transactionKind: transaction.kind, transaction: transaction.id });
+}
+
+export function parseTransactionSupportReference(params: URLSearchParams): BillingTransactionReference | "invalid" | null {
+  const ids = params.getAll("transaction"), kinds = params.getAll("transactionKind"), invoices = params.getAll("invoice");
+  if (!ids.length && !kinds.length) return null;
+  if (ids.length !== 1 || kinds.length !== 1 || invoices.length !== 1 ||
+      !z.uuid().safeParse(invoices[0]).success || !z.uuid().safeParse(ids[0]).success ||
+      (kinds[0] !== "receipt" && kinds[0] !== "credit")) return "invalid";
+  return { kind: kinds[0], id: ids[0].toLowerCase() };
 }
 
 export function billingSupportHistoryLink(invoiceId: string) {

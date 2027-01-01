@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { boundedBillingPageCount,recoverBoundedBillingPage,billingStatementPageCount,recoverStatementPage,billingHistoryPageCount, billingSupportHistoryLink, billingSupportLink, billingSupportSubject, invoicePaymentReference, type ClientInvoicePaymentSnapshot } from "./client-billing-format";
+import { billingTransactionLink,billingTransactionSupportLink,parseTransactionSupportReference,boundedBillingPageCount,recoverBoundedBillingPage,billingStatementPageCount,recoverStatementPage,billingHistoryPageCount, billingSupportHistoryLink, billingSupportLink, billingSupportSubject, invoicePaymentReference, type ClientInvoicePaymentSnapshot } from "./client-billing-format";
 
 const invoice: ClientInvoicePaymentSnapshot = {
   invoiceNumber: "INV-001",
@@ -72,4 +72,22 @@ it("recovers the exact last available collection or accounting comparison page w
   expect(recoverBoundedBillingPage(4,0,50,200)).toBe(1);
   expect(recoverBoundedBillingPage(2,104,50,200)).toBe(2);
   expect(boundedBillingPageCount(1_000_000,50,200)).toBe(200);
+});
+
+describe("exact billing transaction handoff",()=>{
+  const invoiceId="b11d8713-5f75-4d98-a510-01b0d0547974",id="3cb194a0-6ede-4ca8-b517-d0bd1a91630d";
+  it.each(["receipt","credit"] as const)("preserves the exact %s link and only the verified identifiers in the support handoff",kind=>{
+    const reference={kind,id};
+    expect(billingTransactionLink(kind,id)).toBe(`/billing?${kind}=${id}`);
+    const url=new URL(billingTransactionSupportLink(invoiceId,reference),"https://qms.example.test");
+    expect(url.pathname).toBe("/help");
+    expect(Object.fromEntries(url.searchParams)).toEqual({context:"billing",tab:"support",topic:"invoice-question",invoice:invoiceId,transactionKind:kind,transaction:id});
+    expect(parseTransactionSupportReference(url.searchParams)).toEqual(reference);
+  });
+  it.each([`invoice=${invoiceId}&transaction=${id}`,`transactionKind=receipt&transaction=${id}`,`invoice=${invoiceId}&transactionKind=invoice&transaction=${id}`,
+    `invoice=${invoiceId}&invoice=${invoiceId}&transactionKind=receipt&transaction=${id}`,`invoice=${invoiceId}&transactionKind=receipt&transaction=${id}&transaction=${id}`,
+    `invoice=${invoiceId}&transactionKind=credit&transaction=bad`])("does not silently downgrade the malformed transaction reference %s",query=>{
+    expect(parseTransactionSupportReference(new URLSearchParams(query))).toBe("invalid");
+  });
+  it("retains legacy invoice-only links",()=>expect(parseTransactionSupportReference(new URLSearchParams({invoice:invoiceId}))).toBeNull());
 });
