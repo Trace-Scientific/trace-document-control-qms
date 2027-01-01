@@ -14,6 +14,7 @@ import { billingHistoryPageCount, date, invoiceStatuses, money, upcomingInvoiceD
 import {ClientBillingContacts} from "./client-billing-contacts";
 import type { ClientBillingPermission } from "@/lib/billing/client-authorization";
 import { clientAgingBuckets, type ClientAgingBucket } from "@/lib/billing/client-aging-buckets";
+import {assertBillingHistoryPage,billingHistoryRequestKey,matchingHistoryObservation,type HistoryObservation} from "./client-billing-history-observation";
 import { downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
 
 const sections = [
@@ -37,7 +38,7 @@ const billingHelp: Record<BillingSection, string> = {
 };
 type Balance={currency:string;outstandingCents:string;overdueCents:string;dueSoonCents:string;netPaidCents:string;ytdNetPaidCents:string;netCreditCents:string;currentCents:string;days1to30Cents:string;days31to60Cents:string;days61to90Cents:string;days91to120Cents:string;over120Cents:string};
 type Entry={id:string;invoiceId?:string;invoiceNumber:string;currency:string;baseAmountCents?:number;amountCents?:number;netAmountCents?:number;method?:string|null;remainingCents?:string;settlementStatus?:string;overdue?:boolean;issuedAt?:string;dueAt?:string;transactionAt?:string;reversedAt?:string|null};
-type History={rows:Entry[];hasMore:boolean;page:number;pageSize:number;matchingRows:string;totals?:BillingSettlementTotals[];invoiceTotals?:ClientInvoiceHistoryTotals[]};
+type History={kind:Kind;rows:Entry[];hasMore:boolean;page:number;pageSize:number;matchingRows:string;totals?:BillingSettlementTotals[];invoiceTotals?:ClientInvoiceHistoryTotals[]};
 const transactionTypes = [
   ["INVOICES", "Invoices"], ["PAYMENTS", "Payments"], ["CREDITS", "Credits"],
 ] as const;
@@ -104,10 +105,11 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId, linkedTransa
  const [dateError, setDateError] = useState("");
  const [historyScope, setHistoryScope] = useState<HistoryScope | null>(null);
  const [historyInvoice, setHistoryInvoice] = useState<HistoryInvoice | null>(null);
- const [history,setHistory]=useState<History|null>(null);
+ const [historyResult,setHistoryResult]=useState<HistoryObservation<History>|null>(null);
+ const exportInProgress=useRef(false);
  const [exportingHistory, setExportingHistory] = useState<"details" | "totals" | null>(null);
  const [historyExportError, setHistoryExportError] = useState<{ query: string; message: string } | null>(null);
- const [historyError,setHistoryError]=useState("");
+ const [historyFailure,setHistoryFailure]=useState<HistoryObservation<string>|null>(null);
  const [selectedInvoice, setSelectedInvoice] = useState<{ id: string; number?: string; contract?:ContractHistoryTarget } | null>(
    initialInvoice ? { id: initialInvoice } : null,
  );
@@ -153,6 +155,10 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId, linkedTransa
    if (historyScope?.agingBucket) params.set("agingBucket", historyScope.agingBucket);
  }
  const historyFilterQuery = params.toString();
+ const historyRequestKey=billingHistoryRequestKey(historyFilterQuery,page,historyRefresh);
+ // Never render previous rows, totals, downloads or errors for a different applied request.
+ const history=matchingHistoryObservation(historyResult,historyRequestKey);
+ const historyError=matchingHistoryObservation(historyFailure,historyRequestKey)??"";
  useEffect(()=>{
    if(!historyOpened)return;
    const c=new AbortController();
@@ -161,12 +167,13 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId, linkedTransa
    read<History>("/api/billing/history?" + params,c.signal)
      .then(v=>{
        if(c.signal.aborted)return;
+       assertBillingHistoryPage(v,kind,page);
        const lastPage=billingHistoryPageCount(v.matchingRows,v.pageSize);
        if(v.page>lastPage){setPage(lastPage);return;}
-       setHistory(v);
-     }).catch(e=>{if(!c.signal.aborted)setHistoryError(e.message);});
+       setHistoryResult({key:historyRequestKey,data:v});
+     }).catch(e=>{if(!c.signal.aborted)setHistoryFailure({key:historyRequestKey,data:e instanceof Error?e.message:"Unable to load billing history"});});
    return()=>c.abort();
- },[historyOpened,historyFilterQuery,page,historyRefresh]);
+ },[historyOpened,historyFilterQuery,page,historyRequestKey,kind]);
  useEffect(() => {
    if (section === "history" && !selectedInvoice && !selectedSettlement && focusHistory.current) {
      focusHistory.current = false;
@@ -181,10 +188,12 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId, linkedTransa
  }, [section, selectedInvoice, selectedSettlement]);
  useEffect(() => {
    if (!selectedInvoice && invoiceReturnFocus.current) {
-     invoiceReturnFocus.current.focus();
+     const trigger=invoiceReturnFocus.current;
      invoiceReturnFocus.current = null;
+     if(trigger.isConnected)trigger.focus();
+     else if(section==="history")historyHeading.current?.focus();
    }
- }, [selectedInvoice]);
+ }, [selectedInvoice,section]);
  useEffect(() => {
    if (!selectedSettlement && settlementReturnFocus.current) {
      const trigger = settlementReturnFocus.current;
@@ -204,7 +213,8 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId, linkedTransa
    setSelectedSettlement(null);
  }
  async function exportHistory(scope: "details" | "totals") {
-   if (exportingHistory) return;
+   if (exportInProgress.current||!history||historyError) return;
+   exportInProgress.current=true;
    setExportingHistory(scope);
    setHistoryExportError(null);
    try {
@@ -218,8 +228,9 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId, linkedTransa
      if (!response.headers.get("content-type")?.startsWith("text/csv")) throw new Error("Billing history CSV unavailable.");
      downloadCommercialCsvFile(`trace-qms-billing-${kind.toLowerCase()}${scope === "totals" ? "-totals" : ""}.csv`, await response.blob());
    } catch (error) {
-     setHistoryExportError({ query: historyFilterQuery, message: error instanceof Error ? error.message : "Unable to export billing history." });
+     setHistoryExportError({ query: historyRequestKey, message: error instanceof Error ? error.message : "Unable to export billing history." });
    } finally {
+     exportInProgress.current=false;
      setExportingHistory(null);
    }
  }
@@ -253,8 +264,8 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId, linkedTransa
    setDateError(activityOrigin.dateError);
    setHistoryScope(activityOrigin.scope);
    setHistoryInvoice(activityOrigin.invoice);
-   setHistory(null);
-   setHistoryError("");
+   setHistoryResult(null);
+   setHistoryFailure(null);
    setHistoryRefresh(value => value + 1);
    if (activityOrigin.section === "statements" || activityOrigin.section === "requests" || activityOrigin.section === "subscription") {
      returnFocus.current = activityOrigin.trigger;
@@ -265,8 +276,8 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId, linkedTransa
  }
  function navigate(nextKind: Kind, nextPage: number) {
    if (nextKind === kind && nextPage === page) return;
-   setHistory(null);
-   setHistoryError("");
+   setHistoryResult(null);
+   setHistoryFailure(null);
    if (nextKind !== kind) {
      if (kind === "INVOICES" || nextKind === "INVOICES") setStatus("");
      if (historyScope?.agingBucket) setHistoryScope(historyScope.currency||historyScope.contract ? { currency: historyScope.currency,contract:historyScope.contract } : null);
@@ -303,8 +314,8 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId, linkedTransa
      }
    }
    if (historyChanged) {
-     setHistory(null);
-     setHistoryError("");
+     setHistoryResult(null);
+     setHistoryFailure(null);
    }
    setDates(nextDates);
    setDraftDates(nextDates);
@@ -342,8 +353,8 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId, linkedTransa
    const applied = next.start || next.end ? next : emptyDates;
    setDateError("");
    if (applied.basis === dates.basis && applied.start === dates.start && applied.end === dates.end && page === 1) return;
-   setHistory(null);
-   setHistoryError("");
+   setHistoryResult(null);
+   setHistoryFailure(null);
    setDates(applied);
    setPage(1);
  }
@@ -367,8 +378,8 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId, linkedTransa
  function updateHistoryScope(currency: string, agingBucket?: ClientAgingBucket) {
    if (currency === (historyScope?.currency ?? "") && agingBucket === historyScope?.agingBucket) return;
    setHistoryScope(currency || agingBucket || historyScope?.contract ? { currency: currency || undefined, agingBucket, contract:historyScope?.contract } : null);
-   setHistory(null);
-   setHistoryError("");
+   setHistoryResult(null);
+   setHistoryFailure(null);
    setPage(1);
  }
  function openPaymentSettingsInvoices(trigger: HTMLButtonElement) {
@@ -538,7 +549,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId, linkedTransa
         {collectionOrigin && <button type="button" onClick={backToCollectionSource}>
           {collectionOrigin.section === "overview" ? "Back to account overview" : "Back to payment settings"}
         </button>}
-        <button type="button" disabled={history===null&&!historyError} onClick={()=>{setHistory(null);setHistoryError("");setHistoryRefresh(value=>value+1);}}>Refresh history</button>
+        <button type="button" disabled={history===null&&!historyError} onClick={()=>{setHistoryResult(null);setHistoryFailure(null);setHistoryRefresh(value=>value+1);}}>Refresh history</button>
         <button type="button" disabled={!history || Boolean(exportingHistory)} onClick={() => void exportHistory("details")}>
           {exportingHistory === "details" ? "Exporting…" : `Export ${transactionLabel} CSV`}
         </button>
@@ -547,7 +558,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId, linkedTransa
             {exportingHistory === "totals" ? "Exporting totals…" : `Export ${transactionLabel} totals CSV`}
           </button>
         ) : null}
-        {historyExportError?.query === historyFilterQuery && <p role="alert">{historyExportError.message}</p>}
+        {historyExportError?.query === historyRequestKey && <p role="alert">{historyExportError.message}</p>}
         {activityOrigin && <button type="button" onClick={returnFromActivity}>
           {activityOrigin.section === "statements" ? "Back to statement" : activityOrigin.section === "requests" ? "Back to billing requests" : activityOrigin.section === "subscription" ? "Back to subscription" : "Back to previous results"}
         </button>}
@@ -557,15 +568,15 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId, linkedTransa
         {historyScope?.contract&&<div><p role="status">Filtered to contract {historyScope.contract.label}</p>
           <button type="button" onClick={()=>{
             setHistoryScope(historyScope.currency||historyScope.agingBucket?{currency:historyScope.currency,agingBucket:historyScope.agingBucket}:null);
-            setHistory(null);setHistoryError("");setPage(1);
+            setHistoryResult(null);setHistoryFailure(null);setPage(1);
           }}>Clear contract filter</button></div>}
         {agingLabel && <p role="status">Invoice aging · {agingLabel}</p>}
         {historyInvoice && <div>
           <p role="status">Filtered to invoice {historyInvoice.number}</p>
           <button type="button" onClick={() => {
             setHistoryInvoice(null);
-            setHistory(null);
-            setHistoryError("");
+            setHistoryResult(null);
+            setHistoryFailure(null);
             setPage(1);
             numberInput.current?.focus();
           }}>Clear invoice filter</button>
@@ -574,8 +585,8 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId, linkedTransa
           event.preventDefault();
           const next = numberDraft.trim();
           if ((historyInvoice && !next) || (next === number && page === 1 && !historyInvoice)) return;
-          setHistory(null);
-          setHistoryError("");
+          setHistoryResult(null);
+          setHistoryFailure(null);
           setNumber(next);
           setHistoryInvoice(null);
           setPage(1);
@@ -588,8 +599,8 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId, linkedTransa
             setDraftDates(emptyDates);
             setDateError("");
             if (hasFilters) {
-              setHistory(null);
-              setHistoryError("");
+              setHistoryResult(null);
+              setHistoryFailure(null);
               setNumber("");
               setHistoryInvoice(null);
               setStatus("");
@@ -619,8 +630,8 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId, linkedTransa
               {clientAgingBuckets.map(bucket => <option key={bucket.key} value={bucket.key}>{bucket.label}</option>)}
             </select></label>}
             <label>{isInvoiceHistory ? "Invoice status" : "Transaction status"} <select value={status} onChange={event => {
-              setHistory(null);
-              setHistoryError("");
+              setHistoryResult(null);
+              setHistoryFailure(null);
               setStatus(event.target.value);
               setPage(1);
             }}>
@@ -629,8 +640,8 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId, linkedTransa
               {statusOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select></label>
             {isInvoiceHistory && <label>Sort invoices <select value={invoiceSort} onChange={event => {
-              setHistory(null);
-              setHistoryError("");
+              setHistoryResult(null);
+              setHistoryFailure(null);
               setInvoiceSort(event.target.value === "DUE_ASC" ? "DUE_ASC" : "");
               setPage(1);
             }}>

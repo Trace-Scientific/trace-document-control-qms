@@ -1361,3 +1361,54 @@ autopay, production QuickBooks sync, real notification or migration is added.
 - Local verification: 2,646 passed / 204 guarded skips (448 passing, 17
   skipped files), zero failures; focused visual/folder checks 8/8; typecheck,
   changed-file ESLint and parsing of eight changed stylesheets passed.
+
+
+### Batch 74 — Exact report-to-library destinations and financial history reliability
+
+- Batch 73 original checkpoint `88d20bf4df743846c2f9955ff220f771afe44b04`:
+  all nine GitHub workflow runs succeeded. Navy & Orange and the approved
+  higher-contrast typography remain unchanged.
+- Completed the remaining three governed summary follow-up destinations.
+  Controlled document identities open the existing library, filtering by exact
+  tenant-scoped document UUID (all matching revisions, not an assumed current
+  revision), intersecting folder, search, status and cursor filters. Quality
+  records open the existing register with an exact optional UUID filter shared
+  by count, row pages and reasoned audited CSV; exports record the applied
+  record UUID. Personnel opens the existing tenant-authorized roster filtered
+  by exact employee UUID, including inactive/terminated records. All three can
+  clear the linked scope to browse their ordinary libraries. Unavailable IDs
+  show empty states rather than falling back to an unrelated record.
+- All 17 governed source types now have real fixed destinations, with child
+  actions still requiring their stored parent. No new source grant, schema
+  migration, invented revision, mutation, historical membership claim or
+  redundant register. The existing document and record endpoints enforce
+  current read grants and authenticated organization. Tests include exact
+  identity/folder intersection, invalid/duplicate ID filters, foreign-tenant
+  and revoked-grant denial, exact count/export scope, and all source links.
+- Client financial history accepts a response only for the applied filter,
+  page and refresh cycle; mismatched transaction kinds/pages or invalid
+  pagination metadata are rejected. Errors, totals, row actions and CSV
+  controls cannot be inherited from an older observation. Export uses the
+  query captured at the user's click, with a synchronous duplicate-submit
+  guard and scope-bound error feedback; invoice focus returns to the
+  original control if present, otherwise the history heading.
+- No live payments, actual autopay, production QuickBooks synchronization,
+  real notification delivery, deployment, merge or final comprehensive audit.
+  No production data writes. Browser acceptance and guarded migrated database
+  verification remain separate.
+- Risk assessment: a stale or mistargeted follow-up could cause review of the
+  wrong source record or an incorrectly interpreted financial result. Exact
+  UUID filters inside the existing authorized tenant reads, visible linked
+  scope, explicit clearing, no implicit fallback, and request-keyed
+  financial observations mitigate this risk. The source library is a current
+  view, not historical report evidence; any subsequent write or export
+  retains its original grants, audit requirements and server-side validation.
+  Verify actual deep-link, clear-filter, keyboard and export behavior on the
+  authenticated candidate; no claim of production validation.
+- Local final regression: 2,650 passed / 205 guarded skips (449 passing,
+  17 skipped files), zero failures; 13 focused tests passed. TypeScript,
+  changed-file ESLint and diff checks passed. All three typography
+  checkpoint migrated PostgreSQL jobs succeeded; 7/9 complete workflows
+  were successful at staging, with remaining CI build/restore checks pending
+  if not yet completed. Batch 74 migrated PostgreSQL and browser acceptance
+  remain outstanding.

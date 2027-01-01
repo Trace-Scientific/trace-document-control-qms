@@ -7,6 +7,8 @@ import {reportSourceCatalog,reportSourceKeys} from "@/lib/reporting/report-sourc
 import {sha256Json} from "@/lib/reporting/report-integrity";
 import type {AuthorizationContext} from "@/lib/security/authorization";
 import {AuthenticationRequiredError} from "@/lib/security/authenticated-request";
+import {GET as documentList} from "@/app/api/documents/route";
+import {GET as recordList} from "@/app/api/records/register/route";
 import {GET as listHistory} from "./route";
 import {GET as sourceRecords} from "./[executionId]/source-records/route";
 import {GET as detail,POST as finalize} from "./[executionId]/route";
@@ -127,6 +129,37 @@ describe.skipIf(!enabled)("governed report history on migrated PostgreSQL",()=>{
     const {id}=(await finalized.json()).data;
     expect(await (await exportReport(new NextRequest(origin+"/api/reporting/finalized?finalizedReportId="+id))).text()).toBe("status,count");
   });
+  it("resolves an exact reported document or record in the existing authorized library, never a foreign identity",async()=>{
+    const first=await tenant(),second=await tenant();
+    async function identities(t:Tenant) {
+      const {organizationId,userId}=t.context;
+      const type=await db.documentType.create({data:{organizationId,code:"REP-SOP",name:"Synthetic procedure"}});
+      const doc=await db.document.create({data:{organizationId,documentTypeId:type.id,documentNumber:"REP-DOC",title:"Synthetic document"}});
+      const otherDoc=await db.document.create({data:{organizationId,documentTypeId:type.id,documentNumber:"REP-DOC-2",title:"Other synthetic document"}});
+      for(const documentId of [doc.id,otherDoc.id])await db.documentVersion.create({data:{organizationId,documentId,versionNumber:1,revisionLabel:"1.0",authoredByUserId:userId,contentHash:"a".repeat(64),changeSummary:"Initial synthetic revision"}});
+      const recordType=randomUUID(),recordId=randomUUID();
+      await db.$executeRaw`INSERT INTO "RecordType" ("id","organizationId","code","name") VALUES (${recordType}::uuid,${organizationId}::uuid,'REP-REC','Synthetic record type')`;
+      await db.$executeRaw`INSERT INTO "QualityRecord" ("id","organizationId","recordTypeId","recordNumber","title","createdByUserId") VALUES (${recordId}::uuid,${organizationId}::uuid,${recordType}::uuid,'REP-REC','Synthetic record',${userId}::uuid)`;
+      return {documentId:doc.id,recordId};
+    }
+    const local=await identities(first),foreign=await identities(second);
+    const actor={...first.context,grants:[...first.context.grants,...["document.read","record.read"].map(permission=>({permission,scopeType:"ORGANIZATION" as const,scopeId:null}))]};
+    authenticateRequest.mockResolvedValue(actor);
+    const readDocuments=(id:string)=>documentList(new NextRequest(origin+"/api/documents?documentId="+id));
+    const readRecords=(id:string)=>recordList(new NextRequest(origin+"/api/records/register?recordId="+id));
+    const documents=await readDocuments(local.documentId);expect(documents.status).toBe(200);
+    expect((await documents.json()).data.items.map((row:{documentId:string})=>row.documentId)).toEqual([local.documentId]);
+    expect((await (await readDocuments(foreign.documentId)).json()).data.items).toEqual([]);
+    expect((await (await documentList(new NextRequest(origin+"/api/documents?folderId=unfiled&documentId="+local.documentId))).json()).data.items).toHaveLength(1);
+    expect((await documentList(new NextRequest(origin+"/api/documents?documentId="+local.documentId+"&documentId="+foreign.documentId))).status).toBe(422);
+    const records=await readRecords(local.recordId);expect(records.status).toBe(200);
+    expect((await records.json()).data).toMatchObject({total:1,rows:[{id:local.recordId}]});
+    expect((await (await readRecords(foreign.recordId)).json()).data).toMatchObject({total:0,rows:[]});
+    authenticateRequest.mockResolvedValue(first.context);
+    expect((await readDocuments(local.documentId)).status).toBe(403);
+    expect((await readRecords(local.recordId)).status).toBe(403);
+    authenticateRequest.mockResolvedValue(own.context);
+  },30000);
   it("executes every approved source in migrated PostgreSQL and preserves one count per current assessed entity",async()=>{
     const full={...own.context,grants:[...own.context.grants,...[...new Set(reportSourceKeys.map(k=>reportSourceCatalog[k].permission))].map(permission=>({permission,scopeType:"ORGANIZATION" as const,scopeId:null}))]};
     const makeFixtures=async({context}:{context:AuthorizationContext})=>{
@@ -178,8 +211,7 @@ describe.skipIf(!enabled)("governed report history on migrated PostgreSQL",()=>{
         expect(Object.keys(row).sort()).toEqual(["href","id","reference","status"]);
         expect(row.status).toBe(group.status);
         expect(row.reference).toMatch(/^REP-/);
-        if(sourceKey==="PERSONNEL_SUMMARY")expect(row.href).toBeNull();
-        else expect(row.href).toContain(row.id);
+        expect(row.href).toContain(row.id);
       }
     }
     // Old revisions no longer count, even if the caller explicitly filters them.

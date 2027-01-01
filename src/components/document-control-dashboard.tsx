@@ -292,8 +292,9 @@ export function DocumentControlDashboard({
   initialOrganizationReviews=false,
   initialOrganizationReviewTask,
   initialAcknowledgmentOversight,
+  initialDocumentId,
 }: Readonly<{ developmentPreview?: boolean; trainingHome?: boolean; operationalWorkspaces?: ReactNode; personalActions?: ReactNode;
-  canReadManagementReviews?: boolean; canOpenBilling?: boolean; canOpenQa?: boolean;initialAdministration?:"organization"|"access"; initialPeriodicReviewTask?:string;initialOrganizationReviews?:boolean; initialOrganizationReviewTask?:string; initialAcknowledgmentOversight?:string }>) {
+  canReadManagementReviews?: boolean; canOpenBilling?: boolean; canOpenQa?: boolean;initialAdministration?:"organization"|"access"; initialPeriodicReviewTask?:string;initialOrganizationReviews?:boolean; initialOrganizationReviewTask?:string; initialAcknowledgmentOversight?:string;initialDocumentId?:string }>) {
   const router = useRouter();
   const [documents, setDocuments] = useState(initialDocuments),
     [documentTypes, setDocumentTypes] = useState<DocumentTypeOption[]>([]),
@@ -302,6 +303,7 @@ export function DocumentControlDashboard({
     [cursorHistory, setCursorHistory] = useState<Array<string | null>>([]),
     [documentsLoading, setDocumentsLoading] = useState(false),
     [documentsError, setDocumentsError] = useState("");
+  const [focusedDocumentId,setFocusedDocumentId]=useState(initialDocumentId??"");
   const [folderSelection,setFolderSelection]=useState<FolderSelection>(allDocuments);
   const [documentResultKey,setDocumentResultKey]=useState(""),[documentErrorKey,setDocumentErrorKey]=useState("");
   const [query, setQuery] = useState(""),
@@ -375,21 +377,21 @@ export function DocumentControlDashboard({
       detailHeading.current?.focus();
     }
   }, [detail, documentSection]);
-  const documentScopeKey=JSON.stringify([live?.organizationId,folderSelection.id,query,filter,cursor,documentReload]);
+  const documentScopeKey=JSON.stringify([live?.organizationId,folderSelection.id,focusedDocumentId,query,filter,cursor,documentReload]);
   const documentsPending=Boolean(live?.capabilities.canReadDocuments&&documentResultKey!==documentScopeKey&&documentErrorKey!==documentScopeKey)||documentsLoading;
   const scopedError=documentErrorKey===documentScopeKey?documentsError:"";
   const visible = useMemo(
     () =>
       live
         ? documentResultKey===documentScopeKey&&!scopedError?documents:[]
-        : filterDashboardDocuments(
+        : focusedDocumentId ? [] : filterDashboardDocuments(
             documents,
             query,
             filter === "ALL"
               ? "All documents"
               : statusLabel[filter as ApiStatus],
           ),
-    [documents, query, filter, live,documentResultKey,documentScopeKey,scopedError],
+    [documents, query, filter, live,documentResultKey,documentScopeKey,scopedError,focusedDocumentId],
   );
   const summary = summarizeOperationalData({
       notifications: live?.notifications ?? [],
@@ -447,6 +449,7 @@ export function DocumentControlDashboard({
         setDocumentsError("");
         const params = new URLSearchParams({ limit: "25" });
         if (folderSelection.id) params.set("folderId",folderSelection.id);
+        if (focusedDocumentId) params.set("documentId",focusedDocumentId);
         if (query.trim()) params.set("query", query.trim());
         if (filter !== "ALL") params.set("status", filter);
         if (cursor) params.set("cursor", cursor);
@@ -483,7 +486,7 @@ export function DocumentControlDashboard({
     };
   }, [
     live?.capabilities.canReadDocuments,
-    documentScopeKey,folderSelection.id,
+    documentScopeKey,folderSelection.id,focusedDocumentId,
     query,
     filter,
     cursor,
@@ -1282,7 +1285,7 @@ export function DocumentControlDashboard({
             <div className={"document-library-layout"+(live?.capabilities.canReadDocuments?" has-folder-navigation":"")} hidden={documentSection==="files"&&Boolean(live?.capabilities.canReadDocuments)}>
               {live?.capabilities.canReadDocuments&&<DocumentFolderNavigation key={live.organizationId} organizationId={live.organizationId} selection={folderSelection}
                 canManage={live.capabilities.canCreateDocuments} revision={documentReload} onSelect={selectDocumentFolder} onChanged={foldersChanged}/>}
-            <section className="panel documents-panel">
+            <section className="panel documents-panel" id="controlled-document-library">
               <div className="panel-header">
                 <div>
                   <h2>{folderSelection.id?folderSelection.label:"Controlled documents"}</h2>
@@ -1293,6 +1296,7 @@ export function DocumentControlDashboard({
                   </p>
                 </div>
               </div>
+              {live?.capabilities.canReadDocuments&&focusedDocumentId&&<div className="notice" role="status"><strong>Linked document</strong><p>Showing revisions of the exact document from your report. Clear the linked document to browse the full library.</p><button type="button" className="secondary-button" onClick={()=>{setFocusedDocumentId("");resetDocumentQuery("","ALL");documentSearch.current?.focus();}}>Clear linked document</button></div>}
               {(!live || live.capabilities.canReadDocuments) && <div className="toolbar document-library-toolbar">
                 <div className="table-search">
                   <Icon name="search" />
@@ -1398,7 +1402,7 @@ export function DocumentControlDashboard({
                       <div className="empty-state">
                         <Icon name="file" />
                         <strong>No documents found</strong>
-                        <span>{folderSelection.id?"This folder has no matching revisions. Try a different folder or filter.":"Adjust the search or status filter."}</span>
+                        <span>{focusedDocumentId?"No revisions of the linked document are available within these filters.":folderSelection.id?"This folder has no matching revisions. Try a different folder or filter.":"Adjust the search or status filter."}</span>
                       </div>
                     )}
                   </div>

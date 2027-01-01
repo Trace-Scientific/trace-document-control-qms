@@ -19,6 +19,7 @@ export class PrismaDocumentQueryStore implements DocumentQueryStore {
           status: input.status,
           documentId: folderDocumentIds ? { in: folderDocumentIds.map((row) => row.documentId) } : undefined,
           AND: [
+            input.documentId ? {documentId: input.documentId} : {},
             input.cursor
               ? {
                   OR: [

@@ -40,7 +40,7 @@ import { canOpenClientBilling } from "@/lib/billing/client-authorization";
 
 export const dynamic = "force-dynamic";
 
-export default async function HomePage({ searchParams }: { searchParams: Promise<Partial<Record<"administration" | "qualityEvent" | "riskRecord" | "capaWork" | "managementReview" | "managementReviewInput" | "managementReviewAction" | "reviewFollowUps" | "audit" | "validationProject" | "ptEvent" | "operationalSource" | "sourceId" | "qualityWork" | "inspectionTarget" | "inventoryLot" | "inventoryLotWork" | "periodicReviewTask" | "supervisorTraining" | "supervisorPeriodicReview" | "supervisorAcknowledgment" | "capaAction" | "accreditationProgram" | "accreditationRequirement" | "trainingAssignment" | "competencyAssessment" | "equipmentRecord" | "equipmentHold" | "supplierRecord" | "auditFinding" | "personnelCredential" | "personnelQualification" | "competencyProgram" | "competencyEmployee", string | string[]>>> }) {
+export default async function HomePage({ searchParams }: { searchParams: Promise<Partial<Record<"administration" | "qualityEvent" | "riskRecord" | "capaWork" | "managementReview" | "managementReviewInput" | "managementReviewAction" | "reviewFollowUps" | "audit" | "validationProject" | "ptEvent" | "operationalSource" | "sourceId" | "qualityWork" | "inspectionTarget" | "inventoryLot" | "inventoryLotWork" | "periodicReviewTask" | "supervisorTraining" | "supervisorPeriodicReview" | "supervisorAcknowledgment" | "capaAction" | "accreditationProgram" | "accreditationRequirement" | "trainingAssignment" | "competencyAssessment" | "equipmentRecord" | "equipmentHold" | "supplierRecord" | "auditFinding" | "personnelCredential" | "personnelQualification" | "competencyProgram" | "competencyEmployee" | "documentRecord" | "qualityRecord" | "employeeRecord", string | string[]>>> }) {
   const token = (await cookies()).get("qms_session")?.value;
   if (!token) redirect("/login");
   const session = await db.session.findUnique({
@@ -153,8 +153,14 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
     </section>
   ) : null;
 
+  const destination = await searchParams;
+  const linkedId = (value: string | string[] | undefined) => z.uuid().safeParse(value).data?.toLowerCase();
+  const linkedDocumentRecord=workspaceGrants.some(grant=>grant.key==="document.read")?linkedId(destination.documentRecord):undefined;
+  const linkedQualityRecord=visibility.recordManagement?linkedId(destination.qualityRecord):undefined;
+  const linkedEmployeeRecord=visibility.personnelManagement?linkedId(destination.employeeRecord):undefined;
   const records = visibility.recordManagement ? (
     <RecordManagementWorkspace
+      initialRecordId={linkedQualityRecord}
       canCreate={visibility.recordCreate}
       canArchive={visibility.recordArchive}
       canExport={visibility.recordExport}
@@ -163,8 +169,6 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
     />
   ) : null;
 
-  const destination = await searchParams;
-  const linkedId = (value: string | string[] | undefined) => z.uuid().safeParse(value).data?.toLowerCase();
   const initialAdministration = workspaceGrants.some(grant=>grant.key==="administration.manage") &&
     (destination.administration==="organization"||destination.administration==="access") ? destination.administration : undefined;
   const linkedEvent = linkedId(destination.qualityEvent);
@@ -227,6 +231,8 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   // Inspection links may only select an existing visible workspace. Exact
   // record IDs are resolved through each tenant-scoped source API.
   const inspectionTargets={
+    records:{module:"records",section:"record-library",allowed:visibility.recordManagement},
+    personnel:{module:"personnel",section:"people",allowed:visibility.personnelManagement},
     "personnel-credentials":{module:"personnel",section:"credentials",allowed:visibility.personnelManagement},
     "personnel-qualifications":{module:"personnel",section:"qualifications",allowed:visibility.personnelManagement},
     documents:{module:"documents",section:"tools",allowed:!!documentLaunchers},
@@ -251,7 +257,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   const operationalWorkspaces = (
     <QmsModuleShell
       key={[initialSection, linkedEvent, linkedCapaAction, showMyCapa, linkedReview, linkedReviewInput, linkedReviewAction, showAssignedReviewActions,
-        linkedAudit, linkedFinding, linkedRisk, linkedPt, linkedValidation,linkedOperational,linkedOperationalId,linkedProgram,linkedRequirement,linkedInventoryLot,linkedInventoryWork,supervisorTraining,linkedTrainingAssignment,linkedCompetencyAssessment,linkedEquipment,linkedEquipmentHold,linkedSupplier,linkedPersonnelCredential,linkedPersonnelQualification,linkedCompetencyEmployee,linkedCompetencyProgram].join(":")}
+        linkedAudit, linkedFinding, linkedRisk, linkedPt, linkedValidation,linkedOperational,linkedOperationalId,linkedProgram,linkedRequirement,linkedInventoryLot,linkedInventoryWork,supervisorTraining,linkedTrainingAssignment,linkedCompetencyAssessment,linkedEquipment,linkedEquipmentHold,linkedSupplier,linkedPersonnelCredential,linkedPersonnelQualification,linkedCompetencyEmployee,linkedCompetencyProgram,linkedQualityRecord,linkedEmployeeRecord].join(":")}
       initialModule={initialModule} initialSection={initialSection}
       modules={[
         {
@@ -288,7 +294,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
               id: "people",
               label: "People & assignments",
               description: "Employees, job descriptions, and job assignments.",
-              content: visibility.personnelManagement ? <PersonnelManagementWorkspace canManage={visibility.personnelManage} /> : null,
+              content: visibility.personnelManagement ? <PersonnelManagementWorkspace canManage={visibility.personnelManage} initialEmployeeId={linkedEmployeeRecord} /> : null,
             },
             {
               id: "credentials",
@@ -391,6 +397,8 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
       {securityNavigation}
       <DocumentControlDashboard
         developmentPreview={developmentPreview}
+        key={linkedDocumentRecord}
+        initialDocumentId={linkedDocumentRecord}
         initialAdministration={initialAdministration}
         initialPeriodicReviewTask={initialPeriodicReviewTask}
         initialOrganizationReviews={canOpenSupervisorReview&&destination.supervisorPeriodicReview==="1"}

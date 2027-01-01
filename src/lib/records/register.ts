@@ -12,6 +12,7 @@ export const recordRegisterFilters = z.object({
   status: z.enum(["ALL","ACTIVE","ARCHIVED"]).default("ALL"),
   retention: z.enum(recordRetentionFilters).default("ALL"),
   recordTypeId: z.string().uuid().optional(),
+  recordId: z.string().uuid().optional(),
   start: utcDate.optional(), end: utcDate.optional(),
 }).strict().refine(v => !v.start || !v.end || v.start <= v.end);
 export const recordRegisterPage = recordRegisterFilters.safeExtend({ page: z.coerce.number().int().min(1).max(1000000).default(1) });
@@ -26,6 +27,7 @@ async function read(tx: Prisma.TransactionClient, organizationId: string, filter
     WHERE q."organizationId"=${organizationId}::uuid
     ${filters.status !== "ALL" ? Prisma.sql`AND q."status"::text=${filters.status}` : Prisma.empty}
     ${filters.retention !== "ALL" ? Prisma.sql`AND retention.classification=${filters.retention}` : Prisma.empty}
+    ${filters.recordId ? Prisma.sql`AND q.id=${filters.recordId}::uuid` : Prisma.empty}
     ${filters.recordTypeId ? Prisma.sql`AND q."recordTypeId"=${filters.recordTypeId}::uuid` : Prisma.empty}
     ${filters.query ? Prisma.sql`AND (
       strpos(lower(q."recordNumber"),lower(${filters.query}))>0 OR strpos(lower(q."title"),lower(${filters.query}))>0
@@ -66,7 +68,7 @@ export async function exportRecordRegister(context: AuthorizationContext, input:
     const sha256=createHash("sha256").update(csv).digest("hex");
     await tx.auditEvent.create({data:{organizationId:context.organizationId,actorUserId:context.userId,
       action:"QUALITY_RECORD_REGISTER_EXPORTED",entityType:"Organization",entityId:context.organizationId,
-      newHash:sha256,reason,metadata:{status:filters.status,retention:filters.retention,observedAt:observedAt.toISOString(),recordTypeId:filters.recordTypeId??null,
+      newHash:sha256,reason,metadata:{status:filters.status,retention:filters.retention,observedAt:observedAt.toISOString(),recordTypeId:filters.recordTypeId??null,recordId:filters.recordId??null,
         start:filters.start??null,end:filters.end??null,querySha256:filters.query?createHash("sha256").update(filters.query).digest("hex"):null,rowCount:rows.length,sha256}}});
     return {csv,sha256,rowCount:rows.length};
   },{isolationLevel:"RepeatableRead"});

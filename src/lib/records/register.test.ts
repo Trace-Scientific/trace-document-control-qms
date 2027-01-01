@@ -24,6 +24,16 @@ describe("regulated record register",()=>{
     expect(query.mock.calls[0][0].values).toContain("HELD");expect(query.mock.calls[1][0].values).toContain("HELD");
     expect(query.mock.calls[1][0].sql).toContain("retention.classification");
   });
+  it("binds exact record identity in count, rows and audited export",async()=>{
+    const recordId="33333333-3333-4333-8333-333333333333";
+    query.mockResolvedValueOnce([{total:1,observedAt}]).mockResolvedValueOnce([row]);
+    await readRecordRegister(actor,recordRegisterPage.parse({recordId}));
+    for(const [sql] of query.mock.calls){expect(sql.sql).toContain("q.id=");expect(sql.values).toContain(recordId);expect(sql.values).toContain(organizationId);}
+    expect(recordRegisterPage.safeParse({recordId:"invalid"}).success).toBe(false);
+    query.mockResolvedValueOnce([{total:1,observedAt}]).mockResolvedValueOnce([row]);
+    await exportRecordRegister(actor,recordRegisterExportInput.parse({recordId,reason:"Exact record review"}));
+    expect(audit).toHaveBeenCalledWith({data:expect.objectContaining({metadata:expect.objectContaining({recordId,rowCount:1})})});
+  });
   it("exports formula-safe metadata, records digest, and excludes file identifiers",async()=>{
     query.mockResolvedValueOnce([{total:1,observedAt}]).mockResolvedValueOnce([row]);
     const output=await exportRecordRegister(actor,recordRegisterExportInput.parse({query:"synthetic",retention:"HELD",reason:"Inspection"}));

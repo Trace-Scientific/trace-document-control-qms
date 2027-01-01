@@ -8,16 +8,16 @@ import { GovernedEvidenceFilePicker } from "./governed-evidence-file-picker";
 
 type RecordType = { id: string; code: string; name: string; description: string | null; active: boolean };
 type QualityRecord = { id: string; recordTypeId: string; recordNumber: string; title: string; status: "ACTIVE" | "ARCHIVED"; occurredAt: string | null; fileId: string | null; createdAt: string;retentionState:RecordRetentionClassification;activeHoldCount:number;retentionPolicyCount:number;retentionEligibleAt:string|null };
-type RegisterFilters = {query:string;status:QualityRecord["status"]|"ALL";retention:RecordRetentionClassification|"ALL";recordTypeId:string;start:string;end:string};
-const emptyFilters: RegisterFilters={query:"",status:"ALL",retention:"ALL",recordTypeId:"",start:"",end:""};
+type RegisterFilters = {query:string;status:QualityRecord["status"]|"ALL";retention:RecordRetentionClassification|"ALL";recordTypeId:string;recordId:string;start:string;end:string};
+const emptyFilters: RegisterFilters={query:"",status:"ALL",retention:"ALL",recordTypeId:"",recordId:"",start:"",end:""};
 type RegisterPage={rows:QualityRecord[];total:number;pageSize:number;hasMore:boolean;observedAt:string};
 type Section = "library" | "create" | "types";
 
-export function RecordManagementWorkspace({ canCreate, canArchive, canExport, canConfigureTypes, canManageRetention=false }: { canCreate: boolean; canArchive: boolean; canExport: boolean; canConfigureTypes: boolean;canManageRetention?:boolean }) {
+export function RecordManagementWorkspace({ canCreate, canArchive, canExport, canConfigureTypes, canManageRetention=false,initialRecordId }: { canCreate: boolean; canArchive: boolean; canExport: boolean; canConfigureTypes: boolean;canManageRetention?:boolean;initialRecordId?:string }) {
   const [types, setTypes] = useState<RecordType[]>([]);
   const [records, setRecords] = useState<QualityRecord[]>([]);
-  const [draftFilters,setDraftFilters]=useState(emptyFilters);
-  const [appliedFilters,setAppliedFilters]=useState(emptyFilters);
+  const [draftFilters,setDraftFilters]=useState({...emptyFilters,recordId:initialRecordId??""});
+  const [appliedFilters,setAppliedFilters]=useState({...emptyFilters,recordId:initialRecordId??""});
   const [page,setPage]=useState(1);
   const [total,setTotal]=useState(0);
   const [hasMore,setHasMore]=useState(false);
@@ -282,6 +282,7 @@ export function RecordManagementWorkspace({ canCreate, canArchive, canExport, ca
 
     {section === "library" && <div className="module-section-stack">
       <div className="section-heading"><h3 ref={libraryHeading} tabIndex={-1}>Record library</h3></div>
+      {appliedFilters.recordId&&<div className="notice" role="status"><strong>Linked quality record</strong><p>Showing the exact record from your report. Clear filters to browse the full register.</p></div>}
       <form className="admin-form" onSubmit={event=>{event.preventDefault();changeRegister({...draftFilters,query:draftFilters.query.trim()},1);}}>
         <label>Search records<input type="search" maxLength={200} value={draftFilters.query} disabled={busy} onChange={event=>setDraftFilters({...draftFilters,query:event.target.value})} placeholder="Number, title, or type"/></label>
         <label>Record status<select value={draftFilters.status} disabled={busy} onChange={event=>setDraftFilters({...draftFilters,status:event.target.value as RegisterFilters["status"]})}>
@@ -367,7 +368,7 @@ export function RecordManagementWorkspace({ canCreate, canArchive, canExport, ca
             </Fragment>;
           })}
           {!loading && !loadError && !visibleRecords.length && <tr><td colSpan={canArchive || canExport || canManageRetention ? 8 : 7}>
-            {page>1?"No records on this page. Return to the previous page.":"No regulated records match the applied filters."}
+            {appliedFilters.recordId?"The linked record is unavailable or does not match the applied filters.":page>1?"No records on this page. Return to the previous page.":"No regulated records match the applied filters."}
           </td></tr>}
         </tbody>
       </table></div>

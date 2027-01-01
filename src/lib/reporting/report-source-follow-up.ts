@@ -25,6 +25,9 @@ export type CurrentSourcePage={
 export function currentSourceRecordHref(source:ReportSourceKey,id:string,parentId:string|null){
   const home=(parameters:Record<string,string>)=>"/?"+new URLSearchParams(parameters)+"#operational-workspaces";
   switch(source){
+    case "DOCUMENT_SUMMARY":return "/?"+new URLSearchParams({documentRecord:id})+"#controlled-document-library";
+    case "RECORD_SUMMARY":return home({inspectionTarget:"records",qualityRecord:id});
+    case "PERSONNEL_SUMMARY":return home({inspectionTarget:"personnel",employeeRecord:id});
     case "QUALITY_EVENT_SUMMARY":return home({qualityEvent:id});
     case "CAPA_ACTION_SUMMARY":return parentId?home({qualityEvent:parentId,capaAction:id}):null;
     case "RISK_DISPOSITION_SUMMARY":return home({riskRecord:id});
@@ -39,7 +42,6 @@ export function currentSourceRecordHref(source:ReportSourceKey,id:string,parentI
     case "MATERIAL_LOT_SUMMARY":return home({inspectionTarget:"inventory",inventoryLot:id,inventoryLotWork:"1"});
     case "SUPPLIER_QUALIFICATION_SUMMARY":return home({inspectionTarget:"suppliers",supplierRecord:id});
     case "QA_PLAN_SUMMARY":return "/qa?"+new URLSearchParams({planId:id});
-    // Do not invent record routes; these three display approved references only.
     default:return null;
   }
 }

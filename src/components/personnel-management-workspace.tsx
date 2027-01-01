@@ -21,11 +21,12 @@ function formatDateOnly(value: string | null) {
   return `${Number(month)}/${Number(day)}/${year}`;
 }
 
-export function PersonnelManagementWorkspace({ canManage }: { canManage: boolean }) {
+export function PersonnelManagementWorkspace({ canManage,initialEmployeeId }: { canManage: boolean;initialEmployeeId?:string }) {
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [assignments, setAssignments] = useState<Assignment[]>([]);
   const [query, setQuery] = useState("");
+  const [focusedEmployeeId,setFocusedEmployeeId]=useState(initialEmployeeId??"");
   const [notice, setNotice] = useState("");
   const [saveError, setSaveError] = useState("");
   const [pending, setPending] = useState("");
@@ -77,13 +78,13 @@ export function PersonnelManagementWorkspace({ canManage }: { canManage: boolean
   const jobById = useMemo(() => new Map(jobs.map((job) => [job.id, job])), [jobs]);
   const visibleEmployees = useMemo(() => {
     const normalized = query.trim().toLowerCase();
-    return employees.filter((employee) => [
+    return employees.filter((employee) => (!focusedEmployeeId||employee.id===focusedEmployeeId)&&[
       employee.employeeNumber,
       `${employee.firstName} ${employee.lastName}`,
       `${employee.lastName}, ${employee.firstName}`,
       employee.status,
     ].some((value) => value.toLowerCase().includes(normalized)));
-  }, [employees, query]);
+  }, [employees, query,focusedEmployeeId]);
   const activeJobs = jobs.filter((job) => job.active);
   const activeEmployees = employees.filter((employee) => employee.status === "ACTIVE");
   const activeAssignmentsByEmployee = new Map<string, Assignment[]>();
@@ -245,6 +246,7 @@ export function PersonnelManagementWorkspace({ canManage }: { canManage: boolean
 
     {section === "library" && <div className="module-section-stack">
       <div className="section-heading"><h3>Personnel library</h3></div>
+      {focusedEmployeeId&&<div className="notice" role="status"><strong>Linked employee</strong><p>Showing the exact employee from your report.</p><button type="button" disabled={busy} onClick={()=>{setFocusedEmployeeId("");setQuery("");setManagedEmployeeId("");setPersonnelAction("");setEndingAssignmentId("");}}>Show all personnel</button></div>}
       <label>Search personnel<input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Employee number, name, or status" /></label>
       <div className="table-wrap"><table>
         <thead><tr><th>Employee</th><th>Name</th><th>Status</th><th>Hire date</th><th>Active assignments</th>{canManage && <th>Actions</th>}</tr></thead>
@@ -303,7 +305,7 @@ export function PersonnelManagementWorkspace({ canManage }: { canManage: boolean
             </Fragment>;
           })}
           {!loading && !loadError && !visibleEmployees.length && <tr><td colSpan={canManage ? 6 : 5}>
-            {employees.length ? "No personnel match the current search." : "No governed personnel records have been created."}
+            {focusedEmployeeId?"The linked employee is unavailable or does not match the current search.":employees.length ? "No personnel match the current search." : "No governed personnel records have been created."}
           </td></tr>}
         </tbody>
       </table></div>

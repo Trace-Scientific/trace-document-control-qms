@@ -15,7 +15,7 @@ describe("current source follow-up contract",()=>{
   });
   it("links only existing record destinations and binds the correct parent for child actions",()=>{
     const records=reportSourceKeys.map(source=>({source,href:currentSourceRecordHref(source,id,parent)}));
-    expect(records.filter(r=>r.href).length).toBe(14);
+    expect(records.filter(r=>r.href).length).toBe(17);
     for(const r of records.filter(r=>r.href))expect(r.href).toContain(id);
     for(const [source,parentParameter,childParameter] of [
       ["CAPA_ACTION_SUMMARY","qualityEvent","capaAction"],["AUDIT_FINDING_SUMMARY","audit","auditFinding"],
@@ -24,6 +24,8 @@ describe("current source follow-up contract",()=>{
       expect(currentSourceRecordHref(source,id,parent)).toBe("/?"+parentParameter+"="+parent+"&"+childParameter+"="+id+"#operational-workspaces");
       expect(currentSourceRecordHref(source,id,null)).toBeNull();
     }
-    for(const source of ["DOCUMENT_SUMMARY","RECORD_SUMMARY","PERSONNEL_SUMMARY"] as const)expect(currentSourceRecordHref(source,id,parent)).toBeNull();
+    expect(currentSourceRecordHref("DOCUMENT_SUMMARY",id,null)).toBe("/?documentRecord="+id+"#controlled-document-library");
+    expect(currentSourceRecordHref("RECORD_SUMMARY",id,null)).toBe("/?inspectionTarget=records&qualityRecord="+id+"#operational-workspaces");
+    expect(currentSourceRecordHref("PERSONNEL_SUMMARY",id,null)).toBe("/?inspectionTarget=personnel&employeeRecord="+id+"#operational-workspaces");
   });
 });

@@ -59,6 +59,7 @@ export interface DocumentQueryStore {
     query?: string;
     status?: ListedStatus;
     folderId?: string;
+    documentId?: string;
     limit: number;
     cursor?: { createdAt: Date; id: string };
   }): Promise<ListedDocumentVersion[]>;
@@ -84,6 +85,7 @@ export class DocumentQueryService {
       query?: string;
       status?: ListedStatus;
       folderId?: string;
+      documentId?: string;
       limit?: number;
       cursor?: string;
     },
@@ -99,6 +101,7 @@ export class DocumentQueryService {
       query: input.query?.trim() || undefined,
       status: input.status,
       folderId: input.folderId,
+      documentId: input.documentId,
       limit: limit + 1,
       cursor,
     });
