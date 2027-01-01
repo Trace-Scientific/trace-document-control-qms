@@ -28,7 +28,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
       `;
       if (!customer) throw new CustomerAccountNotFoundError();
       const data = await readClientBillingReconciliation(tx, id, input.data);
-      if (!input.data.format) return NextResponse.json({ data }, { headers });
+      if (!input.data.format) return NextResponse.json({ customerAccountId:id.toLowerCase(),data }, { headers });
       const { filename, rows, metadata } = formatBillingReconciliation(data, customer);
       const response = financialDownload(filename, rows);
       const sha256 = createHash("sha256").update(new Uint8Array(await response.clone().arrayBuffer())).digest("hex");

@@ -1,9 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect,useRef,useState } from "react";
 import type { BillingReconciliation } from "@/lib/billing/client-reconciliation";
 import { formatReceivablesAmount } from "@/lib/platform/receivables-aging";
 import { billingStatementPageCount,recoverStatementPage } from "./client-billing-format";
+import {verifyReconciliationObservation} from "./billing-reconciliation-observation";
+import {downloadCommercialCsvFile} from "@/lib/platform/commercial-csv";
 import type { StatementPeriodScope } from "./client-statement-panel";
 
 const amount = formatReceivablesAmount;
@@ -66,11 +68,14 @@ export function BillingReconciliationPanel({ period, customerAccountId, onOpenIn
 }) {
   const endpoint = customerAccountId ? "/api/platform/customers/"+encodeURIComponent(customerAccountId)+"/billing-reconciliation" : "/api/billing/reconciliation";
   const query = new URLSearchParams({ start: period.start, end: period.end, ...(period.currency ? {currency: period.currency} : {}) }).toString();
-  return <ReconciliationScope key={endpoint+"?"+query} endpoint={endpoint} query={query} period={period} onOpenInvoice={onOpenInvoice} revision={revision}/>;
+  return <ReconciliationScope key={endpoint+"?"+query} endpoint={endpoint} query={query} period={period} customerAccountId={customerAccountId} onOpenInvoice={onOpenInvoice} revision={revision}/>;
 }
 
-function ReconciliationScope({endpoint,query,period,onOpenInvoice,revision}:{endpoint:string;query:string;period:StatementPeriodScope;onOpenInvoice?:OpenInvoice;revision:string}) {
+function ReconciliationScope({endpoint,query,period,customerAccountId,onOpenInvoice,revision}:{endpoint:string;query:string;period:StatementPeriodScope;customerAccountId?:string;onOpenInvoice?:OpenInvoice;revision:string}) {
   const [page,setPage] = useState(1), [refresh,setRefresh] = useState(0);
+  const [exporting,setExporting]=useState(false),[exportError,setExportError]=useState<{key:string;message:string}|null>(null);
+  const exportLock=useRef(false);
+  const {start,end,currency}=period;
   const key = endpoint+"?"+query+"&page="+page+"#"+refresh+"#"+revision;
   const [result,setResult] = useState<{key:string;data?:BillingReconciliation;error?:string}>({key:""});
   useEffect(() => {
@@ -78,7 +83,7 @@ function ReconciliationScope({endpoint,query,period,onOpenInvoice,revision}:{end
     fetch(endpoint+"?"+query+"&page="+page, {cache:"no-store",signal:controller.signal})
       .then(async response => {
         if (!response.ok) throw new Error(response.status===403?"Billing access denied.":response.status===401?"Sign in to continue.":"Unable to load reconciliation.");
-        return (await response.json()).data as BillingReconciliation;
+        return verifyReconciliationObservation(await response.json(),{start,end,currency},page,customerAccountId);
       }).then(data => {
         if (controller.signal.aborted) return;
         const recovered=recoverReconciliationPage(data);
@@ -87,13 +92,25 @@ function ReconciliationScope({endpoint,query,period,onOpenInvoice,revision}:{end
       })
       .catch(error => { if (!controller.signal.aborted) setResult({key,error:error.message}); });
     return () => controller.abort();
-  }, [endpoint,query,page,key]);
+  }, [endpoint,query,page,key,start,end,currency,customerAccountId]);
   const current = result.key===key ? result : null;
+  async function exportReport(){
+    if(!current?.data||exportLock.current)return;
+    exportLock.current=true;setExporting(true);setExportError(null);
+    try{
+      const response=await fetch(endpoint+"?"+query+"&format=csv",{cache:"no-store"});
+      if(!response.ok)throw Error((await response.json().catch(()=>null))?.error??"Reconciliation export unavailable.");
+      if(!response.headers.get("content-type")?.startsWith("text/csv"))throw Error("Reconciliation export unavailable.");
+      downloadCommercialCsvFile(`trace-qms-reconciliation-${start}-to-${end}${currency?"-"+currency:""}.csv`,await response.blob());
+    }catch(problem){setExportError({key,message:problem instanceof Error?problem.message:"Reconciliation export unavailable."});}
+    finally{exportLock.current=false;setExporting(false);}
+  }
   return <section aria-label="Commercial ledger reconciliation">
     <h3>Commercial ledger reconciliation</h3>
     <p>{period.start} to {period.end} (UTC) · {period.currency ?? "All currencies"}</p>
     <button type="button" disabled={!current} onClick={()=>setRefresh(n=>n+1)}>Refresh reconciliation</button>
-    {current?.data && <p><a href={endpoint+"?"+query+"&format=csv"}>Export reconciliation CSV</a> · Recalculates all matching currency totals and invoice differences at download time.</p>}
+    {current?.data && <p><button type="button" disabled={exporting} onClick={()=>void exportReport()}>{exporting?"Exporting…":"Export reconciliation CSV"}</button> · Recalculates all matching currency totals and invoice differences at download time.</p>}
+    {exportError?.key===key&&<p role="alert">{exportError.message}</p>}
     {!current ? <p role="status">Loading reconciliation…</p>:current.error?<p role="alert">{current.error}</p>:current.data&&<BillingReconciliationReport data={current.data} busy={false} onPage={setPage} onOpenInvoice={onOpenInvoice}/>}
   </section>;
 }

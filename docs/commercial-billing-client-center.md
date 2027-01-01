@@ -16,7 +16,7 @@ Approved development scope; not a release or deployment authorization.
 - In **Statements**, select a currency to apply it to the opening, running and closing balances, the transaction list and all statement downloads. Leave **All currencies** selected for a statement with separate totals per currency. The **Last 30 days** and **Last calendar quarter** presets use UTC calendar dates. **Refresh statement** reloads the applied dates, currency and page while preserving edits to the preview form.
 - **View invoices issued in this period** opens financial history for the statement’s applied issue-date range and currency. Use **Back to statement** to return to the same preview and page. The statement remains the source for payment, credit, and reversal activity that affected that period.
 - **Full statement CSV** exports the entire selected date range in UTC order. Periods above 10,000 transactions require shorter date ranges. Page downloads are available in CSV, print and PDF.
-- Select an invoice number in **Financial history** or **Statements** to open invoice details. From the detail view, review the amount, net payments and credits, balance due, and UTC dates. Use **View payments** or **View credits** to see activity for that exact invoice. The invoice filter stays applied when switching transaction types, changing other filters, paging, or exporting details and totals. **Clear invoice filter** returns to account-wide activity while keeping the other filters. Use the invoice download links for supporting records. After opening payment or credit activity, select **Back to previous results** to restore the history filters and page, or **Back to statement** to resume the original statement period. **Filters** shows the applied status and date range when collapsed. Date filters include both selected UTC calendar days. **Date preset (UTC)** applies This month, Last month, or Year to date to the selected date basis and returns to the first page. Invoices can use the issue or due date. Payments use receipt dates, and credits use posting dates.
+- Select an invoice number in **Financial history** or **Statements** to open invoice details. From the detail view, review the amount, net payments and credits, balance due, and UTC dates. Expand **Review invoice activity** to see the combined issuance, payment, credit and reversal timeline for that exact invoice. Open a receipt or credit memo inline and return to the same page. Use **Filter payment history** or **Filter credit history** for the detailed filtered history. The invoice filter stays applied when switching transaction types, changing other filters, paging, or exporting details and totals. **Clear invoice filter** returns to account-wide activity while keeping the other filters. Use the invoice download links for supporting records. After opening payment or credit activity, select **Back to previous results** to restore the history filters and page, or **Back to statement** to resume the original statement period. **Filters** shows the applied status and date range when collapsed. Date filters include both selected UTC calendar days. **Date preset (UTC)** applies This month, Last month, or Year to date to the selected date basis and returns to the first page. Invoices can use the issue or due date. Payments use receipt dates, and credits use posting dates.
 - Open a credit memo from **Financial history → Credits** in CSV, printable HTML, or PDF. A reversed memo shows the original credit, reversal timestamp and zero net applied credit. Statement rows offer the current invoice, payment receipt or credit memo as CSV, print or PDF, including the current document for a reversal. The statement totals and transaction dates still reflect the selected historical period.
 - Choose a **Currency** in financial history to filter invoices, payments and credits. The currency stays selected when switching transaction types and applies to CSV exports.
 - Use **Export invoices CSV**, **Export payments CSV**, or **Export credits CSV** in **Financial history**. The file contains all rows matching the applied filters, up to 10,000 records. Narrow the filters if the export exceeds that limit. Payment and credit exports include original and net amounts and identify reversals. Successful downloads record the export scope and row count. Use the corresponding **Export totals CSV** action to download one row per currency for all matching invoices, payments, or credits. Totals reflect current ledger balances. Downloads record the applied filters, currency row count, and file digest.
@@ -1641,3 +1641,47 @@ autopay, production QuickBooks sync, real notification or migration is added.
   QuickBooks synchronization, real delivery, merge, deployment or release audit.
   Estimated implementation coverage remains 19/20 equal-weight areas (95%),
   pending further closure of billing and external integration scope.
+
+### Batch 80 — Integrated invoice activity and verified reconciliation
+
+- Add a lazy, exact-invoice activity timeline to the current invoice detail. Use
+  the same effective-date ledger event source as statements and reconciliation,
+  narrowed at each SQL branch by the verified invoice and customer account.
+  Issued and voided invoices only; persisted organization-level billing read
+  permission, no caller-selected account, private/no-store, repeatable read.
+  Show original issue, void, payment, credit and both compensating reversal
+  movements, effective and recorded UTC dates, exact-cent running balance,
+  current independent ledger balance and a discrepancy warning. Include earlier
+  effective receipts recorded after the invoice period; no retroactive erasure.
+- Bounded 50-event pages and recovery of empty out-of-range pages. Open existing
+  receipt/credit detail for original or reversed movements without leaving the
+  invoice; return to the same timeline. Preserve detailed payment/credit filtering
+  and Help Center's no-duplicate-support mode. No new ledger writes or duplicate
+  financial records.
+- Export complete exact-invoice activity as a bounded 10,000-event CSV. Recompute
+  at download time, deny oversize rather than truncate, record invoice/account
+  authorization, event count, observation time and SHA-256 of the actual file in
+  the existing audit event transaction. Omit private reference text, internal
+  row identifiers and provider details from the CSV.
+- Validate reconciliation period, currency, page, exact staff account echo and
+  signed reconciliation arithmetic, exception counts and row scope before
+  displaying linked invoices or enabling export. Retain no-difference vs
+  offsetting discrepancy semantics, duplicate export fence and audited exports.
+- Risk: incorrect invoice or account binding could misdirect financial review
+  or disclose another customer's activity. Narrow source predicates,
+  persisted-grant authorization, exact response validation, repeatable-read
+  observations, audited exports and minimized columns mitigate this risk.
+  No bank/processor settlement assertion, migration, live payment, actual
+  autopay, production QuickBooks, delivery, documentation publication, merge,
+  deployment or release audit. Shared manual and Help source updated, not
+  published. Estimated development remains 19/20 (95%).
+- Batch 79 exact checkpoint `df42e07d3ec42ed81a1ea2c4f87eab694cbaff14`:
+  seven of nine workflow runs successful at observation; all three migrated
+  PostgreSQL integration jobs succeeded, including the Batch 78 Help assertion
+  correction. Two CI verify jobs still running at observation.
+- Local Batch 80 full regression: 2,772 Vitest passed / 208 guarded skips
+  (459 passing / 17 skipped files); zero failures; 205 non-database Node script
+  tests passed. Final focused rechecks (55 tests), TypeScript and changed-file
+  ESLint passed. New migrated PostgreSQL integration assertions require exact-head CI;
+  isolated local PostgreSQL runtime unavailable. Authenticated browser
+  acceptance remains open.

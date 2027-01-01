@@ -40,9 +40,10 @@ type StatementRow = {
 // Historical statements are effective-date based and include events recorded by
 // the time the statement is generated (not a prior knowledge-cutoff replay).
 // Reversals never retroactively erase earlier effective-date transactions.
-export function ledgerEvents(customerId: string, currency?: string, visibleOnly = false) {
+export function ledgerEvents(customerId: string, currency?: string, visibleOnly = false, invoiceId?: string) {
   const account = Prisma.sql`i."customerAccountId"=${customerId}::uuid
     ${currency ? Prisma.sql`AND i."currency"=${currency}` : Prisma.empty}
+    ${invoiceId ? Prisma.sql`AND i."id"=${invoiceId}::uuid` : Prisma.empty}
     ${visibleOnly ? Prisma.sql`AND i."status" IN ('ISSUED','VOIDED')` : Prisma.empty}`;
   return Prisma.sql`
     SELECT i."id"::text AS "invoiceId",i."invoiceNumber"::text AS "invoiceNumber",

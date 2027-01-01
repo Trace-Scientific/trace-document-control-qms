@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { ClientInvoiceActivity } from "./client-invoice-activity";
 import { ClientBillingRequestsPanel } from "./client-billing-requests";
 import { ContractHistoryRecord,type SerializedClientContract } from "./client-contract-history";
 import { ClientContractSchedule } from "./client-contract-schedule";
@@ -42,6 +43,7 @@ export function ClientInvoiceDetail({ invoiceId, invoiceNumber, returnLabel, onR
   const [invoice, setInvoice] = useState<InvoiceDetail | null>(null);
   const [paymentOptionsOpened, setPaymentOptionsOpened] = useState(false);
   const [requestsOpened,setRequestsOpened]=useState(false);
+  const [activityOpened,setActivityOpened]=useState(false);
   const [error, setError] = useState("");
   const [refresh, setRefresh] = useState(0);
   const [copyFeedback, setCopyFeedback] = useState<{
@@ -76,6 +78,7 @@ export function ClientInvoiceDetail({ invoiceId, invoiceNumber, returnLabel, onR
 
   function refreshInvoice() {
     setInvoice(null);
+    setActivityOpened(false);
     setError("");
     setRefresh(value => value + 1);
     heading.current?.focus();
@@ -122,10 +125,16 @@ export function ClientInvoiceDetail({ invoiceId, invoiceNumber, returnLabel, onR
       <button type="button" onClick={() =>
         void copyInvoiceInformation("link", new URL(billingInvoiceLink(invoice.id), window.location.origin).href)
       }>Copy invoice link</button>
-      {onViewActivity && <nav aria-label="Invoice activity">
-        <button type="button" onClick={() => onViewActivity("PAYMENTS", invoice.invoiceNumber)}>View payments</button>
-        <button type="button" onClick={() => onViewActivity("CREDITS", invoice.invoiceNumber)}>View credits</button>
-      </nav>}
+      <details className="workspace-disclosure" onToggle={event=>setActivityOpened(event.currentTarget.open)}>
+        <summary>Review invoice activity</summary>
+        {activityOpened&&<div className="workspace-disclosure-content">
+          <ClientInvoiceActivity key={invoice.id+":"+refresh} target={{id:invoice.id,invoiceNumber:invoice.invoiceNumber,currency:invoice.currency}} showSupportActions={showSupportActions}/>
+          {onViewActivity&&<nav aria-label="Detailed financial history filters">
+            <button type="button" onClick={()=>onViewActivity("PAYMENTS",invoice.invoiceNumber)}>Filter payment history</button>
+            <button type="button" onClick={()=>onViewActivity("CREDITS",invoice.invoiceNumber)}>Filter credit history</button>
+          </nav>}
+        </div>}
+      </details>
       {invoice.contract&&<InvoiceLinkedContract key={invoice.contract.id} contract={invoice.contract} currentInvoiceId={invoice.id}/>}
       {payment && canReviewPayments && <details className="workspace-disclosure" onToggle={event => {
         if (event.currentTarget.open) setPaymentOptionsOpened(true);
