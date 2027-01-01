@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import styles from "./help-center.module.css";
+import {browserFamilyFromUserAgent,supportSubmissionBody,sendSupportSubmission} from "@/lib/help/support-submission";
 import { billingInvoiceLink, billingSupportSubject, billingTransactionLink, parseTransactionSupportReference, invoicePaymentReference, money, type ClientInvoicePaymentSnapshot } from "./client-billing-format";
 import { ClientInvoiceDetail } from "./client-invoice-detail";
 import type { SettlementView } from "./client-settlement-detail";
@@ -247,10 +248,8 @@ export function HelpCenter() {
     try {
       if (!submission) {
         const form = new FormData(formElement);
-        const userAgent = navigator.userAgent;
-        const browserFamily = /Edg\//.test(userAgent) ? "Edge" : /Firefox\//.test(userAgent) ? "Firefox" : /Chrome\//.test(userAgent) ? "Chrome" : /Safari\//.test(userAgent) ? "Safari" : "Other";
-        submission = JSON.stringify({
-          submissionKey: crypto.randomUUID(),
+        const browserFamily = browserFamilyFromUserAgent(navigator.userAgent);
+        submission = supportSubmissionBody({
           subject: String(form.get("subject") ?? ""),
           description: String(form.get("description") ?? ""),
           category: supportInvoice ? "BILLING" : String(form.get("category") ?? "GENERAL"),
@@ -259,23 +258,17 @@ export function HelpCenter() {
           priority: String(form.get("priority") ?? "NORMAL"),
           pageContext,
           browserFamily,
-        });
+        },crypto.randomUUID());
       }
-      const response = await fetch("/api/help/support-requests", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: submission,
-      });
-      const body = await response.json().catch(() => null);
-      if (response.status >= 400 && response.status < 500 && response.status !== 408) {
-        const message = body?.error || "Support request could not be submitted.";
-        setSupportError(pendingSubmission && response.status !== 409
-          ? message + " Check My support requests before starting a new submission." : message);
+      const outcome = await sendSupportSubmission(submission);
+      if (outcome.kind === "rejected") {
+        setSupportError(pendingSubmission && outcome.status !== 409
+          ? outcome.message + " Check My support requests before starting a new submission." : outcome.message);
         setPendingSubmission(null);
         return;
       }
-      const id = body?.data?.id;
-      if (!response.ok || typeof id !== "string" || !id) throw new Error("Support submission unconfirmed");
+      if (outcome.kind !== "confirmed") throw new Error("Support submission unconfirmed");
+      const id=outcome.id;
 
       formElement.reset();
       if (supportInvoice || (pageContext === "billing" && new URLSearchParams(window.location.search).has("topic"))) {

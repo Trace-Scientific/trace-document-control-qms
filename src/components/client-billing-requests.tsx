@@ -5,7 +5,8 @@ import type { BillingTransactionReference,HelpSupportBillingInvoice,HelpSupportR
 import {billingRequestMatchCount,billingRequestPageCount,billingRequestQuery,billingRequestStatuses,type BillingRequestCounts,type BillingRequestFilter,type BillingRequestStatus} from "@/lib/billing/client-support-requests";
 import {verifyBillingRequestObservation} from "./billing-observations";
 import type { SettlementOpener } from "./client-settlement-detail";
-import {billingSupportLink,billingTransactionLink,billingTransactionSupportLink} from "./client-billing-format";
+import {BillingSupportAction,useBillingSupportRevision} from "./billing-support-composer";
+import {billingTransactionLink} from "./client-billing-format";
 
 type RequestRow=Omit<HelpSupportRequestHistoryRecord,"submittedAt"|"acknowledgedAt"|"closedAt">&{
   submittedAt:string;acknowledgedAt:string|null;closedAt:string|null;
@@ -43,11 +44,12 @@ export function BillingRequestsTable({items,onOpenInvoice,onOpenSettlement,invoi
 }
 
 export function ClientBillingRequestsPanel({invoiceId,transaction,canReadInvoices,visible=true,onOpenInvoice,onOpenSettlement,showNewRequest=true}:{invoiceId?:string;transaction?:BillingTransactionReference;canReadInvoices:boolean;visible?:boolean;onOpenInvoice?:InvoiceOpener;onOpenSettlement?:SettlementOpener;showNewRequest?:boolean}){
+  const supportRevision=useBillingSupportRevision();
   const [filter,setFilter]=useState(initialFilter),[draft,setDraft]=useState(""),[revision,setRevision]=useState(0);
   const [result,setResult]=useState<{key:string;data:RequestPage}|null>(null);
   const [failure,setFailure]=useState<{key:string;message:string}|null>(null);
   const transactionKind=transaction?.kind,transactionId=transaction?.id;
-  const query=billingRequestQuery(filter,invoiceId,transaction),key=query+":"+canReadInvoices+":"+revision;
+  const query=billingRequestQuery(filter,invoiceId,transaction),key=query+":"+canReadInvoices+":"+revision+":"+supportRevision;
   const data=result?.key===key?result.data:null,error=failure?.key===key?failure.message:"";
   useEffect(()=>{
     if(!visible)return;
@@ -72,7 +74,7 @@ export function ClientBillingRequestsPanel({invoiceId,transaction,canReadInvoice
     {invoiceId&&data?.invoice&&<p>{transaction?scopeLabel+" · Invoice ":"Requests for invoice "}{data.invoice.number}</p>}
     <p>Track requests you submitted and responses published by Trace Scientific.</p>
     <div className="module-action-row">
-      {showNewRequest&&canSubmit&&<a href={invoiceId?(transaction?billingTransactionSupportLink(invoiceId,transaction):billingSupportLink("invoice-question",invoiceId)):"/help?context=billing&tab=support"}>New billing request</a>}
+      {showNewRequest&&canSubmit&&<BillingSupportAction target={data?.invoice?{invoice:data.invoice,...(data.transaction?{transaction:data.transaction}:{}),topic:"invoice-question"}:{}}>New billing request</BillingSupportAction>}
       <button type="button" disabled={!data&&!error} onClick={()=>setRevision(r=>r+1)}>Refresh requests</button>
     </div>
     {data&&<p aria-label="Billing request counts">Awaiting resolution: {billingRequestMatchCount(data.counts,"ACTIVE")} · Open: {data.counts.open} · Acknowledged: {data.counts.acknowledged} · Closed: {data.counts.closed}</p>}

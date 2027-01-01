@@ -1,3 +1,4 @@
+import {sendSupportSubmission,supportSubmissionBody} from "@/lib/help/support-submission";
 import { GET as readCollectionQueue, POST as postCollectionReview } from "@/app/api/platform/invoices/collections/route";
 import type { CollectionReport, CollectionHistory } from "./invoice-collections";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -4468,7 +4469,20 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect((await submit(input,foreign.customerAccountId)).status).toBe(404);
     expect((await submit(input,noGrant.id)).status).toBe(404);
     expect((await submit(input,mine.customerAccountId,"https://foreign.example.test")).status).toBe(403);
-    const receiptRequest=await data<{id:string}>(await submit(),201);
+    const body=supportSubmissionBody({...input,billingTransaction:{kind:"receipt",id:payment.id},pageContext:"billing",browserFamily:"Chrome"},input.submissionKey);
+    // The browser lost the successful response. Retrying the exact frozen
+    // bytes must return one request and preserve original invoice/receipt context.
+    const send=vi.fn<typeof fetch>().mockImplementationOnce(async(_url,init)=>{
+      const result=await submit(JSON.parse(String(init?.body)));expect(result.status).toBe(201);
+      throw new Error("Synthetic lost response");
+    }).mockImplementation(async(_url,init)=>submit(JSON.parse(String(init?.body))));
+    expect(await sendSupportSubmission(body,send)).toEqual({kind:"uncertain"});
+    const replay=await sendSupportSubmission(body,send);
+    expect(replay.kind).toBe("confirmed");
+    if(replay.kind!=="confirmed")throw new Error("Expected confirmed support request");
+    expect(send.mock.calls[0]).toEqual(send.mock.calls[1]);
+    const receiptRequest={id:replay.id};
+    Object.assign(input,{pageContext:"billing",browserFamily:"Chrome"});
     expect(await data(await submit(),200)).toMatchObject({id:receiptRequest.id});
     const creditContext={kind:"credit",id:credit.id};
     expect((await submit({...input,billingTransaction:creditContext})).status).toBe(409);

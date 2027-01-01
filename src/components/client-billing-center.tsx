@@ -9,6 +9,7 @@ import { formatReceivablesAmount } from "@/lib/platform/receivables-aging";
 import { BillingSettlementTotalsTable } from "./billing-settlement-totals-table";
 import { ClientInvoiceDetail } from "./client-invoice-detail";
 import { ClientSettlementDetail, type SettlementTarget } from "./client-settlement-detail";
+import {BillingSupportProvider} from "./billing-support-composer";
 import { ClientBillingRequestsPanel } from "./client-billing-requests";
 import { billingHistoryPageCount, date, invoiceStatuses, money, upcomingInvoiceDates } from "./client-billing-format";
 import {ClientBillingContacts} from "./client-billing-contacts";
@@ -425,7 +426,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId, linkedTransa
  });
  const settingsLabel = canEditContacts && canManagePayment ? "Settings"
    : canEditContacts ? "Billing contacts" : "Payment settings";
- return <section className="client-billing-center">
+ return <BillingSupportProvider><section className="client-billing-center">
    <h1>Billing &amp; subscription</h1>
    {availableSections.length === 0 && <p role="alert">Billing access denied.</p>}
    {availableSections.length > 1 && <nav className="client-billing-sections" aria-label="Billing sections">
@@ -781,5 +782,5 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId, linkedTransa
        </details> : <ClientPaymentPanel onViewOutstanding={canRead ? openPaymentSettingsInvoices : undefined} />)}
      </>}
    </div>}
- </section>;
+ </section></BillingSupportProvider>;
 }

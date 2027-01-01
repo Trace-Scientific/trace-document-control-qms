@@ -11,7 +11,7 @@ const billingSupportSubjects = {
   "subscription-capacity": "Question about subscription capacity",
   "subscription-renewal": "Question about subscription renewal",
 } as const;
-type BillingSupportTopic = keyof typeof billingSupportSubjects;
+export type BillingSupportTopic = keyof typeof billingSupportSubjects;
 
 export function billingInvoiceLink(invoiceId: string) {
   return "/billing?" + new URLSearchParams({ invoice: invoiceId });

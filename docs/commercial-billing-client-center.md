@@ -1755,3 +1755,35 @@ autopay, production QuickBooks sync, real notification or migration is added.
   205 non-database Node script tests, TypeScript, changed-file ESLint and CSS
   parsing passed. New migrated PostgreSQL and authenticated browser
   acceptance remain pending.
+
+### Batch 83 — Unified customer billing requests
+- Submit from invoice, receipt, credit, billing request history, subscription
+  capacity/renewal and payment settings in a single in-place dialog; use the
+  existing Help request API and requester-owned history, not a new ticket
+  store. Exact invoice and receipt/credit references are checked on the
+  server against current customer scope and permission. Capacity/renewal
+  questions use a topic/subject rather than a new contract association.
+- Preserve underlying billing context, return focus to the invoking control,
+  refresh open requester history on confirmation, and provide a direct
+  reference to the confirmed request. For an uncertain response, preserve
+  immutable request bytes and the submission UUID in the open dialog;
+  retries reuse both. Warn before abandonment and require history review
+  acknowledgement before starting another submission after an ambiguous
+  response followed by a rejection. Browser family only, no card/bank
+  details, secrets or patient data. Prevent mis-scoped payment preview.
+- Existing Help Center intake uses the same transport; no schema migration,
+  delivery, provider activation, billing ledger mutation, live checkout,
+  actual autopay, production QuickBooks, merge, Railway deployment or
+  release audit. Maintain the approved Navy & Orange theme and update
+  shared draft Help/manual guidance without publication.
+- Batch 82 exact checkpoint `fea8bbc55afc822628957331a11ee800ff46cd1b`:
+  all nine GitHub workflow runs succeeded. Batch 83 implementation
+  coverage remains 19/20 (95%); authenticated browser acceptance remains
+  a separate gate.
+- Local Batch 83 regression: 2,811 Vitest passed / 210 guarded skips
+  (464 passing / 17 skipped files), zero failures; 28 focused support
+  tests and 7 focused documentation tests passed; TypeScript,
+  changed-file ESLint, CSS parsing and 205 non-database Node tests passed.
+  Extended migrated integration covers lost-response replay against the
+  real request route with exact receipt context. Local PostgreSQL
+  integration is guarded; remote checks remain separate.

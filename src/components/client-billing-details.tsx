@@ -5,7 +5,7 @@ import { formatReceivablesAmount } from "@/lib/platform/receivables-aging";
 import { ClientContractSchedule } from "./client-contract-schedule";
 import { downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
 import { ClientContractHistory,type ContractHistoryTarget } from "./client-contract-history";
-import { billingSupportLink } from "./client-billing-format";
+import {BillingSupportAction} from "./billing-support-composer";
 import type { EffectiveCustomerModule } from "@/lib/platform/customer-module-entitlements";
 import { verifyAmendmentObservation } from "./billing-observations";
 import {capacityWarning,renewalWarning} from "@/lib/billing/capacity-warning";
@@ -114,7 +114,7 @@ export function ClientSubscriptionPanel({onOpenContractInvoices,onOpenInvoice}:{
           <p>Capacity comparisons use current recorded usage. Actual future access depends on activation, applicable overrides and laboratory roles.</p>
         </div>
       </details>}
-      <p><a href={billingSupportLink("subscription-renewal")}>Ask about renewal</a></p>
+      <p><BillingSupportAction target={{topic:"subscription-renewal"}}>Ask about renewal</BillingSupportAction></p>
     </> : <p>{data.availability === "AMBIGUOUS" ? "Contract information requires review." : "No current contract recorded."}</p>}
     <div className="table-wrap">
       <table>
@@ -132,7 +132,7 @@ export function ClientSubscriptionPanel({onOpenContractInvoices,onOpenInvoice}:{
       </table>
     </div>
     {usage.unclassifiedUsers > 0 && <p role="status">Unclassified users count toward full-user capacity until classified.</p>}
-    <p><a href={billingSupportLink("subscription-capacity")}>Ask about capacity</a>
+    <p><BillingSupportAction target={{topic:"subscription-capacity"}}>Ask about capacity</BillingSupportAction>
       {data.canManageOrganization&&<> · <a href="/?administration=access" target="_blank" rel="noopener noreferrer">Manage users and access (new tab)</a></>}
     </p>
     <section aria-label="Laboratory setup">
@@ -287,15 +287,17 @@ function ClientSeatAmendmentPage({scope,page,onPage}:{scope:string;page:number;o
   </>;
 }
 
-export function ClientPaymentPanel({ embedded = false, invoiceId, onViewOutstanding }: {
+export function ClientPaymentPanel({ embedded = false, invoiceId, onViewOutstanding,showPaymentInstructions=true,showSupportActions=true }: {
   embedded?: boolean;
   invoiceId?: string;
   onViewOutstanding?: (origin: HTMLButtonElement) => void;
+  showPaymentInstructions?:boolean;showSupportActions?:boolean;
 }) {
   const endpoint = "/api/billing/payment" + (invoiceId ? "?" + new URLSearchParams({ invoiceId }) : "");
   const { data, error, refresh } = useBillingData<PaymentView>(endpoint);
   const invoice = data?.invoice;
-  const content = error ? <p role="alert">{error}</p> : !data ? <p role="status">Loading payment settings…</p> : <>
+  const validReference=invoiceId?invoice?.id===invoiceId&&Boolean(invoice.invoiceNumber):!invoice;
+  const content = error ? <p role="alert">{error}</p> : !data ? <p role="status">Loading payment settings…</p> : !validReference ? <p role="alert">Payment settings do not match the selected scope. Refresh before continuing.</p> : <>
     {invoice && <dl>
       <div><dt>Invoice</dt><dd>{invoice.invoiceNumber}</dd></div>
       <div><dt>Current balance due</dt><dd>{invoice.currency} {formatReceivablesAmount(invoice.remainingCents)}</dd></div>
@@ -310,14 +312,14 @@ export function ClientPaymentPanel({ embedded = false, invoiceId, onViewOutstand
       <div><dt>Saved payment methods</dt><dd>{data.paymentMethods.length || "None"}</dd></div>
     </dl>
     {data.reason === "PAYMENT_PROVIDER_NOT_ACTIVATED" && <p>Online checkout and automatic payment enrollment are unavailable until a payment provider is activated.</p>}
-    {!data.onlinePaymentsAvailable && (!invoiceId || invoice?.state === "BALANCE_DUE") &&
-      <p><a href={billingSupportLink("payment-instructions", invoice?.id)}>Ask for payment instructions</a></p>}
-    <p><a href={billingSupportLink("automatic-payments")}>Ask about automatic payments</a></p>
+    {showSupportActions && showPaymentInstructions && validReference && !data.onlinePaymentsAvailable && (!invoiceId || invoice?.state === "BALANCE_DUE") &&
+      <p><BillingSupportAction target={{topic:"payment-instructions",...(invoice?{invoice:{id:invoice.id,number:invoice.invoiceNumber}}:{})}}>Ask for payment instructions</BillingSupportAction></p>}
+    {showSupportActions&&validReference&&<p><BillingSupportAction target={{topic:"automatic-payments"}}>Ask about automatic payments</BillingSupportAction></p>}
   </>;
   const settings = <>
     {content}
     {onViewOutstanding && <button type="button" onClick={event => onViewOutstanding(event.currentTarget)}>View outstanding invoices</button>}
-    <button type="button" disabled={!data && !error} onClick={refresh}>{error ? "Retry payment settings" : "Refresh payment settings"}</button>
+    <button type="button" disabled={!data && !error} onClick={refresh}>{error || (data && !validReference) ? "Retry payment settings" : "Refresh payment settings"}</button>
   </>;
   return embedded ? settings : <section><h2>Payment settings</h2>{settings}</section>;
 }

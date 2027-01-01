@@ -1,9 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import {BillingSupportAction} from "./billing-support-composer";
 import { ClientBillingRequestsPanel } from "./client-billing-requests";
 import type { ClientSettlementDetail } from "@/lib/billing/client-financial-document";
-import { billingInvoiceLink, billingTransactionLink, billingTransactionSupportLink, money } from "./client-billing-format";
+import { billingInvoiceLink, billingTransactionLink, money } from "./client-billing-format";
 
 export type SettlementTarget = Pick<ClientSettlementDetail, "kind" | "id"> & Partial<Pick<ClientSettlementDetail, "invoiceId" | "invoiceNumber">>;
 export type SettlementOpener = (target: SettlementTarget, trigger: HTMLButtonElement) => void;
@@ -79,7 +80,7 @@ export function ClientSettlementDetail({ target, returnLabel, onReturn,showSuppo
         {copyResult === "copied" && <p role="status">Transaction link copied. The recipient must have billing access to this account.</p>}
         {copyResult === "manual" && <label>Copy this transaction link<textarea ref={manualCopy} readOnly value={copiedLink}/></label>}
         {showRelatedInvoice&&<p><a href={billingInvoiceLink(data.invoiceId)} target="_blank" rel="noopener">Open related invoice (new tab)</a></p>}
-        {showSupportActions&&<><p><a href={billingTransactionSupportLink(data.invoiceId, {kind:data.kind,id:data.id})}>Ask about this transaction</a></p>
+        {showSupportActions&&<><p><BillingSupportAction target={{topic:"invoice-question",invoice:{id:data.invoiceId,number:data.invoiceNumber},transaction:{kind:data.kind,id:data.id}}}>Ask about this transaction</BillingSupportAction></p>
         <details className="workspace-disclosure" open={requestsOpened} onToggle={event=>setRequestsOpened(event.currentTarget.open)}>
           <summary>View my requests for this {kind==="receipt"?"payment receipt":"credit memo"}</summary>
           {requestsOpened&&<div className="workspace-disclosure-content">

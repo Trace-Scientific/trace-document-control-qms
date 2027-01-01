@@ -1,13 +1,14 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import {BillingSupportAction} from "./billing-support-composer";
 import { ClientInvoiceActivity } from "./client-invoice-activity";
 import { ClientBillingRequestsPanel } from "./client-billing-requests";
 import { ContractHistoryRecord,type SerializedClientContract } from "./client-contract-history";
 import { ClientContractSchedule } from "./client-contract-schedule";
 import { ClientPaymentPanel,ClientSeatAmendmentHistory } from "./client-billing-details";
 import type { ClientInvoiceHistoryRow } from "@/lib/billing/client-history";
-import { billingInvoiceLink, billingSupportHistoryLink, billingSupportLink, date, invoicePaymentReference, invoiceStatuses, money } from "./client-billing-format";
+import { billingInvoiceLink, billingSupportHistoryLink, date, invoicePaymentReference, invoiceStatuses, money } from "./client-billing-format";
 
 type InvoiceDetail = {
   [Key in keyof ClientInvoiceHistoryRow]: ClientInvoiceHistoryRow[Key] extends Date ? string
@@ -140,17 +141,17 @@ export function ClientInvoiceDetail({ invoiceId, invoiceNumber, returnLabel, onR
         if (event.currentTarget.open) setPaymentOptionsOpened(true);
       }}>
         <summary>Review payment options</summary>
-        {paymentOptionsOpened && <div className="workspace-disclosure-content"><ClientPaymentPanel embedded invoiceId={invoice.id} /></div>}
+        {paymentOptionsOpened && <div className="workspace-disclosure-content"><ClientPaymentPanel embedded invoiceId={invoice.id} showPaymentInstructions={false} showSupportActions={showSupportActions} /></div>}
       </details>}
       {payment && <div>
-        {showSupportActions && <a href={billingSupportLink("payment-instructions", invoice.id)}>Ask for payment instructions</a>}
+        {showSupportActions && <BillingSupportAction target={{topic:"payment-instructions",invoice:{id:invoice.id,number:invoice.invoiceNumber}}}>Ask for payment instructions</BillingSupportAction>}
         <button type="button" onClick={() => void copyInvoiceInformation("payment", payment.text)}>Copy payment details</button>
       </div>}
       {copyResult && (copyResult.text ? <label>{copyResult.kind === "link" ? "Copy this invoice link" : "Copy these payment details"}
         <textarea ref={manualCopy} rows={copyResult.kind === "link" ? 2 : 3} readOnly value={copyResult.text} />
       </label> : <p role="status">{copyLabel} copied.</p>)}
       {showSupportActions && <>
-        <p><a href={billingSupportLink("invoice-question", invoice.id)}>Ask about this invoice</a></p>
+        <p><BillingSupportAction target={{topic:"invoice-question",invoice:{id:invoice.id,number:invoice.invoiceNumber}}}>Ask about this invoice</BillingSupportAction></p>
         <details className="workspace-disclosure" onToggle={event=>setRequestsOpened(event.currentTarget.open)}>
           <summary>View my requests for this invoice</summary>
           {requestsOpened&&<div className="workspace-disclosure-content">
