@@ -60,7 +60,7 @@ export function DocumentFolderNavigation({organizationId,selection,canManage,rev
       <p className="folder-count-note">Counts are for documents in each folder, not revisions or subfolder totals.</p>
     </>}
     {canManage&&<div className="folder-actions">
-      <DocumentFolderManager onChanged={onChanged}/>
+      <DocumentFolderManager onChanged={onChanged} initialFolderId={selection.id}/>
       {(!tree||!hasLaboratoryFolderTemplate(tree.folders))&&<><button type="button" className="folder-template-button" disabled={working||!tree} onClick={()=>void setup()}><Icon name="plus"/> {working?"Creating folders…":"Add laboratory folders"}</button>
       <p>Creates missing standard folders only.</p></>}
       {notice&&<p role="status" className="folder-feedback">{notice}</p>}

@@ -70,6 +70,54 @@ describe.skipIf(!enabled)("document folder navigation and audited starter setup 
     expect(await db.documentVersion.findUnique({where:{id:own.v2.id}})).toMatchObject({status:"EFFECTIVE",contentHash:own.v2.contentHash,documentId:own.first.id});
     expect((await db.document.findUnique({where:{id:own.first.id}}))?.currentVersionId).toBe(own.v2.id);
   });
+  it("paginates literal identity filing and atomically audits exact selected placements, conflicts and retries",async()=>{
+    const own=await lab(),other=await lab();
+    authenticateRequest.mockResolvedValue(own.context);
+    const create=async(name:string)=>(await (await post({operation:"CREATE_FOLDER",parentFolderId:null,name})).json()).data.id as string;
+    const a=await create("Analytical"),b=await create("Validation");
+    authenticateRequest.mockResolvedValue(other.context);const foreign=await create("Foreign");
+    authenticateRequest.mockResolvedValue(own.context);
+    await db.document.createMany({data:Array.from({length:60},(_,n)=>({organizationId:own.context.organizationId,documentTypeId:own.first.documentTypeId,
+      documentNumber:"BULK-"+String(n).padStart(3,"0"),title:"Synthetic 100% filing"}))});
+    const filing=async(query="")=>{
+      const res=await folders(new NextRequest(base+"?view=filing"+query));expect(res.status).toBe(200);
+      expect(res.headers.get("cache-control")).toContain("no-store");return (await res.json()).data;
+    };
+    const first=await filing("&query=100%25"),second=await filing("&query=100%25&page=2");
+    expect(first).toMatchObject({total:60,page:1,pageSize:50,hasMore:true});expect(first.rows).toHaveLength(50);
+    expect(second).toMatchObject({total:60,page:2,hasMore:false});expect(second.rows).toHaveLength(10);
+    expect(new Set([...first.rows,...second.rows].map(r=>r.documentId)).size).toBe(60);
+    expect((await filing("&folderId=unfiled")).total).toBe(62);
+    expect((await filing("&query=FOL")).total).toBe(2);
+    const rows=[{documentId:own.first.id,expectedFolderId:null},{documentId:own.second.id,expectedFolderId:null}];
+    const bulk=(folderId:string|null,documents:unknown[]=rows)=>post({operation:"PLACE_DOCUMENTS",folderId,documents,reason:"Reviewed folder classification"});
+    expect((await bulk(foreign)).status).toBe(403);
+    expect((await bulk(a,[rows[0],{documentId:other.first.id,expectedFolderId:null}])).status).toBe(403);
+    expect((await filing("&folderId="+a)).total).toBe(0);
+    const saved=await bulk(a);expect(saved.status).toBe(200);expect((await saved.json()).data).toEqual({changed:2,unchanged:0});
+    const retry=await bulk(a);expect((await retry.json()).data).toEqual({changed:0,unchanged:2});
+    expect((await filing("&folderId="+a)).total).toBe(2);
+    const extra={documentId:first.rows[0].documentId,expectedFolderId:null};
+    expect((await bulk(b,[rows[0],extra])).status).toBe(409);
+    expect((await filing("&folderId="+b)).total).toBe(0);
+    const concurrent=await Promise.all([bulk(b,[extra]),bulk(a,[extra])]);
+    expect(concurrent.map(r=>r.status).sort()).toEqual([200,409]);
+    expect((await filing("&folderId=unfiled")).total).toBe(59);
+    const receipts=await db.auditEvent.findMany({where:{organizationId:own.context.organizationId,action:"DOCUMENT_FOLDER_PLACEMENT_CHANGED"}});
+    expect(receipts).toHaveLength(3);
+    expect(receipts.filter(r=>r.entityId===own.first.id||r.entityId===own.second.id)).toEqual(expect.arrayContaining([
+      expect.objectContaining({entityId:own.first.id,actorUserId:own.context.userId,reason:"Reviewed folder classification",metadata:{priorFolderId:null,folderId:a,source:"FILING_REGISTER",selectionSize:2}}),
+      expect.objectContaining({entityId:own.second.id,actorUserId:own.context.userId,reason:"Reviewed folder classification",metadata:{priorFolderId:null,folderId:a,source:"FILING_REGISTER",selectionSize:2}}),
+    ]));
+    expect((await db.document.findUnique({where:{id:own.first.id}}))?.currentVersionId).toBe(own.v2.id);
+    expect(await db.documentVersion.findUnique({where:{id:own.v2.id}})).toMatchObject({status:"EFFECTIVE",contentHash:own.v2.contentHash});
+    expect((await folders(new NextRequest(base+"?view=filing&page=1&page=2"))).status).toBe(422);
+    expect((await folders(new NextRequest(base+"?view=filing&organizationId="+other.context.organizationId))).status).toBe(422);
+    authenticateRequest.mockResolvedValueOnce({...own.context,grants:own.context.grants.slice(0,1)});
+    expect((await bulk(null,rows)).status).toBe(403);
+    authenticateRequest.mockResolvedValueOnce({...own.context,grants:own.context.grants.slice(1)});
+    expect((await bulk(null,rows)).status).toBe(403);
+  },30000);
   it("rejects foreign origins, forbidden scope, malformed/duplicate selectors and caller-supplied tenant context",async()=>{
     const own=await lab();authenticateRequest.mockResolvedValue(own.context);
     const read=await folders(new NextRequest(base+"?view=tree"));expect(read.headers.get("cache-control")).toContain("no-store");

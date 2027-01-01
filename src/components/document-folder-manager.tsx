@@ -3,25 +3,24 @@
 import {useEffect,useMemo,useRef,useState,type FormEvent} from "react";
 import {orderedFolders,type FolderNode} from "@/lib/folders/library-tree";
 import {Icon} from "./icon";
+import {DocumentFilingPanel} from "./document-filing-panel";
+import type {FolderPlacementInput} from "@/lib/folders/filing";
 
-type DocumentRow={documentId:string;documentNumber:string;title:string;folderId:string|null};
-type Payload={folders:FolderNode[];documents:DocumentRow[]};
+type Payload={folders:FolderNode[]};
 
-export function DocumentFolderManager({onChanged}:{onChanged:()=>void}){
+export function DocumentFolderManager({onChanged,initialFolderId}:{onChanged:()=>void;initialFolderId?:string}){
   const [open,setOpen]=useState(false),[data,setData]=useState<Payload|null>(null);
   const [busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
   const [folderId,setFolderId]=useState(""),[parentId,setParentId]=useState(""),[folderName,setFolderName]=useState("");
-  const [docQuery,setDocQuery]=useState(""),[documentId,setDocumentId]=useState(""),[destination,setDestination]=useState("");
+  const [filingRevision,setFilingRevision]=useState(0);
   const [confirmDelete,setConfirmDelete]=useState(false);
   const dialog=useRef<HTMLDialogElement>(null),trigger=useRef<HTMLButtonElement>(null),lock=useRef(false);
   const folders=useMemo(()=>orderedFolders(data?.folders??[]),[data]);
   const selected=folders.find(f=>f.id===folderId);
-  const selectedDoc=data?.documents.find(d=>d.documentId===documentId);
-  const matching=useMemo(()=>data?.documents.filter(d=>(d.documentNumber+" "+d.title).toLowerCase().includes(docQuery.trim().toLowerCase()))??[],[data,docQuery]);
 
   useEffect(()=>{if(open&&dialog.current&&!dialog.current.open)dialog.current.showModal();},[open]);
   async function load(){
-    const response=await fetch("/api/document-folders",{credentials:"same-origin",cache:"no-store"});
+    const response=await fetch("/api/document-folders?view=tree",{credentials:"same-origin",cache:"no-store"});
     const body=await response.json().catch(()=>null);
     if(!response.ok||!body?.data)throw Error(body?.error??"Unable to load folders.");
     const result=body.data as Payload;setData(result);
@@ -29,7 +28,7 @@ export function DocumentFolderManager({onChanged}:{onChanged:()=>void}){
   }
   async function launch(){
     setOpen(true);setBusy(true);setError("");setNotice("");setData(null);
-    setFolderId("");setFolderName("");setParentId("");setDocQuery("");setDocumentId("");setDestination("");setConfirmDelete(false);
+    setFolderId("");setFolderName("");setParentId("");setConfirmDelete(false);setFilingRevision(value=>value+1);
     try{await load();}catch(e){setError(e instanceof Error?e.message:"Unable to load folders.");}
     finally{setBusy(false);}
   }
@@ -41,7 +40,7 @@ export function DocumentFolderManager({onChanged}:{onChanged:()=>void}){
       const response=await fetch("/api/document-folders",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(payload)});
       const body=await response.json().catch(()=>null);
       if(!response.ok||!body?.data)throw Error(body?.error??"Folder change could not be completed.");
-      onChanged();setNotice(message);
+      onChanged();setNotice(message);setFilingRevision(value=>value+1);
       try{const result=await load();return {data:result,response:body.data};}
       catch{setData(null);setError("The change was saved, but folder details could not be refreshed. Reload before making another change.");return null;}
     }catch(e){setError(e instanceof Error?e.message:"Unable to confirm folder change. Refresh before retrying.");return null;}
@@ -54,7 +53,12 @@ export function DocumentFolderManager({onChanged}:{onChanged:()=>void}){
     if(await command({operation:"CREATE_FOLDER",parentFolderId:parentId||null,name},"Folder created.")){form.reset();setParentId("");}
   }
   function chooseFolder(id:string){const row=folders.find(f=>f.id===id);setFolderId(id);setFolderName(row?.name??"");setConfirmDelete(false);}
-  function chooseDocument(id:string){const row=data?.documents.find(d=>d.documentId===id);setDocumentId(id);setDestination(row?.folderId??"");}
+  async function placeDocuments(input:FolderPlacementInput){
+    const result=await command(input,"Filing request saved.");
+    if(!result){setFilingRevision(value=>value+1);onChanged();return false;}
+    setNotice(result.response.changed+" filed · "+result.response.unchanged+" already in destination.");
+    return true;
+  }
   const folderOptions=(exclude?:string)=>folders.filter(f=>f.id!==exclude).map(f=><option key={f.id} value={f.id}>{f.path}</option>);
   return <>
     <button type="button" className="folder-manage-button" ref={trigger} onClick={()=>void launch()}><Icon name="settings"/> Manage folders</button>
@@ -86,16 +90,7 @@ export function DocumentFolderManager({onChanged}:{onChanged:()=>void}){
               :<button type="button" disabled={busy||selected.documentCount>0||folders.some(f=>f.parentFolderId===selected.id)} onClick={()=>setConfirmDelete(true)}>Remove empty folder</button>}
             </>}
           </section>
-          <section className="approval-box"><h3>File a document</h3>
-            <label>Find document<input type="search" placeholder="Document number or title" value={docQuery} onChange={e=>{setDocQuery(e.target.value);chooseDocument("");}} disabled={busy}/></label>
-            <label>Document<select value={documentId} onChange={e=>chooseDocument(e.target.value)} disabled={busy}><option value="">Choose a document</option>
-              {matching.slice(0,50).map(d=><option key={d.documentId} value={d.documentId}>{d.documentNumber} · {d.title}</option>)}</select></label>
-            {matching.length>50&&<p>Showing the first 50 of {matching.length} matching document identities. Refine your search.</p>}
-            {selectedDoc&&<form className="folder-inline-form" onSubmit={async e=>{e.preventDefault();await command({operation:"PLACE_DOCUMENT",documentId:selectedDoc.documentId,folderId:destination||null},destination?"Document filed.":"Document moved to Unfiled.");}}>
-              <label>Destination<select value={destination} onChange={e=>setDestination(e.target.value)} disabled={busy}><option value="">Unfiled</option>{folderOptions()}</select></label>
-              <button className="primary-button" disabled={busy||destination===(selectedDoc.folderId??"")}>Save placement</button></form>}
-            <p>Folder placement applies to the document and its revision history, not to a separate copy.</p>
-          </section>
+          <DocumentFilingPanel folders={data.folders} initialFolderId={initialFolderId} revision={filingRevision} busy={busy} onPlace={placeDocuments}/>
         </>}
       </div>
     </dialog>}

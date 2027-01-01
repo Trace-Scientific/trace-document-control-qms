@@ -42,6 +42,16 @@ export async function readClientContractById(tx:Prisma.TransactionClient,account
   return record??null;
 }
 
+/** Resolve only the contract recorded on this customer's issued invoice.
+ * Never substitute the current subscription or expose a pending proposal. */
+export async function readClientInvoiceContract(tx:Prisma.TransactionClient,accountId:string,invoiceId:string){
+  const [invoice]=await tx.$queryRaw<{subscriptionId:string|null;observedAt:Date}[]>(Prisma.sql`
+    SELECT i."subscriptionId",CURRENT_TIMESTAMP AS "observedAt" FROM "CommercialInvoice" i
+    WHERE i.id=${invoiceId}::uuid AND i."customerAccountId"=${accountId}::uuid
+      AND i."issuedAt" IS NOT NULL AND i.status IN ('ISSUED','VOIDED') LIMIT 1`);
+  return invoice?.subscriptionId?readClientContractById(tx,accountId,invoice.subscriptionId,invoice.observedAt):null;
+}
+
 export async function readClientContractHistory(tx:Prisma.TransactionClient,accountId:string,filters:ContractHistoryFilter,mode:"page"|"export"="page"){
   const [clock]=await tx.$queryRaw<{observedAt:Date}[]>`SELECT CURRENT_TIMESTAMP AS "observedAt"`;
   const scope=contractScope(accountId,filters);

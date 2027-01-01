@@ -1246,6 +1246,15 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(at(1)).toMatchObject({calculatedBaseAmountCents:null,pricingStatus:"REVIEW_REQUIRED",issuedInvoices:[]});
     expect(current.rows.flatMap(p=>p.issuedInvoices.map(i=>i.id))).not.toContain(draft.id);
     expect(current.rows.flatMap(p=>p.issuedInvoices.map(i=>i.id))).not.toContain(voidDraft.id);
+    const invoiceDetail=(id:string,account=customerAccountId)=>clientInvoice(req("/api/billing/invoices/"+id,account),{params:Promise.resolve({invoiceId:id})});
+    for(const inv of [issued,voidIssued]){
+      const response=await invoiceDetail(inv.id);expect(response.headers.get("cache-control")).toBe("private, no-store");
+      expect(await data(response,200)).toMatchObject({id:inv.id,contract:{id:subscriptionId,status:"ACTIVE",planVersion:1,baseAmountCents:54000}});
+      expect((await invoiceDetail(inv.id,other.customerAccountId)).status).toBe(404);
+    }
+    expect((await invoiceDetail(draft.id)).status).toBe(404);
+    expect((await invoiceDetail(voidDraft.id)).status).toBe(404);
+
     expect(JSON.stringify(current)).not.toContain(reason);
     expect(await data(await schedule(subscriptionId,"?invoices=WITH_HISTORY"),200)).toMatchObject({total:2,rows:[{issuedInvoices:[{id:issued.id}]},{issuedInvoices:[{id:voidIssued.id}]}]});
     const day=month(1).toISOString().slice(0,10);
@@ -1284,6 +1293,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect((await schedule(subscriptionId)).status).toBe(403);
     expect((await schedule(subscriptionId,"?format=csv")).status).toBe(403);
     expect((await exact(subscriptionId)).status).toBe(403);
+    expect((await invoiceDetail(issued.id)).status).toBe(403);
   },30000);
 
   it("uses the same effective module decisions in customer billing and tenant access checks", async () => {

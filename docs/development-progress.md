@@ -1,6 +1,6 @@
 # Trace Scientific QMS — development progress
 
-Date: December 31, 2026. Checkpoint: Batch 74 exact report-to-library destinations and billing history reliability (draft PR #785).
+Date: December 31, 2026. Checkpoint: Batch 75 governed bulk document filing and exact invoice-to-contract review (draft PR #785).
 
 **Estimated implementation progress: 92.5% (rounded to 93%).** This is a
 planning estimate, not a requirements-level acceptance result or production
@@ -14,7 +14,7 @@ and exact-head CI evidence are different levels of verification.
 
 | Functional development area (equal weight) | Score | Development basis |
 | --- | ---: | --- |
-| Document control | 1 | Controlled versioning, effective state, retrieval, review and integrated governed folder navigation and exact report-to-document focus (Batches 73–74) |
+| Document control | 1 | Controlled versioning, effective state, retrieval, review and integrated governed folder navigation, exact report-to-document focus, bounded searchable filing and audited bulk placement (Batches 73–75) |
 | Document workflows, signatures and acknowledgments | 1 | Review and approval handoffs, distribution and assigned acknowledgments |
 | Records and retention | 1 | Record registry, governed export, disposition and exact linked record scope |
 | Personnel | 1 | Employee, qualification, credential and assignment workflows with exact linked employee focus |
@@ -31,7 +31,7 @@ and exact-head CI evidence are different levels of verification.
 | Inspection readiness and personal work | 1 | Evidence packet, readiness visibility and work-center triage |
 | Reporting and analytics | 1 | Governed history, finalized CSV and 17 approved sources and current-record follow-up with all 17 exact destinations (Batches 69, 72, 74) |
 | Platform administration/customer onboarding | 1 | Separate platform identity and roles, licensing and onboarding |
-| Billing/subscriptions and operational follow-up | 0.5 | Substantial client and platform workflows, including exact receipt/credit review and linked support handoff (Batches 70–71), scope-bound financial history (Batch 74); residual integration and workflow gaps; synthetic only for payments |
+| Billing/subscriptions and operational follow-up | 0.5 | Substantial client and platform workflows, including exact receipt/credit review and linked support handoff (Batches 70–71), scope-bound financial history (Batch 74), and exact invoice-linked contract terms and schedule (Batch 75); residual integration and workflow gaps; synthetic only for payments |
 | External integration completion | 0.5 | Provider-neutral, QuickBooks and payment rehearsal foundations; actual provider acceptance and activation gated |
 | Controlled manual and Help | 0.5 | Draft manual/help and existing topic content; final workflow reconciliation and controlled approval pending |
 | **Total** | **18.5 / 20** | **92.5% estimated implementation coverage** |
@@ -41,16 +41,18 @@ Reference: repository AGENTS.md mission; validation traceability matrices
 Batch 72 exact draft checkpoint `ed0068008b7ab3413b7ae6f2d9d35c06be5034d9` (all nine workflow runs succeeded) and Batch 73 integrated folder navigation and Navy & Orange visual modernization, followed by stronger typography and higher-contrast supporting text. The 20 areas are an explicitly
 chosen planning denominator, not an official requirements inventory. Work
 remaining in a scored area may still be material; re-score only when the
-underlying scope/evidence changes. Batch 73 original checkpoint `88d20bf4df743846c2f9955ff220f771afe44b04` passed all nine workflows. Batch 74 completes the remaining three report-to-library destinations and strengthens Billing Center history display/export scoping. These improvements do not close another partial area, so the numerator remains 18.5. Do not use this estimate to claim regulatory
+underlying scope/evidence changes. Batch 73 original checkpoint `88d20bf4df743846c2f9955ff220f771afe44b04` passed all nine workflows. Batch 74 completes the remaining three report-to-library destinations and strengthens Billing Center history display/export scoping. Batch 75 adds bounded, searchable, atomic document filing and invoice-to-exact-contract context without new ledger or provider actions. These improvements do not close another partial area, so the numerator remains 18.5. Do not use this estimate to claim regulatory
 compliance, validation or commercial availability.
 
 ## Remaining work
 
-1. Confirm the exact typography and Batch 74 workflow results. Batch 73 original
-   checkpoint passed all nine checks including migrated PostgreSQL folder setup,
-   scoped revision filtering and placement. Verify the linked libraries, folder
-   destinations, permissions, responsive styling, and billing filter transitions
-   in authenticated acceptance; no folders have been created in a live tenant.
+1. Batch 73 and the typography checkpoint passed all nine workflow runs. Batch 74
+   exact checkpoint `25f2de1448618aa9eca8893ab9bb7f1a3dce61e3`: six of nine runs
+   succeeded at Batch 75 staging, and all three CI migrated fixture integration
+   jobs succeeded; container/restore verification still in progress. Confirm
+   final exact-head Batch 74 and Batch 75 runs; verify folder selection, bulk
+   filing conflicts, linked contract review, responsive styling and permissions
+   in authenticated acceptance. No folders have been created in a live tenant.
 2. Finish identified Billing Center and core QMS workflow gaps, usability
    consistency and remaining cross-module report needs. Reconcile user stories
    against actual code, and remove redundant steps without weakening controls.

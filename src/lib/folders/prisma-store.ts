@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { db } from "../db";
+import {folderFilingPageSize,type FolderFilingInput,type FolderFilingDocument} from "./filing";
 import type { FolderStore } from "./service";
 import { FolderValidationError } from "./service";
 import {laboratoryFolderTemplate,type FolderNode} from "./library-tree";
@@ -41,6 +42,23 @@ export class PrismaFolderStore implements FolderStore {
         FROM "Document" d LEFT JOIN "DocumentFolderPlacement" p ON p."organizationId"=d."organizationId" AND p."documentId"=d.id
         WHERE d."organizationId"=${organizationId}::uuid`);
       return {folders,...counts};
+    },{isolationLevel:"RepeatableRead"});
+  }
+
+  /** Identity-level filing search. Count and rows share one tenant-owned observation;
+   * query text is literal, not a LIKE pattern and never a revision multiplier. */
+  async filingPage(organizationId:string,input:FolderFilingInput){
+    return db.$transaction(async tx=>{
+      const scope=Prisma.sql`FROM "Document" d LEFT JOIN "DocumentFolderPlacement" p
+        ON p."organizationId"=d."organizationId" AND p."documentId"=d.id
+        WHERE d."organizationId"=${organizationId}::uuid
+        ${input.folderId==="unfiled"?Prisma.sql`AND p."documentId" IS NULL`:input.folderId?Prisma.sql`AND p."folderId"=${input.folderId}::uuid`:Prisma.empty}
+        ${input.query?Prisma.sql`AND (strpos(lower(d."documentNumber"),lower(${input.query}))>0 OR strpos(lower(d.title),lower(${input.query}))>0)`:Prisma.empty}`;
+      const [count]=await tx.$queryRaw<{total:number;observedAt:Date}[]>(Prisma.sql`SELECT count(*)::int AS total,CURRENT_TIMESTAMP AS "observedAt" ${scope}`);
+      const offset=(input.page-1)*folderFilingPageSize;
+      const rows=await tx.$queryRaw<FolderFilingDocument[]>(Prisma.sql`SELECT d.id AS "documentId",d."documentNumber",d.title,p."folderId"
+        ${scope} ORDER BY d."documentNumber",d.id LIMIT ${folderFilingPageSize} OFFSET ${offset}`);
+      return {rows,total:count.total,page:input.page,pageSize:folderFilingPageSize,hasMore:offset+rows.length<count.total,observedAt:count.observedAt.toISOString()};
     },{isolationLevel:"RepeatableRead"});
   }
 
@@ -131,27 +149,47 @@ export class PrismaFolderStore implements FolderStore {
     });
   }
 
-  async placeDocument(input: { organizationId: string; documentId: string; folderId: string | null; actorUserId: string; occurredAt: Date }) {
-    await db.$transaction(async (tx) => {
-      // Serialize moves of the same identity; audit reflects the committed prior placement.
-      const [document]=await tx.$queryRaw<{id:string}[]>(Prisma.sql`SELECT id FROM "Document"
-        WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.documentId}::uuid FOR UPDATE`);
-      if(!document)throw new Error("Access denied");
+  async placeDocument(input: Parameters<FolderStore["placeDocument"]>[0]) {
+    await this.placeSelected({...input,folderId:input.folderId?.toLowerCase()??null,documents:[{documentId:input.documentId.toLowerCase()}]});
+  }
+
+  async placeDocuments(input:Parameters<FolderStore["placeDocuments"]>[0]){
+    return this.placeSelected(input);
+  }
+
+  private async placeSelected(input:{organizationId:string;documents:{documentId:string;expectedFolderId?:string|null}[];
+    folderId:string|null;actorUserId:string;occurredAt:Date;reason?:string}){
+    return db.$transaction(async tx=>{
+      // All placement paths lock identity rows in the same canonical order.
+      // Verify every target and prior observation before making any changes.
+      const ids=input.documents.map(row=>row.documentId);
+      const locked=await tx.$queryRaw<{id:string}[]>(Prisma.sql`SELECT id FROM "Document"
+        WHERE "organizationId"=${input.organizationId}::uuid AND id IN (${Prisma.join(ids.map(id=>Prisma.sql`${id}::uuid`))})
+        ORDER BY id FOR UPDATE`);
+      if(locked.length!==ids.length)throw new Error("Access denied");
       if(input.folderId){
         const [folder]=await tx.$queryRaw<{id:string}[]>(Prisma.sql`SELECT id FROM "DocumentFolder"
           WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.folderId}::uuid FOR KEY SHARE`);
         if(!folder)throw new Error("Access denied");
       }
-      const [previous]=await tx.$queryRaw<{folderId:string}[]>(Prisma.sql`SELECT "folderId" FROM "DocumentFolderPlacement"
-        WHERE "organizationId"=${input.organizationId}::uuid AND "documentId"=${input.documentId}::uuid`);
-      const priorFolderId=previous?.folderId??null;
-      if(priorFolderId===input.folderId)return;
-      if(input.folderId)await tx.$executeRaw(Prisma.sql`
-        INSERT INTO "DocumentFolderPlacement" ("organizationId", "documentId", "folderId", "placedByUserId", "placedAt")
-        VALUES (${input.organizationId}::uuid, ${input.documentId}::uuid, ${input.folderId}::uuid, ${input.actorUserId}::uuid, ${input.occurredAt})
-        ON CONFLICT ("organizationId", "documentId") DO UPDATE SET "folderId"=EXCLUDED."folderId", "placedByUserId"=EXCLUDED."placedByUserId", "placedAt"=EXCLUDED."placedAt"`);
-      else await tx.$executeRaw(Prisma.sql`DELETE FROM "DocumentFolderPlacement" WHERE "organizationId"=${input.organizationId}::uuid AND "documentId"=${input.documentId}::uuid`);
-      await tx.auditEvent.create({ data: { organizationId: input.organizationId, actorUserId: input.actorUserId, action: "DOCUMENT_FOLDER_PLACEMENT_CHANGED", entityType: "Document", entityId: input.documentId, occurredAt: input.occurredAt, metadata: { priorFolderId, folderId: input.folderId } as Prisma.InputJsonValue } });
-    });
+      const placements=await tx.$queryRaw<{documentId:string;folderId:string}[]>(Prisma.sql`SELECT "documentId","folderId" FROM "DocumentFolderPlacement"
+        WHERE "organizationId"=${input.organizationId}::uuid AND "documentId" IN (${Prisma.join(ids.map(id=>Prisma.sql`${id}::uuid`))})`);
+      const previous=new Map(placements.map(row=>[row.documentId,row.folderId]));
+      const changes=input.documents.map(row=>({...row,priorFolderId:previous.get(row.documentId)??null})).filter(row=>row.priorFolderId!==input.folderId);
+      // Rows already at the destination are safe no-ops (including retry after
+      // a lost response). A conflicting different placement aborts the batch.
+      if(changes.some(row=>row.expectedFolderId!==undefined&&row.expectedFolderId!==row.priorFolderId))
+        throw new FolderValidationError("A selected document changed folder. Refresh the filing register and review all selections before retrying.");
+      for(const row of changes){
+        if(input.folderId)await tx.$executeRaw(Prisma.sql`
+          INSERT INTO "DocumentFolderPlacement" ("organizationId","documentId","folderId","placedByUserId","placedAt")
+          VALUES (${input.organizationId}::uuid,${row.documentId}::uuid,${input.folderId}::uuid,${input.actorUserId}::uuid,${input.occurredAt})
+          ON CONFLICT ("organizationId","documentId") DO UPDATE SET "folderId"=EXCLUDED."folderId","placedByUserId"=EXCLUDED."placedByUserId","placedAt"=EXCLUDED."placedAt"`);
+        else await tx.$executeRaw(Prisma.sql`DELETE FROM "DocumentFolderPlacement" WHERE "organizationId"=${input.organizationId}::uuid AND "documentId"=${row.documentId}::uuid`);
+        await tx.auditEvent.create({data:{organizationId:input.organizationId,actorUserId:input.actorUserId,action:"DOCUMENT_FOLDER_PLACEMENT_CHANGED",entityType:"Document",entityId:row.documentId,occurredAt:input.occurredAt,
+          ...(input.reason?{reason:input.reason}:{}),metadata:{priorFolderId:row.priorFolderId,folderId:input.folderId,...(input.reason?{source:"FILING_REGISTER",selectionSize:ids.length}:{})}}});
+      }
+      return {changed:changes.length,unchanged:ids.length-changes.length};
+    },{timeout:30000});
   }
 }

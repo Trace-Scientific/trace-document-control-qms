@@ -1,6 +1,6 @@
 import {describe,it,expect,vi} from "vitest";
 import type {Prisma} from "@prisma/client";
-import {contractHistoryFilters,contractHistoryInput,contractHistoryCsvRows,readClientContractHistory,type ClientContractRecord} from "./client-contract-history";
+import {contractHistoryFilters,contractHistoryInput,contractHistoryCsvRows,readClientContractHistory,readClientInvoiceContract,type ClientContractRecord} from "./client-contract-history";
 const id="10000000-0000-4000-8000-000000000001",account="10000000-0000-4000-8000-000000000002",observed=new Date("2026-12-31T07:30:00Z");
 const row:ClientContractRecord={id,planName:"=Synthetic plan",planVersion:2,status:"CANCELLED",termState:"ENDED",startsAt:new Date("2026-01-01T00:00:00Z"),
   endsAt:new Date("2027-01-01T00:00:00Z"),activatedAt:null,cadence:"MONTHLY",currency:"USD",baseAmountCents:50000,includedFullUsers:10,
@@ -28,5 +28,19 @@ describe("customer contract history",()=>{
     const [header,data]=contractHistoryCsvRows([row],observed.toISOString());
     expect(header).toContain("Last recorded base amount (cents)");expect(data).toContain(50000);
     expect(data).toContain("quality");expect(data).toContain(observed.toISOString());expect(data).toContain(null);
+  });
+  it("resolves only the linked issued invoice and exact authorized historical contract",async()=>{
+    const invoiceId="10000000-0000-4000-8000-000000000003";
+    const query=vi.fn().mockResolvedValueOnce([{subscriptionId:id,observedAt:observed}]).mockResolvedValueOnce([row]);
+    const tx={$queryRaw:query} as unknown as Prisma.TransactionClient;
+    expect(await readClientInvoiceContract(tx,account,invoiceId)).toEqual(row);
+    expect(query.mock.calls[0][0].values).toEqual([invoiceId,account]);
+    expect(query.mock.calls[0][0].text).toContain("i.status IN ('ISSUED','VOIDED')");
+    expect(query.mock.calls[1][0].values).toEqual(expect.arrayContaining([account,id,observed]));
+    expect(query.mock.calls[1][0].text).toContain("lifecycle.contracted OR EXISTS");
+    query.mockReset().mockResolvedValueOnce([]);expect(await readClientInvoiceContract(tx,account,invoiceId)).toBeNull();expect(query).toHaveBeenCalledTimes(1);
+    query.mockReset().mockResolvedValueOnce([{subscriptionId:null,observedAt:observed}]);expect(await readClientInvoiceContract(tx,account,invoiceId)).toBeNull();expect(query).toHaveBeenCalledTimes(1);
+    query.mockReset().mockResolvedValueOnce([{subscriptionId:id,observedAt:observed}]).mockResolvedValueOnce([]);
+    expect(await readClientInvoiceContract(tx,account,invoiceId)).toBeNull();expect(query).toHaveBeenCalledTimes(2);
   });
 });

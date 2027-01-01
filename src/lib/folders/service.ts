@@ -1,11 +1,14 @@
 import { requireAuthorization, type AuthorizationContext } from "../security/authorization";
 
+import {folderFilingPageSize,type FolderFilingInput,type FolderFilingPage,type FolderPlacementItem} from "./filing";
 import type {FolderNode,FolderTree} from "./library-tree";
 export type {FolderNode} from "./library-tree";
 export interface FolderDocument { documentId: string; documentNumber: string; title: string; folderId: string | null; }
 export interface FolderStore {
   list(organizationId: string): Promise<{ folders: FolderNode[]; documents: FolderDocument[] }>;
   tree(organizationId:string):Promise<FolderTree>;
+  filingPage(organizationId:string,input:FolderFilingInput):Promise<FolderFilingPage>;
+  placeDocuments(input:{organizationId:string;documents:FolderPlacementItem[];folderId:string|null;reason:string;actorUserId:string;occurredAt:Date}):Promise<{changed:number;unchanged:number}>;
   ensureLaboratoryFolders(input:{organizationId:string;actorUserId:string;occurredAt:Date}):Promise<{created:number;reused:number}>;
   createFolder(input: { organizationId: string; parentFolderId: string | null; name: string; actorUserId: string; occurredAt: Date }): Promise<{ id: string }>;
   renameFolder(input: { organizationId: string; folderId: string; name: string; actorUserId: string; occurredAt: Date }): Promise<void>;
@@ -25,6 +28,21 @@ export class FolderHierarchyService {
   async tree(context:AuthorizationContext,organizationId:string){
     requireAuthorization(context,{organizationId,permission:"document.read"});
     return this.store.tree(organizationId);
+  }
+
+  async filingPage(context:AuthorizationContext,organizationId:string,input:FolderFilingInput){
+    requireAuthorization(context,{organizationId,permission:"document.read"});
+    return this.store.filingPage(organizationId,input);
+  }
+
+  async placeDocuments(context:AuthorizationContext,input:{organizationId:string;documents:FolderPlacementItem[];folderId:string|null;reason:string}){
+    requireAuthorization(context,{organizationId:input.organizationId,permission:"document.read"});
+    requireAuthorization(context,{organizationId:input.organizationId,permission:"document.create"});
+    if(input.documents.length<1||input.documents.length>folderFilingPageSize||new Set(input.documents.map(row=>row.documentId.toLowerCase())).size!==input.documents.length)
+      throw new FolderValidationError("Select between 1 and 50 distinct documents");
+    const reason=input.reason.trim();
+    if(!reason||reason.length>500)throw new FolderValidationError("Enter a reason for this filing change");
+    return this.store.placeDocuments({...input,reason,actorUserId:context.userId,occurredAt:this.clock()});
   }
 
   async ensureLaboratoryFolders(context:AuthorizationContext,organizationId:string){

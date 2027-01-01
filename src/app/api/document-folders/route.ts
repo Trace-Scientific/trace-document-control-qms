@@ -3,6 +3,7 @@ import { z } from "zod";
 import { authenticateRequest, AuthenticationRequiredError } from "@/lib/security/authenticated-request";
 import { isSameOriginBrowserMutation } from "@/lib/security/browser-mutation-origin";
 import { FolderHierarchyService, FolderValidationError } from "@/lib/folders/service";
+import {folderFilingInput,folderPlacementInput} from "@/lib/folders/filing";
 import { PrismaFolderStore } from "@/lib/folders/prisma-store";
 
 export const dynamic="force-dynamic";
@@ -15,6 +16,7 @@ const command = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("MOVE_FOLDER"), folderId: uuid, parentFolderId: uuid.nullable() }).strict(),
   z.object({ operation: z.literal("DELETE_FOLDER"), folderId: uuid }).strict(),
   z.object({ operation: z.literal("PLACE_DOCUMENT"), documentId: uuid, folderId: uuid.nullable() }).strict(),
+  folderPlacementInput,
 ]);
 const service = new FolderHierarchyService(new PrismaFolderStore());
 const response=(data:unknown,status=200)=>NextResponse.json({data},{status,headers});
@@ -30,6 +32,11 @@ export async function GET(request:NextRequest){
   try{
     const context=await authenticateRequest(request),query=request.nextUrl.searchParams;
     if(new Set(query.keys()).size!==query.size)return fail("Invalid folder request",422);
+    if(query.get("view")==="filing"){
+      const {view,...filters}=Object.fromEntries(query);
+      if(view!=="filing")return fail("Invalid folder request",422);
+      return response(await service.filingPage(context,context.organizationId,folderFilingInput.parse(filters)));
+    }
     const input=z.object({view:z.literal("tree").optional()}).strict().parse(Object.fromEntries(query));
     return response(input.view==="tree"?await service.tree(context,context.organizationId):await service.list(context,context.organizationId));
   }catch(error){return failure(error);}
@@ -40,6 +47,7 @@ export async function POST(request:NextRequest){
     if(!isSameOriginBrowserMutation(request))return fail("Invalid request origin",403);
     if(request.nextUrl.searchParams.size)return fail("Invalid folder request",422);
     const input=command.parse(await request.json().catch(()=>null)),organizationId=context.organizationId;
+    if(input.operation==="PLACE_DOCUMENTS")return response(await service.placeDocuments(context,{organizationId,documents:input.documents,folderId:input.folderId,reason:input.reason}));
     if(input.operation==="ENSURE_LABORATORY_FOLDERS")return response(await service.ensureLaboratoryFolders(context,organizationId));
     if(input.operation==="CREATE_FOLDER")return response(await service.create(context,{organizationId,parentFolderId:input.parentFolderId,name:input.name}),201);
     if(input.operation==="RENAME_FOLDER")await service.rename(context,{organizationId,folderId:input.folderId,name:input.name});

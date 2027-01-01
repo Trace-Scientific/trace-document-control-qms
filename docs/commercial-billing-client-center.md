@@ -1412,3 +1412,47 @@ autopay, production QuickBooks sync, real notification or migration is added.
   were successful at staging, with remaining CI build/restore checks pending
   if not yet completed. Batch 74 migrated PostgreSQL and browser acceptance
   remain outstanding.
+
+
+### Batch 75 — Governed bulk document filing and exact invoice contract review
+
+- Replace the folder manager’s unbounded document catalogue and one-document
+  placement UI with a tenant-authorized identity register: literal title/number
+  search, exact folder/unfiled filtering, deterministic 50-row pages, counts
+  and observation timestamp from a repeatable-read transaction. Folder
+  navigation opens filing in the current selected scope. The existing
+  catalogue and legacy single-document API remain compatible but are no
+  longer called by the folder manager.
+- Select up to 50 distinct identities on the current page, preview their
+  destination and provide a filing reason before confirming. Server binds
+  organization and actor, requires document.read + document.create, locks the
+  document identities in canonical order, validates all targets and expected
+  placements, and commits changes and individual audit events together.
+  Rows already at the destination are safe no-ops; conflicting different
+  placements abort the entire request. Revision hashes, effective versions,
+  approvals, signatures and acknowledgments are not modified. The check
+  compares observed current folder identity (not a complete intervening
+  placement-history version); return-to-same-folder history is retained in
+  the existing audit trail. No automatic classification or live migration.
+- Invoice detail resolves the invoice’s exact recorded subscription within the
+  same authorized billing transaction and existing historical activation
+  scope. Show last-recorded terms and load that contract’s existing read-only
+  schedule only when expanded. Never substitute the current subscription or
+  reconstruct invoice-time pricing; unissued records and foreign accounts
+  remain unavailable. Reuse the existing terms/schedule and CSV path rather
+  than introduce a duplicate financial workflow.
+- Keep Navy & Orange tokens, strong typography and explicit review. Scope
+  changes clear selection, prevent stale rows from being submitted, and
+  refresh navigation counts after filing. Browser/keyboard acceptance is
+  still required; no demo or production tenant changes were made.
+- Local regression: 2,656 tests passed / 206 guarded skips (451 passing, 17
+  skipped files), zero failures; 14 focused tests passed. TypeScript,
+  changed-file ESLint and diff checks passed. Added guarded migrated database
+  coverage for 60-identity pagination, literal search, exact folder/tenant,
+  duplicate/stale selection, concurrent placement, audit reasons, unchanged
+  revision, exact issued/voided invoice contract and revoked/foreign access.
+  Guarded database tests require disposable CI; no live database accessed.
+- No schema migration, live payments, actual autopay, production QuickBooks
+  sync, real delivery, deployment, merge or final release audit. Estimate
+  remains 18.5/20 (92.5%) because this batch improves already-scored areas
+  but does not close another partial functional area.

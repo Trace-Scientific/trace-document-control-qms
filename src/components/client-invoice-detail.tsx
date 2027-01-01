@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ClientBillingRequestsPanel } from "./client-billing-requests";
+import { ContractHistoryRecord,type SerializedClientContract } from "./client-contract-history";
+import { ClientContractSchedule } from "./client-contract-schedule";
 import { ClientPaymentPanel } from "./client-billing-details";
 import type { ClientInvoiceHistoryRow } from "@/lib/billing/client-history";
 import { billingInvoiceLink, billingSupportHistoryLink, billingSupportLink, date, invoicePaymentReference, invoiceStatuses, money } from "./client-billing-format";
@@ -10,7 +12,22 @@ type InvoiceDetail = {
   [Key in keyof ClientInvoiceHistoryRow]: ClientInvoiceHistoryRow[Key] extends Date ? string
     : ClientInvoiceHistoryRow[Key] extends Date | null ? string | null
       : ClientInvoiceHistoryRow[Key];
-};
+} & {contract:SerializedClientContract|null};
+
+export function InvoiceLinkedContract({contract}:{contract:SerializedClientContract|null}){
+  const [scheduleOpened,setScheduleOpened]=useState(false);
+  if(!contract)return null;
+  const target={id:contract.id,label:contract.planName+" · v"+contract.planVersion+" · starts "+contract.startsAt.slice(0,10)};
+  return <section aria-label="Recorded invoice contract">
+    <h3>Recorded subscription contract</h3>
+    <p>These are the last recorded terms on this invoice’s linked contract, not a reconstruction of the terms at issue.</p>
+    <ContractHistoryRecord record={contract}/>
+    <details className="workspace-disclosure" onToggle={event=>setScheduleOpened(event.currentTarget.open)}>
+      <summary>Review this contract’s billing schedule</summary>
+      {scheduleOpened&&<div className="workspace-disclosure-content"><ClientContractSchedule key={contract.id} contract={target}/></div>}
+    </details>
+  </section>;
+}
 
 export function ClientInvoiceDetail({ invoiceId, invoiceNumber, returnLabel, onReturn, onViewActivity, showSupportActions = true, canReviewPayments = false }: {
   invoiceId: string;
@@ -108,6 +125,7 @@ export function ClientInvoiceDetail({ invoiceId, invoiceNumber, returnLabel, onR
         <button type="button" onClick={() => onViewActivity("PAYMENTS", invoice.invoiceNumber)}>View payments</button>
         <button type="button" onClick={() => onViewActivity("CREDITS", invoice.invoiceNumber)}>View credits</button>
       </nav>}
+      {invoice.contract&&<InvoiceLinkedContract key={invoice.contract.id} contract={invoice.contract}/>}
       {payment && canReviewPayments && <details className="workspace-disclosure" onToggle={event => {
         if (event.currentTarget.open) setPaymentOptionsOpened(true);
       }}>

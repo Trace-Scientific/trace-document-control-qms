@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { z, ZodError } from "zod";
 import { ClientBillingAccessDenied, withClientBillingScope } from "@/lib/billing/client-authorization";
+import { readClientInvoiceContract } from "@/lib/billing/client-contract-history";
 import { readClientBillingHistory } from "@/lib/billing/client-history";
 import { AuthenticationRequiredError } from "@/lib/security/authenticated-request";
 
@@ -12,7 +13,8 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     const invoiceId = z.string().uuid().parse((await params).invoiceId);
     const invoice = await withClientBillingScope(request, "billing.read", async (tx, scope) => {
       const history = await readClientBillingHistory(tx, scope.customerAccountId, { kind: "INVOICES", invoiceId, page: 1 });
-      return history.kind === "INVOICES" ? history.rows[0] : undefined;
+      const row=history.kind === "INVOICES" ? history.rows[0] : undefined;
+      return row?{...row,contract:await readClientInvoiceContract(tx,scope.customerAccountId,invoiceId)}:undefined;
     });
     return invoice
       ? NextResponse.json({ data: invoice }, { headers })

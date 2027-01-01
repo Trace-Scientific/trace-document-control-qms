@@ -3,8 +3,8 @@ import {useEffect,useState} from "react";
 import type {ClientContractRecord} from "@/lib/billing/client-contract-history";
 import {downloadCommercialCsvFile} from "@/lib/platform/commercial-csv";
 
-type Contract=Omit<ClientContractRecord,"startsAt"|"endsAt"|"activatedAt"> & {startsAt:string;endsAt:string|null;activatedAt:string|null};
-type ContractHistory={rows:Contract[];total:number;page:number;pageSize:number;hasMore:boolean;observedAt:string};
+export type SerializedClientContract=Omit<ClientContractRecord,"startsAt"|"endsAt"|"activatedAt"> & {startsAt:string;endsAt:string|null;activatedAt:string|null};
+type ContractHistory={rows:SerializedClientContract[];total:number;page:number;pageSize:number;hasMore:boolean;observedAt:string};
 export type ContractHistoryTarget={id:string;label:string};
 type OpenInvoices=(contract:ContractHistoryTarget,trigger:HTMLButtonElement)=>void;
 const labels:Record<string,string>={ALL:"All recorded",ACTIVE:"Active",SUSPENDED:"Suspended",EXPIRED:"Expired",CANCELLED:"Cancelled"};
@@ -13,7 +13,7 @@ const date=(value:string|null)=>value?.slice(0,10)??"Not recorded";
 function money(cents:number|null,currency:string|null){
   return cents!==null&&currency?new Intl.NumberFormat(undefined,{style:"currency",currency}).format(cents/100):"Not recorded";
 }
-export function ContractHistoryRecord({record,onOpenInvoices,onOpenActivity}:{record:Contract;onOpenInvoices?:OpenInvoices;onOpenActivity?:OpenInvoices}){
+export function ContractHistoryRecord({record,onOpenInvoices,onOpenActivity}:{record:SerializedClientContract;onOpenInvoices?:OpenInvoices;onOpenActivity?:OpenInvoices}){
   const label=record.planName+" · v"+record.planVersion+" · starts "+date(record.startsAt);
   return <details className="workspace-disclosure">
     <summary>{label} · {labels[record.status]??record.status}</summary>
