@@ -1,3 +1,5 @@
+import {trainingVerificationEvidenceJoin} from "@/lib/training/verification-evidence-sql";
+import {Prisma} from "@prisma/client";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { authenticateRequest, AuthenticationRequiredError } from "@/lib/security/authenticated-request";
@@ -15,24 +17,14 @@ export async function GET(request: NextRequest) {
       submittedAt: Date;
       passed: boolean;
       scorePercent: number;
-    }>>`
+    }>>(Prisma.sql`
       SELECT a."id" AS "assignmentId", evidence."submittedAt", evidence."passed", evidence."scorePercent"
       FROM "TrainingAssignment" a
-      JOIN LATERAL (
-        SELECT t."submittedAt", t."passed", t."scorePercent"::float8 AS "scorePercent"
-        FROM "TrainingAssessmentAttempt" t
-        WHERE t."organizationId" = a."organizationId"
-          AND t."assignmentId" = a."id"
-          AND t."employeeId" = a."employeeId"
-          AND t."courseId" = a."courseId"
-          AND t."publishedVersionId" = a."publishedVersionId"
-        ORDER BY t."passed" DESC, t."submittedAt" DESC, t."id" DESC
-        LIMIT 1
-      ) evidence ON TRUE
+      ${trainingVerificationEvidenceJoin()}
       WHERE a."organizationId" = ${context.organizationId}::uuid
         AND a."status" = 'ASSIGNED'
         AND a."publishedVersionId" IS NOT NULL
-    `;
+    `);
     return NextResponse.json({ data: { attempts } }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     if (error instanceof AuthenticationRequiredError) {

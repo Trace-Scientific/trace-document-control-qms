@@ -3,6 +3,7 @@ import { NextRequest } from "next/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { db } from "@/lib/db";
 import type { AuthorizationContext } from "@/lib/security/authorization";
+import {GET as getRegister,POST as exportRegister} from "../assignment-register/route";
 import { GET as getAssessmentReport } from "../assessment-report/route";
 import { GET as evidenceHistory, POST as exportEvidence } from "../evidence-history/route";
 import { GET } from "./route";
@@ -216,6 +217,61 @@ describe.skipIf(!enabled)("training verification evidence in migrated PostgreSQL
       { assignmentId: failed, submittedAt: later.toISOString(), passed: false, scorePercent: 0 },
     ]));
   });
+
+  it("pages the tenant assignment register, applies exact due and verification scope, and audits complete CSV",async()=>{
+    const own=await createTenant(),other=await createTenant(),org=own.context.organizationId;
+    const grant=(permission:string)=>({permission,scopeType:"ORGANIZATION" as const,scopeId:null});
+    const manager={...own.context,grants:[grant("training.read"),grant("training.manage"),grant("personnel.read")]};
+    const viewer={...own.context,grants:[grant("training.read")]};
+    const passed=await addAssignment(own),wrongVersion=await addAssignment(own),closed=await addAssignment(own,"COMPLETED"),foreign=await addAssignment(other);
+    await addAttempts(own,passed,true,new Date("2026-01-02T00:00:00Z"));
+    await addAttempts(own,passed,false,new Date("2026-02-01T00:00:00Z"),205);
+    await addAttempts(own,wrongVersion,true,new Date("2026-02-01T00:00:00Z"),1,own.otherPublication);
+    await addAttempts(own,closed,true,new Date("2026-02-01T00:00:00Z"));
+    await addAttempts(other,foreign,true,new Date("2026-02-01T00:00:00Z"));
+    const added=await db.$queryRaw<{id:string;dueAt:Date}[]>`
+      INSERT INTO "TrainingAssignment" ("organizationId","employeeId","courseId","publishedVersionId","assignedAt","dueAt","createdByUserId")
+      SELECT ${org}::uuid,${own.employeeId}::uuid,${own.courseId}::uuid,${own.assignedPublication}::uuid,
+        (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date-100,(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date+day_offset,${own.context.userId}::uuid
+      FROM generate_series(-20,31) AS dates(day_offset) RETURNING id,"dueAt"`;
+    expect(added).toHaveLength(52);
+    const endpoint="https://synthetic.example.invalid/api/training/assignment-register";
+    const get=async(query="")=>{const response=await getRegister(new NextRequest(endpoint+query));expect(response.status,await response.clone().text()).toBe(200);return (await response.json()).data;};
+    const post=(body:object,origin="https://synthetic.example.invalid")=>exportRegister(new NextRequest(endpoint,{method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},body:JSON.stringify(body)}));
+    authenticateRequest.mockResolvedValue(manager);
+    const p1=await get(),p2=await get("?page=2");
+    expect(p1).toMatchObject({total:55,page:1,pageSize:50,hasMore:true,employeeNamesVisible:true,verificationVisible:true});
+    expect(p2).toMatchObject({total:55,page:2,hasMore:false});expect(p2.rows).toHaveLength(5);
+    const ids=[...p1.rows,...p2.rows].map((r:{id:string})=>r.id);expect(new Set(ids).size).toBe(55);expect(ids).not.toContain(foreign);
+    expect(await get("?status=OVERDUE")).toMatchObject({total:20});
+    expect(await get("?status=DUE_SOON")).toMatchObject({total:31});
+    expect(await get("?status=ASSIGNED")).toMatchObject({total:1});
+    expect(await get("?status=UNSCHEDULED")).toMatchObject({total:2});
+    expect(await get("?status=COMPLETED")).toMatchObject({total:1});
+    expect(await get("?status=AWAITING_VERIFICATION")).toMatchObject({total:1,rows:[{id:passed,hasPassingAssessment:true,publishedVersion:1}]});
+    expect(await get("?assignmentId="+wrongVersion)).toMatchObject({total:1,rows:[{id:wrongVersion,hasPassingAssessment:false}]});
+    expect(await get("?assignmentId="+foreign)).toMatchObject({total:0,rows:[]});
+    expect(await get("?courseId="+own.courseId+"&employeeId="+own.employeeId+"&query=EMP-1%20QA-TEST")).toMatchObject({total:55});
+    expect(await get("?query=%25")).toMatchObject({total:0});
+    expect(JSON.stringify(p1)).not.toMatch(/"answers"|"content"|"createdByUserId"/);
+    expect((await getRegister(new NextRequest(endpoint+"?page=1&page=2"))).status).toBe(422);
+    expect((await post({reason:"Inspection"},"https://foreign.example.invalid")).status).toBe(403);
+    const out=await post({courseId:own.courseId,reason:"Synthetic register inspection"});
+    expect(out.status,await out.clone().text()).toBe(200);
+    const csv=await out.text(),sha=createHash("sha256").update(csv).digest("hex");
+    expect(out.headers.get("x-content-sha256")).toBe(sha);expect(csv.trimEnd().split("\r\n")).toHaveLength(56);
+    expect(csv).toContain(passed);expect(csv).not.toContain(foreign);
+    const [receipt]=await db.$queryRaw<{metadata:Record<string,unknown>;reason:string;newHash:string}[]>`
+      SELECT metadata,reason,"newHash" FROM "AuditEvent" WHERE "organizationId"=${org}::uuid AND action='TRAINING_ASSIGNMENT_REGISTER_EXPORTED'`;
+    expect(receipt).toMatchObject({reason:"Synthetic register inspection",newHash:sha,metadata:{courseId:own.courseId,rowCount:55,sha256:sha}});
+    authenticateRequest.mockResolvedValue(viewer);
+    expect(await get("?assignmentId="+passed)).toMatchObject({employeeNamesVisible:false,verificationVisible:false,rows:[{employeeLabel:null,hasPassingAssessment:null}]});
+    expect(await get("?query=EMP-1")).toMatchObject({total:0});
+    expect((await getRegister(new NextRequest(endpoint+"?status=AWAITING_VERIFICATION"))).status).toBe(403);
+    expect((await post({reason:"Not allowed"})).status).toBe(403);
+    authenticateRequest.mockResolvedValue({...viewer,grants:[{permission:"training.read",scopeType:"SITE",scopeId:randomUUID()}]});
+    expect((await getRegister(new NextRequest(endpoint))).status).toBe(403);
+  },30000);
 
   it("reconciles complete paginated assessment and official completion history by exact tenant and assignment",async()=>{
     const own=await createTenant(),other=await createTenant();

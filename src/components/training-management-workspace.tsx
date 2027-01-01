@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { GovernedEvidenceFilePicker } from "./governed-evidence-file-picker";
 import { DemoTrainingLesson } from "./demo-training-lesson";
 import { TrainingEvidenceHistory, type TrainingEvidenceTarget } from "./training-evidence-history";
@@ -8,6 +8,9 @@ import { AssignedTrainingVersionDisclosure, AssignedTrainingVersionPreview } fro
 import type { RemediationCoverage } from "@/lib/training/competency-remediation";
 import type { CompetencyCoverage } from "@/lib/training/competency-coverage";
 import { TrainingRenewalForecast } from "./training-renewal-forecast";
+import {assignmentRegisterPageCount,type AssignmentRegisterFilters,type AssignmentRegisterStatus} from "@/lib/training/assignment-register-scope";
+import {useTrainingAssignmentRegister,trainingAssignmentRegisterEndpoint} from "./use-training-assignment-register";
+import {downloadCommercialCsvFile} from "@/lib/platform/commercial-csv";
 
 type Employee = { id: string; employeeNumber: string; firstName: string; lastName: string; status: "ACTIVE" | "INACTIVE" | "TERMINATED" };
 type Course = { id: string; code: string; title: string; active: boolean };
@@ -132,7 +135,13 @@ export function TrainingManagementWorkspace({ canManage, today, initialAssignmen
   const [targetAssignmentId,setTargetAssignmentId]=useState(initialAssignmentId??"");
   const [assignmentEmployeeId, setAssignmentEmployeeId] = useState("");
   const [assignmentQuery, setAssignmentQuery] = useState("");
-  const [assignmentStatus, setAssignmentStatus] = useState("ALL");
+  const [assignmentStatus, setAssignmentStatus] = useState<AssignmentRegisterStatus>("ALL");
+  const [assignmentCourseId,setAssignmentCourseId]=useState("");
+  const [registerRevision,setRegisterRevision]=useState(0);
+  const [assignmentExportReason,setAssignmentExportReason]=useState("");
+  const [assignmentExportMessage,setAssignmentExportMessage]=useState("");
+  const [assignmentExporting,setAssignmentExporting]=useState(false);
+  const assignmentExportLock=useRef(false);
   const [assignmentPaging,setAssignmentPaging]=useState({scope:"",page:1});
   const [lifecycleAssignmentId, setLifecycleAssignmentId] = useState("");
   const [lifecycleAction, setLifecycleAction] = useState<"" | "cancel" | "reassign" | "amend-due-date">("");
@@ -212,7 +221,7 @@ export function TrainingManagementWorkspace({ canManage, today, initialAssignmen
     setEmployees(employeeBody.data ?? []);
     setCourses(courseBody.data ?? []);
     setAssignments(assignmentBody.data ?? []);
-    setOverviewStatus("ready");
+    setOverviewStatus("ready");setRegisterRevision(value=>value+1);
     return true;
     } catch { setOverviewStatus("error"); if (!preserveNotice) setNotice("Training data could not be refreshed."); return false; }
   }
@@ -368,31 +377,37 @@ export function TrainingManagementWorkspace({ canManage, today, initialAssignmen
     && (!competencyAttentionOnly || coverageState !== "ready" || Boolean(row.remediation?.open) || (row.competency && (
       row.competency.missingInitial + row.competency.expired + row.competency.conditional + row.competency.notQualified + row.competency.pastDue > 0
     ))) && employeeOverviewQuery.trim().toLowerCase().split(/\s+/).filter(Boolean).every(word => `${row.employee.employeeNumber} ${row.employee.firstName} ${row.employee.lastName}`.toLowerCase().includes(word))).sort((a, b) => b.overdue - a.overdue || b.outstanding - a.outstanding || a.employee.lastName.localeCompare(b.employee.lastName));
-  const queryWords = assignmentQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const visibleAssignments = assignments.map((assignment) => {
-    const dueTime = dateOnlyTime(assignment.dueAt);
-    const status = assignment.status === "ASSIGNED" && dueTime !== null
-      ? dueTime < todayStart ? "OVERDUE" : dueTime <= dueSoonEnd ? "DUE_SOON" : "ASSIGNED"
-      : assignment.status;
-    const employee = employeeById.get(assignment.employeeId);
-    const course = courseById.get(assignment.courseId);
-    const employeeLabel = employee ? `${employee.employeeNumber} · ${employee.lastName}, ${employee.firstName}` : assignment.employeeId;
-    const courseLabel = course ? `${course.code} · ${course.title}` : assignment.courseId;
-    return { assignment, status, employeeLabel, courseLabel };
-  }).filter(({ assignment, status, employeeLabel, courseLabel }) => {
-    if (targetAssignmentId && assignment.id !== targetAssignmentId) return false;
-    if (assignmentEmployeeId && assignment.employeeId !== assignmentEmployeeId) return false;
-    if (assignmentStatus === "AWAITING_VERIFICATION") {
-      if (assignment.status !== "ASSIGNED" || !passingIds.has(assignment.id)) return false;
-    } else if (assignmentStatus !== "ALL" && status !== assignmentStatus) return false;
-    const searchText = `${employeeLabel} ${courseLabel}`.toLowerCase();
-    return queryWords.every((word) => searchText.includes(word));
-  });
-
-  const assignmentScope=JSON.stringify([targetAssignmentId,assignmentEmployeeId,assignmentQuery,assignmentStatus]);
-  const assignmentLastPage=Math.max(1,Math.ceil(visibleAssignments.length/50));
-  const assignmentPage=assignmentPaging.scope===assignmentScope?Math.min(assignmentPaging.page,assignmentLastPage):1;
-  const pagedAssignments=visibleAssignments.slice((assignmentPage-1)*50,assignmentPage*50);
+  const registerFilters:AssignmentRegisterFilters={status:assignmentStatus,query:assignmentQuery.trim(),
+    ...(targetAssignmentId?{assignmentId:targetAssignmentId}:{}),...(assignmentEmployeeId?{employeeId:assignmentEmployeeId}:{}),
+    ...(assignmentCourseId?{courseId:assignmentCourseId}:{})};
+  const assignmentScope=JSON.stringify(registerFilters);
+  const assignmentPage=assignmentPaging.scope===assignmentScope?assignmentPaging.page:1;
+  const correctAssignmentPage=useCallback((page:number)=>setAssignmentPaging({scope:assignmentScope,page}),[assignmentScope]);
+  const register=useTrainingAssignmentRegister(registerFilters,assignmentPage,canManage,section==="assignments",registerRevision+":"+assessmentEvidenceRevision,correctAssignmentPage);
+  const assignmentLastPage=assignmentRegisterPageCount(register.data?.total??0);
+  const pagedAssignments=(register.data?.rows??[]).map(row=>({
+    assignment:row,status:row.state,employeeLabel:row.employeeLabel??row.employeeId,
+    courseLabel:row.courseCode+" · "+row.courseTitle,courseCode:row.courseCode,hasPassingAssessment:row.hasPassingAssessment===true,
+  }));
+  const registerBusy=busy||assignmentExporting;
+  const registerCanManage=canManage&&register.data?.verificationVisible===true&&overviewStatus==="ready";
+  async function exportAssignmentRegister(){
+    if(assignmentExportLock.current||!register.data||!canManage||!assignmentExportReason.trim())return;
+    assignmentExportLock.current=true;setAssignmentExporting(true);setAssignmentExportMessage("");
+    try{
+      const response=await fetch(trainingAssignmentRegisterEndpoint,{method:"POST",credentials:"same-origin",cache:"no-store",
+        headers:{"Content-Type":"application/json"},body:JSON.stringify({...register.data.filters,reason:assignmentExportReason.trim()})});
+      if(!response.ok){const body=await response.json().catch(()=>null);throw Error(body?.error??"Assignment register export failed.");}
+      if(!response.headers.get("content-type")?.startsWith("text/csv")||!/^[0-9a-f]{64}$/.test(response.headers.get("X-Content-SHA256")??""))
+        throw Error("Audited assignment CSV unavailable.");
+      const blob=await response.blob();
+      const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",await blob.arrayBuffer()))).map(byte=>byte.toString(16).padStart(2,"0")).join("");
+      if(digest!==response.headers.get("X-Content-SHA256"))throw Error("Assignment CSV did not match its recorded digest. Refresh and retry.");
+      downloadCommercialCsvFile("trace-qms-training-assignments.csv",blob);
+      setAssignmentExportReason("");setAssignmentExportMessage("All matching assignments downloaded and recorded in audit history.");
+    }catch(problem){setAssignmentExportMessage(problem instanceof Error?problem.message:"Assignment export failed.");}
+    finally{assignmentExportLock.current=false;setAssignmentExporting(false);}
+  }
 
   function addDraftLesson(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -567,7 +582,12 @@ export function TrainingManagementWorkspace({ canManage, today, initialAssignmen
     setNotice("");
   }
 
+  function rememberRegisterAssignment(assignment:Assignment){
+    setAssignments(current=>current.some(row=>row.id===assignment.id)?current.map(row=>row.id===assignment.id?assignment:row):[assignment,...current]);
+  }
+
   function startCompletion(assignment: Assignment) {
+    rememberRegisterAssignment(assignment);
     selectCompletionAssignment(assignment.id);
     setCompletionFromAssignment(true);
     setAssessmentReportStatus("loading");
@@ -592,10 +612,11 @@ export function TrainingManagementWorkspace({ canManage, today, initialAssignmen
     setSection("history");
   }
   function openAssignmentFromEvidence(id:string){
-    setTargetAssignmentId(id);setAssignmentEmployeeId("");setAssignmentStatus("ALL");setAssignmentQuery("");
+    setTargetAssignmentId(id);setAssignmentEmployeeId("");setAssignmentCourseId("");setAssignmentStatus("ALL");setAssignmentQuery("");
     setHistoryTarget(null);backToTrainingAssignments();void load();
   }
   function startLifecycle(assignment: Assignment) {
+    rememberRegisterAssignment(assignment);
     setLifecycleAssignmentId(assignment.id);
     setLifecycleAction("");
     setNotice("");
@@ -603,7 +624,7 @@ export function TrainingManagementWorkspace({ canManage, today, initialAssignmen
   }
 
   function navigateTraining(nextSection: Section) {
-    if (busy) return;
+    if (busy||assignmentExporting) return;
     if (trainingActionsMenu.current?.open) {
       const actionMenu = trainingActionsMenu.current;
       const restoreMenuFocus = actionMenu.contains(document.activeElement);
@@ -744,7 +765,7 @@ export function TrainingManagementWorkspace({ canManage, today, initialAssignmen
     {section === "assignments" && <div className="module-section-stack">
       <section aria-label="Training assignment overview">
         <h3>Training assignment overview</h3>
-        <button type="button" disabled={overviewStatus === "loading" || busy} onClick={() => { void load(); refreshCompetencyCoverage(); refreshAssessmentEvidence(); }}>Refresh assignment and competency counts</button>
+        <button type="button" disabled={overviewStatus === "loading" || registerBusy} onClick={() => { void load(); refreshCompetencyCoverage(); refreshAssessmentEvidence(); }}>Refresh assignment and competency counts</button>
         {overviewStatus !== "ready" ? <p role="status">{overviewStatus === "loading" ? "Loading assignment counts…" : "Assignment counts unavailable. Refresh to retry."}</p> : <>
           <div className="stat-grid">{[["Non-cancelled assignments", countedAssignments], ["Completed", completedCount], ["Outstanding", activeAssignments.length], ["Overdue", overdueCount], ["Due within 30 days", dueSoonCount]].map(([label, value]) => <article key={label}><strong>{value}</strong><span>{label}</span></article>)}</div>
           <p><strong>Assignment completion:</strong> {countedAssignments ? Math.round(completedCount / countedAssignments * 1000) / 10 + "%" : "Not applicable"} (excludes cancelled assignments; not a current competency measure).</p>
@@ -752,9 +773,10 @@ export function TrainingManagementWorkspace({ canManage, today, initialAssignmen
             {assessmentReportStatus === "loading" ? "Checking for passing assessments…" : "Passing assessment summary unavailable."}
           </p>}
           {canManage && assessmentReportStatus === "ready" && awaitingVerification.length > 0 &&
-            <button type="button" disabled={busy} onClick={() => {
+            <button type="button" disabled={registerBusy} onClick={() => {
               setTargetAssignmentId("");
               setAssignmentEmployeeId("");
+              setAssignmentCourseId("");
               setAssignmentQuery("");
               setAssignmentStatus("AWAITING_VERIFICATION");
               assignmentListHeading.current?.focus();
@@ -771,61 +793,75 @@ export function TrainingManagementWorkspace({ canManage, today, initialAssignmen
       <div ref={assignmentListHeading} id="training-assignment-list" tabIndex={-1} className="section-heading"><div><h3>Training assignments</h3><p>Browse governed training assignments and their current lifecycle state.</p></div></div>
       {unscheduledCount > 0 && <p>{unscheduledCount} open assignment{unscheduledCount === 1 ? "" : "s"} without a due date.</p>}
       <div className="admin-form">
-        {targetAssignmentId&&<p>{overviewStatus==="ready"&&!assignments.some(a=>a.id===targetAssignmentId)?"The selected training assignment is unavailable.":"Showing the selected training assignment."} <button type="button" onClick={()=>setTargetAssignmentId("")}>Show all assignments</button></p>}
-        {assignmentEmployeeId && <p>Filtered to {employeeById.get(assignmentEmployeeId)?.employeeNumber ?? assignmentEmployeeId} <button type="button" onClick={() => setAssignmentEmployeeId("")}>Clear employee filter</button></p>}
-        <label>Search assignments<input type="search" value={assignmentQuery} onChange={(event) => setAssignmentQuery(event.target.value)} placeholder="Employee name, number, or course" /></label>
-        <label>Assignment status<select value={assignmentStatus} onChange={(event) => setAssignmentStatus(event.target.value)}>
+        {targetAssignmentId&&<p>{register.data?.total===0&&assignmentStatus==="ALL"&&!assignmentQuery.trim()&&!assignmentCourseId&&!assignmentEmployeeId?"The selected training assignment is unavailable.":"Showing the selected training assignment."} <button type="button" disabled={registerBusy} onClick={()=>setTargetAssignmentId("")}>Show all assignments</button></p>}
+        {assignmentEmployeeId && <p>Filtered to {employeeById.get(assignmentEmployeeId)?.employeeNumber ?? assignmentEmployeeId} <button type="button" disabled={registerBusy} onClick={() => setAssignmentEmployeeId("")}>Clear employee filter</button></p>}
+        <label>Search assignments<input type="search" maxLength={200} disabled={registerBusy} value={assignmentQuery} onChange={(event) => setAssignmentQuery(event.target.value)} placeholder="Employee name, number, or course" /></label>
+        <label>Course<select value={assignmentCourseId} disabled={registerBusy} onChange={event=>setAssignmentCourseId(event.target.value)}>
+          <option value="">All courses</option>{courses.map(course=><option key={course.id} value={course.id}>{course.code} · {course.title}</option>)}
+        </select></label>
+        <label>Assignment status<select value={assignmentStatus} disabled={registerBusy} onChange={(event) => setAssignmentStatus(event.target.value as AssignmentRegisterStatus)}>
           <option value="ALL">All statuses</option>
-          <option value="ASSIGNED">Assigned</option>
+          <option value="ASSIGNED">Assigned · due after 30 days</option>
+          <option value="UNSCHEDULED">Assigned · no due date</option>
           <option value="OVERDUE">Overdue</option>
           <option value="DUE_SOON">Due within 30 days</option>
-          {canManage && (assessmentReportStatus === "ready" || assignmentStatus === "AWAITING_VERIFICATION") &&
+          {canManage &&
             <option value="AWAITING_VERIFICATION">Awaiting verification</option>}
           <option value="COMPLETED">Completed</option>
           <option value="CANCELLED">Cancelled</option>
         </select></label>
+        <button type="button" disabled={registerBusy} onClick={()=>{setTargetAssignmentId("");setAssignmentEmployeeId("");setAssignmentCourseId("");setAssignmentQuery("");setAssignmentStatus("ALL");setAssignmentPaging({scope:"",page:1});}}>Clear assignment filters</button>
+        <button type="button" disabled={registerBusy||(!register.data&&!register.error)} onClick={()=>{setRegisterRevision(v=>v+1);refreshAssessmentEvidence();}}>Refresh register</button>
       </div>
-      {assignmentStatus === "AWAITING_VERIFICATION" && assessmentReportStatus === "ready" &&
+      {canManage&&register.data&&overviewStatus!=="ready"&&<p role="status">The register is available. Wait for the training overview or refresh it before opening governed assignment actions.</p>}
+      {assignmentStatus === "AWAITING_VERIFICATION" && register.data &&
         <p>Review the evidence before recording completion.</p>}
       <div className="table-wrap">
-        <table className="training-assignment-register" aria-label="Training assignments">
+        <table className="training-assignment-register" aria-label="Training assignments" aria-busy={!register.data&&!register.error}>
           <thead><tr><th>Employee</th><th>Course</th><th>Assigned</th><th>Due</th><th>Status</th><th>Lifecycle evidence</th>{canManage && <th>Action</th>}</tr></thead>
-          <tbody>{pagedAssignments.map(({ assignment, status, employeeLabel, courseLabel }) => (
+          <tbody>{pagedAssignments.map(({ assignment, status, employeeLabel, courseLabel, courseCode, hasPassingAssessment }) => (
             <tr key={assignment.id}>
-              <td>{employeeLabel}</td><td>{courseLabel}{canManage && assignment.publishedVersionId && <div>
+              <td>{employeeLabel}</td><td>{courseLabel}{registerCanManage && assignment.publishedVersionId && <div>
                 <button type="button" aria-expanded={pinnedPreviewAssignmentId === assignment.id}
                   onClick={() => setPinnedPreviewAssignmentId(current => current === assignment.id ? "" : assignment.id)}>
                   {pinnedPreviewAssignmentId === assignment.id ? "Hide assigned version" : "View assigned version"}
                 </button>
-              </div>}{["DEMO-HIPAA", "DEMO-BBP"].includes(courseById.get(assignment.courseId)?.code ?? "") && <div className="training-assignment-preview-action"><button type="button" className="training-lesson-button" aria-expanded={previewAssignmentId === assignment.id} onClick={() => setPreviewAssignmentId(previewAssignmentId === assignment.id ? "" : assignment.id)}>{previewAssignmentId === assignment.id ? "Hide lessons" : "Open practice lessons"}</button></div>}</td>
+              </div>}{["DEMO-HIPAA", "DEMO-BBP"].includes(courseCode) && <div className="training-assignment-preview-action"><button type="button" className="training-lesson-button" aria-expanded={previewAssignmentId === assignment.id} onClick={() => setPreviewAssignmentId(previewAssignmentId === assignment.id ? "" : assignment.id)}>{previewAssignmentId === assignment.id ? "Hide lessons" : "Open practice lessons"}</button></div>}</td>
               <td>{formatDateOnly(assignment.assignedAt)}</td><td>{formatDateOnly(assignment.dueAt)}</td>
-              <td><span className="training-assignment-status" data-state={status}>{status.replaceAll("_"," ").toLowerCase().replace(/^./,s=>s.toUpperCase())}</span>{canManage && assignment.status === "ASSIGNED" && passingIds.has(assignment.id) &&
-                <div>Passed · awaiting verification</div>}</td><td>{assignment.cancelReason ?? "—"}{(assignment.dueDateVersion ?? 0) > 0 && <TrainingDueDateHistory key={assignment.id+":"+assignment.dueDateVersion} assignmentId={assignment.id} />}{(canManage||assignment.status==="COMPLETED")&&<div><button type="button" disabled={busy} onClick={()=>openTrainingEvidence(assignment,employeeLabel,courseLabel)}>View training evidence</button></div>}</td>
-              {canManage && <td>{assignment.status === "ASSIGNED" && <>
-                <button type="button" disabled={busy}
-                  aria-label={`${passingIds.has(assignment.id) ? "Verify" : "Record"} completion for ${courseLabel} assigned to ${employeeLabel}`}
-                  onClick={() => startCompletion(assignment)}>{passingIds.has(assignment.id) ? "Verify completion" : "Record completion"}</button>
+              <td><span className="training-assignment-status" data-state={status}>{status.replaceAll("_"," ").toLowerCase().replace(/^./,s=>s.toUpperCase())}</span>{registerCanManage && assignment.status === "ASSIGNED" && hasPassingAssessment &&
+                <div>Passed · awaiting verification</div>}</td><td>{assignment.cancelReason ?? "—"}{(assignment.dueDateVersion ?? 0) > 0 && <TrainingDueDateHistory key={assignment.id+":"+assignment.dueDateVersion} assignmentId={assignment.id} />}{(registerCanManage||assignment.status==="COMPLETED")&&<div><button type="button" disabled={registerBusy} onClick={()=>openTrainingEvidence(assignment,employeeLabel,courseLabel)}>View training evidence</button></div>}</td>
+              {canManage && <td>{registerCanManage&&assignment.status === "ASSIGNED" && <>
+                <button type="button" disabled={registerBusy}
+                  aria-label={`${hasPassingAssessment ? "Verify" : "Record"} completion for ${courseLabel} assigned to ${employeeLabel}`}
+                  onClick={() => startCompletion(assignment)}>{hasPassingAssessment ? "Verify completion" : "Record completion"}</button>
                 <details className="workspace-disclosure">
                   <summary>More actions</summary>
-                  <button type="button" className="secondary-button" disabled={busy}
+                  <button type="button" className="secondary-button" disabled={registerBusy}
                     onClick={() => startLifecycle(assignment)}>Manage assignment</button>
                 </details>
               </>}</td>}
             </tr>
           ))}
-          {!visibleAssignments.length && <tr><td colSpan={canManage ? 7 : 6}>
-            {assignmentStatus === "AWAITING_VERIFICATION" && assessmentReportStatus !== "ready"
-              ? assessmentReportStatus === "loading" ? "Loading verification evidence…" : "Verification evidence unavailable."
-              : assignments.length ? "No training assignments match these filters." : "No training assignments have been recorded."}
+          {!pagedAssignments.length && <tr><td colSpan={canManage ? 7 : 6}>
+            {register.error?<span role="alert">{register.error}</span>:!register.data?<span role="status">Loading training assignments…</span>:"No training assignments match these filters."}
           </td></tr>}</tbody>
         </table>
       </div>
-      {overviewStatus==="ready"&&<div className="module-action-row">
-        <p role="status">{visibleAssignments.length} matching assignments · Page {assignmentPage} of {assignmentLastPage}</p>
-        <button type="button" disabled={assignmentPage===1||busy} onClick={()=>setAssignmentPaging({scope:assignmentScope,page:assignmentPage-1})}>Previous assignment page</button>
-        <button type="button" disabled={assignmentPage>=assignmentLastPage||busy} onClick={()=>setAssignmentPaging({scope:assignmentScope,page:assignmentPage+1})}>Next assignment page</button>
+      {register.data&&<div className="module-action-row">
+        <p role="status">{register.data.total} matching assignments · Page {assignmentPage} of {assignmentLastPage} · Due state as of {register.data.asOf} UTC</p>
+        <button type="button" disabled={assignmentPage===1||registerBusy} onClick={()=>setAssignmentPaging({scope:assignmentScope,page:assignmentPage-1})}>Previous assignment page</button>
+        <button type="button" disabled={assignmentPage>=assignmentLastPage||registerBusy} onClick={()=>setAssignmentPaging({scope:assignmentScope,page:assignmentPage+1})}>Next assignment page</button>
       </div>}
-      {canManage && pinnedPreviewAssignmentId && pagedAssignments.some(({ assignment }) => assignment.id === pinnedPreviewAssignmentId) &&
+      {canManage&&register.data?.verificationVisible&&<details className="workspace-disclosure">
+        <summary>Export all matching assignments CSV</summary>
+        <form className="admin-form workspace-disclosure-content" onSubmit={event=>{event.preventDefault();void exportAssignmentRegister();}}>
+          <label>Export reason<textarea rows={2} maxLength={500} required disabled={assignmentExporting} value={assignmentExportReason} onChange={event=>setAssignmentExportReason(event.target.value)}/></label>
+          <p>Exports all assignments matching the applied filters (up to 10,000), with current due state and exact passing assessment indication. The export reason, scope and digest are recorded. It excludes free-text cancellation reasons and assessment answers.</p>
+          <button type="submit" disabled={!assignmentExportReason.trim()||registerBusy}>{assignmentExporting?"Exporting…":"Download assignment CSV"}</button>
+        </form>
+      </details>}
+      {assignmentExportMessage&&<p role="status">{assignmentExportMessage}</p>}
+      {registerCanManage && pinnedPreviewAssignmentId && pagedAssignments.some(({ assignment }) => assignment.id === pinnedPreviewAssignmentId) &&
         <AssignedTrainingVersionPreview key={pinnedPreviewAssignmentId} assignmentId={pinnedPreviewAssignmentId} />}
       {previewAssignmentId && pagedAssignments.some(({assignment})=>assignment.id===previewAssignmentId) && (() => {
         const assignment = assignments.find((item) => item.id === previewAssignmentId);
@@ -879,7 +915,7 @@ export function TrainingManagementWorkspace({ canManage, today, initialAssignmen
             {showRemediation && <>
               <td>{row.remediation?.open ?? 0}</td><td>{row.remediation?.pastDue ?? 0}</td><td>{row.remediation?.closed ?? 0}</td>
             </>}
-            <td><button type="button" onClick={() => { setTargetAssignmentId(""); setAssignmentEmployeeId(row.employee.id); setAssignmentQuery(""); setAssignmentStatus("ALL"); document.getElementById("training-assignment-list")?.scrollIntoView({ block: "start" }); }}>View assignments</button></td>
+            <td><button type="button" disabled={registerBusy} onClick={() => { setTargetAssignmentId(""); setAssignmentEmployeeId(row.employee.id); setAssignmentCourseId(""); setAssignmentQuery(""); setAssignmentStatus("ALL"); document.getElementById("training-assignment-list")?.scrollIntoView({ block: "start" }); }}>View assignments</button></td>
           </tr>)}</tbody>
         </table></div>
         {!employeeOverview.length && <p>No visible active employees match these filters.</p>}

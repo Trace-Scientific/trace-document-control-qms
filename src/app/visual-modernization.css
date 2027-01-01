@@ -109,6 +109,7 @@ nav.document-library-tabs svg {width:16px;height:16px;}
 .training-assignment-status[data-state="OVERDUE"] {background:#fce8e8;color:#9b2424;}
 .training-assignment-status[data-state="CANCELLED"] {background:#eef0f3;color:#4f5b6d;}
 .training-assignment-status[data-state="ASSIGNED"] {background:#eaf1f8;color:#245d95;}
+.training-assignment-status[data-state="UNSCHEDULED"] {background:#fff1d9;color:#805015;}
 .table-wrap .training-assignment-register {min-width:820px;table-layout:auto;white-space:normal;}
 .training-assignment-register :is(th,td):nth-child(1) {min-width:145px;white-space:normal;overflow-wrap:break-word;}
 .training-assignment-register :is(th,td):nth-child(2) {min-width:180px;white-space:normal;overflow-wrap:break-word;}

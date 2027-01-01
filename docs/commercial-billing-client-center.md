@@ -1824,3 +1824,44 @@ autopay, production QuickBooks sync, real notification or migration is added.
   TypeScript, changed-file ESLint, CSS parsing and 205 non-database Node
   tests passed. New exact-detail migrated assertions remain gated.
   Implementation coverage remains 19/20 (95%).
+
+### Batch 85 — Training assignment register (core QMS)
+- Move the assignment table's search, exact assignment/employee/course
+  filters, lifecycle and UTC due-state filters to one server-side register.
+  Stable 50-row pages and repeatable-read counts replace the table's local
+  full-array filter. Expose no-deadline assignments and explicit course
+  selection. The register read and export do not wait for the full overview;
+  existing governed action selectors still use their existing assignment
+  data and must be ready before action navigation; this is not yet a full replacement
+  of all training workspace loads.
+- The manager-only awaiting-verification predicate shares the exact
+  assignment/employee/course/publication evidence join with existing
+  verification; an earlier passing attempt remains valid after later
+  failures. A mismatched version or unrelated assignment does not qualify.
+  Read-only viewers cannot infer manager assessment results or query the
+  verification worklist. Personnel READ is independently required for
+  employee names/numbers and name search. Server-side completion checks,
+  governed files, lifecycle and audit controls remain unchanged.
+- Authorized training READ + MANAGE users can export all rows matching
+  the applied filter scope (up to 10,000), not only a screen page; server
+  re-reads at export in repeatable-read transaction and records reason,
+  filters, count, UTC observation and SHA-256 digest with the audit event.
+  CSV formula escaping; no cancellation narratives, answers, raw course
+  content or storage identifiers. Browser checks digest before download.
+- Risk: incorrect due-date interpretation, tenant leakage, mismatched
+  verification evidence, stale UI or unauthorized export. Mitigation:
+  tenant-bound joins and strict permission gates, exact filter echo,
+  validated page rows and explicit UTC observation, cancellation of
+  superseded requests, no-store, shared count/export SQL, export origin
+  check and audit. No schema migration, new record store, completion or
+  provider activation. Navy & Orange maintained; draft guidance updated.
+  Authenticated browser acceptance and exact-head CI remain separate.
+- Batch 84 exact checkpoint `6a09c4096cd4435c8cf71f0fa54e4dda21b9056b`:
+  all nine GitHub workflow runs succeeded, including migrated exact
+  requester detail and permission boundaries.
+- Local Batch 85 regression: 2,833 passed / 211 guarded skips
+  (468 passing / 17 skipped test files), zero failures; 24 final focused
+  register, API, visual and documentation tests passed. Final changed-file
+  TypeScript and ESLint, CSS parsing and 205 non-database Node script tests
+  passed. New migrated training-register integration is guarded locally.
+  Implementation coverage remains 19/20 (95%).
