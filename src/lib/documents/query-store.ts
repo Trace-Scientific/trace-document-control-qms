@@ -2,18 +2,21 @@ import { Prisma } from "@prisma/client";
 import { db } from "../db";
 import type { DocumentQueryStore,ListedDocumentVersion } from "./query";
 export class PrismaDocumentQueryStore implements DocumentQueryStore {
-  async list(input: Parameters<DocumentQueryStore["list"]>[0]) {
+  constructor(private readonly queryClient: Pick<Prisma.TransactionClient,"$queryRaw"> = db) {}
+  async list(input: Parameters<DocumentQueryStore["list"]>[0] & {includeFolder?:boolean}) {
     // Use relational predicates in the bounded database query rather than
     // materializing every document identity in a folder before paging.
-    return db.$queryRaw<ListedDocumentVersion[]>(Prisma.sql`
+    return this.queryClient.$queryRaw<(ListedDocumentVersion & {folderId?:string|null})[]>(Prisma.sql`
       SELECT v.id,v."documentId",d."documentNumber",d.title,t.name AS type,
         v."versionNumber",v."revisionLabel",v.status::text AS status,
         u."firstName"||' '||u."lastName" AS owner,v."effectiveAt",v."reviewDueAt",v."createdAt"
         ${input.attachment==="unbound"?Prisma.sql`,v."lockVersion"`:Prisma.empty}
+        ${input.includeFolder?Prisma.sql`,p."folderId"`:Prisma.empty}
       FROM "DocumentVersion" v
       JOIN "Document" d ON d."organizationId"=v."organizationId" AND d.id=v."documentId"
       JOIN "DocumentType" t ON t."organizationId"=d."organizationId" AND t.id=d."documentTypeId"
       JOIN "User" u ON u."organizationId"=v."organizationId" AND u.id=v."authoredByUserId"
+      ${input.includeFolder?Prisma.sql`LEFT JOIN "DocumentFolderPlacement" p ON p."organizationId"=v."organizationId" AND p."documentId"=v."documentId"`:Prisma.empty}
       WHERE v."organizationId"=${input.organizationId}::uuid
         ${input.status?Prisma.sql`AND v.status=${input.status}::"DocumentVersionStatus"`:Prisma.empty}
         ${input.documentId?Prisma.sql`AND v."documentId"=${input.documentId}::uuid`:Prisma.empty}

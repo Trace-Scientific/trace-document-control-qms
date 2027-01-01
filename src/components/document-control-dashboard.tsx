@@ -19,6 +19,8 @@ import { ControlledFiles } from "./controlled-files";
 import {DocumentFolderDetail} from "./document-folder-detail";
 import {DraftFolderField} from "./draft-folder-field";
 import {DocumentFolderNavigation} from "./document-folder-navigation";
+import {DocumentRegisterDownload} from "./document-register-download";
+import {documentLibraryParams} from "@/lib/documents/library-scope";
 import {allDocuments,unfiledDocuments,type FolderSelection} from "@/lib/folders/library-tree";
 import { DocumentsContentTabs, type DocumentContentSection } from "./documents-content-tabs";
 import { AcknowledgmentDistribution } from "./acknowledgment-distribution";
@@ -137,6 +139,7 @@ type LiveData = {
   user: { firstName: string; lastName: string; email: string };
   capabilities: {
     canReadDocuments: boolean;
+    canExportDocumentRegister?: boolean;
     canDistributeDocuments?: boolean;
     canCreateDocuments: boolean;
     canSubmitDocuments: boolean;
@@ -450,11 +453,8 @@ export function DocumentControlDashboard({
       timer = setTimeout(() => {
         setDocumentsLoading(true);
         setDocumentsError("");
-        const params = new URLSearchParams({ limit: "25" });
-        if (folderSelection.id) params.set("folderId",folderSelection.id);
-        if (focusedDocumentId) params.set("documentId",focusedDocumentId);
-        if (query.trim()) params.set("query", query.trim());
-        if (filter !== "ALL") params.set("status", filter);
+        const params = documentLibraryParams({folderId:folderSelection.id,documentId:focusedDocumentId,query,filter});
+        params.set("limit","25");
         if (cursor) params.set("cursor", cursor);
         fetch(`/api/documents?${params}`, {
           credentials: "same-origin",
@@ -1313,6 +1313,7 @@ export function DocumentControlDashboard({
                   </p>
                 </div>
               </div>
+              {live?.capabilities.canExportDocumentRegister&&<DocumentRegisterDownload key={documentScopeKey} params={documentLibraryParams({folderId:folderSelection.id,documentId:focusedDocumentId,query,filter}).toString()} disabled={documentsPending||!!scopedError}/>}
               {live?.capabilities.canReadDocuments&&focusedDocumentId&&<div className="notice" role="status"><strong>Linked document</strong><p>Showing revisions of the exact document from your report. Clear the linked document to browse the full library.</p><button type="button" className="secondary-button" onClick={()=>{setFocusedDocumentId("");resetDocumentQuery("","ALL");documentSearch.current?.focus();}}>Clear linked document</button></div>}
               {(!live || live.capabilities.canReadDocuments) && <div className="toolbar document-library-toolbar">
                 <div className="table-search">

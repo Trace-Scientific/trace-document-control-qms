@@ -1,4 +1,4 @@
-import {randomUUID} from "node:crypto";
+import {createHash,randomUUID} from "node:crypto";
 import {NextRequest} from "next/server";
 import {afterAll,beforeAll,describe,expect,it,vi} from "vitest";
 import {db} from "@/lib/db";
@@ -6,6 +6,7 @@ import type {AuthorizationContext} from "@/lib/security/authorization";
 import {AuthenticationRequiredError} from "@/lib/security/authenticated-request";
 import {GET as folders,POST as change} from "./route";
 import {GET as documents} from "../documents/route";
+import {GET as exportRegister} from "../documents/register-export/route";
 import {POST as command} from "../documents/commands/route";
 import {PrismaDocumentFileAttachmentStore} from "@/lib/documents/file-attachment-store";
 
@@ -71,6 +72,31 @@ describe.skipIf(!enabled)("document folder navigation and audited starter setup 
     expect((await register("folderId=unfiled")).items).toHaveLength(3);
     expect(await db.documentVersion.findUnique({where:{id:own.v2.id}})).toMatchObject({status:"EFFECTIVE",contentHash:own.v2.contentHash,documentId:own.first.id});
     expect((await db.document.findUnique({where:{id:own.first.id}}))?.currentVersionId).toBe(own.v2.id);
+  });
+  it("exports every matching revision from the exact authorized folder, with an audited digest and no content",async()=>{
+    const own=await lab(),other=await lab();
+    const exporter={...own.context,grants:[...own.context.grants,{permission:"report.export",scopeType:"ORGANIZATION" as const,scopeId:null}]};
+    authenticateRequest.mockResolvedValue(exporter);
+    const parent=(await (await post({operation:"CREATE_FOLDER",parentFolderId:null,name:"Technical"})).json()).data.id;
+    const analytical=(await (await post({operation:"CREATE_FOLDER",parentFolderId:parent,name:"Analytical"})).json()).data.id;
+    expect((await post({operation:"PLACE_DOCUMENT",documentId:own.first.id,folderId:analytical})).status).toBe(200);
+    const download=(params:string)=>exportRegister(new NextRequest(origin+"/api/documents/register-export?"+params));
+    const response=await download("folderId="+analytical+"&query=FOL-001");
+    expect(response.status).toBe(200);expect(response.headers.get("x-register-row-count")).toBe("2");
+    const csv=await response.text(),sha256=createHash("sha256").update(csv).digest("hex");
+    expect(csv).toContain(own.v1.id);expect(csv).toContain(own.v2.id);expect(csv).toContain("Technical / Analytical");
+    expect(csv).not.toContain(own.second.id);expect(csv).not.toContain(other.v1.id);expect(csv).not.toContain(own.v1.contentHash);
+    expect(response.headers.get("x-content-sha256")).toBe(sha256);
+    const audit=await db.auditEvent.findFirst({where:{organizationId:own.context.organizationId,action:"DOCUMENT_REGISTER_EXPORTED",newHash:sha256}});
+    expect(audit).toMatchObject({actorUserId:own.context.userId,metadata:{folderId:analytical,documentId:null,query:"FOL-001",status:null,rowCount:2,sha256}});
+    expect((await download("folderId="+analytical+"&status=EFFECTIVE&documentId="+own.first.id)).headers.get("x-register-row-count")).toBe("1");
+    expect((await download("folderId="+parent)).headers.get("x-register-row-count")).toBe("0");
+    expect((await download("folderId=unfiled")).headers.get("x-register-row-count")).toBe("1");
+    authenticateRequest.mockResolvedValue(own.context);
+    expect((await download("folderId="+analytical)).status).toBe(403);
+    authenticateRequest.mockResolvedValue({...other.context,grants:exporter.grants});
+    expect((await download("folderId="+analytical)).status).toBe(409);
+    expect(await db.auditEvent.count({where:{organizationId:other.context.organizationId,action:"DOCUMENT_REGISTER_EXPORTED"}})).toBe(0);
   });
   it("paginates literal identity filing and atomically audits exact selected placements, conflicts and retries",async()=>{
     const own=await lab(),other=await lab();

@@ -3,10 +3,9 @@ import { z } from "zod";
 import { authenticateRequest,AuthenticationRequiredError } from "@/lib/security/authenticated-request";
 import { DocumentCursorError,DocumentQueryService } from "@/lib/documents/query";
 import { PrismaDocumentQueryStore } from "@/lib/documents/query-store";
-const status=z.enum(["DRAFT","IN_REVIEW","APPROVED","EFFECTIVE","SUPERSEDED","RETIRED"]),uuid=z.string().uuid();
-const input=z.object({
-  query:z.string().max(100).optional(),status:status.optional(),folderId:z.union([uuid,z.literal("unfiled")]).optional(),
-  documentId:uuid.optional(),attachment:z.literal("unbound").optional(),
+import { documentLibraryScope } from "@/lib/documents/library-scope";
+const input=documentLibraryScope.extend({
+  attachment:z.literal("unbound").optional(),
   limit:z.coerce.number().int().min(1).max(100).default(25),cursor:z.string().max(500).optional(),
 }).strict().refine(v=>v.attachment!=="unbound"||v.status==="DRAFT");
 const service=new DocumentQueryService(new PrismaDocumentQueryStore());

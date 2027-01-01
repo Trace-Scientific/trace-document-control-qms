@@ -66,6 +66,7 @@ export async function GET(request: NextRequest) {
       canManageNotifications,
       canManageAccess,
       canReadDocuments,
+      canExportDocumentRegister: canReadDocuments && evaluateAuthorization(context,{organizationId,permission:"report.export"}).allowed,
       canDistributeDocuments,
       canCreateDocuments,
       canSubmitDocuments,

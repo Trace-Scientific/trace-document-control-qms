@@ -1685,3 +1685,34 @@ autopay, production QuickBooks sync, real notification or migration is added.
   ESLint passed. New migrated PostgreSQL integration assertions require exact-head CI;
   isolated local PostgreSQL runtime unavailable. Authenticated browser
   acceptance remains open.
+
+### Batch 81 — Folder-scoped controlled document register
+
+- Authorized document readers with organization-wide report export access can
+  download the complete revision metadata register directly from the library.
+  One shared filter contract covers direct folder placement (including Unfiled),
+  exact linked identity, literal title/number/type search and lifecycle status.
+  Pagination is intentionally excluded. Include full folder paths, revision and
+  document identity, lifecycle state, author and dated metadata, not document
+  contents, attachment storage keys, signatures or review comments.
+- Repeatable-read observation, tenant-owned folder and revision predicates,
+  bounded 5,001-row query, explicit 5,000-revision limit (no silent truncation),
+  formula-safe CSV, exact UTC observation and append-only audit with row count,
+  scope and SHA-256 of served bytes. Missing or foreign folder fails closed;
+  audit write failure prevents CSV delivery. No schema migration.
+- Reuse the existing Navy & Orange document library controls. Disable the
+  download while the applied library query is loading or failed; cancel stale
+  responses upon scope change. Exports are metadata observations, not controlled
+  file exports, finalized reports or assertions of regulatory compliance.
+- Risk: stale filters or incorrect tenant scope could disclose or misclassify
+  controlled metadata. Mitigate with shared query predicates, server-side
+  permission checks, exact folder context, consistent observation and evidence.
+  Manual/Help source updated but not published. No device/provider actions,
+  payment execution, actual autopay, production QuickBooks, merge, deployment,
+  live notification delivery or final release audit. Score remains 19/20 (95%).
+- Exact Batch 79 and Batch 80 checkpoints each passed all nine GitHub workflow
+  runs. Batch 80 head: `e610b32f489b8883691c89d4f5879f82070e558b`.
+- Local Batch 81 full regression: 2,785 Vitest passed / 209 guarded skips,
+  zero failures; 205 non-database Node script tests passed; TypeScript and
+  changed-file ESLint passed. Migrated PostgreSQL integration for the new
+  register and authenticated browser acceptance remain pending.
