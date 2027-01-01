@@ -5,7 +5,7 @@ import type { BillingTransactionReference,HelpSupportBillingInvoice,HelpSupportR
 import {billingRequestMatchCount,billingRequestPageCount,billingRequestQuery,billingRequestStatuses,type BillingRequestCounts,type BillingRequestFilter,type BillingRequestStatus} from "@/lib/billing/client-support-requests";
 import {verifyBillingRequestObservation} from "./billing-observations";
 import type { SettlementOpener } from "./client-settlement-detail";
-import {BillingSupportAction,useBillingSupportRevision} from "./billing-support-composer";
+import {BillingSupportAction,BillingRequestDetailAction,useBillingSupportAvailable,useBillingSupportRevision} from "./billing-support-composer";
 import {billingTransactionLink} from "./client-billing-format";
 
 type RequestRow=Omit<HelpSupportRequestHistoryRecord,"submittedAt"|"acknowledgedAt"|"closedAt">&{
@@ -23,17 +23,18 @@ function timestamp(value:string){
  * Invoice navigation is optional and always uses an already verified invoice. */
 export function BillingRequestsTable({items,onOpenInvoice,onOpenSettlement,invoiceScoped=false,transactionScoped=false}:{items:RequestRow[];onOpenInvoice?:InvoiceOpener;onOpenSettlement?:SettlementOpener;invoiceScoped?:boolean;transactionScoped?:boolean}){
   const showInvoice=!invoiceScoped&&Boolean(onOpenInvoice);
+  const detailInPlace=useBillingSupportAvailable();
   return <div className="table-wrap"><table>
     <thead><tr><th>Request</th><th>Status</th>{showInvoice&&<th>Invoice</th>}<th>Submitted (UTC)</th><th>Latest update (UTC)</th></tr></thead>
     <tbody>{items.map(item=><tr key={item.id}>
       <td><strong>{item.subject}</strong><p>{item.priority==="HIGH"?"High priority":item.priority==="LOW"?"Low priority":"Normal priority"} · {item.id.slice(0,8)}</p>
-        <a href={"/help?"+new URLSearchParams({request:item.id})}>Open request</a>
+        <BillingRequestDetailAction target={{id:item.id,...(item.billingInvoice?{invoice:item.billingInvoice}:{}),...(item.billingTransaction?{transaction:item.billingTransaction}:{})}}>Open request</BillingRequestDetailAction>
         {!transactionScoped&&(showInvoice||invoiceScoped)&&item.billingInvoice&&item.billingTransaction&&<p>
           {onOpenSettlement?<button type="button" className="link-button" onClick={event=>onOpenSettlement({...item.billingTransaction!,invoiceId:item.billingInvoice!.id,invoiceNumber:item.billingInvoice!.number},event.currentTarget)}>
             Open linked {item.billingTransaction.kind==="receipt"?"payment receipt":"credit memo"}</button>:
             <a href={billingTransactionLink(item.billingTransaction.kind,item.billingTransaction.id)}>Open linked {item.billingTransaction.kind==="receipt"?"payment receipt":"credit memo"}</a>}
         </p>}
-        {item.customerResolution&&<details className="workspace-disclosure"><summary>View published response</summary><p style={{whiteSpace:"pre-wrap"}}>{item.customerResolution}</p></details>}
+        {item.customerResolution&&(detailInPlace?<p>Response available</p>:<details className="workspace-disclosure"><summary>View published response</summary><p style={{whiteSpace:"pre-wrap"}}>{item.customerResolution}</p></details>)}
       </td>
       <td>{statusLabels[item.status]}</td>
       {showInvoice&&<td>{item.billingInvoice&&onOpenInvoice?<button type="button" className="link-button"

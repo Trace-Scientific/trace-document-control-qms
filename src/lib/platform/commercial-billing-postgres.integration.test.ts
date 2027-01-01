@@ -854,6 +854,17 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const closedPage=await data<Worklist>(await read("?status=CLOSED"),200);
     expect(closedPage).toMatchObject({matched:1,items:[{id:closed.id,status:"CLOSED",customerResolution:message}]});
     expect(JSON.stringify([page,closedPage])).not.toMatch(/Private request description|Private separate request description|Private internal acknowledgement|assignedToIdentityId/);
+    const closedDetail=await data(await read("?requestId="+closed.id),200);
+    expect(closedDetail).toMatchObject({id:closed.id,description:"Private separate request description.",status:"CLOSED",customerResolution:message});
+    expect(JSON.stringify(closedDetail)).not.toMatch(/Private internal acknowledgement|assignedToIdentityId|browserFamily|correlationId|submissionKey|organizationId|submittedByUserId/);
+    expect((await read("?requestId="+general.id)).status).toBe(404);
+    expect((await read("?requestId="+peerRequest.id)).status).toBe(404);
+    expect((await read("?requestId="+closed.id,peer.id)).status).toBe(404);
+    expect((await read("?requestId="+closed.id,foreign.customerAccountId)).status).toBe(404);
+    const invoiceDetail=await data(await read("?requestId="+ids[0]+"&invoiceId="+invoice.id),200);
+    expect(invoiceDetail).toMatchObject({id:ids[0],description:"Private request description.",billingInvoice:{id:invoice.id,number:invoiceNumber}});
+    expect((await read("?requestId="+closed.id+"&invoiceId="+invoice.id)).status).toBe(404);
+
     const exactBase="?invoiceId="+invoice.id;
     const p1=await data<Worklist>(await read(exactBase),200),p2=await data<Worklist>(await read(exactBase+"&page=2"),200),p3=await data<Worklist>(await read(exactBase+"&page=3"),200);
     expect(p1).toMatchObject({counts:{open:51,acknowledged:0,closed:0,total:51},matched:51,invoice:{id:invoice.id,number:invoiceNumber}});
@@ -883,6 +894,11 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     await db.rolePermission.create({data:{roleId:role.id,permissionId:contacts.id}});
     const contactsView=await data<Worklist>(await read(),200);
     expect(contactsView.matched).toBe(53);expect(contactsView.items.every(x=>!x.billingInvoice)).toBe(true);
+    const redactedDetail=await data(await read("?requestId="+ids[0]),200);
+    expect(redactedDetail).toMatchObject({id:ids[0],description:"Private request description."});
+    expect(redactedDetail).not.toHaveProperty("billingInvoice");expect(redactedDetail).not.toHaveProperty("billingTransaction");
+    expect((await read("?requestId="+ids[0]+"&invoiceId="+invoice.id)).status).toBe(403);
+
     expect((await read(exactBase)).status).toBe(403);
     expect((await data<Worklist>(await read("?search="+encodeURIComponent(invoiceNumber)),200)).matched).toBe(0);
     await db.$executeRaw`UPDATE "UserRole" SET "scopeType"='SITE',"scopeId"=${randomUUID()}::uuid WHERE "organizationId"=${actor.organizationId}::uuid AND "userId"=${actor.userId}::uuid`;
@@ -4501,6 +4517,14 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(receiptHistory).toMatchObject({filters:{status:"ACTIVE",search:""},transaction:input.billingTransaction,
       invoice:{id:invoice.id},matched:1,counts:{open:1,acknowledged:0,closed:0,total:1},page:1,pageSize:25,items:[{id:receiptRequest.id,billingTransaction:input.billingTransaction}]});
     expect(await data(await exact("credit",credit.id),200)).toMatchObject({transaction:creditContext,matched:1,items:[{id:creditRequest.id,billingTransaction:creditContext}]});
+    const detailQuery="&requestId="+receiptRequest.id;
+    const detail=await data(await exact("receipt",payment.id,invoice.id,detailQuery),200);
+    expect(detail).toMatchObject({id:receiptRequest.id,description:input.description,billingInvoice:{id:invoice.id},billingTransaction:input.billingTransaction});
+    expect(await data(await exact("credit",credit.id,invoice.id,"&requestId="+creditRequest.id),200)).toMatchObject({id:creditRequest.id,billingTransaction:creditContext});
+    expect((await exact("credit",credit.id,invoice.id,detailQuery)).status).toBe(404);
+    expect((await exact("receipt",payment.id,wrongInvoice.id,detailQuery)).status).toBe(404);
+    expect((await exact("receipt",payment.id,invoice.id,detailQuery,foreign.customerAccountId)).status).toBe(404);
+
     expect(await data(await exact("receipt",payment.id,invoice.id,"&page=2"),200)).toMatchObject({matched:1,page:2,items:[]});
     expect(await data(await exact("receipt",payment.id,invoice.id,"&status=CLOSED"),200)).toMatchObject({matched:0,items:[]});
     expect(await data(await exact("receipt",payment.id,invoice.id,"&search=unmatched"),200)).toMatchObject({matched:0,items:[]});
@@ -4518,6 +4542,8 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     await db.$executeRaw`INSERT INTO "UserRole" ("organizationId","userId","roleId","scopeType")
       VALUES (${actor.organizationId}::uuid,${peer.id}::uuid,${role.id}::uuid,'ORGANIZATION')`;
     expect(await data(await exact("receipt",payment.id,invoice.id,"",peer.id),200)).toMatchObject({matched:0,items:[]});
+    expect((await exact("receipt",payment.id,invoice.id,detailQuery,peer.id)).status).toBe(404);
+
     const peerReceipt=await data<{id:string}>(await submit({...input,submissionKey:randomUUID()},peer.id),201);
     expect(await data(await exact("receipt",payment.id,invoice.id,"",peer.id),200)).toMatchObject({matched:1,items:[{id:peerReceipt.id}]});
     expect(await data(await exact("receipt",payment.id),200)).toMatchObject({matched:1,items:[{id:receiptRequest.id}]});
@@ -4542,6 +4568,8 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(revoked[0]).not.toHaveProperty("billingInvoice");expect(revoked[0]).not.toHaveProperty("billingTransaction");
     expect((await submit(input)).status).toBe(404);
     expect((await exact("receipt",payment.id)).status).toBe(403);
+    expect((await exact("receipt",payment.id,invoice.id,detailQuery)).status).toBe(403);
+
   }, 30000);
 
   it("reconciles current and overdue balances by currency and authorizes direct downloads", async () => {

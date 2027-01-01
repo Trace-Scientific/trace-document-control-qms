@@ -296,3 +296,12 @@ nav.document-library-tabs svg {width:16px;height:16px;}
 .billing-support-form label {display:grid;gap:5px;font-weight:650;}
 .billing-support-dialog .notice label {display:flex;align-items:flex-start;gap:8px;font-size:13px;}
 .billing-support-dialog .notice input[type="checkbox"] {width:17px;height:17px;flex:none;accent-color:var(--brand-orange-ink);}
+
+/* Request detail shares the billing dialog and preserves readable response text. */
+.billing-request-detail-summary {display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;}
+.billing-request-detail-summary h3 {margin:0;overflow-wrap:anywhere;}
+.billing-request-reference {overflow-wrap:anywhere;user-select:all;}
+.billing-request-message {white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6;}
+.billing-request-metadata {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:12px;}
+.billing-support-dialog .detail-body h4 {margin-block:8px 4px;}
+.billing-request-status {font-weight:650;padding:5px 12px;border-radius:999px;background:var(--panel-bg,#f1f5f9);border:1px solid var(--panel-border,#cbd5e1);color:var(--brand-navy,#14263e);}

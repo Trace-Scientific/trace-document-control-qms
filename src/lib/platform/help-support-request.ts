@@ -17,6 +17,8 @@ export type HelpSupportRequestHistoryRecord = HelpSupportRequestRecord & {
   closedAt: Date | null; customerResolution: string | null; billingInvoice?: HelpSupportBillingInvoice; billingTransaction?: BillingTransactionReference;
 };
 
+export type HelpSupportRequestDetail = HelpSupportRequestHistoryRecord & { description: string };
+
 const SAFE_PAGE_CONTEXTS = new Set(["documents","review-queue","administration","records","personnel","training","quality","laboratory","reporting","billing","help"]);
 
 function boundedText(value: string | undefined | null, max: number) {
@@ -57,9 +59,20 @@ export async function listOwnBillingSupportWorklist(context:HelpHistoryActor,bil
   return {items:data,counts,matched:billingRequestMatchCount(counts,filter.status),page:filter.page,pageSize:billingRequestPageSize,invoice,transaction,filters:{status:filter.status,search:filter.search}};
 }
 
+/** Exact requester-only detail, using the same financial scope and published
+ * response projection as history. Original description is read only here. */
+export async function readOwnBillingSupportDetail(context:HelpHistoryActor,billing:HelpHistoryBillingScope,requestId:string):Promise<HelpSupportRequestDetail|null>{
+  const {data}=await readOwnHelpSupportRequests(context,requestId,billing,undefined,undefined,true);
+  const item=data[0];
+  if(!item)return null;
+  if(typeof item.description!=="string")throw Error("Billing request detail unavailable");
+  return {...item,description:item.description};
+}
+
 async function readOwnHelpSupportRequests(
-  context:HelpHistoryActor,requestId?:string,billing?:HelpHistoryBillingScope,before?:string,worklist?:BillingRequestFilter,
-):Promise<{data:HelpSupportRequestHistoryRecord[];nextBefore:string|null;counts?:BillingRequestCounts;invoice:HelpSupportBillingInvoice|null;transaction:BillingTransactionReference|null}>{
+  context:HelpHistoryActor,requestId?:string,billing?:HelpHistoryBillingScope,before?:string,worklist?:BillingRequestFilter,detail=false,
+):Promise<{data:(HelpSupportRequestHistoryRecord & {description?:string})[];nextBefore:string|null;counts?:BillingRequestCounts;invoice:HelpSupportBillingInvoice|null;transaction:BillingTransactionReference|null}>{
+  if(detail&&(!requestId||!billing||worklist||before))throw new HelpSupportRequestValidationError("Invalid exact billing request");
   const client = billing?.tx ?? db;
   let invoice:HelpSupportBillingInvoice|null=null;
   if (billing?.invoiceId) {
@@ -73,7 +86,7 @@ async function readOwnHelpSupportRequests(
   }
   let transaction:BillingTransactionReference|null=null;
   if(billing?.transaction){
-    if(!billing.customerAccountId||!invoice||!worklist)throw new HelpSupportInvoiceUnavailable();
+    if(!billing.customerAccountId||!invoice||(!worklist&&!detail))throw new HelpSupportInvoiceUnavailable();
     const verified=await readClientSettlementDetail(billing.tx,billing.customerAccountId,billing.transaction,invoice.id);
     if(!verified)throw new HelpSupportInvoiceUnavailable();
     transaction={kind:verified.kind,id:verified.id};
@@ -84,7 +97,7 @@ async function readOwnHelpSupportRequests(
   const search=worklist?.search??"";
   const requestReferenceSearch=/^[0-9a-f-]{8,36}$/i.test(search);
   const baseScope=Prisma.sql`"organizationId"=${context.organizationId}::uuid AND "submittedByUserId"=${context.userId}::uuid
-    ${worklist||billing?.invoiceId?Prisma.sql`AND request."category" = 'BILLING'`:Prisma.empty}
+    ${detail||worklist||billing?.invoiceId?Prisma.sql`AND request."category" = 'BILLING'`:Prisma.empty}
     ${billing?.invoiceId?Prisma.sql`AND request."billingInvoiceId" = ${billing.invoiceId}::uuid`:Prisma.empty}
     ${transaction?.kind==="receipt"?Prisma.sql`AND request."billingPaymentId" = ${transaction.id}::uuid`
       :transaction?.kind==="credit"?Prisma.sql`AND request."billingCreditId" = ${transaction.id}::uuid`:Prisma.empty}
@@ -111,11 +124,12 @@ async function readOwnHelpSupportRequests(
     if (!anchor) throw new HelpSupportHistoryCursorUnavailable();
   }
   const results = await client.$queryRaw<(Omit<HelpSupportRequestHistoryRecord, "billingInvoice" | "billingTransaction"> & {
-    billingInvoice?: HelpSupportBillingInvoice | null; billingTransaction?: BillingTransactionReference | null;
+    billingInvoice?: HelpSupportBillingInvoice | null; billingTransaction?: BillingTransactionReference | null; description?: string;
   })[]>(Prisma.sql`
     SELECT "id","subject","category","priority","status"::text AS "status","submittedAt","acknowledgedAt","closedAt",
       (SELECT resolution."message" FROM "BillingSupportResolution" resolution
        WHERE resolution."requestId" = request."id") AS "customerResolution"
+    ${detail?Prisma.sql`, request."description"`:Prisma.empty}
     ${invoiceAccess ? Prisma.sql`,
       (SELECT jsonb_build_object('id', invoice."id", 'number', invoice."invoiceNumber"::text)
        FROM "CommercialInvoice" invoice
@@ -138,7 +152,7 @@ async function readOwnHelpSupportRequests(
           (request."submittedAt" = anchor."submittedAt" AND request."id" > anchor."id"))
     )` : Prisma.empty}
     ORDER BY "submittedAt" DESC, "id"
-    ${worklist?Prisma.sql`LIMIT ${billingRequestPageSize} OFFSET ${(worklist.page-1)*billingRequestPageSize}`:Prisma.sql`LIMIT 101`}
+    ${detail?Prisma.sql`LIMIT 1`:worklist?Prisma.sql`LIMIT ${billingRequestPageSize} OFFSET ${(worklist.page-1)*billingRequestPageSize}`:Prisma.sql`LIMIT 101`}
   `);
   const page = worklist?results:results.slice(0,100);
   return {

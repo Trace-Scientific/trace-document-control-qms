@@ -427,7 +427,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId, linkedTransa
  const settingsLabel = canEditContacts && canManagePayment ? "Settings"
    : canEditContacts ? "Billing contacts" : "Payment settings";
  return <BillingSupportProvider><section className="client-billing-center">
-   <h1>Billing &amp; subscription</h1>
+   <h1 id="billing-center-heading" tabIndex={-1}>Billing &amp; subscription</h1>
    {availableSections.length === 0 && <p role="alert">Billing access denied.</p>}
    {availableSections.length > 1 && <nav className="client-billing-sections" aria-label="Billing sections">
      {availableSections.map(([value, label]) => <button key={value} type="button"

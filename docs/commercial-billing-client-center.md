@@ -1787,3 +1787,40 @@ autopay, production QuickBooks sync, real notification or migration is added.
   Extended migrated integration covers lost-response replay against the
   real request route with exact receipt context. Local PostgreSQL
   integration is guarded; remote checks remain separate.
+
+### Batch 84 — Exact requester billing request detail
+- From My billing requests, transaction history or a confirmed submission,
+  open a single in-place read-only dialog. View the full request reference,
+  original description, current lifecycle timestamps, priority and customer-
+  facing published response. Refresh re-reads the exact request and refreshes
+  the existing list; closing preserves current filters, pagination and
+  underlying record, with invoking-control or billing-heading focus return.
+- Extend the existing billing request GET API with an exact requestId mode
+  (mutually exclusive with list filters); optional invoice and transaction
+  scopes share the existing scope verification. The exact lookup is
+  requester- and organization-bound and billing-category only. The
+  original question appears only on exact detail, not in history rows,
+  search, audit or exports. No internal notes, identities, assignment,
+  diagnostic context, provider data, or submission keys are projected.
+  Settings-only roles can read their own unscoped detail without financial
+  reference metadata; explicit invoice/transaction lookup requires billing.read.
+- Reject stale/mismatched request, invoice or transaction observations and
+  unexpected fields before rendering. No cache; abort superseded reads.
+  Existing Help navigation remains available outside Billing, including if
+  billing access is revoked; no new ticket store or mutation.
+- Risk: incorrect request scope or private note disclosure. Mitigate with
+  precise server projection, requester and organization predicate, exact
+  association checks, permission redaction, strict response validation and
+  unit plus guarded migrated database tests. No schema change; no production
+  payment, provider, notification, publication, deployment or merging.
+  Authenticated browser acceptance is deferred. Maintain Navy & Orange.
+
+- Batch 83 exact checkpoint `841dc03f3886c560d87ab5bab7a11008ac79eab8`:
+  all nine GitHub workflow runs succeeded, including the migrated
+  database idempotency and exact receipt integration.
+- Local Batch 84 regression: 2,824 Vitest passed / 210 guarded skips
+  (466 passing / 17 skipped files), zero failures; 26 initial focused
+  tests plus the final duplicate-response regression in the full suite,
+  TypeScript, changed-file ESLint, CSS parsing and 205 non-database Node
+  tests passed. New exact-detail migrated assertions remain gated.
+  Implementation coverage remains 19/20 (95%).
