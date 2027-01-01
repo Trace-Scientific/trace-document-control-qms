@@ -1,6 +1,6 @@
 # Trace Scientific QMS — development progress
 
-Date: December 31, 2026. Checkpoint: Batch 73 (draft PR #785).
+Date: December 31, 2026. Checkpoint: Batch 73 supplemental typography refinement (draft PR #785).
 
 **Estimated implementation progress: 92.5% (rounded to 93%).** This is a
 planning estimate, not a requirements-level acceptance result or production
@@ -38,7 +38,7 @@ and exact-head CI evidence are different levels of verification.
 
 Reference: repository AGENTS.md mission; validation traceability matrices
 (UR-001 through UR-033); existing commercial billing scope and batch log;
-Batch 72 exact draft checkpoint `ed0068008b7ab3413b7ae6f2d9d35c06be5034d9` (all nine workflow runs succeeded) and Batch 73 integrated folder navigation and Navy & Orange visual modernization. The 20 areas are an explicitly
+Batch 72 exact draft checkpoint `ed0068008b7ab3413b7ae6f2d9d35c06be5034d9` (all nine workflow runs succeeded) and Batch 73 integrated folder navigation and Navy & Orange visual modernization, followed by stronger typography and higher-contrast supporting text. The 20 areas are an explicitly
 chosen planning denominator, not an official requirements inventory. Work
 remaining in a scored area may still be material; re-score only when the
 underlying scope/evidence changes. Batch 73 improves already-scored document control and shared usability and does not close an additional partial area, so the numerator remains 18.5. Do not use this estimate to claim regulatory
@@ -46,7 +46,7 @@ compliance, validation or commercial availability.
 
 ## Remaining work
 
-1. Confirm all nine exact-checkpoint workflow results for Batch 73, including
+1. Confirm all nine exact-checkpoint workflow results for Batch 73 and its typography refinement, including
    guarded PostgreSQL folder setup, scoped revision filtering and placement.
    Verify folder and document destinations, permissions and responsive styling
    in authenticated acceptance; no folders have been created in a live tenant.

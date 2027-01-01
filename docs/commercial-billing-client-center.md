@@ -1333,3 +1333,31 @@ autopay, production QuickBooks sync, real notification or migration is added.
   passed / 17 skipped, zero failures. The focused design/folder suite passed
   all 16 tests. TypeScript and changed-file ESLint passed. Exact-head migrated
   PostgreSQL and authenticated visual acceptance remain pending.
+
+### Batch 73 supplemental typography refinement — readability
+
+- Retains the selected Navy & Orange palette while strengthening body text,
+  table headers, document title/number metadata, folder counts, labels, help,
+  login, platform administration and governed evidence picker. Ordinary body
+  text uses medium weight, supporting metadata semibold and headings bold.
+  Shared supporting text is now `#405064` instead of `#56677a`, and older
+  pale neutral metadata colors use the shared token. Key register/type
+  metadata, status labels and form controls are 12–14px; narrow registers
+  retain scoped horizontal scrolling. No global force-bold or change to
+  workflow status colors; neutral status and amber due-date text contrast
+  are strengthened, preserving their meaning.
+- Added a static regression requiring at least 7:1 contrast between shared
+  body/supporting text and normal light surfaces or sidebar metadata and
+  navy surfaces, and at least 4.5:1 for key interactive/accent pairs and
+  neutral status text; honors the user's preferred higher-contrast system
+  setting. These checks are design-token checks, not full accessibility
+  certification. Verify authenticated rendering, zoom, clipping and keyboard
+  navigation during candidate acceptance.
+- Alternative Navy & Green, Navy & Red, and Slate & Teal palettes were shown
+  as concept previews only; the application remains Navy & Orange unless
+  another palette is selected explicitly. No schema, API, permission,
+  regulated behavior, payment, deployment, merge or release audit changes.
+
+- Local verification: 2,646 passed / 204 guarded skips (448 passing, 17
+  skipped files), zero failures; focused visual/folder checks 8/8; typecheck,
+  changed-file ESLint and parsing of eight changed stylesheets passed.

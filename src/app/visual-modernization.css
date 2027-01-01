@@ -10,7 +10,12 @@
   --brand-orange-ink: #8c4210;
   --brand-orange-soft: #fff0df;
   --ink: #162b3f;
-  --muted: #56677a;
+  --muted: #405064;
+  --sidebar-muted: #c5d3e4;
+  --body-weight: 500;
+  --support-weight: 600;
+  --label-weight: 650;
+  --heading-weight: 700;
   --heading: #162b3f;
   --background: #f3f6fa;
   --surface: #ffffff;
@@ -23,22 +28,22 @@
   --control-radius: 10px;
   --panel-shadow: 0 3px 16px rgb(20 43 67 / .055);
 }
-body { font-family:var(--heading-font); }
+body { font-family:var(--heading-font);font-weight:var(--body-weight);line-height:1.5; }
 button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,a:focus-visible {
   outline: 2px solid var(--blue);
   outline-offset: 3px;
 }
 .sidebar { background:linear-gradient(180deg,var(--navy),var(--navy-deep)); }
 .sidebar .brand-mark {background:var(--brand-orange);color:var(--navy);border-radius:12px;}
-.sidebar .brand span {color:#c4d2e3;}
-.sidebar .workspace > span {color:#b4c5d8;}
+.sidebar .brand span {color:var(--sidebar-muted);}
+.sidebar .workspace > span {color:var(--sidebar-muted);}
 .sidebar :is(nav button,.sidebar-nav-link,.workspace button,.sidebar-help-link,.sidebar-billing-link) {border-radius:var(--control-radius);}
 .sidebar nav button.active {background:#ffffff1a;box-shadow:inset 3px 0 var(--brand-orange);}
 .sidebar nav button:not(.active):hover,.sidebar-nav-link:hover {background:#ffffff12;}
 .sidebar .compliance {border-radius:var(--control-radius);}
 .topbar {border-color:var(--line);box-shadow:0 2px 12px rgb(20 43 67 / .035);}
 .page-heading {margin-bottom:22px;}
-.page-heading h1 {font:650 clamp(25px,2.6vw,34px)/1.18 var(--heading-font);letter-spacing:-.035em;color:var(--heading);}
+.page-heading h1 {font:700 clamp(25px,2.6vw,34px)/1.18 var(--heading-font);letter-spacing:-.035em;color:var(--heading);}
 .page-heading p {font-size:14px;line-height:1.5;}
 .page-heading .eyebrow,.workspace-main .eyebrow {color:var(--brand-orange-ink)!important;letter-spacing:.08em;}
 .panel,.workspace-section,.workspace-disclosure,.qms-module-shell,.document-operation-launcher-panel,.admin-stack .template-form,
@@ -50,10 +55,10 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 }
 .panel-header h2,.section-heading h2,.workspace-heading h2,.qms-module-shell-header h2,.modal-head h2,
 .section-heading h3,.workspace-heading h3 {
-  font-family:var(--heading-font);font-weight:650;color:var(--heading);letter-spacing:-.018em;
+  font-family:var(--heading-font);font-weight:var(--heading-weight);color:var(--heading);letter-spacing:-.018em;
 }
 .panel-header h2 {font-size:19px;line-height:1.3;}
-.panel-header p,.section-heading p:not(.eyebrow),.workspace-heading p:not(.eyebrow) {color:var(--muted);font-size:12px;}
+.panel-header p,.section-heading p:not(.eyebrow),.workspace-heading p:not(.eyebrow) {color:var(--muted);font-size:13px;font-weight:var(--support-weight);}
 .page-heading .primary-button,.primary-button,.workspace-section .primary-button {
   border-radius:var(--control-radius);background:var(--blue);color:var(--surface);
   box-shadow:0 2px 8px rgb(36 93 149 / .18);
@@ -92,7 +97,7 @@ nav.document-library-tabs svg {width:16px;height:16px;}
 .login-card button {background:var(--blue);}
 .login-card button:hover:not(:disabled) {background:var(--primary-hover);}
 .table-wrap :is(table,th,td) {word-break:normal;}
-.table-wrap th {background:var(--surface-subtle);color:var(--muted);font-weight:650;}
+.table-wrap th {background:var(--surface-subtle);color:var(--muted);font-weight:var(--label-weight);}
 .table-wrap tbody tr:hover {background:var(--surface-subtle);}
 .table-wrap td {font-variant-numeric:tabular-nums;}
 .status,.training-assignment-status {border-radius:999px;white-space:nowrap;}
@@ -164,4 +169,73 @@ nav.document-library-tabs svg {width:16px;height:16px;}
   .folder-nav-item {min-height:44px;}
   .folder-actions > button {min-height:44px;}
   .page-heading h1 {font-size:26px;}
+}
+
+/* Readability: use higher-contrast supporting text, without turning status colors
+   into brand colors or reducing the distinction between active/disabled controls. */
+.sidebar :is(.brand span,.workspace > span,.user-card span) {
+  color:var(--sidebar-muted);font-size:11px;font-weight:var(--support-weight);
+}
+.sidebar .compliance span {color:#b6dfd0;font-size:11px;font-weight:var(--support-weight);}
+.sidebar :is(.user-card strong,.compliance strong) {font-size:12px;}
+.sidebar :is(nav button,.sidebar-nav-link,.workspace button) {font-weight:var(--support-weight);}
+.sidebar nav button:not(.active),.sidebar-nav-link {color:var(--sidebar-muted);}
+.sidebar nav button.active {color:var(--surface);font-weight:var(--heading-weight);}
+.page-heading p,.document-workspace-summary p {font-weight:var(--support-weight);}
+.eyebrow {font-size:11px!important;letter-spacing:.08em;}
+:where(.workspace-main,.client-billing-center,.modal,.notification-drawer) :is(label,legend) {
+  font-size:13px;font-weight:var(--label-weight);
+}
+:where(.workspace-main,.client-billing-center,.modal,.notification-drawer) :is(input,select,textarea) {
+  font-size:13px;font-weight:var(--body-weight);
+}
+:where(.workspace-main,.client-billing-center,.modal,.notification-drawer) :is(input,textarea)::placeholder {
+  color:var(--muted);opacity:1;font-weight:var(--body-weight);
+}
+:where(.workspace-main,.client-billing-center,.modal,.notification-drawer) :is(.primary-button,.secondary-button,.text-button,.table-footer button) {
+  font-size:13px;font-weight:var(--label-weight);
+}
+.table-search input,.toolbar select {font-size:13px;font-weight:var(--body-weight);}
+.table-search input::placeholder {color:var(--muted);opacity:1;}
+.document-library-tabs button strong,.folder-panel-heading h2,.document-workspace-summary h2 {font-weight:var(--heading-weight);}
+.page-heading .primary-button {font-size:13px;font-weight:var(--heading-weight);}
+.table-wrap th,.client-billing-center th {font-size:12px;color:var(--muted);font-weight:var(--label-weight);letter-spacing:.025em;}
+.table-wrap td,.client-billing-center td {font-size:13px;font-weight:var(--body-weight);line-height:1.45;}
+.table-wrap td.due {font-weight:var(--heading-weight);}
+.controlled-document-table .document-link {font-size:14px;font-weight:var(--heading-weight);line-height:1.4;text-align:left;}
+.controlled-document-table td:first-child > span:not([class]) {color:var(--muted);font-size:12px;font-weight:var(--support-weight);}
+.table-footer,.empty-state,.queue-item > span,.queue-meta,.activity p,.activity time {
+  color:var(--muted);font-size:12px;font-weight:var(--support-weight);
+}
+.table-footer button {font-size:12px;font-weight:var(--support-weight);}
+.status {font-size:12px;font-weight:var(--label-weight);}
+.status-draft,.status-superseded,.status-retired {color:var(--muted);}
+.folder-nav-item {font-size:13px;font-weight:var(--support-weight);}
+.folder-nav-item[aria-pressed="true"] {font-weight:var(--heading-weight);}
+.folder-nav-item .folder-count,.folder-panel-heading p,.folder-count-note,.folder-actions > p,.folder-feedback {
+  color:var(--muted);font-size:12px;font-weight:var(--support-weight);
+}
+:is(.qms-module-nav,.qms-subsection-nav,.module-subnav) button span {
+  color:var(--muted);font-size:12px;font-weight:var(--support-weight);
+}
+:where(.workspace-main,.modal) :is(.detail-meta,.detail-actions > span,.content-card small,.comparison-head p,
+  .comparison-empty,.assignment-history article span,.assignment-history article p,.redline-card small,.redline-legend,
+  .role-permission-option small) {font-size:12px;font-weight:var(--support-weight);}
+.content-card pre,.redline-card pre {font-size:12px;}
+:where(.workspace-main,.modal) :is(.queue-item > strong,.activity strong,.assignment-history article strong,.content-card h3,.comparison h3) {
+  font-size:13px;font-weight:var(--label-weight);
+}
+:where(.workspace-section,.admin-form) :is([role="status"],[role="alert"]) {font-size:13px;font-weight:var(--support-weight);}
+.workspace-section :is(label,legend),.admin-form > label,.template-form label,.approval-box label {font-size:13px;font-weight:var(--label-weight);}
+.workspace-section :is(input,select,textarea),.admin-form :is(input,select,textarea),.template-form :is(input,select,textarea),
+.approval-box :is(input,select,textarea) {font-size:13px;font-weight:var(--body-weight);}
+.workspace-section > button,.workspace-section td button,.admin-form > button,.qms-module-content > .panel .admin-form > button[type="submit"] {
+  font-size:13px;font-weight:var(--label-weight);
+}
+.training-assignment-status {font-size:12px;font-weight:var(--label-weight);}
+.training-assignment-register :is(td,th):nth-child(3),.training-assignment-register :is(td,th):nth-child(4),
+.training-assignment-register :is(td,th):nth-child(5) {white-space:nowrap;}
+@media (prefers-contrast: more) {
+  :root {--muted: #25374a;--sidebar-muted: #edf3fb;}
+  .table-wrap th,.table-wrap td,.document-folder-panel,.panel,.workspace-section {border-color:#8597ab;}
 }
