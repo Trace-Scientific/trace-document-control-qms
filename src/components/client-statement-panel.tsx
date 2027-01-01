@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { getStatementPeriodDates, statementPeriodOptions, type StatementPeriod } from "@/lib/billing/client-statement-period";
 import { billingStatementPageCount,recoverStatementPage } from "./client-billing-format";
+import {statementObservationKey,verifyStatementObservation} from "./billing-observations";
 import { BillingReconciliationPanel } from "./billing-reconciliation-panel";
 import type { SettlementOpener } from "./client-settlement-detail";
 import type { getClientBillingStatement } from "@/lib/billing/client-statement";
@@ -14,8 +15,7 @@ type Statement = Omit<StatementResult, "transactions"> & {
 };
 type StatementRequest = { start: string; end: string; currency: string | null; page: number };
 type StatementResponse = {
-  request: StatementRequest;
-  revision: number;
+  key: string;
 } & ({ statement: Statement; error?: never } | { statement?: never; error: string });
 const transactionLabels: Record<string, string> = {
   INVOICE_ISSUED: "Invoice issued", INVOICE_VOIDED: "Invoice voided", PAYMENT: "Payment",
@@ -48,15 +48,18 @@ export function ClientStatementPanel({ currencies, onOpenInvoice, onOpenPeriodIn
   const [customStart, setCustomStart] = useState("");
   const [customEnd, setCustomEnd] = useState("");
   const [request, setRequest] = useState<StatementRequest | null>(null);
+  const [refresh, setRefresh] = useState(0);
   const [response, setResponse] = useState<StatementResponse | null>(null);
   const [dateError, setDateError] = useState("");
   const [reconciliationOpen,setReconciliationOpen] = useState(false);
   const resultHeading = useRef<HTMLHeadingElement>(null);
   const focusResult = useRef(false);
-  const currentResponse = response?.request === request ? response : null;
+  const endpoint=platformEndpoint||"/api/billing/statement";
+  const key=request?statementObservationKey(endpoint,request,ledgerRevision,refresh):"";
+  const currentResponse=response?.key===key?response:null;
   const statement = currentResponse?.statement;
   const lastPage=statement?billingStatementPageCount(statement.matchingTransactions,statement.pageSize):1;
-  const settled = currentResponse?.revision === ledgerRevision;
+  const settled = Boolean(currentResponse);
   const error = settled ? currentResponse?.error : undefined;
   const pending = Boolean(request && !settled);
   const now = new Date();
@@ -72,30 +75,32 @@ export function ClientStatementPanel({ currencies, onOpenInvoice, onOpenPeriodIn
     const controller = new AbortController();
     const params = new URLSearchParams({ start: request.start, end: request.end, page: String(request.page) });
     if (request.currency) params.set("currency", request.currency);
-    fetch((platformEndpoint || "/api/billing/statement") + "?" + params, { cache: "no-store", signal: controller.signal })
+    fetch(endpoint + "?" + params, { cache: "no-store", signal: controller.signal })
       .then(async response => {
         if (!response.ok) throw Error(response.status === 403 ? "Billing access denied." :
           response.status === 401 ? "Sign in to view statements." :
             response.status === 400 || response.status === 422 ? "Select a valid statement period and currency." :
               response.status === 404 ? "Customer account not found." : "Unable to load the statement.");
-        const { data, currencies } = await response.json() as { data: Statement; currencies?: string[] };
+        const { data, currencies, customerAccountId:observedAccount } = await response.json() as { data: Statement; currencies?: string[];customerAccountId?:string };
+        if(customerAccountId&&observedAccount!==customerAccountId)throw Error("Statement response does not match the requested customer.");
+        verifyStatementObservation(data,request);
         if (!controller.signal.aborted) {
           const finalPage=recoverStatementPage(request.page,data.matchingTransactions,data.pageSize,data.transactions.length);
           if(request.page!==finalPage){
             setRequest({...request,page:finalPage});
             return;
           }
-          setResponse({ request, revision: ledgerRevision, statement: data });
+          setResponse({ key, statement: data });
           if (currencies) setPlatformCurrencies(currencies);
         }
       })
       .catch(problem => {
         if (!controller.signal.aborted) {
-          setResponse({ request, revision: ledgerRevision, error: problem.message });
+          setResponse({ key, error: problem.message });
         }
       });
     return () => controller.abort();
-  }, [request, platformEndpoint, ledgerRevision]);
+  }, [request, endpoint, key, customerAccountId]);
 
   useEffect(() => {
     if (!statement || !focusResult.current) return;
@@ -104,7 +109,7 @@ export function ClientStatementPanel({ currencies, onOpenInvoice, onOpenPeriodIn
   }, [statement]);
 
   function load(next: StatementRequest) {
-    setRequest(next);
+    setRequest(next);setRefresh(value=>value+1);
   }
 
   function preview(event: FormEvent<HTMLFormElement>) {
@@ -119,7 +124,7 @@ export function ClientStatementPanel({ currencies, onOpenInvoice, onOpenPeriodIn
     load({ start, end, currency: currency || null, page: 1 });
   }
 
-  const downloadable = statement ?? request ?? (validRange ? { start, end, currency: currency || null, page: 1 } : null);
+  const downloadable = statement;
   const download = downloadable ? (platformEndpoint || "/api/billing/download") + "?" + new URLSearchParams({
     ...(!platformEndpoint ? { kind: "statement" } : {}),
     start: downloadable.start, end: downloadable.end,
@@ -154,7 +159,7 @@ export function ClientStatementPanel({ currencies, onOpenInvoice, onOpenPeriodIn
       <button type="submit" disabled={pending && !statement}>View statement</button>
     </form>
     {dateError && <p role="alert">{dateError}</p>}
-    {pending && <p role="status">{statement ? "Refreshing statement balances…" : "Loading statement…"}</p>}
+    {pending && <p role="status">Loading current statement balances…</p>}
     {error && <p role="alert">{error}</p>}
     {error && request && <button type="button" onClick={() => load({ ...request })}>Retry statement</button>}
     {statement && <>
@@ -243,8 +248,9 @@ export function ClientStatementPanel({ currencies, onOpenInvoice, onOpenPeriodIn
         key={statement.start+":"+statement.end+":"+statement.currency} period={statement} customerAccountId={customerAccountId} onOpenInvoice={onOpenInvoice} revision={statement.generatedAt+":"+ledgerRevision}/>}</div>
     </details>}
     {downloadable && <details className="workspace-disclosure">
-        <summary>Download statement{!statement && ` · ${downloadable.start} to ${downloadable.end} (UTC)`}{downloadable.currency && ` · ${downloadable.currency}`}</summary>
+        <summary>Download statement · {downloadable.start} to {downloadable.end} (UTC){downloadable.currency && ` · ${downloadable.currency}`}</summary>
         <div className="workspace-disclosure-content">
+          <p>Downloads re-read the applied period from the authorized ledger. New recorded transactions may change the results.</p>
           <p><a href={download + "&scope=period" + csvFormat}>Full statement CSV</a></p>
           <p>Page {downloadable.page} · <a href={download + "&page=" + downloadable.page + csvFormat}>CSV</a> ·
             {" "}<a href={download + "&page=" + downloadable.page + "&format=print"}>Print</a> ·

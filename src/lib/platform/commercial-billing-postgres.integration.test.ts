@@ -1182,7 +1182,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const endpoint="/api/billing/subscription/contracts";
     const list=async(query="",account=customerAccountId)=>data<{rows:Record<string,unknown>[];total:number;page:number;pageSize:number;hasMore:boolean;observedAt:string}>(await clientContracts(req(endpoint+query,account)),200);
     const first=await list(),second=await list("?page=2");
-    expect(first).toMatchObject({total:28,page:1,pageSize:25,hasMore:true});expect(second).toMatchObject({total:28,page:2,pageSize:25,hasMore:false});
+    expect(first).toMatchObject({total:28,page:1,pageSize:25,hasMore:true,filters:{status:"ALL",start:null,end:null}});expect(second).toMatchObject({total:28,page:2,pageSize:25,hasMore:false});
     const rows=[...first.rows,...second.rows];expect(rows).toHaveLength(28);
     expect(new Set(rows.map(row=>row.id))).toEqual(new Set([subscriptionId,expired,cancelled,...oldIds]));
     expect(rows.find(row=>row.id===subscriptionId)).toMatchObject({status:"ACTIVE",termState:"CURRENT",baseAmountCents:50000,includedFullUsers:10,planVersion:1,activatedAt:null});
@@ -1191,7 +1191,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(rows.map(row=>row.id)).not.toContain(pending);expect(rows.map(row=>row.id)).not.toContain(neverActivated);
     expect(await list("?status=CANCELLED")).toMatchObject({total:1,rows:[{id:cancelled}]});
     const day=month(-5).toISOString().slice(0,10);
-    expect(await list("?status=EXPIRED&start="+day+"&end="+day)).toMatchObject({total:1,rows:[{id:expired}]});
+    expect(await list("?status=EXPIRED&start="+day+"&end="+day)).toMatchObject({total:1,rows:[{id:expired}],filters:{status:"EXPIRED",start:day,end:day}});
     expect(await list("",other.customerAccountId)).toMatchObject({total:1,rows:[{id:other.subscriptionId}]});
     expect((await clientContracts(req(endpoint))).status).toBe(401);
     for(const q of ["?customerAccountId="+other.customerAccountId,"?status=PENDING","?status=ACTIVE&status=ALL","?format=csv&page=1"])
@@ -2536,7 +2536,8 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const preview = await statement();
     expect(preview.status).toBe(200);
     expect(preview.headers.get("cache-control")).toBe("private, no-store");
-    const { data: platform, currencies } = await preview.json();
+    const { data: platform, currencies, customerAccountId:observedAccount } = await preview.json();
+    expect(observedAccount).toBe(customerAccountId);
     const client = await data(await statementPreview(req("/statement?" + range, customerAccountId)), 200);
     expect(platform).toEqual({ ...(client as object), generatedAt: expect.any(String) });
     expect(platform.transactions).toHaveLength(1);

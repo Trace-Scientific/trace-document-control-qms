@@ -271,3 +271,15 @@ nav.document-library-tabs svg {width:16px;height:16px;}
 .attachment-draft-picker fieldset label:has(input:checked) {outline:2px solid var(--blue);}
 .attachment-draft-picker fieldset label span span {display:block;margin-top:3px;color:var(--muted);overflow-wrap:anywhere;}
 .attachment-draft-picker input[type="radio"] {width:18px;height:18px;flex:0 0 auto;accent-color:var(--blue);}
+
+/* Exact identity-level folder context inside the revision dialog. */
+.document-placement-detail {
+  padding: 14px 16px;
+  margin-block: 12px 16px;
+  border: 1px solid var(--border, #d6dde6);
+  border-radius: 12px;
+  background: #f8fafc;
+}
+.document-placement-detail .module-action-row { align-items: center; flex-wrap: wrap; gap: 10px; }
+.document-placement-detail .module-action-row > span { overflow-wrap: anywhere; }
+.document-placement-detail .approval-box { margin-top: 12px; }

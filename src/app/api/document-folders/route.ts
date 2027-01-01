@@ -32,6 +32,10 @@ export async function GET(request:NextRequest){
   try{
     const context=await authenticateRequest(request),query=request.nextUrl.searchParams;
     if(new Set(query.keys()).size!==query.size)return fail("Invalid folder request",422);
+    if(query.get("view")==="placement"){
+      const input=z.object({view:z.literal("placement"),documentId:uuid}).strict().parse(Object.fromEntries(query));
+      return response(await service.placement(context,context.organizationId,input.documentId.toLowerCase()));
+    }
     if(query.get("view")==="filing"){
       const {view,...filters}=Object.fromEntries(query);
       if(view!=="filing")return fail("Invalid folder request",422);

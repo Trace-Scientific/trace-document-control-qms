@@ -21,3 +21,6 @@ export type FolderPlacementItem=z.output<typeof folderPlacementInput>["documents
 export type FolderPlacementInput=z.output<typeof folderPlacementInput>;
 export type FolderFilingDocument={documentId:string;documentNumber:string;title:string;folderId:string|null};
 export type FolderFilingPage={rows:FolderFilingDocument[];total:number;page:number;pageSize:number;hasMore:boolean;observedAt:string};
+
+/** Exact identity-level observation, with available folder paths from the same read snapshot. */
+export type DocumentPlacementObservation={documentId:string;folderId:string|null;folders:import("./library-tree").FolderSelection[]};

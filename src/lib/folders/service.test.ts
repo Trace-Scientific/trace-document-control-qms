@@ -15,6 +15,7 @@ const context: AuthorizationContext = {
 function store(): FolderStore {
   return {
     async list() { return { folders: [], documents: [] }; },
+    async placement(){return null;},
     async filingPage(){return {rows:[],total:0,page:1,pageSize:50,hasMore:false,observedAt:"2026-12-31T00:00:00Z"};},
     async placeDocuments(){return {changed:1,unchanged:0};},
     async tree(){return {folders:[],totalDocuments:0,unfiledDocuments:0};},
@@ -88,4 +89,19 @@ describe("FolderHierarchyService", () => {
     await svc.placeDocuments(context,input);
     expect(called).toMatchObject({...input,reason:"filing review",actorUserId:context.userId,occurredAt:new Date("2026-12-31T00:00:00Z")});
   });
+});
+
+
+it("reads only the exact authorized document placement and does not require create permission",async()=>{
+  const documentId="33333333-3333-4333-8333-333333333333";
+  const calls:unknown[][]=[];
+  const service=new FolderHierarchyService({...store(),async placement(organizationId,id){
+    calls.push([organizationId,id]);return id===documentId?{documentId,folderId:null,folders:[]}:null;
+  }});
+  const reader={...context,grants:context.grants.slice(0,1)};
+  expect(await service.placement(reader,context.organizationId,documentId)).toEqual({documentId,folderId:null,folders:[]});
+  await expect(service.placement({...reader,grants:[]},context.organizationId,documentId)).rejects.toThrow("Access denied");
+  await expect(service.placement(reader,"other",documentId)).rejects.toThrow("Access denied");
+  expect(calls).toEqual([[context.organizationId,documentId]]);
+  await expect(service.placement(reader,context.organizationId,"missing")).rejects.toThrow("Access denied");
 });

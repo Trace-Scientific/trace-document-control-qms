@@ -4,7 +4,7 @@ import {folderFilingPageSize,type FolderFilingInput,type FolderFilingDocument} f
 import type { FolderStore } from "./service";
 import { FolderValidationError } from "./service";
 import {placeSelectedDocuments} from "./placement-store";
-import {laboratoryFolderTemplate,type FolderNode} from "./library-tree";
+import {laboratoryFolderTemplate,orderedFolders,type FolderNode} from "./library-tree";
 
 export class PrismaFolderStore implements FolderStore {
   async list(organizationId: string) {
@@ -43,6 +43,21 @@ export class PrismaFolderStore implements FolderStore {
         FROM "Document" d LEFT JOIN "DocumentFolderPlacement" p ON p."organizationId"=d."organizationId" AND p."documentId"=d.id
         WHERE d."organizationId"=${organizationId}::uuid`);
       return {folders,...counts};
+    },{isolationLevel:"RepeatableRead"});
+  }
+
+  /** Read the exact document placement and folder paths together without
+   * loading other document identities or revision content. */
+  async placement(organizationId:string,documentId:string){
+    return db.$transaction(async tx=>{
+      const [document]=await tx.$queryRaw<{documentId:string;folderId:string|null}[]>(Prisma.sql`
+        SELECT d.id AS "documentId",p."folderId" FROM "Document" d
+        LEFT JOIN "DocumentFolderPlacement" p ON p."organizationId"=d."organizationId" AND p."documentId"=d.id
+        WHERE d."organizationId"=${organizationId}::uuid AND d.id=${documentId}::uuid`);
+      if(!document)return null;
+      const folders=await tx.$queryRaw<Omit<FolderNode,"documentCount">[]>(Prisma.sql`
+        SELECT id,"parentFolderId",name FROM "DocumentFolder" WHERE "organizationId"=${organizationId}::uuid`);
+      return {...document,folders:orderedFolders(folders.map(f=>({...f,documentCount:0}))).map(f=>({id:f.id,label:f.path}))};
     },{isolationLevel:"RepeatableRead"});
   }
 

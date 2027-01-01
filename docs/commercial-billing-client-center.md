@@ -1509,3 +1509,50 @@ autopay, production QuickBooks sync, real notification or migration is added.
   autopay, production QuickBooks synchronization, real delivery, deployment,
   merge or final release audit. Overall planning estimate remains 18.5/20
   (92.5%) rather than a production-ready claim.
+
+
+### Batch 77 — Direct document folder context and applied billing observations
+
+- Read the exact controlled document identity's current folder and available
+  hierarchy paths in a tenant-scoped repeatable-read observation. The new
+  `view=placement` request accepts only one exact document ID, requires
+  organization document.read, uses no-store, and denies foreign or missing
+  identities. It reads no other document titles or version content.
+- Display current folder inside the existing revision detail for all readers.
+  Browse the exact folder in the existing library and clear conflicting
+  report/search filters; protect unsaved draft content before leaving.
+  Authorized creators can change folder or unfile the identity with a
+  required reason and expected prior folder. Reuse PLACE_DOCUMENTS with a
+  single identity; the same atomic placement/audit checks apply to every
+  revision. Refresh current placement and folder counts after success or
+  uncertainty; no new mutation path, version change or schema migration.
+- Statement previews bind the result to endpoint, period, currency, page,
+  ledger revision and refresh. The staff endpoint echoes only the authorized
+  requested account ID, and the UI verifies it. Reject inconsistent totals,
+  page metadata, wrong-period/currency rows and malformed signed movements.
+  Hide outdated previews and actions during refresh/errors. CSV/print/PDF
+  use a successful current applied preview; downloads still re-read the
+  authorized ledger and are not immutable snapshots. Existing reconciliation
+  and exact invoice/transaction review are retained.
+- Contract history echoes the normalized applied status/date filters and
+  validates the response, count, page, dates and statuses. Reapplying,
+  reopening or refreshing invalidates the prior observation; use the
+  existing audited CSV endpoint with a synchronous duplicate-click fence.
+- Risk assessment: wrong-document filing or stale billing results could
+  mislead users. Exact IDs, tenant authorization, prior-folder conflict
+  checks, required reason, append-only audits, applied-scope checks, and
+  current-only actions mitigate these risks. Read-only permission remains
+  separate from create permission. Browser/keyboard acceptance and
+  production-scale measurement remain open.
+- Local regression: 2,687 passed / 208 guarded skips (454 passing, 17 skipped
+  files), zero failures; 76 focused tests passed. TypeScript, changed-file
+  ESLint, CSS parse and staged diff checks passed. Guarded migrated database
+  verification includes exact identity paths, read-only access, foreign
+  identity denial, strict request scope, conflict/audit and unchanged
+  controlled revisions plus contract-filter and staff-account response
+  evidence. No live database accessed; guarded integration requires CI.
+- Batch 76: six of nine GitHub workflow runs succeeded at staging, three
+  CI runs pending; no failures observed. Batch 77 remote checks pending.
+  Navy & Orange retained. Live payments, actual autopay, production
+  QuickBooks synchronization, real delivery, deployment, merging and final
+  release audit remain disabled/deferred. Estimate 18.5/20 (92.5%).

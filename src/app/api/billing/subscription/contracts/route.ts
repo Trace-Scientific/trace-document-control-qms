@@ -17,7 +17,7 @@ export async function GET(request:NextRequest){
     const filters=csv?{...contractHistoryFilters.parse(query),page:1}:contractHistoryInput.parse(query);
     return await withClientBillingScope(request,"billing.read",async(tx,scope)=>{
       const history=await readClientContractHistory(tx,scope.customerAccountId,filters,csv?"export":"page");
-      if(!csv)return NextResponse.json({data:history},{headers});
+      if(!csv)return NextResponse.json({data:{...history,filters:{status:filters.status,start:filters.start??null,end:filters.end??null}}},{headers});
       if(history.hasMore)return NextResponse.json({error:`More than ${contractHistoryExportLimit} contracts match. Narrow the contract start range.`},{status:422,headers});
       const response=financialDownload("trace-qms-subscription-contract-history.csv",contractHistoryCsvRows(history.rows,history.observedAt));
       const sha256=createHash("sha256").update(new Uint8Array(await response.clone().arrayBuffer())).digest("hex");

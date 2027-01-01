@@ -42,7 +42,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
           WHERE "customerAccountId" = ${id}::uuid AND "issuedAt" IS NOT NULL
           ORDER BY "currency"
         `;
-        return NextResponse.json({ data, currencies: currencies.map(row => row.currency) }, { headers });
+        return NextResponse.json({ data, customerAccountId:id, currencies: currencies.map(row => row.currency) }, { headers });
       }
 
       const { filename, rows, metadata } = formatBillingStatement(data, exportScope ?? "page", customer);

@@ -16,6 +16,7 @@ import {
 import { diffLines } from "@/lib/documents/diff";
 import { AccessAdministration } from "./access-administration";
 import { ControlledFiles } from "./controlled-files";
+import {DocumentFolderDetail} from "./document-folder-detail";
 import {DraftFolderField} from "./draft-folder-field";
 import {DocumentFolderNavigation} from "./document-folder-navigation";
 import {allDocuments,unfiledDocuments,type FolderSelection} from "@/lib/folders/library-tree";
@@ -574,6 +575,17 @@ export function DocumentControlDashboard({
     setNotice(
       command === "MAKE_EFFECTIVE" ? "Revision made effective. Use acknowledgment distribution to assign employees who must read it." : "Document submitted with audit evidence.",
     );
+  }
+  function browseDetailFolder(folder:FolderSelection) {
+    if(!detail||submitting||detailLoading||savingReviewAssignment.current)return;
+    const fields=detail.selected.status==="DRAFT"&&draftEditor.current&&new FormData(draftEditor.current);
+    if(fields&&(fields.get("detailContent")!==(detail.selected.contentText??"")||fields.get("detailSummary")!==detail.selected.changeSummary)){
+      setDetailError("Save your draft edits before browsing the folder.");return;
+    }
+    setDetail(null);setDetailError("");setApprovalOpen(false);setRevisionOpen(false);setReviewAssignmentNotice("");
+    returnFromNotificationDetail.current=false;
+    setAttachmentDraft(null);setFocusedDocumentId("");selectDocumentFolder(folder);resetDocumentQuery("","ALL");
+    setDocumentSection("library");setView("Documents");setDocumentSearchJump(value=>value+1);
   }
   function openFilesForDraft() {
     if (!detail || submitting || detail.selected.status !== "DRAFT") return;
@@ -1632,6 +1644,10 @@ export function DocumentControlDashboard({
                   SHA-256: {detail.selected.contentHash.slice(0, 12)}…
                 </span>
               </div>
+              {live?.capabilities.canReadDocuments&&<DocumentFolderDetail key={live.organizationId+":"+detail.selected.documentId}
+                organizationId={live.organizationId} documentId={detail.selected.documentId} revision={documentReload}
+                canManage={live.capabilities.canCreateDocuments} disabled={submitting||detailLoading}
+                onChanged={foldersChanged} onBrowse={browseDetailFolder}/>}
               {detail.selected.status === "DRAFT" &&
               live?.capabilities.canCreateDocuments ? (
                 <form
