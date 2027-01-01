@@ -1259,3 +1259,33 @@ autopay, production QuickBooks sync, real notification or migration is added.
   and authenticated browser acceptance remain pending. No live payment,
   actual autopay, production QuickBooks, real notification delivery,
   deployment, merge or final release audit is enabled.
+
+
+### Batch 72 — Governed QMS report current-record follow-up
+
+- Shared server-owned population for all 17 governed summary sources supplies
+  both counts and current record references, including latest risk assessments
+  and active supplier latest qualification/UNASSESSED state. An execution-scoped
+  endpoint requires fresh report and organization-wide source permission, the
+  exact verified execution digest and a status group present in the stored
+  result. Repeatable-read count and bounded 50-row pages use one observation;
+  the response is private/no-store and contains only approved identifiers, status
+  and fixed internal record destinations. No schema changes or writes.
+- The existing report history workspace opens a read-only follow-up panel with
+  original stored count, current count and UTC observation time; it never
+  asserts historical membership. Stable ID ordering, paging, refresh, and a
+  return to the exact reviewed execution replace manual cross-register searches.
+  Fourteen sources link to existing tenant-authorized record workspaces (child
+  actions carry their exact stored parent); documents, records and personnel
+  display approved references without an invented deep link. New tabs preserve
+  the follow-up context. Historical result/finalized CSV evidence is unchanged.
+- Added route, schema/route-link and render tests, plus guarded migrated PostgreSQL
+  coverage across all 17 source projections, changed counts after source updates,
+  exact digest, pagination, tenant isolation, revoked scope, malformed parameters,
+  and minimal record disclosure. No unaudited export or historical mutation.
+- Live payments, actual autopay, production QuickBooks, real delivery, deployment,
+  merge and final release audit remain disabled/deferred.
+- Final local regression: 2,636 passed / 202 guarded skips (446 passing,
+  16 skipped files), 0 failures; TypeScript and changed-file ESLint passed.
+  The expanded migrated PostgreSQL cases and authenticated browser acceptance
+  require exact-head verification; no deployment is necessary to run CI.

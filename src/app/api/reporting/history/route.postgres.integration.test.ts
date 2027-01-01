@@ -8,6 +8,7 @@ import {sha256Json} from "@/lib/reporting/report-integrity";
 import type {AuthorizationContext} from "@/lib/security/authorization";
 import {AuthenticationRequiredError} from "@/lib/security/authenticated-request";
 import {GET as listHistory} from "./route";
+import {GET as sourceRecords} from "./[executionId]/source-records/route";
 import {GET as detail,POST as finalize} from "./[executionId]/route";
 import {GET as listDefinitions,POST as reportCommand} from "../route";
 import {GET as exportReport,POST as legacyFinalize} from "../finalized/route";
@@ -160,6 +161,27 @@ describe.skipIf(!enabled)("governed report history on migrated PostgreSQL",()=>{
       const stored=await detail(new NextRequest(path+"/"+execution.executionId),params(execution.executionId));
       expect((await stored.json()).data).toMatchObject({integrity:"VERIFIED",sourceKey,representedCount:(expected[sourceKey]??[]).reduce((sum,row)=>sum+row.count,0)});
     }
+    // Exercise every approved source's actual reference projection, including
+    // currently empty populations. The synthetic historical group is immutable.
+    for(const sourceKey of reportSourceKeys){
+      const def=await service.ensureStandardDefinition(full,{organizationId:full.organizationId,sourceKey});
+      const group=expected[sourceKey]?.[0]??{status:reportSourceCatalog[sourceKey].statuses[0],count:2};
+      const hash=sha256Json([group]);
+      const [{id}]=await db.$queryRaw<{id:string}[]>`
+        INSERT INTO "ReportExecution" ("organizationId","reportDefinitionId","reportCode","reportName","sourceKey",parameters,result,"resultSha256","rowCount","executedByUserId")
+        VALUES (${full.organizationId}::uuid,${def.id}::uuid,${sourceKey},'Synthetic source follow-up',${sourceKey}::"ReportSourceKey",'{}'::jsonb,${JSON.stringify([group])}::jsonb,${hash},1,${full.userId}::uuid) RETURNING id`;
+      const response=await sourceRecords(new NextRequest(path+"/"+id+"/source-records?status="+group.status+"&expectedResultSha256="+hash),params(id));
+      expect(response.status,sourceKey).toBe(200);
+      const {data}=await response.json();
+      expect(data).toMatchObject({executionId:id,sourceKey,status:group.status,storedCount:group.count,total:expected[sourceKey]?.[0]?.count??0});
+      for(const row of data.rows){
+        expect(Object.keys(row).sort()).toEqual(["href","id","reference","status"]);
+        expect(row.status).toBe(group.status);
+        expect(row.reference).toMatch(/^REP-/);
+        if(sourceKey==="PERSONNEL_SUMMARY")expect(row.href).toBeNull();
+        else expect(row.href).toContain(row.id);
+      }
+    }
     // Old revisions no longer count, even if the caller explicitly filters them.
     for(const [sourceKey,status] of [["RISK_DISPOSITION_SUMMARY","OPEN"],["SUPPLIER_QUALIFICATION_SUMMARY","QUALIFIED"]] as const){
       const def=await service.ensureStandardDefinition(full,{organizationId:full.organizationId,sourceKey});
@@ -204,6 +226,43 @@ describe.skipIf(!enabled)("governed report history on migrated PostgreSQL",()=>{
     expect((await exportReport(new NextRequest(exportUrl))).status).toBe(400);
     expect((await (await exportReport(new NextRequest(origin+"/api/reporting/finalized"))).json()).data.map((r:{id:string})=>r.id)).not.toContain(id);
     expect((await reportCommand(mutation(api,{operation:"ensure-standard-definition",sourceKey:"PERSONNEL_SUMMARY"}))).status).toBe(403);
+  });
+
+  it("reviews a current source page without changing or inferring membership in the verified historic snapshot",async()=>{
+    const fixture=await tenant(),{context}=fixture,{organizationId}=context;
+    const [historic]=await seed(fixture,1);
+    const [corrupt]=await seed(fixture,1,"a".repeat(64));
+    const insert=async(tenantContext:AuthorizationContext,n:number)=>{
+      await db.$executeRaw`INSERT INTO "QualityEvent" ("organizationId","eventNumber",type,severity,summary,"discoveredAt","reportedByUserId")
+        SELECT ${tenantContext.organizationId}::uuid,'FOLLOW-'||g,'NONCONFORMANCE','LOW','Private synthetic content',CURRENT_TIMESTAMP,${tenantContext.userId}::uuid FROM generate_series(1,${n}::int) g`;
+    };
+    await insert(context,53);await insert(other.context,1);
+    authenticateRequest.mockResolvedValue(context);
+    const url=(id:string,status="OPEN",hash=digest)=>path+"/"+id+"/source-records?status="+status+"&expectedResultSha256="+hash;
+    const read=(id=historic.id,query=url(id))=>sourceRecords(new NextRequest(query),params(id));
+    const first=await read();expect(first.status).toBe(200);expect(first.headers.get("cache-control")).toContain("no-store");
+    const a=(await first.json()).data,b=(await (await read(historic.id,url(historic.id)+"&page=2")).json()).data;
+    expect(a).toMatchObject({storedCount:3,total:53,page:1,pageSize:50,hasMore:true});
+    expect(b).toMatchObject({storedCount:3,total:53,page:2,hasMore:false});
+    const rows=[...a.rows,...b.rows];expect(rows).toHaveLength(53);
+    expect(new Set(rows.map((r:{id:string})=>r.id)).size).toBe(53);
+    expect(rows.map((r:{id:string})=>r.id)).toEqual(rows.map((r:{id:string})=>r.id).sort());
+    expect(JSON.stringify(rows)).not.toContain("Private synthetic content");
+    expect((await read(foreignId)).status).toBe(404);
+    expect((await read(corrupt.id,url(corrupt.id,"OPEN","a".repeat(64)))).status).toBe(409);
+    expect((await read(historic.id,url(historic.id,"CLOSED"))).status).toBe(409);
+    expect((await read(historic.id,url(historic.id,"OPEN","b".repeat(64)))).status).toBe(409);
+    for(const extra of ["&status=OPEN","&organizationId="+other.context.organizationId,"&page=0","&page=1e2"])
+      expect((await read(historic.id,url(historic.id)+extra)).status).toBe(422);
+    authenticateRequest.mockResolvedValueOnce({...context,grants:context.grants.filter(g=>g.permission!=="quality_event.read")});
+    expect((await read()).status).toBe(404);
+    authenticateRequest.mockResolvedValueOnce({...context,grants:[]});expect((await read()).status).toBe(403);
+    authenticateRequest.mockRejectedValueOnce(new AuthenticationRequiredError());expect((await read()).status).toBe(401);
+    await db.$executeRaw`UPDATE "QualityEvent" SET status='INVESTIGATING' WHERE "organizationId"=${organizationId}::uuid AND "eventNumber"='FOLLOW-1'`;
+    expect((await (await read()).json()).data).toMatchObject({storedCount:3,total:52});
+    expect((await (await detail(new NextRequest(path+"/"+historic.id),params(historic.id))).json()).data).toMatchObject({result,resultSha256:digest});
+    expect(await db.auditEvent.count({where:{organizationId,entityId:historic.id,action:"REPORT_EXPORTED_CSV"}})).toBe(0);
+    authenticateRequest.mockResolvedValue(own.context);
   });
 
 });

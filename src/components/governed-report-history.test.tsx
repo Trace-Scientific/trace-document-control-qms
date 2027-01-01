@@ -1,7 +1,7 @@
 import React from "react";
 import {renderToStaticMarkup} from "react-dom/server";
 import {afterEach,beforeEach,describe,expect,it,vi} from "vitest";
-import {GovernedReportHistory,ReportHistoryTable,ReportSnapshotTable} from "./governed-report-history";
+import {CurrentSourceRecordsTable,GovernedReportHistory,ReportHistoryTable,ReportSnapshotTable} from "./governed-report-history";
 import type {ReportHistoryDetail} from "@/lib/reporting/report-history";
 const detail:Omit<ReportHistoryDetail,"executedAt"|"finalizedAt">&{executedAt:string;finalizedAt:string|null}={
   id:"execution",reportDefinitionId:"definition",reportCode:"QA",reportName:"Quality summary",sourceKey:"QUALITY_EVENT_SUMMARY",
@@ -28,4 +28,15 @@ describe("governed report history workspace",()=>{
     const selection=renderToStaticMarkup(<GovernedReportHistory {...props} selectedExecutionId="execution"/>);
     expect(selection).toContain("Back to report history");expect(selection).not.toContain("Finalize reviewed report");
   });
+  it("offers group follow-up only for verified results and clearly separates current observations",()=>{
+    const action=vi.fn();
+    const verified=renderToStaticMarkup(<ReportSnapshotTable detail={detail} onReviewCurrent={action}/>);
+    expect(verified).toContain("Review current records: Open");
+    expect(renderToStaticMarkup(<ReportSnapshotTable detail={{...detail,integrity:"REVIEW_REQUIRED"}} onReviewCurrent={action}/>)).not.toContain("Review current records");
+    const data={executionId:detail.id,sourceKey:detail.sourceKey,status:"OPEN",storedCount:57,resultSha256:detail.resultSha256,observedAt:detail.executedAt,total:1,page:1,pageSize:50,hasMore:false,rows:[{id:"record-id",reference:"QE-101",status:"OPEN",href:"/?qualityEvent=record-id#operational-workspaces"}]};
+    const current=renderToStaticMarkup(<CurrentSourceRecordsTable data={data}/>);
+    for(const phrase of ["not historical report membership","Original stored count","Current matching count","Current observation","Each page is a new observation","QE-101","record-id","Open record (new tab)"])expect(current).toContain(phrase);
+    expect(renderToStaticMarkup(<CurrentSourceRecordsTable data={{...data,total:0,rows:[]}}/>)).toContain("No current records");
+  });
+
 });

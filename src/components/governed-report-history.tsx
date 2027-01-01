@@ -1,6 +1,7 @@
 "use client";
 import {useEffect,useRef,useState} from "react";
 import type {ReportHistoryDetail,ReportHistoryPage,ReportHistoryRow} from "@/lib/reporting/report-history";
+import type {CurrentSourcePage} from "@/lib/reporting/report-source-follow-up";
 import {reportSourceCatalog,statusLabel,type ReportSourceKey} from "@/lib/reporting/report-source-catalog";
 import {downloadCommercialCsvFile} from "@/lib/platform/commercial-csv";
 
@@ -20,7 +21,7 @@ export function ReportHistoryTable({rows,onSelect}:{rows:HistoryRow[];onSelect:(
   </table></div>;
 }
 
-export function ReportSnapshotTable({detail}:{detail:HistoryDetail}){
+export function ReportSnapshotTable({detail,onReviewCurrent,busy=false}:{detail:HistoryDetail;onReviewCurrent?:(status:string)=>void;busy?:boolean}){
   if(detail.integrity!=="VERIFIED"||!detail.result)return <p role="alert">The stored report or its finalized copy failed integrity verification. Results are withheld; finalization and export are blocked.</p>;
   return <>
     <p><strong>Snapshot integrity verified.</strong> These are the original stored results, not a recalculation from current records.</p>
@@ -33,16 +34,67 @@ export function ReportSnapshotTable({detail}:{detail:HistoryDetail}){
       {detail.finalizedAt&&<><dt>Finalized (UTC)</dt><dd><time dateTime={detail.finalizedAt}>{time(detail.finalizedAt)}</time></dd>
         <dt>Finalized result SHA-256</dt><dd><code style={{overflowWrap:"anywhere"}}>{detail.finalizedResultSha256}</code></dd></>}
     </dl>
-    {detail.result.length?<div className="table-wrap"><table aria-label="Verified stored report results"><thead><tr><th scope="col">Status</th><th scope="col">Count</th></tr></thead>
-      <tbody>{detail.result.map(row=><tr key={row.status}><th scope="row">{statusLabel(row.status)}</th><td>{row.count}</td></tr>)}</tbody></table></div>:<p>No records matched the original report filter.</p>}
+    {detail.result.length?<div className="table-wrap"><table aria-label="Verified stored report results"><thead><tr><th scope="col">Status</th><th scope="col">Count</th>{onReviewCurrent&&<th scope="col">Follow-up</th>}</tr></thead>
+      <tbody>{detail.result.map(row=><tr key={row.status}><th scope="row">{statusLabel(row.status)}</th><td>{row.count}</td>{onReviewCurrent&&<td><button type="button" className="link-button" disabled={busy} onClick={()=>onReviewCurrent(row.status)} aria-label={"Review current records: "+statusLabel(row.status)}>Review current records</button></td>}</tr>)}</tbody></table></div>:<p>No records matched the original report filter.</p>}
   </>;
 }
+type CurrentRecordsPage=Omit<CurrentSourcePage,"observedAt">&{observedAt:string};
+
+export function CurrentSourceRecordsTable({data}:{data:CurrentRecordsPage}){
+  return <>
+    <p><strong>Current source records — not historical report membership.</strong> The stored report contains counts, not a historic list of record IDs. Records may have changed since it was executed.</p>
+    <dl><dt>Source</dt><dd>{reportSourceCatalog[data.sourceKey].label}</dd>
+      <dt>Status</dt><dd>{statusLabel(data.status)}</dd>
+      <dt>Original stored count</dt><dd>{data.storedCount}</dd>
+      <dt>Current matching count</dt><dd>{data.total}</dd>
+      <dt>Current observation (UTC)</dt><dd><time dateTime={data.observedAt}>{time(data.observedAt)}</time></dd></dl>
+    <p role="status">Page {data.page} of {Math.max(1,Math.ceil(data.total/data.pageSize))}. Each page is a new observation.</p>
+    {data.rows.length?<div className="table-wrap"><table aria-label="Current source records"><thead><tr><th scope="col">Record reference</th><th scope="col">Record ID</th><th scope="col">Current status</th><th scope="col">Follow-up</th></tr></thead>
+      <tbody>{data.rows.map(row=><tr key={row.id}><th scope="row">{row.reference}</th><td>{row.id===row.reference?"Same as reference":<code style={{overflowWrap:"anywhere"}}>{row.id}</code>}</td><td>{statusLabel(row.status)}</td><td>{row.href?<a href={row.href} target="_blank" rel="noopener noreferrer">Open record (new tab)</a>:"Use the record reference"}</td></tr>)}</tbody></table></div>
+      :<p>No current records match this stored status group.</p>}
+  </>;
+}
+
+function CurrentSourceRecords({detail,status,onReturn}:{detail:HistoryDetail;status:string;onReturn:()=>void}){
+  const [page,setPage]=useState(1),[revision,setRevision]=useState(0);
+  const [response,setResponse]=useState<{key:string;data:CurrentRecordsPage}|null>(null),[failure,setFailure]=useState<{key:string;message:string}|null>(null);
+  const key=page+":"+revision,data=response?.key===key?response.data:null,error=failure?.key===key?failure.message:"";
+  const heading=useRef<HTMLHeadingElement>(null);
+  useEffect(()=>{heading.current?.focus();},[]);
+  useEffect(()=>{
+    const controller=new AbortController();
+    const query=new URLSearchParams({status,expectedResultSha256:detail.resultSha256,page:String(page)});
+    void fetch(endpoint+"/"+encodeURIComponent(detail.id)+"/source-records?"+query,{cache:"no-store",signal:controller.signal}).then(async res=>{
+      const body=await res.json().catch(()=>null);
+      if(!res.ok||!body?.data)throw Error(body?.error??"Current records unavailable.");
+      if(controller.signal.aborted)return;
+      const result=body.data as CurrentRecordsPage;
+      if(result.executionId!==detail.id||result.status!==status||result.resultSha256!==detail.resultSha256||result.page!==page)throw Error("Current source selection could not be verified.");
+      const last=Math.max(1,Math.ceil(result.total/result.pageSize));
+      if(page>last){setPage(last);return;}
+      setResponse({key,data:result});setFailure(null);
+    }).catch(err=>{if(!controller.signal.aborted){setFailure({key,message:err instanceof Error?err.message:"Current records unavailable."});setResponse(null);}});
+    return()=>controller.abort();
+  },[detail.id,detail.resultSha256,status,page,key]);
+  return <section className="card reporting-history-card" aria-labelledby="current-source-records">
+    <div className="module-action-row"><button type="button" onClick={onReturn}>Back to stored report</button>
+      <button type="button" disabled={!data&&!error} onClick={()=>{setPage(1);setRevision(n=>n+1);}}>Refresh current records</button></div>
+    <h3 id="current-source-records" tabIndex={-1} ref={heading}>{detail.reportCode} · {statusLabel(status)} follow-up</h3>
+    {error?<p role="alert">{error}</p>:!data?<p role="status">Loading current source records…</p>:<>
+      <CurrentSourceRecordsTable data={data}/>
+      <div className="module-action-row"><button type="button" disabled={page===1} onClick={()=>setPage(p=>p-1)}>Previous page</button>
+        <button type="button" disabled={!data.hasMore||page>=999999} onClick={()=>setPage(p=>p+1)}>Next page</button></div>
+    </>}
+  </section>;
+}
+
 function SelectedReport({id,canManage,canExport,onReturn,onChanged,workspaceBusy,onBusyChange}:{id:string;canManage:boolean;canExport:boolean;onReturn:()=>void;onChanged:()=>void;workspaceBusy:boolean;onBusyChange:(busy:boolean)=>void}){
   const [revision,setRevision]=useState(0),[snapshot,setSnapshot]=useState<{revision:number;data:HistoryDetail}|null>(null);
   const [failure,setFailure]=useState<{revision:number;message:string}|null>(null),[reason,setReason]=useState(""),[detailBusy,setBusy]=useState(false),[message,setMessage]=useState("");
+  const [currentStatus,setCurrentStatus]=useState("");
   const lock=useRef(false),heading=useRef<HTMLHeadingElement>(null),detail=snapshot?.revision===revision?snapshot.data:null,error=failure?.revision===revision?failure.message:"";
   const busy=detailBusy||workspaceBusy;
-  useEffect(()=>{heading.current?.focus();},[]);
+  useEffect(()=>{if(!currentStatus)heading.current?.focus();},[currentStatus]);
   useEffect(()=>{
     const controller=new AbortController();
     void fetch(endpoint+"/"+encodeURIComponent(id),{cache:"no-store",signal:controller.signal}).then(async res=>{
@@ -76,13 +128,14 @@ function SelectedReport({id,canManage,canExport,onReturn,onChanged,workspaceBusy
     }catch(error){setMessage(error instanceof Error?error.message:"Unable to download report.");}
     finally{lock.current=false;setBusy(false);onBusyChange(false);}
   }
+  if(currentStatus&&detail?.integrity==="VERIFIED")return <CurrentSourceRecords detail={detail} status={currentStatus} onReturn={()=>{setCurrentStatus("");setRevision(n=>n+1);}}/>;
   return <section className="card reporting-history-card" aria-labelledby="stored-report">
     <div className="module-action-row"><button type="button" disabled={busy} onClick={onReturn}>Back to report history</button>
       <button type="button" disabled={busy||(!detail&&!error)} onClick={()=>{setRevision(n=>n+1);setMessage("");}}>Refresh stored report</button></div>
     <h3 id="stored-report" tabIndex={-1} ref={heading}>{detail?detail.reportCode+" · "+detail.reportName:"Review stored report"}</h3>
     {message&&<p role="status" style={{overflowWrap:"anywhere"}}>{message}</p>}
     {error?<p role="alert">{error}</p>:!detail?<p role="status">Loading stored report…</p>:<>
-      <ReportSnapshotTable detail={detail}/>
+      <ReportSnapshotTable detail={detail} onReviewCurrent={setCurrentStatus} busy={busy}/>
       {detail.integrity==="VERIFIED"&&canManage&&!detail.finalizedId&&<form className="admin-form" onSubmit={e=>{e.preventDefault();void finalize();}}>
         <label>Finalization reason<textarea required maxLength={500} rows={2} disabled={busy} value={reason} onChange={e=>setReason(e.target.value)}/></label>
         <p>Finalization preserves this exact reviewed snapshot and records the reason. It does not edit the source records.</p>
