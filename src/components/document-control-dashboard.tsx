@@ -16,6 +16,8 @@ import {
 import { diffLines } from "@/lib/documents/diff";
 import { AccessAdministration } from "./access-administration";
 import { ControlledFiles } from "./controlled-files";
+import {DocumentFolderNavigation} from "./document-folder-navigation";
+import {allDocuments,type FolderSelection} from "@/lib/folders/library-tree";
 import { DocumentsContentTabs, type DocumentContentSection } from "./documents-content-tabs";
 import { AcknowledgmentDistribution } from "./acknowledgment-distribution";
 import { AcknowledgmentOversight } from "./acknowledgment-oversight";
@@ -300,6 +302,8 @@ export function DocumentControlDashboard({
     [cursorHistory, setCursorHistory] = useState<Array<string | null>>([]),
     [documentsLoading, setDocumentsLoading] = useState(false),
     [documentsError, setDocumentsError] = useState("");
+  const [folderSelection,setFolderSelection]=useState<FolderSelection>(allDocuments);
+  const [documentResultKey,setDocumentResultKey]=useState(""),[documentErrorKey,setDocumentErrorKey]=useState("");
   const [query, setQuery] = useState(""),
     [filter, setFilter] = useState("ALL"),
     [dialog, setDialog] = useState(false),
@@ -371,10 +375,13 @@ export function DocumentControlDashboard({
       detailHeading.current?.focus();
     }
   }, [detail, documentSection]);
+  const documentScopeKey=JSON.stringify([live?.organizationId,folderSelection.id,query,filter,cursor,documentReload]);
+  const documentsPending=Boolean(live?.capabilities.canReadDocuments&&documentResultKey!==documentScopeKey&&documentErrorKey!==documentScopeKey)||documentsLoading;
+  const scopedError=documentErrorKey===documentScopeKey?documentsError:"";
   const visible = useMemo(
     () =>
       live
-        ? documents
+        ? documentResultKey===documentScopeKey&&!scopedError?documents:[]
         : filterDashboardDocuments(
             documents,
             query,
@@ -382,7 +389,7 @@ export function DocumentControlDashboard({
               ? "All documents"
               : statusLabel[filter as ApiStatus],
           ),
-    [documents, query, filter, live],
+    [documents, query, filter, live,documentResultKey,documentScopeKey,scopedError],
   );
   const summary = summarizeOperationalData({
       notifications: live?.notifications ?? [],
@@ -439,11 +446,13 @@ export function DocumentControlDashboard({
         setDocumentsLoading(true);
         setDocumentsError("");
         const params = new URLSearchParams({ limit: "25" });
+        if (folderSelection.id) params.set("folderId",folderSelection.id);
         if (query.trim()) params.set("query", query.trim());
         if (filter !== "ALL") params.set("status", filter);
         if (cursor) params.set("cursor", cursor);
         fetch(`/api/documents?${params}`, {
           credentials: "same-origin",
+          cache:"no-store",
           signal: controller.signal,
         })
           .then(async (response) => {
@@ -454,13 +463,15 @@ export function DocumentControlDashboard({
           })
           .then((page) => {
             if (controller.signal.aborted) return;
+            setDocumentResultKey(documentScopeKey);setDocumentErrorKey("");
             setDocuments(page.items.map(mapDocument));
             setDocumentTypes(page.types);
             setNextCursor(page.nextCursor);
           })
           .catch((error) => {
-            if (!controller.signal.aborted && error instanceof Error)
-              setDocumentsError("Controlled documents could not be loaded.");
+            if (!controller.signal.aborted && error instanceof Error){
+              setDocumentErrorKey(documentScopeKey);setDocumentsError("Controlled documents could not be loaded.");setNextCursor(null);
+            }
           })
           .finally(() => {
             if (!controller.signal.aborted) setDocumentsLoading(false);
@@ -472,11 +483,19 @@ export function DocumentControlDashboard({
     };
   }, [
     live?.capabilities.canReadDocuments,
+    documentScopeKey,folderSelection.id,
     query,
     filter,
     cursor,
     documentReload,
   ]);
+  const selectDocumentFolder=useCallback((folder:FolderSelection)=>{
+    setFolderSelection(folder);
+    if(folderSelection.id!==folder.id){setCursor(null);setCursorHistory([]);setNextCursor(null);}
+  },[folderSelection.id]);
+  const foldersChanged=useCallback(()=>{
+    setDocumentReload(n=>n+1);setCursor(null);setCursorHistory([]);setNextCursor(null);
+  },[]);
   function resetDocumentQuery(nextQuery?: string, nextFilter?: string) {
     if (nextQuery !== undefined) setQuery(nextQuery);
     if (nextFilter !== undefined) setFilter(nextFilter);
@@ -841,7 +860,7 @@ export function DocumentControlDashboard({
       window.dispatchEvent(new CustomEvent("trace-qms:open-controlled-submission", {
         detail: { documentNumber, versionId: body.data.id },
       }));
-      resetDocumentQuery("", "ALL");
+      selectDocumentFolder(allDocuments);resetDocumentQuery("", "ALL");
       setDocumentReload(value => value + 1);
       setNotice(`${documentNumber} was saved as draft v0.1. Choose reviewers and a final approver when you’re ready to submit it.`);
     } catch {
@@ -1047,6 +1066,7 @@ export function DocumentControlDashboard({
           {!trainingHome && live?.capabilities.canReadDocuments && (view !== "Documents" || documentSection !== "library") && (
             <button type="button" className="document-search-shortcut" aria-label="Find documents" onClick={() => {
               setAttachmentDraft(null);
+              selectDocumentFolder(allDocuments);
               setDocumentSection("library");
               setView("Documents");
               setDocumentSearchJump(value => value + 1);
@@ -1259,13 +1279,16 @@ export function DocumentControlDashboard({
                 uploadInputRef={uploadInput} draftRevision={documentReload}
                 targetDraft={attachmentDraft} onReturnToDraft={returnToAttachmentDraft} />
             </>}
-            <section className="panel documents-panel" hidden={documentSection === "files" && Boolean(live?.capabilities.canReadDocuments)}>
+            <div className={"document-library-layout"+(live?.capabilities.canReadDocuments?" has-folder-navigation":"")} hidden={documentSection==="files"&&Boolean(live?.capabilities.canReadDocuments)}>
+              {live?.capabilities.canReadDocuments&&<DocumentFolderNavigation key={live.organizationId} organizationId={live.organizationId} selection={folderSelection}
+                canManage={live.capabilities.canCreateDocuments} revision={documentReload} onSelect={selectDocumentFolder} onChanged={foldersChanged}/>}
+            <section className="panel documents-panel">
               <div className="panel-header">
                 <div>
-                  <h2>Controlled documents</h2>
+                  <h2>{folderSelection.id?folderSelection.label:"Controlled documents"}</h2>
                   <p>
                     {live
-                      ? "Tenant-scoped current and in-process versions"
+                      ? folderSelection.id?"Current and in-process revisions in this folder":"Tenant-scoped current and in-process versions"
                       : "Demonstration current and in-process versions"}
                   </p>
                 </div>
@@ -1307,11 +1330,11 @@ export function DocumentControlDashboard({
                   }}>Clear search and filters</button>
                 )}
               </div>}
-              {documentsError && (
+              {scopedError && (
                 <div className="permission-state">
                   <Icon name="shield" />
                   <strong>Documents unavailable</strong>
-                  <span>{documentsError}</span>
+                  <span>{scopedError}</span>
                 </div>
               )}
               {live && !live.capabilities.canReadDocuments ? (
@@ -1324,8 +1347,8 @@ export function DocumentControlDashboard({
                 </div>
               ) : (
                 <>
-                  <div className="table-wrap" aria-busy={documentsLoading}>
-                    <table>
+                  <div className="table-wrap" aria-busy={documentsPending}>
+                    <table className="controlled-document-table">
                       <thead>
                         <tr>
                           <th>Document</th>
@@ -1371,24 +1394,24 @@ export function DocumentControlDashboard({
                         ))}
                       </tbody>
                     </table>
-                    {!documentsLoading && !visible.length && (
+                    {!documentsPending && !scopedError && !visible.length && (
                       <div className="empty-state">
                         <Icon name="file" />
                         <strong>No documents found</strong>
-                        <span>Adjust the search or status filter.</span>
+                        <span>{folderSelection.id?"This folder has no matching revisions. Try a different folder or filter.":"Adjust the search or status filter."}</span>
                       </div>
                     )}
                   </div>
                   {live && (
                     <div className="table-footer">
                       <span>
-                        {documentsLoading
+                        {documentsPending
                           ? "Loading controlled documents…"
-                          : `${documents.length} result${documents.length === 1 ? "" : "s"} on this page`}
+                          : scopedError?"Documents unavailable":`${visible.length} result${visible.length === 1 ? "" : "s"} on this page`}
                       </span>
                       <div>
                         <button
-                          disabled={!cursor || documentsLoading}
+                          disabled={!cursor || documentsPending||!!scopedError}
                           onClick={() => {
                             const history = [...cursorHistory];
                             setCursor(history.pop() ?? null);
@@ -1398,7 +1421,7 @@ export function DocumentControlDashboard({
                           Previous
                         </button>
                         <button
-                          disabled={!nextCursor || documentsLoading}
+                          disabled={!nextCursor || documentsPending||!!scopedError}
                           onClick={() => {
                             setCursorHistory((history) => [...history, cursor]);
                             setCursor(nextCursor);
@@ -1412,6 +1435,7 @@ export function DocumentControlDashboard({
                 </>
               )}
             </section>
+            </div>
             </>
           )}
           <ReviewQueueWorkspace

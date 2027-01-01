@@ -34,6 +34,8 @@ jobs:
       - run: npx prisma migrate deploy
       - name: Run guarded demo fixture integration tests
         run: npx vitest run src/lib/documents/demo-fixture-postgres.integration.test.ts
+      - name: Verify governed document folder setup, navigation and placement
+        run: npx vitest run src/app/api/document-folders/route.postgres.integration.test.ts
       - name: Verify competency transactions and requirement coverage
         run: npx vitest run src/lib/training/competency-postgres.integration.test.ts src/lib/training/competency-requirements-postgres.integration.test.ts
       - name: Verify training batch assignment and verification evidence

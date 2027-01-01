@@ -14,7 +14,6 @@ import { ControlledSubmission } from "@/components/controlled-submission";
 import { MyAcknowledgments } from "@/components/my-acknowledgments";
 import { AcknowledgmentDistribution } from "@/components/acknowledgment-distribution";
 import { ControlledCopyAdministration } from "@/components/controlled-copy-administration";
-import { DocumentFolderManager } from "@/components/document-folder-manager";
 import { RetentionAdministration } from "@/components/retention-administration";
 import { RecordManagementWorkspace } from "@/components/record-management-workspace";
 import { PersonnelManagementWorkspace } from "@/components/personnel-management-workspace";
@@ -135,7 +134,6 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
     visibility.controlledSubmission ||
     visibility.lifecycleOperations ||
     visibility.acknowledgmentDistribution ||
-    visibility.folderManager ||
     visibility.retentionAdministration
   ) ? (
     <section className="document-operation-launcher-panel" aria-labelledby="document-operation-launcher-heading">
@@ -150,7 +148,6 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
         {visibility.controlledSubmission && <ControlledSubmission />}
         {visibility.lifecycleOperations && <LifecycleOperations />}
         {visibility.acknowledgmentDistribution && <AcknowledgmentDistribution />}
-        {visibility.folderManager && <DocumentFolderManager />}
         {visibility.retentionAdministration && <RetentionAdministration />}
       </div>
     </section>
@@ -265,7 +262,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
             {
               id: "tools",
               label: "Document tools",
-              description: "Submission, lifecycle, distribution, folders, and retention actions.",
+              description: "Submission, lifecycle, distribution, and retention actions.",
               content: documentLaunchers,
             },
             {

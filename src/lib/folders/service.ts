@@ -1,14 +1,17 @@
 import { requireAuthorization, type AuthorizationContext } from "../security/authorization";
 
-export interface FolderNode { id: string; parentFolderId: string | null; name: string; documentCount: number; }
+import type {FolderNode,FolderTree} from "./library-tree";
+export type {FolderNode} from "./library-tree";
 export interface FolderDocument { documentId: string; documentNumber: string; title: string; folderId: string | null; }
 export interface FolderStore {
   list(organizationId: string): Promise<{ folders: FolderNode[]; documents: FolderDocument[] }>;
+  tree(organizationId:string):Promise<FolderTree>;
+  ensureLaboratoryFolders(input:{organizationId:string;actorUserId:string;occurredAt:Date}):Promise<{created:number;reused:number}>;
   createFolder(input: { organizationId: string; parentFolderId: string | null; name: string; actorUserId: string; occurredAt: Date }): Promise<{ id: string }>;
   renameFolder(input: { organizationId: string; folderId: string; name: string; actorUserId: string; occurredAt: Date }): Promise<void>;
   moveFolder(input: { organizationId: string; folderId: string; parentFolderId: string | null; actorUserId: string; occurredAt: Date }): Promise<void>;
   deleteFolder(input: { organizationId: string; folderId: string; actorUserId: string; occurredAt: Date }): Promise<void>;
-  placeDocument(input: { organizationId: string; documentId: string; folderId: string; actorUserId: string; occurredAt: Date }): Promise<void>;
+  placeDocument(input: { organizationId: string; documentId: string; folderId: string | null; actorUserId: string; occurredAt: Date }): Promise<void>;
 }
 
 export class FolderHierarchyService {
@@ -17,6 +20,17 @@ export class FolderHierarchyService {
   async list(context: AuthorizationContext, organizationId: string) {
     requireAuthorization(context, { organizationId, permission: "document.read" });
     return this.store.list(organizationId);
+  }
+
+  async tree(context:AuthorizationContext,organizationId:string){
+    requireAuthorization(context,{organizationId,permission:"document.read"});
+    return this.store.tree(organizationId);
+  }
+
+  async ensureLaboratoryFolders(context:AuthorizationContext,organizationId:string){
+    requireAuthorization(context,{organizationId,permission:"document.read"});
+    requireAuthorization(context,{organizationId,permission:"document.create"});
+    return this.store.ensureLaboratoryFolders({organizationId,actorUserId:context.userId,occurredAt:this.clock()});
   }
 
   async create(context: AuthorizationContext, input: { organizationId: string; parentFolderId: string | null; name: string }) {
@@ -40,7 +54,7 @@ export class FolderHierarchyService {
     await this.store.deleteFolder({ ...input, actorUserId: context.userId, occurredAt: this.clock() });
   }
 
-  async place(context: AuthorizationContext, input: { organizationId: string; documentId: string; folderId: string }) {
+  async place(context: AuthorizationContext, input: { organizationId: string; documentId: string; folderId: string | null }) {
     requireAuthorization(context, { organizationId: input.organizationId, permission: "document.create" });
     await this.store.placeDocument({ ...input, actorUserId: context.userId, occurredAt: this.clock() });
   }

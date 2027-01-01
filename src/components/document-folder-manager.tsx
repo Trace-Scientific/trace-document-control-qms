@@ -1,54 +1,103 @@
 "use client";
 
-import { useMemo, useState, type FormEvent } from "react";
+import {useEffect,useMemo,useRef,useState,type FormEvent} from "react";
+import {orderedFolders,type FolderNode} from "@/lib/folders/library-tree";
+import {Icon} from "./icon";
 
-type Folder = { id: string; parentFolderId: string | null; name: string; documentCount: number };
-type DocumentRow = { documentId: string; documentNumber: string; title: string; folderId: string | null };
-type Payload = { folders: Folder[]; documents: DocumentRow[] };
-type ListedVersion = { id: string; documentNumber: string; title: string; revisionLabel: string; status: string; type: string };
+type DocumentRow={documentId:string;documentNumber:string;title:string;folderId:string|null};
+type Payload={folders:FolderNode[];documents:DocumentRow[]};
 
-export function DocumentFolderManager() {
-  const [open, setOpen] = useState(false), [data, setData] = useState<Payload | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState("");
-  const [expandedFolderIds, setExpandedFolderIds] = useState<string[]>([]);
-  const [parentFolderId, setParentFolderId] = useState(""), [selectedFolderId, setSelectedFolderId] = useState(""), [folderQuery, setFolderQuery] = useState(""), [folderResults, setFolderResults] = useState<ListedVersion[]>([]);
+export function DocumentFolderManager({onChanged}:{onChanged:()=>void}){
+  const [open,setOpen]=useState(false),[data,setData]=useState<Payload|null>(null);
+  const [busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
+  const [folderId,setFolderId]=useState(""),[parentId,setParentId]=useState(""),[folderName,setFolderName]=useState("");
+  const [docQuery,setDocQuery]=useState(""),[documentId,setDocumentId]=useState(""),[destination,setDestination]=useState("");
+  const [confirmDelete,setConfirmDelete]=useState(false);
+  const dialog=useRef<HTMLDialogElement>(null),trigger=useRef<HTMLButtonElement>(null),lock=useRef(false);
+  const folders=useMemo(()=>orderedFolders(data?.folders??[]),[data]);
+  const selected=folders.find(f=>f.id===folderId);
+  const selectedDoc=data?.documents.find(d=>d.documentId===documentId);
+  const matching=useMemo(()=>data?.documents.filter(d=>(d.documentNumber+" "+d.title).toLowerCase().includes(docQuery.trim().toLowerCase()))??[],[data,docQuery]);
 
-  async function load() {
-    setBusy(true); setError("");
-    const response = await fetch("/api/document-folders", { credentials: "same-origin" }), body = await response.json().catch(() => null);
-    setBusy(false); if (!response.ok) { setError(response.status === 403 ? "Folder management requires document access." : body?.error || "Unable to load folders."); return; } setData(body.data);
+  useEffect(()=>{if(open&&dialog.current&&!dialog.current.open)dialog.current.showModal();},[open]);
+  async function load(){
+    const response=await fetch("/api/document-folders",{credentials:"same-origin",cache:"no-store"});
+    const body=await response.json().catch(()=>null);
+    if(!response.ok||!body?.data)throw Error(body?.error??"Unable to load folders.");
+    const result=body.data as Payload;setData(result);
+    return result;
   }
-  async function command(payload: unknown) {
-    setBusy(true); setError("");
-    const response = await fetch("/api/document-folders", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) }), body = await response.json().catch(() => null);
-    setBusy(false); if (!response.ok) { setError(body?.error || "Folder change could not be completed."); return false; } await load(); return true;
+  async function launch(){
+    setOpen(true);setBusy(true);setError("");setNotice("");setData(null);
+    setFolderId("");setFolderName("");setParentId("");setDocQuery("");setDocumentId("");setDestination("");setConfirmDelete(false);
+    try{await load();}catch(e){setError(e instanceof Error?e.message:"Unable to load folders.");}
+    finally{setBusy(false);}
   }
-  async function create(event: FormEvent<HTMLFormElement>) { event.preventDefault(); const form = new FormData(event.currentTarget); if (await command({ operation: "CREATE_FOLDER", parentFolderId: parentFolderId || null, name: String(form.get("name")) })) event.currentTarget.reset(); }
-  async function browse(folderId: string, query = folderQuery) {
-    setSelectedFolderId(folderId); setFolderQuery(query); setError("");
-    if (!folderId) { setFolderResults([]); return; }
-    const params = new URLSearchParams({ folderId, limit: "100" }); if (query.trim()) params.set("query", query.trim());
-    const response = await fetch(`/api/documents?${params}`, { credentials: "same-origin" }), body = await response.json().catch(() => null);
-    if (!response.ok) { setError(body?.error || "Unable to browse this folder."); return; } setFolderResults(body.data.items);
+  function close(){if(lock.current)return;dialog.current?.close();setOpen(false);trigger.current?.focus();}
+  async function command(payload:unknown,message:string){
+    if(lock.current)return null;
+    lock.current=true;setBusy(true);setError("");setNotice("");
+    try{
+      const response=await fetch("/api/document-folders",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(payload)});
+      const body=await response.json().catch(()=>null);
+      if(!response.ok||!body?.data)throw Error(body?.error??"Folder change could not be completed.");
+      onChanged();setNotice(message);
+      try{const result=await load();return {data:result,response:body.data};}
+      catch{setData(null);setError("The change was saved, but folder details could not be refreshed. Reload before making another change.");return null;}
+    }catch(e){setError(e instanceof Error?e.message:"Unable to confirm folder change. Refresh before retrying.");return null;}
+    finally{lock.current=false;setBusy(false);}
   }
-  const depth = useMemo(() => { const map = new Map(data?.folders.map((folder) => [folder.id, folder]) ?? []); return (folder: Folder) => { let value = 0, current = folder.parentFolderId; const seen = new Set<string>(); while (current && !seen.has(current)) { seen.add(current); value += 1; current = map.get(current)?.parentFolderId ?? null; } return value; }; }, [data]);
-
+  async function create(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();const form=event.currentTarget;
+    const name=String(new FormData(form).get("name")).trim();
+    if(!name)return;
+    if(await command({operation:"CREATE_FOLDER",parentFolderId:parentId||null,name},"Folder created.")){form.reset();setParentId("");}
+  }
+  function chooseFolder(id:string){const row=folders.find(f=>f.id===id);setFolderId(id);setFolderName(row?.name??"");setConfirmDelete(false);}
+  function chooseDocument(id:string){const row=data?.documents.find(d=>d.documentId===id);setDocumentId(id);setDestination(row?.folderId??"");}
+  const folderOptions=(exclude?:string)=>folders.filter(f=>f.id!==exclude).map(f=><option key={f.id} value={f.id}>{f.path}</option>);
   return <>
-    <button type="button" onClick={async () => { setOpen(true); await load(); }}>Browse document folders</button>
-    {open && <div className="modal-backdrop" role="presentation"><div className="modal detail-modal" role="dialog" aria-modal="true" aria-labelledby="folder-manager-title">
-      <div className="modal-head"><div><h2 id="folder-manager-title">Document folders</h2><p>Create, move, browse, and safely remove folders without changing revision history.</p></div><button aria-label="Close document folders" onClick={() => setOpen(false)}>×</button></div>
-      <div className="detail-body">
-        {error && <div className="detail-error" role="alert">{error}</div>}
-        <form className="approval-box" onSubmit={create}><label>Parent folder<select value={parentFolderId} onChange={(event) => setParentFolderId(event.target.value)}><option value="">Root</option>{data?.folders.map((folder) => <option key={folder.id} value={folder.id}>{"— ".repeat(depth(folder))}{folder.name}</option>)}</select></label><label>Folder name<input name="name" required maxLength={120} /></label><button className="primary-button" disabled={busy} type="submit">Create folder</button></form>
-        {busy && !data ? <p>Loading folders…</p> : <div className="template-layout">
-          <div><strong>Folder hierarchy</strong>{data?.folders.length ? data.folders.map((folder) => <div key={folder.id} style={{ paddingLeft: depth(folder) * 18, marginTop: 10 }}>
-            <button type="button" aria-expanded={expandedFolderIds.includes(folder.id)} onClick={() => { setExpandedFolderIds((current) => current.includes(folder.id) ? current.filter((id) => id !== folder.id) : [...current, folder.id]); void browse(folder.id); }} style={{ marginRight: 8 }}>{expandedFolderIds.includes(folder.id) ? "▾" : "▸"} 📁 {folder.name}</button> · {folder.documentCount} document(s)
-            <select aria-label={`Move ${folder.name}`} value={folder.parentFolderId ?? ""} onChange={(event) => void command({ operation: "MOVE_FOLDER", folderId: folder.id, parentFolderId: event.target.value || null })}><option value="">Root</option>{data.folders.filter((candidate) => candidate.id !== folder.id).map((candidate) => <option key={candidate.id} value={candidate.id}>{"— ".repeat(depth(candidate))}{candidate.name}</option>)}</select>
-            <button type="button" disabled={busy} onClick={() => void command({ operation: "DELETE_FOLDER", folderId: folder.id })}>Delete</button>
-          </div>) : <p>No folders yet.</p>}</div>
-          <div><strong>Document placement</strong>{data?.documents.map((document) => <label key={document.documentId} style={{ display: "block", marginTop: 8 }}>{document.documentNumber} · {document.title}<select value={document.folderId ?? ""} onChange={(event) => { if (event.target.value) void command({ operation: "PLACE_DOCUMENT", documentId: document.documentId, folderId: event.target.value }); }}><option value="">Unfiled</option>{data.folders.map((folder) => <option key={folder.id} value={folder.id}>{"— ".repeat(depth(folder))}{folder.name}</option>)}</select></label>)}</div>
-        </div>}
-        {selectedFolderId && <div className="approval-box" style={{ marginTop: 18 }}><strong>Browse selected folder</strong><label>Search within folder<input value={folderQuery} onChange={(event) => setFolderQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void browse(selectedFolderId, folderQuery); } }} /></label><button type="button" onClick={() => void browse(selectedFolderId, folderQuery)}>Search</button>{folderResults.length ? folderResults.map((row) => <div key={row.id} style={{ marginTop: 8 }}>{row.documentNumber} · {row.title} · {row.revisionLabel} · {row.status}</div>) : <p>No matching document versions in this folder.</p>}</div>}
+    <button type="button" className="folder-manage-button" ref={trigger} onClick={()=>void launch()}><Icon name="settings"/> Manage folders</button>
+    {open&&<dialog className="modal detail-modal acknowledgment-dialog folder-manager-dialog" ref={dialog} aria-labelledby="folder-manager-title"
+      onCancel={e=>{e.preventDefault();if(!busy)close();}}>
+      <div className="modal-head"><div><h2 id="folder-manager-title">Manage document folders</h2><p>Organize document identities without changing their controlled revisions.</p></div>
+        <button type="button" aria-label="Close document folders" disabled={busy} onClick={close}><Icon name="close"/></button></div>
+      <div className="detail-body folder-manager-body">
+        {error&&<p role="alert" className="detail-error">{error}</p>}
+        {notice&&<p role="status" className="notice">{notice}</p>}
+        {busy&&!data?<p role="status">Loading folders…</p>:!data?<button type="button" onClick={()=>void launch()}>Retry loading folders</button>:<>
+          <form className="approval-box" onSubmit={create}><h3>Create folder</h3>
+            <label>Parent folder<select disabled={busy} value={parentId} onChange={e=>setParentId(e.target.value)}><option value="">Root</option>{folderOptions()}</select></label>
+            <label>Folder name<input name="name" required maxLength={120} disabled={busy}/></label>
+            <button type="submit" className="primary-button" disabled={busy}>Create folder</button>
+          </form>
+          <section className="approval-box"><h3>Rename, move or remove a folder</h3>
+            <label>Folder<select value={folderId} disabled={busy} onChange={e=>chooseFolder(e.target.value)}><option value="">Choose a folder</option>{folderOptions()}</select></label>
+            {selected&&<>
+              <form className="folder-inline-form" onSubmit={async e=>{e.preventDefault();if(await command({operation:"RENAME_FOLDER",folderId:selected.id,name:folderName.trim()},"Folder renamed."))setFolderName(folderName.trim());}}>
+                <label>Folder name<input required maxLength={120} value={folderName} onChange={e=>setFolderName(e.target.value)} disabled={busy}/></label>
+                <button disabled={busy||!folderName.trim()||folderName.trim()===selected.name}>Rename</button></form>
+              <form className="folder-inline-form" key={selected.id+":"+selected.parentFolderId} onSubmit={async e=>{e.preventDefault();const next=String(new FormData(e.currentTarget).get("parent"));await command({operation:"MOVE_FOLDER",folderId:selected.id,parentFolderId:next||null},"Folder moved.");}}>
+                <label>Move under<select name="parent" defaultValue={selected.parentFolderId??""} disabled={busy}><option value="">Root</option>{folderOptions(selected.id)}</select></label>
+                <button disabled={busy}>Move folder</button></form>
+              {confirmDelete?<div><p>Remove <strong>{selected.name}</strong>? Only empty folders without subfolders can be removed.</p>
+                <button type="button" disabled={busy} onClick={async()=>{if(await command({operation:"DELETE_FOLDER",folderId:selected.id},"Empty folder removed."))chooseFolder("");}}>Confirm removal</button>
+                <button type="button" disabled={busy} onClick={()=>setConfirmDelete(false)}>Cancel</button></div>
+              :<button type="button" disabled={busy||selected.documentCount>0||folders.some(f=>f.parentFolderId===selected.id)} onClick={()=>setConfirmDelete(true)}>Remove empty folder</button>}
+            </>}
+          </section>
+          <section className="approval-box"><h3>File a document</h3>
+            <label>Find document<input type="search" placeholder="Document number or title" value={docQuery} onChange={e=>{setDocQuery(e.target.value);chooseDocument("");}} disabled={busy}/></label>
+            <label>Document<select value={documentId} onChange={e=>chooseDocument(e.target.value)} disabled={busy}><option value="">Choose a document</option>
+              {matching.slice(0,50).map(d=><option key={d.documentId} value={d.documentId}>{d.documentNumber} · {d.title}</option>)}</select></label>
+            {matching.length>50&&<p>Showing the first 50 of {matching.length} matching document identities. Refine your search.</p>}
+            {selectedDoc&&<form className="folder-inline-form" onSubmit={async e=>{e.preventDefault();await command({operation:"PLACE_DOCUMENT",documentId:selectedDoc.documentId,folderId:destination||null},destination?"Document filed.":"Document moved to Unfiled.");}}>
+              <label>Destination<select value={destination} onChange={e=>setDestination(e.target.value)} disabled={busy}><option value="">Unfiled</option>{folderOptions()}</select></label>
+              <button className="primary-button" disabled={busy||destination===(selectedDoc.folderId??"")}>Save placement</button></form>}
+            <p>Folder placement applies to the document and its revision history, not to a separate copy.</p>
+          </section>
+        </>}
       </div>
-    </div></div>}
+    </dialog>}
   </>;
 }

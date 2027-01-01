@@ -6,6 +6,8 @@ const read = (path: string) => readFileSync(join(process.cwd(), path), "utf8");
 
 describe("QMS visual consistency", () => {
   const globals = read("src/app/globals.css");
+  const modernization = read("src/app/visual-modernization.css");
+  const layout = read("src/app/layout.tsx");
   const help = read("src/components/help-center.module.css");
   const platform = read("src/components/platform-administration-shell.module.css");
   const workspaces = read("src/app/module-workspaces.css");
@@ -29,8 +31,17 @@ describe("QMS visual consistency", () => {
     expect(help).toContain("var(--surface-accent)");
     expect(help).toContain("var(--panel-radius)");
     expect(platform).toContain("var(--heading-font)");
-    expect(platform).toMatch(/linear-gradient\(180deg,\s*var\(--navy\),\s*#0d1e35\)/);
+    expect(platform).toMatch(/linear-gradient\(180deg,\s*var\(--navy\),\s*var\(--navy-deep\)\)/);
     expect(platform).toContain("var(--surface-accent)");
+  });
+
+  it("loads the shared Navy & Orange palette and preserves semantic status labels", () => {
+    expect(layout).toMatch(/import ["']\.\/visual-modernization\.css["']/);
+    for (const token of ["--navy: #142b43", "--brand-orange: #d67827", "--brand-orange-ink:", "--panel-radius:", "--control-radius:"])
+      expect(modernization).toContain(token);
+    expect(modernization).toContain('.folder-nav-item[aria-pressed="true"]');
+    expect(modernization).toContain('.training-assignment-register');
+    expect(modernization).toContain('white-space:nowrap');
   });
 
   it("keeps secondary QMS workspaces on the same surface system", () => {

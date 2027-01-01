@@ -3,7 +3,11 @@ import { db } from "../db";
 import type { DocumentQueryStore } from "./query";
 export class PrismaDocumentQueryStore implements DocumentQueryStore {
   async list(input: Parameters<DocumentQueryStore["list"]>[0]) {
-    const folderDocumentIds = input.folderId
+    const folderDocumentIds = input.folderId==="unfiled"
+      ? await db.$queryRaw<Array<{documentId:string}>>(Prisma.sql`SELECT d.id AS "documentId" FROM "Document" d
+        WHERE d."organizationId"=${input.organizationId}::uuid AND NOT EXISTS (SELECT 1 FROM "DocumentFolderPlacement" p
+          WHERE p."organizationId"=d."organizationId" AND p."documentId"=d.id)`)
+      : input.folderId
       ? await db.$queryRaw<Array<{ documentId: string }>>(Prisma.sql`
           SELECT "documentId" FROM "DocumentFolderPlacement"
           WHERE "organizationId"=${input.organizationId}::uuid AND "folderId"=${input.folderId}::uuid`)

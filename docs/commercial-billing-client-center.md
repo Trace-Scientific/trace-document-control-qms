@@ -1289,3 +1289,47 @@ autopay, production QuickBooks sync, real notification or migration is added.
   16 skipped files), 0 failures; TypeScript and changed-file ESLint passed.
   The expanded migrated PostgreSQL cases and authenticated browser acceptance
   require exact-head verification; no deployment is necessary to run CI.
+
+
+### Batch 73 — Integrated document folders and Navy & Orange visual modernization
+
+- Batch 72 checkpoint `ed0068008b7ab3413b7ae6f2d9d35c06be5034d9`: all nine
+  GitHub Actions runs succeeded (CI 53071184598, 53071189671, 53071189740;
+  security 53071189779, 53071189596; SQL migration 53071189620, 53071189751;
+  fixtures smoke 53071189619, 53071189736).
+- The controlled-document library now presents tenant-scoped nested folders,
+  All documents, Unfiled, counts of document identities, combined text/status
+  filters and cursor pagination in one register. Counts are direct membership,
+  not total folder descendants or revision counts. Authorized staff can add
+  missing laboratory folders in one explicit action: Administrative, Technical
+  (Pre-analytical, Analytical, Post-analytical), Validations, Quality Assurance,
+  Safety, Regulatory and Accreditation, Forms and Templates. No new schema or
+  automatic document classification; existing placements are retained.
+- Folder administration opens from the integrated navigator: create, rename,
+  relocate, remove empty folders, place documents or return them to Unfiled.
+  Tenant and authorization checks, authenticated same-origin commands, audited
+  idempotent placement, and established revision/history rules are retained.
+- Navy & Orange replaces the earlier Slate & Teal proposal per the user's
+  selection. Shared controls, navigation, cards, tables, login, help and platform
+  administration styling updated; training assignment dates and status no
+  longer break into individual characters. Shared styling is not a separate
+  redesign of every individual screen. Authenticated visual and responsive
+  acceptance remain pending.
+- Added hierarchy and server-render component tests, permission coverage, and
+  guarded migrated PostgreSQL route coverage (including concurrent additive
+  setup, exact revision pages, isolation, no-op audit and unfiled behavior).
+  Draft only; live payments, actual autopay, production QuickBooks, real delivery,
+  deployment, merge and final release audit remain disabled/deferred.
+- Risk assessment: grouping a document changes discoverability (not approval,
+  effectiveness or retention). Mitigations are explicit opt-in setup, direct
+  counts and Unfiled visibility, server-derived tenant context and authorization,
+  audit entries on real placement changes, and unchanged revision identities.
+  Check folder names/placement, keyboard navigation, narrow layouts, contrast,
+  and large-library behavior in candidate acceptance before release. Folder
+  administration still uses the existing tenant catalogue; very large tenants
+  may need server-side paginated placement search. No compliance claim.
+
+- Final local regression: 2,645 tests passed / 204 guarded skips; 448 files
+  passed / 17 skipped, zero failures. The focused design/folder suite passed
+  all 16 tests. TypeScript and changed-file ESLint passed. Exact-head migrated
+  PostgreSQL and authenticated visual acceptance remain pending.

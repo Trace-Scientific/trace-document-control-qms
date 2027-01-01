@@ -788,7 +788,7 @@ export function TrainingManagementWorkspace({ canManage, today, initialAssignmen
       {assignmentStatus === "AWAITING_VERIFICATION" && assessmentReportStatus === "ready" &&
         <p>Review the evidence before recording completion.</p>}
       <div className="table-wrap">
-        <table>
+        <table className="training-assignment-register" aria-label="Training assignments">
           <thead><tr><th>Employee</th><th>Course</th><th>Assigned</th><th>Due</th><th>Status</th><th>Lifecycle evidence</th>{canManage && <th>Action</th>}</tr></thead>
           <tbody>{pagedAssignments.map(({ assignment, status, employeeLabel, courseLabel }) => (
             <tr key={assignment.id}>
@@ -799,7 +799,7 @@ export function TrainingManagementWorkspace({ canManage, today, initialAssignmen
                 </button>
               </div>}{["DEMO-HIPAA", "DEMO-BBP"].includes(courseById.get(assignment.courseId)?.code ?? "") && <div className="training-assignment-preview-action"><button type="button" className="training-lesson-button" aria-expanded={previewAssignmentId === assignment.id} onClick={() => setPreviewAssignmentId(previewAssignmentId === assignment.id ? "" : assignment.id)}>{previewAssignmentId === assignment.id ? "Hide lessons" : "Open practice lessons"}</button></div>}</td>
               <td>{formatDateOnly(assignment.assignedAt)}</td><td>{formatDateOnly(assignment.dueAt)}</td>
-              <td>{status}{canManage && assignment.status === "ASSIGNED" && passingIds.has(assignment.id) &&
+              <td><span className="training-assignment-status" data-state={status}>{status.replaceAll("_"," ").toLowerCase().replace(/^./,s=>s.toUpperCase())}</span>{canManage && assignment.status === "ASSIGNED" && passingIds.has(assignment.id) &&
                 <div>Passed · awaiting verification</div>}</td><td>{assignment.cancelReason ?? "—"}{(assignment.dueDateVersion ?? 0) > 0 && <TrainingDueDateHistory key={assignment.id+":"+assignment.dueDateVersion} assignmentId={assignment.id} />}{(canManage||assignment.status==="COMPLETED")&&<div><button type="button" disabled={busy} onClick={()=>openTrainingEvidence(assignment,employeeLabel,courseLabel)}>View training evidence</button></div>}</td>
               {canManage && <td>{assignment.status === "ASSIGNED" && <>
                 <button type="button" disabled={busy}

@@ -1,6 +1,6 @@
 # Trace Scientific QMS — development progress
 
-Date: December 31, 2026. Checkpoint: Batch 72 (draft PR #785).
+Date: December 31, 2026. Checkpoint: Batch 73 (draft PR #785).
 
 **Estimated implementation progress: 92.5% (rounded to 93%).** This is a
 planning estimate, not a requirements-level acceptance result or production
@@ -14,7 +14,7 @@ and exact-head CI evidence are different levels of verification.
 
 | Functional development area (equal weight) | Score | Development basis |
 | --- | ---: | --- |
-| Document control | 1 | Controlled versioning, effective state, retrieval and review |
+| Document control | 1 | Controlled versioning, effective state, retrieval, review and integrated governed folder navigation (Batch 73) |
 | Document workflows, signatures and acknowledgments | 1 | Review and approval handoffs, distribution and assigned acknowledgments |
 | Records and retention | 1 | Record registry, governed export and disposition |
 | Personnel | 1 | Employee, qualification, credential and assignment workflows |
@@ -38,19 +38,18 @@ and exact-head CI evidence are different levels of verification.
 
 Reference: repository AGENTS.md mission; validation traceability matrices
 (UR-001 through UR-033); existing commercial billing scope and batch log;
-Batch 70 exact draft checkpoint (all nine workflow runs succeeded), Batch 71 exact transaction support and Batch 72 current-record follow-up. The 20 areas are an explicitly
+Batch 72 exact draft checkpoint `ed0068008b7ab3413b7ae6f2d9d35c06be5034d9` (all nine workflow runs succeeded) and Batch 73 integrated folder navigation and Navy & Orange visual modernization. The 20 areas are an explicitly
 chosen planning denominator, not an official requirements inventory. Work
 remaining in a scored area may still be material; re-score only when the
-underlying scope/evidence changes. Batch 72 improves the already-scored reporting area and does not close an additional partial area, so the numerator remains 18.5. Do not use this estimate to claim regulatory
+underlying scope/evidence changes. Batch 73 improves already-scored document control and shared usability and does not close an additional partial area, so the numerator remains 18.5. Do not use this estimate to claim regulatory
 compliance, validation or commercial availability.
 
 ## Remaining work
 
-1. Confirm all nine exact-checkpoint workflow results for Batch 71 and Batch 72;
-   Batch 72 includes the current-record follow-up PostgreSQL regression in the
-   existing guarded reporting suite. Verify exact record destinations in
-   authenticated acceptance; controlled documents, quality records and personnel
-   currently provide references rather than unsupported deep links.
+1. Confirm all nine exact-checkpoint workflow results for Batch 73, including
+   guarded PostgreSQL folder setup, scoped revision filtering and placement.
+   Verify folder and document destinations, permissions and responsive styling
+   in authenticated acceptance; no folders have been created in a live tenant.
 2. Finish identified Billing Center and core QMS workflow gaps, usability
    consistency and remaining cross-module report needs. Reconcile user stories
    against actual code, and remove redundant steps without weakening controls.
