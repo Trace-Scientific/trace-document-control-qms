@@ -336,7 +336,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
           sections: [
             { id: "quality-events", label: "Quality events", description: "Quality-event management and trending.", content: quality },
             { id:"operational-quality",label:"Operational follow-up",description:"Equipment, competency, supplier and inventory deficiencies.",content:allowedOperational.length?<OperationalQualityWorkspace initialSource={linkedOperational} initialSourceId={linkedOperationalId}/>:null },
-            { id:"risk-management",label:"Risk management",description:"Risk assessments, controls, review dates and linked CAPA.",content:canReadRisk?<RiskRegisterWorkspace today={today} initialRiskId={linkedRisk}/>:null },
+            { id:"risk-management",label:"Risk management",description:"Risk assessments, controls, review dates and linked CAPA.",content:canReadRisk?<RiskRegisterWorkspace initialRiskId={linkedRisk}/>:null },
             {
               id: "management-review",
               label: "Management review",

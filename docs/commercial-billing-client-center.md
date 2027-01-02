@@ -1926,3 +1926,44 @@ autopay, production QuickBooks sync, real notification or migration is added.
   covers 51 matching requests across three pages, dates, exact invoice
   scope, requester and role isolation, redaction, audit count and digest.
   It requires migrated CI; local isolated PostgreSQL was unavailable.
+
+### Batch 88 — Server-paged risk register and audited current-assessment metadata (core QMS)
+
+- The Risk Management register no longer downloads the entire tenant register
+  and risk narratives. The 50-row server-paged current-assessment metadata
+  view shares exact search (literal multi-term number/title/process/owner),
+  selected owner (all or authenticated requester), current, high/critical,
+  overdue, due within 30 days inclusive, retired and all views. Counts
+  reconcile across the selected search/owner scope (high and due counts
+  overlap the current count); the server derives the observed UTC day.
+  Sort current before retired, score descending, due date, then UUID.
+- Opening a risk, including from an exact report link, loads only its exact
+  description, current assessment and immutable history. Creation and detail
+  fetch separate role-gated active owner options; readers receive none.
+  Returning to the register preserves applied filters. Stale observations
+  are discarded and an out-of-range page recovers after a record changes.
+  Existing creation/reassessment permissions, revision-lock conflict
+  protection, and signed-linked-quality-event closure rules are preserved.
+- Read + manage permission and a same-origin explicit export reason are
+  required for the complete matching metadata CSV (up to 10,000 rows).
+  Counts and rows use the same repeatable-read latest-assessment query;
+  export excludes descriptions, controls, rationale and historic revisions.
+  Formula-safe CSV, private no-store, SHA-256 header verification and
+  transactional audit receipt record observed scope, count, digest and reason.
+- Risk: stale assessment/owner count, tenant leakage, unverified export or
+  wrong-record mutation. Mitigations: authenticated organization and actor,
+  tenant-constrained latest joins, strict request and response schema,
+  count/row/date/sort validation, bounded paging and export, exact detail
+  and revision receipts, retained authoritative mutation checks. Existing
+  history and CAPA are unchanged. No migration or new record store; no
+  payment/autopay/production QuickBooks action, notification delivery,
+  document publication, deployment, merge or final release audit.
+  Authenticated UX and isolated migrated integration remain separate gates.
+- Local Batch 88 regression: 2,869 passed / 213 guarded skips
+  (472 passing / 17 skipped test files), including 33 focused tests.
+  TypeScript and changed-file ESLint passed. New guarded migrated tests cover
+  54 risks, two pages and UUID tie-breaks, latest revision/owner transitions,
+  UTC due scopes, literal search, foreign-tenant and grant denial, redaction,
+  full matching CSV and digest/audit receipt. Isolated PostgreSQL unavailable
+  locally; exact-head CI and authenticated browser acceptance remain pending.
+  Overall implementation estimate remains 19/20 (95%).

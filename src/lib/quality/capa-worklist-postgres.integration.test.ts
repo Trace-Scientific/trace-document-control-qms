@@ -25,6 +25,7 @@ import { PrismaEquipmentComplianceStore } from "../equipment/compliance-store";
 import { PrismaEquipmentOperationsStore } from "../equipment/operations-store";
 import { closeCompetencyRemediation,openCompetencyRemediation,readCompetencyRemediation } from "../training/competency-remediation";
 import { RiskRegisterService } from "./risk-register";
+import { initialRiskFilter,verifyRiskRegisterPage } from "./risk-register-scope";
 import { PrismaRiskRegisterStore } from "./risk-register-store";
 import { QualityFollowUpService } from "./source-follow-up";
 import { PrismaQualityFollowUpStore } from "./source-follow-up-store";
@@ -762,6 +763,60 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     expect((await listOperationalFollowUp(context,"EQUIPMENT_HOLD",hold.id,1)).rows[0].followUp).toMatchObject({eventId,signedClosed:true,totalActions:1});
   },60000);
 
+  it("pages latest tenant risk metadata, filters UTC due dates and owners, and exports the complete audited register",async()=>{
+    const tenant=await createTenant(),foreign=await createTenant(),{organizationId,ownerId}=tenant;
+    const service=new RiskRegisterService(new PrismaRiskRegisterStore());
+    const scope={scopeType:"ORGANIZATION",scopeId:null} as const;
+    const context:AuthorizationContext={organizationId,userId:ownerId,userState:"ACTIVE",grants:["quality_event.read","quality_event.manage"].map(permission=>({...scope,permission}))};
+    const other=await db.user.create({data:{organizationId,email:"risk-other@example.invalid",firstName:"Other",lastName:"Reviewer",status:"ACTIVE"}});
+    const ids=Array.from({length:51},()=>randomUUID()).sort();
+    await db.$executeRaw`INSERT INTO "RiskRecord" (id,"organizationId","riskNumber",title,process,description,"createdByUserId")
+      SELECT id::uuid,${organizationId}::uuid,'TIED-'||n,'Synthetic % risk','Lab','Private hazard',${ownerId}::uuid
+      FROM unnest(${ids}::text[]) WITH ORDINALITY AS x(id,n)`;
+    await db.$executeRaw`INSERT INTO "RiskAssessment" ("organizationId","riskId",revision,disposition,likelihood,impact,controls,rationale,"ownerUserId","reviewDueAt","recordedByUserId")
+      SELECT ${organizationId}::uuid,id::uuid,1,'OPEN'::"RiskDisposition",4,4,'Private controls','Private rationale',${ownerId}::uuid,'2000-01-01'::date,${ownerId}::uuid FROM unnest(${ids}::text[]) id`;
+    const [{today}]=await db.$queryRaw<{today:string}[]>`SELECT to_char(CURRENT_TIMESTAMP AT TIME ZONE 'UTC','YYYY-MM-DD') AS today`;
+    const base={likelihood:1,impact:1,controls:"Private controls",rationale:"Private rationale",ownerUserId:ownerId,reviewDueAt:today,title:"Synthetic due risk",process:"Lab",description:"Private hazard"};
+    const due=await service.create(context,{...base,riskNumber:"TODAY"});
+    const retired=await service.create(context,{...base,riskNumber:"RETIRED",reviewDueAt:"2000-01-01"});
+    await service.revise(context,{...base,riskId:retired.id,expectedRevision:1,disposition:"RETIRED",reviewDueAt:"2000-01-01"});
+    const otherRisk=await service.create(context,{...base,riskNumber:"OTHER",ownerUserId:other.id,likelihood:5,impact:5,reviewDueAt:"2099-01-01"});
+    const list=(patch:Partial<typeof initialRiskFilter>={},actor=context)=>service.list(actor,{...initialRiskFilter,...patch});
+    const first=verifyRiskRegisterPage(await list(),initialRiskFilter),page2=await list({page:2});
+    expect(first.counts).toEqual({all:54,current:53,high:52,overdue:51,dueSoon:1,retired:1});
+    expect(first.total).toBe(53);expect(first.rows).toHaveLength(50);expect(page2.rows).toHaveLength(3);
+    expect([...first.rows,...page2.rows].map(r=>r.id)).toEqual([otherRisk.id,...ids,due.id]);
+    expect(JSON.stringify(first)).not.toMatch(/Private hazard|Private controls|Private rationale|recordedByName/);
+    expect((await list({view:"OVERDUE"})).total).toBe(51);
+    expect((await list({view:"DUE_SOON"})).rows.map(r=>r.id)).toEqual([due.id]);
+    expect((await list({view:"RETIRED"})).rows.map(r=>r.id)).toEqual([retired.id]);
+    expect((await list({view:"ALL",owner:"MINE"})).total).toBe(53);
+    expect((await list({search:"% synthetic",view:"HIGH"})).total).toBe(51);
+    expect((await list({search:"Private hazard"})).total).toBe(0);
+    const readOnly={...context,grants:context.grants.filter(g=>g.permission.endsWith(".read"))};
+    expect((await list({},readOnly)).canManage).toBe(false);
+    expect(await service.options(readOnly)).toEqual({canManage:false,owners:[]});
+    expect((await service.options(context)).owners.map(o=>o.id)).toContain(other.id);
+    const foreignContext={...context,organizationId:foreign.organizationId,userId:foreign.ownerId};
+    expect((await list({},foreignContext)).total).toBe(0);
+    expect(await service.detail(foreignContext,ids[0])).toBeNull();
+    expect(()=>service.export(readOnly,{view:"ALL",owner:"ALL",search:""},"Review")).toThrow("Access denied");
+    expect(()=>service.list({...context,grants:context.grants.map(g=>({...g,scopeType:"SITE",scopeId:randomUUID()}))})).toThrow("Access denied");
+    const reason="Synthetic risk register review",filters={view:"OVERDUE" as const,owner:"MINE" as const,search:"% synthetic"};
+    const result=await service.export(context,filters,reason);
+    expect(result.rowCount).toBe(51);expect(result.csv.trimEnd().split("\r\n")).toHaveLength(52);
+    for(const id of ids)expect(result.csv).toContain(id);
+    expect(result.csv).not.toMatch(/Private hazard|Private controls|Private rationale|OTHER|RETIRED/);
+    expect(result.sha256).toBe(createHash("sha256").update(result.csv).digest("hex"));
+    const receipts=await db.auditEvent.findMany({where:{organizationId,action:"RISK_REGISTER_EXPORTED"}});
+    expect(receipts).toMatchObject([{actorUserId:ownerId,reason,newHash:result.sha256,metadata:{view:filters.view,owner:filters.owner,
+      rowCount:51,asOf:today,searchSha256:createHash("sha256").update(filters.search).digest("hex"),sha256:result.sha256}}]);
+    await service.revise(context,{...base,riskId:ids[0],expectedRevision:1,disposition:"MONITORING",ownerUserId:other.id,reviewDueAt:"2099-01-01"});
+    expect((await list({view:"OVERDUE"})).total).toBe(50);
+    expect((await list({view:"CURRENT",owner:"MINE"})).total).toBe(51);
+    expect(await service.detail(context,ids[0])).toMatchObject({assessment:{revision:2,ownerUserId:other.id},history:[{revision:2},{revision:1}]});
+  },60000);
+
   it("shares one quality event and one CAPA across risk, audit and review, preserves assessment history and gates completion on signed closure",async()=>{
     const tenant=await createTenant(),foreign=await createTenant(),{organizationId,ownerId}=tenant;
     const scope={scopeType:"ORGANIZATION",scopeId:null} as const;
@@ -831,6 +886,7 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     await expect(risks.revise(context,accept)).resolves.toMatchObject({revision:2});
     await expect(risks.revise(context,accept)).rejects.toThrow("changed");
     await expect(risks.detail(context,risk.id)).resolves.toMatchObject({assessment:{revision:2,disposition:"ACCEPTED"},history:[{revision:2},{revision:1}],qualityFollowUp:{signedClosed:true,totalActions:1}});
+    expect((await risks.list(context)).rows).toMatchObject([{id:risk.id,assessment:{revision:2,disposition:"ACCEPTED"},qualityFollowUp:{eventId,signedClosed:true,totalActions:1}}]);
   },60000);
 
   it("loads one exact quality workspace, saves combined lifecycle changes and rejects stale lifecycle and CAPA revisions", async () => {

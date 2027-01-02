@@ -86,12 +86,16 @@ describe("versioned risk register",()=>{
     expect(canRecordRiskAssessment("RETIRED","OPEN",null)).toBe(false);
   });
   it("uses session-derived organization and actor and enforces permissions and revision bounds", async()=>{
-    const store:RiskRegisterStore={list:vi.fn(async()=>({risks:[],owners:[],canManage:false})),detail:vi.fn(async()=>null),
+    const store:RiskRegisterStore={list:vi.fn(async()=>({rows:[],counts:{all:0,current:0,high:0,overdue:0,dueSoon:0,retired:0},total:0,page:1,pageSize:50 as const,filters:{view:"CURRENT" as const,owner:"ALL" as const,search:""},asOf:"2027-01-01",observedAt:"2027-01-01T00:00:00Z",canManage:false,ownerUserId:null})),options:vi.fn(async()=>({owners:[],canManage:false})),export:vi.fn(async()=>({csv:"",sha256:"digest",rowCount:0})),detail:vi.fn(async()=>null),
       create:vi.fn(async()=>({id:"risk",revision:1})),revise:vi.fn(async()=>({id:"risk",revision:2}))};
     const service=new RiskRegisterService(store),reader=context("quality_event.read");
     const create={...assessment,riskNumber:" R-1 ",title:" Test ",process:" Lab ",description:"Risk"};
     expect(()=>service.create(reader,create)).toThrow("Access denied");
-    await service.list(reader);expect(store.list).toHaveBeenCalledWith(org,false);
+    await service.list(reader);expect(store.list).toHaveBeenCalledWith(org,actor,false,{view:"CURRENT",owner:"ALL",search:"",page:1});
+    await service.options(reader);expect(store.options).toHaveBeenCalledWith(org,false);
+    expect(()=>service.export(reader,{view:"ALL",owner:"ALL",search:""},"Review")).toThrow("Access denied");
+    const manager={...quality,grants:[...quality.grants,...reader.grants]};
+    await service.export(manager,{view:"ALL",owner:"MINE",search:""}," Review ");expect(store.export).toHaveBeenCalledWith(org,actor,{view:"ALL",owner:"MINE",search:""},"Review");
     await service.create(quality,create);
     expect(store.create).toHaveBeenCalledWith(org,actor,expect.objectContaining({riskNumber:"R-1",title:"Test",controls:"Current controls"}));
     expect(()=>service.revise(quality,{...assessment,riskId:"risk",expectedRevision:0})).toThrow("revision");
