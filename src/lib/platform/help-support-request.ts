@@ -1,8 +1,11 @@
+import {createHash} from "node:crypto";
+import {financialCsv} from "../billing/financial-download";
+import {utcDateFilter} from "../billing/utc-date-filter";
 import { Prisma } from "@prisma/client";
 import type { AuthorizationContext } from "@/lib/security/authorization";
 import { db } from "@/lib/db";
 import { readClientSettlementDetail, type ClientSettlementDetail } from "../billing/client-financial-document";
-import { billingRequestMatchCount,billingRequestMaximumPage,billingRequestPageSize,type BillingRequestCounts,type BillingRequestFilter } from "../billing/client-support-requests";
+import { billingRequestMatchCount,billingRequestMaximumPage,billingRequestPageSize,billingRequestExportLimit,type BillingRequestCounts,type BillingRequestFilter,type BillingRequestScopeFilter } from "../billing/client-support-requests";
 
 export const HELP_SUPPORT_CATEGORIES = ["GENERAL","ACCESS","DOCUMENTS","TRAINING","QUALITY","LABORATORY","REPORTING","TECHNICAL","BILLING"] as const;
 export type HelpSupportCategory = (typeof HELP_SUPPORT_CATEGORIES)[number];
@@ -56,7 +59,29 @@ export async function listOwnBillingSupportWorklist(context:HelpHistoryActor,bil
   if(!Number.isInteger(filter.page)||filter.page<1||filter.page>billingRequestMaximumPage)throw new HelpSupportRequestValidationError("Invalid request page");
   const {data,counts,invoice,transaction}=await readOwnHelpSupportRequests(context,undefined,billing,undefined,filter);
   if(!counts)throw Error("Billing request counts unavailable");
-  return {items:data,counts,matched:billingRequestMatchCount(counts,filter.status),page:filter.page,pageSize:billingRequestPageSize,invoice,transaction,filters:{status:filter.status,search:filter.search}};
+  return {items:data,counts,matched:billingRequestMatchCount(counts,filter.status),page:filter.page,pageSize:billingRequestPageSize,invoice,transaction,filters:{status:filter.status,search:filter.search,...(filter.start?{start:filter.start}:{}),...(filter.end?{end:filter.end}:{})}};
+}
+
+export class BillingSupportExportLimit extends Error {}
+/** Metadata only: no original descriptions, published response text, staff
+ * notes, diagnostic details, or payment data. */
+export function billingSupportRequestCsv(rows:HelpSupportRequestHistoryRecord[]){
+  return financialCsv([["Request ID","Subject","Priority","Status","Submitted (UTC)","Acknowledged (UTC)","Closed (UTC)","Published response available","Invoice number","Invoice ID","Transaction kind","Transaction ID"],
+    ...rows.map(row=>[row.id,row.subject,row.priority,row.status,row.submittedAt,row.acknowledgedAt,row.closedAt,row.customerResolution===null?"No":"Yes",
+      row.billingInvoice?.number,row.billingInvoice?.id,row.billingTransaction?.kind,row.billingTransaction?.id])]);
+}
+export async function exportOwnBillingSupportWorklist(context:HelpHistoryActor,billing:HelpHistoryBillingScope,filters:BillingRequestScopeFilter,reason:string){
+  const {data,counts,invoice,transaction}=await readOwnHelpSupportRequests(context,undefined,billing,undefined,{...filters,page:1},false,true);
+  if(!counts||data.length!==billingRequestMatchCount(counts,filters.status))throw Error("Billing request export count mismatch");
+  const csv=billingSupportRequestCsv(data),sha256=createHash("sha256").update(csv).digest("hex");
+  const [{observedAt}]=await billing.tx.$queryRaw<{observedAt:Date}[]>`SELECT CURRENT_TIMESTAMP AS "observedAt"`;
+  await billing.tx.auditEvent.create({data:{organizationId:context.organizationId,actorUserId:context.userId,
+    action:"BILLING_REQUEST_REGISTER_EXPORTED",entityType:"Organization",entityId:context.organizationId,reason,newHash:sha256,
+    metadata:{status:filters.status,start:filters.start??null,end:filters.end??null,
+      searchSha256:filters.search?createHash("sha256").update(filters.search).digest("hex"):null,
+      invoiceId:invoice?.id??null,transactionKind:transaction?.kind??null,transactionId:transaction?.id??null,
+      invoiceReferencesVisible:Boolean(billing.customerAccountId),rowCount:data.length,observedAt:observedAt.toISOString(),sha256}}});
+  return {csv,sha256,rowCount:data.length};
 }
 
 /** Exact requester-only detail, using the same financial scope and published
@@ -70,7 +95,7 @@ export async function readOwnBillingSupportDetail(context:HelpHistoryActor,billi
 }
 
 async function readOwnHelpSupportRequests(
-  context:HelpHistoryActor,requestId?:string,billing?:HelpHistoryBillingScope,before?:string,worklist?:BillingRequestFilter,detail=false,
+  context:HelpHistoryActor,requestId?:string,billing?:HelpHistoryBillingScope,before?:string,worklist?:BillingRequestFilter,detail=false,exporting=false,
 ):Promise<{data:(HelpSupportRequestHistoryRecord & {description?:string})[];nextBefore:string|null;counts?:BillingRequestCounts;invoice:HelpSupportBillingInvoice|null;transaction:BillingTransactionReference|null}>{
   if(detail&&(!requestId||!billing||worklist||before))throw new HelpSupportRequestValidationError("Invalid exact billing request");
   const client = billing?.tx ?? db;
@@ -101,6 +126,7 @@ async function readOwnHelpSupportRequests(
     ${billing?.invoiceId?Prisma.sql`AND request."billingInvoiceId" = ${billing.invoiceId}::uuid`:Prisma.empty}
     ${transaction?.kind==="receipt"?Prisma.sql`AND request."billingPaymentId" = ${transaction.id}::uuid`
       :transaction?.kind==="credit"?Prisma.sql`AND request."billingCreditId" = ${transaction.id}::uuid`:Prisma.empty}
+    ${worklist?utcDateFilter(Prisma.sql`request."submittedAt"`,worklist):Prisma.empty}
     ${search?Prisma.sql`AND (strpos(lower(request.subject),lower(${search}))>0 ${requestReferenceSearch?Prisma.sql`OR strpos(lower(request.id::text),lower(${search}))=1`:Prisma.empty}
       ${invoiceAccess?Prisma.sql`OR EXISTS(SELECT 1 FROM "CommercialInvoice" i WHERE i.id=request."billingInvoiceId"
         AND i."customerAccountId"=${invoiceAccess}::uuid AND i."issuedAt" IS NOT NULL AND i.status IN ('ISSUED','VOIDED')
@@ -116,6 +142,8 @@ async function readOwnHelpSupportRequests(
         count(*) FILTER(WHERE request.status='CLOSED')::int AS closed,count(*)::int AS total
       FROM "HelpSupportRequest" request WHERE ${baseScope}`);
   }
+  if(exporting&&(!worklist||!counts||billingRequestMatchCount(counts,worklist.status)>billingRequestExportLimit))
+    throw new BillingSupportExportLimit("More than 10,000 requests match. Narrow the filters before exporting.");
   // Resolve the cursor only inside the same requester and invoice scope.
   if (before) {
     const [anchor] = await client.$queryRaw<{ id: string }[]>(Prisma.sql`
@@ -127,8 +155,8 @@ async function readOwnHelpSupportRequests(
     billingInvoice?: HelpSupportBillingInvoice | null; billingTransaction?: BillingTransactionReference | null; description?: string;
   })[]>(Prisma.sql`
     SELECT "id","subject","category","priority","status"::text AS "status","submittedAt","acknowledgedAt","closedAt",
-      (SELECT resolution."message" FROM "BillingSupportResolution" resolution
-       WHERE resolution."requestId" = request."id") AS "customerResolution"
+      ${exporting?Prisma.sql`CASE WHEN EXISTS(SELECT 1 FROM "BillingSupportResolution" resolution WHERE resolution."requestId"=request.id) THEN 'AVAILABLE' ELSE NULL END`:
+        Prisma.sql`(SELECT resolution."message" FROM "BillingSupportResolution" resolution WHERE resolution."requestId"=request.id)`} AS "customerResolution"
     ${detail?Prisma.sql`, request."description"`:Prisma.empty}
     ${invoiceAccess ? Prisma.sql`,
       (SELECT jsonb_build_object('id', invoice."id", 'number', invoice."invoiceNumber"::text)
@@ -152,7 +180,7 @@ async function readOwnHelpSupportRequests(
           (request."submittedAt" = anchor."submittedAt" AND request."id" > anchor."id"))
     )` : Prisma.empty}
     ORDER BY "submittedAt" DESC, "id"
-    ${detail?Prisma.sql`LIMIT 1`:worklist?Prisma.sql`LIMIT ${billingRequestPageSize} OFFSET ${(worklist.page-1)*billingRequestPageSize}`:Prisma.sql`LIMIT 101`}
+    ${detail?Prisma.sql`LIMIT 1`:exporting?Prisma.sql`LIMIT ${billingRequestExportLimit+1}`:worklist?Prisma.sql`LIMIT ${billingRequestPageSize} OFFSET ${(worklist.page-1)*billingRequestPageSize}`:Prisma.sql`LIMIT 101`}
   `);
   const page = worklist?results:results.slice(0,100);
   return {

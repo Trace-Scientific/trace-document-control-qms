@@ -53,12 +53,12 @@ const positiveText=(value:unknown):value is string=>typeof value==="string"&&val
 const nullableTimestamp=(value:unknown)=>value===null||timestamp(value);
 
 export function verifyBillingRequestObservation(data:unknown,filter:BillingRequestFilter,canRead:boolean,invoiceId?:string,transaction?:BillingTransactionReference):void {
-  const v=data as {filters:{status:string;search:string};page:number;pageSize:number;matched:number;counts:BillingRequestCounts;
+  const v=data as {filters:{status:string;search:string;start?:string;end?:string};page:number;pageSize:number;matched:number;counts:BillingRequestCounts;
     invoice:{id:string;number:string}|null;transaction:BillingTransactionReference|null;
     items:{id:string;subject:string;category:string;priority:string;status:string;submittedAt:string;acknowledgedAt:string|null;closedAt:string|null;
       customerResolution:string|null;billingInvoice?:{id:string;number:string};billingTransaction?:BillingTransactionReference}[]}|null;
   const fail=()=>{throw Error("Billing request response does not match the applied request.");};
-  if(!v||v.filters?.status!==filter.status||v.filters?.search!==filter.search||v.page!==filter.page||
+  if(!v||v.filters?.status!==filter.status||v.filters?.search!==filter.search||v.filters?.start!==filter.start||v.filters?.end!==filter.end||v.page!==filter.page||
     v.pageSize!==billingRequestPageSize||!safeCount(v.matched)||!v.counts||
     ![v.counts.open,v.counts.acknowledged,v.counts.closed,v.counts.total].every(safeCount)||
     v.counts.open+v.counts.acknowledged+v.counts.closed!==v.counts.total||
@@ -70,7 +70,7 @@ export function verifyBillingRequestObservation(data:unknown,filter:BillingReque
     new Set(v.items.map(item=>item?.id)).size!==v.items.length||v.items.some(item=>!item||!positiveText(item.id)||!positiveText(item.subject)||
       item.category!=="BILLING"||!["LOW","NORMAL","HIGH"].includes(item.priority)||!["OPEN","ACKNOWLEDGED","CLOSED"].includes(item.status)||
       (filter.status==="ACTIVE"?item.status==="CLOSED":filter.status!=="ALL"&&item.status!==filter.status)||
-      !timestamp(item.submittedAt)||!nullableTimestamp(item.acknowledgedAt)||!nullableTimestamp(item.closedAt)||
+      !timestamp(item.submittedAt)||(filter.start&&new Date(item.submittedAt).toISOString().slice(0,10)<filter.start)||(filter.end&&new Date(item.submittedAt).toISOString().slice(0,10)>filter.end)||!nullableTimestamp(item.acknowledgedAt)||!nullableTimestamp(item.closedAt)||
       (item.customerResolution!==null&&typeof item.customerResolution!=="string")||
       (!canRead&&(item.billingInvoice!==undefined||item.billingTransaction!==undefined))||
       (item.billingInvoice!==undefined&&(!positiveText(item.billingInvoice?.id)||!positiveText(item.billingInvoice?.number)))||

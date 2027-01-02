@@ -62,6 +62,13 @@ describe("exact billing-request observations",()=>{
   ])("rejects stale, inconsistent or wrong transaction response %j",override=>{
     expect(()=>verifyBillingRequestObservation({...requestResponse,...override},requestFilter,true,invoice.id,receipt)).toThrow("does not match");
   });
+  it("requires the applied UTC date echo and in-range submission",()=>{
+    const filter={...requestFilter,start:"2026-02-01",end:"2026-02-01"};
+    const response={...requestResponse,filters:{...requestResponse.filters,start:filter.start,end:filter.end}};
+    expect(()=>verifyBillingRequestObservation(response,filter,true,invoice.id,receipt)).not.toThrow();
+    expect(()=>verifyBillingRequestObservation(requestResponse,filter,true,invoice.id,receipt)).toThrow("does not match");
+    expect(()=>verifyBillingRequestObservation({...response,items:[{...requestRow,submittedAt:"2026-02-02T00:00:00Z"}]},filter,true,invoice.id,receipt)).toThrow("does not match");
+  });
   it("rejects a financial reference without billing read and accepts redacted request history",()=>{
     const {billingInvoice:ignoreInvoice,billingTransaction:ignoreTransaction,...redacted}=requestRow;
     expect(ignoreInvoice).toEqual(invoice);expect(ignoreTransaction).toEqual(receipt);

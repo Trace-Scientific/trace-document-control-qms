@@ -55,7 +55,7 @@ import { GET as platformLifecycle } from "@/app/api/platform/subscriptions/lifec
 import { GET as platformReconciliation } from "@/app/api/platform/customers/[customerAccountId]/billing-reconciliation/route";
 import { GET as platformStatement } from "@/app/api/platform/customers/[customerAccountId]/billing-statement/route";
 import { GET as statementPreview } from "@/app/api/billing/statement/route";
-import { GET as readClientBillingRequests } from "@/app/api/billing/requests/route";
+import { GET as readClientBillingRequests, POST as exportClientBillingRequests } from "@/app/api/billing/requests/route";
 import { GET as listHelpRequests, POST as submitHelpRequest } from "@/app/api/help/support-requests/route";
 import { GET as readBillingWorklist, POST as recordBillingFollowUp } from "@/app/api/platform/support/billing-worklist/route";
 import { GET as readHelpIntake, POST as actOnHelpIntake } from "@/app/api/platform/support/intake/route";
@@ -888,6 +888,21 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(stalePage.items).toMatchObject([{id:stale}]);expect(stalePage.items[0]).not.toHaveProperty("billingInvoice");
     expect((await data<Worklist>(await read("?search="+encodeURIComponent(invoiceNumber),foreign.customerAccountId),200)).matched).toBe(0);
     expect(await db.auditEvent.count({where:{organizationId:actor.organizationId}})).toBe(auditBefore);
+    const exportRequests=(body:object,who:string=first.customerAccountId)=>exportClientBillingRequests(req(path,who,{reason,...body}));
+    const dated={invoiceId:invoice.id,start:"2026-12-01",end:"2026-12-01"};
+    expect((await data<Worklist>(await read(exactBase+"&start=2026-12-01&end=2026-12-01"),200)).matched).toBe(51);
+    expect((await data<Worklist>(await read(exactBase+"&start=2026-12-02"),200)).matched).toBe(0);
+    const exported=await exportRequests(dated);
+    expect(exported.status).toBe(200);expect(exported.headers.get("x-row-count")).toBe("51");
+    const csv=await exported.text(),sha256=createHash("sha256").update(csv).digest("hex");
+    expect(exported.headers.get("x-content-sha256")).toBe(sha256);
+    expect(csv.trimEnd().split("\r\n")).toHaveLength(52);
+    for(const id of ids)expect(csv).toContain(id);
+    for(const excluded of [general.id,peerRequest.id,closed.id,message,"Private request description"])expect(csv).not.toContain(excluded);
+    expect(await db.auditEvent.findMany({where:{organizationId:actor.organizationId,action:"BILLING_REQUEST_REGISTER_EXPORTED"}})).toMatchObject([{actorUserId:actor.userId,reason,newHash:sha256,metadata:{rowCount:51,start:dated.start,end:dated.end,invoiceId:invoice.id,invoiceReferencesVisible:true,sha256}}]);
+    expect((await exportRequests(dated,foreign.customerAccountId)).status).toBe(404);
+    const whole=await exportRequests({status:"CLOSED"});expect(whole.status).toBe(200);
+    const wholeCsv=await whole.text();expect(wholeCsv).toContain(closed.id);expect(wholeCsv).not.toContain(message);expect(wholeCsv).not.toContain("Private separate request description");
     // Settings-only staff may track their own requests, but never gain invoice read.
     const contacts=await db.permission.upsert({where:{key:"billing.contacts.manage"},create:{key:"billing.contacts.manage"},update:{}});
     await db.rolePermission.deleteMany({where:{roleId:role.id}});
@@ -900,9 +915,13 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect((await read("?requestId="+ids[0]+"&invoiceId="+invoice.id)).status).toBe(403);
 
     expect((await read(exactBase)).status).toBe(403);
+    expect((await exportRequests(dated)).status).toBe(403);
+    const redactedExport=await exportRequests({});
+    expect(redactedExport.status).toBe(200);expect(redactedExport.headers.get("x-row-count")).toBe("53");
+    const redactedCsv=await redactedExport.text();expect(redactedCsv).not.toContain(invoice.id);expect(redactedCsv).not.toContain(peerRequest.id);expect(redactedCsv).not.toContain(message);
     expect((await data<Worklist>(await read("?search="+encodeURIComponent(invoiceNumber)),200)).matched).toBe(0);
     await db.$executeRaw`UPDATE "UserRole" SET "scopeType"='SITE',"scopeId"=${randomUUID()}::uuid WHERE "organizationId"=${actor.organizationId}::uuid AND "userId"=${actor.userId}::uuid`;
-    expect((await read()).status).toBe(403);
+    expect((await read()).status).toBe(403);expect((await exportRequests({})).status).toBe(403);
     // The existing Help Center still allows requesters to see their own response
     // after financial access is revoked; no invoice metadata is returned there.
     const help=await data(await listHelpRequests(req("/api/help/support-requests?id="+closed.id,first.customerAccountId)),200);

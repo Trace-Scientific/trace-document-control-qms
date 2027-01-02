@@ -1899,3 +1899,30 @@ autopay, production QuickBooks sync, real notification or migration is added.
   passed; TypeScript and changed-file ESLint passed. The expanded summary and
   exact-action migrated PostgreSQL assertions require the isolated CI database.
   Implementation coverage remains 19/20 (95%).
+
+### Batch 87 — Dated requester billing history and audited metadata CSV
+
+- My billing requests, invoice-scoped and transaction-scoped history share
+  inclusive UTC submission-date filters, exact status and search counts,
+  stable pagination, and a complete matching metadata download. Pending
+  edits and the current page do not change the applied export scope.
+- The existing requester-only support query and verified financial scope
+  are reused. The export rechecks current grants in the authenticated
+  transaction, refuses over 10,000 matching rows, and fails closed for
+  unavailable invoice/transaction scope. Settings-only users can export
+  their own request metadata with no financial reference projection.
+- Same-origin POST requires a reason; the export contains subject, priority,
+  lifecycle timestamps, response availability and authorized references,
+  not descriptions, response text, internal notes or diagnostics. CSV formula
+  escaping, private no-store, SHA-256 headers and a transactional audit receipt
+  bind the fresh result. The browser verifies the digest before download.
+- No parallel help system, schema change, live payment, autopay, production
+  QuickBooks synchronization, real delivery, publication, merge or deployment.
+  Authenticated browser acceptance and the final comprehensive release audit
+  remain deferred.
+- Local Batch 87 regression: 2,843 passed / 212 guarded skips
+  (469 passing / 17 skipped files), including 81 focused tests; TypeScript
+  and changed-file ESLint passed. The expanded guarded PostgreSQL scenario
+  covers 51 matching requests across three pages, dates, exact invoice
+  scope, requester and role isolation, redaction, audit count and digest.
+  It requires migrated CI; local isolated PostgreSQL was unavailable.

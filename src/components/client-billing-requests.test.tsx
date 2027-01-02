@@ -40,6 +40,7 @@ describe("billing request navigation",()=>{
     const general=renderToStaticMarkup(<ClientBillingRequestsPanel canReadInvoices={false}/>);
     expect(general).toContain("New billing request");expect(general).toContain("/help?context=billing&amp;tab=support");
     expect(general).not.toContain("Subject, request reference or invoice");
+    expect(general).toContain("Submitted from (UTC)");expect(general).toContain("Submitted through (UTC)");expect(general).toContain("Apply search and dates");
     const scoped=renderToStaticMarkup(<ClientBillingRequestsPanel invoiceId="invoice" canReadInvoices/>);
     expect(scoped).not.toContain("New billing request");expect(scoped).toContain("Requests for this invoice");
   });
