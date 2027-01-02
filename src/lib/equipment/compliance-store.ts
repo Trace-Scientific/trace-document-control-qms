@@ -1,26 +1,35 @@
 import { Prisma } from "@prisma/client";
+import { linkedQualityClosure, qualitySourceFollowUpJson } from "../quality/source-follow-up-store";
+import { PrismaQualityEventSystemIntakeStore } from "../quality/system-intake-store";
+import type { QualitySourceFollowUp } from "../quality/source-follow-up";
 import { db } from "../db";
 import { equipmentHoldReadiness,EquipmentComplianceValidationError,type EquipmentComplianceStore,type EquipmentHoldRecord,type EquipmentImpactHistoryEntry,type EquipmentImpactRecord } from "./compliance";
 
 export class PrismaEquipmentComplianceStore implements EquipmentComplianceStore{
-  async listHolds(organizationId: string, equipmentId: string) {
+  async listHolds(organizationId: string, equipmentId: string, includeQuality = false) {
     const rows = await db.$queryRaw<Array<EquipmentHoldRecord & {
-      nextCalibrationDueAt: Date | null; nextMaintenanceDueAt: Date | null;
+      nextCalibrationDueAt: Date | null; nextMaintenanceDueAt: Date | null; qualityFollowUp: QualitySourceFollowUp|null; qualityClosurePending:boolean;
     }>>(Prisma.sql`
-      SELECT h.*, e."nextCalibrationDueAt", e."nextMaintenanceDueAt"
+      SELECT h.*, e."nextCalibrationDueAt", e."nextMaintenanceDueAt",
+        ${qualitySourceFollowUpJson("EQUIPMENT_HOLD",Prisma.sql`h`,includeQuality)} AS "qualityFollowUp",
+        EXISTS(SELECT 1 FROM "QualityEventSystemTrigger" t JOIN "QualityEvent" qe ON qe."organizationId"=t."organizationId" AND qe.id=t."eventId"
+          WHERE t."organizationId"=h."organizationId" AND t."sourceSystem"='EQUIPMENT_HOLD' AND t."sourceKey"=h.id::text
+          AND NOT(qe.status='CLOSED' AND EXISTS(SELECT 1 FROM "QualityEventClosure" c WHERE c."organizationId"=qe."organizationId" AND c."eventId"=qe.id))) AS "qualityClosurePending"
       FROM "EquipmentComplianceHold" h
       JOIN "Equipment" e ON e."organizationId" = h."organizationId" AND e."id" = h."equipmentId"
       WHERE h."organizationId" = ${organizationId}::uuid AND h."equipmentId" = ${equipmentId}::uuid
       ORDER BY h."detectedAt" DESC, h."id" DESC
     `);
-    return rows.map(({ nextCalibrationDueAt, nextMaintenanceDueAt, ...hold }) =>
-      equipmentHoldReadiness(hold, { nextCalibrationDueAt, nextMaintenanceDueAt }));
+    return rows.map(({ nextCalibrationDueAt, nextMaintenanceDueAt, qualityClosurePending, ...hold }) => {
+      const readiness=equipmentHoldReadiness(hold,{nextCalibrationDueAt,nextMaintenanceDueAt});
+      return {...readiness,qualityClosurePending,canClear:readiness.canClear&&!qualityClosurePending};
+    });
   }
   listImpactHistory(organizationId: string, equipmentId: string, includeQualityEvent: boolean) {
     return db.$queryRaw<EquipmentImpactHistoryEntry[]>(Prisma.sql`
       SELECT a."id", a."holdId", a."disposition", a."scopeSummary", a."rationale", a."assessedAt",
              TRIM(CONCAT(u."firstName", ' ', u."lastName")) AS "assessorName",
-             q."eventNumber" AS "qualityEventNumber"
+             q."eventNumber" AS "qualityEventNumber", q.id AS "qualityEventId"
       FROM "EquipmentImpactAssessment" a
       JOIN "User" u ON u."organizationId" = a."organizationId" AND u."id" = a."assessedByUserId"
       LEFT JOIN "QualityEvent" q ON ${includeQualityEvent} AND q."organizationId" = a."organizationId"
@@ -57,6 +66,8 @@ export class PrismaEquipmentComplianceStore implements EquipmentComplianceStore{
     return db.$transaction(async tx=>{
       const hold=(await tx.$queryRaw<EquipmentHoldRecord[]>(Prisma.sql`SELECT * FROM "EquipmentComplianceHold" WHERE "organizationId"=${input.organizationId}::uuid AND "equipmentId"=${input.equipmentId}::uuid AND "id"=${input.holdId}::uuid FOR UPDATE`))[0];
       if(!hold)throw new EquipmentComplianceValidationError("Compliance hold not found");if(hold.clearedAt)throw new EquipmentComplianceValidationError("Compliance hold is already cleared");
+      if(await linkedQualityClosure(tx,input.organizationId,"EQUIPMENT_HOLD",input.holdId,true)==="AWAITING_CLOSURE")
+        throw new EquipmentComplianceValidationError("Resolve the linked quality follow-up before clearing this hold");
       const equipment=(await tx.$queryRaw<Array<{nextCalibrationDueAt:Date|null;nextMaintenanceDueAt:Date|null}>>(Prisma.sql`SELECT "nextCalibrationDueAt","nextMaintenanceDueAt" FROM "Equipment" WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.equipmentId}::uuid`))[0];
       if (!equipmentHoldReadiness(hold, equipment).canClear) {
         throw new EquipmentComplianceValidationError("Current compliance evidence does not support clearing this hold");
@@ -69,8 +80,20 @@ export class PrismaEquipmentComplianceStore implements EquipmentComplianceStore{
   async createImpact(input:Parameters<EquipmentComplianceStore["createImpact"]>[0]){
     return db.$transaction(async tx=>{
       const equipment=await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`SELECT id FROM "Equipment" WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.equipmentId}::uuid`);if(!equipment[0])throw new EquipmentComplianceValidationError("Equipment not found");
-      if(input.holdId){const hold=await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`SELECT id FROM "EquipmentComplianceHold" WHERE "organizationId"=${input.organizationId}::uuid AND "equipmentId"=${input.equipmentId}::uuid AND id=${input.holdId}::uuid`);if(!hold[0])throw new EquipmentComplianceValidationError("Compliance hold not found");}
-      const record=(await tx.$queryRaw<EquipmentImpactRecord[]>(Prisma.sql`INSERT INTO "EquipmentImpactAssessment" ("organizationId","equipmentId","holdId","disposition","scopeSummary","rationale","qualityEventId","assessedByUserId") VALUES (${input.organizationId}::uuid,${input.equipmentId}::uuid,${input.holdId}::uuid,${input.disposition}::"EquipmentImpactDisposition",${input.scopeSummary},${input.rationale},${input.qualityEventId}::uuid,${input.actorUserId}::uuid) RETURNING *`))[0];if(!record)throw new EquipmentComplianceValidationError("Impact assessment could not be recorded");
+      if(input.holdId){const hold=await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`SELECT id FROM "EquipmentComplianceHold" WHERE "organizationId"=${input.organizationId}::uuid AND "equipmentId"=${input.equipmentId}::uuid AND id=${input.holdId}::uuid FOR UPDATE`);if(!hold[0])throw new EquipmentComplianceValidationError("Compliance hold not found");}
+      let qualityEventId=input.qualityEventId;
+      if(input.intake){
+        // Reuse an explicitly linked OPEN event for this hold. A later impact
+        // finding after signed closure must have its own investigation.
+        const [linked]=input.holdId?await tx.$queryRaw<{id:string;status:string}[]>`
+          SELECT e.id,e.status FROM "QualityEventSystemTrigger" t JOIN "QualityEvent" e ON e."organizationId"=t."organizationId" AND e.id=t."eventId"
+          WHERE t."organizationId"=${input.organizationId}::uuid AND t."sourceSystem"='EQUIPMENT_HOLD' AND t."sourceKey"=${input.holdId.toLowerCase()}
+          FOR UPDATE OF e
+        `:[];
+        qualityEventId=linked&&linked.status!=="CLOSED"?linked.id:
+          (await new PrismaQualityEventSystemIntakeStore().ingestInTransaction(tx,input.intake)).event.id;
+      }
+      const record=(await tx.$queryRaw<EquipmentImpactRecord[]>(Prisma.sql`INSERT INTO "EquipmentImpactAssessment" ("organizationId","equipmentId","holdId","disposition","scopeSummary","rationale","qualityEventId","assessedByUserId") VALUES (${input.organizationId}::uuid,${input.equipmentId}::uuid,${input.holdId}::uuid,${input.disposition}::"EquipmentImpactDisposition",${input.scopeSummary},${input.rationale},${qualityEventId}::uuid,${input.actorUserId}::uuid) RETURNING *`))[0];if(!record)throw new EquipmentComplianceValidationError("Impact assessment could not be recorded");
       await tx.auditEvent.create({data:{organizationId:input.organizationId,actorUserId:input.actorUserId,action:"EQUIPMENT_IMPACT_ASSESSED",entityType:"Equipment",entityId:input.equipmentId,metadata:{assessmentId:record.id,holdId:record.holdId,disposition:record.disposition,qualityEventId:record.qualityEventId}}});return record;
     });
   }

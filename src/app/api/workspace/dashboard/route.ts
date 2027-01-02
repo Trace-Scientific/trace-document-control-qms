@@ -59,12 +59,15 @@ export async function GET(request: NextRequest) {
       organizationId,
       permission: "document.make_effective",
     }).allowed;
+    const canDistributeDocuments = evaluateAuthorization(context, { organizationId, permission: "document.distribute" }).allowed;
     const capabilities = {
       canManageReviews,
       canCompletePeriodicReviews,
       canManageNotifications,
       canManageAccess,
       canReadDocuments,
+      canExportDocumentRegister: canReadDocuments && evaluateAuthorization(context,{organizationId,permission:"report.export"}).allowed,
+      canDistributeDocuments,
       canCreateDocuments,
       canSubmitDocuments,
       canReviewDocuments,

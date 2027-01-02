@@ -100,6 +100,20 @@ describe("document command boundary", () => {
     });
   });
 
+  it("permits initial folder selection only with both create and organization read grants",async()=>{
+    const f=store(null),svc=new DocumentCommandService(f.implementation);
+    const folderId="abcdef01-1234-4123-8123-abcdef012345";
+    const input={organizationId:"org-1",documentTypeId:"type-1",documentNumber:"SOP-200",title:"Synthetic draft",
+      versionNumber:1,revisionLabel:"0.1",contentHash:"a".repeat(64),contentText:"Controlled content",changeSummary:"Initial"};
+    await expect(svc.createDraft(activeContext,{...input,folderId})).rejects.toThrow("Access denied");
+    expect(f.drafts).toHaveLength(0);
+    const reader={...activeContext,grants:[...activeContext.grants,{permission:"document.read",scopeType:"ORGANIZATION" as const,scopeId:null}]};
+    await expect(svc.createDraft(reader,{...input,organizationId:"other",folderId})).rejects.toThrow("Access denied");
+    await svc.createDraft(activeContext,input);expect(f.drafts[0]).toMatchObject({folderId:null});
+    await svc.createDraft(reader,{...input,folderId:folderId.toUpperCase()});
+    expect(f.drafts[1]).toMatchObject({folderId,actorUserId:reader.userId,organizationId:reader.organizationId});
+  });
+
   it("rejects blank or oversized controlled content", async () => {
     const service = new DocumentCommandService(store(null).implementation);
     const input = {

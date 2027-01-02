@@ -48,8 +48,8 @@ async function readInvoiceRecoverySource(reader: Pick<Prisma.TransactionClient, 
    AND c."customerAccountId"=i."customerAccountId" AND c."externalCustomerId"=p."externalCustomerId")
  AND EXISTS(SELECT 1 FROM "CommercialAccountingItemMap" m WHERE m."connectionId"=j."connectionId"
    AND m."purpose"='SUBSCRIPTION_SERVICE' AND m."externalItemId"=p."externalItemId")
- AND EXISTS(SELECT 1 FROM "CommercialAccountingTaxCodeMap" t WHERE t."connectionId"=j."connectionId"
-   AND t."externalTaxCodeId"=p."externalTaxCodeId")
+ AND EXISTS(SELECT 1 FROM "CommercialAccountingEffectiveTaxConfiguration" t WHERE t."connectionId"=j."connectionId"
+   AND t."externalTaxCodeId"=p."externalTaxCodeId" AND t."revision"=p."taxConfigurationRevision" AND t."treatment"='NON_TAXABLE_CONFIRMED')
  AND NOT EXISTS(SELECT 1 FROM "CommercialPayment" x WHERE x."invoiceId"=i."id")
  AND NOT EXISTS(SELECT 1 FROM "CommercialInvoiceCredit" x WHERE x."invoiceId"=i."id")) AS "localEligible",
  EXISTS(SELECT 1 FROM "CommercialAccountingInvoiceMap" m WHERE m."invoiceId"=i."id" OR (m."connectionId"=j."connectionId" AND m."externalInvoiceId"=${v.externalInvoiceId})) AS "mappingConflict"

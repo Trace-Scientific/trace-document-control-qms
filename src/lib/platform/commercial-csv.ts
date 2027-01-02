@@ -14,7 +14,9 @@ export function downloadCommercialCsv(filename: string, rows: readonly (readonly
   downloadCommercialCsvFile(filename, new Blob([commercialCsv(rows)], { type: "text/csv;charset=utf-8" }));
 }
 
-export function downloadCommercialCsvFile(filename: string, contents: Blob) {
+export const downloadCommercialCsvFile = downloadCommercialFile;
+
+export function downloadCommercialFile(filename: string, contents: Blob) {
   const url = URL.createObjectURL(contents);
   const anchor = document.createElement("a");
   anchor.href = url;

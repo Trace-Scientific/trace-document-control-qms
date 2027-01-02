@@ -12,6 +12,7 @@ export interface EmployeeCredentialRecord {
   issuedAt: Date | null;
   expiresAt: Date | null;
   fileId: string | null;
+  renewsId: string | null;
   createdByUserId: string;
   createdAt: Date;
 }
@@ -27,6 +28,7 @@ export interface PersonnelCredentialStore {
     issuedAt: Date | null;
     expiresAt: Date | null;
     fileId: string | null;
+    renewsId: string | null;
     actorUserId: string;
   }): Promise<EmployeeCredentialRecord>;
 }
@@ -48,6 +50,7 @@ export class PersonnelCredentialService {
     issuedAt?: Date | null;
     expiresAt?: Date | null;
     fileId?: string | null;
+    renewsId?: string | null;
   }) {
     requireAuthorization(context, { organizationId: input.organizationId, permission: "personnel.manage" });
     const credentialType = input.credentialType.trim();
@@ -69,6 +72,7 @@ export class PersonnelCredentialService {
       issuedAt,
       expiresAt,
       fileId: input.fileId ?? null,
+      renewsId: input.renewsId ?? null,
       actorUserId: context.userId,
     });
   }

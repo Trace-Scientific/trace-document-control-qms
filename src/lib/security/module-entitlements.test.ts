@@ -14,7 +14,7 @@ describe("commercial module permission filtering", () => {
     expect(moduleForPermission("equipment_other.read")).toBeUndefined();
     expect(moduleForPermission("billing.read")).toBeUndefined();
   });
-  it.each(["inventory.read", "inventory.manage"])("maps %s to laboratory operations", permission => {
+  it.each(["inventory.read", "inventory.manage","procurement.read","procurement.manage"])("maps %s to laboratory operations", permission => {
     expect(moduleForPermission(permission)).toBe("laboratory_operations");
   });
   it.each(["qa.read", "qa.approve", "management_review.manage", "audit.manage", "accreditation.manage", "requirement_evidence.read", "requirement_evidence.manage", "quality_event.read", "quality_event.manage"])(

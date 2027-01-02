@@ -20,6 +20,18 @@ describe("customer-visible support request history", () => {
     expect(service).not.toContain("SupportSession");
   });
 
+  it("uses a bounded deterministic cursor instead of hiding older records", () => {
+    expect(service).toContain('ORDER BY "submittedAt" DESC, "id"');
+    expect(service).toContain("LIMIT 101");
+    expect(service).toContain('request."id" > anchor."id"');
+    expect(service).toContain('anchor."submittedByUserId" = request."submittedByUserId"');
+    expect(service).toContain('anchor."billingInvoiceId"');
+    expect(service).toContain("HelpSupportHistoryCursorUnavailable");
+    expect(route).toContain("!input.invoiceId && !input.before");
+    expect(help).toContain("Older requests");
+    expect(help).toContain("Newer requests");
+  });
+
   it("uses no-store caching for support history", () => {
     expect(route).toContain('"Cache-Control": "no-store"');
   });

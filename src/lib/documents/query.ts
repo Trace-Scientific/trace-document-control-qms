@@ -1,3 +1,4 @@
+import { type DocumentLibraryScope,validFolderScope } from "./library-scope";
 import {
   requireAuthorization,
   type AuthorizationContext,
@@ -22,6 +23,8 @@ export interface ListedDocumentVersion {
   effectiveAt: Date | null;
   reviewDueAt: Date | null;
   createdAt: Date;
+  /** Present only on the authorized unbound-draft candidate register. */
+  lockVersion?: number;
 }
 export interface DocumentDetailVersion {
   id: string;
@@ -57,8 +60,11 @@ export interface DocumentQueryStore {
   list(input: {
     organizationId: string;
     query?: string;
-    status?: ListedStatus;
+    status?: DocumentLibraryScope["status"];
     folderId?: string;
+    includeSubfolders?: "true";
+    documentId?: string;
+    attachment?: "unbound";
     limit: number;
     cursor?: { createdAt: Date; id: string };
   }): Promise<ListedDocumentVersion[]>;
@@ -82,8 +88,11 @@ export class DocumentQueryService {
     input: {
       organizationId: string;
       query?: string;
-      status?: ListedStatus;
+      status?: DocumentLibraryScope["status"];
       folderId?: string;
+      includeSubfolders?: "true";
+      documentId?: string;
+      attachment?: "unbound";
       limit?: number;
       cursor?: string;
     },
@@ -92,6 +101,11 @@ export class DocumentQueryService {
       organizationId: input.organizationId,
       permission: "document.read",
     });
+    if(!validFolderScope(input))throw new DocumentCursorError();
+    if(input.attachment==="unbound"){
+      requireAuthorization(context,{organizationId:input.organizationId,permission:"document.create"});
+      if(input.status!=="DRAFT")throw new DocumentCursorError();
+    }
     const limit = Math.min(100, Math.max(1, input.limit ?? 25)),
       cursor = input.cursor ? decodeCursor(input.cursor) : undefined;
     const rows = await this.store.list({
@@ -99,6 +113,9 @@ export class DocumentQueryService {
       query: input.query?.trim() || undefined,
       status: input.status,
       folderId: input.folderId,
+      includeSubfolders: input.includeSubfolders,
+      documentId: input.documentId,
+      attachment: input.attachment,
       limit: limit + 1,
       cursor,
     });
@@ -143,7 +160,7 @@ function decodeCursor(value: string) {
     const createdAt = new Date(parsed.createdAt);
     if (
       Number.isNaN(createdAt.getTime()) ||
-      !/^[0-9a-f-]{36}$/i.test(parsed.id)
+      !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(parsed.id)
     )
       throw new Error();
     return { createdAt, id: parsed.id };

@@ -41,6 +41,14 @@ describe("role-aware Help recommendations", () => {
     expect(helpRecommendations(siteOnly, "billing")).toEqual([]);
   });
 
+  it("keeps scoped document guidance while withholding organization-only operational recommendations", () => {
+    const scoped = { ...context(["training.read"]), grants: [
+      ...context(["training.read"]).grants,
+      ...["document.read", "report.read", "inventory.read", "administration.manage"].map(permission => ({ permission, scopeType: "SITE" as const, scopeId: "site" })),
+    ] };
+    expect(helpRecommendations(scoped, "training").map(row => row.key)).toEqual(["training", "documents"]);
+  });
+
   it("does not infer access for inactive users", () => {
     const inactive = { ...context(["document.read"]), userState: "SUSPENDED" as const };
     expect(helpRecommendations(inactive, "documents")).toEqual([]);

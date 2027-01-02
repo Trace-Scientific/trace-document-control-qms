@@ -1,4 +1,5 @@
 import { db } from "../db";
+import { SubscriptionConflictError } from "./subscriptions";
 import { requirePlatformAuthorization, type PlatformAuthorizationContext } from "./authorization";
 import { verifyApprovedPaymentForExecution } from "./quickbooks-payment-preflight";
 
@@ -18,12 +19,12 @@ export async function executeApprovedQuickBooksPayment(context:PlatformAuthoriza
  if(invoices.length!==approved.allocations.length)throw new Error("Invoice allocation changed");
  const eligible=await tx.$queryRaw<Array<{id:string}>>`
  SELECT p."id" FROM "CommercialAccountingPaymentApproval" p
- WHERE p."id"=${approved.id}::uuid AND p."connectionId"=${approved.connectionId}::uuid
+ WHERE NOT p."withdrawn" AND p."id"=${approved.id}::uuid AND p."connectionId"=${approved.connectionId}::uuid
  AND ${approved.verifiedAt}::timestamptz BETWEEN clock_timestamp()-interval '60 seconds' AND clock_timestamp()
  AND NOT EXISTS (SELECT 1 FROM "CommercialAccountingPaymentMap" m WHERE m."connectionId"=p."connectionId" AND m."externalPaymentId"=p."externalPaymentId")
  FOR UPDATE OF p
  `;
- if(!eligible.length)throw new Error("Payment already posted or verification stale");
+ if(!eligible.length)throw new SubscriptionConflictError("Payment withdrawn, already posted or verification stale");
  for(const allocation of approved.allocations){
  const inserted=await tx.$queryRaw<Array<{id:string}>>`
  INSERT INTO "CommercialPayment" ("invoiceId","amountCents","receivedAt","method","reference","reason","createdByIdentityId")

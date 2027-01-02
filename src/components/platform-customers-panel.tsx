@@ -1,9 +1,13 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { submitWorkspaceChange } from "@/lib/workspace-submission";
 import { PlatformCustomerOnboarding } from "./platform-customer-onboarding";
 import styles from "./platform-administration-shell.module.css";
+import { PlatformOnboardingQueue } from "./platform-onboarding-queue";
+import type { OnboardingQueueRow } from "@/lib/platform/customer-onboarding-readiness";
+
+export type CustomerSubscriptionsOpener = (customerId: string, destination?: "contacts") => void;
 
 export type CommercialCustomerAccount = {
   id:string;
@@ -66,11 +70,11 @@ export function PlatformCustomersPanel({
   customers: CommercialCustomerAccount[];
   canManage: boolean;
   onReload: () => Promise<void>;
-  onOpenSubscriptions?: (customerId: string) => void;
+  onOpenSubscriptions?: CustomerSubscriptionsOpener;
 }) {
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState<string|null>(null);
-  const [notice,setNotice]=useState<string|null>(null);
+  const [notice, setNotice] = useState<{ message: string; activatedCustomerId?: string } | null>(null);
   const [statusDraft, setStatusDraft] = useState<{ id: string; status: string; enrolled?: boolean } | null>(null);
   const [statusReason, setStatusReason] = useState("");
   const updatingStatus = useRef(false);
@@ -105,11 +109,14 @@ export function PlatformCustomersPanel({
       );
       if (result.status === "rejected") {
         setError(result.message);
-      } else if (result.status === "unconfirmed") {
+      } else if (result.status === "unconfirmed" || result.id !== customer.id) {
         setRefreshRequired(true);
         setError("The customer status could not be confirmed. Refresh customer accounts before trying again.");
       } else {
-        setNotice(action.confirmation);
+        setNotice({
+          message: action.confirmation,
+          activatedCustomerId: action.toStatus === "ACTIVE" ? customer.id : undefined,
+        });
         const showActivation = action.toStatus === "ONBOARDING" && statusDraft?.enrolled;
         setStatusDraft(showActivation ? { id: customer.id, status: "ONBOARDING" } : null);
         setStatusReason(showActivation ? reason : "");
@@ -131,6 +138,7 @@ export function PlatformCustomersPanel({
     try {
       await onReload();
       setRefreshRequired(false);
+      setQueueVersion(n=>n+1);
       setError(null);
     } catch {
       setError("Customer accounts could not be refreshed. Try again.");
@@ -156,7 +164,7 @@ export function PlatformCustomersPanel({
       const p=await r.json().catch(()=>null);
       if(!r.ok)throw new Error(p?.error||"Laboratory organization could not be created.");
       setProvisioning(null);setTenantCode("");setTenantReason("");setTenantConfirmed(false);
-      setNotice("Inactive laboratory created. Invite its first administrator to continue.");
+      setNotice({ message: "Inactive laboratory created. Invite its first administrator to continue." });
       try {
         await onReload();
         await loadEnrollment(p.data, { openInvite: true, reason });
@@ -189,7 +197,7 @@ export function PlatformCustomersPanel({
       const r=await fetch("/api/platform/customers/"+encodeURIComponent(linking.id),{method:"PATCH",headers:{"content-type":"application/json"},body:JSON.stringify({organizationId,expectedLockVersion:linking.lockVersion,reason:linkReason.trim()})});
       const p=await r.json().catch(()=>null);
       if(!r.ok)throw new Error(p?.error||"Organization could not be linked.");
-      setLinking(null);setNotice("Organization linked with platform audit evidence. No subscription or user access was activated.");
+      setLinking(null);setNotice({ message: "Organization linked with platform audit evidence. No subscription or user access was activated." });
       try{await onReload();}catch{setRefreshRequired(true);setError("Link saved, but the list could not refresh. Reload before further changes.");}
     }catch(e){setError(e instanceof Error?e.message:"Organization could not be linked.");}
     finally{setBusy(false);}
@@ -197,6 +205,11 @@ export function PlatformCustomersPanel({
   const [creating,setCreating]=useState(false);
   const [customerSearch,setCustomerSearch]=useState("");
   const [customerStatusFilter,setCustomerStatusFilter]=useState("");
+  const [customerView,setCustomerView]=useState<"directory"|"queue">("directory");
+  const [queueVisited,setQueueVisited]=useState(false),[queueVersion,setQueueVersion]=useState(0);
+  const [queueSelection,setQueueSelection]=useState<{id:string;visit:number}|null>(null);
+  const [openChecklist,setOpenChecklist]=useState(false);
+  useEffect(()=>{if(queueSelection&&customerView==="directory")document.getElementById(`commercial-customer-${queueSelection.id}`)?.focus();},[queueSelection,customerView]);
   const [draft,setDraft]=useState({accountCode:"",legalName:"",displayName:"",reason:""});
   async function createCustomer(){
     if(busy||refreshRequired||!canManage)return;
@@ -207,7 +220,7 @@ export function PlatformCustomersPanel({
       const p=await r.json().catch(()=>null);
       if(!r.ok)throw new Error(p?.error||"Customer account could not be created.");
       setCreating(false);setDraft({accountCode:"",legalName:"",displayName:"",reason:""});
-      setNotice("Customer prospect created. No tenant or user has been provisioned.");
+      setNotice({ message: "Customer prospect created. No tenant or user has been provisioned." });
       try{await onReload();}catch{setRefreshRequired(true);setError("Customer saved, but the list could not refresh. Reload before creating another account.");}
     }catch(e){setError(e instanceof Error?e.message:"Customer account could not be created.");}
     finally{setBusy(false);}
@@ -251,7 +264,7 @@ export function PlatformCustomersPanel({
       const p=await r.json().catch(()=>null);
       if(!r.ok) throw new Error(p?.error||"Customer commercial profile could not be updated.");
       setEditing(null);
-      setNotice("Customer commercial profile updated with platform audit evidence.");
+      setNotice({ message: "Customer commercial profile updated with platform audit evidence." });
       try{await onReload();}catch{setRefreshRequired(true);setError("Profile saved, but the customer list could not refresh. Reload before editing again.");}
     }catch(e){
       setError(e instanceof Error?e.message:"Customer commercial profile could not be updated.");
@@ -277,7 +290,7 @@ export function PlatformCustomersPanel({
       setEnrollments(items=>items.map(item=>item.id===revoking?{...item,status:"REVOKED"}:item));
       setRevoking(null);setRevokeReason("");setRevokeConfirmed(false);
       await loadEnrollment(customer);
-      setNotice("Administrator invitation revoked. The previous link is no longer valid.");
+      setNotice({ message: "Administrator invitation revoked. The previous link is no longer valid." });
     }catch(e){setError(e instanceof Error?e.message:"Invitation could not be revoked.");}
     finally{setBusy(false);}
   }
@@ -300,7 +313,7 @@ export function PlatformCustomersPanel({
       const payload=await response.json().catch(()=>null);
       await loadEnrollment(customer);
       if(!response.ok)throw new Error(typeof payload?.error==="string"?payload.error:"Invitation delivery could not be confirmed.");
-      setNotice("Invitation accepted by the email provider. Inbox delivery is not confirmed.");
+      setNotice({ message: "Invitation accepted by the email provider. Inbox delivery is not confirmed." });
     }catch(e){setSendingForm(false);setInvitationConfirmed(false);setError(e instanceof Error?e.message:"Invitation delivery could not be confirmed. Refresh history before retrying.");}
     finally{setBusy(false);}
   }
@@ -320,10 +333,48 @@ export function PlatformCustomersPanel({
     }catch{setEnrollmentCustomerId(null);setError("Enrollment history could not be loaded.");}
     finally{setBusy(false);}
   }
-  const visibleCustomers=customers.filter(customer=>customer.id===statusId||customer.id===enrollmentCustomerId||customer.id===provisioning?.id||customer.id===linking?.id||customer.id===editing?.id||(!customerStatusFilter||customer.status===customerStatusFilter)&&[customer.displayName,customer.legalName,customer.accountCode].some(value=>value.toLowerCase().includes(customerSearch.trim().toLowerCase())));
+  const actionInProgress=busy||refreshRequired||statusId!==null||creating||editing!==null||linking!==null||provisioning!==null||enrollmentCustomer!==null;
+  function queueActionLabel(row:OnboardingQueueRow){
+    if ((row.step==="SUBSCRIPTION"||row.step==="CAPACITY")&&onOpenSubscriptions) return "Open subscriptions";
+    if(row.step==="BILLING_CONTACTS"&&onOpenSubscriptions) return "View billing contacts";
+    if(canManage&&(["CONTRACT","START_ONBOARDING","ENROLLMENT","LABORATORY"].includes(row.step)||row.step==="ACTIVATION"&&row.progress.customerStatus==="ONBOARDING"))return "Continue setup";
+    return "View checklist";
+  }
+  function openQueueCustomer(row:OnboardingQueueRow){
+    if(actionInProgress)return;
+    const customer=customers.find(c=>c.id===row.id);
+    if(!customer||customer.status!==row.progress.customerStatus||customer.lockVersion!==row.lockVersion){setError("Customer list has changed. Refresh customer accounts and the queue before continuing.");setRefreshRequired(true);return;}
+    if((row.step==="SUBSCRIPTION"||row.step==="CAPACITY")&&onOpenSubscriptions){onOpenSubscriptions(customer.id);return;}
+    if(row.step==="BILLING_CONTACTS"&&onOpenSubscriptions){onOpenSubscriptions(customer.id,"contacts");return;}
+    setQueueSelection(previous=>({id:customer.id,visit:(previous?.visit??0)+1}));setOpenChecklist(true);
+    setCustomerView("directory");setError(null);setNotice(null);
+    if(!canManage)return;
+    switch(row.step){
+      case "CONTRACT":editProfile(customer);break;
+      case "START_ONBOARDING":
+      case "ACTIVATION":
+        if(customerStatusAction(customer)){setStatusDraft({id:customer.id,status:customer.status});setStatusReason("");}
+        break;
+      case "LABORATORY":if(!customer.organizationId&&["PROSPECT","ONBOARDING"].includes(customer.status))openProvision(customer);break;
+      case "ENROLLMENT":if(customer.organizationId)void loadEnrollment(customer,{openInvite:true});break;
+    }
+  }
+  const visibleCustomers=customers.filter(customer=>customer.id===queueSelection?.id||customer.id===statusId||customer.id===enrollmentCustomerId||customer.id===provisioning?.id||customer.id===linking?.id||customer.id===editing?.id||(!customerStatusFilter||customer.status===customerStatusFilter)&&[customer.displayName,customer.legalName,customer.accountCode].some(value=>value.toLowerCase().includes(customerSearch.trim().toLowerCase())));
   return <div className={`${styles.grid} ${styles.customerGrid}`}>
     {error && <div className={styles.error} role="alert">{error}</div>}
-    {notice && <div className={styles.notice} role="status">{notice}</div>}
+    {notice && <div className={styles.notice}>
+      <p role="status">{notice.message}</p>
+      {notice.activatedCustomerId && onOpenSubscriptions && <button type="button" disabled={busy || refreshRequired}
+        onClick={() => {
+          if (notice.activatedCustomerId) onOpenSubscriptions(notice.activatedCustomerId);
+        }}>Continue to subscriptions and billing</button>}
+    </div>}
+    <div className={styles.customerToolbar}><div role="group" className={styles.toolbar} aria-label="Customer workspaces">
+      <button type="button" aria-pressed={customerView==="directory"} disabled={actionInProgress&&customerView!=="directory"} onClick={()=>setCustomerView("directory")}>Customer directory</button>
+      <button type="button" aria-pressed={customerView==="queue"} disabled={actionInProgress&&customerView!=="queue"} onClick={()=>{setQueueVisited(true);setQueueVersion(n=>n+1);setCustomerView("queue");}}>Onboarding queue</button>
+    </div></div>
+    {queueVisited&&<div className={styles.customerToolbar} hidden={customerView!=="queue"}><PlatformOnboardingQueue version={queueVersion} active={customerView==="queue"} disabled={actionInProgress} onOpen={openQueueCustomer} actionLabel={queueActionLabel}/></div>}
+    {customerView==="directory"&&<>
     {canManage&&!creating?<div className={styles.customerToolbar}><button className="primary-button" type="button" disabled={busy||refreshRequired||statusId!==null||provisioning!==null||linking!==null||editing!==null||enrollmentCustomer!==null} onClick={()=>{setDraft({accountCode:"",legalName:"",displayName:"",reason:""});setError(null);setNotice(null);setCreating(true);}}>Create customer prospect</button></div>:null}
     {creating&&canManage?<article className={styles.card}>
       <h3>Create customer prospect</h3>
@@ -338,13 +389,14 @@ export function PlatformCustomersPanel({
         </fieldset>
       </form>
     </article>:null}
+    {queueSelection&&<div className={styles.customerToolbar}><p>Following up {customers.find(c=>c.id===queueSelection.id)?.displayName??"selected customer"}. <button type="button" disabled={actionInProgress} onClick={()=>{setQueueVersion(n=>n+1);setCustomerView("queue");}}>Back to onboarding queue</button>{" "}<button type="button" disabled={actionInProgress} onClick={()=>{setQueueSelection(null);setOpenChecklist(false);}}>Clear selection</button></p></div>}
     {customers.length===0?<div className={styles.notice}>No customer accounts are configured.</div>:null}
     {!creating && <div className={styles.customerToolbar}><label>Search customers<input type="search" disabled={busy||statusId!==null||editing!==null||linking!==null||provisioning!==null||enrollmentCustomer!==null} value={customerSearch} onChange={event=>setCustomerSearch(event.target.value)} placeholder="Name or account code"/></label><label>Status<select disabled={busy||statusId!==null||editing!==null||linking!==null||provisioning!==null||enrollmentCustomer!==null} value={customerStatusFilter} onChange={event=>setCustomerStatusFilter(event.target.value)}><option value="">All statuses</option>{Array.from(new Set(customers.map(customer=>customer.status))).sort().map(status=><option key={status} value={status}>{status}</option>)}</select></label><p role="status">{visibleCustomers.length} of {customers.length} customers</p></div>}
     {visibleCustomers.length===0 && customers.length>0 && <div className={styles.notice}>No customers match the selected filters.</div>}
     {visibleCustomers.map(customer => {
       const action = customerStatusAction(customer);
       return <article className={styles.card} key={customer.id}>
-      <h3>{customer.displayName}</h3>
+      <h3 id={`commercial-customer-${customer.id}`} tabIndex={-1}>{customer.displayName}</h3>
       <p>{customer.accountCode} · {customer.status}</p>
       <p>{customer.organizationId?"Tenant organization linked":"Prospect / no tenant linked"}</p>
       <details><summary>Commercial details</summary><p>Lead/source: {customer.leadSource||"Not set"}</p>
@@ -352,14 +404,15 @@ export function PlatformCustomersPanel({
       <p>Onboarding charge: {money(customer.onboardingAmountCents)} · Discount: {discount(customer.discountBasisPoints)}</p>
       <p>Manage subscription terms in Subscriptions &amp; entitlements.</p>
       </details>
-      <PlatformCustomerOnboarding customerId={customer.id}
+      <PlatformCustomerOnboarding key={customer.id+":"+(queueSelection?.id===customer.id?queueSelection.visit:0)} customerId={customer.id} initiallyOpen={queueSelection?.id===customer.id&&openChecklist}
         onOpenSubscriptions={onOpenSubscriptions && (() => onOpenSubscriptions(customer.id))}
+        onViewBillingContacts={onOpenSubscriptions && (() => onOpenSubscriptions(customer.id, "contacts"))}
         actionsDisabled={busy||refreshRequired||statusId!==null||creating||editing!==null||linking!==null||provisioning!==null||enrollmentCustomer!==null}
         onEditProfile={canManage&&customer.status!=="TERMINATED"?()=>editProfile(customer):undefined}
         onProvision={canManage&&!customer.organizationId&&["PROSPECT","ONBOARDING"].includes(customer.status)?()=>openProvision(customer):undefined}
         onEnrollment={canManage&&customer.organizationId?()=>{setNotice(null);void loadEnrollment(customer,{openInvite:true});}:undefined}
         activationLabel={action?.label}
-        onActivate={canManage&&customer.organizationId&&action?()=>{setStatusDraft({id:customer.id,status:customer.status,enrolled:true});setStatusReason("");setError(null);setNotice(null);}:undefined} />
+        onActivate={canManage&&action?()=>{setStatusDraft({id:customer.id,status:customer.status});setStatusReason("");setError(null);setNotice(null);}:undefined} />
       {canManage && <div className={styles.toolbar}>
         <label>Customer actions<select aria-label={`Actions for ${customer.displayName}`} value="" disabled={busy||refreshRequired||statusId!==null||creating||editing!==null||linking!==null||provisioning!==null||enrollmentCustomer!==null} onChange={event=>{
           switch(event.target.value){
@@ -467,6 +520,7 @@ export function PlatformCustomersPanel({
     </section>:null}
     </article>;
     })}
+    </>}
     {refreshRequired && (
       <button type="button" disabled={busy} onClick={() => void refreshCustomerAccounts()}>
         Refresh customer accounts

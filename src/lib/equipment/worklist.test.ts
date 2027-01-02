@@ -30,6 +30,8 @@ describe("equipment register worklist", () => {
     ["overdue", ["EQ-001"]],
     ["due-soon", ["EQ-002"]],
     ["missing-date", ["EQ-003"]],
+    ["calibration-attention", ["EQ-001", "EQ-003", "EQ-002"]],
+    ["maintenance-attention", ["EQ-002"]],
     ["holds", ["EQ-001"]],
     ["recalls", ["EQ-002"]],
     ["unavailable", ["EQ-001", "EQ-002", "EQ-003"]],

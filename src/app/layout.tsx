@@ -4,6 +4,7 @@ import './globals.css';
 import './responsive-stabilization.css';
 import './module-workspaces.css';
 import './sidebar-overlap-fix.css';
+import './visual-modernization.css';
 
 export const metadata: Metadata = {
   title: 'Document Control | Trace QMS',

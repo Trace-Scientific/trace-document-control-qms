@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { learnerAssignmentState, matchesLearnerAssignmentFilter, prioritizeLearnerAssignments, type LearnerAssignment } from "./learner-assignment";
+import { learnerAssignmentState, matchesLearnerAssignmentFilter, prioritizeLearnerAssignments, nextLearnerAssignment, type LearnerAssignment } from "./learner-assignment";
 
 const base: LearnerAssignment = {
   id: "approved",
@@ -43,5 +43,13 @@ describe("learner assignment status", () => {
     expect(prioritizeLearnerAssignments([
       offline, awaiting, base, practice, { ...base, id: "old", status: "CANCELLED" },
     ]).map(({ id }) => id)).toEqual(["practice", "approved", "awaiting", "offline"]);
+  });
+  it("continues the earliest actionable assignment and skips verification, offline and closed work", () => {
+    const awaiting = { ...base, id: "awaiting", hasPassingAssessment: true, dueAt: "2026-01-01" };
+    const offline = { ...base, id: "offline", publishedVersion: null };
+    const practice = { ...base, id: "practice", publishedVersion: null, courseCode: "DEMO-BBP", dueAt: "2026-02-01" };
+    const completed = { ...base, status: "COMPLETED" };
+    expect(nextLearnerAssignment([awaiting, offline, completed])).toBeNull();
+    expect(nextLearnerAssignment([awaiting, offline, base, practice, completed])?.id).toBe("practice");
   });
 });

@@ -28,6 +28,7 @@ export interface CreateDraftInput {
   contentHash: string;
   contentText?: string;
   changeSummary: string;
+  folderId?: string | null;
 }
 
 export interface TransitionInput {
@@ -142,6 +143,7 @@ export class DocumentCommandService {
       organizationId: input.organizationId,
       permission: "document.create",
     });
+    if(input.folderId)requireAuthorization(context,{organizationId:input.organizationId,permission:"document.read"});
     validateDraftRevision(input);
     if (!input.documentNumber.trim() || !input.title.trim()) {
       throw new DocumentCommandError("Document number and title are required");
@@ -150,7 +152,7 @@ export class DocumentCommandService {
       throw new DocumentCommandError("Document content is required");
     if (input.contentText.length > 1_000_000)
       throw new DocumentCommandError("Document content is too large");
-    return this.store.createDraft({ ...input, actorUserId: context.userId });
+    return this.store.createDraft({ ...input, folderId:input.folderId?.toLowerCase()??null, actorUserId: context.userId });
   }
 
   async transition(

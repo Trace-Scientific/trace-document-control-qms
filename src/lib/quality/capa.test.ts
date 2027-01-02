@@ -4,12 +4,21 @@ import { canCreateCapaInStatus, QualityCapaService, QualityCapaValidationError, 
 
 const organizationId="00000000-0000-0000-0000-000000000001";const userId="00000000-0000-0000-0000-000000000002";const eventId="00000000-0000-0000-0000-000000000003";const actionId="00000000-0000-0000-0000-000000000004";
 const context=(permissions:string[]):AuthorizationContext=>({organizationId,userId,userState:"ACTIVE",grants:permissions.map(permission=>({permission,scopeType:"ORGANIZATION" as const,scopeId:null}))});
-const action: CapaRecord={id:actionId,organizationId,eventId,actionType:"CORRECTIVE",description:"Correct process",ownerUserId:userId,dueAt:new Date("2026-09-30"),status:"OPEN",completedAt:null,completionEvidence:null,completionEvidenceFileId:null,createdByUserId:userId,createdAt:new Date()};
+const action: CapaRecord={id:actionId,organizationId,eventId,actionType:"CORRECTIVE",description:"Correct process",ownerUserId:userId,dueAt:new Date("2026-09-30"),assignmentVersion:0,status:"OPEN",completedAt:null,completionEvidence:null,completionEvidenceFileId:null,createdByUserId:userId,createdAt:new Date()};
 const completedAction: CapaRecord={...action,status:"COMPLETED",completedAt:new Date(),completionEvidence:"Implemented"};
 const check: EffectivenessCheckRecord={id:"00000000-0000-0000-0000-000000000005",organizationId,eventId,capaActionId:actionId,result:"PASS",evidence:"No recurrence",evidenceFileId:null,checkedByUserId:userId,checkedAt:new Date()};
-const store=():QualityCapaStore=>({listEffectivenessHistory:vi.fn(async()=>[]),listWorklist:vi.fn(async()=>[]),list:vi.fn(async()=>[]),create:vi.fn(async()=>action),complete:vi.fn(async()=>completedAction),verify:vi.fn(async()=>check)});
+const store=():QualityCapaStore=>({listAssignmentHistory:vi.fn(async()=>[]),changeAssignment:vi.fn(async()=>({...action,assignmentVersion:1})),listEffectivenessHistory:vi.fn(async()=>[]),listWorklist:vi.fn(async()=>[]),list:vi.fn(async()=>[]),create:vi.fn(async()=>action),complete:vi.fn(async()=>completedAction),verify:vi.fn(async()=>check)});
 
 describe("QualityCapaService",()=>{
+  it("requires management permission and nonblank reason to change an open CAPA assignment", async()=>{
+    const s=store(),service=new QualityCapaService(s);
+    const input={organizationId,eventId,capaActionId:actionId,expectedVersion:0,ownerUserId:userId,dueAt:new Date("2026-10-01"),reason:"  Coverage change  "};
+    expect(()=>service.changeAssignment(context(["quality_event.read"]),input)).toThrow("Access denied");
+    expect(()=>service.changeAssignment(context(["quality_event.manage"]),{...input,reason:" "})).toThrow(QualityCapaValidationError);
+    expect(()=>service.changeAssignment(context(["quality_event.manage"]),{...input,expectedVersion:-1})).toThrow(QualityCapaValidationError);
+    await service.changeAssignment(context(["quality_event.manage"]),input);
+    expect(s.changeAssignment).toHaveBeenCalledWith(expect.objectContaining({expectedVersion:0,actorUserId:userId,reason:"Coverage change"}));
+  });
   it("authorizes effectiveness history at the organization and event boundary", async () => {
     const s = store();
     const service = new QualityCapaService(s);

@@ -11,6 +11,7 @@ export interface EmployeeQualificationRecord {
   qualifiedAt: Date;
   expiresAt: Date | null;
   fileId: string | null;
+  renewsId: string | null;
   createdByUserId: string;
   createdAt: Date;
 }
@@ -25,6 +26,7 @@ export interface PersonnelQualificationStore {
     qualifiedAt: Date;
     expiresAt: Date | null;
     fileId: string | null;
+    renewsId: string | null;
     actorUserId: string;
   }): Promise<EmployeeQualificationRecord>;
 }
@@ -45,6 +47,7 @@ export class PersonnelQualificationService {
     qualifiedAt: Date;
     expiresAt?: Date | null;
     fileId?: string | null;
+    renewsId?: string | null;
   }) {
     requireAuthorization(context, { organizationId: input.organizationId, permission: "personnel.manage" });
     const qualificationType = input.qualificationType.trim();
@@ -64,6 +67,7 @@ export class PersonnelQualificationService {
       qualifiedAt,
       expiresAt,
       fileId: input.fileId ?? null,
+      renewsId: input.renewsId ?? null,
       actorUserId: context.userId,
     });
   }

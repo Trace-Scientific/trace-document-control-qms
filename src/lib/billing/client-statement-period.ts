@@ -1,6 +1,8 @@
 export const statementPeriodOptions = [
   ["this-month", "This month"],
   ["last-month", "Last month"],
+  ["last-30-days", "Last 30 days"],
+  ["last-quarter", "Last calendar quarter"],
   ["year-to-date", "Year to date"],
   ["custom", "Custom dates"],
 ] as const;
@@ -15,6 +17,12 @@ export function getStatementPeriodDates(period: Exclude<StatementPeriod, "custom
   if (period === "last-month") {
     start.setUTCMonth(start.getUTCMonth() - 1);
     end.setUTCDate(0);
+  } else if (period === "last-30-days") {
+    start.setUTCDate(now.getUTCDate() - 29);
+  } else if (period === "last-quarter") {
+    const quarterStart = Math.floor(now.getUTCMonth() / 3) * 3;
+    start.setUTCMonth(quarterStart - 3);
+    end.setUTCMonth(quarterStart, 0);
   } else if (period === "year-to-date") {
     start.setUTCMonth(0);
   }

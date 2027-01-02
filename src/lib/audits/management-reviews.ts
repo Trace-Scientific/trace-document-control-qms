@@ -5,6 +5,8 @@ import { requireAuthorization } from "../security/authorization";
 import { authorizeQa } from "../qa/plans";
 import { listQaPerformance } from "../qa/performance";
 import { sha256Json } from "../reporting/report-integrity";
+import { assertLinkedQualityClosed } from "../quality/source-follow-up-store";
+import { QualityFollowUpError } from "../quality/source-follow-up";
 import { QmsNotificationRouter } from "../notifications/qms-router";
 import { collectReviewSnapshot, readableReviewSnapshotSources } from "./management-review-snapshots";
 import { reviewEvidenceAccess } from "./management-review-evidence";
@@ -162,7 +164,7 @@ export class ManagementReviewService {
       ].join("\n");
       const record = await this.writeInput(tx, context, {
         managementReviewId: input.managementReviewId,
-        inputType: input.source === "AUDITS" ? "AUDIT_SUMMARY" : "QUALITY_METRICS",
+        inputType: input.source === "AUDITS" ? "AUDIT_SUMMARY" : input.source==="RISK" ? "RISK_TRENDS" : input.source==="QUALITY_CAPA" ? "CAPA_STATUS" : "QUALITY_METRICS",
         summary,
         sourceSnapshot: { source: input.source, capturedAt, digest },
       });
@@ -229,6 +231,51 @@ export class ManagementReviewService {
     });
   }
 
+  async reviseActionAssignment(context: AuthorizationContext, input: {
+    organizationId: string; managementReviewId: string; managementReviewActionId: string;
+    expectedAssignmentVersion: number; ownerUserId: string; dueAt: string | null; reason: string;
+  }) {
+    requireAuthorization(context, { organizationId: input.organizationId, permission: "management_review.manage" });
+    const reason = input.reason.trim();
+    const nextDueAt = input.dueAt === null ? null : new Date(input.dueAt);
+    if (!reason || reason.length > 1000 || !Number.isInteger(input.expectedAssignmentVersion) ||
+        input.expectedAssignmentVersion < 0 || input.expectedAssignmentVersion >= 2147483647 ||
+        (nextDueAt && !Number.isFinite(nextDueAt.getTime()))) throw new ManagementReviewError("Valid assignment revision and reason required");
+    return db.$transaction(async tx => {
+      const [review] = await tx.$queryRaw<{ status: ReviewStatus }[]>`
+        SELECT status FROM "ManagementReview" WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.managementReviewId}::uuid FOR UPDATE
+      `;
+      if (!review || !["IN_PROGRESS", "COMPLETED"].includes(review.status)) throw new ManagementReviewError("Review does not permit reassignment");
+      const [action] = await tx.$queryRaw<{ status: ReviewActionStatus; ownerUserId: string; dueAt: Date | null; assignmentVersion: number }[]>`
+        SELECT status,"ownerUserId","dueAt","assignmentVersion" FROM "ManagementReviewAction"
+        WHERE "organizationId"=${input.organizationId}::uuid AND "managementReviewId"=${input.managementReviewId}::uuid
+          AND id=${input.managementReviewActionId}::uuid FOR UPDATE
+      `;
+      if (!action || !["OPEN", "IN_PROGRESS"].includes(action.status) || action.assignmentVersion !== input.expectedAssignmentVersion)
+        throw new ManagementReviewError("Action assignment changed or is no longer open. Refresh the review.");
+      const [owner] = await tx.$queryRaw<{ id: string }[]>`
+        SELECT id FROM "User" WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.ownerUserId}::uuid AND status='ACTIVE' FOR SHARE
+      `;
+      if (!owner) throw new ManagementReviewError("Action owner must be an active user in the organization");
+      if (action.ownerUserId === owner.id && (action.dueAt?.getTime() ?? null) === (nextDueAt?.getTime() ?? null))
+        throw new ManagementReviewError("Change the owner or due date before saving");
+      const version = action.assignmentVersion + 1;
+      const [change] = await tx.$queryRaw<{ id: string }[]>`
+        INSERT INTO "ManagementReviewActionAssignmentChange" ("organizationId","managementReviewId","managementReviewActionId","version",
+          "previousOwnerUserId","nextOwnerUserId","previousDueAt","nextDueAt","actorUserId","reason")
+        VALUES (${input.organizationId}::uuid,${input.managementReviewId}::uuid,${input.managementReviewActionId}::uuid,${version},
+          ${action.ownerUserId}::uuid,${owner.id}::uuid,${action.dueAt},${nextDueAt},${context.userId}::uuid,${reason})
+        RETURNING id
+      `;
+      if (!change) throw new ManagementReviewError("Assignment revision could not be recorded");
+      await tx.auditEvent.create({ data: { organizationId: input.organizationId, actorUserId: context.userId,
+        action: "MANAGEMENT_REVIEW_ACTION_ASSIGNMENT_REVISED", entityType: "ManagementReviewAction", entityId: input.managementReviewActionId, reason,
+        metadata: { reviewId: input.managementReviewId, changeId: change.id, version, previousOwnerUserId: action.ownerUserId, nextOwnerUserId: owner.id,
+          previousDueAt: action.dueAt?.toISOString() ?? null, nextDueAt: nextDueAt?.toISOString() ?? null } } });
+      return { id: change.id, version };
+    });
+  }
+
   async transitionAction(context:AuthorizationContext,input:{organizationId:string;managementReviewActionId:string;toStatus:"IN_PROGRESS"|"COMPLETED"|"CANCELLED";reason:string}){
     requireAuthorization(context,{organizationId:input.organizationId,permission:"management_review.manage"});
     const reason=input.reason.trim(); if(!reason)throw new ManagementReviewError("Transition reason is required");
@@ -237,6 +284,10 @@ export class ManagementReviewService {
       if(!current)throw new ManagementReviewError("Management review action not found");
       if (!availableReviewActionTransitions(current.status).includes(input.toStatus)) {
         throw new ManagementReviewError("That status change is unavailable for this follow-up action.");
+      }
+      if(input.toStatus==="COMPLETED"){
+        try{await assertLinkedQualityClosed(tx,input.organizationId,"MANAGEMENT_REVIEW_ACTION",input.managementReviewActionId);}
+        catch(error){if(error instanceof QualityFollowUpError)throw new ManagementReviewError(error.message);throw error;}
       }
       const completed=input.toStatus==="COMPLETED"?Prisma.sql`,"completedAt"=CURRENT_TIMESTAMP`:Prisma.empty;
       await tx.$executeRaw(Prisma.sql`UPDATE "ManagementReviewAction" SET status=${input.toStatus}::"ManagementReviewActionStatus" ${completed} WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.managementReviewActionId}::uuid`);

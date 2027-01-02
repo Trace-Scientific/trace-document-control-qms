@@ -1,12 +1,16 @@
 "use client";
 
+import { InvoiceScopedBillingSupport } from "./platform-support-intake-panel";
+import { PlatformInvoiceCollections } from "./platform-invoice-collections";
 import type { AccountingEvent, AccountingEventCursor } from "@/lib/platform/quickbooks-audit-events";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { downloadCommercialCsv, downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
 import { formatReceivablesAmount, receivablesAgingColumns, type ReceivablesAgingRow, type ReceivablesInvoiceFilter } from "@/lib/platform/receivables-aging";
 import type { InvoiceRegisterTotals } from "@/lib/platform/subscriptions";
+import { manualSubscriptionWindow } from "@/lib/platform/manual-subscription-window";
 import { invoiceVoidBlockers, type InvoiceVoidDisposition } from "@/lib/platform/invoice-void-disposition";
 import type { InvoiceBillingSchedule } from "@/lib/platform/invoice-billing-schedule";
+import { invoiceDueDateAfter, invoiceDueDatePresets, invoiceDueTimestamp } from "@/lib/billing/invoice-due-date";
 import { submitWorkspaceChange } from "@/lib/workspace-submission";
 import styles from "./platform-administration-shell.module.css";
 import { PlatformCatalogAdministrationPanel } from "./platform-catalog-administration-panel";
@@ -18,16 +22,23 @@ import { ClientStatementPanel } from "./client-statement-panel";
 import type { BillingAuditKind } from "./platform-audit-panel";
 import { PlatformBillingActivity } from "./platform-billing-activity";
 import { PlatformBillingContacts } from "./platform-billing-contacts";
+import { PlatformCommercialLifecycle } from "./platform-commercial-lifecycle";
+import { AccountingWorkspace, CustomerAccountingReconciliation } from "./platform-accounting-reconciliation";
 import { PlatformCapacityEditor } from "./platform-capacity-editor";
 import { InvoiceLedgerHistorySearch, useInvoiceLedgerHistory } from "./platform-invoice-ledger-history";
+import { usePlatformReceivablesReport } from "./use-platform-receivables-report";
 import { TraceQmsQuotePanel } from "./trace-qms-quote-panel";
 
 type Customer={id:string;accountCode:string;displayName:string;legalName:string;status:string;organizationId:string|null};
 type Plan={planVersionId:string;planId:string;planCode:string;planName:string;version:number;billingCadence:"MONTHLY"|"ANNUAL"|"CUSTOM"|null;currency:string|null;baseAmountCents:number|null;includedFullUsers:number|null;additionalUserRateCents:number|null;storageAllowanceGb:number|null;includedModules?:Array<{key:string;name:string;status:string}>};
-type Subscription={id:string;customerAccountId:string;planVersionId:string;commercialProposalId:string|null;predecessorSubscriptionId:string|null;contractedModules:Array<{key:string;name:string;status:string}>;status:"PENDING"|"ACTIVE"|"SUSPENDED"|"CANCELLED"|"EXPIRED";startsAt:string;endsAt:string|null;lockVersion:number;customerCode:string;customerName:string;planCode:string;planName:string;planVersion:number;contractBillingCadence:"MONTHLY"|"ANNUAL"|"CUSTOM"|null;contractCurrency:string|null;contractBaseAmountCents:number|null;contractIncludedFullUsers:number|null;contractAdditionalUserRateCents:number|null;contractStorageAllowanceGb:number|null;contractTermsNote:string|null;effectiveBillingCadence:"MONTHLY"|"ANNUAL"|"CUSTOM"|null;effectiveCurrency:string|null;effectiveBaseAmountCents:number|null;effectiveIncludedFullUsers:number|null;effectiveAdditionalUserRateCents:number|null;effectiveStorageAllowanceGb:number|null};
+type Subscription={id:string;customerAccountId:string;planVersionId:string;commercialProposalId:string|null;predecessorSubscriptionId:string|null;replacesCancelledSuccessorId?:string|null;cancelledSuccessorReplaceable?:boolean;contractedModules:Array<{key:string;name:string;status:string}>;status:"PENDING"|"ACTIVE"|"SUSPENDED"|"CANCELLED"|"EXPIRED";startsAt:string;endsAt:string|null;lockVersion:number;customerCode:string;customerName:string;planCode:string;planName:string;planVersion:number;contractBillingCadence:"MONTHLY"|"ANNUAL"|"CUSTOM"|null;contractCurrency:string|null;contractBaseAmountCents:number|null;contractIncludedFullUsers:number|null;contractAdditionalUserRateCents:number|null;contractStorageAllowanceGb:number|null;contractTermsNote:string|null;effectiveBillingCadence:"MONTHLY"|"ANNUAL"|"CUSTOM"|null;effectiveCurrency:string|null;effectiveBaseAmountCents:number|null;effectiveIncludedFullUsers:number|null;effectiveAdditionalUserRateCents:number|null;effectiveStorageAllowanceGb:number|null};
 type Override={id:string;customerAccountId:string;customerCode:string;customerName:string;featureKey:string;featureName:string;decision:"ENABLE"|"DISABLE";effectiveFrom:string;effectiveTo:string|null;reason:string;createdAt:string};
 type ActiveFeature={id:string;key:string;name:string;productId:string};
 type SubscriptionStatus = Subscription["status"];
+
+const contractBoundaryFormat = new Intl.DateTimeFormat("en", {
+  dateStyle: "medium", timeStyle: "short", timeZone: "UTC",
+});
 
 const statusActions = {
   ACTIVE: "Activate",
@@ -62,14 +73,18 @@ function contractedTerms(form: FormData) {
   };
 }
 
-export function PlatformSubscriptionsPanel({ customers, canManage, canManageEntitlements, focusedCustomerId, onOpenBillingAudit }: {
+export function PlatformSubscriptionsPanel({ customers, canManage, canManageEntitlements, focusedCustomerId, onOpenBillingAudit, showBillingContacts = false, canReviewSupport = false }: {
   customers: Customer[];
   canManage: boolean;
   canManageEntitlements: boolean;
   focusedCustomerId?: string;
   onOpenBillingAudit?: (customerId: string, kind: BillingAuditKind) => void;
+  showBillingContacts?: boolean;
+  canReviewSupport?: boolean;
 }) {
   const [plans,setPlans]=useState<Plan[]>([]);
+  const [onboardingCatalogOpened, setOnboardingCatalogOpened] = useState(false);
+  const planSelector = useRef<HTMLSelectElement>(null);
   const [subscriptions,setSubscriptions]=useState<Subscription[]>([]);
   const [lifecycleFilter, setLifecycleFilter] = useState("ALL");
   const [customerFilter, setCustomerFilter] = useState(focusedCustomerId ?? "");
@@ -91,6 +106,10 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
     } finally { setInspecting(false); }
   }
   const [statementOpened, setStatementOpened] = useState(false);
+  const [ledgerRevision, setLedgerRevision] = useState(0);
+  function refreshLedgerViews() {
+    setLedgerRevision(revision => revision + 1);
+  }
   const [activityOpened, setActivityOpened] = useState(false);
   const activityDisclosure = useRef<HTMLDetailsElement>(null);
   const statementDisclosure = useRef<HTMLDetailsElement>(null);
@@ -126,7 +145,34 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
   const [overrides,setOverrides]=useState<Override[]>([]);
   const [activeFeatures,setActiveFeatures]=useState<ActiveFeature[]>([]);
   const [error,setError]=useState<string|null>(null);
-  const [notice,setNotice]=useState<string|null>(null);
+  const [notice, setNotice] = useState<{ message: string; scheduleId?: string; createdSubscriptionId?: string } | null>(null);
+  const [contractDateError, setContractDateError] = useState("");
+  const [subscriptionToReview, setSubscriptionToReview] = useState<{ id: string } | null>(null);
+  const subscriptionHistoryId = useId();
+  useEffect(() => {
+    if (!subscriptionToReview) return;
+    const heading = document.getElementById(`${subscriptionHistoryId}-${subscriptionToReview.id}`);
+    heading?.focus();
+    heading?.scrollIntoView({ block: "nearest" });
+  }, [subscriptionHistoryId, subscriptionToReview]);
+  const savedSubscription = subscriptions.find(item => item.id === notice?.createdSubscriptionId);
+  function reviewSavedSubscription() {
+    if (!savedSubscription) return;
+    setCustomerFilter(savedSubscription.customerAccountId);
+    setLifecycleFilter("ALL");
+    setSubscriptionToReview({ id: savedSubscription.id });
+  }
+  const billingSchedulesId = useId();
+  function openBillingSchedule(subscriptionId: string) {
+    const group = document.getElementById(billingSchedulesId);
+    const schedule = document.getElementById(`${billingSchedulesId}-${subscriptionId}`);
+    if (!(group instanceof HTMLDetailsElement) || !(schedule instanceof HTMLDetailsElement)) return;
+    group.open = true;
+    schedule.open = true;
+    const summary = schedule.querySelector("summary");
+    summary?.focus();
+    summary?.scrollIntoView({ block: "nearest" });
+  }
   const [busy,setBusy]=useState(false);
   const [selectedCustomerId, setSelectedCustomerId] = useState(focusedCustomerId ?? "");
   const [selectedPlanVersionId, setSelectedPlanVersionId] = useState("");
@@ -134,6 +180,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
   const [useApprovedProposal, setUseApprovedProposal] = useState(false);
   const [approvedProposalId, setApprovedProposalId] = useState("");
   const [renewalId, setRenewalId] = useState("");
+  const [replacementSuccessorId,setReplacementSuccessorId]=useState("");
   const [revokingOverrideId, setRevokingOverrideId] = useState("");
   const renewal = subscriptions.find(item => item.id === renewalId);
   const [statusDraft, setStatusDraft] = useState<{
@@ -150,8 +197,25 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
     subscription.id === statusDraft?.id && subscription.lockVersion === statusDraft.lockVersion,
   ) ? statusDraft : null;
 
-  const successorByPredecessor = new Map(subscriptions.filter(item => item.predecessorSubscriptionId)
+  const replacedSuccessorIds=new Set(subscriptions.map(item=>item.replacesCancelledSuccessorId).filter(Boolean));
+  const successorByPredecessor = new Map(subscriptions.filter(item => item.predecessorSubscriptionId&&!replacedSuccessorIds.has(item.id))
     .map(item => [item.predecessorSubscriptionId, item]));
+  function replacementFor(item:Subscription){
+    const successor=successorByPredecessor.get(item.id);
+    return successor?.status==="CANCELLED"&&successor.cancelledSuccessorReplaceable&&subscriptions.filter(s=>s.predecessorSubscriptionId===item.id).every(s=>s.cancelledSuccessorReplaceable)?successor:null;
+  }
+  function canPrepareRenewal(item:Subscription){
+    return !!item.commercialProposalId&&!!item.endsAt&&(item.status==="ACTIVE"||item.status==="EXPIRED")&&
+      (!successorByPredecessor.has(item.id)||!!replacementFor(item))&&eligibleCustomers.some(customer=>customer.id===item.customerAccountId);
+  }
+  function startRenewal(item:Subscription){
+    if(!canPrepareRenewal(item)||busy||refreshRequired||statusChange||renewalId)return;
+    setRenewalId(item.id);
+    setReplacementSuccessorId(replacementFor(item)?.id??"");
+    setSelectedCustomerId(item.customerAccountId);setSelectedPlanVersionId("");setUseApprovedProposal(true);
+    setApprovedProposalId("");setCustomTerms(false);
+    document.getElementById("pending-subscription")?.scrollIntoView({block:"start"});
+  }
   const lifecycle = (item: Subscription) => {
     if (item.status === "PENDING") return "PENDING";
     if (item.status === "CANCELLED") return "CANCELLED";
@@ -165,7 +229,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
   const visibleSubscriptions = customerSubscriptions.filter(item =>
     lifecycleFilter === "ALL" || (lifecycleFilter === "RENEWAL"
       ? !!item.commercialProposalId && !!item.endsAt && ["DUE", "ENDED"].includes(lifecycle(item)) &&
-        !successorByPredecessor.has(item.id)
+        (!successorByPredecessor.has(item.id)||!!replacementFor(item))
       : lifecycle(item) === lifecycleFilter));
   const lifecycleOptions = [
     ["ALL", "All subscriptions"], ["ACTIVE", "Active"], ["DUE", "Ends within 90 days"],
@@ -185,7 +249,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
 
   async function saveSubscription(change: {
     path: string; method: "POST" | "PATCH"; input: object;
-    confirmation: string; onSaved: () => void;
+    confirmation: string; expectedId?: string; scheduleId?: string; reviewCreated?: boolean; onSaved: () => void;
   }, permitted = canManage) {
     if (!permitted || busy || refreshRequired || savingSubscription.current) return;
     savingSubscription.current = true;
@@ -196,12 +260,16 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
       const result = await submitWorkspaceChange(change.path, change.input, "Subscription could not be saved.", change.method);
       if (result.status === "rejected") {
         setError(result.message);
-      } else if (result.status === "unconfirmed") {
+      } else if (result.status === "unconfirmed" || (change.expectedId && result.id !== change.expectedId)) {
         setRefreshRequired(true);
         setError("The save could not be confirmed. Refresh subscriptions and check the list before retrying.");
       } else {
         change.onSaved();
-        setNotice(change.confirmation);
+        setNotice({
+          message: change.confirmation,
+          scheduleId: change.scheduleId,
+          createdSubscriptionId: change.reviewCreated ? result.id : undefined,
+        });
         try {
           await load();
         } catch {
@@ -222,18 +290,28 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
     if (!selectedCustomer || !selectedPlan) return;
     if (useApprovedProposal && !approvedProposalId.trim()) return;
     if (renewalId && (!renewal?.endsAt || renewal.customerAccountId !== selectedCustomer.id || !useApprovedProposal)) return;
+    const term = useApprovedProposal
+      ? { startsAt: renewal?.endsAt ?? new Date().toISOString() }
+      : manualSubscriptionWindow(String(data.get("contractStartDate") ?? ""), String(data.get("contractEndDate") ?? ""));
+    if ("error" in term && term.error) {
+      setContractDateError(term.error);
+      return;
+    }
+    setContractDateError("");
     void saveSubscription({
       path: "/api/platform/subscriptions",
       method: "POST",
       input: {
         customerAccountId: selectedCustomer.id, planVersionId: selectedPlan.planVersionId,
-        startsAt: renewal?.endsAt ?? new Date().toISOString(), reason,
+        ...term, reason,
         ...(renewal && { predecessorSubscriptionId: renewal.id }),
+        ...(replacementSuccessorId && {replacesCancelledSuccessorId:replacementSuccessorId}),
         ...(useApprovedProposal
           ? { commercialProposalId: approvedProposalId.trim() }
           : customTerms && contractedTerms(data)),
       },
       confirmation: `Pending subscription created for ${selectedCustomer.displayName}.`,
+      reviewCreated: true,
       onSaved: () => {
         form.reset();
         setSelectedCustomerId(focusedCustomerId ?? "");
@@ -241,7 +319,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
         setCustomTerms(false);
         setUseApprovedProposal(false);
         setApprovedProposalId("");
-        setRenewalId("");
+        setRenewalId("");setReplacementSuccessorId("");
       },
     });
   }
@@ -254,6 +332,8 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
       path: `/api/platform/subscriptions/${encodeURIComponent(subscription.id)}`,
       method: "PATCH",
       input: { toStatus: statusChange.toStatus, expectedLockVersion: subscription.lockVersion, reason },
+      expectedId: subscription.id,
+      scheduleId: statusChange.toStatus === "ACTIVE" ? subscription.id : undefined,
       confirmation: `${subscription.customerName} subscription changed to ${statusChange.toStatus.toLowerCase()}.`,
       onSaved: () => setStatusDraft(null),
     });
@@ -270,6 +350,11 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
     } finally {
       setBusy(false);
     }
+  }
+
+  async function planActivated(versionId: string) {
+    setSelectedPlanVersionId(current => current || versionId);
+    await refreshSubscriptions();
   }
 
   async function createOverride(form: HTMLFormElement) {
@@ -303,7 +388,9 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
 
   return <div className={styles.grid}>
     {!focusedCustomerId && <>
-      <PlatformCatalogAdministrationPanel canManage={canManage} />
+      <div id="commercial-plan-catalog">
+        <PlatformCatalogAdministrationPanel canManage={canManage} onPlanActivated={planActivated} />
+      </div>
       <PlatformPricingAnalysisPanel canManage={canManage} />
       <TraceQmsQuotePanel onUseApprovedProposal={canManage ? (id) => {
         setUseApprovedProposal(true);
@@ -314,17 +401,30 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
       <h3>Active plan versions</h3>
       <p>Pricing and allowances come from immutable activated plan versions. Existing subscriptions remain pinned to their contracted version.</p>
       <details className="workspace-disclosure"><summary>Compare available plan versions ({plans.length})</summary><div className="workspace-disclosure-content">
-      {plans.length===0?<p>No active plan version is available.</p>:plans.map(plan=><div key={plan.planVersionId}>
+      {plans.length===0?<p>{asOf === null ? "Active plan versions are unavailable." : "No active plan version is available."}</p>:plans.map(plan=><div key={plan.planVersionId}>
         <strong>{plan.planName} · v{plan.version}</strong>
         <p>{plan.billingCadence??"Cadence not set"} · {money(plan.currency,plan.baseAmountCents)} · {plan.includedFullUsers??0} included full users</p>
       </div>)}
       </div></details>
+      {canManage && plans.length === 0 && <>
+        {asOf !== null && <p>Activate a plan version before creating a pending subscription.</p>}
+        <button type="button" disabled={busy} onClick={() => void refreshSubscriptions()}>Refresh active plans</button>
+      </>}
+      {canManage && !focusedCustomerId && asOf !== null && plans.length === 0 &&
+        <a href="#commercial-plan-catalog">Open plan catalog</a>}
+      {notice?.createdSubscriptionId && <div className={styles.notice}>
+        <p role="status">{notice.message}</p>
+        <button type="button" disabled={busy || refreshRequired || !savedSubscription} onClick={reviewSavedSubscription}>
+          Review saved subscription
+        </button>
+      </div>}
       {canManage && (
         <form id="pending-subscription" onSubmit={(event) => { event.preventDefault(); createSubscription(event.currentTarget); }}>
           <fieldset disabled={busy || refreshRequired || statusChange !== null || eligibleCustomers.length === 0 || plans.length === 0}
             style={{ display: "grid", gap: 12, border: 0, padding: 0 }}>
             {renewalId && <div>
-              <strong>Prepare successor subscription</strong>
+              <strong>{replacementSuccessorId?"Prepare replacement for cancelled successor":"Prepare successor subscription"}</strong>
+              {replacementSuccessorId&&<p>A new approved proposal is required. The cancelled successor and its history remain unchanged.</p>}
               <p>{renewal?.customerName} · Starts {renewal?.endsAt ? new Date(renewal.endsAt).toISOString() : "Unavailable"}</p>
               {renewal && <section aria-label="Existing contract summary">
                 <p>Existing contract: {renewal.planName} · v{renewal.planVersion}</p>
@@ -332,7 +432,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
                 <p>Contracted modules: {renewal.contractedModules?.length ? renewal.contractedModules.map(module => module.name + (module.status === "ACTIVE" ? "" : " (" + module.status.toLowerCase() + ")")).join(", ") : "None recorded"}</p>
                 <p>Review the successor against its approved proposal. Existing contract terms are not automatically carried forward.</p>
               </section>}
-              <button type="button" onClick={() => { setRenewalId(""); setApprovedProposalId(""); setUseApprovedProposal(false); setSelectedPlanVersionId(""); setCustomTerms(false); setSelectedCustomerId(focusedCustomerId ?? ""); }}>Cancel renewal</button>
+              <button type="button" onClick={() => { setRenewalId(""); setReplacementSuccessorId(""); setApprovedProposalId(""); setUseApprovedProposal(false); setSelectedPlanVersionId(""); setCustomTerms(false); setSelectedCustomerId(focusedCustomerId ?? ""); }}>Cancel renewal</button>
             </div>}
             {!focusedCustomerId && <label>
               Customer account
@@ -347,7 +447,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
             </label>}
             <label>
               Active plan version
-              <select required value={selectedPlan?.planVersionId ?? ""}
+              <select ref={planSelector} required value={selectedPlan?.planVersionId ?? ""}
                 onChange={(event) => setSelectedPlanVersionId(event.target.value)}>
                 <option value="">Select a plan version</option>
                 {plans.map((plan) => (
@@ -368,7 +468,10 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
               {(customTerms || useApprovedProposal) && <p>Standard plan reference only. The approved proposal or customer-specific terms determine the contracted amounts.</p>}
             </section>}
             <label>
-              <input type="checkbox" checked={useApprovedProposal} disabled={!!renewalId} onChange={(event) => setUseApprovedProposal(event.target.checked)} />
+              <input type="checkbox" checked={useApprovedProposal} disabled={!!renewalId} onChange={(event) => {
+                setUseApprovedProposal(event.target.checked);
+                setContractDateError("");
+              }} />
               Use an approved commercial proposal
             </label>
             {useApprovedProposal && <label>
@@ -376,6 +479,15 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
               <input value={approvedProposalId} required onChange={(event) => setApprovedProposalId(event.target.value)} />
             </label>}
             {useApprovedProposal && <p>The proposal supplies the recurring price and a 12-month term. Select its customer and a plan with matching modules.</p>}
+            {!useApprovedProposal && <details className="workspace-disclosure">
+              <summary>Contract dates (optional)</summary>
+              <div className="workspace-disclosure-content" onChange={() => setContractDateError("")}>
+                <label>Contract start date (UTC) <input type="date" name="contractStartDate" min="0001-01-01" max="9999-12-31" /></label>
+                <label>Contract end date (UTC) <input type="date" name="contractEndDate" min="0001-01-01" max="9999-12-31" /></label>
+                <p>Dates take effect at midnight UTC. The end date is the first day outside the contract. Leave the start blank to use the current time, or the end blank for an open-ended term.</p>
+                {contractDateError && <p role="alert">{contractDateError}</p>}
+              </div>
+            </details>}
             {!useApprovedProposal && <label>
               <input type="checkbox" checked={customTerms} disabled={!selectedPlan}
                 onChange={(event) => setCustomTerms(event.target.checked)} />
@@ -438,15 +550,26 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
       )}
     </article>
 
+    {focusedCustomerId && canManage && (onboardingCatalogOpened || (asOf !== null && plans.length === 0)) &&
+      <details className="workspace-disclosure" onToggle={event => {
+        if (event.currentTarget.open) setOnboardingCatalogOpened(true);
+      }}>
+        <summary>Set up a commercial plan</summary>
+        {onboardingCatalogOpened && <div className="workspace-disclosure-content">
+          <PlatformCatalogAdministrationPanel canManage={canManage} onPlanActivated={planActivated} />
+          {plans.length > 0 && <button type="button" disabled={busy || refreshRequired || !selectedCustomer}
+            onClick={() => planSelector.current?.focus()}>Continue subscription setup</button>}
+        </div>}
+      </details>}
     {focusedCustomerId && <article className={styles.card}>
       <h3>Customer billing</h3>
-      <PlatformBillingContacts key={focusedCustomerId} customerAccountId={focusedCustomerId} />
+      <PlatformBillingContacts key={focusedCustomerId} customerAccountId={focusedCustomerId} initiallyOpen={showBillingContacts} />
       <details className="workspace-disclosure" ref={statementDisclosure} onToggle={event => {
         if (event.currentTarget.open) setStatementOpened(true);
       }}>
         <summary ref={statementSummary}>Account statements</summary>
         {statementOpened && <div className="workspace-disclosure-content">
-          <ClientStatementPanel key={focusedCustomerId} customerAccountId={focusedCustomerId}
+          <ClientStatementPanel key={focusedCustomerId} customerAccountId={focusedCustomerId} ledgerRevision={ledgerRevision}
             onOpenInvoice={(id, _number, trigger) => openBillingInvoice(id, "statement", trigger)} />
           {onOpenBillingAudit && <button type="button" onClick={() => onOpenBillingAudit(focusedCustomerId, "statements")}>
             View statement download history
@@ -465,34 +588,57 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
             onOpenInvoice={(id, trigger, refresh) => openBillingInvoice(id, "activity", trigger, refresh)} />
         </div>}
       </details>
-      <PlatformReceivablesWorkspace key={`receivables:${focusedCustomerId}`} canManage={canManage} customers={customers} focusedCustomerId={focusedCustomerId}
-        openedInvoice={openedInvoice} onCloseBillingInvoice={closeBillingInvoice} />
-      <BillingSchedules subscriptions={subscriptions.filter(item => item.customerAccountId === focusedCustomerId)}
+      <PlatformReceivablesWorkspace canReviewSupport={canReviewSupport} key={`receivables:${focusedCustomerId}`} canManage={canManage} customers={customers} focusedCustomerId={focusedCustomerId}
+        openedInvoice={openedInvoice} onCloseBillingInvoice={closeBillingInvoice} onOpenInvoice={(id, trigger, refresh) => openBillingInvoice(id, "collections", trigger, refresh)}
+        ledgerRevision={ledgerRevision} onLedgerChanged={refreshLedgerViews} />
+      {onOpenBillingAudit&&<div>
+        <button type="button" onClick={()=>onOpenBillingAudit(focusedCustomerId,"reconciliation")}>View reconciliation download history</button>
+        <button type="button" onClick={()=>onOpenBillingAudit(focusedCustomerId,"lifecycle")}>View lifecycle download history</button>
+      </div>}
+      <PlatformCommercialLifecycle key={focusedCustomerId} customerAccountId={focusedCustomerId} revision={String(asOf)+":"+ledgerRevision}
+        onReview={(_customerId,contractId)=>{setLifecycleFilter("ALL");setSubscriptionToReview({id:contractId});}}
+        onPrepare={canManage&&!busy&&!refreshRequired&&!statusChange&&!renewalId?(customerId,contractId,replacementId)=>{
+          const item=subscriptions.find(s=>s.id===contractId&&s.customerAccountId===customerId);
+          if(item&&canPrepareRenewal(item)&&(replacementFor(item)?.id??null)===replacementId)startRenewal(item);
+          else {setLifecycleFilter("ALL");setSubscriptionToReview({id:contractId});}
+        }:undefined} />
+      <CustomerAccountingReconciliation key={focusedCustomerId} customerAccountId={focusedCustomerId} ledgerRevision={ledgerRevision} canManage={canManage && !busy && !refreshRequired}
+        onOpenInvoice={(id, trigger, refresh) => openBillingInvoice(id, "accounting", trigger, refresh)} />
+      <BillingSchedules id={billingSchedulesId} subscriptions={subscriptions.filter(item => item.customerAccountId === focusedCustomerId)}
         customers={customers} canManage={canManage && !busy && !refreshRequired} onOpenInvoice={openScheduleInvoice} />
     </article>}
     {!focusedCustomerId && <>
     <article className={styles.card}>
       <h3>Contracted recurring revenue</h3>
       <p>Current base subscription commitments only. Excludes taxes, one-time charges, usage, collections and pending contracts. Currency totals are separate.</p>
-      {asOf !== null && <><CommercialRevenueSummary subscriptions={subscriptions} customers={customers} asOf={asOf} /><RenewalValueSummary subscriptions={subscriptions} customers={customers} asOf={asOf} /></>}
+      {asOf !== null && <><CommercialRevenueSummary subscriptions={subscriptions} customers={customers} asOf={asOf} /></>}
     </article>
 
+    <article className={styles.card}>
+      <PlatformCommercialLifecycle revision={String(asOf)+":"+ledgerRevision}
+        onReview={(customerId,contractId)=>{setCustomerFilter(customerId);setLifecycleFilter("ALL");setSubscriptionToReview({id:contractId});}}
+        onPrepare={canManage&&!busy&&!refreshRequired&&!statusChange&&!renewalId?(customerId,contractId,replacementId)=>{
+          const item=subscriptions.find(s=>s.id===contractId&&s.customerAccountId===customerId);
+          if(item&&canPrepareRenewal(item)&&(replacementFor(item)?.id??null)===replacementId)startRenewal(item);
+          else {setCustomerFilter(customerId);setLifecycleFilter("ALL");setSubscriptionToReview({id:contractId});}
+        }:undefined} />
+    </article>
     <article className={styles.card}>
       <h3>Customer commercial accounts</h3>
       <details className="workspace-disclosure" ref={billingReceivablesDisclosure}>
         <summary>Billing dashboard and accounts receivable</summary>
         <div className="workspace-disclosure-content">
-          <PlatformReceivablesWorkspace canManage={canManage} customers={customers} openedInvoice={openedInvoice}
-            onCloseBillingInvoice={closeBillingInvoice} />
+          <PlatformReceivablesWorkspace canReviewSupport={canReviewSupport} canManage={canManage} customers={customers} openedInvoice={openedInvoice}
+            onCloseBillingInvoice={closeBillingInvoice} onOpenInvoice={(id, trigger, refresh) => openBillingInvoice(id, "collections", trigger, refresh)} ledgerRevision={ledgerRevision} onLedgerChanged={refreshLedgerViews} />
         </div>
       </details>
       <details className="workspace-disclosure">
         <summary>QuickBooks Online accounting integration</summary>
         <div className="workspace-disclosure-content">
-          <QuickBooksConnectionPanel canManage={canManage} customers={customers} />
+          <QuickBooksConnectionPanel canManage={canManage} customers={customers} ledgerRevision={ledgerRevision} onOpenInvoice={(id, trigger, refresh) => openBillingInvoice(id, "accounting", trigger, refresh)} />
         </div>
       </details>
-      <BillingSchedules subscriptions={subscriptions} customers={customers}
+      <BillingSchedules id={billingSchedulesId} subscriptions={subscriptions} customers={customers}
         canManage={canManage && !busy && !refreshRequired} onOpenInvoice={openScheduleInvoice} />
       <button type="button" disabled={asOf === null || busy || refreshRequired} onClick={() => downloadCommercialCsv("trace-qms-subscriptions.csv", [
         ["Customer code","Customer name","Subscription ID","Plan","Version","Status","Starts","Ends","Currency","Cadence","Base amount cents","Included users","Additional user rate cents","Storage GB","Proposal ID","Predecessor ID","Snapshot UTC"],
@@ -537,6 +683,12 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
     </>}
     <article className={styles.card} id="customer-subscription-history">
       <h3>Customer subscriptions</h3>
+      {notice?.scheduleId && <div className={styles.notice}>
+        <p role="status">{notice.message}</p>
+        <button type="button" disabled={busy || refreshRequired} onClick={() => {
+          if (notice.scheduleId) openBillingSchedule(notice.scheduleId);
+        }}>Open billing schedule</button>
+      </div>}
       <p>Commercial subscription state is separate from tenant QMS roles and does not rewrite governed historical records.</p>
       <div style={{ display: "grid", gap: 12 }}>
         <p>Lifecycle summary: {customerSubscriptions.filter(item => lifecycle(item) === "ACTIVE").length} active · {customerSubscriptions.filter(item => lifecycle(item) === "DUE").length} ending within 90 days · {customerSubscriptions.filter(item => lifecycle(item) === "ENDED").length} ended · {customerSubscriptions.filter(item => lifecycle(item) === "PENDING").length} pending.</p>
@@ -552,31 +704,22 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
       </div>
       <PlatformLicenseEditor customers={customers} canManage={canManage} focusedCustomerId={focusedCustomerId} />
       {visibleSubscriptions.length===0?<p>No subscriptions match the current filters.</p>:visibleSubscriptions.map(item=><div key={item.id}><PlatformCapacityEditor subscriptionId={item.id} canManage={canManage} onSaved={refreshSubscriptions}/>
-        <strong>{item.customerName} · {item.planName} v{item.planVersion}</strong>
-        <p>Stored status: {item.status} · {lifecycleOptions.find(([value]) => value === lifecycle(item))?.[1]} · starts {new Date(item.startsAt).toLocaleDateString()}</p>
-        {item.endsAt && <p>Contract ends {new Date(item.endsAt).toLocaleString()}</p>}
+        <strong id={`${subscriptionHistoryId}-${item.id}`} tabIndex={-1}>{item.customerName} · {item.planName} v{item.planVersion}</strong>
+        <p>Stored status: {item.status} · {lifecycleOptions.find(([value]) => value === lifecycle(item))?.[1]}</p>
+        <p>Contract starts <time dateTime={item.startsAt}>{contractBoundaryFormat.format(new Date(item.startsAt))} UTC</time></p>
+        {(item.status === "ACTIVE" || item.status === "PENDING") && <button type="button"
+          onClick={() => openBillingSchedule(item.id)}>View billing schedule</button>}
+        {item.endsAt && <p>Contract ends <time dateTime={item.endsAt}>{contractBoundaryFormat.format(new Date(item.endsAt))} UTC</time></p>}
         {successorByPredecessor.has(item.id) && <p>Successor status: {successorByPredecessor.get(item.id)?.status}</p>}
         <p>Effective terms: {item.effectiveBillingCadence??"Cadence not set"} · {money(item.effectiveCurrency,item.effectiveBaseAmountCents)} · {item.effectiveIncludedFullUsers??0} included full users</p>
         <p>{item.contractBaseAmountCents!==null||item.contractBillingCadence!==null||item.contractCurrency!==null?"Customer-specific contracted / grandfathered terms":"Inherits immutable plan-version terms"}{item.contractTermsNote?" · "+item.contractTermsNote:""}</p>
-        {item.commercialProposalId && <p>Approved proposal {item.commercialProposalId}
-          {item.endsAt && <> · Term ends {new Date(item.endsAt).toLocaleDateString()}</>}
-        </p>}
+        {item.commercialProposalId && <p>Approved proposal {item.commercialProposalId}</p>}
         {item.predecessorSubscriptionId && <p>Renews subscription {item.predecessorSubscriptionId}</p>}
-        {subscriptions.some(other => other.predecessorSubscriptionId === item.id) && <p>Successor subscription already prepared.</p>}
-        {canManage && item.commercialProposalId && item.endsAt &&
-          (item.status === "ACTIVE" || item.status === "EXPIRED") &&
-          !subscriptions.some(other => other.predecessorSubscriptionId === item.id) &&
-          eligibleCustomers.some(customer => customer.id === item.customerAccountId) &&
-          <button type="button" disabled={busy || refreshRequired || !!statusChange || !!renewalId}
-            onClick={() => {
-              setRenewalId(item.id);
-              setSelectedCustomerId(item.customerAccountId);
-              setSelectedPlanVersionId("");
-              setUseApprovedProposal(true);
-              setApprovedProposalId("");
-              setCustomTerms(false);
-              document.getElementById("pending-subscription")?.scrollIntoView({ block: "start" });
-            }}>Renew subscription</button>}
+        {item.replacesCancelledSuccessorId&&<p>Replaces cancelled successor {item.replacesCancelledSuccessorId}</p>}
+        {successorByPredecessor.has(item.id)&&<p>{replacementFor(item)?"Cancelled pending successor is eligible for a newly approved replacement.":successorByPredecessor.get(item.id)?.status==="CANCELLED"?"Cancelled successor has history requiring manual review.":"Successor subscription already prepared."}</p>}
+        {canManage&&canPrepareRenewal(item)&&<button type="button" disabled={busy||refreshRequired||!!statusChange||!!renewalId} onClick={()=>startRenewal(item)}>
+          {replacementFor(item)?"Replace cancelled successor":"Renew subscription"}
+        </button>}
         {canManage && (statusChange?.id === item.id ? (
           <form onSubmit={(event) => { event.preventDefault(); transition(item, event.currentTarget); }}>
             <fieldset disabled={busy} style={{ display: "grid", gap: 12, border: 0, padding: 0 }}>
@@ -668,7 +811,7 @@ export function PlatformSubscriptionsPanel({ customers, canManage, canManageEnti
 
     </>
     {error?<div className={styles.error} role="alert">{error}</div>:null}
-    {notice?<div className={styles.notice} role="status">{notice}</div>:null}
+    {notice && !notice.scheduleId && !notice.createdSubscriptionId && <div className={styles.notice} role="status">{notice.message}</div>}
     {refreshRequired && <button type="button" disabled={busy} onClick={() => void refreshSubscriptions()}>
       Refresh subscriptions
     </button>}
@@ -713,51 +856,8 @@ function CommercialRevenueSummary({ subscriptions, customers, asOf }: {
   </div>;
 }
 
-function RenewalValueSummary({ subscriptions, customers, asOf }: {
-  subscriptions: Subscription[]; customers: Customer[]; asOf: number;
-}) {
-  const [windowDays, setWindowDays] = useState(90);
-  const activeCustomers = new Set(customers.filter(c => c.status === "ACTIVE" && c.organizationId).map(c => c.id));
-  const current = subscriptions.filter(s => activeCustomers.has(s.customerAccountId) && s.status === "ACTIVE" &&
-    Date.parse(s.startsAt) <= asOf && (!s.endsAt || Date.parse(s.endsAt) > asOf));
-  const counts = new Map<string, number>();
-  for (const item of current) counts.set(item.customerAccountId, (counts.get(item.customerAccountId) ?? 0) + 1);
-  const successors = new Map(subscriptions.filter(s => s.predecessorSubscriptionId).map(s => [s.predecessorSubscriptionId, s]));
-  const due = current.filter(s => s.endsAt && Date.parse(s.endsAt) <= asOf + windowDays * 86400000)
-    .sort((a,b) => Date.parse(a.endsAt!) - Date.parse(b.endsAt!));
-  const totals = new Map<string, number>();
-  let excluded = 0;
-  for (const item of due) {
-    if (counts.get(item.customerAccountId) !== 1 || !item.effectiveCurrency ||
-      item.effectiveBaseAmountCents === null || !["MONTHLY", "ANNUAL"].includes(item.effectiveBillingCadence ?? "")) {
-      excluded++; continue;
-    }
-    const annual = item.effectiveBaseAmountCents * (item.effectiveBillingCadence === "MONTHLY" ? 12 : 1);
-    totals.set(item.effectiveCurrency, (totals.get(item.effectiveCurrency) ?? 0) + annual);
-  }
-  return <section aria-label="Upcoming contract renewals">
-    <h4>Upcoming contract renewals</h4>
-    <button type="button" onClick={() => downloadCommercialCsv("trace-qms-renewals.csv", [
-      ["Snapshot UTC","Horizon days","Customer code","Customer name","Subscription ID","Plan","Ends","Currency","Cadence","Base amount cents","Successor status"],
-      ...due.map(item => [new Date(asOf).toISOString(),windowDays,item.customerCode,item.customerName,item.id,item.planName,item.endsAt,item.effectiveCurrency,item.effectiveBillingCadence,item.effectiveBaseAmountCents,successors.get(item.id)?.status ?? "No linked successor"])
-    ])}>Download renewal CSV</button>
-    <label>Renewal horizon<select value={windowDays} onChange={event => setWindowDays(Number(event.target.value))}>
-      <option value={30}>Next 30 days</option><option value={60}>Next 60 days</option><option value={90}>Next 90 days</option>
-    </select></label>
-    <p>{due.length} expiring contracts · {due.filter(s => !successors.has(s.id)).length} without linked successor · {due.filter(s => successors.get(s.id)?.status === "PENDING").length} pending successors</p>
-    {Array.from(totals).map(([currency, annual]) => <p key={currency}>Expiring annualized base value: {money(currency, annual)}</p>)}
-    {excluded > 0 && <p>{excluded} contracts excluded from value totals because of overlap or missing/unsupported pricing.</p>}
-    {due.length === 0 && <p>No current contracts expire in this window.</p>}
-    {due.map(item => <div key={item.id}>
-      <strong>{item.customerName} · {item.planName}</strong>
-      <p>Ends {new Date(item.endsAt!).toLocaleString()} · {money(item.effectiveCurrency,item.effectiveBaseAmountCents)} / {item.effectiveBillingCadence ?? "unspecified cadence"}</p>
-      <p>{successors.has(item.id) ? "Linked successor: " + successors.get(item.id)?.status : item.commercialProposalId ? "No linked successor — renewal follow-up" : "No linked successor — review contract manually"}</p>
-    </div>)}
-    <p>Annualized expiring value is not a renewal forecast or guaranteed revenue. Horizon uses elapsed 24-hour days from the workspace refresh.</p>
-  </section>;
-}
-
-function BillingSchedules({ subscriptions, customers, canManage, onOpenInvoice }: {
+function BillingSchedules({ id, subscriptions, customers, canManage, onOpenInvoice }: {
+  id: string;
   subscriptions: Subscription[];
   customers: Customer[];
   canManage: boolean;
@@ -766,15 +866,16 @@ function BillingSchedules({ subscriptions, customers, canManage, onOpenInvoice }
   const scheduled = subscriptions.filter(item => item.status === "ACTIVE" || item.status === "PENDING");
   if (!scheduled.length) return null;
   const linkedCustomers = new Set(customers.filter(customer => customer.status === "ACTIVE" && customer.organizationId).map(customer => customer.id));
-  return <details>
+  return <details id={id}>
     <summary>Preview contract billing schedules</summary>
     <p>Scheduled dates are for planning. Open an invoice to see its issued amount and due date.</p>
-    {scheduled.map(item => <BillingSchedulePreview key={item.id} item={item} onOpenInvoice={onOpenInvoice}
+    {scheduled.map(item => <BillingSchedulePreview key={item.id} id={`${id}-${item.id}`} item={item} onOpenInvoice={onOpenInvoice}
       canCreate={canManage && item.status === "ACTIVE" && linkedCustomers.has(item.customerAccountId)} />)}
   </details>;
 }
 
-function BillingSchedulePreview({ item, canCreate, onOpenInvoice }: {
+function BillingSchedulePreview({ id, item, canCreate, onOpenInvoice }: {
+  id: string;
   item: Subscription;
   canCreate: boolean;
   onOpenInvoice: (id: string, origin: HTMLButtonElement, refresh: () => void) => void;
@@ -783,25 +884,29 @@ function BillingSchedulePreview({ item, canCreate, onOpenInvoice }: {
   const [reason, setReason] = useState("");
   const [message, setMessage] = useState("");
   const [saving, setSaving] = useState(false);
+  const [savedDraftId, setSavedDraftId] = useState<string | null>(null);
   const [unconfirmed, setUnconfirmed] = useState<{
     subscriptionId: string; periodStartsAt: string; reason: string;
     expectedPrice: { currency: string; baseAmountCents: number };
     replacesInvoiceId?: string;
   } | null>(null);
   const [open, setOpen] = useState(false);
-  const [schedule, setSchedule] = useState<InvoiceBillingSchedule | null>(null);
-  const [checkingSchedule, setCheckingSchedule] = useState(true);
-  const [scheduleError, setScheduleError] = useState("");
+  const [snapshot, setSnapshot] = useState<{
+    lookupRevision: number;
+    status: SubscriptionStatus;
+  } & ({ schedule: InvoiceBillingSchedule; error?: never } | { error: string; schedule?: never })>();
   const [lookupRevision, setLookupRevision] = useState(0);
   const inFlight = useRef(false);
+  const current = snapshot?.lookupRevision === lookupRevision && snapshot.status === item.status ? snapshot : null;
+  const schedule = snapshot?.status === item.status ? snapshot.schedule : undefined;
+  const scheduleError = current?.error;
+  const checkingSchedule = !current;
   const periods = schedule?.periods ?? [];
   const draftablePeriods = periods.filter(period => period.baseAmountCents !== null && (!period.invoices.length || period.replacementFor));
   const selectedPeriod = draftablePeriods.find(period => period.startsAt === selected);
   const canSubmitDraft = Boolean(unconfirmed || (!checkingSchedule && !scheduleError && reason.trim() && selectedPeriod));
 
   function refreshSchedule() {
-    setScheduleError("");
-    setCheckingSchedule(true);
     setLookupRevision(version => version + 1);
   }
 
@@ -812,20 +917,18 @@ function BillingSchedulePreview({ item, canCreate, onOpenInvoice }: {
       .then(async response => {
         if (!response.ok) throw new Error("Billing schedule could not be loaded.");
         const { data } = await response.json() as { data: InvoiceBillingSchedule };
-        if (!controller.signal.aborted) setSchedule(data);
+        if (!controller.signal.aborted) setSnapshot({ lookupRevision, status: item.status, schedule: data });
       }).catch(error => {
-        if (!controller.signal.aborted) setScheduleError(error.message);
-      }).finally(() => {
-        if (!controller.signal.aborted) setCheckingSchedule(false);
+        if (!controller.signal.aborted) setSnapshot({ lookupRevision, status: item.status, error: error.message });
       });
     return () => controller.abort();
-  }, [open, item.id, lookupRevision]);
+  }, [open, item.id, item.status, lookupRevision]);
 
-  return <details onToggle={event => {
+  return <details id={id} onToggle={event => {
     if (event.currentTarget.open) refreshSchedule();
     setOpen(event.currentTarget.open);
   }}>
-    <summary>{item.customerName} · {item.planName} · {item.status}</summary>
+    <summary tabIndex={0}>{item.customerName} · {item.planName} · {item.status}</summary>
     {schedule?.reason && <p>{schedule.reason}</p>}
     {open && <button type="button" disabled={checkingSchedule || saving} onClick={refreshSchedule}>Refresh billing schedule</button>}
     {open && checkingSchedule && <p role="status">Checking billing schedule…</p>}
@@ -842,6 +945,7 @@ function BillingSchedulePreview({ item, canCreate, onOpenInvoice }: {
       inFlight.current = true;
       setSaving(true);
       setMessage("");
+      setSavedDraftId(null);
       try {
         const result = await submitWorkspaceChange("/api/platform/invoices", submission, "Draft invoice could not be created.");
         if (result.status === "rejected") {
@@ -851,6 +955,7 @@ function BillingSchedulePreview({ item, canCreate, onOpenInvoice }: {
           setMessage("Draft creation is unconfirmed. Retry the same submission or review the invoice register.");
         } else {
           setMessage(submission.replacesInvoiceId ? "Replacement draft saved." : "Draft invoice saved.");
+          setSavedDraftId(result.id);
           refreshSchedule();
           setSelected("");
           setReason("");
@@ -860,7 +965,7 @@ function BillingSchedulePreview({ item, canCreate, onOpenInvoice }: {
     }}>
       <fieldset disabled={saving}>
         <legend>Create draft invoice</legend>
-        <label>Billing period <select required disabled={Boolean(unconfirmed || checkingSchedule || scheduleError)} value={selected} onChange={event => {setSelected(event.target.value);setReason("");setMessage("");}}>
+        <label>Billing period <select required disabled={Boolean(unconfirmed || checkingSchedule || scheduleError)} value={selected} onChange={event => {setSelected(event.target.value);setReason("");setMessage("");setSavedDraftId(null);}}>
           <option value="">Select billing period</option>
           {draftablePeriods.map(period => <option key={period.startsAt} value={period.startsAt}>
             {period.startsAt.slice(0, 10)} – {period.endsAt.slice(0, 10)} · {money(period.currency, period.baseAmountCents)}
@@ -882,6 +987,9 @@ function BillingSchedulePreview({ item, canCreate, onOpenInvoice }: {
       </fieldset>
     </form>}
     {message && <p role="status">{message}</p>}
+    {savedDraftId && <button type="button" onClick={event => onOpenInvoice(savedDraftId, event.currentTarget, refreshSchedule)}>
+      Open saved draft
+    </button>}
     {periods.map(period => <p key={period.startsAt}>
       {period.startsAt.slice(0, 10)} to {period.endsAt.slice(0, 10)} (UTC)
       {(!period.invoices.length || period.replacementFor) && <>{" · "}{period.blockReason ?? money(period.currency, period.baseAmountCents)}</>}
@@ -907,14 +1015,18 @@ type UpcomingSelection = {
   end: string;
 };
 
-type OpenedBillingInvoice = { id: string; visit: number; source: "schedule" | "statement" | "activity" };
+type OpenedBillingInvoice = { id: string; visit: number; source: "schedule" | "statement" | "activity" | "accounting" | "collections" };
 
-function PlatformReceivablesWorkspace({ canManage, customers, focusedCustomerId, openedInvoice, onCloseBillingInvoice }: {
+function PlatformReceivablesWorkspace({ canManage, canReviewSupport, customers, focusedCustomerId, openedInvoice, onCloseBillingInvoice, ledgerRevision, onLedgerChanged, onOpenInvoice }: {
   canManage: boolean;
+  canReviewSupport: boolean;
   focusedCustomerId?: string;
   customers: Array<{ id: string; displayName: string; accountCode: string }>;
   openedInvoice: OpenedBillingInvoice | null;
   onCloseBillingInvoice: (restoreFocus: boolean) => void;
+  onOpenInvoice: (id: string, trigger: HTMLButtonElement, refresh?: () => void) => void;
+  ledgerRevision: number;
+  onLedgerChanged: () => void;
 }) {
   const [selection, setSelection] = useState<{
     visit: number;
@@ -932,11 +1044,13 @@ function PlatformReceivablesWorkspace({ canManage, customers, focusedCustomerId,
   }
   const current = openedInvoice ? undefined : selection?.filter;
   return <>
-    <CustomerBillingDashboard customers={customers} focusedCustomerId={focusedCustomerId}
+    <CustomerBillingDashboard customers={customers} focusedCustomerId={focusedCustomerId} ledgerRevision={ledgerRevision}
       onSelect={openRegister} />
-    <AccountsReceivableAgingReport focusedCustomerId={focusedCustomerId}
+    <AccountsReceivableAgingReport focusedCustomerId={focusedCustomerId} ledgerRevision={ledgerRevision}
       onSelect={(aging, button) => openRegister({ aging }, button)} />
+    <PlatformInvoiceCollections key={focusedCustomerId??"all-customers"} canReviewSupport={canReviewSupport} canManage={canManage} focusedCustomerId={focusedCustomerId} ledgerRevision={ledgerRevision} onOpenInvoice={onOpenInvoice} />
     <CommercialInvoiceRegister
+      canReviewSupport={canReviewSupport}
       key={openedInvoice ? `invoice:${openedInvoice.visit}` : selection?.visit ?? 0}
       canManage={canManage}
       focusedCustomerId={focusedCustomerId}
@@ -944,12 +1058,13 @@ function PlatformReceivablesWorkspace({ canManage, customers, focusedCustomerId,
       upcoming={current && "upcoming" in current ? current.upcoming : undefined}
       invoiceId={openedInvoice?.id}
       backLabel={openedInvoice ? {
-        schedule: "Back to billing schedule", statement: "Back to statement", activity: "Back to payments and credits",
+        schedule: "Back to billing schedule", statement: "Back to statement", activity: "Back to payments and credits", accounting: "Back to accounting reconciliation", collections: "Back to collection follow-up",
       }[openedInvoice.source] : undefined}
       onBackToInvoiceSource={() => {
         setSelection(null);
         onCloseBillingInvoice(true);
       }}
+      onLedgerChanged={onLedgerChanged}
       onClearAging={clearSelection}
       onBackToSummary={clearSelection}
     />
@@ -958,9 +1073,16 @@ function PlatformReceivablesWorkspace({ canManage, customers, focusedCustomerId,
 
 const emptyRegisterFilters = { search: "", status: "", issuedStart: "", issuedEnd: "", dueStart: "", dueEnd: "", sort: "" };
 type RegisterFilters = typeof emptyRegisterFilters;
+type InvoiceActivityDocument = { kind: "receipt" | "credit"; documentId: string };
+type InvoiceRegisterNotice = {
+  message: string;
+  issuedInvoiceId?: string;
+  activity?: InvoiceActivityDocument & { invoiceId: string; invoiceNumber: string };
+};
 
-export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging, upcoming, invoiceId, backLabel, onBackToInvoiceSource, onClearAging, onBackToSummary }: {
+export function CommercialInvoiceRegister({ canManage, canReviewSupport=false, focusedCustomerId, aging, upcoming, invoiceId, backLabel, onBackToInvoiceSource, onClearAging, onBackToSummary, onLedgerChanged }: {
   canManage: boolean;
+  canReviewSupport?: boolean;
   focusedCustomerId?: string;
   aging?: AgingSelection;
   upcoming?: UpcomingSelection;
@@ -969,11 +1091,15 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
   backLabel?: string;
   onBackToInvoiceSource?: () => void;
   onClearAging?: () => void;
+  onLedgerChanged?: () => void;
 }) {
   const [action,setAction] = useState<{id:string;kind:"ISSUE"|"VOID"}|null>(null);
   const [reason,setReason] = useState("");
   const [due,setDue] = useState("");
-  const [notice,setNotice] = useState("");
+  const [notice, setNotice] = useState<InvoiceRegisterNotice | null>(null);
+  const [reviewInvoiceId, setReviewInvoiceId] = useState<string | null>(null);
+  const openIssuedInvoiceButton = useRef<HTMLButtonElement>(null);
+  const restoreIssuedInvoiceFocus = useRef(false);
   const [unconfirmed,setUnconfirmed] = useState<{
     invoiceId: string; action: "ISSUE" | "VOID"; expectedStatus: "DRAFT" | "ISSUED"; reason: string; dueAt?: string;
   } | null>(null);
@@ -1060,8 +1186,24 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
     void Promise.resolve().then(() => load(initialFilters, 0));
   }, [aging, initialFilters, invoiceId, load, upcoming]);
 
-  function onRecorded(invoiceNumber: string, message: string) {
-    setNotice(`Invoice ${invoiceNumber} · ${message}`);
+  useEffect(() => {
+    if (reviewInvoiceId || !restoreIssuedInvoiceFocus.current) return;
+    restoreIssuedInvoiceFocus.current = false;
+    openIssuedInvoiceButton.current?.focus();
+  }, [reviewInvoiceId]);
+
+  function closeIssuedInvoice() {
+    restoreIssuedInvoiceFocus.current = true;
+    setReviewInvoiceId(null);
+    void load(applied, offset, true);
+  }
+
+  function onRecorded(row: InvoiceRegisterRow, message: string, activity: InvoiceActivityDocument) {
+    setNotice({
+      message: `Invoice ${row.invoiceNumber} · ${message}`,
+      activity: { ...activity, invoiceId: row.id, invoiceNumber: row.invoiceNumber },
+    });
+    onLedgerChanged?.();
     return load(applied, offset, true);
   }
 
@@ -1089,7 +1231,12 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
 
   const agingLabel = aging?.bucket === "OVERDUE" ? "Overdue balance"
     : aging && receivablesAgingColumns.find(([, , bucket]) => bucket === aging.bucket)?.[1];
-  return <details open={aging || invoiceId || upcoming ? true : undefined}>
+  const savedActivity = notice?.activity;
+  const savedActivityLabel = savedActivity
+    ? `${savedActivity.kind === "receipt" ? "Payment receipt" : "Credit memo"} for invoice ${savedActivity.invoiceNumber}`
+    : "";
+  const issuedInvoiceId = notice?.issuedInvoiceId;
+  const register = <details hidden={Boolean(reviewInvoiceId)} open={aging || invoiceId || upcoming ? true : undefined}>
     <summary ref={registerSummary} tabIndex={aging || invoiceId || upcoming ? -1 : undefined}>Invoice register</summary>
     {invoiceId ? onBackToInvoiceSource && <button type="button" onClick={onBackToInvoiceSource}>{backLabel}</button> : aging ? <div>
       <p><strong>{aging.customerName}</strong> · {aging.currency} · {agingLabel}</p>
@@ -1169,7 +1316,12 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
     </button>}
     {error && <p role="alert">{error}</p>}
     {exportError && <p role="alert">{exportError}</p>}
-    {notice && <p role="status">{notice}</p>}
+    {notice && <p role="status">{notice.message}</p>}
+    {savedActivity && <PlatformInvoiceDownloads key={`${savedActivity.kind}:${savedActivity.documentId}`}
+      invoiceId={savedActivity.invoiceId} activity={savedActivity} label={savedActivityLabel} accessibleLabel={savedActivityLabel} />}
+    {issuedInvoiceId && <button type="button" ref={openIssuedInvoiceButton} aria-disabled={busy} onClick={() => {
+      if (!inFlight.current) setReviewInvoiceId(issuedInvoiceId);
+    }}>Open issued invoice</button>}
     {loaded && <div>
       {!busy && !error && totals.length > 0 && <div className="table-wrap">
         <table>
@@ -1206,46 +1358,62 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
         <p>Subscription: {row.subscriptionId}</p>
         {row.status === "ISSUED" && <p>Received: {money(row.currency,row.paidCents)} · Credits: {money(row.currency,row.creditCents)} · Remaining: {money(row.currency,row.baseAmountCents-row.paidCents-row.creditCents)} · {row.paidCents >= row.baseAmountCents ? "Paid in full" : row.paidCents + row.creditCents >= row.baseAmountCents ? "Settled with credits" : row.paidCents > 0 ? "Partially paid" : "Unpaid"}</p>}
         <InvoicePaymentPanel row={row} canManage={canManage && !busy && !error && action === null}
-          onRecorded={(message) => onRecorded(row.invoiceNumber, message)} />
+          onRecorded={(message, activity) => onRecorded(row, message, activity)} />
         <InvoiceCreditPanel row={row} canManage={canManage && !busy && !error && action === null}
-          onRecorded={(message) => onRecorded(row.invoiceNumber, message)} />
+          onRecorded={(message, activity) => onRecorded(row, message, activity)} />
         {row.issuedAt && <p>Issued: {row.issuedAt}</p>}
         {row.dueAt && <p>Payment due {row.dueAt.slice(0, 10)} UTC{row.isOverdue ? " · Overdue" : ""}</p>}
         {row.voidedAt && <p>Voided: {row.voidedAt}</p>}
         {row.replacesInvoiceNumber && <p>Replaces voided draft {row.replacesInvoiceNumber}.</p>}
         {row.issuedAt && <PlatformInvoiceDownloads invoiceId={row.id} label="Invoice downloads"
           accessibleLabel={`Downloads for invoice ${row.invoiceNumber}`} />}
+        {canReviewSupport && invoiceId && row.issuedAt && <InvoiceScopedBillingSupport id={row.id} number={row.invoiceNumber}/>}
         {canManage && (row.status === "DRAFT" || row.status === "ISSUED") && (action?.id === row.id ?
           <form onSubmit={async event => {
             event.preventDefault();
             if (!canManage || inFlight.current || !reason.trim() || !action ||
                 (row.status !== "DRAFT" && row.status !== "ISSUED") || (action.kind === "VOID" && Boolean(voidBlocker))) return;
-            const dueDate = !unconfirmed && action.kind === "ISSUE" ? new Date(due) : null;
-            if (dueDate && (!Number.isFinite(dueDate.getTime()) || dueDate.getTime() <= Date.now())) {
-              setNotice("Select a future payment due date.");
+            const choosingDueDate = !unconfirmed && action.kind === "ISSUE";
+            const dueAt = choosingDueDate ? invoiceDueTimestamp(due) : null;
+            if (choosingDueDate && !dueAt) {
+              setNotice({ message: "Select today or a later payment due date (UTC)." });
               return;
             }
             const submission = unconfirmed ?? {
               invoiceId: row.id, action: action.kind, expectedStatus: row.status, reason: reason.trim(),
-              ...(dueDate ? { dueAt: dueDate.toISOString() } : {}),
+              ...(dueAt ? { dueAt } : {}),
             };
-            inFlight.current = true;setBusy(true);setNotice("");
+            inFlight.current = true;setBusy(true);setNotice(null);
             try {
               const result = await submitWorkspaceChange("/api/platform/invoices", submission, "Invoice transition rejected.", "PATCH");
-              if (result.status === "rejected") {setNotice(result.message);return;}
-              if (result.status === "unconfirmed") {
+              if (result.status === "rejected") {setNotice({ message: result.message });return;}
+              if (result.status === "unconfirmed" || result.id !== submission.invoiceId) {
                 setUnconfirmed(submission);
-                setNotice("Invoice status is unconfirmed. Retry the same submission or refresh the register.");
+                setNotice({ message: "Invoice status is unconfirmed. Retry the same submission or refresh the register." });
                 return;
               }
-              setNotice(`Invoice ${row.invoiceNumber} ${action.kind === "ISSUE" ? "issued" : "voided"}.`);
+              setNotice({
+                message: `Invoice ${row.invoiceNumber} ${action.kind === "ISSUE" ? "issued" : "voided"}.`,
+                issuedInvoiceId: !invoiceId && action.kind === "ISSUE" ? result.id : undefined,
+              });
+              onLedgerChanged?.();
               setAction(null);setReason("");setDue("");setUnconfirmed(null);
             } finally {inFlight.current=false;setBusy(false);}
             await load(applied,offset,true);
           }}>
             <fieldset disabled={busy}>
               <legend>{action.kind === "ISSUE" ? "Issue invoice" : "Void invoice"} {row.invoiceNumber}</legend>
-              {action.kind === "ISSUE" && <label>Payment due (local time) <input type="datetime-local" required readOnly={Boolean(unconfirmed)} value={due} onChange={event=>setDue(event.target.value)} /></label>}
+              {action.kind === "ISSUE" && <>
+                <label>Payment due date (UTC)
+                  <input type="date" min={invoiceDueDateAfter(0)} max="9999-12-31" required readOnly={Boolean(unconfirmed)}
+                    value={due} onChange={event => setDue(event.target.value)} />
+                </label>
+                <div role="group" aria-label="Payment due date presets (UTC)">
+                  {invoiceDueDatePresets.map(days => <button key={days} type="button" disabled={Boolean(unconfirmed)}
+                    onClick={() => setDue(invoiceDueDateAfter(days))}>{days} days</button>)}
+                </div>
+                <p>Payment is due by the end of the selected UTC date.</p>
+              </>}
               <label>Reason <textarea required maxLength={1000} readOnly={Boolean(unconfirmed)} value={reason} onChange={event=>setReason(event.target.value)} /></label>
               <p>{action.kind === "ISSUE" ? "Issuance records a financial obligation; no email or payment is processed." : "Voiding is permanent and preserves the invoice record."}</p>
               {action.kind === "VOID" && row.voidDisposition === "CANCEL_UNATTEMPTED_EXPORT" &&
@@ -1254,11 +1422,11 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
               <button type="button" onClick={() => { setAction(null); setUnconfirmed(null); }}>Cancel</button>
             </fieldset>
           </form> : <div>
-            {row.status === "DRAFT" && <button type="button" disabled={busy || action !== null || !!error} onClick={()=>{setAction({id:row.id,kind:"ISSUE"});setReason("");setDue("");setNotice("");}}>Issue invoice</button>}
+            {row.status === "DRAFT" && <button type="button" disabled={busy || action !== null || !!error} onClick={()=>{setAction({id:row.id,kind:"ISSUE"});setReason("");setDue("");setNotice(null);}}>Issue invoice</button>}
             {voidBlocker
               ? <p>{voidBlocker}</p>
               : <button type="button" disabled={busy || action !== null || !!error} onClick={() => {
-                setAction({id:row.id,kind:"VOID"});setReason("");setDue("");setNotice("");
+                setAction({id:row.id,kind:"VOID"});setReason("");setDue("");setNotice(null);
               }}>Void invoice</button>}
           </div>)}
       </div>;
@@ -1269,16 +1437,22 @@ export function CommercialInvoiceRegister({ canManage, focusedCustomerId, aging,
       </>}
     </div>}
   </details>;
+  return <>
+    {register}
+    {reviewInvoiceId && <CommercialInvoiceRegister canManage={canManage} canReviewSupport={canReviewSupport} invoiceId={reviewInvoiceId}
+      focusedCustomerId={focusedCustomerId ?? aging?.customerAccountId ?? upcoming?.customerAccountId}
+      backLabel="Back to invoice register" onBackToInvoiceSource={closeIssuedInvoice} onLedgerChanged={onLedgerChanged} />}
+  </>;
 }
 
 function PlatformInvoiceDownloads({ invoiceId, activity, label, accessibleLabel }: {
   invoiceId: string;
-  activity?: { kind: "receipt" | "credit"; documentId: string };
+  activity?: InvoiceActivityDocument;
   label: string;
   accessibleLabel: string;
 }) {
   function href(format: "csv" | "print" | "pdf") {
-    const params = new URLSearchParams(activity);
+    const params = new URLSearchParams(activity ? { kind: activity.kind, documentId: activity.documentId } : undefined);
     if (format !== "csv") params.set("format", format);
     return `/api/platform/invoices/${invoiceId}/document${params.size ? "?" + params : ""}`;
   }
@@ -1288,7 +1462,7 @@ function PlatformInvoiceDownloads({ invoiceId, activity, label, accessibleLabel 
   </details>;
 }
 
-function InvoicePaymentPanel({row,canManage,onRecorded}:{row:InvoiceRegisterRow;canManage:boolean;onRecorded:(message:string)=>Promise<boolean>}) {
+function InvoicePaymentPanel({row,canManage,onRecorded}:{row:InvoiceRegisterRow;canManage:boolean;onRecorded: (message: string, activity: InvoiceActivityDocument) => Promise<boolean>}) {
   const [message,setMessage] = useState("");
   const [reverseId,setReverseId] = useState<string|null>(null);
   const [reverseReason,setReverseReason] = useState("");
@@ -1329,7 +1503,7 @@ function InvoicePaymentPanel({row,canManage,onRecorded}:{row:InvoiceRegisterRow;
               return;
             }
             setBlocked(true);setReverseId(null);setReverseReason("");history.reset();
-            setBlocked(!(await onRecorded("Payment reversal recorded.")));
+            setBlocked(!(await onRecorded("Payment reversal recorded.", { kind: "receipt", documentId: payment.id })));
           } finally {inFlight.current=false;setBusy(false);}
         }}>
           <fieldset disabled={working||blocked}>
@@ -1360,7 +1534,7 @@ function InvoicePaymentPanel({row,canManage,onRecorded}:{row:InvoiceRegisterRow;
           return;
         }
         setBlocked(true);form.reset();history.reset();
-        setBlocked(!(await onRecorded("Payment recorded.")));
+        setBlocked(!(await onRecorded("Payment recorded.", { kind: "receipt", documentId: result.id })));
       } finally {inFlight.current=false;setBusy(false);}
     }}>
       <fieldset disabled={working||blocked}>
@@ -1377,7 +1551,7 @@ function InvoicePaymentPanel({row,canManage,onRecorded}:{row:InvoiceRegisterRow;
   </details>;
 }
 
-function InvoiceCreditPanel({row,canManage,onRecorded}:{row:InvoiceRegisterRow;canManage:boolean;onRecorded:(message:string)=>Promise<boolean>}) {
+function InvoiceCreditPanel({row,canManage,onRecorded}:{row:InvoiceRegisterRow;canManage:boolean;onRecorded: (message: string, activity: InvoiceActivityDocument) => Promise<boolean>}) {
   const [message,setMessage]=useState("");
   const [reverseId,setReverseId]=useState<string|null>(null);
   const [reverseReason,setReverseReason]=useState("");
@@ -1418,7 +1592,7 @@ function InvoiceCreditPanel({row,canManage,onRecorded}:{row:InvoiceRegisterRow;c
               return;
             }
             setBlocked(true);setReverseId(null);setReverseReason("");history.reset();
-            setBlocked(!(await onRecorded("Credit reversal recorded.")));
+            setBlocked(!(await onRecorded("Credit reversal recorded.", { kind: "credit", documentId: credit.id })));
           }finally{inFlight.current=false;setBusy(false);}
         }}>
           <fieldset disabled={working||blocked}>
@@ -1448,7 +1622,7 @@ function InvoiceCreditPanel({row,canManage,onRecorded}:{row:InvoiceRegisterRow;c
           return;
         }
         setBlocked(true);form.reset();history.reset();
-        setBlocked(!(await onRecorded("Credit recorded.")));
+        setBlocked(!(await onRecorded("Credit recorded.", { kind: "credit", documentId: result.id })));
       }finally{inFlight.current=false;setBusy(false);}
     }}>
       <fieldset disabled={working||blocked}>
@@ -1466,27 +1640,14 @@ function InvoiceCreditPanel({row,canManage,onRecorded}:{row:InvoiceRegisterRow;c
 
 type CustomerBillingTotal = {currency:string;invoiceCount:string;invoicedCents:string;paidCents:string;creditCents:string;outstandingCents:string;overdueCents:string;overdueCount:string;dueSoonCents:string};
 
-function CustomerBillingDashboard({ customers, focusedCustomerId, onSelect }: {
+function CustomerBillingDashboard({ customers, focusedCustomerId, ledgerRevision, onSelect }: {
   customers: Array<{ id: string; displayName: string; accountCode: string }>;
   focusedCustomerId?: string;
+  ledgerRevision: number;
   onSelect: (selection: BillingSummarySelection, button: HTMLButtonElement) => void;
 }) {
   const [selected,setSelected]=useState(focusedCustomerId ?? "");
-  const [summary,setSummary]=useState<{customerId:string;rows:CustomerBillingTotal[];asOf:string}|null>(null);
-  const [busy,setBusy]=useState(false);
-  const [error,setError]=useState("");
-  const inFlight=useRef(false);
-  async function refresh(){
-    if(!selected||inFlight.current)return;
-    inFlight.current=true;setBusy(true);setError("");setSummary(null);
-    try{
-      const response=await fetch("/api/platform/invoices/customer-summary?customerAccountId="+encodeURIComponent(selected),{credentials:"same-origin",cache:"no-store"});
-      const body=await response.json();
-      if(!response.ok||!Array.isArray(body.data)||typeof body.asOf!=="string")throw new Error("Unavailable");
-      setSummary({customerId:selected,rows:body.data,asOf:body.asOf});
-    }catch{setError("Customer billing summary unavailable.");}
-    finally{inFlight.current=false;setBusy(false);}
-  }
+  const { report: summary, busy, failed, refresh, reset } = usePlatformReceivablesReport<CustomerBillingTotal>(ledgerRevision);
   function formatTotal(currency:string,cents:string){
     const amount=BigInt(cents);
     const absolute=amount<BigInt(0)?-amount:amount;
@@ -1495,26 +1656,30 @@ function CustomerBillingDashboard({ customers, focusedCustomerId, onSelect }: {
   return <section>
     <h4>Customer billing dashboard</h4>
     <p>Issued invoices only. Payments and credits are net of reversals. Totals are separated by currency and do not represent recognized revenue.</p>
-    <form onSubmit={event=>{event.preventDefault();void refresh();}}>
-      {!focusedCustomerId && <label>Customer <select value={selected} disabled={busy || !!focusedCustomerId} onChange={event=>{setSelected(event.target.value);setSummary(null);setError("");}}>
+    <form onSubmit={event => {
+      event.preventDefault();
+      if (selected && !busy) refresh("/api/platform/invoices/customer-summary?customerAccountId=" + encodeURIComponent(selected));
+    }}>
+      {!focusedCustomerId && <label>Customer <select value={selected} onChange={event => { setSelected(event.target.value); reset(); }}>
         <option value="">Select customer</option>
         {customers.map(customer=><option key={customer.id} value={customer.id}>{customer.displayName} · {customer.accountCode}</option>)}
       </select></label>}
       <button type="submit" disabled={busy||!selected}>{busy?"Loading…":"Refresh billing summary"}</button>
     </form>
-    {error&&<p role="alert">{error}</p>}
-    {summary&&summary.customerId===selected&&<div>
-      <p>Retrieved {new Date(summary.asOf).toLocaleString()}. Refresh after recording billing changes.</p>
+    {failed && <p role="alert">Customer billing summary unavailable. Refresh to retry.</p>}
+    {summary && <div>
+      <p>Retrieved {new Date(summary.asOf).toLocaleString()}.</p>
+      {busy && <p role="status">Refreshing billing summary…</p>}
       {summary.rows.length===0&&<p>No issued invoices for this customer.</p>}
       {summary.rows.map(total => {
         const account = {
-          customerAccountId: summary.customerId,
-          customerName: customers.find(customer => customer.id === summary.customerId)?.displayName ?? "Selected customer",
+          customerAccountId: selected,
+          customerName: customers.find(customer => customer.id === selected)?.displayName ?? "Selected customer",
           currency: total.currency,
         };
         function balanceLink(cents: string, label: string, selection: BillingSummarySelection) {
           const amount = formatTotal(total.currency, cents);
-          return BigInt(cents) > 0n ? <button type="button" aria-label={`${label} for ${amount}`}
+          return BigInt(cents) > 0n ? <button type="button" disabled={busy} aria-label={`${label} for ${amount}`}
             onClick={event => onSelect(selection, event.currentTarget)}>{amount}</button> : amount;
         }
         return <div key={total.currency}>
@@ -1544,29 +1709,16 @@ function CustomerBillingDashboard({ customers, focusedCustomerId, onSelect }: {
   </section>;
 }
 
-function AccountsReceivableAgingReport({ focusedCustomerId, onSelect }: {
+function AccountsReceivableAgingReport({ focusedCustomerId, ledgerRevision, onSelect }: {
   focusedCustomerId?: string;
+  ledgerRevision: number;
   onSelect: (filter: AgingSelection, button: HTMLButtonElement) => void;
 }) {
-  const [report,setReport]=useState<{rows:ReceivablesAgingRow[];asOf:string}|null>(null);
-  const [busy,setBusy]=useState(false);
-  const [error,setError]=useState("");
+  const { report, busy, failed, refresh } = usePlatformReceivablesReport<ReceivablesAgingRow>(ledgerRevision);
   const [search,setSearch]=useState("");
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState("");
   const exportInFlight = useRef(false);
-  const inFlight=useRef(false);
-  async function refresh(){
-    if(inFlight.current)return;
-    inFlight.current=true;setBusy(true);setReport(null);setError("");setExportError("");
-    try{
-      const response=await fetch("/api/platform/invoices/aging"+(focusedCustomerId?"?customerAccountId="+encodeURIComponent(focusedCustomerId):""),{credentials:"same-origin",cache:"no-store"});
-      const body=await response.json();
-      if(!response.ok||!Array.isArray(body.data)||typeof body.asOf!=="string")throw new Error("Unavailable");
-      setReport({rows:body.data,asOf:body.asOf});
-    }catch{setError("Accounts receivable report unavailable.");}
-    finally{inFlight.current=false;setBusy(false);}
-  }
   async function exportCsv() {
     if (exportInFlight.current) return;
     exportInFlight.current = true;
@@ -1600,10 +1752,14 @@ function AccountsReceivableAgingReport({ focusedCustomerId, onSelect }: {
   return <section>
     <h4>Accounts receivable aging</h4>
     <p>Issued invoices with positive unpaid balances, net of payment and credit reversals. Aging uses UTC calendar dates; invoices due today are current. Currency totals are separate.</p>
-    <button type="button" disabled={busy || exporting} onClick={()=>void refresh()}>{busy?"Loading…":"Refresh aging report"}</button>
-    {error&&<p role="alert">{error}</p>}
+    <button type="button" disabled={busy || exporting} onClick={() => {
+      setExportError("");
+      refresh("/api/platform/invoices/aging" + (focusedCustomerId ? "?customerAccountId=" + encodeURIComponent(focusedCustomerId) : ""));
+    }}>{busy ? "Loading…" : "Refresh aging report"}</button>
+    {failed && <p role="alert">Accounts receivable report unavailable. Refresh to retry.</p>}
     {report&&<div>
       <p>Retrieved {new Date(report.asOf).toLocaleString()}. Downloads use balances at the time of export.</p>
+      {busy && <p role="status">Refreshing aging balances…</p>}
       <label>{focusedCustomerId ? "Filter currency" : "Filter customer or currency"}
         <input value={search} maxLength={120} onChange={event => setSearch(event.target.value)} />
       </label>
@@ -1625,7 +1781,7 @@ function AccountsReceivableAgingReport({ focusedCustomerId, onSelect }: {
               {receivablesAgingColumns.map(([key, label, bucket]) => {
                 const amount = formatReceivablesAmount(row[key]);
                 return <td key={key}>{BigInt(row[key]) > 0n ? (
-                  <button type="button" className={styles.receivablesBalance}
+                  <button type="button" className={styles.receivablesBalance} disabled={busy}
                     aria-label={`View invoices for ${row.customerName}, ${row.currency}, ${label}, ${amount}`}
                     onClick={(event) => onSelect({
                       customerName: row.customerName, customerAccountId: row.customerAccountId,
@@ -1644,7 +1800,7 @@ function AccountsReceivableAgingReport({ focusedCustomerId, onSelect }: {
 }
 
 type QuickBooksConnection={id:string;environment:string;realmId:string;status:string;accessExpiresAt:string|null;refreshExpiresAt:string|null};
-function QuickBooksConnectionPanel({canManage,customers}:{canManage:boolean;customers:QuickBooksLocalCustomer[]}){
+function QuickBooksConnectionPanel({canManage,customers,onOpenInvoice,ledgerRevision}:{canManage:boolean;customers:QuickBooksLocalCustomer[];ledgerRevision:number;onOpenInvoice:(id:string,trigger:HTMLButtonElement,refresh:()=>void)=>void}){
  const [rows,setRows]=useState<QuickBooksConnection[]|null>(null);
  const [enabled,setEnabled]=useState(false);
  const [busy,setBusy]=useState(false);
@@ -1700,14 +1856,14 @@ function QuickBooksConnectionPanel({canManage,customers}:{canManage:boolean;cust
     </div></details>}
     {row.environment==="SANDBOX"&&<details className="workspace-disclosure"><summary>Invoice and tax configuration</summary><div className="workspace-disclosure-content">
 {row.environment==="SANDBOX"&&<QuickBooksInvoiceReadinessPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
-{row.environment==="SANDBOX"&&<QuickBooksTaxCodePanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
 {row.environment==="SANDBOX"&&<QuickBooksTaxPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     </div></details>}
     {row.environment==="SANDBOX"&&<details className="workspace-disclosure"><summary>Invoice, payment and credit synchronization</summary><div className="workspace-disclosure-content">
 {row.environment==="SANDBOX"&&<QuickBooksInvoiceExportRegister key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
-{row.environment==="SANDBOX"&&<QuickBooksPaymentPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
-{row.environment==="SANDBOX"&&<QuickBooksCreditPanel key={row.id} connectionId={row.id} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
+{row.environment==="SANDBOX"&&<QuickBooksPaymentPanel key={row.id} connectionId={row.id} canWithdraw={canManage&&enabled&&!busy&&selected===""} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
+{row.environment==="SANDBOX"&&<QuickBooksCreditPanel key={row.id} connectionId={row.id} onOpenInvoice={onOpenInvoice} canReview={canManage&&enabled&&!busy&&selected===""} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     </div></details>}
+    {row.environment==="SANDBOX"&&<AccountingWorkspace connectionId={row.id} customers={customers} canManage={canManage&&!busy} onOpenInvoice={onOpenInvoice} ledgerRevision={ledgerRevision}/>}
     {row.environment==="SANDBOX"&&<details className="workspace-disclosure"><summary>Operations and recovery</summary><div className="workspace-disclosure-content">
 {row.environment==="SANDBOX"&&<QuickBooksOperationsPanel key={row.id} connectionId={row.id} canWithdrawIntent={canManage&&enabled&&!busy} canManage={canManage&&enabled&&!busy&&selected===""&&row.status!=="DISCONNECTED"&&row.status!=="REAUTHORIZATION_REQUIRED"} />}
     </div></details>}
@@ -1939,7 +2095,7 @@ function QuickBooksItemPanel({connectionId,canManage}:{connectionId:string;canMa
  </details>;
 }
 
-type InvoiceExportReadiness={id:string;preparationEligible:boolean;blockers:string[];executionEnabled:boolean;executionBlockers:string[];invoice:{invoiceNumber:string;externalInvoiceId:string|null;jobStatus:string|null;baseAmountCents:number;currency:string;externalCustomerId:string|null;externalItemId:string|null;externalTaxCodeId:string|null}};
+type InvoiceExportReadiness={id:string;preparationEligible:boolean;blockers:string[];executionEnabled:boolean;executionBlockers:string[];invoice:{invoiceNumber:string;externalInvoiceId:string|null;jobStatus:string|null;baseAmountCents:number;currency:string;externalCustomerId:string|null;externalItemId:string|null;externalTaxCodeId:string|null;taxConfigurationRevision:number|null}};
 function QuickBooksInvoiceReadinessPanel({connectionId,canManage}:{connectionId:string;canManage:boolean}){
  const [search,setSearch]=useState("");
  const [applied,setApplied]=useState("");
@@ -2006,62 +2162,6 @@ function QuickBooksInvoiceReadinessPanel({connectionId,canManage}:{connectionId:
  </details>;
 }
 
-type QuickBooksTaxRecord={treatment:string;reason:string;createdAt:string};
-function QuickBooksTaxPanel({connectionId,canManage}:{connectionId:string;canManage:boolean}){
- const [records,setRecords]=useState<QuickBooksTaxRecord[]|null>(null);
- const [treatment,setTreatment]=useState("");
- const [reason,setReason]=useState("");
- const [confirmed,setConfirmed]=useState(false);
- const [busy,setBusy]=useState(false);
- const [notice,setNotice]=useState("");
- const inFlight=useRef(false);
- const endpoint="/api/platform/accounting/quickbooks/tax-configuration";
- const labels:Record<string,string>={NON_TAXABLE_CONFIRMED:"Non-taxable confirmed for sandbox",TAX_REVIEW_REQUIRED:"Tax review required"};
- function clear(){setTreatment("");setReason("");setConfirmed(false);}
- async function load(){
-  setRecords(null);clear();
-  const response=await fetch(endpoint+"?"+new URLSearchParams({connectionId}),{credentials:"same-origin",cache:"no-store"});
-  const body=await response.json();
-  if(!response.ok||!Array.isArray(body.data))throw new Error("Unavailable");
-  setRecords(body.data);
- }
- async function run(save:boolean){
-  if(inFlight.current||save&&(!canManage||records?.length!==0||!labels[treatment]||!reason.trim()||!confirmed))return;
-  inFlight.current=true;setBusy(true);setNotice("");
-  try{
-   if(save){
-    const result=await submitWorkspaceChange(endpoint,{connectionId,treatment,reason:reason.trim()},"Tax configuration not confirmed.");
-    setNotice(result.status==="saved"?"Sandbox tax configuration saved.":"Save not confirmed. Review saved configuration before retrying.");
-   }
-   await load();
-  }catch{setRecords(null);clear();setNotice("Tax configuration unavailable or unconfirmed. Refresh before retrying.");}
-  finally{inFlight.current=false;setBusy(false);}
- }
- return <details>
-  <summary>Invoice tax configuration</summary>
-  <p>Sandbox only. A recorded decision does not establish legal tax treatment or authorize invoice export. Verify applicable tax rules before production use.</p>
-  <button type="button" disabled={busy} onClick={()=>void run(false)}>Refresh tax configuration</button>
-  {notice&&<p role="status">{notice}</p>}
-  {records&&<div>
-   {records.length===0?<p>No tax decision recorded.</p>:records.map(record=><div key={record.createdAt}><strong>{labels[record.treatment]??record.treatment}</strong><p>Reason: {record.reason}</p><p>Recorded: {new Date(record.createdAt).toLocaleString()}</p><p>Replacement is not yet available.</p></div>)}
-   {canManage&&records.length===0&&<form onSubmit={event=>{event.preventDefault();void run(true);}}>
-    <fieldset disabled={busy}>
-     <legend>Record sandbox tax decision</legend>
-     <label>Tax treatment <select required value={treatment} onChange={event=>{setTreatment(event.target.value);setConfirmed(false);setReason("");}}>
-      <option value="">Select tax treatment</option>
-      <option value="TAX_REVIEW_REQUIRED">Tax review required</option>
-      <option value="NON_TAXABLE_CONFIRMED">Non-taxable confirmed for sandbox</option>
-     </select></label>
-     <label>Decision reason and supporting basis <textarea required maxLength={1000} value={reason} onChange={event=>{setReason(event.target.value);setConfirmed(false);}}/></label>
-     <label><input type="checkbox" checked={confirmed} onChange={event=>setConfirmed(event.target.checked)}/> I confirm this sandbox decision and understand it cannot currently be replaced.</label>
-     <button type="submit" disabled={!treatment||!reason.trim()||!confirmed}>Save tax configuration</button>
-     <button type="button" onClick={clear}>Cancel</button>
-    </fieldset>
-   </form>}
-  </div>}
- </details>;
-}
-
 function QuickBooksInvoiceApproval({connectionId,readiness,disabled,onRefresh}:{connectionId:string;readiness:InvoiceExportReadiness;disabled:boolean;onRefresh:()=>Promise<void>}){
  const [tax,setTax]=useState("");
  const [reason,setReason]=useState("");
@@ -2073,10 +2173,10 @@ function QuickBooksInvoiceApproval({connectionId,readiness,disabled,onRefresh}:{
  const i=readiness.invoice;
  return <form onSubmit={async event=>{
   event.preventDefault();
-  if(disabled||inFlight.current||submitted||!confirmed||!tax.trim()||!reason.trim()||!i.externalCustomerId||!i.externalItemId||!i.externalTaxCodeId)return;
+  if(disabled||inFlight.current||submitted||!confirmed||!tax.trim()||!reason.trim()||!i.externalCustomerId||!i.externalItemId||!i.externalTaxCodeId||i.taxConfigurationRevision===null)return;
   inFlight.current=true;setBusy(true);setNotice("");
   try{
-   const result=await submitWorkspaceChange("/api/platform/accounting/quickbooks/invoice-exports",{connectionId,invoiceId:readiness.id,expectedInvoiceNumber:i.invoiceNumber,expectedAmountCents:i.baseAmountCents,expectedCustomerId:i.externalCustomerId,expectedItemId:i.externalItemId,expectedTaxCodeId:i.externalTaxCodeId,taxVerificationReason:tax.trim(),approvalReason:reason.trim()},"Export approval not confirmed.");
+   const result=await submitWorkspaceChange("/api/platform/accounting/quickbooks/invoice-exports",{connectionId,invoiceId:readiness.id,expectedInvoiceNumber:i.invoiceNumber,expectedAmountCents:i.baseAmountCents,expectedCustomerId:i.externalCustomerId,expectedItemId:i.externalItemId,expectedTaxCodeId:i.externalTaxCodeId,expectedTaxConfigurationRevision:i.taxConfigurationRevision,taxVerificationReason:tax.trim(),approvalReason:reason.trim()},"Export approval not confirmed.");
    setSubmitted(true);
    setNotice(result.status==="saved"?"Export request queued. No external invoice created.":"Approval not confirmed. Inspect readiness and the export register before retrying.");
   }catch{setSubmitted(true);setNotice("Approval outcome unconfirmed. Inspect readiness before retrying.");}
@@ -2084,7 +2184,7 @@ function QuickBooksInvoiceApproval({connectionId,readiness,disabled,onRefresh}:{
  }}>
   <fieldset disabled={disabled||busy||submitted}>
    <legend>Approve sandbox invoice export</legend>
-   <p>Invoice {i.invoiceNumber} · {money(i.currency,i.baseAmountCents)} · Customer {i.externalCustomerId} · Service item {i.externalItemId} · Tax code {i.externalTaxCodeId??"Not mapped"}</p>
+   <p>Invoice {i.invoiceNumber} · {money(i.currency,i.baseAmountCents)} · Customer {i.externalCustomerId} · Service item {i.externalItemId} · Tax code {i.externalTaxCodeId??"Not mapped"} · Tax revision {i.taxConfigurationRevision??"Not configured"}</p>
    <label>Invoice-level non-taxable verification and supporting basis <textarea required maxLength={1000} value={tax} onChange={e=>{setTax(e.target.value);setConfirmed(false);}}/></label>
    <label>Approval reason <textarea required maxLength={1000} value={reason} onChange={e=>{setReason(e.target.value);setConfirmed(false);}}/></label>
    <label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I confirm the invoice details and sandbox tax verification.</label>
@@ -2094,7 +2194,7 @@ function QuickBooksInvoiceApproval({connectionId,readiness,disabled,onRefresh}:{
   {submitted&&<button type="button" disabled={disabled||busy} onClick={()=>void onRefresh()}>Refresh invoice readiness</button>}
  </form>;
 }
-type InvoiceExportRegisterRow={id:string;requestId:string;invoiceNumber:string;amountCents:number;currency:string;externalCustomerId:string;externalItemId:string;externalTaxCodeId:string|null;status:string;approvedAt:string;updatedAt:string;lastErrorCode:string|null;externalInvoiceId:string|null};
+type InvoiceExportRegisterRow={id:string;requestId:string;invoiceNumber:string;amountCents:number;currency:string;externalCustomerId:string;externalItemId:string;externalTaxCodeId:string|null;taxConfigurationRevision:number;status:string;approvedAt:string;updatedAt:string;lastErrorCode:string|null;externalInvoiceId:string|null};
 function QuickBooksInvoiceExportRegister({connectionId,canManage}:{connectionId:string;canManage:boolean}){
  const [rows,setRows]=useState<InvoiceExportRegisterRow[]|null>(null);
  const [busy,setBusy]=useState(false);
@@ -2136,7 +2236,7 @@ function QuickBooksInvoiceExportRegister({connectionId,canManage}:{connectionId:
   {truncated&&<p>Showing the latest 500 requests.</p>}
   {rows&&<div>{rows.length===0?<p>No approved requests.</p>:rows.map(row=><div key={row.id}>
    <strong>Invoice {row.invoiceNumber} · {row.status}</strong>
-   <p>{money(row.currency,row.amountCents)} · Customer {row.externalCustomerId} · Service item {row.externalItemId} · Approved tax code {row.externalTaxCodeId??"Missing — review required"}</p>
+   <p>{money(row.currency,row.amountCents)} · Customer {row.externalCustomerId} · Service item {row.externalItemId} · Approved tax code {row.externalTaxCodeId??"Missing — review required"} · Tax revision {row.taxConfigurationRevision}</p>
    <p>Approved: {row.approvedAt} · Updated: {row.updatedAt}</p>
    <p>Request: {row.requestId}{row.lastErrorCode?" · "+row.lastErrorCode:""}</p>
    {row.externalInvoiceId&&<p>QuickBooks invoice ID: {row.externalInvoiceId}</p>}
@@ -2152,79 +2252,102 @@ function QuickBooksInvoiceExportRegister({connectionId,canManage}:{connectionId:
 }
 
 type TaxCodeCandidate={id:string;name:string;taxable:boolean|null;nonTaxableCandidate:boolean};
-type TaxCodeMapping={externalTaxCodeId:string;externalTaxCodeName:string;reason:string;createdAt:string};
-function QuickBooksTaxCodePanel({connectionId,canManage}:{connectionId:string;canManage:boolean}){
- const [mapping,setMapping]=useState<TaxCodeMapping[]|null>(null);
+type TaxRevision={revision:number;treatment:string;externalTaxCodeId:string|null;externalTaxCodeName:string|null;reason:string;mappingReason:string|null;createdAt:string;mappedAt:string|null};
+type TaxRevisionRegister={locked:boolean;authorized:boolean;canChange:boolean;history:TaxRevision[]};
+function QuickBooksTaxPanel({connectionId,canManage}:{connectionId:string;canManage:boolean}){
+ const [register,setRegister]=useState<TaxRevisionRegister|null>(null);
+ const [editing,setEditing]=useState(false);
+ const [treatment,setTreatment]=useState("");
  const [codes,setCodes]=useState<TaxCodeCandidate[]>([]);
  const [selected,setSelected]=useState("");
  const [reason,setReason]=useState("");
  const [confirmed,setConfirmed]=useState(false);
- const [truncated,setTruncated]=useState(false);
  const [busy,setBusy]=useState(false);
  const [notice,setNotice]=useState("");
+ const [truncated,setTruncated]=useState(false);
  const inFlight=useRef(false);
- const endpoint="/api/platform/accounting/quickbooks/tax-codes";
+ const endpoint="/api/platform/accounting/quickbooks/tax-revisions";
+ const labels:Record<string,string>={NON_TAXABLE_CONFIRMED:"Non-taxable confirmed for sandbox",TAX_REVIEW_REQUIRED:"Tax review required"};
+ const active=register?.history[0];
  const chosen=codes.find(c=>c.id===selected&&c.taxable===false);
- function clear(){setCodes([]);setSelected("");setReason("");setConfirmed(false);setTruncated(false);}
+ const writable=canManage&&register?.canChange===true;
+ function clear(){setEditing(false);setTreatment("");setReason("");setConfirmed(false);setCodes([]);setSelected("");setTruncated(false);}
  async function load(){
-  setMapping(null);clear();
+  setRegister(null);clear();
   const response=await fetch(endpoint+"?"+new URLSearchParams({connectionId}),{credentials:"same-origin",cache:"no-store"});
   const body=await response.json();
-  if(!response.ok||!Array.isArray(body.data))throw new Error("Unavailable");
-  setMapping(body.data);
+  if(!response.ok||!Array.isArray(body.data?.history))throw new Error("Unavailable");
+  setRegister(body.data);
  }
  async function run(action:"load"|"discover"|"save"){
-  if(inFlight.current||action!=="load"&&(!canManage||mapping?.length!==0))return;
+  if(inFlight.current||action!=="load"&&!writable)return;
+  if(action==="save"&&(!editing||!confirmed||!reason.trim()||!labels[treatment]||treatment==="NON_TAXABLE_CONFIRMED"&&!chosen))return;
   inFlight.current=true;setBusy(true);setNotice("");
   try{
    if(action==="load")await load();
    if(action==="discover"){
-    clear();
-    const response=await fetch(endpoint+"?"+new URLSearchParams({connectionId,discover:"true"}),{credentials:"same-origin",cache:"no-store"});
+    setCodes([]);setSelected("");setConfirmed(false);setTruncated(false);
+    const response=await fetch("/api/platform/accounting/quickbooks/tax-codes?"+new URLSearchParams({connectionId,discover:"true"}),{credentials:"same-origin",cache:"no-store"});
     const body=await response.json();
     if(!response.ok||!Array.isArray(body.data))throw new Error("Unavailable");
     const candidates=(body.data as TaxCodeCandidate[]).filter(c=>c.taxable===false&&c.nonTaxableCandidate===true);
     setCodes(candidates);setTruncated(body.truncated===true);
     if(!candidates.length)setNotice("No explicitly non-taxable active codes found.");
    }
-   if(action==="save"&&chosen&&confirmed&&reason.trim()){
-    const result=await submitWorkspaceChange(endpoint,{connectionId,externalTaxCodeId:chosen.id,expectedName:chosen.name,reason:reason.trim()},"Tax code mapping not confirmed.");
-    setNotice(result.status==="saved"?"Sandbox tax code mapping saved.":"Mapping not confirmed. Review saved configuration before retrying.");
+   if(action==="save"){
+    const result=await submitWorkspaceChange(endpoint,{connectionId,expectedRevision:active?.revision??null,expectedTaxCodeId:active?.externalTaxCodeId??null,treatment,code:treatment==="NON_TAXABLE_CONFIRMED"&&chosen?{id:chosen.id,name:chosen.name}:null,reason:reason.trim(),confirmed:true},"Tax configuration not confirmed.");
+    if(result.status==="rejected"){setNotice(result.message);return;}
+    setNotice(result.status==="saved"?"Sandbox tax configuration saved. Refresh invoice readiness before approval.":"Save not confirmed. Refresh the saved configuration before retrying.");
     await load();
    }
-  }catch{setMapping(null);clear();setNotice("Tax code configuration unavailable or unconfirmed. Refresh before retrying.");}
+  }catch{setRegister(null);clear();setNotice("Tax configuration unavailable or unconfirmed. Refresh before retrying.");}
   finally{inFlight.current=false;setBusy(false);}
  }
  return <details>
-  <summary>QuickBooks tax code mapping</summary>
-  <p>Requires a confirmed non-taxable sandbox tax decision. Code selection does not establish legal tax treatment.</p>
-  <button type="button" disabled={busy} onClick={()=>void run("load")}>Refresh tax code mapping</button>
+  <summary>Sandbox invoice tax setup and history</summary>
+  <p>Record the tax decision and verified code together. This does not establish legal tax treatment or authorize an external invoice.</p>
+  <button type="button" disabled={busy} onClick={()=>void run("load")}>Refresh tax setup</button>
   {notice&&<p role="status">{notice}</p>}
-  {mapping&&<div>
-   {mapping.length===0?<p>No tax code mapped.</p>:mapping.map(m=><div key={m.externalTaxCodeId}><strong>{m.externalTaxCodeName} · Code {m.externalTaxCodeId}</strong><p>Reason: {m.reason}</p><p>Recorded: {m.createdAt}. Replacement is not yet available.</p></div>)}
-   {canManage&&mapping.length===0&&<div>
-    <button type="button" disabled={busy} onClick={()=>void run("discover")}>Discover non-taxable codes</button>
-    {truncated&&<p>Discovery limited to the first 500 tax codes.</p>}
-    {codes.length>0&&<form onSubmit={e=>{e.preventDefault();void run("save");}}>
-     <fieldset disabled={busy}>
-      <label>Non-taxable code <select required value={selected} onChange={e=>{setSelected(e.target.value);setReason("");setConfirmed(false);}}>
-       <option value="">Select code</option>
-       {codes.map(c=><option key={c.id} value={c.id}>{c.name} · Code {c.id}</option>)}
-      </select></label>
-      {chosen&&<><label>Mapping justification <textarea required maxLength={1000} value={reason} onChange={e=>{setReason(e.target.value);setConfirmed(false);}}/></label>
-       <label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> Confirm this sandbox mapping and understand replacement is not yet available.</label>
-       <button type="submit" disabled={!confirmed||!reason.trim()}>Save tax code mapping</button></>}
-     </fieldset>
-    </form>}
-   </div>}
+  {register&&<div>
+   {active?<div><strong>{labels[active.treatment]??active.treatment} · Revision {active.revision}</strong>
+    <p>{active.externalTaxCodeId?active.externalTaxCodeName+" · Code "+active.externalTaxCodeId:"No active tax code. Invoice export cannot be approved."}</p>
+    <p>Reason: {active.reason} · {new Date(active.createdAt).toLocaleString()}</p>
+    {active.mappingReason&&active.mappingReason!==active.reason&&<p>Mapping reason: {active.mappingReason}</p>}
+   </div>:<p>No tax decision recorded.</p>}
+   {register.locked?<p>Tax setup permanently locked by invoice-export or mapping evidence. Further changes require a governed financial recovery process.</p>:!register.authorized?<p>Sandbox authorization required before recording a decision.</p>:!register.canChange?<p>Sandbox configuration changes are disabled.</p>:null}
+   {writable&&!editing&&<button type="button" disabled={busy} onClick={()=>{clear();setEditing(true);}}> {active?"Revise tax setup":"Set up invoice tax"} </button>}
+   {writable&&editing&&<form onSubmit={event=>{event.preventDefault();void run("save");}}>
+    <fieldset disabled={busy}>
+     <legend>{active?"Record a replacement decision":"Record initial decision"}</legend>
+     <label>Tax treatment <select required value={treatment} onChange={e=>{setTreatment(e.target.value);setCodes([]);setSelected("");setConfirmed(false);setTruncated(false);}}>
+      <option value="">Select tax treatment</option>
+      <option value="TAX_REVIEW_REQUIRED">Tax review required — block invoice preparation</option>
+      <option value="NON_TAXABLE_CONFIRMED">Non-taxable confirmed for sandbox</option>
+     </select></label>
+     {treatment==="NON_TAXABLE_CONFIRMED"&&<>
+      <button type="button" disabled={busy} onClick={()=>void run("discover")}>Discover verified non-taxable codes</button>
+      {truncated&&<p>Discovery limited to the first 500 tax codes.</p>}
+      {codes.length>0&&<label>Non-taxable code <select required value={selected} onChange={e=>{setSelected(e.target.value);setConfirmed(false);}}><option value="">Select code</option>{codes.map(c=><option key={c.id} value={c.id}>{c.name} · Code {c.id}</option>)}</select></label>}
+     </>}
+     <label>Decision reason and supporting basis <textarea required maxLength={1000} value={reason} onChange={e=>{setReason(e.target.value);setConfirmed(false);}}/></label>
+     <label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> Confirm this sandbox decision. Previous decisions remain in history; invoice evidence locks further changes.</label>
+     <button type="submit" disabled={!labels[treatment]||!reason.trim()||!confirmed||treatment==="NON_TAXABLE_CONFIRMED"&&!chosen}>Save tax setup</button>
+     <button type="button" onClick={clear}>Cancel</button>
+    </fieldset>
+   </form>}
+   {register.history.length>1&&<details><summary>Previous tax decisions ({register.history.length-1})</summary>{register.history.slice(1).map(record=><div key={record.revision}>
+    <strong>Revision {record.revision} · {labels[record.treatment]??record.treatment}</strong>
+    <p>{record.externalTaxCodeId?record.externalTaxCodeName+" · Code "+record.externalTaxCodeId:"No active code"} · {new Date(record.createdAt).toLocaleString()}</p>
+    <p>{record.reason}</p>{record.mappingReason&&record.mappingReason!==record.reason&&<p>Mapping reason: {record.mappingReason}</p>}
+   </div>)}</details>}
   </div>}
  </details>;
 }
 
 type PaymentCandidate={externalPaymentId:string;transactionDate:string;externalCustomerId:string;currency:string|null;totalAmount:number};
-type VerifiedPayment={payment:PaymentCandidate;externalVersion:string;matching:{preparationEligible:boolean;blockers:string[];matches:Array<{externalInvoiceId:string;invoiceId:string|null;amountCents:number;remainingCents:number|null;issues:string[]}>}};
-type PaymentApprovalRow={id:string;externalPaymentId:string;amountCents:number;currency:string;transactionDate:string;status:string;allocationCount:number;postedCount:number};
-function QuickBooksPaymentPanel({connectionId,canManage}:{connectionId:string;canManage:boolean}){
+type VerifiedPayment={payment:PaymentCandidate;externalVersion:string;latestApproval:{id:string;revision:number;withdrawn:boolean}|null;matching:{preparationEligible:boolean;blockers:string[];matches:Array<{externalInvoiceId:string;invoiceId:string|null;amountCents:number;remainingCents:number|null;issues:string[]}>}};
+type PaymentApprovalRow={id:string;externalPaymentId:string;amountCents:number;currency:string;transactionDate:string;status:string;allocationCount:number;postedCount:number;revision:number;previousApprovalId:string|null;canWithdraw:boolean;withdrawalReason:string|null;withdrawnAt:string|null};
+function QuickBooksPaymentPanel({connectionId,canManage,canWithdraw}:{connectionId:string;canManage:boolean;canWithdraw:boolean}){
  const endpoint="/api/platform/accounting/quickbooks/payments";
  const [candidates,setCandidates]=useState<PaymentCandidate[]>([]);
  const [next,setNext]=useState<number|null>(1);
@@ -2235,28 +2358,33 @@ function QuickBooksPaymentPanel({connectionId,canManage}:{connectionId:string;ca
  const [confirmed,setConfirmed]=useState(false);
  const [selected,setSelected]=useState("");
  const [executeConfirmed,setExecuteConfirmed]=useState(false);
+ const [withdrawId,setWithdrawId]=useState("");
+ const [withdrawReason,setWithdrawReason]=useState("");
+ const [withdrawConfirmed,setWithdrawConfirmed]=useState(false);
  const [busy,setBusy]=useState(false);
  const [notice,setNotice]=useState("");
  const [truncated,setTruncated]=useState(false);
  const lock=useRef(false);
- function clearReview(){setVerified(null);setReason("");setConfirmed(false);setSelected("");setExecuteConfirmed(false);}
+ function clearReview(){setVerified(null);setReason("");setConfirmed(false);setSelected("");setExecuteConfirmed(false);setWithdrawId("");setWithdrawReason("");setWithdrawConfirmed(false);}
  async function request(method:string,input?:object){
  const response=await fetch(endpoint+(method==="GET"?"?"+new URLSearchParams({connectionId}):""),{method,credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},...(input?{body:JSON.stringify(input)}:{})});
- const body=await response.json();if(!response.ok)throw new Error("Request unavailable");return body;
+ const body=await response.json();if(!response.ok)throw new Error(body.error??"Request unavailable");return body;
  }
- async function run(action:"DISCOVER"|"VERIFY"|"APPROVE"|"EXECUTE"|"REGISTER",paymentId?:string,position=1){
- if(lock.current||(action!=="REGISTER"&&!canManage))return;
- const review=verified;const approvalId=selected;
- if(action==="APPROVE"&&(!review?.matching.preparationEligible||!confirmed||!reason.trim()))return;
+ async function run(action:"DISCOVER"|"VERIFY"|"APPROVE"|"EXECUTE"|"WITHDRAW"|"REGISTER",paymentId?:string,position=1){
+ if(lock.current||(action==="WITHDRAW"?!canWithdraw:action!=="REGISTER"&&!canManage))return;
+ const review=verified;const approvalId=selected;const withdrawal={id:withdrawId,reason:withdrawReason.trim(),confirmed:withdrawConfirmed};
+ if(action==="APPROVE"&&(!review?.matching.preparationEligible||review.latestApproval&&!review.latestApproval.withdrawn||!confirmed||!reason.trim()))return;
  if(action==="EXECUTE"&&(!enabled||!executeConfirmed||!rows?.some(r=>r.id===approvalId&&r.status==="APPROVED")))return;
+ if(action==="WITHDRAW"&&(!withdrawal.confirmed||!withdrawal.reason||!rows?.some(r=>r.id===withdrawal.id&&r.canWithdraw)))return;
  lock.current=true;setBusy(true);setNotice("");clearReview();
  try{
  if(action==="DISCOVER"){setCandidates([]);setNext(null);const body=await request("POST",{action,connectionId,startPosition:position});setCandidates(body.data);setNext(body.nextPosition);}
  if(action==="VERIFY"){const body=await request("POST",{action,connectionId,externalPaymentId:paymentId});setVerified(body.data);}
- if(action==="APPROVE"&&review){const body=await request("POST",{action,connectionId,externalPaymentId:review.payment.externalPaymentId,expectedVersion:review.externalVersion,expectedCustomerId:review.payment.externalCustomerId,expectedDate:review.payment.transactionDate,expectedAmountCents:Math.round(review.payment.totalAmount*100),expectedAllocations:review.matching.matches.map(m=>({externalInvoiceId:m.externalInvoiceId,invoiceId:m.invoiceId,amountCents:m.amountCents})),approvalReason:reason,confirmed:true});setNotice(body.data?.status==="APPROVED"?"Payment approved. No ledger posting yet.":"Approval outcome unconfirmed. Refresh register.");}
+ if(action==="APPROVE"&&review){const body=await request("POST",{action,connectionId,externalPaymentId:review.payment.externalPaymentId,expectedPreviousApprovalId:review.latestApproval?.id??null,expectedVersion:review.externalVersion,expectedCustomerId:review.payment.externalCustomerId,expectedDate:review.payment.transactionDate,expectedAmountCents:Math.round(review.payment.totalAmount*100),expectedAllocations:review.matching.matches.map(m=>({externalInvoiceId:m.externalInvoiceId,invoiceId:m.invoiceId,amountCents:m.amountCents})),approvalReason:reason,confirmed:true});setNotice(body.data?.status==="APPROVED"?"Payment approved. No ledger posting yet.":"Approval outcome unconfirmed. Refresh register.");}
  if(action==="EXECUTE"){const body=await request("PATCH",{action,approvalId,confirmed:true});setNotice(body.data?.status==="SUCCEEDED"?"Payment allocations posted to the local ledger.":"Posting outcome unconfirmed. Refresh register before further action.");}
- if(action==="REGISTER"||action==="APPROVE"||action==="EXECUTE"){setRows(null);setEnabled(false);const body=await request("GET");setRows(body.data);setEnabled(body.executionEnabled===true);setTruncated(body.truncated===true);}
- }catch{setNotice("Operation not confirmed. Refresh the register and verify payment status before further action.");setRows(null);setEnabled(false);}
+ if(action==="WITHDRAW"){const body=await request("PATCH",{action,connectionId,approvalId:withdrawal.id,reason:withdrawal.reason,confirmed:true});setNotice(body.data?.status==="WITHDRAWN"?"Unposted approval withdrawn. Verify the payment again to create a replacement approval. No ledger changes.":"Withdrawal unconfirmed. Refresh approval history.");}
+ if(action==="REGISTER"||action==="APPROVE"||action==="EXECUTE"||action==="WITHDRAW"){setRows(null);setEnabled(false);const body=await request("GET");setRows(body.data);setEnabled(body.executionEnabled===true);setTruncated(body.truncated===true);}
+ }catch(error){setNotice(error instanceof Error?error.message+" Refresh the register before further action.":"Operation not confirmed. Refresh the register and verify payment status before further action.");setRows(null);setEnabled(false);}
  finally{lock.current=false;setBusy(false);}
  }
  return <details><summary>QuickBooks payment reconciliation</summary>
@@ -2268,12 +2396,20 @@ function QuickBooksPaymentPanel({connectionId,canManage}:{connectionId:string;ca
  {verified&&<div><strong>Verified payment {verified.payment.externalPaymentId}</strong><p>Version {verified.externalVersion} · {verified.payment.transactionDate} · Customer {verified.payment.externalCustomerId} · {money(verified.payment.currency,Math.round(verified.payment.totalAmount*100))}</p>
  {verified.matching.blockers.map(b=><p key={b}>{b}</p>)}
  {verified.matching.matches.map(m=><div key={m.externalInvoiceId}><p>QuickBooks invoice {m.externalInvoiceId} · Local invoice {m.invoiceId??"Not mapped"} · Allocation {money("USD",m.amountCents)} · Remaining {money("USD",m.remainingCents)}</p><p>{m.issues.join(", ")}</p></div>)}
- {verified.matching.preparationEligible&&<div><label>Approval justification <textarea value={reason} maxLength={1000} disabled={busy} onChange={e=>setReason(e.target.value)}/></label><label><input type="checkbox" checked={confirmed} disabled={busy} onChange={e=>setConfirmed(e.target.checked)}/> I approve these verified payment allocations.</label><button type="button" disabled={busy||!confirmed||!reason.trim()} onClick={()=>void run("APPROVE")}>Approve payment</button></div>}
+ {verified.latestApproval&&!verified.latestApproval.withdrawn&&<p>A current approval already exists (revision {verified.latestApproval.revision}). Review the approval register before proceeding.</p>}
+ {verified.latestApproval?.withdrawn&&<p>Previous revision {verified.latestApproval.revision} is withdrawn. A new approval will preserve its history.</p>}
+ {verified.matching.preparationEligible&&(!verified.latestApproval||verified.latestApproval.withdrawn)&&<div><label>Approval justification <textarea value={reason} maxLength={1000} disabled={busy} onChange={e=>setReason(e.target.value)}/></label><label><input type="checkbox" checked={confirmed} disabled={busy} onChange={e=>setConfirmed(e.target.checked)}/> I approve these verified payment allocations.</label><button type="button" disabled={busy||!confirmed||!reason.trim()} onClick={()=>void run("APPROVE")}>Approve payment</button></div>}
  <button type="button" disabled={busy} onClick={clearReview}>Cancel review</button></div>}</div>}
  <button type="button" disabled={busy} onClick={()=>void run("REGISTER")}>Refresh payment approval register</button>
  <p>{enabled?"Sandbox ledger posting enabled.":"Ledger posting disabled or status not loaded."}</p>
- {truncated&&<p>Showing latest 500 approvals.</p>}
- {rows?.map(r=><div key={r.id}><strong>Payment {r.externalPaymentId} · {r.status}</strong><p>{money(r.currency,r.amountCents)} · {r.transactionDate} · {r.postedCount} of {r.allocationCount} allocations posted</p>
+ {truncated&&<p>Showing up to 500 current and historical approvals, current first.</p>}
+ {rows?.map(r=><div key={r.id}><strong>Payment {r.externalPaymentId} · Revision {r.revision} · {r.status}</strong><p>{money(r.currency,r.amountCents)} · {r.transactionDate} · {r.postedCount} of {r.allocationCount} allocations posted</p>
+ {r.withdrawnAt&&<p>Withdrawn: {new Date(r.withdrawnAt).toLocaleString()} · {r.withdrawalReason}</p>}
+ {canManage&&r.status==="WITHDRAWN"&&!rows?.some(other=>other.externalPaymentId===r.externalPaymentId&&other.revision>r.revision)&&<button type="button" disabled={busy} onClick={()=>void run("VERIFY",r.externalPaymentId)}>Verify for replacement approval</button>}
+ {canWithdraw&&r.canWithdraw&&<div><button type="button" disabled={busy} onClick={()=>{clearReview();setWithdrawId(r.id);}}>Withdraw unposted approval</button>
+ {withdrawId===r.id&&<div><label>Withdrawal reason <textarea required maxLength={1000} value={withdrawReason} disabled={busy} onChange={e=>{setWithdrawReason(e.target.value);setWithdrawConfirmed(false);}}/></label>
+ <label><input type="checkbox" checked={withdrawConfirmed} disabled={busy} onChange={e=>setWithdrawConfirmed(e.target.checked)}/> Confirm withdrawal without reversing or changing the ledger.</label>
+ <button type="button" disabled={busy||!withdrawReason.trim()||!withdrawConfirmed} onClick={()=>void run("WITHDRAW")}>Confirm withdrawal</button><button type="button" disabled={busy} onClick={clearReview}>Cancel</button></div>}</div>}
  {canManage&&enabled&&r.status==="APPROVED"&&<div><button type="button" disabled={busy} onClick={()=>{clearReview();setSelected(r.id);}}>Review ledger posting</button>
  {selected===r.id&&<div><label><input type="checkbox" checked={executeConfirmed} disabled={busy} onChange={e=>setExecuteConfirmed(e.target.checked)}/> Confirm posting this approved payment to the local ledger.</label><button type="button" disabled={busy||!executeConfirmed} onClick={()=>void run("EXECUTE")}>Post approved payment</button><button type="button" disabled={busy} onClick={clearReview}>Cancel</button></div>}</div>}</div>)}
  </details>;
@@ -2281,59 +2417,130 @@ function QuickBooksPaymentPanel({connectionId,canManage}:{connectionId:string;ca
 
 type CreditCandidate={externalCreditMemoId:string;externalVersion:string;externalCustomerId:string;transactionDate:string;currency:string|null;totalAmount:number;remainingCredit:number|null};
 type CreditInspection={memo:CreditCandidate;invoice:{invoiceId:string;remainingCents:number}|null;externalInvoiceId:string|null;blockers:string[]};
-type CreditEvidence={memo:CreditCandidate;application:{externalPaymentId:string;externalVersion:string;links:Array<{type:string;id:string;amount:number}>};candidateInvoiceId:string|null;blockers:string[]};
+type CreditObservationSnapshot={externalCreditMemoId:string;externalApplicationId:string;memo:{version:string;transactionDate:string;currency:string|null;totalAmount:number;remainingCredit:number|null};application:{version:string;totalAmount:number;linkCount:number;links:Array<{type:string;id:string;amount:number}>};candidateInvoiceId:string|null;local:{invoiceId:string;invoiceNumber:string;remainingCents:string;currency:string}|null;blockers:string[]};
+type CreditObservationPreview={snapshot:CreditObservationSnapshot;evidenceDigest:string;observedAt:string};
+type CreditObservationRow={id:string;sequence:number;snapshot:CreditObservationSnapshot;evidenceDigest:string;observedAt:string;reason:string;decision:string|null;decisionReason:string|null;decisionAt:string|null;dueAt:string|null;overdue:boolean;canWithdraw:boolean;canReview:boolean};
+type CreditObservationRegister={rows:CreditObservationRow[];page:number;hasMore:boolean};
 type CreditRegisterRow={id:string;externalCreditMemoId:string;externalApplicationId:string;amountCents:number;currency:string;transactionDate:string;status:string};
-function QuickBooksCreditPanel({connectionId,canManage}:{connectionId:string;canManage:boolean}){
+function CreditObservationFacts({snapshot,onOpenInvoice,onRefresh}:{snapshot:CreditObservationSnapshot;onOpenInvoice:(id:string,trigger:HTMLButtonElement,refresh:()=>void)=>void;onRefresh:()=>void}){
+ return <div>
+  <p>Credit memo {snapshot.externalCreditMemoId} · Version {snapshot.memo.version} · {money(snapshot.memo.currency,Math.round(snapshot.memo.totalAmount*100))} · {snapshot.memo.transactionDate}</p>
+  <p>Application {snapshot.externalApplicationId} · Version {snapshot.application.version} · {snapshot.application.linkCount} observed links.</p>
+  <p>Candidate invoice: {snapshot.candidateInvoiceId??"Unverified"} · {snapshot.local?<><button type="button" onClick={event=>onOpenInvoice(snapshot.local!.invoiceId,event.currentTarget,onRefresh)}>Local invoice {snapshot.local.invoiceNumber}</button> · Outstanding {money(snapshot.local.currency,Number(snapshot.local.remainingCents))}</>:"No local mapping"}</p>
+  {snapshot.application.links.length>0&&<details><summary>Observed application links</summary>{snapshot.application.links.map((link,index)=><p key={index}>{link.type} {link.id} · {money(snapshot.memo.currency,Math.round(link.amount*100))}</p>)}{snapshot.application.linkCount>snapshot.application.links.length&&<p>Showing first {snapshot.application.links.length} links; full normalized source is digest-bound.</p>}</details>}
+  <ul>{snapshot.blockers.map(blocker=><li key={blocker}>{blocker.replaceAll("_"," ")}</li>)}</ul>
+ </div>;
+}
+function QuickBooksCreditPanel({connectionId,canManage,canReview,onOpenInvoice}:{connectionId:string;canManage:boolean;canReview:boolean;onOpenInvoice:(id:string,trigger:HTMLButtonElement,refresh:()=>void)=>void}){
  const endpoint="/api/platform/accounting/quickbooks/credits";
+ const observationEndpoint="/api/platform/accounting/quickbooks/credit-observations";
  const [candidates,setCandidates]=useState<CreditCandidate[]>([]);
  const [next,setNext]=useState<number|null>(null);
  const [inspection,setInspection]=useState<CreditInspection|null>(null);
- const [evidence,setEvidence]=useState<CreditEvidence|null>(null);
+ const [memoId,setMemoId]=useState("");
  const [application,setApplication]=useState("");
+ const [preview,setPreview]=useState<CreditObservationPreview|null>(null);
+ const [recordReason,setRecordReason]=useState("");
+ const [recordConfirmed,setRecordConfirmed]=useState(false);
+ const recordSubmission=useRef<{key:string;id:string}|null>(null);
+ const [register,setRegister]=useState<CreditObservationRegister|null>(null);
+ const [view,setView]=useState<"pending"|"follow-up"|"all">("pending");
+ const [selected,setSelected]=useState("");
+ const [decision,setDecision]=useState<"ACKNOWLEDGED"|"FOLLOW_UP_REQUIRED"|"WITHDRAWN"|"">("");
+ const [decisionReason,setDecisionReason]=useState("");
+ const [dueAt,setDueAt]=useState("");
+ const [decisionConfirmed,setDecisionConfirmed]=useState(false);
  const [rows,setRows]=useState<CreditRegisterRow[]|null>(null);
  const [truncated,setTruncated]=useState(false);
  const [busy,setBusy]=useState(false);
  const [notice,setNotice]=useState("");
  const lock=useRef(false);
- async function run(action:"DISCOVER"|"INSPECT"|"EVIDENCE"|"REGISTER",memoId?:string,position=1){
- if(lock.current||(action!=="REGISTER"&&!canManage))return;
- if(action==="EVIDENCE"&&(!inspection||!memoId||!/^[0-9]{1,200}$/.test(application)))return;
- lock.current=true;setBusy(true);setNotice("");setEvidence(null);
- if(action==="DISCOVER"||action==="INSPECT"){setInspection(null);setApplication("");}
- if(action==="DISCOVER"){setCandidates([]);setNext(null);}
- if(action==="REGISTER"){setRows(null);setTruncated(false);}
- try{
- const response=await fetch(endpoint+(action==="REGISTER"?"?"+new URLSearchParams({connectionId}):""),{method:action==="REGISTER"?"GET":"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},...(action==="REGISTER"?{}:{body:JSON.stringify({action,connectionId,...(action==="DISCOVER"?{startPosition:position}:{externalCreditMemoId:memoId}),...(action==="EVIDENCE"?{externalApplicationId:application}:{})})})});
- const body=await response.json();if(!response.ok)throw new Error("Unavailable");
- if(action==="DISCOVER"){setCandidates(body.data);setNext(body.nextPosition);if(body.data.length===0)setNotice("No credit memos found on this page.");}
- if(action==="INSPECT")setInspection(body.data);
- if(action==="EVIDENCE")setEvidence(body.data);
- if(action==="REGISTER"){setRows(body.data);setTruncated(body.truncated===true);}
- }catch{setNotice("Credit reconciliation information unavailable. Refresh or repeat inspection.");}
- finally{lock.current=false;setBusy(false);}
+ const idValid=(id:string)=>/^[0-9]{1,200}$/.test(id);
+ function clearDecision(){setSelected("");setDecision("");setDecisionReason("");setDueAt("");setDecisionConfirmed(false);}
+ function clearPreview(){setPreview(null);setRecordReason("");setRecordConfirmed(false);}
+ async function request(path:string,input?:object){
+  const response=await fetch(path,{method:input?"POST":"GET",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json"},...(input?{body:JSON.stringify(input)}:{})});
+  const body=await response.json();if(!response.ok)throw new Error(body.error??"Request unavailable");return body;
  }
- return <details><summary>QuickBooks credit reconciliation</summary>
- <p>Sandbox inspection only. Approval and posting remain disabled pending provider application validation.</p>
+ async function loadRegister(nextView=view,page=1){
+  const body=await request(observationEndpoint+"?"+new URLSearchParams({connectionId,view:nextView,page:String(page)}));
+  setRegister(body.data);
+ }
+ async function run(action:"DISCOVER"|"INSPECT"|"PREVIEW"|"RECORD"|"REGISTER"|"DECIDE"|"APPROVALS",target?:string,position=1,nextView=view,followUp?:CreditObservationSnapshot){
+  if(lock.current||(["DISCOVER","INSPECT","PREVIEW","RECORD"].includes(action)&&!canManage)||action==="DECIDE"&&!canReview)return;
+  const previewMemo=followUp?.externalCreditMemoId??memoId,previewApplication=followUp?.externalApplicationId??application;
+  if(action==="PREVIEW"&&(!idValid(previewMemo)||!idValid(previewApplication)))return;
+  if(action==="RECORD"&&(!preview||!recordReason.trim()||!recordConfirmed))return;
+  const chosen=register?.rows.find(row=>row.id===selected);
+  if(action==="DECIDE"&&(!chosen||!decision||!decisionReason.trim()||!decisionConfirmed||decision==="FOLLOW_UP_REQUIRED"&&!dueAt||decision==="ACKNOWLEDGED"&&!canManage))return;
+  lock.current=true;setBusy(true);setNotice("");
+  try{
+   if(action==="DISCOVER"){setCandidates([]);const body=await request(endpoint,{action,connectionId,startPosition:position});setCandidates(body.data);setNext(body.nextPosition);if(!body.data.length)setNotice("No credit memos found.");}
+   if(action==="INSPECT"){setMemoId(target??memoId);setApplication("");clearPreview();setInspection(null);const body=await request(endpoint,{action,connectionId,externalCreditMemoId:target??memoId});setInspection(body.data);}
+   if(action==="PREVIEW"){clearPreview();if(followUp){setMemoId(previewMemo);setApplication(previewApplication);setInspection(null);}const body=await request(observationEndpoint,{action,connectionId,externalCreditMemoId:previewMemo,externalApplicationId:previewApplication});setPreview(body.data);}
+   if(action==="RECORD"&&preview){
+    const body={action,connectionId,externalCreditMemoId:preview.snapshot.externalCreditMemoId,externalApplicationId:preview.snapshot.externalApplicationId,expectedDigest:preview.evidenceDigest,reason:recordReason.trim(),confirmed:true};
+    const key=JSON.stringify(body);
+    if(recordSubmission.current?.key!==key)recordSubmission.current={key,id:crypto.randomUUID()};
+    await request(observationEndpoint,{...body,submissionId:recordSubmission.current.id});
+    clearPreview();recordSubmission.current=null;setView("pending");await loadRegister("pending");setNotice("Credit observation saved for independent review. No approval or ledger posting.");
+   }
+   if(action==="REGISTER"){clearDecision();await loadRegister(nextView,position);setView(nextView);}
+   if(action==="DECIDE"&&chosen){
+    await request(observationEndpoint,{action,connectionId,observationId:chosen.id,expectedDigest:chosen.evidenceDigest,decision,reason:decisionReason.trim(),dueAt:decision==="FOLLOW_UP_REQUIRED"?dueAt:null,confirmed:true});
+    clearDecision();await loadRegister(view,register?.page??1);setNotice("Review decision recorded. Provider validation and posting remain disabled.");
+   }
+   if(action==="APPROVALS"){const body=await request(endpoint+"?"+new URLSearchParams({connectionId}));setRows(body.data);setTruncated(body.truncated===true);}
+  }catch(error){setNotice(error instanceof Error?error.message:"Credit reconciliation information unavailable. Refresh before retrying.");}
+  finally{lock.current=false;setBusy(false);}
+ }
+ const refresh=()=>void run("REGISTER",undefined,register?.page??1);
+ return <details onToggle={event=>{if(event.currentTarget.open&&!register&&!lock.current)refresh();}}><summary>QuickBooks credit reconciliation</summary>
+ <p>Inspect and document sandbox credit application evidence. Neither observations nor review decisions authorize credit approval or posting.</p>
  {notice&&<p role="status">{notice}</p>}
- {canManage&&<div><button type="button" disabled={busy} onClick={()=>void run("DISCOVER")}>Discover credit memos</button>
- {next!==null&&<button type="button" disabled={busy} onClick={()=>void run("DISCOVER",undefined,next)}>Next credit memo page</button>}
- {candidates.map(c=><div key={c.externalCreditMemoId}><p>Credit memo {c.externalCreditMemoId} · {c.transactionDate} · {money(c.currency,Math.round(c.totalAmount*100))} · Customer {c.externalCustomerId}</p><button type="button" disabled={busy} onClick={()=>void run("INSPECT",c.externalCreditMemoId)}>Inspect credit memo</button></div>)}
- {inspection&&<div><strong>Credit memo {inspection.memo.externalCreditMemoId} · Version {inspection.memo.externalVersion}</strong>
- <p>Remaining credit: {money(inspection.memo.currency,inspection.memo.remainingCredit===null?null:Math.round(inspection.memo.remainingCredit*100))}</p>
- <p>Candidate invoice: {inspection.externalInvoiceId??"Unverified"} · Local invoice: {inspection.invoice?.invoiceId??"Unverified"} · Outstanding: {money("USD",inspection.invoice?.remainingCents??null)}</p>
- {inspection.blockers.map(b=><p key={b}>{b}</p>)}
- <label>QuickBooks application payment ID <input value={application} maxLength={200} disabled={busy} onChange={e=>{setApplication(e.target.value);setEvidence(null);}}/></label>
- <button type="button" disabled={busy||!/^[0-9]{1,200}$/.test(application)} onClick={()=>void run("EVIDENCE",inspection.memo.externalCreditMemoId)}>Inspect application evidence</button>
- {evidence&&<div><strong>Application {evidence.application.externalPaymentId} · Version {evidence.application.externalVersion}</strong>
- <p>Candidate invoice: {evidence.candidateInvoiceId??"Unverified"}</p>
- {evidence.application.links.map((l,i)=><p key={i}>{l.type} {l.id} · {money(evidence.memo.currency,Math.round(l.amount*100))}</p>)}
- {evidence.blockers.map(b=><p key={b}>{b}</p>)}
- <p>Provider validation required. No approval or posting is available.</p></div>}
- <button type="button" disabled={busy} onClick={()=>{setInspection(null);setEvidence(null);setApplication("");}}>Close inspection</button></div>}</div>}
- <button type="button" disabled={busy} onClick={()=>void run("REGISTER")}>Refresh credit approval register</button>
- {truncated&&<p>Showing latest 500 approvals.</p>}
- {rows?.length===0&&<p>No credit approvals recorded.</p>}
- {rows?.map(r=><div key={r.id}><strong>Credit memo {r.externalCreditMemoId} · {r.status}</strong><p>{money(r.currency,r.amountCents)} · {r.transactionDate} · Application {r.externalApplicationId}</p></div>)}
+ {canManage&&<div>
+  <button type="button" disabled={busy} onClick={()=>void run("DISCOVER")}>Discover credit memos</button>
+  {next!==null&&<button type="button" disabled={busy} onClick={()=>void run("DISCOVER",undefined,next)}>Next credit memo page</button>}
+  {candidates.map(c=><div key={c.externalCreditMemoId}><p>Credit memo {c.externalCreditMemoId} · {c.transactionDate} · {money(c.currency,Math.round(c.totalAmount*100))}</p><button type="button" disabled={busy} onClick={()=>void run("INSPECT",c.externalCreditMemoId)}>Inspect credit memo</button></div>)}
+  <label>Credit memo ID <input value={memoId} maxLength={200} disabled={busy} onChange={e=>{setMemoId(e.target.value);setInspection(null);clearPreview();}}/></label>
+  <button type="button" disabled={busy||!idValid(memoId)} onClick={()=>void run("INSPECT")}>Inspect memo</button>
+  {inspection&&<div><p>Remaining credit: {money(inspection.memo.currency,inspection.memo.remainingCredit===null?null:Math.round(inspection.memo.remainingCredit*100))}</p><p>{inspection.blockers.map(b=>b.replaceAll("_"," ")).join(" · ")}</p></div>}
+  <label>Application payment ID <input value={application} maxLength={200} disabled={busy} onChange={e=>{setApplication(e.target.value);clearPreview();}}/></label>
+  <button type="button" disabled={busy||!idValid(memoId)||!idValid(application)} onClick={()=>void run("PREVIEW")}>Inspect application evidence</button>
+  {preview&&<div><CreditObservationFacts snapshot={preview.snapshot} onOpenInvoice={onOpenInvoice} onRefresh={refresh}/>
+   <label>Observation reason <textarea maxLength={1000} value={recordReason} disabled={busy} onChange={e=>{setRecordReason(e.target.value);setRecordConfirmed(false);}}/></label>
+   <label><input type="checkbox" checked={recordConfirmed} disabled={busy} onChange={e=>setRecordConfirmed(e.target.checked)}/> Record this inspection only; no approval or posting.</label>
+   <button type="button" disabled={busy||!recordReason.trim()||!recordConfirmed} onClick={()=>void run("RECORD")}>Record observation for review</button>
+   <button type="button" disabled={busy} onClick={clearPreview}>Close inspection</button>
+  </div>}
+ </div>}
+ <h4>Credit observation worklist</h4>
+ <label>View <select value={view} disabled={busy} onChange={e=>void run("REGISTER",undefined,1,e.target.value as typeof view)}><option value="pending">Awaiting independent review</option><option value="follow-up">Follow-up required</option><option value="all">All observations</option></select></label>
+ <button type="button" disabled={busy} onClick={refresh}>Refresh observations</button>
+ {register&&<>
+  {!register.rows.length&&<p>No observations in this view.</p>}
+  {register.rows.map(row=><details key={row.id}><summary>Credit {row.snapshot.externalCreditMemoId} · Revision {row.sequence} · {row.decision?.replaceAll("_"," ")??"AWAITING REVIEW"}{row.dueAt?" · Due "+row.dueAt:""}{row.overdue?" · Overdue":""}</summary>
+   <CreditObservationFacts snapshot={row.snapshot} onOpenInvoice={onOpenInvoice} onRefresh={refresh}/>
+   <p>Observed {new Date(row.observedAt).toLocaleString()} · {row.reason}</p>
+   {row.decisionReason&&<p>Decision: {row.decisionReason}</p>}
+   {canManage&&row.decision==="FOLLOW_UP_REQUIRED"&&<button type="button" disabled={busy} onClick={()=>void run("PREVIEW",undefined,1,view,row.snapshot)}>Inspect follow-up evidence</button>}
+   {canReview&&(row.canReview||row.canWithdraw)&&<div>
+    <button type="button" disabled={busy} onClick={()=>{clearDecision();setSelected(row.id);setDecision(row.canWithdraw?"WITHDRAWN":"");}}>{row.canWithdraw?"Withdraw observation":"Review observation"}</button>
+    {selected===row.id&&<fieldset disabled={busy}>
+     {row.canReview&&<label>Decision <select value={decision} onChange={e=>{setDecision(e.target.value as typeof decision);setDecisionConfirmed(false);}}><option value="">Select decision</option>{canManage&&<option value="ACKNOWLEDGED">Acknowledge independently re-observed evidence</option>}<option value="FOLLOW_UP_REQUIRED">Return for follow-up</option></select></label>}
+     {decision==="FOLLOW_UP_REQUIRED"&&<label>Follow-up deadline (UTC) <input type="date" value={dueAt} onChange={e=>{setDueAt(e.target.value);setDecisionConfirmed(false);}}/></label>}
+     <label>Decision reason <textarea value={decisionReason} maxLength={1000} onChange={e=>{setDecisionReason(e.target.value);setDecisionConfirmed(false);}}/></label>
+     <label><input type="checkbox" checked={decisionConfirmed} onChange={e=>setDecisionConfirmed(e.target.checked)}/> Confirm inspection-only decision.</label>
+     <button type="button" disabled={!decision||!decisionReason.trim()||!decisionConfirmed||decision==="FOLLOW_UP_REQUIRED"&&!dueAt} onClick={()=>void run("DECIDE")}>Record decision</button>
+     <button type="button" onClick={clearDecision}>Cancel</button>
+    </fieldset>}
+   </div>}
+  </details>)}
+  <p>Page {register.page}</p><button type="button" disabled={busy||register.page<=1} onClick={()=>void run("REGISTER",undefined,register.page-1)}>Previous</button><button type="button" disabled={busy||!register.hasMore} onClick={()=>void run("REGISTER",undefined,register.page+1)}>Next</button>
+ </>}
+ <details><summary>Historical credit approval register</summary><button type="button" disabled={busy} onClick={()=>void run("APPROVALS")}>Refresh historical approvals</button>
+ {truncated&&<p>Showing latest 500 approvals.</p>}{rows?.length===0&&<p>No credit approvals recorded.</p>}
+ {rows?.map(r=><div key={r.id}><strong>Credit memo {r.externalCreditMemoId} · {r.status}</strong><p>{money(r.currency,r.amountCents)} · {r.transactionDate} · Application {r.externalApplicationId}</p></div>)}</details>
  </details>;
 }
 

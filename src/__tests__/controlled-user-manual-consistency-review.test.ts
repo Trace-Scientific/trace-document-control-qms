@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CONTROLLED_USER_MANUAL } from "@/lib/platform/controlled-user-manual";
+import { launchGuidanceChangeSummary, launchWorkflowGuidance } from "@/lib/platform/launch-workflow-guidance";
 import { CONTROLLED_USER_MANUAL_DRAFTS, getControlledUserManualDraft } from "@/lib/platform/controlled-user-manual-drafts";
 
 describe("UM-QMS-001 consistency-reviewed draft set", () => {
@@ -17,13 +18,10 @@ describe("UM-QMS-001 consistency-reviewed draft set", () => {
   });
 
   it("keeps every section substantive and traceable as a launch draft", () => {
-    const updates = new Map([
-      ["UM-11", "Adds billing history, statement, and reconciliation guidance."],
-      ["UM-12", "Adds billing access and contact management guidance."],
-    ]);
     for (const section of CONTROLLED_USER_MANUAL_DRAFTS) {
-      expect(section.changeSummary).toBe(updates.get(section.sectionCode) ?? "Initial launch operating guidance.");
+      expect(section.changeSummary).toBe(launchGuidanceChangeSummary);
       expect(section.body.trim().length).toBeGreaterThan(250);
+      expect(section.body).toContain(launchWorkflowGuidance[section.sectionCode]);
     }
   });
 
@@ -35,5 +33,7 @@ describe("UM-QMS-001 consistency-reviewed draft set", () => {
     expect(allText).toContain("Training completion and competency qualification are related but distinct records");
     expect(allText).toContain("Submitting a support request does not grant Trace access to your tenant");
     expect(allText).toContain("It does not by itself grant permission");
+    expect(getControlledUserManualDraft("UM-11")?.body).toContain("Online payment and autopay are disabled");
+    expect(getControlledUserManualDraft("UM-12")?.body).toContain("synthetic outcome changes your commercial balance");
   });
 });

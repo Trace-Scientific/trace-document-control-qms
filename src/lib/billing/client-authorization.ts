@@ -16,10 +16,33 @@ export async function withClientBillingScope<T>(request:NextRequest,permission:C
  return withAuthenticatedClientBillingScope(actor, permission, read);
 }
 
+export async function withRequiredClientBillingGrants<T>(
+ request: NextRequest,
+ permissions: readonly ClientBillingPermission[],
+ read: (tx: Prisma.TransactionClient, scope: BillingScope) => Promise<T>,
+): Promise<T> {
+ const actor = await authenticateRequest(request, "LABORATORY");
+ return withBillingGrants(actor, permissions, (tx, scope, grants) => {
+   if (!permissions.every(permission => grants.includes(permission))) throw new ClientBillingAccessDenied();
+   return read(tx, scope);
+ });
+}
+
 export function withAuthenticatedClientBillingScope<T>(
  actor: BillingActor, permission: ClientBillingPermission, read: (tx: Prisma.TransactionClient, scope: BillingScope) => Promise<T>,
 ): Promise<T> {
  return withBillingGrants(actor, [permission], (tx, scope) => read(tx, scope));
+}
+
+/** Read a shared billing workspace only after confirming at least one current
+ * persisted billing grant. The caller must still check any action-specific
+ * permission before accessing financial records. */
+export async function withAnyClientBillingGrant<T>(
+ request:NextRequest,
+ read:(tx:Prisma.TransactionClient,scope:BillingScope,grants:readonly ClientBillingPermission[])=>Promise<T>,
+):Promise<T>{
+ const actor=await authenticateRequest(request,"LABORATORY");
+ return withBillingGrants(actor,billingPermissions,read);
 }
 
 export async function getClientBillingPermissions(request: NextRequest) {

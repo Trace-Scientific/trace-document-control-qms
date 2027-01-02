@@ -12,7 +12,7 @@ export type LotDisposition = {
   reason: string;
   acceptanceEvidenceFileId?: string;
 };
-export type ListedMaterialLot = MaterialLotRecord & { hasAcceptanceCertificate: boolean };
+export type ListedMaterialLot = MaterialLotRecord & { hasAcceptanceCertificate: boolean; qualityClosurePending?: boolean };
 export type InventoryTransactionType="ADJUSTMENT_IN"|"ADJUSTMENT_OUT"|"CONSUMPTION";
 export type InventoryTransactionRecord={id:string;organizationId:string;materialLotId:string;transactionType:string;quantity:string;unitOfMeasure:string;siteId:string|null;departmentId:string|null;reason:string;referenceKey:string|null;transferKey:string|null;actorUserId:string;occurredAt:Date;createdAt:Date};
 export type InventoryBalanceRecord={organizationId:string;materialLotId:string;siteId:string|null;departmentId:string|null;quantityOnHand:string;unitOfMeasure:string;updatedAt:Date};

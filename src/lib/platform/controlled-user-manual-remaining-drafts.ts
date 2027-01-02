@@ -31,7 +31,7 @@ Management controls are shown only to users with the required personnel permissi
     title: "Training and competency",
     changeSummary: "Initial launch operating guidance.",
     body: `Training management
-The Training & competency module separates governed training assignment, completion, history, lifecycle actions, and course configuration.
+The Training & competency module provides a shared paged assignment register with governed completion, history, lifecycle actions and course configuration. Use Training actions → Find open assignments and the existing row actions instead of a separate assignment selector.
 
 Courses
 Authorized users configure governed training courses. Only active courses should be used for new assignments.
@@ -84,7 +84,7 @@ Available actions depend on the user's quality permissions and the event's curre
     title: "Laboratory operations",
     changeSummary: "Initial launch operating guidance.",
     body: `Laboratory operations
-The Laboratory operations module currently provides governed equipment-management functions.
+The Laboratory operations module provides governed equipment-management and related laboratory functions according to entitlement and permission.
 
 Equipment register
 Authorized users may register equipment with equipment number, name, manufacturer, model, serial number, received date, and applicable calibration or maintenance requirements.
@@ -107,7 +107,7 @@ The equipment workspace may display counts such as active equipment, active comp
   {
     sectionCode: "UM-11",
     title: "Reporting and analytics",
-    changeSummary: "Adds billing history, statement, and reconciliation guidance.",
+    changeSummary: "Adds inspection readiness, reference packets, billing reconciliation, and sandbox payment boundaries.",
     body: `Reporting workspace
 Use Reporting & analytics to run governed reports from approved server-backed report definitions.
 
@@ -129,17 +129,25 @@ Where export is permitted, use the export control associated with a finalized re
 Interpretation
 Counts and analytics shown by the system are derived from current governed data and configured report sources. Users remain responsible for applying appropriate organizational review and interpretation before acting on exported information.
 
+Inspection readiness
+Open Inspection readiness in Reporting & analytics to review outstanding records from authorized modules. Choose available categories to capture an immutable dated ZIP packet containing matching counts and up to 50 prioritized references per category. Use source links or registers to inspect the authoritative records. The packet is not a certification, signature, comprehensive evidence export, or replacement for original records.
+
 Billing reconciliation
 Authorized users open Billing & subscription to view their account balances and aging by currency. The due date is evaluated in UTC. Select a past-due amount or an aging bucket to find the relevant invoices. Select an invoice to review its balance, net payments and credits, or download the invoice and related evidence.
 
 Financial history CSV exports include all matching records up to 10,000 rows. Narrow the applied filters when needed. Payment and credit records retain their original amounts and show zero net amount after reversal.
 
-Statements show opening and closing balances and chronological posted transactions by UTC effective date. Reversals appear as separate transactions. Current receipt and credit memo links can show reversals recorded after the statement period. Use Full statement CSV for up to 10,000 transactions, or shorten the period.`,
+Statements show opening and closing balances and chronological posted transactions by UTC effective date. Reversals appear as separate transactions. Current receipt and credit memo links can show reversals recorded after the statement period. Use Full statement CSV for up to 10,000 transactions, or shorten the period.
+
+Payment availability
+After previewing a statement, open Review commercial ledger reconciliation to inspect period movements, subsequent activity and per-invoice differences by currency. Export reconciliation CSV recalculates and records the complete report scope and file digest. The comparison is internal and does not confirm processor or bank settlement.
+
+Online payment and autopay are disabled in this development checkpoint. Follow established billing instructions for actual payment arrangements. Restricted synthetic payment workbench records, page CSVs and projected balances are not commercial receipts, credits, or evidence of funds received.`,
   },
   {
     sectionCode: "UM-12",
     title: "Administration and configuration",
-    changeSummary: "Adds billing access and contact management guidance.",
+    changeSummary: "Adds laboratory setup, safe role presets, scoped access, and billing guidance.",
     body: `Administration
 Administration is divided into focused workspaces including Overview, Organization, Users & access, Memberships, Document configuration, Workflow templates, Notifications, and Audit trail as available to the user's permissions.
 
@@ -148,6 +156,12 @@ Use Organization controls to maintain governed sites and departments. Organizati
 
 Users & access
 Authorized administrators manage users, roles, permissions, and assignments. Grant only the access required for the user's responsibilities. Do not use another user's account or share credentials as a workaround for missing permissions.
+
+Role presets
+Choose a preset in Users & access and review its exact permissions. Preparing a role creates the named role or reuses an exact match; a conflicting name is not overwritten. Preparation never assigns the role. Select the intended user and scope and explicitly assign access. Operational module roles that require organization-wide grants must use that scope. Document roles retain their supported narrower scopes. Existing assignments are not changed by preparing a preset. Modules also require current entitlement.
+
+Laboratory setup
+Open Administration Overview to see recorded active sites, departments, accounts, role assignments and document types. Use the linked workspaces to configure and verify each step. Recorded counts are not a compliance or launch readiness determination.
 
 Memberships
 Site and department memberships are authoritative organizational assignments used by governed audience expansion. Saving memberships requires a controlled reason and creates audit evidence.
@@ -168,7 +182,7 @@ Billing access
 A linked active customer account and organization-wide billing permission are required to open Billing & subscription. Give Billing Viewer to authorized financial readers and Billing Contact Manager to users who maintain contacts. Users may hold both roles when their responsibilities require them.
 
 Billing contacts
-Authorized users save contact updates in the billing workspace. If another user saves a change first, review the current contacts before applying the draft again. Payment settings reflects availability for your customer account.`,
+Authorized users save contact updates in the billing workspace. If another user saves a change first, review the current contacts before applying the draft again. Payment settings reflects availability for your customer account. Online payment and autopay are separately disabled. No rehearsal consent, notification preview, or synthetic outcome changes your commercial balance or establishes an actual payment mandate.`,
   },
   {
     sectionCode: "UM-13",

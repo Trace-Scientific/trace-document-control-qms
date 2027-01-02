@@ -21,10 +21,10 @@ const definitions: readonly RecommendationDefinition[] = [
   { key:"training", label:"Training & competency", description:"Review training assignments, completions, competency programs, and assessments.", query:"training competency assignment completion assessment", context:"training", articleSlug:"training-competency", anyPermission:["training.read"] },
   { key:"quality", label:"Quality events", description:"Create, investigate, CAPA, review, and close quality events within your authorized scope.", query:"quality event investigation CAPA closure", context:"quality", articleSlug:"quality-events", anyPermission:["quality_event.read"] },
   { key:"equipment", label:"Equipment operations", description:"Review equipment status, qualification, calibration, maintenance, service, and evidence.", query:"equipment qualification calibration maintenance service", context:"laboratory", articleSlug:"equipment-operations", anyPermission:["equipment.read"] },
-  { key:"reporting", label:"Reporting & analytics", description:"Generate, finalize, and export governed reports according to your permissions.", query:"reporting finalize export", context:"reporting", articleSlug:"governed-reporting", anyPermission:["report.read"] },
+  { key:"reporting", label:"Reporting & analytics", description:"Review inspection readiness and generate, finalize, and export governed reports according to your permissions.", query:"reporting finalize export", context:"reporting", articleSlug:"governed-reporting", anyPermission:["report.read"] },
   { key:"billing", label:"Billing and subscription", description:"Review balances, invoices, statements, and subscription access.", query:"billing", context:"billing", articleSlug:"billing-and-subscriptions", anyPermission:["billing.read"] },
   { key:"billing-contacts", label:"Billing contacts and access", description:"Maintain billing contacts and troubleshoot billing access.", query:"billing", context:"billing", articleSlug:"billing-contacts-and-access", anyPermission:["billing.contacts.manage","billing.payment.manage"] },
-  { key:"administration", label:"Administration", description:"Configure tenant access, document controls, retention, workflows, and other authorized settings.", query:"administration access configuration workflow retention", context:"administration", articleSlug:"tenant-administration", anyPermission:["administration.manage"] },
+  { key:"administration", label:"Administration", description:"Review laboratory setup, prepare and assign roles, and configure document controls and workflows.", query:"administration access configuration workflow retention", context:"administration", articleSlug:"tenant-administration", anyPermission:["administration.manage"] },
 ];
 
 function permissionSet(context: AuthorizationContext) {
@@ -38,7 +38,7 @@ export function helpRecommendations(context: AuthorizationContext, pageContext =
     grant.scopeType === "ORGANIZATION" && grant.scopeId === null,
   ).map(grant => grant.permission));
   const allowed = definitions.filter(item => item.anyPermission.some(permission =>
-    item.context === "billing" ? organizationPermissions.has(permission) : permissions.has(permission),
+    ["documents", "review-queue"].includes(item.context) ? permissions.has(permission) : organizationPermissions.has(permission),
   ));
   return [...allowed].sort((a,b) => {
     const aContext = a.context === pageContext ? 0 : 1;

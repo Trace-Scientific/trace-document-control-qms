@@ -16,8 +16,17 @@ import {
 import { diffLines } from "@/lib/documents/diff";
 import { AccessAdministration } from "./access-administration";
 import { ControlledFiles } from "./controlled-files";
+import {DocumentFolderDetail} from "./document-folder-detail";
+import {DraftFolderField} from "./draft-folder-field";
+import {DocumentFolderNavigation} from "./document-folder-navigation";
+import {DocumentRegisterDownload} from "./document-register-download";
+import {documentLibraryParams} from "@/lib/documents/library-scope";
+import {allDocuments,unfiledDocuments,type FolderSelection} from "@/lib/folders/library-tree";
 import { DocumentsContentTabs, type DocumentContentSection } from "./documents-content-tabs";
-import { ReviewQueueWorkspace, type PersonalReviewJump, type ReviewQueueSection } from "./review-queue-workspace";
+import { AcknowledgmentDistribution } from "./acknowledgment-distribution";
+import { AcknowledgmentOversight } from "./acknowledgment-oversight";
+import { periodicReviewNotificationTarget } from "@/lib/notifications/periodic-review-navigation";
+import { ReviewQueueWorkspace, type ReviewQueueJump, type ReviewQueueSection } from "./review-queue-workspace";
 import { DashboardVisibilityGate } from "./dashboard-visibility-gate";
 import { supportRequestNotificationUrl } from "@/lib/help/support-request-notification";
 import { reviewFollowUpNotificationUrl } from "@/lib/audits/management-review-workspace";
@@ -130,6 +139,8 @@ type LiveData = {
   user: { firstName: string; lastName: string; email: string };
   capabilities: {
     canReadDocuments: boolean;
+    canExportDocumentRegister?: boolean;
+    canDistributeDocuments?: boolean;
     canCreateDocuments: boolean;
     canSubmitDocuments: boolean;
     canReviewDocuments: boolean;
@@ -238,12 +249,6 @@ function payloadSummary(payload: unknown) {
     ? `Document ${p.documentId.slice(0, 8)} · escalation level ${String(p.level ?? 1)}`
     : "Quality system notification";
 }
-function periodicReviewTaskId(item: NotificationRow) {
-  const { payload } = item;
-  if (item.templateKey !== "DOCUMENT_PERIODIC_REVIEW_ASSIGNED" || !payload || typeof payload !== "object") return null;
-  const taskId = "reviewTaskId" in payload ? payload.reviewTaskId : null;
-  return typeof taskId === "string" && taskId.trim() ? taskId : null;
-}
 const documentWorkflowNotifications = new Set([
   "DOCUMENT_REVIEW_ASSIGNED",
   "DOCUMENT_REVIEW_STAGE_READY",
@@ -287,8 +292,14 @@ export function DocumentControlDashboard({
   canReadManagementReviews = false,
   canOpenBilling = false,
   canOpenQa = false,
+  initialAdministration,
+  initialPeriodicReviewTask,
+  initialOrganizationReviews=false,
+  initialOrganizationReviewTask,
+  initialAcknowledgmentOversight,
+  initialDocumentId,
 }: Readonly<{ developmentPreview?: boolean; trainingHome?: boolean; operationalWorkspaces?: ReactNode; personalActions?: ReactNode;
-  canReadManagementReviews?: boolean; canOpenBilling?: boolean; canOpenQa?: boolean }>) {
+  canReadManagementReviews?: boolean; canOpenBilling?: boolean; canOpenQa?: boolean;initialAdministration?:"organization"|"access"; initialPeriodicReviewTask?:string;initialOrganizationReviews?:boolean; initialOrganizationReviewTask?:string; initialAcknowledgmentOversight?:string;initialDocumentId?:string }>) {
   const router = useRouter();
   const [documents, setDocuments] = useState(initialDocuments),
     [documentTypes, setDocumentTypes] = useState<DocumentTypeOption[]>([]),
@@ -297,13 +308,17 @@ export function DocumentControlDashboard({
     [cursorHistory, setCursorHistory] = useState<Array<string | null>>([]),
     [documentsLoading, setDocumentsLoading] = useState(false),
     [documentsError, setDocumentsError] = useState("");
+  const [focusedDocumentId,setFocusedDocumentId]=useState(initialDocumentId??"");
+  const [folderSelection,setFolderSelection]=useState<FolderSelection>(allDocuments);
+  const [includeSubfolders,setIncludeSubfolders]=useState(false);
+  const [documentResultKey,setDocumentResultKey]=useState(""),[documentErrorKey,setDocumentErrorKey]=useState("");
   const [query, setQuery] = useState(""),
     [filter, setFilter] = useState("ALL"),
     [dialog, setDialog] = useState(false),
     [submitting, setSubmitting] = useState(false),
     [mobileNav, setMobileNav] = useState(false),
     [notice, setNotice] = useState(""),
-    [view, setView] = useState<View>("Documents"),
+    [view, setView] = useState<View>((initialPeriodicReviewTask||initialOrganizationReviews||initialOrganizationReviewTask)?"Review queue":initialAdministration?"Administration":"Documents"),
     [live, setLive] = useState<LiveData | null>(null),
     [inboxOpen, setInboxOpen] = useState(false),
     [loading, setLoading] = useState(true),
@@ -324,12 +339,13 @@ export function DocumentControlDashboard({
   const [readingNotificationIds, setReadingNotificationIds] = useState<string[]>([]);
   const [openingNotificationId, setOpeningNotificationId] = useState<string | null>(null);
   const [inboxError, setInboxError] = useState("");
-  const [reviewSection, setReviewSection] = useState<ReviewQueueSection | null>(null);
-  const [personalReviewJump, setPersonalReviewJump] = useState<PersonalReviewJump | null>(null);
+  const [reviewSection, setReviewSection] = useState<ReviewQueueSection | null>(initialPeriodicReviewTask?"mine":(initialOrganizationReviews||initialOrganizationReviewTask)?"periodic":null);
+  const [personalReviewJump, setReviewQueueJump] = useState<ReviewQueueJump | null>(initialPeriodicReviewTask?{taskId:initialPeriodicReviewTask,section:"mine"}:initialOrganizationReviewTask?{taskId:initialOrganizationReviewTask,section:"periodic"}:null);
   const [documentSearchJump, setDocumentSearchJump] = useState(0);
   const [notificationDetailJump, setNotificationDetailJump] = useState(0);
   const [uploadFocusRequest, setUploadFocusRequest] = useState(0);
   const [draftError, setDraftError] = useState("");
+  const [draftFolder,setDraftFolder]=useState<FolderSelection>(unfiledDocuments),[draftFolderReady,setDraftFolderReady]=useState(true);
   const [draftNeedsRefresh, setDraftNeedsRefresh] = useState(false);
   const [attachmentDraft, setAttachmentDraft] = useState<Pick<DetailVersion, "id" | "documentNumber" | "title" | "revisionLabel"> | null>(null);
   const uploadInput = useRef<HTMLInputElement>(null);
@@ -368,18 +384,21 @@ export function DocumentControlDashboard({
       detailHeading.current?.focus();
     }
   }, [detail, documentSection]);
+  const documentScopeKey=JSON.stringify([live?.organizationId,folderSelection.id,includeSubfolders,focusedDocumentId,query,filter,cursor,documentReload]);
+  const documentsPending=Boolean(live?.capabilities.canReadDocuments&&documentResultKey!==documentScopeKey&&documentErrorKey!==documentScopeKey)||documentsLoading;
+  const scopedError=documentErrorKey===documentScopeKey?documentsError:"";
   const visible = useMemo(
     () =>
       live
-        ? documents
-        : filterDashboardDocuments(
+        ? documentResultKey===documentScopeKey&&!scopedError?documents:[]
+        : focusedDocumentId ? [] : filterDashboardDocuments(
             documents,
             query,
             filter === "ALL"
               ? "All documents"
               : statusLabel[filter as ApiStatus],
           ),
-    [documents, query, filter, live],
+    [documents, query, filter, live,documentResultKey,documentScopeKey,scopedError,focusedDocumentId],
   );
   const summary = summarizeOperationalData({
       notifications: live?.notifications ?? [],
@@ -435,12 +454,12 @@ export function DocumentControlDashboard({
       timer = setTimeout(() => {
         setDocumentsLoading(true);
         setDocumentsError("");
-        const params = new URLSearchParams({ limit: "25" });
-        if (query.trim()) params.set("query", query.trim());
-        if (filter !== "ALL") params.set("status", filter);
+        const params = documentLibraryParams({folderId:folderSelection.id,documentId:focusedDocumentId,query,filter,includeSubfolders});
+        params.set("limit","25");
         if (cursor) params.set("cursor", cursor);
         fetch(`/api/documents?${params}`, {
           credentials: "same-origin",
+          cache:"no-store",
           signal: controller.signal,
         })
           .then(async (response) => {
@@ -451,13 +470,15 @@ export function DocumentControlDashboard({
           })
           .then((page) => {
             if (controller.signal.aborted) return;
+            setDocumentResultKey(documentScopeKey);setDocumentErrorKey("");
             setDocuments(page.items.map(mapDocument));
             setDocumentTypes(page.types);
             setNextCursor(page.nextCursor);
           })
           .catch((error) => {
-            if (!controller.signal.aborted && error instanceof Error)
-              setDocumentsError("Controlled documents could not be loaded.");
+            if (!controller.signal.aborted && error instanceof Error){
+              setDocumentErrorKey(documentScopeKey);setDocumentsError("Controlled documents could not be loaded.");setNextCursor(null);
+            }
           })
           .finally(() => {
             if (!controller.signal.aborted) setDocumentsLoading(false);
@@ -469,11 +490,22 @@ export function DocumentControlDashboard({
     };
   }, [
     live?.capabilities.canReadDocuments,
+    documentScopeKey,folderSelection.id,includeSubfolders,focusedDocumentId,
     query,
     filter,
     cursor,
     documentReload,
   ]);
+  const selectDocumentFolder=useCallback((folder:FolderSelection)=>{
+    setFolderSelection(folder);
+    if(folderSelection.id!==folder.id){setIncludeSubfolders(false);setCursor(null);setCursorHistory([]);setNextCursor(null);}
+  },[folderSelection.id]);
+  const changeFolderScope=useCallback((value:boolean)=>{
+    setIncludeSubfolders(value);setCursor(null);setCursorHistory([]);setNextCursor(null);
+  },[]);
+  const foldersChanged=useCallback(()=>{
+    setDocumentReload(n=>n+1);setCursor(null);setCursorHistory([]);setNextCursor(null);
+  },[]);
   function resetDocumentQuery(nextQuery?: string, nextFilter?: string) {
     if (nextQuery !== undefined) setQuery(nextQuery);
     if (nextFilter !== undefined) setFilter(nextFilter);
@@ -547,6 +579,17 @@ export function DocumentControlDashboard({
     setNotice(
       command === "MAKE_EFFECTIVE" ? "Revision made effective. Use acknowledgment distribution to assign employees who must read it." : "Document submitted with audit evidence.",
     );
+  }
+  function browseDetailFolder(folder:FolderSelection) {
+    if(!detail||submitting||detailLoading||savingReviewAssignment.current)return;
+    const fields=detail.selected.status==="DRAFT"&&draftEditor.current&&new FormData(draftEditor.current);
+    if(fields&&(fields.get("detailContent")!==(detail.selected.contentText??"")||fields.get("detailSummary")!==detail.selected.changeSummary)){
+      setDetailError("Save your draft edits before browsing the folder.");return;
+    }
+    setDetail(null);setDetailError("");setApprovalOpen(false);setRevisionOpen(false);setReviewAssignmentNotice("");
+    returnFromNotificationDetail.current=false;
+    setAttachmentDraft(null);setFocusedDocumentId("");selectDocumentFolder(folder);setIncludeSubfolders(false);resetDocumentQuery("","ALL");
+    setDocumentSection("library");setView("Documents");setDocumentSearchJump(value=>value+1);
   }
   function openFilesForDraft() {
     if (!detail || submitting || detail.selected.status !== "DRAFT") return;
@@ -802,7 +845,7 @@ export function DocumentControlDashboard({
 
   async function createDraft(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!live?.capabilities.canCreateDocuments || submitting || savingDraft.current || draftNeedsRefresh) return;
+    if (!live?.capabilities.canCreateDocuments || submitting || savingDraft.current || draftNeedsRefresh||!draftFolderReady) return;
     const form = new FormData(event.currentTarget);
     const documentNumber = String(form.get("number"));
     setDraftError("");
@@ -823,6 +866,7 @@ export function DocumentControlDashboard({
           revisionLabel: "0.1",
           contentText: String(form.get("content")),
           changeSummary: String(form.get("summary")),
+          folderId:live.capabilities.canReadDocuments&&draftFolder.id!=="unfiled"?draftFolder.id||null:null,
         }),
       });
       const body = await response.json().catch(() => null);
@@ -838,7 +882,7 @@ export function DocumentControlDashboard({
       window.dispatchEvent(new CustomEvent("trace-qms:open-controlled-submission", {
         detail: { documentNumber, versionId: body.data.id },
       }));
-      resetDocumentQuery("", "ALL");
+      selectDocumentFolder(draftFolder.id&&draftFolder.id!=="unfiled"?draftFolder:allDocuments);setFocusedDocumentId("");resetDocumentQuery("", "ALL");
       setDocumentReload(value => value + 1);
       setNotice(`${documentNumber} was saved as draft v0.1. Choose reviewers and a final approver when you’re ready to submit it.`);
     } catch {
@@ -862,7 +906,14 @@ export function DocumentControlDashboard({
     closeInbox();
     setReviewSection("mine");
     setView("Review queue");
-    setPersonalReviewJump({ taskId });
+    setReviewQueueJump({ taskId, section:"mine" });
+  }
+
+  function openOrganizationReviews(taskId: string) {
+    closeInbox();
+    setReviewSection("periodic");
+    setView("Review queue");
+    setReviewQueueJump({taskId,section:"periodic"});
   }
 
   async function openNotificationRevision(notificationId: string, versionId: string) {
@@ -1037,6 +1088,7 @@ export function DocumentControlDashboard({
           {!trainingHome && live?.capabilities.canReadDocuments && (view !== "Documents" || documentSection !== "library") && (
             <button type="button" className="document-search-shortcut" aria-label="Find documents" onClick={() => {
               setAttachmentDraft(null);
+              selectDocumentFolder(allDocuments);
               setDocumentSection("library");
               setView("Documents");
               setDocumentSearchJump(value => value + 1);
@@ -1113,7 +1165,10 @@ export function DocumentControlDashboard({
                   const supportUrl = supportRequestNotificationUrl(item.templateKey, item.payload);
                   const title = followUpUrl ? "Management review follow-up" : item.templateKey.toLowerCase().replaceAll("_", " ");
                   const saving = readingNotificationIds.includes(item.id);
-                  const taskId = canOpenPersonalReviews ? periodicReviewTaskId(item) : null;
+                  const reviewTarget = periodicReviewNotificationTarget(item.templateKey,item.payload,{
+                    personal:Boolean(canOpenPersonalReviews),
+                    organization:!trainingHome&&Boolean(live?.capabilities.canReadDocuments&&live?.capabilities.canManageReviews),
+                  });
                   const versionId = !trainingHome && live?.capabilities.canReadDocuments ? workflowNotificationVersionId(item) : null;
                   return <li key={item.id} className={`notification-item ${item.readAt ? "" : "unread"}`}>
                     <div>
@@ -1124,7 +1179,7 @@ export function DocumentControlDashboard({
                         {item.sentAt && <time dateTime={item.sentAt}>{date(item.sentAt)}</time>}
                       </small>
                     </div>
-                    {(taskId || versionId || followUpUrl || supportUrl || !item.readAt) && <span className="notification-actions">
+                    {(reviewTarget || versionId || followUpUrl || supportUrl || !item.readAt) && <span className="notification-actions">
                       {followUpUrl && <button type="button" onClick={() => {
                         closeInbox();
                         router.push(followUpUrl);
@@ -1133,7 +1188,8 @@ export function DocumentControlDashboard({
                         closeInbox();
                         router.push(supportUrl);
                       }}>Open support request</button>}
-                      {taskId && <button type="button" onClick={() => openPersonalReviews(taskId)}>Open assigned review</button>}
+                      {reviewTarget && <button type="button" onClick={() => reviewTarget.section==="mine"?openPersonalReviews(reviewTarget.taskId):openOrganizationReviews(reviewTarget.taskId)}>
+                        {reviewTarget.section==="mine"?"Open assigned review":"Open organization review"}</button>}
                       {versionId && <button type="button" aria-disabled={detailLoading}
                         onClick={() => void openNotificationRevision(item.id, versionId)}>
                         {openingNotificationId === item.id ? "Opening revision…" : "Open revision"}
@@ -1192,6 +1248,8 @@ export function DocumentControlDashboard({
                     if (addDocumentMenu.current) addDocumentMenu.current.open = false;
                     setDraftError("");
                     setDraftNeedsRefresh(false);
+                    const selected=live.capabilities.canReadDocuments&&folderSelection.id?folderSelection:unfiledDocuments;
+                    setDraftFolder(selected);setDraftFolderReady(selected.id==="unfiled");
                     setDialog(true);
                   }}>Write a draft</button>
                   {live.capabilities.canReadDocuments && <button type="button" onClick={() => {
@@ -1225,6 +1283,7 @@ export function DocumentControlDashboard({
                 </div>
                 <button type="button" className="text-button" onClick={() => {
                   setReviewSection("periodic");
+                  setReviewQueueJump(null);
                   setView("Review queue");
                 }}>View organization reviews</button>
               </>}
@@ -1233,6 +1292,8 @@ export function DocumentControlDashboard({
           )}
           {view === "Documents" && (
             <>
+            {initialAcknowledgmentOversight && <AcknowledgmentOversight key={initialAcknowledgmentOversight}
+              assignmentId={initialAcknowledgmentOversight} onOpenDocument={loadDetail} documentLoading={detailLoading} />}
             {live?.capabilities.canReadDocuments && <>
               <DocumentsContentTabs section={documentSection} onSelect={section => {
                 if (section === "library") setAttachmentDraft(null);
@@ -1240,19 +1301,25 @@ export function DocumentControlDashboard({
               }} />
               <ControlledFiles canCreate={live.capabilities.canCreateDocuments} hidden={documentSection !== "files"}
                 uploadInputRef={uploadInput} draftRevision={documentReload}
-                targetDraft={attachmentDraft} onReturnToDraft={returnToAttachmentDraft} />
+                targetDraft={attachmentDraft} onReturnToDraft={returnToAttachmentDraft} onAttachmentChanged={foldersChanged} />
             </>}
-            <section className="panel documents-panel" hidden={documentSection === "files" && Boolean(live?.capabilities.canReadDocuments)}>
+            <div className={"document-library-layout"+(live?.capabilities.canReadDocuments?" has-folder-navigation":"")} hidden={documentSection==="files"&&Boolean(live?.capabilities.canReadDocuments)}>
+              {live?.capabilities.canReadDocuments&&<DocumentFolderNavigation key={live.organizationId} organizationId={live.organizationId} selection={folderSelection}
+                canManage={live.capabilities.canCreateDocuments} revision={documentReload} onSelect={selectDocumentFolder} onChanged={foldersChanged}
+                includeSubfolders={includeSubfolders} onIncludeSubfolders={changeFolderScope}/>}
+            <section className="panel documents-panel" id="controlled-document-library">
               <div className="panel-header">
                 <div>
-                  <h2>Controlled documents</h2>
+                  <h2>{folderSelection.id?folderSelection.label:"Controlled documents"}</h2>
                   <p>
                     {live
-                      ? "Tenant-scoped current and in-process versions"
+                      ? folderSelection.id?(includeSubfolders?"Matching revisions in this folder and its subfolders":"Matching revisions in this folder"):"Matching tenant-scoped controlled revisions"
                       : "Demonstration current and in-process versions"}
                   </p>
                 </div>
               </div>
+              {live?.capabilities.canExportDocumentRegister&&<DocumentRegisterDownload key={documentScopeKey} params={documentLibraryParams({folderId:folderSelection.id,documentId:focusedDocumentId,query,filter,includeSubfolders}).toString()} disabled={documentsPending||!!scopedError}/>}
+              {live?.capabilities.canReadDocuments&&focusedDocumentId&&<div className="notice" role="status"><strong>Linked document</strong><p>Showing revisions of the exact document from your report. Clear the linked document to browse the full library.</p><button type="button" className="secondary-button" onClick={()=>{setFocusedDocumentId("");resetDocumentQuery("","ALL");documentSearch.current?.focus();}}>Clear linked document</button></div>}
               {(!live || live.capabilities.canReadDocuments) && <div className="toolbar document-library-toolbar">
                 <div className="table-search">
                   <Icon name="search" />
@@ -1275,7 +1342,9 @@ export function DocumentControlDashboard({
                   }
                   aria-label="Filter by status"
                 >
-                  <option value="ALL">All documents</option>
+                  <option value="ALL">All revisions</option>
+                  {live&&<option value="CURRENT">Current and in-process</option>}
+                  {live&&<option value="REVIEW_DUE">Review date passed</option>}
                   <option value="EFFECTIVE">Effective</option>
                   <option value="IN_REVIEW">In review</option>
                   <option value="APPROVED">Approved</option>
@@ -1290,11 +1359,12 @@ export function DocumentControlDashboard({
                   }}>Clear search and filters</button>
                 )}
               </div>}
-              {documentsError && (
+              {live&&filter==="REVIEW_DUE"&&<p className="folder-count-note">Effective revisions with a recorded review date before now. Use Review queue for assignment and completion status.</p>}
+              {scopedError && (
                 <div className="permission-state">
                   <Icon name="shield" />
                   <strong>Documents unavailable</strong>
-                  <span>{documentsError}</span>
+                  <span>{scopedError}</span>
                 </div>
               )}
               {live && !live.capabilities.canReadDocuments ? (
@@ -1307,8 +1377,8 @@ export function DocumentControlDashboard({
                 </div>
               ) : (
                 <>
-                  <div className="table-wrap" aria-busy={documentsLoading}>
-                    <table>
+                  <div className="table-wrap" aria-busy={documentsPending}>
+                    <table className="controlled-document-table">
                       <thead>
                         <tr>
                           <th>Document</th>
@@ -1354,24 +1424,24 @@ export function DocumentControlDashboard({
                         ))}
                       </tbody>
                     </table>
-                    {!documentsLoading && !visible.length && (
+                    {!documentsPending && !scopedError && !visible.length && (
                       <div className="empty-state">
                         <Icon name="file" />
                         <strong>No documents found</strong>
-                        <span>Adjust the search or status filter.</span>
+                        <span>{focusedDocumentId?"No revisions of the linked document are available within these filters.":folderSelection.id?(includeSubfolders?"This folder and its subfolders have no matching revisions. Try a different folder or filter.":"This folder has no matching revisions. Try a different folder or filter."):"Adjust the search or status filter."}</span>
                       </div>
                     )}
                   </div>
                   {live && (
                     <div className="table-footer">
                       <span>
-                        {documentsLoading
+                        {documentsPending
                           ? "Loading controlled documents…"
-                          : `${documents.length} result${documents.length === 1 ? "" : "s"} on this page`}
+                          : scopedError?"Documents unavailable":`${visible.length} result${visible.length === 1 ? "" : "s"} on this page`}
                       </span>
                       <div>
                         <button
-                          disabled={!cursor || documentsLoading}
+                          disabled={!cursor || documentsPending||!!scopedError}
                           onClick={() => {
                             const history = [...cursorHistory];
                             setCursor(history.pop() ?? null);
@@ -1381,7 +1451,7 @@ export function DocumentControlDashboard({
                           Previous
                         </button>
                         <button
-                          disabled={!nextCursor || documentsLoading}
+                          disabled={!nextCursor || documentsPending||!!scopedError}
                           onClick={() => {
                             setCursorHistory((history) => [...history, cursor]);
                             setCursor(nextCursor);
@@ -1395,12 +1465,14 @@ export function DocumentControlDashboard({
                 </>
               )}
             </section>
+            </div>
             </>
           )}
           <ReviewQueueWorkspace
             active={view === "Review queue"}
             selectedSection={reviewSection}
-            onSelectSection={setReviewSection}
+            onSelectSection={section=>{setReviewQueueJump(null);setReviewSection(section);}}
+            onOpenPersonalReview={openPersonalReviews}
             onOrganizationReviewsLoaded={updateOrganizationReviews}
             personalReviewJump={personalReviewJump}
             documentLoading={detailLoading}
@@ -1408,7 +1480,7 @@ export function DocumentControlDashboard({
           />
           {view === "Administration" && (
             <div className="admin-stack">
-            {live?.capabilities.canManageAccess && <AccessAdministration />}
+            {live?.capabilities.canManageAccess && <AccessAdministration initialSection={initialAdministration} />}
             {live?.capabilities.canManageReviews && (
               <section className="panel documents-panel">
                 <div className="panel-header">
@@ -1581,6 +1653,10 @@ export function DocumentControlDashboard({
                   SHA-256: {detail.selected.contentHash.slice(0, 12)}…
                 </span>
               </div>
+              {live?.capabilities.canReadDocuments&&<DocumentFolderDetail key={live.organizationId+":"+detail.selected.documentId}
+                organizationId={live.organizationId} documentId={detail.selected.documentId} revision={documentReload}
+                canManage={live.capabilities.canCreateDocuments} disabled={submitting||detailLoading}
+                onChanged={foldersChanged} onBrowse={browseDetailFolder}/>}
               {detail.selected.status === "DRAFT" &&
               live?.capabilities.canCreateDocuments ? (
                 <form
@@ -1726,7 +1802,7 @@ export function DocumentControlDashboard({
                 </div>}
               </section>
               {detail.selected.status === "APPROVED" && <div className="notice"><strong>{detail.selected.effectiveAt ? "Scheduled for release" : "Approved — awaiting controlled release"}</strong><p>{detail.selected.effectiveAt ? `Scheduled effective date: ${new Date(detail.selected.effectiveAt).toLocaleString()}` : "Making this revision effective releases it for operational use and supersedes any prior current revision. Employee acknowledgment distribution is a separate action."}</p></div>}
-              {detail.selected.status === "EFFECTIVE" && <div className="notice"><strong>Effective controlled revision</strong><p>Effective: {detail.selected.effectiveAt ? new Date(detail.selected.effectiveAt).toLocaleString() : "Date not recorded"}. Use acknowledgment distribution for required employee read-and-understand assignments.</p></div>}
+              {detail.selected.status === "EFFECTIVE" && <div className="notice"><strong>Effective controlled revision</strong><p>Effective: {detail.selected.effectiveAt ? new Date(detail.selected.effectiveAt).toLocaleString() : "Date not recorded"}. Use acknowledgment distribution for required employee read-and-understand assignments.</p>{live?.capabilities.canDistributeDocuments && <AcknowledgmentDistribution key={detail.selected.id} fixedVersionId={detail.selected.id} />}</div>}
               <div className="detail-actions">
                 <span>
                   Only actions valid for this state and your permissions are
@@ -1961,6 +2037,8 @@ export function DocumentControlDashboard({
                     </select>
                   </label>
                 </div>
+                {live.capabilities.canReadDocuments&&<DraftFolderField organizationId={live.organizationId} selection={draftFolder}
+                  onSelection={selection=>{setDraftFolder(selection);setDraftFolderReady(true);}} onReady={setDraftFolderReady} disabled={submitting}/>}
                 <label>
                   Initial document content
                   <textarea name="content" required maxLength={1000000} />
@@ -1976,7 +2054,7 @@ export function DocumentControlDashboard({
                   <button
                     className="primary-button"
                     type="submit"
-                    disabled={submitting || draftNeedsRefresh || !documentTypes.length}
+                    disabled={submitting || draftNeedsRefresh || !documentTypes.length || !draftFolderReady}
                   >
                     {submitting ? "Creating…" : "Create draft"}
                   </button>

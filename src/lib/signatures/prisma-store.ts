@@ -139,14 +139,19 @@ export class PrismaApprovalSignatureStore implements ApprovalSignatureStore {
           orderBy: { createdAt: "asc" },
         });
         if (!eligibleTask) throw new SignatureEligibilityError();
-        await transaction.workflowTask.update({
-          where: { id: eligibleTask.id },
+        const claimedTask = await transaction.workflowTask.updateMany({
+          where: {
+            id: eligibleTask.id, organizationId: input.organizationId,
+            workflowInstanceId: workflow.id, status: "IN_PROGRESS",
+            stepKey: "APPROVAL", assigneeUserId: input.signerUserId,
+          },
           data: {
             status: "COMPLETED",
             completedAt: input.signedAt,
             decision: "APPROVE",
           },
         });
+        if (claimedTask.count !== 1) throw new SignatureConflict();
         await transaction.workflowInstance.update({
           where: { id: workflow.id },
           data: {

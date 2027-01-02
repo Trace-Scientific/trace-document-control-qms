@@ -1,4 +1,5 @@
 import { db } from "../db";
+import {placeSelectedDocuments} from "../folders/placement-store";
 import type {
   CreateDraftInput,
   DocumentLifecycleStore,
@@ -44,6 +45,10 @@ export class PrismaDocumentLifecycleStore implements DocumentLifecycleStore {
             contentHash: input.contentHash,
           },
         },
+      });
+      if(input.folderId)await placeSelectedDocuments(transaction,{
+        organizationId:input.organizationId,documents:[{documentId:document.id,expectedFolderId:null}],folderId:input.folderId,
+        actorUserId:input.actorUserId,occurredAt:version.createdAt,reason:"Initial folder selected during draft creation",source:"DRAFT_CREATION",
       });
       return version;
     });

@@ -10,6 +10,7 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:billing-sandbox": "vitest run src/lib/billing/testing/payment-sandbox.test.ts",
     "test:validation-config": "node --test scripts/validation-smoke.node-test.mjs",
     "test:aws-validation-template": "node --test scripts/aws-validation-template.node-test.mjs",
     "test:aws-service-template": "node --test scripts/aws-service-template.node-test.mjs",

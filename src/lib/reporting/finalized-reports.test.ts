@@ -19,8 +19,13 @@ describe("finalized governed reports",()=>{
     expect(renderGovernedCsv([{status:'A,"B"',count:1}])).toBe('status,count\n"A,""B""",1');
   });
 
+  it("retains headers for an empty result and neutralizes spreadsheet formulas",()=>{
+    expect(renderGovernedCsv([])).toBe("status,count");
+    expect(renderGovernedCsv([{status:" =2+2",count:1}])).toBe("status,count\n' =2+2,1");
+  });
+
   it("requires report.manage before finalization database access",async()=>{
-    await expect(new FinalizedReportService().finalizeExecution(context([]),{organizationId,reportExecutionId:"00000000-0000-0000-0000-000000000003"})).rejects.toThrow("Access denied");
+    await expect(new FinalizedReportService().finalizeExecution(context([]),{organizationId,reportExecutionId:"00000000-0000-0000-0000-000000000003",expectedResultSha256:"a".repeat(64),reason:"Reviewed"})).rejects.toThrow("Access denied");
   });
 
   it("requires report.export before CSV export database access",async()=>{

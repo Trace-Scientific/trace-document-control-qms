@@ -18,6 +18,10 @@ describe("reviewed Help baseline",()=>{
     expect(service).toContain('permission:"platform.help.manage"');
     expect(service).toContain("A reason is required");
   });
+  it("keeps payment previews distinct from actual customer balances and delivery",()=>{
+    expect(REVIEWED_HELP_BASELINE.find(a=>a.slug==="billing-and-subscriptions")?.body).toContain("synthetic sandbox previews are not payment receipts");
+    expect(REVIEWED_HELP_BASELINE.find(a=>a.slug==="billing-contacts-and-access")?.body).toContain("preview notifications are not delivered");
+  });
   it("keeps assembly and publication separate",()=>{
     expect(service).toContain("async assemble");
     expect(service).toContain("async publish");

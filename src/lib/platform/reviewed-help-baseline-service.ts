@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { requirePlatformAuthorization, type PlatformAuthorizationContext } from "@/lib/platform/authorization";
 import { HelpContentConflictError, HelpContentNotFoundError, HelpContentValidationError } from "@/lib/platform/help-content";
+import { getManualSourceManifest, sourceFingerprint } from "./manual-source-manifest";
 import { REVIEWED_HELP_BASELINE } from "@/lib/platform/reviewed-help-baseline";
 
 async function audit(tx:Prisma.TransactionClient, context:PlatformAuthorizationContext, action:string, entityType:string, entityId:string, reason:string, metadata:Prisma.InputJsonObject={}) {
@@ -80,12 +81,14 @@ export class ReviewedHelpBaselineService {
     const article = REVIEWED_HELP_BASELINE.find((item) => item.slug === slug);
     if (!article) throw new HelpContentNotFoundError("Reviewed Help article not found");
     const { title, summary, body, changeSummary } = article;
-    return { slug, title, summary, body, changeSummary };
+    return { slug, title, summary, body, changeSummary, sha256: sourceFingerprint(article) };
   }
 
-  async assemble(context:PlatformAuthorizationContext, reason:string) {
+  async assemble(context:PlatformAuthorizationContext, reason:string, expectedSourceDigest?: string) {
     requirePlatformAuthorization(context,{permission:"platform.help.manage"});
     if(!reason.trim()) throw new HelpContentValidationError("A reason is required");
+    const sourceDigest = getManualSourceManifest().sourceDigest;
+    if (expectedSourceDigest !== sourceDigest) throw new HelpContentConflictError("Documentation source changed. Refresh the candidate preview before assembly.");
     return db.$transaction(async(tx)=>{
       await tx.$executeRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtext('reviewed-help-baseline'))`);
       let created=0,revised=0;
@@ -134,14 +137,16 @@ export class ReviewedHelpBaselineService {
           revised+=1;
         }
       }
-      await audit(tx,context,"help.reviewed_baseline.assembled","HelpArticle",context.platformIdentityId,reason,{articleCount:REVIEWED_HELP_BASELINE.length,created,revised});
-      return {articleCount:REVIEWED_HELP_BASELINE.length,created,revised};
+      await audit(tx,context,"help.reviewed_baseline.assembled","HelpArticle",context.platformIdentityId,reason,{articleCount:REVIEWED_HELP_BASELINE.length,created,revised,sourceDigest});
+      return {articleCount:REVIEWED_HELP_BASELINE.length,created,revised,sourceDigest};
     });
   }
 
-  async publish(context: PlatformAuthorizationContext, reason: string) {
+  async publish(context: PlatformAuthorizationContext, reason: string, expectedSourceDigest?: string) {
     requirePlatformAuthorization(context, { permission: "platform.help.manage" });
     if (!reason.trim()) throw new HelpContentValidationError("A reason is required");
+    const sourceDigest = getManualSourceManifest().sourceDigest;
+    if (expectedSourceDigest !== sourceDigest) throw new HelpContentConflictError("Documentation source changed. Refresh the candidate preview before publication.");
     return db.$transaction(async (tx) => {
       await tx.$executeRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtext('reviewed-help-baseline'))`);
       const locked = await tx.$queryRaw<{ id: string }[]>(Prisma.sql`
@@ -174,9 +179,10 @@ export class ReviewedHelpBaselineService {
           revisionNumber: article.reviewedRevisionNumber,
           previousRevisionId: article.publishedRevisionId,
           source: "reviewed-launch-baseline",
+          sourceDigest,
         });
       }
-      return { published: ready.length };
+      return { published: ready.length, sourceDigest };
     });
   }
 }

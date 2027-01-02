@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useRef, useState, type FormEvent, type Ref } from "react";
+import {DraftAttachmentPicker} from "./draft-attachment-picker";
 
 type Row = {
   id: string;
@@ -20,13 +21,13 @@ type DraftRow = {
 
 type TargetDraft = Pick<DraftRow, "id" | "documentNumber" | "title" | "revisionLabel">;
 
-export function ControlledFiles({ canCreate, hidden, uploadInputRef, draftRevision, targetDraft, onReturnToDraft }: {
+export function ControlledFiles({ canCreate, hidden, uploadInputRef, draftRevision, targetDraft, onReturnToDraft,onAttachmentChanged }: {
   canCreate: boolean; hidden: boolean; uploadInputRef: Ref<HTMLInputElement>; draftRevision: number;
-  targetDraft: TargetDraft | null; onReturnToDraft: (versionId: string) => void;
+  targetDraft: TargetDraft | null; onReturnToDraft: (versionId: string) => void;onAttachmentChanged:()=>void;
 }) {
   const [rows, setRows] = useState<Row[]>([]),
     [filesLoaded, setFilesLoaded] = useState(false),
-    [drafts, setDrafts] = useState<DraftRow[]>([]),
+    [selectedFileId,setSelectedFileId]=useState<string|null>(null),
     [error, setError] = useState(""),
     [notice, setNotice] = useState(""),
     [uploading, setUploading] = useState(false),
@@ -34,28 +35,23 @@ export function ControlledFiles({ canCreate, hidden, uploadInputRef, draftRevisi
   const [refreshingFiles, setRefreshingFiles] = useState(false);
   const [attachedDraftId, setAttachedDraftId] = useState<string | null>(null);
   const attachmentInFlight = useRef(false);
+  const fileOrigin=useRef<HTMLButtonElement|null>(null);
   const uploadInFlight = useRef(false);
   const targetAlreadyAttached = Boolean(targetDraft && attachedDraftId === targetDraft.id);
 
   async function loadFiles() {
-    const response = await fetch("/api/files");
+    const response = await fetch("/api/files",{cache:"no-store",credentials:"same-origin"});
     const body = await response.json().catch(() => null);
-    if (response.ok) {
+    if (response.ok&&Array.isArray(body?.data)) {
       setRows(body.data);
       setFilesLoaded(true);
     } else setError(body?.error ?? "Files could not be loaded.");
   }
 
-  async function loadDrafts() {
-    const response = await fetch("/api/documents?status=DRAFT&limit=25");
-    const body = await response.json().catch(() => null);
-    if (response.ok) setDrafts(body.data?.items ?? []);
-    else setError(body?.error ?? "Draft documents could not be loaded.");
-  }
-
   useEffect(() => {
+    if(hidden)return;
     const controller = new AbortController();
-    fetch("/api/files", { signal: controller.signal })
+    fetch("/api/files", { signal: controller.signal,cache:"no-store" })
       .then(async response => {
         const body = await response.json().catch(() => null);
         if (controller.signal.aborted) return;
@@ -69,25 +65,7 @@ export function ControlledFiles({ canCreate, hidden, uploadInputRef, draftRevisi
         if (!controller.signal.aborted) setError("Files could not be loaded.");
       });
     return () => controller.abort();
-  }, []);
-
-  useEffect(() => {
-    if (!canCreate) return;
-    const controller = new AbortController();
-    fetch("/api/documents?status=DRAFT&limit=25", { signal: controller.signal, cache: "no-store" })
-      .then(async response => {
-        const body = await response.json().catch(() => null);
-        if (controller.signal.aborted) return;
-        if (!response.ok) {
-          setError(body?.error ?? "Draft documents could not be loaded.");
-          return;
-        }
-        setDrafts(body?.data?.items ?? []);
-      }).catch(() => {
-        if (!controller.signal.aborted) setError("Draft documents could not be loaded.");
-      });
-    return () => controller.abort();
-  }, [canCreate, draftRevision]);
+  }, [hidden]);
 
   async function upload(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -97,6 +75,7 @@ export function ControlledFiles({ canCreate, hidden, uploadInputRef, draftRevisi
     setUploading(true);
     setError("");
     setNotice("");
+    if(!targetDraft)setAttachedDraftId(null);
     try {
       const response = await fetch("/api/files", { method: "POST", body: new FormData(form) });
       const body = await response.json().catch(() => null);
@@ -128,11 +107,8 @@ export function ControlledFiles({ canCreate, hidden, uploadInputRef, draftRevisi
     }
   }
 
-  async function attach(event: FormEvent<HTMLFormElement>, file: Row) {
-    event.preventDefault();
-    if (!canCreate || file.status !== "AVAILABLE" || attachmentInFlight.current || targetAlreadyAttached) return;
-    const versionId = targetDraft?.id ?? String(new FormData(event.currentTarget).get("versionId") ?? "");
-    if (!versionId) return;
+  async function attach(file:Row,versionId:string,expectedLockVersion?:number):Promise<boolean>{
+    if (!canCreate || hidden || file.status !== "AVAILABLE" || attachmentInFlight.current || targetAlreadyAttached || !versionId) return false;
     attachmentInFlight.current = true;
     setAttachingFileId(file.id);
     setError("");
@@ -145,9 +121,13 @@ export function ControlledFiles({ canCreate, hidden, uploadInputRef, draftRevisi
       if (!detailResponse.ok || !draft || draft.id !== versionId || draft.status !== "DRAFT" ||
         draft.file || !Number.isInteger(draft.lockVersion)) {
         setError(detailBody?.error ?? "Open the draft to check its current status and attachment.");
-        return;
+        return false;
       }
 
+      if(expectedLockVersion!==undefined&&draft.lockVersion!==expectedLockVersion){
+        setError("This draft changed after selection. Review the refreshed draft before attaching the file.");
+        return false;
+      }
       submitted = true;
       const response = await fetch(`/api/documents/${encodeURIComponent(versionId)}/file`, {
         method: "POST",
@@ -157,19 +137,20 @@ export function ControlledFiles({ canCreate, hidden, uploadInputRef, draftRevisi
       const body = await response.json().catch(() => null);
       if (response.status >= 400 && response.status < 500 && response.status !== 408) {
         setError(body?.error ?? "The controlled file could not be attached.");
-        return;
+        return false;
       }
       if (!response.ok || !body?.data) throw new Error("Attachment not confirmed");
 
       setAttachedDraftId(versionId);
       setNotice(`${file.originalName} was attached to ${draft.documentNumber} v${draft.revisionLabel}.`);
-      await Promise.all([loadFiles(), loadDrafts()]).catch(() => setError(
-        "The attachment was saved, but the file list could not be refreshed.",
-      ));
+      setSelectedFileId(null);fileOrigin.current?.focus();onAttachmentChanged();
+      await loadFiles().catch(() => setError("The attachment was saved, but the file list could not be refreshed."));
+      return true;
     } catch {
       setError(submitted
         ? "The attachment could not be confirmed. Open the draft to check its attachment before retrying."
         : "The draft document could not be loaded.");
+      return false;
     } finally {
       attachmentInFlight.current = false;
       setAttachingFileId(null);
@@ -209,7 +190,9 @@ export function ControlledFiles({ canCreate, hidden, uploadInputRef, draftRevisi
         disabled={refreshingFiles || uploading || Boolean(attachingFileId)} onClick={() => void refreshFileStatuses()}>
         {refreshingFiles ? "Refreshing file status…" : "Refresh file status"}
       </button>}
-      {notice && <div className="notice" role="status">{notice}</div>}
+      {notice && <div className="notice" role="status">{notice}
+        {!targetDraft&&attachedDraftId&&<button type="button" disabled={Boolean(attachingFileId)} onClick={()=>onReturnToDraft(attachedDraftId)}>Open attached draft</button>}
+      </div>}
       {error && <div className="detail-error" role="alert">{error}</div>}
       <div className="table-wrap">
         <table>
@@ -246,22 +229,13 @@ export function ControlledFiles({ canCreate, hidden, uploadInputRef, draftRevisi
                 {canCreate && (
                   <td>
                     {row.status === "AVAILABLE" ? (
-                      <form className="file-upload" onSubmit={(event) => attach(event, row)}>
-                        {!targetDraft && <select name="versionId" required defaultValue="" aria-label={`Attach ${row.originalName} to draft`}>
-                          <option value="">Select draft</option>
-                          {drafts.map((draft) => (
-                            <option key={draft.id} value={draft.id}>
-                              {draft.documentNumber} · {draft.title} · v{draft.revisionLabel}
-                            </option>
-                          ))}
-                        </select>}
-                        <button
-                          type="submit"
-                          disabled={Boolean(attachingFileId) || targetAlreadyAttached || (!targetDraft && !drafts.length)}
-                        >
-                          {attachingFileId === row.id ? "Attaching…" : targetAlreadyAttached ? "Draft has an attachment" : "Attach to draft"}
-                        </button>
-                      </form>
+                      targetDraft?<button type="button" disabled={Boolean(attachingFileId)||targetAlreadyAttached}
+                        onClick={()=>void attach(row,targetDraft.id)}>
+                        {attachingFileId===row.id?"Attaching…":targetAlreadyAttached?"Draft has an attachment":"Attach to draft"}
+                      </button>:<button type="button" disabled={Boolean(attachingFileId)} aria-pressed={selectedFileId===row.id}
+                        onClick={event=>{fileOrigin.current=event.currentTarget;setSelectedFileId(row.id);setNotice("");setError("");}}>
+                        {selectedFileId===row.id?"Selected file":"Choose draft"}
+                      </button>
                     ) : (
                       <span>Unavailable for binding</span>
                     )}
@@ -272,6 +246,9 @@ export function ControlledFiles({ canCreate, hidden, uploadInputRef, draftRevisi
           </tbody>
         </table>
       </div>
+      {!hidden&&canCreate&&!targetDraft&&rows.filter(row=>row.id===selectedFileId&&row.status==="AVAILABLE").map(row=>
+        <DraftAttachmentPicker key={row.id+":"+draftRevision} fileName={row.originalName} busy={Boolean(attachingFileId)}
+          onAttach={(id,lockVersion)=>attach(row,id,lockVersion)} onCancel={()=>{setSelectedFileId(null);fileOrigin.current?.focus();}}/>)}
     </section>
   );
 }

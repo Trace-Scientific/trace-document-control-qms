@@ -1,5 +1,7 @@
 "use client";
 
+import { QualitySourceFollowUpControl } from "./quality-source-follow-up";
+import type { QualitySourceFollowUp } from "@/lib/quality/source-follow-up";
 import { useEffect, useState, type FormEvent } from "react";
 
 type RemediationView = {
@@ -10,6 +12,9 @@ type RemediationView = {
     followUpAssessedAt: string | null;
     resolution: string | null;
   } | null;
+  qualityFollowUp: QualitySourceFollowUp|null;
+  qualityClosurePending: boolean;
+  canLinkQuality: boolean;
   eligibleFollowUp: { id: string; assessedAt: string } | null;
 };
 
@@ -85,6 +90,9 @@ export function CompetencyRemediationPanel({ assessmentId, canManage, today }: {
     {loading && <p role="status">Loading remediation…</p>}
     {loadFailed && <p role="status">Remediation could not be loaded. Refresh to retry.</p>}
     {notice && <p role="status">{notice}</p>}
+    {view && <QualitySourceFollowUpControl key={assessmentId} source="COMPETENCY_ASSESSMENT" sourceId={assessmentId} followUp={view.qualityFollowUp}
+      canLink={view.canLinkQuality&&!plan?.closedAt} locked={disabled} onChanged={refresh}/>}
+    {view?.qualityClosurePending&&<p>Linked quality follow-up requires signed closure before remediation can close.</p>}
     {plan ? <>
       <p><strong>{plan.closedAt ? "Closed" : plan.dueOn && plan.dueOn < today ? "Open · Past due" : "Open"}</strong>
         {plan.dueOn && <> · Due <time dateTime={plan.dueOn}>{plan.dueOn}</time></>}
@@ -97,7 +105,7 @@ export function CompetencyRemediationPanel({ assessmentId, canManage, today }: {
       </> : canManage && (result ? <form className="admin-form" onSubmit={(event) => void submit(event, "CLOSE")}>
         <p>Qualified follow-up · {new Date(result.assessedAt).toLocaleString()}</p>
         <label>Resolution<textarea name="resolution" maxLength={2000} required /></label>
-        <button type="submit" disabled={disabled}>Close remediation plan</button>
+        <button type="submit" disabled={disabled||view?.qualityClosurePending}>Close remediation plan</button>
       </form> : <p>Record a qualifying reassessment before closing this plan.</p>)}
     </> : view && (canManage ? <form className="admin-form" onSubmit={(event) => void submit(event, "OPEN")}>
       <label>Corrective actions<textarea name="plan" maxLength={2000} required /></label>

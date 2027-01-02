@@ -5,11 +5,14 @@ import { billingContactPurposeLabels, type BillingContact } from "@/lib/billing/
 
 type ContactsResult = { contacts: BillingContact[]; updatedAt: string | null };
 
-export function PlatformBillingContacts({ customerAccountId }: { customerAccountId: string }) {
-  const [open, setOpen] = useState(false);
+export function PlatformBillingContacts({ customerAccountId, initiallyOpen = false }: {
+  customerAccountId: string;
+  initiallyOpen?: boolean;
+}) {
+  const [open, setOpen] = useState(initiallyOpen);
 
-  return <details className="workspace-disclosure" onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary>Billing contacts</summary>
+  return <details className="workspace-disclosure" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary id={initiallyOpen ? "focused-billing-contacts" : undefined}>Billing contacts</summary>
     {open && <div className="workspace-disclosure-content">
       <SavedContacts customerAccountId={customerAccountId} />
     </div>}

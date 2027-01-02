@@ -7,7 +7,7 @@ export async function listQuickBooksTaxConfiguration(context:PlatformAuthorizati
  requirePlatformAuthorization(context,{permission:"platform.subscription.read"});
  z.string().uuid().parse(connectionId);
  return db.$queryRaw<Array<{treatment:string;reason:string;createdAt:Date}>>`
- SELECT t."treatment",t."reason",t."createdAt" FROM "CommercialAccountingInvoiceTaxConfiguration" t JOIN "CommercialAccountingConnection" a ON a."id"=t."connectionId"
+ SELECT t."treatment",t."reason",t."createdAt" FROM "CommercialAccountingEffectiveTaxConfiguration" t JOIN "CommercialAccountingConnection" a ON a."id"=t."connectionId"
  WHERE t."connectionId"=${connectionId}::uuid AND a."environment"='SANDBOX' AND a."provider"='QUICKBOOKS_ONLINE'
  `;
 }

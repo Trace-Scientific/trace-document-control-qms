@@ -1,3 +1,5 @@
+import type { AuditAssignmentEntry } from "./audit-work-assignment";
+import type { QualitySourceFollowUp } from "../quality/source-follow-up";
 export const findingSeverities = ["OBSERVATION", "MINOR", "MAJOR", "CRITICAL"] as const;
 export const evidenceTypes = ["POLICY", "PROCEDURE", "RECORD", "REPORT", "AUDIT_EVIDENCE", "MANAGEMENT_REVIEW", "OTHER"] as const;
 export const assessmentOutcomes = ["NOT_ASSESSED", "COMPLIANT", "PARTIALLY_COMPLIANT", "NONCOMPLIANT"] as const;
@@ -27,10 +29,12 @@ type History<T> = { id: string; status: T; reason: string; recordedAt: string }[
 export type AuditSummary = { id: string; auditNumber: string; title: string; status: AuditStatus };
 export type AuditRecord = AuditSummary & {
   scope: string; scheduledStartAt: string | null; programName: string | null; programId: string | null;
+  canLinkQualityFollowUp?:boolean;
+  assignmentHistory: AuditAssignmentEntry[];
   requirements: Pick<Requirement, "id" | "requirementCode" | "title">[];
   findings: {
     id: string; findingNumber: string; description: string; severity: typeof findingSeverities[number]; status: FindingStatus;
-    requirementCode: string | null; requirementId: string | null; history: History<FindingStatus>;
+    requirementCode: string | null; requirementId: string | null; qualityFollowUp?:QualitySourceFollowUp|null; assignmentHistory:AuditAssignmentEntry[]; history: History<FindingStatus>;
   }[];
   history: History<AuditStatus>;
 };

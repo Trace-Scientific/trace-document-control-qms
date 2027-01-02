@@ -3,6 +3,9 @@ import { z } from "zod";
 import { LaboratoryTestMethodService } from "@/lib/laboratory/test-methods";
 import { LaboratoryValidationError, LaboratoryValidationService } from "@/lib/laboratory/validation";
 import { authenticateRequest, AuthenticationRequiredError } from "@/lib/security/authenticated-request";
+import { validationAssignmentFields,validationAssignmentRevision } from "@/lib/laboratory/validation-assignment";
+import { canAssignLaboratoryWork } from "@/lib/laboratory/work-owners";
+import { isSameOriginBrowserMutation } from "@/lib/security/browser-mutation-origin";
 import { evaluateAuthorization } from "@/lib/security/authorization";
 
 const service = new LaboratoryValidationService();
@@ -11,7 +14,8 @@ const reason = z.string().trim().min(1).max(2000);
 const schema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("create-project"), projectNumber: z.string().trim().min(1).max(120),
     title: z.string().trim().min(1).max(240), objective: z.string().trim().min(1).max(10000),
-    laboratoryMethodId: z.uuid(), laboratoryMethodVersionId: z.uuid() }),
+    laboratoryMethodId: z.uuid(), laboratoryMethodVersionId: z.uuid(), assignment:validationAssignmentFields.optional() }).strict(),
+  validationAssignmentRevision,
   z.object({ operation: z.literal("add-criterion"), validationProjectId: z.uuid(),
     criterionCode: z.string().trim().min(1).max(120), description: z.string().trim().min(1).max(10000),
     acceptanceRule: z.string().trim().min(1).max(10000) }),
@@ -40,8 +44,9 @@ export async function GET(request: NextRequest) {
       return project ? reply({ data: project }) : reply({ error: "Validation project not found" }, 404);
     }
     const projects = await service.list(context);
-    const canManage = evaluateAuthorization(context, { organizationId, permission: "lab_test.manage" }).allowed;
-    return reply({ data: { projects, catalog: canManage ? await catalog.catalog(context) : null } });
+    const canManage = canAssignLaboratoryWork(context);
+    const [methodCatalog,assignmentOwners]=canManage?await Promise.all([catalog.catalog(context),service.assignmentOwners(context)]):[null,[]];
+    return reply({ data: { projects, catalog:methodCatalog,assignmentOwners } });
   } catch (error) {
     if (error instanceof AuthenticationRequiredError) return reply({ error: "Authentication required" }, 401);
     if (error instanceof z.ZodError) return reply({ error: "Invalid project ID" }, 422);
@@ -52,7 +57,7 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   try {
     const origin = request.headers.get("origin");
-    if (origin !== null && origin !== request.nextUrl.origin) return reply({ error: "Invalid origin" }, 403);
+    if (origin !== null && origin !== request.nextUrl.origin && !isSameOriginBrowserMutation(request)) return reply({ error: "Invalid origin" }, 403);
     const contentType = request.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
     if (contentType !== "application/json") return reply({ error: "JSON required" }, 415);
     const context = await authenticateRequest(request);
@@ -62,6 +67,10 @@ export async function POST(request: NextRequest) {
     }
 
     const input = schema.parse(await request.json());
+    if(input.operation==="revise-assignment"||input.operation==="create-project"&&input.assignment){
+      if(!canAssignLaboratoryWork(context)||!isSameOriginBrowserMutation(request))return reply({error:"Access denied"},403);
+      if(input.operation==="revise-assignment")return reply({data:await service.reviseAssignment(context,{...input,organizationId})});
+    }
     if (input.operation === "create-project") return reply({ data: await service.createProject(context, { ...input, organizationId }) });
     if (input.operation === "add-criterion") return reply({ data: await service.addCriterion(context, { ...input, organizationId }) });
     if (input.operation === "transition-project") return reply({ data: await service.transitionProject(context, { ...input, organizationId }) });

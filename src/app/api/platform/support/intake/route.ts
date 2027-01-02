@@ -14,6 +14,7 @@ const actionSchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("ASSIGN"),
     assignedToIdentityId: z.string().uuid(),
+    expectedAssignmentRevision: z.number().int().nonnegative().optional(),
     responseDueAt: z.string().datetime().nullable().optional(),
     closureDueAt: z.string().datetime().nullable().optional(),
     reason: z.string().min(1).max(1000),
@@ -35,8 +36,8 @@ export async function GET(request: NextRequest) {
         error: "No linked customer billing account was found for this request.",
       }, { status: 404, headers: billingHeaders });
     }
-    if (view === "owners") {
-      return NextResponse.json({ data: await service.listAssignableOwners(context) }, { headers });
+    if (view === "owners" || view === "billing-owners") {
+      return NextResponse.json({ data: await service.listAssignableOwners(context, view === "billing-owners") }, { headers });
     }
     const raw = url.searchParams.get("status");
     const status = raw ? statusSchema.parse(raw) : undefined;
@@ -69,6 +70,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ data: { ok: true } });
     }
     if (input.action === "ASSIGN") {
+      if (!isSameOriginBrowserMutation(request)) return NextResponse.json({ error: "Invalid request origin" }, { status: 403 });
       await service.assign(context, requestId, input);
       return NextResponse.json({ data: { ok: true } });
     }

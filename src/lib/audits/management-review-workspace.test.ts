@@ -23,7 +23,7 @@ describe("management review follow-up worklist", () => {
       { id: "in-progress", status: "IN_PROGRESS", overdue: false },
     ] as const;
     const actions: ReviewDetail["actions"] = statuses.map(action => ({
-      description: "Synthetic action", ownerName: "Synthetic owner", dueAt: null, history: [], ...action,
+      description: "Synthetic action", ownerName: "Synthetic owner", ownerUserId: "owner", assignmentVersion: 0, assignmentHistory: [], dueAt: null, history: [], ...action,
     }));
     const { openActions, closedActions } = groupReviewActions(actions);
     expect(openActions.map(action => action.id)).toEqual(["overdue", "open", "in-progress"]);

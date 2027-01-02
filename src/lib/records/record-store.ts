@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { db } from "../db";
+import { lockOrganizationRetention } from "../retention/record-projection";
 import { assertQualityRecordDispositionAllowed } from "../retention/prisma-store";
 import type { QualityRecord, RecordStore, RecordTypeRecord } from "./records";
 import { RecordEligibilityError } from "./records";
@@ -103,6 +104,7 @@ export class PrismaRecordStore implements RecordStore {
 
   async archiveRecord(input: { organizationId: string; recordId: string; reason: string; actorUserId: string; occurredAt: Date }): Promise<QualityRecord | null> {
     return db.$transaction(async (tx) => {
+      await lockOrganizationRetention(tx,input.organizationId);
       const current = await tx.$queryRaw<QualityRecord[]>(Prisma.sql`
         SELECT * FROM "QualityRecord"
         WHERE "organizationId" = ${input.organizationId}::uuid AND "id" = ${input.recordId}::uuid

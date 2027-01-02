@@ -10,6 +10,7 @@ const schema = z.object({
   planVersionId: z.string().uuid(),
   commercialProposalId: z.string().uuid().optional(),
   predecessorSubscriptionId: z.string().uuid().optional(),
+  replacesCancelledSuccessorId: z.string().uuid().optional(),
   startsAt: z.coerce.date(),
   endsAt: z.coerce.date().nullish(),
   contractBillingCadence: z.enum(["MONTHLY","ANNUAL","CUSTOM"]).nullish(),

@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { submitWorkspaceChange } from "@/lib/workspace-submission";
 import {
   TRACE_QMS_OPTIONAL_MODULES,
   traceQmsDraftTerms,
@@ -31,7 +32,18 @@ function previewPricing(input: TraceQmsDraftPricing | null) {
   }
 }
 
-export function PlatformCatalogAdministrationPanel({canManage}:{canManage:boolean}){
+type CatalogEditor =
+  | { kind: "product" | "plan" }
+  | { kind: "version" | "terms" | "activation"; id: string };
+
+function field(form: FormData, name: string) {
+  return String(form.get(name) ?? "").trim();
+}
+
+export function PlatformCatalogAdministrationPanel({ canManage, onPlanActivated }: {
+  canManage: boolean;
+  onPlanActivated?: (versionId: string) => Promise<void>;
+}) {
   const [products,setProducts]=useState<Product[]>([]);
   const [features,setFeatures]=useState<Feature[]>([]);
   const [plans,setPlans]=useState<Plan[]>([]);
@@ -39,6 +51,11 @@ export function PlatformCatalogAdministrationPanel({canManage}:{canManage:boolea
   const [error,setError]=useState<string|null>(null);
   const [notice,setNotice]=useState<string|null>(null);
   const [busy,setBusy]=useState(false);
+  const [editor, setEditor] = useState<CatalogEditor | null>(null);
+  const [refreshRequired, setRefreshRequired] = useState(false);
+  const saving = useRef(false);
+  const availableProducts = products.filter(product => product.status !== "RETIRED");
+  const blocked = busy || refreshRequired;
   const [packageDraft, setPackageDraft] = useState<{
     versionId: string; packageCode: PricingCode; cadence: "MONTHLY" | "ANNUAL";
     users: string; modules: OptionalTraceQmsModule[]; sites: string;
@@ -71,52 +88,93 @@ export function PlatformCatalogAdministrationPanel({canManage}:{canManage:boolea
     finally{setBusy(false);}
   }
 
-  async function createProduct(){
-    const code=window.prompt("Product code"); if(!code) return;
-    const name=window.prompt("Product name"); if(!name) return;
-    const reason=window.prompt("Reason for creating product"); if(!reason?.trim()) return;
-    await post("/api/platform/catalog/products",{code,name,reason},"Product created in DRAFT state.");
+  async function refreshCatalog() {
+    setBusy(true);
+    setError(null);
+    try {
+      await load();
+      setRefreshRequired(false);
+      setEditor(null);
+    } catch {
+      setError("Catalog could not be refreshed. Try again.");
+    } finally {
+      setBusy(false);
+    }
   }
-  async function createFeature(){
-    if(!products.length){setError("Create a product first.");return;}
-    const productId=window.prompt("Product ID",products[0].id); if(!productId) return;
-    const key=window.prompt("Feature key"); if(!key) return;
-    const name=window.prompt("Feature name"); if(!name) return;
-    const reason=window.prompt("Reason for creating feature"); if(!reason?.trim()) return;
-    await post("/api/platform/catalog/features",{productId,key,name,reason},"Feature created in DRAFT state.");
+
+  async function saveCatalogRecord(path: string, body: object, success: string, method: "POST" | "PATCH" = "POST", expectedId?: string) {
+    if (!canManage || blocked || saving.current) return false;
+    saving.current = true;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await submitWorkspaceChange(path, body, "Catalog change could not be saved.", method);
+      if (result.status === "rejected") {
+        setError(result.message);
+        return false;
+      }
+      if (result.status === "unconfirmed" || (expectedId && result.id !== expectedId)) {
+        setRefreshRequired(true);
+        setError("The save could not be confirmed. Refresh the catalog before making another change.");
+        return false;
+      }
+      setEditor(null);
+      setNotice(success);
+      try {
+        await load();
+      } catch {
+        setRefreshRequired(true);
+        setError("The change was saved. Refresh the catalog to see it.");
+      }
+      return true;
+    } finally {
+      saving.current = false;
+      setBusy(false);
+    }
   }
-  async function createPlan(){
-    if(!products.length){setError("Create a product first.");return;}
-    const productId=window.prompt("Product ID",products[0].id); if(!productId) return;
-    const code=window.prompt("Plan code"); if(!code) return;
-    const name=window.prompt("Plan name"); if(!name) return;
-    const reason=window.prompt("Reason for creating plan"); if(!reason?.trim()) return;
-    await post("/api/platform/catalog/plans",{productId,code,name,reason},"Plan created in DRAFT state.");
+
+  function createCatalogEntry(form: FormData, kind: "product" | "plan") {
+    const code = field(form, "code");
+    const name = field(form, "name");
+    const reason = field(form, "reason");
+    const productId = field(form, "productId");
+    if (!/^[A-Za-z0-9._-]{1,120}$/.test(code) || !name || !reason ||
+        (kind === "plan" && !availableProducts.some(product => product.id === productId))) {
+      setError("Enter a valid code, name, and reason, and select a product when creating a plan.");
+      return;
+    }
+    const path = kind === "plan" ? "/api/platform/catalog/plans" : "/api/platform/catalog/products";
+    void saveCatalogRecord(path, { code, name, reason, ...(kind === "plan" && { productId }) },
+      kind === "product" ? "Draft product created." : "Draft plan created.");
   }
-  async function createVersion(plan:Plan){
-    const reason=window.prompt("Reason for creating a new draft plan version"); if(!reason?.trim()) return;
-    await post("/api/platform/catalog/plans/"+encodeURIComponent(plan.id)+"/versions",{reason},"Draft plan version created.");
+
+  async function createFeature() {
+    if (!availableProducts.length) { setError("Create a product first."); return; }
+    const productId = window.prompt("Product ID", availableProducts[0].id); if (!productId) return;
+    const key = window.prompt("Feature key"); if (!key) return;
+    const name = window.prompt("Feature name"); if (!name) return;
+    const reason = window.prompt("Reason for creating feature"); if (!reason?.trim()) return;
+    await post("/api/platform/catalog/features", { productId, key, name, reason }, "Feature created in DRAFT state.");
   }
-  async function configure(version:Version){
-    const cadence=(window.prompt("Billing cadence: MONTHLY, ANNUAL, or CUSTOM",version.billingCadence??"MONTHLY")||"").toUpperCase();
-    if(!["MONTHLY","ANNUAL","CUSTOM"].includes(cadence)) return setError("Billing cadence must be MONTHLY, ANNUAL, or CUSTOM.");
-    const currency=(window.prompt("Currency",version.currency??"USD")||"").toUpperCase(); if(!currency) return;
-    const amount=Number(window.prompt("Base amount in cents",String(version.baseAmountCents??0))); if(!Number.isInteger(amount)||amount<0) return setError("Base amount must be a non-negative integer.");
-    const users=Number(window.prompt("Included full users",String(version.includedFullUsers??0))); if(!Number.isInteger(users)||users<0) return setError("Included users must be a non-negative integer.");
-    const addRate=Number(window.prompt("Additional full-user rate in cents",String(version.additionalUserRateCents??0))); if(!Number.isInteger(addRate)||addRate<0) return setError("Additional-user rate must be a non-negative integer.");
-    const storage=Number(window.prompt("Storage allowance in GiB",String(version.storageAllowanceGb??0))); if(!Number.isInteger(storage)||storage<0) return setError("Storage allowance must be a non-negative integer.");
-    const reason=window.prompt("Reason for setting commercial terms"); if(!reason?.trim()) return;
-    setBusy(true);setError(null);setNotice(null);
-    try{
-      const r=await fetch("/api/platform/catalog/plan-versions/"+encodeURIComponent(version.id)+"/commercial-terms",{method:"PATCH",headers:{"content-type":"application/json"},body:JSON.stringify({billingCadence:cadence,currency,baseAmountCents:amount,includedFullUsers:users,additionalUserRateCents:addRate,storageAllowanceGb:storage,reason})});
-      const p=await r.json().catch(()=>null);if(!r.ok) throw new Error(p?.error||"Commercial terms could not be saved.");
-      setNotice("Draft commercial terms saved.");await load();
-    }catch(e){setError(e instanceof Error?e.message:"Commercial terms could not be saved.");}
-    finally{setBusy(false);}
+
+  function configure(version: Version, form: FormData) {
+    const optionalAmount = (name: string) => field(form, name) ? Number(field(form, name)) : null;
+    const reason = field(form, "reason");
+    if (!reason) return;
+    void saveCatalogRecord(`/api/platform/catalog/plan-versions/${encodeURIComponent(version.id)}/commercial-terms`, {
+      billingCadence: field(form, "billingCadence"),
+      currency: field(form, "currency").toUpperCase(),
+      baseAmountCents: Number(field(form, "baseAmountCents")),
+      includedFullUsers: Number(field(form, "includedFullUsers")),
+      additionalUserRateCents: optionalAmount("additionalUserRateCents"),
+      storageAllowanceGb: optionalAmount("storageAllowanceGb"),
+      reason,
+    }, "Draft commercial terms saved.", "PATCH", version.id);
   }
 
   async function applyPackage(reason: string) {
-    if (!canManage || busy || !packageDraft || !pricingInput || !packagePreview?.terms || !reason.trim()) return;
+    if (!canManage || blocked || !packageDraft || !pricingInput || !packagePreview?.terms || !reason.trim()) return;
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -138,13 +196,13 @@ export function PlatformCatalogAdministrationPanel({canManage}:{canManage:boolea
   }
 
   async function approveFeature(feature: Feature, reason: string) {
-    if (!canManage || busy || featureDraftId !== feature.id || feature.status !== "DRAFT" || !reason.trim()) return;
+    if (!canManage || blocked || featureDraftId !== feature.id || feature.status !== "DRAFT" || !reason.trim()) return;
     const saved = await post(`/api/platform/catalog/features/${encodeURIComponent(feature.id)}/activate`,
       { reason }, `${feature.name} is active in the catalog.`);
     if (saved) setFeatureDraftId(null);
   }
   async function setFeature(version:Version, form: FormData){
-    if (!canManage || busy || featureMatrixVersionId !== version.id) return;
+    if (!canManage || blocked || featureMatrixVersionId !== version.id) return;
     const featureId = form.get("featureId")?.toString();
     const enabled = form.get("enabled") === "true";
     const reason = form.get("reason")?.toString().trim();
@@ -158,21 +216,42 @@ export function PlatformCatalogAdministrationPanel({canManage}:{canManage:boolea
     }catch(e){setError(e instanceof Error?e.message:"Plan feature could not be changed.");}
     finally{setBusy(false);}
   }
-  async function activate(version:Version){
-    if(!window.confirm("Activate this plan version? Activated plan versions and their feature matrix become immutable.")) return;
-    const businessApprovalReason=window.prompt("Business approval basis for this pricing/package version"); if(!businessApprovalReason?.trim()) return;
-    const reason=window.prompt("Reason for activating plan version"); if(!reason?.trim()) return;
-    await post("/api/platform/catalog/plan-versions/"+encodeURIComponent(version.id)+"/activate",{reason,businessApprovalReason},"Plan pricing/package version business-approved, activated, and made immutable.");
+  async function activate(version: Version, form: FormData) {
+    const reason = field(form, "reason");
+    const businessApprovalReason = field(form, "businessApprovalReason");
+    if (!reason || !businessApprovalReason) return;
+    const saved = await saveCatalogRecord(`/api/platform/catalog/plan-versions/${encodeURIComponent(version.id)}/activate`,
+      { reason, businessApprovalReason }, "Plan version activated with business approval.", "POST", version.id);
+    if (saved) await onPlanActivated?.(version.id);
   }
 
+  const entryKind = editor?.kind === "product" || editor?.kind === "plan" ? editor.kind : null;
   return <article className={styles.card}>
     <h3>Product, module & plan catalog</h3>
     <p>Build commercial packaging as versioned catalog data. Draft plan versions remain editable until explicit activation.</p>
-    {canManage?<div>
-      <button type="button" disabled={busy} onClick={()=>void createProduct()}>Create product</button>
-      <button type="button" disabled={busy} onClick={()=>void createFeature()}>Create feature/module</button>
-      <button type="button" disabled={busy} onClick={()=>void createPlan()}>Create plan</button>
-    </div>:null}
+    {canManage && <div>
+      <button type="button" disabled={blocked || editor !== null} onClick={() => setEditor({ kind: "product" })}>Create product</button>
+      <button type="button" disabled={blocked || editor !== null || !availableProducts.length} onClick={() => void createFeature()}>Create feature/module</button>
+      <button type="button" disabled={blocked || editor !== null || !availableProducts.length} onClick={() => setEditor({ kind: "plan" })}>Create plan</button>
+    </div>}
+    {canManage && entryKind && <form key={entryKind} onSubmit={event => {
+      event.preventDefault();
+      createCatalogEntry(new FormData(event.currentTarget), entryKind);
+    }}>
+      <fieldset disabled={blocked}>
+        <legend>{entryKind === "plan" ? "Create draft plan" : "Create draft product"}</legend>
+        {entryKind === "plan" && <label>Product <select name="productId" required defaultValue={availableProducts.length === 1 ? availableProducts[0].id : ""}>
+          <option value="">Select a product</option>
+          {availableProducts.map(product => <option key={product.id} value={product.id}>{product.name} · {product.code}</option>)}
+        </select></label>}
+        <label>Code <input name="code" required maxLength={120} pattern="[A-Za-z0-9._\-]+" /></label>
+        <label>Name <input name="name" required maxLength={240} /></label>
+        <label>Reason <textarea name="reason" required maxLength={1000} /></label>
+        <button type="submit">{entryKind === "plan" ? "Save draft plan" : "Save draft product"}</button>
+        <button type="button" onClick={() => setEditor(null)}>Cancel</button>
+      </fieldset>
+    </form>}
+    {(refreshRequired || error) && <button type="button" disabled={busy} onClick={() => void refreshCatalog()}>Refresh catalog</button>}
     <p>{products.length} products · {features.length} features/modules · {plans.length} plans · {versions.length} plan versions</p>
     {features.length > 0 && <section>
       <h4>Catalog features</h4>
@@ -184,14 +263,14 @@ export function PlatformCatalogAdministrationPanel({canManage}:{canManage:boolea
               event.preventDefault();
               void approveFeature(feature, String(new FormData(event.currentTarget).get("reason") ?? ""));
             }}>
-              <fieldset disabled={busy}>
+              <fieldset disabled={blocked}>
                 <label>Release approval reason <textarea name="reason" required maxLength={1000} /></label>
                 <button type="submit">Confirm feature activation</button>
                 <button type="button" onClick={() => setFeatureDraftId(null)}>Cancel</button>
               </fieldset>
             </form>
           ) : (
-            <button type="button" disabled={busy || featureDraftId !== null} onClick={() => setFeatureDraftId(feature.id)}>
+            <button type="button" disabled={blocked || editor !== null || featureDraftId !== null} onClick={() => setFeatureDraftId(feature.id)}>
               Activate feature
             </button>
           )
@@ -200,7 +279,21 @@ export function PlatformCatalogAdministrationPanel({canManage}:{canManage:boolea
     </section>}
     {plans.map(plan=><div key={plan.id}>
       <strong>{plan.name} · {plan.code} · {plan.status}</strong>
-      {canManage?<button type="button" disabled={busy} onClick={()=>void createVersion(plan)}>New draft version</button>:null}
+      {canManage && plan.status !== "RETIRED" && (editor?.kind === "version" && editor.id === plan.id
+        ? <form onSubmit={event => {
+          event.preventDefault();
+          const reason = field(new FormData(event.currentTarget), "reason");
+          if (reason) void saveCatalogRecord(`/api/platform/catalog/plans/${encodeURIComponent(plan.id)}/versions`,
+            { reason }, "Draft plan version created.");
+        }}>
+          <fieldset disabled={blocked}>
+            <legend>New draft plan version</legend>
+            <label>Reason <textarea name="reason" required maxLength={1000} /></label>
+            <button type="submit">Save draft version</button>
+            <button type="button" onClick={() => setEditor(null)}>Cancel</button>
+          </fieldset>
+        </form>
+        : <button type="button" disabled={blocked || editor !== null} onClick={() => setEditor({ kind: "version", id: plan.id })}>New draft version</button>)}
       {versions.filter(v=>v.planId===plan.id).map(version=><div key={version.id}>
         <p>v{version.version} · {version.status} · {version.billingCadence??"terms incomplete"} · {version.currency??""} {version.baseAmountCents!==null?(version.baseAmountCents/100).toFixed(2):""}</p>
         {version.businessApprovedAt?<p>Business-approved {new Date(version.businessApprovedAt).toLocaleString()} · {version.businessApprovalReason}</p>:<p>Business approval not yet recorded.</p>}
@@ -210,14 +303,34 @@ export function PlatformCatalogAdministrationPanel({canManage}:{canManage:boolea
         )}
         {canManage&&version.status==="DRAFT"?<>
           {!version.commercialMetadata?.traceQmsPricing && (
-            <button type="button" disabled={busy} onClick={()=>void configure(version)}>Set commercial terms</button>
+            editor?.kind === "terms" && editor.id === version.id ? <form onSubmit={event => {
+              event.preventDefault();
+              configure(version, new FormData(event.currentTarget));
+            }}>
+              <fieldset disabled={blocked}>
+                <legend>Draft commercial terms</legend>
+                <label>Billing cadence <select name="billingCadence" defaultValue={version.billingCadence ?? "MONTHLY"}>
+                  <option value="MONTHLY">Monthly</option>
+                  <option value="ANNUAL">Annual</option>
+                  <option value="CUSTOM">Custom</option>
+                </select></label>
+                <label>Currency code <input name="currency" required pattern="[A-Za-z]{3}" maxLength={3} defaultValue={version.currency ?? "USD"} /></label>
+                <label>Base amount (cents) <input name="baseAmountCents" type="number" required min={0} max={2147483647} step={1} defaultValue={version.baseAmountCents ?? 0} /></label>
+                <label>Included full users <input name="includedFullUsers" type="number" required min={0} max={2147483647} step={1} defaultValue={version.includedFullUsers ?? 0} /></label>
+                <label>Additional full-user rate (cents) <input name="additionalUserRateCents" type="number" min={0} max={2147483647} step={1} defaultValue={version.additionalUserRateCents ?? 0} /></label>
+                <label>Storage allowance (GiB) <input name="storageAllowanceGb" type="number" min={0} max={2147483647} step={1} defaultValue={version.storageAllowanceGb ?? 0} /></label>
+                <label>Reason <textarea name="reason" required maxLength={1000} /></label>
+                <button type="submit">Save commercial terms</button>
+                <button type="button" onClick={() => setEditor(null)}>Cancel</button>
+              </fieldset>
+            </form> : <button type="button" disabled={blocked || editor !== null} onClick={() => setEditor({ kind: "terms", id: version.id })}>Set commercial terms</button>
           )}
           {packageDraft?.versionId === version.id && packagePreview ? (
             <form onSubmit={event => {
               event.preventDefault();
               void applyPackage(String(new FormData(event.currentTarget).get("reason") ?? ""));
             }}>
-              <fieldset disabled={busy}>
+              <fieldset disabled={blocked}>
                 <legend>Apply approved pricing</legend>
                 <label>Package <select value={packageDraft.packageCode} onChange={event => {
                   setPackageDraft({ ...packageDraft, packageCode: event.target.value as PricingCode });
@@ -260,7 +373,7 @@ export function PlatformCatalogAdministrationPanel({canManage}:{canManage:boolea
               </fieldset>
             </form>
           ) : (
-            <button type="button" disabled={busy || packageDraft !== null} onClick={() => setPackageDraft({
+            <button type="button" disabled={blocked || editor !== null || packageDraft !== null} onClick={() => setPackageDraft({
               versionId: version.id,
               packageCode: version.commercialMetadata?.traceQmsPricing?.packageCode ?? "essential",
               cadence: version.billingCadence === "ANNUAL" ? "ANNUAL" : "MONTHLY",
@@ -275,7 +388,7 @@ export function PlatformCatalogAdministrationPanel({canManage}:{canManage:boolea
               event.preventDefault();
               void setFeature(version, new FormData(event.currentTarget));
             }}>
-              <fieldset disabled={busy}>
+              <fieldset disabled={blocked}>
                 <legend>Set feature in this draft</legend>
                 <label>Feature <select name="featureId" required defaultValue="">
                   <option value="">Select a feature</option>
@@ -292,11 +405,25 @@ export function PlatformCatalogAdministrationPanel({canManage}:{canManage:boolea
               </fieldset>
             </form>
           ) : (
-            <button type="button" disabled={busy || featureMatrixVersionId !== null ||
+            <button type="button" disabled={blocked || editor !== null || featureMatrixVersionId !== null ||
               !features.some(feature => feature.productId === plan.productId && feature.status !== "RETIRED")}
               onClick={() => setFeatureMatrixVersionId(version.id)}>Set feature/module</button>
           )}
-          <button type="button" disabled={busy} onClick={()=>void activate(version)}>Activate version</button>
+          {editor?.kind === "activation" && editor.id === version.id ? <form onSubmit={event => {
+            event.preventDefault();
+            void activate(version, new FormData(event.currentTarget));
+          }}>
+            <fieldset disabled={blocked}>
+              <legend>Activate plan version</legend>
+              <p>Activated plan versions and their feature matrix become immutable.</p>
+              <label>Business approval basis for this pricing/package version <textarea name="businessApprovalReason" required maxLength={1000} /></label>
+              <label>Activation reason <textarea name="reason" required maxLength={1000} /></label>
+              <button type="submit">Confirm plan activation</button>
+              <button type="button" onClick={() => setEditor(null)}>Cancel</button>
+            </fieldset>
+          </form> : <button type="button" disabled={blocked || editor !== null ||
+            !version.billingCadence || !version.currency || version.baseAmountCents === null}
+            onClick={() => setEditor({ kind: "activation", id: version.id })}>Activate version</button>}
         </>:null}
       </div>)}
     </div>)}

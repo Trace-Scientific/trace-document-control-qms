@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { selectAcknowledgments } from "@/lib/acknowledgments/worklist";
 
 type Assignment = {
   assignmentId: string;
@@ -20,7 +21,10 @@ type Completion = { completionId: string; completedAt: string; documentNumber: s
 
 const meaning = "I acknowledge that I have read and understand this controlled document.";
 
-export function MyAcknowledgments({ organizationId }: { organizationId: string }) {
+export function MyAcknowledgments({ organizationId, targetAssignmentId, buttonLabel="My acknowledgments", onClosed }: {
+  organizationId: string; targetAssignmentId?: string; buttonLabel?: string; onClosed?: () => void;
+}) {
+  const dialogTitle = useId();
   const [history, setHistory] = useState<Completion[]>([]);
   const [historyError, setHistoryError] = useState("");
   const [historyLoaded, setHistoryLoaded] = useState(false);
@@ -86,9 +90,11 @@ export function MyAcknowledgments({ organizationId }: { organizationId: string }
     if (!response?.ok || !Array.isArray(body?.data)) {
       setItems([]);
       setError(response?.status === 403 ? "Your account does not have acknowledgment access." : body?.error || "Unable to load acknowledgments.");
-      return;
+      return null;
     }
-    setItems(body.data as Assignment[]);
+    const assignments=body.data as Assignment[];
+    setItems(assignments);
+    return assignments;
   }
 
   async function openPanel() {
@@ -102,7 +108,12 @@ export function MyAcknowledgments({ organizationId }: { organizationId: string }
     setHistoryError("");
     setQuery("");
     setFilter("ALL");
-    await loadQueue();
+    const assignments=await loadQueue();
+    if (targetAssignmentId && assignments) {
+      const target=assignments.find(item=>item.assignmentId===targetAssignmentId);
+      if(target) await selectAssignment(target);
+      else setError("This acknowledgment is no longer assigned or available. Review the current queue.");
+    }
   }
 
   async function openCompleted() {
@@ -182,10 +193,11 @@ export function MyAcknowledgments({ organizationId }: { organizationId: string }
     const body = await response?.json().catch(() => null);
     setBusy(false);
     formElement.reset();
-    if (!response || response.status >= 500 || (response.ok && !body?.data)) {
+    if (!response || response.status >= 500 || response.status === 408 || (response.ok && typeof body?.data?.completionId !== "string")) {
       setSelected(null);
       await loadQueue();
-      setError("Acknowledgment outcome could not be confirmed. Check the refreshed queue before retrying.");
+      setHistoryLoaded(false); setHistory([]); setHistoryCursor(null);
+      setError("Acknowledgment outcome could not be confirmed. Check the refreshed queue and completed history before retrying.");
       return;
     }
     if (!response.ok) {
@@ -201,21 +213,22 @@ export function MyAcknowledgments({ organizationId }: { organizationId: string }
     setHistoryError("");
   }
 
-  const visible = items.length < 2 ? items : items.filter(item => (filter === "ALL" || item.dueState === filter) && `${item.documentNumber} ${item.title} v${item.revisionLabel}`.toLowerCase().includes(query.trim().toLowerCase()));
+  const visible = selectAcknowledgments(items, query, filter);
   return (
     <>
       <button ref={launcher} type="button" className="secondary-button" onClick={openPanel}>
-        My acknowledgments
+        {buttonLabel}
       </button>
       {open && (
-        <dialog ref={dialog} className="modal detail-modal acknowledgment-dialog" aria-labelledby="my-acknowledgments-title"
+        <dialog ref={dialog} className="modal detail-modal acknowledgment-dialog" aria-labelledby={dialogTitle}
           onCancel={event => { if (busy) event.preventDefault(); }} onClose={() => {
             setOpen(false);
             launcher.current?.focus();
+            onClosed?.();
           }}>
         <div className="modal-head">
           <div>
-            <h2 id="my-acknowledgments-title">My acknowledgments</h2>
+            <h2 id={dialogTitle}>My acknowledgments</h2>
             <p>Read and acknowledge the exact effective controlled-document version assigned to you.</p>
           </div>
           <button aria-label="Close acknowledgments" disabled={busy} onClick={() => dialog.current?.close()}>×</button>
@@ -254,11 +267,12 @@ export function MyAcknowledgments({ organizationId }: { organizationId: string }
           {tab === "outstanding" && items.length > 0 && !selected && (
             <div className="review-list">
               <p>{items.length} outstanding · {items.filter(item => item.dueState === "OVERDUE").length} overdue</p>
-              {items.length > 1 && <>
+              {(items.length > 1 || query || filter !== "ALL") && <>
               <label>Search assignments<input value={query} onChange={event => setQuery(event.target.value)} placeholder="Document number, title or revision" /></label>
-              <label>Due status<select value={filter} onChange={event => setFilter(event.target.value as typeof filter)}><option value="ALL">All outstanding</option><option value="OVERDUE">Overdue</option><option value="DUE">Due</option><option value="UPCOMING">Upcoming</option></select></label>
+              <label>Due status<select value={filter} onChange={event => setFilter(event.target.value as typeof filter)}><option value="ALL">All outstanding</option><option value="OVERDUE">Overdue</option><option value="DUE">Due within 24 hours</option><option value="UPCOMING">Upcoming</option></select></label>
               </>}
-              {!visible.length && <p>No assignments match your search or filter.</p>}
+              {!visible.length && <div><p>No assignments match your search or filter.</p><button type="button" className="secondary-button" disabled={busy} onClick={() => { setQuery(""); setFilter("ALL"); }}>Show all outstanding</button></div>}
+              {visible.length > 0 && <button type="button" className="secondary-button" disabled={busy} onClick={() => void selectAssignment(visible[0])}>Open next acknowledgment</button>}
               {visible.map((item) => (
                 <button key={item.assignmentId} type="button" className="review-row" disabled={busy} onClick={() => void selectAssignment(item)}>
                   <span>
@@ -266,7 +280,7 @@ export function MyAcknowledgments({ organizationId }: { organizationId: string }
                     <small>{item.title}</small>
                   </span>
                   <span>
-                    <strong>{item.dueState}</strong>
+                    <strong>{item.dueState === "DUE" ? "Due within 24 hours" : item.dueState}</strong>
                     <small>{item.dueAt ? new Date(item.dueAt).toLocaleDateString() : "No due date"}</small>
                   </span>
                 </button>
@@ -281,7 +295,7 @@ export function MyAcknowledgments({ organizationId }: { organizationId: string }
                 <p>{selected.title}</p>
               </div>
               <dl>
-                <dt>Status</dt><dd>{selected.dueState}</dd>
+                <dt>Status</dt><dd>{selected.dueState === "DUE" ? "Due within 24 hours" : selected.dueState}</dd>
                 <dt>Assigned</dt><dd>{new Date(selected.assignedAt).toLocaleString()}</dd>
                 <dt>Due</dt><dd>{selected.dueAt ? new Date(selected.dueAt).toLocaleString() : "No due date"}</dd>
               </dl>

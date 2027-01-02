@@ -20,6 +20,9 @@ const schema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("add-source-snapshot"), managementReviewId: z.uuid(), source: z.enum(reviewSnapshotSources) }),
   z.object({ operation: z.literal("add-decision"), managementReviewId: z.uuid(), decision: description, rationale: description }),
   z.object({ operation: z.literal("add-action"), managementReviewId: z.uuid(), description, ownerUserId: z.uuid(), dueAt: timestamp }),
+  z.object({ operation: z.literal("revise-action-assignment"), managementReviewId: z.uuid(), managementReviewActionId: z.uuid(),
+    expectedAssignmentVersion: z.number().int().min(0).max(2147483646), ownerUserId: z.uuid(),
+    dueAt: z.iso.datetime({ offset: true }).nullable(), reason: z.string().trim().min(1).max(1000) }),
   z.object({ operation: z.literal("transition-review"), managementReviewId: z.uuid(), toStatus: transition, reason }),
   z.object({ operation: z.literal("transition-action"), managementReviewActionId: z.uuid(), toStatus: transition, reason }),
 ]);
@@ -86,6 +89,10 @@ export async function POST(request: NextRequest) {
     }
     if (input.operation === "add-decision") return reply({ data: await service.addDecision(context, { ...input, organizationId }) });
     if (input.operation === "add-action") return reply({ data: await service.addAction(context, { ...input, organizationId }) });
+    if (input.operation === "revise-action-assignment") {
+      if (origin !== request.nextUrl.origin) return reply({ error: "Invalid origin" }, 403);
+      return reply({ data: await service.reviseActionAssignment(context, { ...input, organizationId }) }, 201);
+    }
     if (input.operation === "transition-review") return reply({ data: await service.transitionReview(context, { ...input, organizationId }) });
     return reply({ data: await service.transitionAction(context, { ...input, organizationId }) });
   } catch (error) {
