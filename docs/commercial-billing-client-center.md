@@ -2000,3 +2000,39 @@ autopay, production QuickBooks sync, real notification or migration is added.
   and transactional audit receipt. Disposable PostgreSQL is unavailable locally;
   migrated integration remains an exact-head CI gate. Overall implementation
   estimate remains 19/20 (95%), not validation or release readiness.
+
+### Batch 90 — consolidated credential and qualification evidence registers
+
+- Replaces both unbounded personnel evidence/employee loads and duplicated
+  workspaces with one shared tenant-scoped 50-row register. Current, active-employee
+  due/expired (inclusive 30-day UTC boundary), all-history, literal employee/type
+  search and exact employee scope share snapshot-consistent counts and rows.
+  Expiring entries sort first with deterministic tie-breakers.
+- Resolves exact record focus, prior and successor renewal links server-side,
+  without downloading unrelated evidence. A validated projection identifies
+  the actual linked successor even when it is outside the visible page.
+  Renewal is an exact, freshly read eligible record action; existing
+  append-only renewal, scope, date and file eligibility checks remain authoritative.
+- Recording new evidence opens the Batch 89 server-paged active/inactive employee
+  chooser only on demand, followed by the existing governed evidence picker.
+  A confirmed save opens the newly recorded exact entry; uncertain writes require
+  reload and review before retry. Legacy API consumers remain supported.
+- Adds explicit, same-origin manager-only CSV for the entire matching register
+  (10,000-row cap, reason, formula-safe cells, SHA-256 audit receipt and browser
+  digest verification). Exports exclude credential numbers, issuing authorities,
+  qualification scope text, linked account identifiers and file references.
+  Audit records store kind, view, exact employee filter if used, hashed search,
+  observed UTC scope, row count and digest.
+- Retains organization-wide read/manage boundaries, strict filter/row/date
+  validation, immutable evidence, authoritative save checks and existing attachment
+  scan gates. No schema change, live payment/autopay/production QuickBooks action,
+  real delivery, publication, merge, deployment or final release audit.
+- Local verification: 2,910 passed / 215 guarded skips (478 passing / 17 skipped test files), including 23 focused tests; TypeScript and changed-file ESLint passed. Guarded migrated integration covers
+  both categories, each with 57 evidence entries (51 due over two pages), explicit
+  renewal links, UTC threshold, future/inactive exclusions, literal search, exact
+  employee and foreign-tenant denial, manager export grant, redaction and
+  transactional audit digest. Local disposable PostgreSQL is unavailable; CI
+  and authenticated browser acceptance remain pending.
+- Batch 88 passed all nine exact-head workflows. Batch 89 had 6/9 successful, 3 pending and 0 unsuccessful at last observation; all three migrated PostgreSQL integration jobs passed.
+  The controlled manual and Help source guidance has been reconciled. Overall
+  implementation estimate remains 19/20 (95%), not release readiness.
