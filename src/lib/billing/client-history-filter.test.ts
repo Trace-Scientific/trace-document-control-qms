@@ -1,5 +1,6 @@
 import {describe,it,expect} from "vitest";
 import {historyExportInput,historyInput} from "./client-history";
+import {canonicalHistoryScope,historyExportScope,parseHistoryScope} from "./client-history-scope";
 describe("customer history filters",()=>{
  it("accepts exact invoice number and overdue filter",()=>expect(historyInput.parse({number:"1005",status:"OVERDUE"})).toEqual({number:"1005",status:"OVERDUE",kind:"INVOICES",page:1}));
  it("shares history filters while rejecting pagination for an export", () => {
@@ -69,4 +70,12 @@ describe("customer history filters",()=>{
    { currency: "USD", agingBucket: "invalid" }, { kind: "CREDITS", currency: "USD", agingBucket: "CURRENT" },
  ])("rejects an invalid aging filter %o", input => expect(historyInput.safeParse(input).success).toBe(false));
  it.each([{status:"UNKNOWN"},{kind:"PAYMENTS",status:"PAID"},{number:"1 OR 1=1"},{customerAccountId:"other"}])("rejects invalid filters %o",input=>expect(historyInput.safeParse(input).success).toBe(false));
+ it("normalizes equivalent filter order and UUID casing and separates export formats",()=>{
+  const id="b11d8713-5f75-4d98-a510-01b0d0547974";
+  const a=parseHistoryScope("currency=USD&invoiceId="+id.toUpperCase()+"&kind=INVOICES"),b=parseHistoryScope("kind=INVOICES&invoiceId="+id+"&currency=USD");
+  expect(canonicalHistoryScope(a)).toBe(canonicalHistoryScope(b));
+  expect(historyExportScope(a,"details")).not.toBe(historyExportScope(b,"totals"));
+  expect(()=>parseHistoryScope("kind=INVOICES&kind=PAYMENTS")).toThrow();
+  for(const page of ["0","01","1e2","1.5","10001",""])expect(historyInput.safeParse({page}).success).toBe(false);
+ });
 });

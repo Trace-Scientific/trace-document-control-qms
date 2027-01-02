@@ -5,6 +5,7 @@ import { z, ZodError } from "zod";
 import { ClientBillingAccessDenied, withClientBillingScope } from "@/lib/billing/client-authorization";
 import { historyExportInput, historyExportLimit, readClientBillingHistory, summarizeBillingSettlementHistory, summarizeClientInvoiceHistory } from "@/lib/billing/client-history";
 import { billingSettlementCsvRows, billingSettlementTotalsCsvRows } from "@/lib/billing/settlement-history-csv";
+import { historyExportScope,historyCsvFilename,type HistoryFormat,type ClientHistoryFilters } from "@/lib/billing/client-history-scope";
 import { financialDownload } from "@/lib/billing/financial-download";
 import { AuthenticationRequiredError } from "@/lib/security/authenticated-request";
 
@@ -28,8 +29,29 @@ async function billingHistoryTotalsCsvRows(
   return billingSettlementTotalsCsvRows(totals);
 }
 
+async function auditedHistoryDownload(
+ tx:Prisma.TransactionClient,actor:{organizationId:string;userId:string;customerAccountId:string},
+ filters:ClientHistoryFilters,format:HistoryFormat,rows:readonly (readonly unknown[])[],
+){
+ const response=financialDownload(historyCsvFilename(filters.kind,format),rows);
+ const sha256=createHash("sha256").update(new Uint8Array(await response.clone().arrayBuffer())).digest("hex");
+ const scopeSha256=createHash("sha256").update(historyExportScope(filters,format)).digest("hex");
+ const [{observedAt}]=await tx.$queryRaw<{observedAt:Date}[]>`SELECT CURRENT_TIMESTAMP AS "observedAt"`;
+ const rowCount=rows.length-1;
+ await tx.auditEvent.create({data:{organizationId:actor.organizationId,actorUserId:actor.userId,
+  action:format==="totals"?"BILLING_HISTORY_TOTALS_EXPORTED_CSV":"BILLING_HISTORY_EXPORTED_CSV",
+  entityType:"CustomerAccount",entityId:actor.customerAccountId,newHash:sha256,
+  metadata:{filters,rowCount,sha256,scopeSha256,format,observedAt:observedAt.toISOString()}}});
+ response.headers.set("Vary","Cookie");
+ response.headers.set("X-Content-SHA256",sha256);
+ response.headers.set("X-Billing-History-Scope-SHA256",scopeSha256);
+ response.headers.set("X-Billing-History-Row-Count",String(rowCount));
+ response.headers.set("X-Billing-History-Observed-At",observedAt.toISOString());
+ return response;
+}
+
 export async function GET(request: NextRequest) {
-  const headers = { "Cache-Control": "private, no-store" };
+  const headers = { "Cache-Control": "private, no-store", "X-Content-Type-Options":"nosniff",Vary:"Cookie" };
   try {
     const params=request.nextUrl.searchParams;
     if(new Set(params.keys()).size!==params.size)return NextResponse.json({error:"Invalid history filter"},{status:400,headers});
@@ -39,17 +61,7 @@ export async function GET(request: NextRequest) {
     return await withClientBillingScope(request, "billing.read", async (tx, actor) => {
       if (totalsOnly) {
         const rows = await billingHistoryTotalsCsvRows(tx, actor.customerAccountId, filters);
-        const response = financialDownload(`trace-qms-billing-${filters.kind.toLowerCase()}-totals.csv`, rows);
-        const sha256 = createHash("sha256").update(new Uint8Array(await response.clone().arrayBuffer())).digest("hex");
-        await tx.auditEvent.create({ data: {
-          organizationId: actor.organizationId,
-          actorUserId: actor.userId,
-          action: "BILLING_HISTORY_TOTALS_EXPORTED_CSV",
-          entityType: "CustomerAccount",
-          entityId: actor.customerAccountId,
-          metadata: { filters, rowCount: rows.length - 1, sha256 },
-        } });
-        return response;
+        return auditedHistoryDownload(tx,actor,filters,"totals",rows);
       }
       const history = await readClientBillingHistory(tx, actor.customerAccountId, { ...filters, page: 1 }, "export");
       if (history.hasMore) {
@@ -67,16 +79,7 @@ export async function GET(request: NextRequest) {
         ]),
       ] : billingSettlementCsvRows(history.kind, history.rows);
 
-      const response = financialDownload(`trace-qms-billing-${history.kind.toLowerCase()}.csv`, rows);
-      await tx.auditEvent.create({ data: {
-        organizationId: actor.organizationId,
-        actorUserId: actor.userId,
-        action: "BILLING_HISTORY_EXPORTED_CSV",
-        entityType: "CustomerAccount",
-        entityId: actor.customerAccountId,
-        metadata: { filters, rowCount: history.rows.length },
-      } });
-      return response;
+      return auditedHistoryDownload(tx,actor,filters,"details",rows);
     });
   } catch (error) {
     if (error instanceof AuthenticationRequiredError) return NextResponse.json({ error: "Authentication required" }, { status: 401, headers });

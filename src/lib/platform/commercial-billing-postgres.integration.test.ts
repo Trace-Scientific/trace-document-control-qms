@@ -1,3 +1,4 @@
+import { assertBillingHistoryPage, verifyBillingHistoryCsv, verifyBillingOverview } from "@/components/client-billing-history-observation";
 import {sendSupportSubmission,supportSubmissionBody} from "@/lib/help/support-submission";
 import { GET as readCollectionQueue, POST as postCollectionReview } from "@/app/api/platform/invoices/collections/route";
 import type { CollectionReport, CollectionHistory } from "./invoice-collections";
@@ -2508,11 +2509,19 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     );
     expect(history.rows).toHaveLength(50);
     expect(history.hasMore).toBe(true);
+    expect(assertBillingHistoryPage(history,paymentFilters,1).rows).toHaveLength(50);
+    for (const [page,count] of [[2,50],[3,5]] as const) {
+      const result=await data(await clientHistory(req("/history?"+paymentFilters+"&page="+page,customerAccountId)),200);
+      expect(assertBillingHistoryPage(result,paymentFilters,page).rows).toHaveLength(count);
+    }
     const historyPath = "/history/export?" + paymentFilters;
     const historyExport = await exportBillingHistory(req(historyPath, customerAccountId));
     expect(historyExport.status).toBe(200);
     expect(historyExport.headers.get("cache-control")).toBe("private, no-store");
     expect(historyExport.headers.get("content-disposition")).toContain("trace-qms-billing-payments.csv");
+    const verifiedHistory=await verifyBillingHistoryCsv(historyExport.clone(),paymentFilters,"details");
+    expect(verifiedHistory.rowCount).toBe(105);
+    await expect(verifyBillingHistoryCsv(historyExport.clone(),paymentFilters+"&currency=EUR","details")).rejects.toThrow();
     const historyCsv = await historyExport.text();
     expect(historyCsv.trimEnd().split("\r\n")).toHaveLength(106);
     expect(historyCsv.match(/"ACH"/g)).toHaveLength(105);
@@ -2521,12 +2530,17 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect((await exportBillingHistory(req(historyPath + "&page=2", customerAccountId))).status).toBe(400);
     const otherExport = await exportBillingHistory(req(historyPath, other.customerAccountId));
     expect(otherExport.status).toBe(200);
+    expect((await verifyBillingHistoryCsv(otherExport.clone(),paymentFilters,"details")).rowCount).toBe(0);
     expect((await otherExport.text()).trimEnd().split("\r\n")).toHaveLength(1);
     expect(await db.auditEvent.findMany({
       where: { organizationId: actor.organizationId, action: "BILLING_HISTORY_EXPORTED_CSV" },
     })).toMatchObject([{
       actorUserId: actor.userId, entityId: customerAccountId,
-      metadata: { filters: { kind: "PAYMENTS", number: invoice.invoiceNumber, start: today, end: today }, rowCount: 105 },
+      newHash: createHash("sha256").update(historyCsv).digest("hex"),
+      metadata: { filters: { kind: "PAYMENTS", number: invoice.invoiceNumber, start: today, end: today }, rowCount: 105,
+        sha256: createHash("sha256").update(historyCsv).digest("hex"),
+        scopeSha256: historyExport.headers.get("x-billing-history-scope-sha256"),
+        observedAt: historyExport.headers.get("x-billing-history-observed-at"), format: "details" },
     }]);
 
     const path = `/download?kind=statement&start=${today}&end=${today}`;
@@ -4801,16 +4815,24 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     for (const kind of ["INVOICES", "PAYMENTS", "CREDITS"]) {
       expect(await invoiceActivity(kind, usd.invoiceNumber, other.customerAccountId)).toEqual([]);
     }
+    expect(verifyBillingOverview(await data(await overview(req("/overview",customerAccountId)),200))).toBeDefined();
     // Exact contract scope applies to invoice pages, transaction rows, totals and exports.
     for(const [kind,expected] of [["INVOICES",usd.id],["PAYMENTS",payment.id],["CREDITS",credit.id]] as const){
       const query="kind="+kind+"&subscriptionId="+subscriptionId;
+      const actual=await data(await clientHistory(req("/history?"+query,customerAccountId)),200);
+      expect(assertBillingHistoryPage(actual,query,1).rows).toMatchObject([{id:expected,subscriptionId}]);
       expect(await historyRows(query)).toMatchObject([{id:expected}]);
       expect(await historyRows(query,other.customerAccountId)).toEqual([]);
       expect(await historyRows(query+"&invoiceId="+eur)).toEqual([]);
       const details=await exportBillingHistory(req("/history/export?"+query,customerAccountId));
-      expect(details.status).toBe(200);expect((await details.text()).trimEnd().split("\r\n")).toHaveLength(2);
+      expect(details.status).toBe(200);
+      expect((await verifyBillingHistoryCsv(details.clone(),query,"details")).rowCount).toBe(1);
+      expect((await details.text()).trimEnd().split("\r\n")).toHaveLength(2);
       const totals=await exportBillingHistory(req("/history/export?"+query+"&format=totals-csv",customerAccountId));
-      expect(totals.status).toBe(200);const totalsCsv=await totals.text();
+      expect(totals.status).toBe(200);
+      expect((await verifyBillingHistoryCsv(totals.clone(),query,"totals")).rowCount).toBe(1);
+      await expect(verifyBillingHistoryCsv(totals.clone(),query,"details")).rejects.toThrow();
+      const totalsCsv=await totals.text();
       expect(totalsCsv.trimEnd().split("\r\n")).toHaveLength(2);expect(totalsCsv).toContain('"USD"');expect(totalsCsv).not.toContain('"EUR"');
     }
     expect(await historyRows("kind=INVOICES&subscriptionId="+historicSub)).toMatchObject([{id:eur}]);

@@ -5,7 +5,7 @@ import { ClientBillingAccessDenied } from "@/lib/billing/client-authorization";
 import { AuthenticationRequiredError } from "@/lib/security/authenticated-request";
 export const dynamic="force-dynamic";
 export async function GET(request:NextRequest){
- const headers={"Cache-Control":"private, no-store"};
+ const headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff",Vary:"Cookie"};
  try{
  const params=request.nextUrl.searchParams;
  const input=historyInput.parse(Object.fromEntries(params));

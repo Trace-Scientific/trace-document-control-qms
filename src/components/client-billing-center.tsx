@@ -15,7 +15,7 @@ import { billingHistoryPageCount, date, invoiceStatuses, money, upcomingInvoiceD
 import {ClientBillingContacts} from "./client-billing-contacts";
 import type { ClientBillingPermission } from "@/lib/billing/client-authorization";
 import { clientAgingBuckets, type ClientAgingBucket } from "@/lib/billing/client-aging-buckets";
-import {assertBillingHistoryPage,billingHistoryRequestKey,matchingHistoryObservation,type HistoryObservation} from "./client-billing-history-observation";
+import {assertBillingHistoryPage,billingHistoryRequestKey,matchingHistoryObservation,verifyBillingHistoryCsv,verifyBillingOverview,type BillingOverview,type HistoryObservation} from "./client-billing-history-observation";
 import { downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
 
 const sections = [
@@ -37,9 +37,8 @@ const billingHelp: Record<BillingSection, string> = {
  requests: "Track billing questions and published responses without leaving the Billing Center.",
  settings: "The settings shown here depend on your billing permissions and account configuration.",
 };
-type Balance={currency:string;outstandingCents:string;overdueCents:string;dueSoonCents:string;netPaidCents:string;ytdNetPaidCents:string;netCreditCents:string;currentCents:string;days1to30Cents:string;days31to60Cents:string;days61to90Cents:string;days91to120Cents:string;over120Cents:string};
 type Entry={id:string;invoiceId?:string;invoiceNumber:string;currency:string;baseAmountCents?:number;amountCents?:number;netAmountCents?:number;method?:string|null;remainingCents?:string;settlementStatus?:string;overdue?:boolean;issuedAt?:string;dueAt?:string;transactionAt?:string;reversedAt?:string|null};
-type History={kind:Kind;rows:Entry[];hasMore:boolean;page:number;pageSize:number;matchingRows:string;totals?:BillingSettlementTotals[];invoiceTotals?:ClientInvoiceHistoryTotals[]};
+type History={kind:Kind;rows:Entry[];hasMore:boolean;page:number;pageSize:number;matchingRows:string;observedAt:string;totals?:BillingSettlementTotals[];invoiceTotals?:ClientInvoiceHistoryTotals[]};
 const transactionTypes = [
   ["INVOICES", "Invoices"], ["PAYMENTS", "Payments"], ["CREDITS", "Credits"],
 ] as const;
@@ -87,13 +86,14 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId, linkedTransa
    setSection(next);
    setOpened(current => current.includes(next) ? current : [...current, next]);
  }
- const [balances,setBalances]=useState<Balance[]|null>(null);
- const [balancesObservedAt, setBalancesObservedAt] = useState("");
+ const [overviewResult,setOverviewResult]=useState<{revision:number;data:BillingOverview}|null>(null);
  const [agingReportCurrency, setAgingReportCurrency] = useState("");
  const [overviewAgingBucket, setOverviewAgingBucket] = useState<ClientAgingBucket | "">("");
- const [historyCurrencies, setHistoryCurrencies] = useState<string[]>([]);
- const [overviewError,setOverviewError]=useState("");
+ const [overviewFailure,setOverviewFailure]=useState<{revision:number;error:string}|null>(null);
  const [overviewRefresh,setOverviewRefresh]=useState(0);
+ const overview=canRead&&overviewResult?.revision===overviewRefresh?overviewResult.data:null;
+ const balances=overview?.balances??null,balancesObservedAt=overview?.observedAt??"",historyCurrencies=overview?.historyCurrencies??[];
+ const overviewError=overviewFailure?.revision===overviewRefresh?overviewFailure.error:"";
  const [historyRefresh,setHistoryRefresh]=useState(0);
  const [kind,setKind]=useState<Kind>(initialTransaction?.kind === "receipt" ? "PAYMENTS" : initialTransaction?.kind === "credit" ? "CREDITS" : "INVOICES");
  const [page,setPage]=useState(1);
@@ -107,8 +107,9 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId, linkedTransa
  const [historyScope, setHistoryScope] = useState<HistoryScope | null>(null);
  const [historyInvoice, setHistoryInvoice] = useState<HistoryInvoice | null>(null);
  const [historyResult,setHistoryResult]=useState<HistoryObservation<History>|null>(null);
- const exportInProgress=useRef(false);
+ const exportInProgress=useRef<AbortController|null>(null);
  const [exportingHistory, setExportingHistory] = useState<"details" | "totals" | null>(null);
+ const [historyExportNotice,setHistoryExportNotice]=useState<{query:string;message:string}|null>(null);
  const [historyExportError, setHistoryExportError] = useState<{ query: string; message: string } | null>(null);
  const [historyFailure,setHistoryFailure]=useState<HistoryObservation<string>|null>(null);
  const [selectedInvoice, setSelectedInvoice] = useState<{ id: string; number?: string; contract?:ContractHistoryTarget } | null>(
@@ -131,15 +132,14 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId, linkedTransa
  useEffect(() => {
    if (!loadOverview) return;
    const controller = new AbortController();
-   read<{ balances: Balance[]; historyCurrencies: string[]; observedAt: string }>("/api/billing/overview", controller.signal)
+   read<unknown>("/api/billing/overview", controller.signal)
      .then(result => {
        if (controller.signal.aborted) return;
-       setBalances(result.balances);
-       setBalancesObservedAt(result.observedAt);
-       setAgingReportCurrency(previous => result.balances.some(balance => balance.currency === previous) ? previous : "");
-       setHistoryCurrencies(result.historyCurrencies);
+       const verified=verifyBillingOverview(result);
+       setOverviewResult({revision:overviewRefresh,data:verified});
+       setAgingReportCurrency(previous => verified.balances.some(balance => balance.currency === previous) ? previous : "");
      }).catch(error => {
-       if (!controller.signal.aborted) setOverviewError(error.message);
+       if (!controller.signal.aborted) setOverviewFailure({revision:overviewRefresh,error:error instanceof Error?error.message:"Unable to verify billing overview"});
      });
    return () => controller.abort();
  }, [loadOverview, overviewRefresh]);
@@ -168,13 +168,14 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId, linkedTransa
    read<History>("/api/billing/history?" + params,c.signal)
      .then(v=>{
        if(c.signal.aborted)return;
-       assertBillingHistoryPage(v,kind,page);
+       assertBillingHistoryPage(v,historyFilterQuery,page);
        const lastPage=billingHistoryPageCount(v.matchingRows,v.pageSize);
        if(v.page>lastPage){setPage(lastPage);return;}
        setHistoryResult({key:historyRequestKey,data:v});
      }).catch(e=>{if(!c.signal.aborted)setHistoryFailure({key:historyRequestKey,data:e instanceof Error?e.message:"Unable to load billing history"});});
    return()=>c.abort();
- },[historyOpened,historyFilterQuery,page,historyRequestKey,kind]);
+ },[historyOpened,historyFilterQuery,page,historyRequestKey]);
+ useEffect(()=>()=>exportInProgress.current?.abort(),[historyRequestKey,section,canRead]);
  useEffect(() => {
    if (section === "history" && !selectedInvoice && !selectedSettlement && focusHistory.current) {
      focusHistory.current = false;
@@ -214,25 +215,27 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId, linkedTransa
    setSelectedSettlement(null);
  }
  async function exportHistory(scope: "details" | "totals") {
-   if (exportInProgress.current||!history||historyError) return;
-   exportInProgress.current=true;
+   if (exportInProgress.current||!history||historyError||!canRead) return;
+   const controller=new AbortController();
+   exportInProgress.current=controller;
    setExportingHistory(scope);
-   setHistoryExportError(null);
+   setHistoryExportError(null);setHistoryExportNotice(null);
    try {
      const query = new URLSearchParams(historyFilterQuery);
      if (scope === "totals") query.set("format", "totals-csv");
-     const response = await fetch("/api/billing/history/export?" + query, { cache: "no-store" });
+     const response = await fetch("/api/billing/history/export?" + query, { cache: "no-store",credentials:"same-origin",signal:controller.signal });
      if (!response.ok) {
        const body = await response.json();
        throw new Error(typeof body.error === "string" ? body.error : "Unable to export billing history.");
      }
-     if (!response.headers.get("content-type")?.startsWith("text/csv")) throw new Error("Billing history CSV unavailable.");
-     downloadCommercialCsvFile(`trace-qms-billing-${kind.toLowerCase()}${scope === "totals" ? "-totals" : ""}.csv`, await response.blob());
+     const receipt=await verifyBillingHistoryCsv(response,historyFilterQuery,scope);
+     if(controller.signal.aborted)return;
+     downloadCommercialCsvFile(receipt.fileName,receipt.blob);
+     setHistoryExportNotice({query:historyRequestKey,message:`Verified CSV downloaded · ${receipt.rowCount.toLocaleString()} rows · generated ${new Date(receipt.observedAt).toLocaleString(undefined,{timeZone:"UTC"})} UTC.`});
    } catch (error) {
-     setHistoryExportError({ query: historyRequestKey, message: error instanceof Error ? error.message : "Unable to export billing history." });
+     if(!controller.signal.aborted)setHistoryExportError({ query: historyRequestKey, message: error instanceof Error ? error.message : "Unable to export billing history." });
    } finally {
-     exportInProgress.current=false;
-     setExportingHistory(null);
+     if(exportInProgress.current===controller){exportInProgress.current=null;setExportingHistory(null);}
    }
  }
  function openInvoice(id: string, invoiceNumber: string, origin: HTMLButtonElement) {
@@ -371,7 +374,8 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId, linkedTransa
      sort: "DUE_ASC",
    };
    if (shortcut === "UPCOMING") {
-     const now = balancesObservedAt ? new Date(balancesObservedAt) : new Date();
+     if(!balancesObservedAt)return;
+     const now = new Date(balancesObservedAt);
      options.dates = { basis: "due", ...upcomingInvoiceDates(now) };
    }
    openOverviewInvoices(trigger, options);
@@ -469,7 +473,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId, linkedTransa
    {canRead && <>
      <div id="billing-panel-overview" hidden={section !== "overview"}>
       <h2 ref={overviewHeading} tabIndex={-1}>Account overview</h2>
-      <button type="button" disabled={balances===null&&!overviewError} onClick={()=>{setBalances(null);setOverviewError("");setOverviewRefresh(value=>value+1);}}>Refresh balances</button>
+      <button type="button" disabled={balances===null&&!overviewError} onClick={()=>{setOverviewRefresh(value=>value+1);}}>Refresh balances</button>
       {balances && collectionShortcuts.filter(([amount]) => balances.filter(balance => Number(balance[amount]) > 0).length > 1)
         .map(([, label, shortcut]) => <button type="button" key={shortcut}
           onClick={event => showCollections(event.currentTarget, shortcut)}>{label}</button>)}
@@ -560,6 +564,8 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId, linkedTransa
           </button>
         ) : null}
         {historyExportError?.query === historyRequestKey && <p role="alert">{historyExportError.message}</p>}
+        {historyExportNotice?.query===historyRequestKey&&<p role="status">{historyExportNotice.message}</p>}
+        {history&&<p>History observed <time dateTime={history.observedAt}>{new Date(history.observedAt).toLocaleString(undefined,{timeZone:"UTC"})} UTC</time>. Downloads recalculate the applied scope at download time.</p>}
         {activityOrigin && <button type="button" onClick={returnFromActivity}>
           {activityOrigin.section === "statements" ? "Back to statement" : activityOrigin.section === "requests" ? "Back to billing requests" : activityOrigin.section === "subscription" ? "Back to subscription" : "Back to previous results"}
         </button>}

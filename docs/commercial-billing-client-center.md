@@ -2115,3 +2115,48 @@ autopay, production QuickBooks sync, real notification or migration is added.
 - Exact-source local verification: 2,949 full-regression passes / 216 guarded
   skips (486 passing / 17 skipped files), including 67 passing focused tests;
   TypeScript, changed-file ESLint and staged diff whitespace checks passed.
+
+## Batch 93 — Verified customer ledger history and CSV receipts (January 2, 2027)
+
+- Consolidate invoice, payment and credit history on one strict normalized scope
+  shared by the server and browser. Preserve exact invoice and contract IDs,
+  transaction/status/currency/date filters, due-date and aging filters, and
+  deterministic ordering. Retain 50-row pages and reject duplicate query
+  parameters and noncanonical page numbers.
+- Return the applied filters and UTC database observation time in each page.
+  Include the associated authorized contract ID in financial history projections;
+  verify exact IDs, currency, dates, settlement/reversal arithmetic, visible
+  counts, ordering, pagination and per-currency totals before enabling detail
+  navigation or export. Reject inconsistent observations and show retry feedback.
+  Validate the account overview's separate currency balances, UTC aging and
+  payment bases and outstanding/overdue/due-soon totals before collection actions.
+- Both detail and totals exports recalculate the complete authorized applied
+  scope (not just a viewed page) in their own transaction. Retain formula-safe
+  CSV and the existing 10,000-detail-row cap. Audit the normalized filters,
+  export format, record count, UTC time, scope SHA-256 and content SHA-256
+  in the same transaction. The browser checks format, filename, exact scope
+  digest, delivered bytes and row count before download, reports successful
+  verification, and abandons outdated requests on scope change or navigation.
+- Risk assessment: stale or wrong-scope data could misstate receivables or
+  cause a user to download a different financial record. Current tenant
+  authorization, repeatable-read observations, UTC classification and
+  conservative client-side rejection mitigate that risk. The checksum is
+  delivery-integrity evidence, not a signature or bank-settlement assertion.
+  No new payment, reversal, subscription mutation or external provider operation;
+  no database migration. Existing governed ledger and tenant controls remain
+  authoritative. Navy & Orange and higher-contrast typography are preserved.
+- Local regression: 2,954 passing / 216 guarded skipped tests (486 passing /
+  17 skipped files); 52 focused tests passed. TypeScript and changed-file
+  ESLint passed. Added guarded migrated PostgreSQL assertions for 105 payments
+  across three exact pages, contract-scoped invoice/payment/credit observations,
+  detail and totals receipt verification, cross-account empty results and
+  matching audit evidence. Disposable migrated PostgreSQL is unavailable
+  locally; new-checkpoint CI and authenticated user acceptance remain required.
+- Implementation estimate remains 19/20 (95%) under the existing planning
+  rubric. Live payments, actual autopay, production QuickBooks sync, real
+  notifications, deployment, merge and the independent final release audit
+  remain disabled or deferred.
+- Batch 92 exact checkpoint `056eef3b756742ed67a9dbe283b6e2d19468e1ae`:
+  all nine GitHub Actions runs succeeded, including all three CI jobs with
+  migrated PostgreSQL integration. No unsuccessful or pending runs.
+  Final controlled-guidance and history focused recheck: 43 tests passed.
