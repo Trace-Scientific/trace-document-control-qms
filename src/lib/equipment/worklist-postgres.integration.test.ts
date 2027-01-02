@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash,randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { EquipmentAssignmentService } from "./assignment";
 import { listMyWork,listSupervisorWork } from "../workspace/my-work-store";
@@ -11,6 +11,8 @@ import { db } from "../db";
 import { PrismaEquipmentComplianceStore } from "./compliance-store";
 import { PrismaEquipmentRecallStore } from "./recall-store";
 import { PrismaEquipmentOperationsStore } from "./operations-store";
+import {readEquipmentRegister,exportEquipmentRegister} from "./register-store";
+import {equipmentFilters,equipmentPageInput,equipmentExportInput,equipmentQuery,verifyEquipmentPage} from "./register-scope";
 
 const enabled = process.env.RUN_DEMO_FIXTURE_INTEGRATION === "1";
 const disposableUrl = "postgresql://trace_qms_test:local_integration_test_only@127.0.0.1:5433/trace_qms_integration_test?schema=public";
@@ -39,6 +41,37 @@ describe.skipIf(!enabled)("equipment register in migrated PostgreSQL", () => {
     `;
     return { organizationId: organization.id, actorId: actor.id, equipmentId: item.id };
   }
+
+  it("pages the tenant equipment register, verifies exact identity and exports all matching metadata with a digest receipt",async()=>{
+    const {organizationId,actorId,equipmentId}=await createTenant(),foreign=await createTenant();
+    const scope={scopeType:"ORGANIZATION",scopeId:null} as const;
+    const context:AuthorizationContext={organizationId,userId:actorId,userState:"ACTIVE",grants:["equipment.read","equipment.manage"].map(permission=>({...scope,permission}))};
+    const reader={...context,grants:[{...scope,permission:"equipment.read"}]},managerOnly={...context,grants:[{...scope,permission:"equipment.manage"}]};
+    await db.$executeRaw`INSERT INTO "Equipment" ("organizationId","equipmentNumber","name",status,"createdByUserId","calibrationRequired","calibrationIntervalDays","nextCalibrationDueAt")
+      SELECT ${organizationId}::uuid,'REG-'||lpad(n::text,3,'0'),'=Synthetic 100% analyzer','ACTIVE',${actorId}::uuid,true,30,
+        (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date+CASE WHEN n=1 THEN -1 ELSE 30 END FROM generate_series(1,55) n`;
+    const filters=equipmentFilters.parse({query:"100%",view:"calibration-attention",status:"ACTIVE"});
+    const first=await readEquipmentRegister(context,equipmentPageInput.parse({...filters,page:1})),second=await readEquipmentRegister(reader,equipmentPageInput.parse({...filters,page:2}));
+    expect(first).toMatchObject({total:55,hasMore:true,canManage:true,shortcuts:{calibration:55},analytics:{total:56,calibrationDue30:54}});
+    expect(second).toMatchObject({total:55,hasMore:false,canManage:false});
+    expect(first.rows).toHaveLength(50);expect(second.rows).toHaveLength(5);
+    expect(new Set([...first.rows,...second.rows].map(r=>r.id)).size).toBe(55);
+    expect(first.rows[0]).toMatchObject({equipmentNumber:"REG-001",usable:false});
+    expect(verifyEquipmentPage(JSON.parse(JSON.stringify(first)),filters,1,true).rows).toHaveLength(50);
+    expect((await readEquipmentRegister(reader,equipmentPageInput.parse({view:"overdue"}))).total).toBe(1);
+    expect((await readEquipmentRegister(reader,equipmentPageInput.parse({query:"100_"}))).total).toBe(0);
+    expect(await readEquipmentRegister(reader,equipmentPageInput.parse({equipmentId}))).toMatchObject({total:1,analytics:null,shortcuts:null,rows:[{id:equipmentId}]});
+    expect(await readEquipmentRegister(context,equipmentPageInput.parse({equipmentId:foreign.equipmentId}))).toMatchObject({total:0,rows:[],analytics:null,shortcuts:null});
+    await expect(readEquipmentRegister(managerOnly,equipmentPageInput.parse({}))).rejects.toThrow("Access denied");
+    const input=equipmentExportInput.parse({...filters,reason:"Inspection evidence"});
+    await expect(exportEquipmentRegister(reader,input)).rejects.toThrow("Access denied");
+    const result=await exportEquipmentRegister(context,input);
+    expect(result.rowCount).toBe(55);expect(result.csv).toContain("'=Synthetic 100% analyzer");
+    expect(result.csv).not.toContain(organizationId);expect(result.csv).not.toContain(equipmentId);
+    expect(result.sha256).toBe(createHash("sha256").update(result.csv).digest("hex"));
+    expect(result.scopeSha256).toBe(createHash("sha256").update(equipmentQuery(filters,1)).digest("hex"));
+    expect(await db.auditEvent.findFirst({where:{organizationId,action:"EQUIPMENT_REGISTER_EXPORTED"}})).toMatchObject({reason:"Inspection evidence",newHash:result.sha256,metadata:{rowCount:55,scopeSha256:result.scopeSha256}});
+  },60000);
 
   it("projects real equipment obligations once and preserves governed ownership through lifecycle and clearance",async()=>{
     const {organizationId,actorId,equipmentId}=await createTenant(),foreign=await createTenant();

@@ -12,9 +12,10 @@ function scheduleState(item: EquipmentWorklistItem, required: boolean, date: str
   if (!required) return "not-required";
   if (item.status !== "ACTIVE") return "inactive";
   if (!date) return "missing-date";
-  const day = date.slice(0, 10);
-  if (day < today) return "overdue";
-  return day <= through ? "due-soon" : "scheduled";
+  const day = Date.parse(date);
+  if (!Number.isFinite(day)) return "missing-date";
+  if (day < Date.parse(today)) return "overdue";
+  return day < Date.parse(through)+86400000 ? "due-soon" : "scheduled";
 }
 
 export function equipmentWorklist(items: readonly EquipmentWorklistItem[], today: string) {

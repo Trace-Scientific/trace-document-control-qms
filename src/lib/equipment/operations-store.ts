@@ -15,7 +15,7 @@ export class PrismaEquipmentOperationsStore implements EquipmentOperationsStore{
       return record;
     });
   }
-  async analytics(organizationId:string,client: Prisma.TransactionClient = db){
+  async analytics(organizationId:string,client: Prisma.TransactionClient = db,day:Prisma.Sql=Prisma.sql`CURRENT_DATE`){
     const rows=await client.$queryRaw<EquipmentAnalytics[]>(Prisma.sql`
       SELECT
         count(*)::int AS total,
@@ -23,20 +23,28 @@ export class PrismaEquipmentOperationsStore implements EquipmentOperationsStore{
         count(*) FILTER (WHERE e.status='OUT_OF_SERVICE')::int AS "outOfService",
         count(*) FILTER (WHERE e.status='RETIRED')::int AS retired,
         (SELECT count(*)::int FROM "EquipmentComplianceHold" h WHERE h."organizationId"=${organizationId}::uuid AND h."clearedAt" IS NULL) AS "activeHolds",
-        count(*) FILTER (WHERE e.status='ACTIVE' AND e."calibrationRequired"=true AND e."nextCalibrationDueAt" BETWEEN CURRENT_DATE AND CURRENT_DATE+30)::int AS "calibrationDue30",
-        count(*) FILTER (WHERE e.status='ACTIVE' AND e."maintenanceRequired"=true AND e."nextMaintenanceDueAt" BETWEEN CURRENT_DATE AND CURRENT_DATE+30)::int AS "maintenanceDue30",
+        count(*) FILTER (WHERE e.status='ACTIVE' AND e."calibrationRequired"=true AND e."nextCalibrationDueAt" BETWEEN ${day} AND ${day}+30)::int AS "calibrationDue30",
+        count(*) FILTER (WHERE e.status='ACTIVE' AND e."maintenanceRequired"=true AND e."nextMaintenanceDueAt" BETWEEN ${day} AND ${day}+30)::int AS "maintenanceDue30",
         (SELECT count(*)::int FROM "EquipmentServiceRecord" s WHERE s."organizationId"=${organizationId}::uuid AND s.outcome='FAILED' AND s."servicedAt">=CURRENT_TIMESTAMP-INTERVAL '90 days') AS "serviceFailures90"
       FROM "Equipment" e WHERE e."organizationId"=${organizationId}::uuid
     `);return rows[0]??{total:0,active:0,outOfService:0,retired:0,activeHolds:0,calibrationDue30:0,maintenanceDue30:0,serviceFailures90:0};
   }
   workspace(organizationId: string) {
     return db.$queryRaw<EquipmentWorkspaceItem[]>(Prisma.sql`
+    ${equipmentRegisterProjection(organizationId,Prisma.sql`CURRENT_DATE`)}
+    ORDER BY "equipmentNumber",id
+    `);
+  }
+}
+
+/** Canonical tenant-bound usability/hold/recall projection, reused by both register readers. */
+export function equipmentRegisterProjection(organizationId:string,day:Prisma.Sql,equipmentId?:string){return Prisma.sql`
     SELECT e.id, e."equipmentNumber", e.name, e.status, e."calibrationRequired", e."maintenanceRequired",
       e."nextCalibrationDueAt", e."nextMaintenanceDueAt",
       holds."activeHoldCount", holds."readyHoldCount", holds."firstReadyHoldId", recalls."openRecallCount",
       (e.status = 'ACTIVE' AND holds."activeHoldCount" = 0 AND recalls."openRecallCount" = 0
-        AND (NOT e."calibrationRequired" OR e."nextCalibrationDueAt" >= CURRENT_DATE)
-        AND (NOT e."maintenanceRequired" OR e."nextMaintenanceDueAt" >= CURRENT_DATE)) AS usable
+        AND (NOT e."calibrationRequired" OR e."nextCalibrationDueAt" >= ${day})
+        AND (NOT e."maintenanceRequired" OR e."nextMaintenanceDueAt" >= ${day})) AS usable
     FROM "Equipment" e
     CROSS JOIN LATERAL (
       SELECT count(*)::int AS "activeHoldCount",
@@ -61,7 +69,5 @@ export class PrismaEquipmentOperationsStore implements EquipmentOperationsStore{
       WHERE r."organizationId" = e."organizationId" AND r."equipmentId" = e.id AND r.status = 'OPEN'
     ) recalls
     WHERE e."organizationId" = ${organizationId}::uuid
-    ORDER BY e."equipmentNumber"
-    `);
-  }
-}
+    ${equipmentId ? Prisma.sql`AND e.id=${equipmentId}::uuid` : Prisma.empty}
+`;}

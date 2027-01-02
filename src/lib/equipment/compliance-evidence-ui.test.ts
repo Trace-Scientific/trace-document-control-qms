@@ -8,7 +8,7 @@ describe("calibration and maintenance evidence entry", () => {
   it("requires equipment evidence and waits for the opted-in upload to become available", () => {
     expect(workspace).toContain('name="equipmentComplianceEvidenceFileId" required');
     expect(workspace).toContain("onSelectionChange={setEvidenceFileId} onAttachmentPendingChange={setEvidencePending}");
-    expect(workspace).toContain("if(!selected||!evidenceFileId||evidencePending||saving)return;");
+    expect(workspace).toContain("if(!selectedItem||!selection.canManage||!evidenceFileId||evidencePending||busy||inFlight.current)return;");
     expect(workspace).toContain("!evidenceFileId||evidencePending}>Record governed evidence");
     expect(picker).toContain('if (attachNewUpload) onSelectionChange?.(selection);');
     expect(picker).toContain('required ? "Clear this upload selection" : "Continue without this upload"');

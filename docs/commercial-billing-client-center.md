@@ -2071,3 +2071,47 @@ autopay, production QuickBooks sync, real notification or migration is added.
   changed-file ESLint passed. No local migrated PostgreSQL test database.
   Batch 89 passed 9/9 exact-head workflow runs; Batch 90 had six successful
   and three still in progress at the most recent verification.
+
+
+### Batch 92 — bounded equipment register and exact compliance operations (January 2, 2027)
+
+- Replace repeated full-equipment downloads with 50-row server-side pages,
+  literal search, status and UTC compliance attention/hold/recall views.
+  Observe page/count, filters, organization capability and date classifications
+  in a single repeatable-read snapshot; validate the exact response in the browser.
+- Open record detail directly from the library or an exact report reference.
+  Return to the preserved library scope; no missing target silently defaults to
+  another instrument. Operational history uses exact 50-row pages with stable
+  ordering and supporting-file presence instead of file IDs. Existing legacy
+  read endpoints remain compatible.
+- Lazily mount compliance holds, calibration/maintenance evidence and schedule
+  correction panels; use the same bounded chooser or exact requested target.
+  Refresh the selected record on changes. Confirmed registration opens the newly
+  created instrument. Server-side lifecycle, evidence, assignment, hold, recall
+  and quality-follow-up authorization remains authoritative; unconfirmed writes
+  require review and reload rather than automatic retry.
+- Equipment metadata export is manager-only, requires equipment.read and
+  equipment.manage and a reason, covers up to 10,000 matching rows in the
+  applied scope, uses formula-safe CSV and excludes private narratives and
+  evidence IDs. The audit receipt binds scope and content SHA-256, row count
+  and UTC observation. Browser verifies both digests before download.
+- Risk assessment: a stale filter or wrong instrument could cause incorrect
+  compliance review; exact ID/page verification, fresh authorization,
+  deterministic date classification, no fallback, preserved existing
+  transactional mutation/evidence guards and explicit uncertainty feedback
+  mitigate that risk. Schedule correction is not completed service/evidence.
+  No schema migration or new deployment/activation path.
+- Batch 90 at `590354425b4ac85dda4b4ed9f751f6d23da6a504` and Batch 91 at
+  `78bd429d0814a0e80d44308d7cd1c39cbcd9118c` each passed all nine exact-head
+  GitHub workflow runs. The implementation estimate remains 19/20 (95%);
+  no live payment, actual autopay, production QuickBooks synchronization,
+  real notification delivery, merge, deployment or final release audit.
+  Navy & Orange theme and improved typography remain unchanged.
+- Guarded migrated PostgreSQL coverage includes 55 matching records across two
+  pages, literal search, UTC due boundaries, exact/foreign tenant scope,
+  separate read/manage permission, formula-safe export and transactional audit
+  digest. Disposable local PostgreSQL is unavailable. Authenticated browser
+  acceptance and new-checkpoint CI remain pending.
+- Exact-source local verification: 2,949 full-regression passes / 216 guarded
+  skips (486 passing / 17 skipped files), including 67 passing focused tests;
+  TypeScript, changed-file ESLint and staged diff whitespace checks passed.

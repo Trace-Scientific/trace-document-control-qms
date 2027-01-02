@@ -13,6 +13,9 @@ type EvidenceShortcut = { id: string; evidenceType: EquipmentEvidenceType; holdI
 export function EquipmentOperationsWorkspace({ today, canManage,initialEquipmentId,initialHoldId }: { today: string; canManage: boolean;initialEquipmentId?:string;initialHoldId?:string }) {
   const [holdTarget, setHoldTarget] = useState<HoldShortcut | null>(initialEquipmentId&&initialHoldId?{id:initialEquipmentId,holdId:initialHoldId,revision:1}:null);
   const [evidenceTarget, setEvidenceTarget] = useState<EvidenceShortcut | null>(null);
+  const [holdsLoaded,setHoldsLoaded]=useState(Boolean(initialEquipmentId&&initialHoldId));
+  const [evidenceLoaded,setEvidenceLoaded]=useState(false);
+  const [correctionLoaded,setCorrectionLoaded]=useState(false);
   const registerHeading = useRef<HTMLHeadingElement>(null);
   const holdHeading = useRef<HTMLHeadingElement>(null);
   const evidenceHeading = useRef<HTMLHeadingElement>(null);
@@ -33,10 +36,12 @@ export function EquipmentOperationsWorkspace({ today, canManage,initialEquipment
   }, [evidenceTarget]);
 
   function reviewHolds(id: string, holdId?: string) {
+    setHoldsLoaded(true);
     setHoldTarget(current => ({ id, holdId, revision: (current?.revision ?? 0) + 1 }));
   }
 
   function recordEvidence(id: string, evidenceType: EquipmentEvidenceType, holdId?: string) {
+    setEvidenceLoaded(true);
     setEvidenceTarget(current => ({ id, evidenceType, holdId, revision: (current?.revision ?? 0) + 1 }));
   }
 
@@ -50,24 +55,24 @@ export function EquipmentOperationsWorkspace({ today, canManage,initialEquipment
       onReviewHolds={reviewHolds}
       onRecordEvidence={canManage ? recordEvidence : undefined}
     />
-    <details className="workspace-disclosure" ref={holdPanel}>
+    <details className="workspace-disclosure" ref={holdPanel} onToggle={e=>{if(e.currentTarget.open)setHoldsLoaded(true);}}>
       <summary>Compliance holds</summary>
       <div className="workspace-disclosure-content">
-        <EquipmentComplianceWorkspace
+        {holdsLoaded&&<EquipmentComplianceWorkspace
           key={holdTarget?.revision ?? 0}
           canManage={canManage}
           headingRef={holdHeading}
           initialEquipmentId={holdTarget?.id}
           initialHoldId={holdTarget?.holdId}
           onRecordEvidence={canManage ? (id, holdId, type) => recordEvidence(id, type, holdId) : undefined}
-        />
+        />}
       </div>
     </details>
     {canManage && <>
-      <details className="workspace-disclosure" ref={evidencePanel}>
+      <details className="workspace-disclosure" ref={evidencePanel} onToggle={e=>{if(e.currentTarget.open)setEvidenceLoaded(true);}}>
         <summary>Calibration and maintenance evidence</summary>
         <div className="workspace-disclosure-content">
-          <EquipmentComplianceEvidenceWorkspace
+          {evidenceLoaded&&<EquipmentComplianceEvidenceWorkspace
             key={evidenceTarget?.revision ?? 0}
             today={today}
             headingRef={evidenceHeading}
@@ -79,14 +84,14 @@ export function EquipmentOperationsWorkspace({ today, canManage,initialEquipment
             } : undefined}
             onReturnToRegister={evidenceTarget && !evidenceTarget.holdId ? () => {
               if (evidencePanel.current) evidencePanel.current.open = false;
-              registerHeading.current?.focus();
+              (registerHeading.current??document.getElementById("equipment-management-heading"))?.focus();
             } : undefined}
-          />
+          />}
         </div>
       </details>
-      <details className="workspace-disclosure">
+      <details className="workspace-disclosure" onToggle={e=>{if(e.currentTarget.open)setCorrectionLoaded(true);}}>
         <summary>Schedule corrections</summary>
-        <div className="workspace-disclosure-content"><EquipmentScheduleCorrectionWorkspace /></div>
+        <div className="workspace-disclosure-content">{correctionLoaded&&<EquipmentScheduleCorrectionWorkspace />}</div>
       </details>
     </>}
   </>;
