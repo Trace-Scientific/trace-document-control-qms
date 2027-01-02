@@ -1,4 +1,5 @@
 import Link from "next/link";
+import {paymentUuid} from "@/lib/billing/hosted-payment-connection";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { NextRequest } from "next/server";
@@ -8,7 +9,7 @@ import { AuthenticationRequiredError } from "@/lib/security/authenticated-reques
 import { SandboxPaymentWorkbench } from "@/components/sandbox-payment-workbench";
 
 export const dynamic="force-dynamic";
-export default async function SandboxBillingPage(){
+export default async function SandboxBillingPage({searchParams}: {searchParams?:Promise<{invoice?:string|string[];view?:string|string[]}>}={}){
   const token=(await cookies()).get("qms_session")?.value;
   if(!token)redirect("/login");
   const request=new NextRequest("http://localhost/billing/sandbox");
@@ -18,8 +19,9 @@ export default async function SandboxBillingPage(){
     if(error instanceof ClientBillingAccessDenied)return null;
     throw error;
   });
+  const params=await searchParams,invoice=paymentUuid.safeParse(params?.invoice);
   return <main>
     <nav className="client-billing-navigation" aria-label="Return to billing"><Link href="/billing">Return to Billing &amp; subscription</Link></nav>
-    {access?<SandboxPaymentWorkbench/>:<section className="client-billing-center"><h1>Sandbox payment workbench</h1><p role="alert">Sandbox workbench is unavailable for this account.</p></section>}
+    {access?<>{params?.invoice!==undefined&&!invoice.success&&<p role="alert">Invalid invoice link. Showing all authorized records.</p>}<SandboxPaymentWorkbench initialInvoiceId={invoice.data} initialAutopay={params?.view==="autopay"}/></>:<section className="client-billing-center"><h1>Sandbox payment workbench</h1><p role="alert">Sandbox workbench is unavailable for this account.</p></section>}
   </main>;
 }

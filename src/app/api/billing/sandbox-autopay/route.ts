@@ -5,7 +5,7 @@ import {AuthenticationRequiredError} from "@/lib/security/authenticated-request"
 import {isSameOriginBrowserMutation} from "@/lib/security/browser-mutation-origin";
 import {sandboxWorkbenchScope} from "@/lib/billing/stripe-sandbox-workbench";
 import {createPostgresStripeSandboxAutopayStore} from "@/lib/billing/stripe-sandbox-autopay-postgres";
-import {autopayQuery,autopayCommand} from "@/lib/billing/stripe-sandbox-autopay-input";
+import {autopayFailureHistoryQuery,autopayQuery,autopayCommand} from "@/lib/billing/stripe-sandbox-autopay-input";
 
 export const dynamic="force-dynamic";
 const headers={"Cache-Control":"private, no-store"};
@@ -22,9 +22,22 @@ async function store(request:NextRequest){
 export async function GET(request:NextRequest){
   const params=request.nextUrl.searchParams;
   if([...params.keys()].some(k=>params.getAll(k).length!==1))return response({error:"Invalid query"},400);
+  if(params.has("view")){
+    const history=autopayFailureHistoryQuery.safeParse(Object.fromEntries(params));
+    if(!history.success)return response({error:"Invalid query"},400);
+    try{
+      const data=await (await store(request)).failureHistory(history.data.scheduleId,history.data.before);
+      return data?response({data}):response({error:"Sandbox autopay history unavailable"},403);
+    }catch(error){return failure(error);}
+  }
   const query=autopayQuery.safeParse(Object.fromEntries(params));if(!query.success)return response({error:"Invalid query"},400);
   try{
-    const data=await (await store(request)).page(query.data.offset,query.data.historyOffset);
+    const s=await store(request),q=query.data;
+    const data=await (q.format?s.page(q.offset,q.historyOffset,{invoiceId:q.invoiceId,filter:q.filter,exportRequested:true}):q.invoiceId||q.filter?s.page(q.offset,q.historyOffset,{invoiceId:q.invoiceId,filter:q.filter}):s.page(q.offset,q.historyOffset));
+    if(q.format){
+      if(typeof data?.exportCsv!=="string")return response({error:"Sandbox autopay access denied"},403);
+      return new NextResponse(data.exportCsv,{headers:{...headers,"Content-Type":"text/csv; charset=utf-8","Content-Disposition":`attachment; filename="trace-qms-sandbox-autopay-offset-${q.offset}.csv"`,"X-Content-Type-Options":"nosniff"}});
+    }
     return data?response({data}):response({error:"Sandbox autopay access denied"},403);
   }catch(error){return failure(error);}
 }
@@ -50,7 +63,7 @@ export async function POST(request:NextRequest){
   try{
     const s=await store(request),c=input.data;
     const outcome=await (c.action==="consent"?s.recordConsent(c.id,c.previousId,c.decision):c.action==="mandate"?s.approveMandate(c.consentId):
-      c.action==="schedule"?s.scheduleInvoice(c.invoiceId,c.consentId,c.revision):s.recordOutcome(c.scheduleId,c.outcome));
+      c.action==="schedule"?s.scheduleInvoice(c.invoiceId,c.consentId,c.revision):c.action==="notice"?s.recordNotice(c.scheduleId,c.kind,c.revision):c.action==="reviewFailure"?s.reviewFailure(c.scheduleId,c.revision):s.recordOutcome(c.scheduleId,c.outcome));
     if(outcome==="DENIED")return response({error:"Sandbox autopay access denied"},403);
     if(outcome==="INVALID")return response({error:"Invalid rehearsal action"},400);
     if(outcome!=="RECORDED")return response({error:"Review refreshed consent or invoice state before retrying",outcome},409);

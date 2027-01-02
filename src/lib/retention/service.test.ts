@@ -11,7 +11,7 @@ const context: AuthorizationContext = {
 
 function store(): RetentionStore {
   return {
-    async list() { return { policies: [], holds: [] }; },
+    async list() { return { policies: [], holds: [],holdTotal:0,page:1,pageSize:50,hasMore:false }; },
     async dispositionStatus(input) { return { entityType: input.entityType, entityId: input.entityId, state: "ELIGIBLE", activeHoldIds: [], retentionPolicyIds: [], retentionEligibleAt: null }; },
     async createPolicy() { return { id: "33333333-3333-4333-8333-333333333333" }; },
     async setPolicyActive() {},

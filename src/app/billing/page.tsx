@@ -11,7 +11,7 @@ import { AuthenticationRequiredError } from "@/lib/security/authenticated-reques
 export const dynamic = "force-dynamic";
 
 export default async function BillingPage({ searchParams }: {
-  searchParams: Promise<{ invoice?: string | string[] }>;
+  searchParams: Promise<{ invoice?: string | string[]; receipt?: string | string[]; credit?: string | string[] }>;
 }) {
   const token = (await cookies()).get("qms_session")?.value;
   if (!token) redirect("/login");
@@ -22,8 +22,13 @@ export default async function BillingPage({ searchParams }: {
     if (error instanceof ClientBillingAccessDenied) return [];
     throw error;
   });
-  const { invoice } = await searchParams;
-  const linkedInvoice = z.string().uuid().safeParse(invoice);
+  const { invoice, receipt, credit } = await searchParams;
+  const requested = [invoice, receipt, credit].filter(value => value !== undefined).length;
+  const linkedInvoice = z.string().uuid().safeParse(requested === 1 ? invoice : undefined);
+  const linkedReceipt = z.string().uuid().safeParse(requested === 1 ? receipt : undefined);
+  const linkedCredit = z.string().uuid().safeParse(requested === 1 ? credit : undefined);
+  const linkedTransaction = linkedReceipt.success ? { kind: "receipt" as const, id: linkedReceipt.data.toLowerCase() }
+    : linkedCredit.success ? { kind: "credit" as const, id: linkedCredit.data.toLowerCase() } : undefined;
   const canReadInvoices = permissions.includes("billing.read");
   const sandboxAccess=canReadInvoices&&permissions.includes("billing.payment.manage")&&workbenchPolicy()
     ?await getSandboxWorkbenchAccess(request).catch(error=>{
@@ -33,9 +38,10 @@ export default async function BillingPage({ searchParams }: {
       return null;
     }):null;
   return <main>
-    <nav className="client-billing-navigation" aria-label="Return to QMS"><Link href="/">Return to QMS dashboard</Link>{sandboxAccess&&<Link href="/billing/sandbox">Sandbox payment workbench</Link>}</nav>
-    {invoice !== undefined && !linkedInvoice.success && canReadInvoices &&
-      <p role="alert">This invoice link is invalid.</p>}
-    <ClientBillingCenter permissions={permissions} linkedInvoiceId={canReadInvoices ? linkedInvoice.data?.toLowerCase() : undefined} />
+    <nav className="client-billing-navigation" aria-label="Return to QMS"><Link href="/">Return to QMS dashboard</Link>{sandboxAccess&&<Link href={linkedInvoice.success?"/billing/sandbox?invoice="+linkedInvoice.data:"/billing/sandbox"}>Sandbox payment workbench</Link>}</nav>
+    {requested > 0 && !linkedInvoice.success && !linkedTransaction && canReadInvoices &&
+      <p role="alert">{requested === 1 && invoice !== undefined ? "This invoice link is invalid." : "This billing reference is invalid."}</p>}
+    <ClientBillingCenter permissions={permissions} linkedInvoiceId={canReadInvoices ? linkedInvoice.data?.toLowerCase() : undefined}
+      linkedTransaction={canReadInvoices ? linkedTransaction : undefined} />
   </main>;
 }

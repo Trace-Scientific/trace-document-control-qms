@@ -1,3 +1,6 @@
+import { currentPtAssignmentJoin,ptAssignmentHistoryJson,type PtAssignmentOwner } from "./pt-work-assignment";
+import { laboratoryWorkOwners } from "./work-owners";
+import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import type { AuthorizationContext } from "../security/authorization";
 import { evaluateAuthorization, requireAuthorization } from "../security/authorization";
@@ -5,9 +8,10 @@ import { db } from "../db";
 import { QmsNotificationRouter } from "../notifications/qms-router";
 
 import { LaboratoryTestMethodService } from "./test-methods";
+import { linkedQualityClosure } from "../quality/source-follow-up-store";
 import { qualityEventFollowUpColumn, qualityEventFollowUpJoins } from "../quality/system-follow-up";
 import { findAttachablePtFile, ptEvidenceColumn } from "./proficiency-testing-evidence";
-import { PT_QUALITY_EVENT_SOURCE, ptEventTransitions } from "./proficiency-testing-workspace";
+import { PT_QUALITY_EVENT_SOURCE, ptEventTransitions, ptClosureReady } from "./proficiency-testing-workspace";
 import type { PtEvent, PtEventRecord, PtProgram } from "./proficiency-testing-workspace";
 
 export class ProficiencyTestingError extends Error {}
@@ -20,9 +24,10 @@ export class ProficiencyTestingService {
     requireAuthorization(context,{organizationId,permission:"lab_test.read"});
     return db.$queryRaw<PtProgram[]>(Prisma.sql`
       SELECT p.id,p."programCode",p."providerName",p.status,p."laboratoryTestId",p."laboratoryMethodId",
-        COALESCE(json_agg(json_build_object('id',e.id,'eventCode',e."eventCode",'status',e.status,'dueAt',e."dueAt",'laboratoryMethodVersionId',e."laboratoryMethodVersionId") ORDER BY e."createdAt" DESC) FILTER (WHERE e.id IS NOT NULL),'[]'::json) AS events
+        COALESCE(json_agg(json_build_object('id',e.id,'eventCode',e."eventCode",'status',e.status,'dueAt',COALESCE(h."dueAt",e."dueAt"),'laboratoryMethodVersionId',e."laboratoryMethodVersionId") ORDER BY e."createdAt" DESC) FILTER (WHERE e.id IS NOT NULL),'[]'::json) AS events
       FROM "ProficiencyTestingProgram" p
       LEFT JOIN "ProficiencyTestingEvent" e ON e."organizationId"=p."organizationId" AND e."proficiencyTestingProgramId"=p.id
+      ${currentPtAssignmentJoin(Prisma.sql`e`)}
       WHERE p."organizationId"=${organizationId}::uuid
       GROUP BY p.id ORDER BY p."createdAt" DESC`);
   }
@@ -33,7 +38,12 @@ export class ProficiencyTestingService {
 
   async eventRecord(context: AuthorizationContext, eventId: string) {
     requireAuthorization(context, { organizationId: context.organizationId, permission: "lab_test.read" });
-    return this.findEventRecord(db, context, eventId, true);
+    return db.$transaction(async tx=>{
+      const record=await this.findEventRecord(tx, context, eventId, true);
+      if(!record)return null;
+      const linked=await linkedQualityClosure(tx,context.organizationId,PT_QUALITY_EVENT_SOURCE,eventId,false);
+      return {...record,closureReady:record.status==="SCORED"&&ptClosureReady(record,linked)};
+    },{isolationLevel:Prisma.TransactionIsolationLevel.RepeatableRead});
   }
 
   private async findEventRecord(tx: Prisma.TransactionClient, context: AuthorizationContext, eventId: string, includeFollowUp = false) {
@@ -42,7 +52,7 @@ export class ProficiencyTestingService {
     const today = new Date().toISOString().slice(0, 10);
     const evidence = ptEvidenceColumn(context);
     const [record] = await tx.$queryRaw<PtEventRecord[]>(Prisma.sql`
-      SELECT e.status, ${canReadQuality ? qualityEventFollowUpColumn : Prisma.sql`NULL AS "qualityEvent"`},
+      SELECT e.status, ${ptAssignmentHistoryJson(Prisma.sql`e`)} AS "assignmentHistory", ${canReadQuality ? qualityEventFollowUpColumn : Prisma.sql`NULL AS "qualityEvent"`},
         (SELECT json_build_object('reportedResult', s."reportedResult", 'submittedAt', s."submittedAt", 'evidence', ${evidence})
          FROM "ProficiencyTestingSubmission" s
          LEFT JOIN "FileObject" f ON f."organizationId" = s."organizationId" AND f.id = s."evidenceFileId"
@@ -82,8 +92,9 @@ export class ProficiencyTestingService {
     });
   }
 
-  async createEvent(context:AuthorizationContext,input:{organizationId:string;proficiencyTestingProgramId:string;eventCode:string;laboratoryMethodVersionId:string;dueAt?:string|null}){
+  async createEvent(context:AuthorizationContext,input:{organizationId:string;proficiencyTestingProgramId:string;eventCode:string;laboratoryMethodVersionId:string;dueAt?:string|null;ownerUserId?:string|null}){
     requireAuthorization(context,{organizationId:input.organizationId,permission:"lab_test.manage"});
+    if(input.ownerUserId){requireAuthorization(context,{organizationId:input.organizationId,permission:"lab_test.read"});if(!z.uuid().safeParse(input.ownerUserId).success)throw new ProficiencyTestingError("Invalid owner");}
     const eventCode=input.eventCode.trim(); if(!eventCode)throw new ProficiencyTestingError("Event code is required");
     return db.$transaction(async tx=>{
       const program=(await tx.$queryRaw<Array<{status:string;laboratoryMethodId:string}>>(Prisma.sql`SELECT status,"laboratoryMethodId" FROM "ProficiencyTestingProgram" WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.proficiencyTestingProgramId}::uuid`))[0];
@@ -92,10 +103,47 @@ export class ProficiencyTestingService {
       if(!version||version.laboratoryMethodId!==program.laboratoryMethodId)throw new ProficiencyTestingError("Method version must belong to the PT program method");
       const row=(await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`INSERT INTO "ProficiencyTestingEvent" ("organizationId","proficiencyTestingProgramId","eventCode","laboratoryMethodVersionId","dueAt","createdByUserId") VALUES (${input.organizationId}::uuid,${input.proficiencyTestingProgramId}::uuid,${eventCode},${input.laboratoryMethodVersionId}::uuid,${input.dueAt?new Date(input.dueAt):null},${context.userId}::uuid) RETURNING id`))[0];
       if(!row)throw new ProficiencyTestingError("PT event could not be created");
+      if(input.ownerUserId)await this.appendAssignment(tx,context,input.organizationId,row.id,input.ownerUserId,0,"Initial assignment at scheduling");
       await tx.auditEvent.create({data:{organizationId:input.organizationId,actorUserId:context.userId,action:"PT_EVENT_CREATED",entityType:"ProficiencyTestingEvent",entityId:row.id,metadata:{eventCode,proficiencyTestingProgramId:input.proficiencyTestingProgramId,laboratoryMethodVersionId:input.laboratoryMethodVersionId}}});
       await notificationRouter.publishConfigured(tx,{organizationId:input.organizationId,topicKey:"laboratory.pt.event.created",eventKey:`pt-event:${row.id}:created`,payload:{proficiencyTestingEventId:row.id,proficiencyTestingProgramId:input.proficiencyTestingProgramId,eventCode,laboratoryMethodVersionId:input.laboratoryMethodVersionId,dueAt:input.dueAt??null}});
       return row;
     });
+  }
+
+  async assignmentOwners(context:AuthorizationContext):Promise<PtAssignmentOwner[]>{
+    return laboratoryWorkOwners(context);
+  }
+
+  async reviseAssignment(context:AuthorizationContext,input:{organizationId:string;proficiencyTestingEventId:string;ownerUserId:string;expectedVersion:number;reason:string;dueAt?:string}){
+    for(const permission of ["lab_test.read","lab_test.manage"])requireAuthorization(context,{organizationId:input.organizationId,permission});
+    const reason=input.reason.trim();
+    if(!z.uuid().safeParse(input.proficiencyTestingEventId).success||!z.uuid().safeParse(input.ownerUserId).success||
+      (input.dueAt!==undefined&&!z.iso.datetime().safeParse(input.dueAt).success)||!Number.isInteger(input.expectedVersion)||input.expectedVersion<0||input.expectedVersion>2147483646||!reason||reason.length>1000)
+      throw new ProficiencyTestingError("Invalid assignment revision");
+    return db.$transaction(tx=>this.appendAssignment(tx,context,input.organizationId,input.proficiencyTestingEventId,input.ownerUserId,input.expectedVersion,reason,input.dueAt));
+  }
+
+  private async appendAssignment(tx:Prisma.TransactionClient,context:AuthorizationContext,org:string,eventId:string,ownerId:string,expectedVersion:number,reason:string,requestedDueAt?:string){
+    const [event]=await tx.$queryRaw<{status:EventStatus;dueAt:Date|null}[]>`SELECT status,"dueAt" FROM "ProficiencyTestingEvent"
+      WHERE "organizationId"=${org}::uuid AND id=${eventId}::uuid FOR UPDATE`;
+    if(!event)throw new ProficiencyTestingError("PT event unavailable");
+    if(event.status==="CLOSED"||event.status==="CANCELLED")throw new ProficiencyTestingError("PT event is no longer active");
+    const [previous]=await tx.$queryRaw<{version:number;ownerUserId:string;dueAt:Date|null}[]>`SELECT version,"ownerUserId","dueAt" FROM "PtEventAssignment"
+      WHERE "organizationId"=${org}::uuid AND "eventId"=${eventId}::uuid ORDER BY version DESC LIMIT 1`;
+    if((previous?.version??0)!==expectedVersion)throw new ProficiencyTestingError("Assignment changed; refresh and review before saving");
+    const previousDueAt=previous?.dueAt??event.dueAt;
+    const dueAt=requestedDueAt?new Date(requestedDueAt):previousDueAt;
+    const deadlineChanged=dueAt?.getTime()!==previousDueAt?.getTime();
+    if(deadlineChanged&&event.status!=="SCHEDULED"&&event.status!=="OPEN")throw new ProficiencyTestingError("Submission deadline cannot change after submission");
+    if(previous?.ownerUserId===ownerId&&!deadlineChanged)throw new ProficiencyTestingError("Change the owner or submission deadline");
+    const [owner]=await tx.$queryRaw<{id:string}[]>`SELECT id FROM "User" WHERE "organizationId"=${org}::uuid AND id=${ownerId}::uuid AND status='ACTIVE' FOR SHARE`;
+    if(!owner)throw new ProficiencyTestingError("Select an active user in this laboratory");
+    const [row]=await tx.$queryRaw<{id:string;version:number}[]>`INSERT INTO "PtEventAssignment"
+      ("organizationId","eventId",version,"ownerUserId","dueAt",reason,"actorUserId")
+      VALUES (${org}::uuid,${eventId}::uuid,${expectedVersion+1},${ownerId}::uuid,${dueAt},${reason},${context.userId}::uuid) RETURNING id,version`;
+    await tx.auditEvent.create({data:{organizationId:org,actorUserId:context.userId,action:"PT_EVENT_ASSIGNMENT_REVISED",
+      entityType:"ProficiencyTestingEvent",entityId:eventId,reason,metadata:{assignmentId:row.id,version:row.version,ownerUserId:ownerId,previousOwnerUserId:previous?.ownerUserId??null,dueAt:dueAt?.toISOString()??null,previousDueAt:previousDueAt?.toISOString()??null}}});
+    return row;
   }
 
   async transitionEvent(context:AuthorizationContext,input:{organizationId:string;proficiencyTestingEventId:string;toStatus:"OPEN"|"CANCELLED"|"CLOSED";reason:string}){
@@ -105,6 +153,11 @@ export class ProficiencyTestingService {
       const current=(await tx.$queryRaw<Array<{status:EventStatus}>>(Prisma.sql`SELECT status FROM "ProficiencyTestingEvent" WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.proficiencyTestingEventId}::uuid FOR UPDATE`))[0];
       if(!current)throw new ProficiencyTestingError("PT event not found");
       const record = await this.findEventRecord(tx, context, input.proficiencyTestingEventId);
+      if(record&&input.toStatus==="CLOSED"){
+        const linked=await linkedQualityClosure(tx,input.organizationId,PT_QUALITY_EVENT_SOURCE,input.proficiencyTestingEventId,true);
+        if(linked==="AWAITING_CLOSURE")throw new ProficiencyTestingError("The linked quality follow-up must have signed closure before this PT event can be closed.");
+        record.closureReady=ptClosureReady(record,linked);
+      }
       if (!record || !ptEventTransitions(current.status, record).some(status => status === input.toStatus)) {
         throw new ProficiencyTestingError("This event cannot move to the requested status. Unsatisfactory events require documented follow-up before closure.");
       }

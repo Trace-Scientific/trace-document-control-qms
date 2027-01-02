@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { authenticateRequest, AuthenticationRequiredError } from "@/lib/security/authenticated-request";
+import { canLinkQualityFollowUp,canReadQualityFollowUp } from "@/lib/quality/source-follow-up";
 import { evaluateAuthorization, requireAuthorization } from "@/lib/security/authorization";
 import { CompetencyEligibilityError, CompetencyValidationError } from "@/lib/training/competency";
 import { closeCompetencyRemediation, openCompetencyRemediation, readCompetencyRemediation } from "@/lib/training/competency-remediation";
@@ -16,11 +17,12 @@ export async function GET(request: NextRequest, { params }: RouteContext) {
   try {
     const context = await authenticateRequest(request);
     const { organizationId } = context;
+    if(context.competencyEntitled===false)throw new Error("Access denied");
     requireAuthorization(context, { organizationId, permission: "training.read" });
     const assessmentId = assessmentIdSchema.parse((await params).assessmentId);
     const canManage = evaluateAuthorization(context, { organizationId, permission: "training.manage" }).allowed;
-    const view = await readCompetencyRemediation({ organizationId, assessmentId }, canManage);
-    return view ? NextResponse.json({ data: view }) : NextResponse.json({ error: "Assessment not found." }, { status: 404 });
+    const view = await readCompetencyRemediation({ organizationId, assessmentId }, canManage, canReadQualityFollowUp(context,"COMPETENCY_ASSESSMENT"));
+    return view ? NextResponse.json({ data: {...view,canLinkQuality:canLinkQualityFollowUp(context,"COMPETENCY_ASSESSMENT")} },{headers:{"Cache-Control":"private, no-store"}}) : NextResponse.json({ error: "Assessment not found." }, { status: 404 });
   } catch (error) {
     return respond(error);
   }
@@ -30,6 +32,7 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
   try {
     const context = await authenticateRequest(request);
     const { organizationId, userId: actorUserId } = context;
+    if(context.competencyEntitled===false)throw new Error("Access denied");
     requireAuthorization(context, { organizationId, permission: "training.manage" });
     if (request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
       return NextResponse.json({ error: "Send remediation changes as JSON." }, { status: 415 });

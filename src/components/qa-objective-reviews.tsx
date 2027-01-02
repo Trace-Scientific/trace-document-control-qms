@@ -17,16 +17,19 @@ const phaseLabels: Record<string, string> = {
 };
 type ReviewFilter = "all" | "attention" | "unrecorded" | "recorded";
 
-export function QaObjectiveReviews({ planId, objectives, canRecord, onSaved }: {
+export function QaObjectiveReviews({ planId, objectives, canRecord, onSaved, initialObjectiveId }: {
   planId: string;
   objectives: QaObjectiveWithReview[];
   canRecord: boolean;
+  initialObjectiveId?: string;
   onSaved: () => void;
 }) {
+  const [focusedId,setFocusedId]=useState(initialObjectiveId??"");
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<ReviewFilter>("all");
   const [reviewNotice, setReviewNotice] = useState("");
   const searchInput = useRef<HTMLInputElement>(null);
+  const heading=useRef<HTMLHeadingElement>(null);
   const search = query.trim().toLowerCase();
   const pending = objectives.filter(objective => !objective.review);
   const needsAttention = (objective: QaObjectiveWithReview) =>
@@ -38,13 +41,14 @@ export function QaObjectiveReviews({ planId, objectives, canRecord, onSaved }: {
     const matchesSearch = `${objective.title} ${objective.firstName} ${objective.lastName} ${phase}`.toLowerCase().includes(search);
     const matchesStatus = filter === "all" || (filter === "attention" && needsAttention(objective) < 2) ||
       (filter === "unrecorded" && !objective.review) || (filter === "recorded" && Boolean(objective.review));
-    return { objective, phase, visible: matchesSearch && matchesStatus };
+    return { objective, phase, visible: (!focusedId||objective.id===focusedId) && matchesSearch && matchesStatus };
   });
   const visibleCount = rows.filter(row => row.visible).length;
   return <div className="qa-objective-reviews" role="region" aria-labelledby="qa-objective-heading">
-    <h3 id="qa-objective-heading">Quality objectives</h3>
+    <h3 id="qa-objective-heading" ref={heading} tabIndex={-1}>Quality objectives</h3>
+    {focusedId && <div><p role="status">{objectives.some(o=>o.id===focusedId)?"Showing the selected objective.":"Selected objective is unavailable on this plan."}</p><button type="button" onClick={()=>{setFocusedId("");setQuery("");setFilter("all");}}>Show all objectives</button></div>}
     {reviewNotice && <p role="status">{reviewNotice}</p>}
-    {objectives.length > 0 && <div className="qa-objective-filters">
+    {!focusedId && objectives.length > 0 && <div className="qa-objective-filters">
       <label>Find an objective
         <input ref={searchInput} type="search" value={query} placeholder="Objective, owner, or phase"
           onChange={event => setQuery(event.target.value)} />
@@ -66,14 +70,14 @@ export function QaObjectiveReviews({ planId, objectives, canRecord, onSaved }: {
     {objectives.length === 0 ? <p>No objectives assigned.</p> : <>
       <p role="status">{visibleCount ? `Showing ${visibleCount} of ${objectives.length} objectives` : "No quality objectives match these filters."}</p>
       <ul className="qa-objective-list">
-      {rows.map(({ objective, phase, visible }) => <li key={objective.id} hidden={!visible}>
+      {rows.filter(({objective})=>!focusedId||objective.id===focusedId).map(({ objective, phase, visible }) => <li key={objective.id} hidden={!visible}>
         <h4>{objective.title}</h4>
         <p>{phase} · {objective.firstName} {objective.lastName}</p>
         <p><strong>{statusLabels[objective.reviewStatus]}</strong> · Due <time dateTime={objective.reviewDueOn}>{objective.reviewDueOn}</time> (UTC)</p>
-        {!objective.review && canRecord ? <RecordReview planId={planId} objectiveId={objective.id}
+        {!objective.review && canRecord ? <RecordReview initiallyOpen={objective.id===focusedId} planId={planId} objectiveId={objective.id}
           description={objective.description} onSaved={moveFocus => {
             setReviewNotice(`Review saved for ${objective.title}.`);
-            if (moveFocus) searchInput.current?.focus();
+            if (moveFocus) (searchInput.current??heading.current)?.focus();
             onSaved();
           }} /> : <details className="workspace-disclosure">
           <summary>{objective.review ? "View objective and review notes" : "View objective details"}</summary>
@@ -91,10 +95,11 @@ export function QaObjectiveReviews({ planId, objectives, canRecord, onSaved }: {
   </div>;
 }
 
-function RecordReview({ planId, objectiveId, description, onSaved }: {
+function RecordReview({ planId, objectiveId, description, onSaved, initiallyOpen }: {
   planId: string;
   objectiveId: string;
   description: string;
+  initiallyOpen?: boolean;
   onSaved: (moveFocus: boolean) => void;
 }) {
   const saving = useRef(false);
@@ -126,7 +131,7 @@ function RecordReview({ planId, objectiveId, description, onSaved }: {
     }
   }
   if (saved) return null;
-  return <details className="workspace-disclosure"><summary>Record objective review</summary>
+  return <details className="workspace-disclosure" open={initiallyOpen||undefined}><summary>Record objective review</summary>
     <div className="workspace-disclosure-content">
       <p>{description}</p>
       <form onSubmit={save}>

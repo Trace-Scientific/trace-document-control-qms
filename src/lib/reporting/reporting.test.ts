@@ -8,7 +8,8 @@ const context=(permissions:string[]):AuthorizationContext=>({organizationId,user
 
 describe("governed reporting boundary",()=>{
   it("exposes only explicitly approved report sources",()=>{
-    expect(reportSourceKeys).toEqual(["QUALITY_EVENT_SUMMARY","EQUIPMENT_SUMMARY"]);
+    expect(reportSourceKeys).toHaveLength(17);
+    expect(reportSourceKeys).toContain("RISK_DISPOSITION_SUMMARY");
     expect(reportSourceKeys).not.toContain("SQL" as never);
   });
 

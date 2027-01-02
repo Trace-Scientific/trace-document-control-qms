@@ -1,6 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import type { AuditAssignmentEntry,AuditAssignmentOwner } from "@/lib/audits/audit-work-assignment";
+import { RequirementAccountability } from "./requirement-accountability";
+import { QualitySourceFollowUpControl } from "./quality-source-follow-up";
+import { linkedFollowUpAllowsCompletion } from "@/lib/quality/source-follow-up";
 import { EvidenceDownloadButton } from "@/components/evidence-download-button";
 import { RequirementSourceRecords } from "@/components/requirement-source-records";
 import { GovernedEvidenceFilePicker } from "@/components/governed-evidence-file-picker";
@@ -32,12 +36,12 @@ type Permissions = {
   auditRead: boolean; auditManage: boolean; programRead: boolean; programManage: boolean;
   evidenceRead: boolean; evidenceManage: boolean; reportExport: boolean;
 };
-type Worklist = { programs: AccreditationProgram[]; audits: AuditSummary[]; permissions: Permissions };
+type Worklist = { programs: AccreditationProgram[]; audits: AuditSummary[]; permissions: Permissions; assignmentOwners:AuditAssignmentOwner[] };
 type AuditView = "active" | "closed" | "all";
 type CoverageFilter = "all" | "no-current-evidence" | "not-assessed";
 type FindingJump = { requirementId: string; findingId: string };
 type Save = (event: FormEvent<HTMLFormElement>, operation: string, notice: string, options?: {
-  fields?: Record<string, string>; endpoint?: string;
+  fields?: Record<string, string|number>; endpoint?: string;
 }) => Promise<boolean>;
 
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
@@ -73,20 +77,20 @@ function Field({ name, maxLength, children, multiline }: {
     : <input name={name} maxLength={maxLength} required />}</label>;
 }
 
-export function AccreditationWorkspace({ initialAuditId }: { initialAuditId?: string } = {}) {
+export function AccreditationWorkspace({ initialAuditId,initialProgramId,initialRequirementId,initialFindingId }: { initialAuditId?: string;initialProgramId?:string;initialRequirementId?:string;initialFindingId?:string } = {}) {
   const [revision, setRevision] = useState(0);
-  const [section, setSection] = useState<"audits" | "programs">("audits");
-  const [programId, setProgramId] = useState("");
+  const [section, setSection] = useState<"audits" | "programs">(initialProgramId?"programs":"audits");
+  const [programId, setProgramId] = useState(initialProgramId??"");
   const [auditId, setAuditId] = useState(initialAuditId ?? "");
   const [auditView, setAuditView] = useState<AuditView>("active");
   const [auditQuery, setAuditQuery] = useState("");
-  const [requirementId, setRequirementId] = useState("");
+  const [requirementId, setRequirementId] = useState(initialProgramId?initialRequirementId??"":"");
   const [findingJump, setFindingJump] = useState<FindingJump | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const saving = useRef(false);
-  const returnToFinding = useRef<string | null>(null);
+  const [focusedAuditFinding,setFocusedAuditFinding]=useState(initialFindingId??"");
   const work = useRecords<Worklist>(auditEndpoint, revision);
   const selectedProgram = work.data?.programs.find(program => program.id === programId);
   const selectedAudit = work.data?.audits.find(audit => audit.id === auditId);
@@ -96,22 +100,24 @@ export function AccreditationWorkspace({ initialAuditId }: { initialAuditId?: st
     event.preventDefault();
     if (saving.current || locked) return false;
     const form = event.currentTarget;
-    const { scheduledStartAt, effectiveAt, expiresAt, ...values } = Object.fromEntries(new FormData(form));
+    const { scheduledStartAt, effectiveAt, expiresAt, initialOwner, initialDueOn, ...values } = Object.fromEntries(new FormData(form));
     const localInstant = (value: FormDataEntryValue | undefined) => typeof value === "string" && value
       ? new Date(value).toISOString() : undefined;
     const fields = Object.fromEntries(Object.entries(values).filter(([, value]) => value !== ""));
+    if(Boolean(initialOwner)!==Boolean(initialDueOn)){setNotice("");setError("Select both an owner and due date, or leave both empty.");return false;}
+    const assignment=initialOwner&&initialDueOn?{ownerUserId:initialOwner,dueOn:initialDueOn}:undefined;
     saving.current = true;
     setBusy(true);
     setError(""); setNotice("");
     try {
       const result = await request<{ id?: string }>(options.endpoint ?? auditEndpoint, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...fields, ...options.fields, operation, scheduledStartAt: localInstant(scheduledStartAt),
+        body: JSON.stringify({ ...fields, ...options.fields, operation, assignment, scheduledStartAt: localInstant(scheduledStartAt),
           effectiveAt: localInstant(effectiveAt), expiresAt: localInstant(expiresAt) }),
       });
       form.reset();
       if (result.id && operation === "create-program") { setProgramId(result.id); setRequirementId(""); setFindingJump(null); }
-      if (result.id && operation === "create-audit") { setAuditId(result.id); setFindingJump(null); }
+      if (result.id && operation === "create-audit") { setAuditId(result.id); setFindingJump(null);setFocusedAuditFinding(""); }
       if (result.id && operation === "add-requirement") setRequirementId(result.id);
       setNotice(message);
       setRevision(value => value + 1);
@@ -129,14 +135,6 @@ export function AccreditationWorkspace({ initialAuditId }: { initialAuditId?: st
   const showAudits = Boolean(permissions?.auditRead);
   const showPrograms = Boolean(permissions?.programRead || permissions?.evidenceRead);
   const activeSection = !showAudits ? "programs" : !showPrograms ? "audits" : section;
-  useEffect(() => {
-    if (activeSection !== "audits" || !returnToFinding.current) return;
-    const finding = document.getElementById(`audit-finding-${returnToFinding.current}`);
-    const history = finding?.closest("details");
-    if (history) history.open = true;
-    finding?.focus();
-    returnToFinding.current = null;
-  }, [activeSection]);
   const audits = work.data?.audits ?? [];
   const auditTerms = auditQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const matchingAudits = audits.filter(audit => {
@@ -177,7 +175,7 @@ export function AccreditationWorkspace({ initialAuditId }: { initialAuditId?: st
         {selectedProgram && <ProgramRecord key={selectedProgram.id} program={selectedProgram} requirementId={requirementId}
           onSelect={id => { setRequirementId(id); setFindingJump(null); }} revision={revision}
           findingJump={findingJump} onReturnToFinding={findingId => {
-            returnToFinding.current = findingId;
+            setFocusedAuditFinding(findingId);
             setSection("audits");
           }} permissions={permissions} locked={locked} save={save} />}
         {permissions.programRead && permissions.programManage && <details className="workspace-disclosure"><summary>Create an accreditation program</summary>
@@ -212,7 +210,7 @@ export function AccreditationWorkspace({ initialAuditId }: { initialAuditId?: st
             : "No audits match these filters."}</p>
           {(pinnedAudit || matchingAudits.length > 0) && <label>Audit
             <select value={selectedAudit?.id ?? ""} disabled={locked} onChange={event => {
-              setAuditId(event.target.value); setFindingJump(null);
+              setAuditId(event.target.value); setFindingJump(null);setFocusedAuditFinding("");
             }}>
               <option value="">Select an audit</option>
               {pinnedAudit && <option value={pinnedAudit.id}>
@@ -225,8 +223,8 @@ export function AccreditationWorkspace({ initialAuditId }: { initialAuditId?: st
           </label>}
         </> : <p>No audits have been scheduled.</p>}
         {!work.loading && auditId && !selectedAudit && <p role="status">The selected audit is unavailable.</p>}
-        {selectedAudit && <AuditDetails key={selectedAudit.id} auditId={selectedAudit.id} revision={revision}
-          locked={locked} canManage={permissions.auditManage}
+        {selectedAudit && <AuditDetails key={selectedAudit.id+":"+focusedAuditFinding} auditId={selectedAudit.id} initialFindingId={focusedAuditFinding||undefined} revision={revision} onFollowUpChanged={()=>setRevision(v=>v+1)}
+          locked={locked} canManage={permissions.auditManage} assignmentOwners={work.data.assignmentOwners??[]}
           openRequirement={permissions.programRead ? (targetProgramId, jump) => {
             setProgramId(targetProgramId);
             setRequirementId(jump.requirementId);
@@ -247,6 +245,7 @@ export function AccreditationWorkspace({ initialAuditId }: { initialAuditId?: st
                 </select>
               </label>}
               <label>Scheduled start (local)<input name="scheduledStartAt" type="datetime-local" /></label>
+              <InitialAssignmentFields owners={work.data.assignmentOwners??[]}/>
               <button>Create audit</button>
             </fieldset>
           </form>
@@ -359,6 +358,7 @@ function ProgramRecord({ program, requirementId, onSelect, revision, findingJump
         onClick={() => onReturnToFinding(findingJump.findingId)}>Back to audit finding</button>}
       <button type="button" onClick={() => searchInput.current?.focus()}>Back to requirement search</button>
       {"requirementText" in selected && <p>{selected.requirementText}</p>}
+      {permissions.programRead && permissions.evidenceRead && <RequirementAccountability key={selected.id} requirementId={selected.id} refreshVersion={revision} locked={selectionLocked}/>}
       {permissions.evidenceRead && <EvidenceRecord key={selected.id} requirementId={selected.id} revision={revision}
         canManage={permissions.evidenceManage} locked={selectionLocked} save={save} />}
     </section>}
@@ -498,21 +498,23 @@ function MappedEvidence({ requirementId, evidence }: {
   </>;
 }
 
-function AuditDetails({ auditId, revision, locked, canManage, openRequirement, save }: {
-  auditId: string; revision: number; locked: boolean; canManage: boolean; save: Save;
+function AuditDetails({ auditId, revision, locked, canManage, openRequirement, save,onFollowUpChanged,initialFindingId,assignmentOwners }: {
+  assignmentOwners:AuditAssignmentOwner[]; auditId: string; initialFindingId?:string; revision: number; locked: boolean; canManage: boolean; save: Save; onFollowUpChanged:()=>void;
   openRequirement?: (programId: string, jump: FindingJump) => void;
 }) {
-  const [view, setView] = useState<"overview" | "findings">("overview");
+  const [view, setView] = useState<"overview" | "findings">(initialFindingId?"findings":"overview");
+  const [targetFindingId,setTargetFindingId]=useState(initialFindingId??"");
   const [findingQuery, setFindingQuery] = useState("");
   const [severityFilter, setSeverityFilter] = useState<typeof findingSeverities[number] | "all">("all");
   const findingHeading = useRef<HTMLHeadingElement>(null);
-  const focusFindings = useRef(false);
+  const focusFindings = useRef(Boolean(initialFindingId));
   const record = useRecords<AuditRecord>(auditEndpoint + "?auditId=" + encodeURIComponent(auditId), revision);
   useEffect(() => {
-    if (view !== "findings" || !focusFindings.current) return;
+    if (view !== "findings" || !focusFindings.current || !record.data) return;
     focusFindings.current = false;
-    findingHeading.current?.focus();
-  }, [view]);
+    const target=targetFindingId?document.getElementById("audit-finding-"+targetFindingId):null;
+    (target??findingHeading.current)?.focus();
+  }, [view,record.data,targetFindingId]);
 
   const audit = record.data;
   if (!audit) return <LoadState loading={record.loading} error={record.error} />;
@@ -523,7 +525,7 @@ function AuditDetails({ auditId, revision, locked, canManage, openRequirement, s
   const findingTerms = findingQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const findings = activeFindings.map(finding => {
     const text = `${finding.findingNumber} ${finding.description} ${finding.requirementCode ?? ""}`.toLowerCase();
-    return { finding, visible: (severityFilter === "all" || severityFilter === finding.severity) &&
+    return { finding, visible: (!targetFindingId||finding.id===targetFindingId) && (severityFilter === "all" || severityFilter === finding.severity) &&
       findingTerms.every(term => text.includes(term)) };
   });
   const visibleCount = findings.filter(item => item.visible).length;
@@ -544,6 +546,8 @@ function AuditDetails({ auditId, revision, locked, canManage, openRequirement, s
     </nav>
     <div id={`audit-overview-${auditId}`} hidden={view !== "overview"}>
       <p>{audit.scope}</p>
+      <AssignmentControl history={audit.assignmentHistory??[]} auditId={auditId} owners={assignmentOwners}
+        editable={canManage&&["PLANNED","IN_PROGRESS"].includes(audit.status)} locked={disabled} save={save}/>
       {canManage && audit.status === "IN_PROGRESS" && hasOpen && <p>Close all findings before completing the audit.</p>}
       {hasOpen && <button type="button" onClick={() => {
         focusFindings.current = true;
@@ -570,10 +574,11 @@ function AuditDetails({ auditId, revision, locked, canManage, openRequirement, s
               </option>)}
             </select></label>}
             <Field name="description" maxLength={10000} multiline>Finding description</Field>
-            <button>Record finding</button>
+            <InitialAssignmentFields owners={assignmentOwners}/><button>Record finding</button>
           </fieldset>
         </form>
       </details>}
+      {targetFindingId&&<p role="status">{audit.findings.some(f=>f.id===targetFindingId)?"Showing the selected audit finding.":"The selected audit finding is unavailable."} <button type="button" onClick={()=>setTargetFindingId("")}>Show all findings</button></p>}
       {hasOpen ? <>
         <div className="audit-record-filters">
           <label>Find open findings
@@ -590,28 +595,66 @@ function AuditDetails({ auditId, revision, locked, canManage, openRequirement, s
         <p role="status">{visibleCount ? `Showing ${visibleCount} of ${activeFindings.length} open findings`
           : "No open findings match these filters."}</p>
         <ul>{findings.map(({ finding, visible }) => (
-          <AuditFinding key={finding.id} finding={finding} hidden={!visible} canManage={canManage}
-            locked={disabled} viewRequirement={viewRequirement} save={save} />
+          <AuditFinding key={finding.id} finding={finding} auditId={auditId} assignmentOwners={assignmentOwners} assignmentEditable={audit.status==="IN_PROGRESS"&&canManage} hidden={!visible} canManage={canManage}
+            locked={disabled} viewRequirement={viewRequirement} save={save} canLinkFollowUp={Boolean(audit.canLinkQualityFollowUp)&&audit.status==="IN_PROGRESS"} onFollowUpChanged={onFollowUpChanged} />
         ))}</ul>
       </> : <p>{closedFindings.length > 0 ? "No open findings." : "No findings have been recorded."}</p>}
-      {closedFindings.length > 0 && <details className="workspace-disclosure">
+      {targetFindingId&&closedFindings.some(f=>f.id===targetFindingId)&&<ul>{closedFindings.filter(f=>f.id===targetFindingId).map(finding=><AuditFinding key={finding.id} finding={finding} auditId={auditId} assignmentOwners={assignmentOwners} assignmentEditable={false} canManage={canManage} locked={disabled} viewRequirement={viewRequirement} save={save} canLinkFollowUp={false} onFollowUpChanged={onFollowUpChanged}/>)}</ul>}
+      {!targetFindingId&&closedFindings.length > 0 && <details className="workspace-disclosure">
         <summary>Closed findings ({closedFindings.length})</summary>
         <div className="workspace-disclosure-content"><ul>{closedFindings.map(finding => (
-          <AuditFinding key={finding.id} finding={finding} canManage={canManage} locked={disabled}
-            viewRequirement={viewRequirement} save={save} />
+          <AuditFinding key={finding.id} finding={finding} auditId={auditId} assignmentOwners={assignmentOwners} assignmentEditable={false} canManage={canManage} locked={disabled}
+            viewRequirement={viewRequirement} save={save} canLinkFollowUp={false} onFollowUpChanged={onFollowUpChanged} />
         ))}</ul></div>
       </details>}
     </div>
   </section>;
 }
 
+function InitialAssignmentFields({owners}:{owners:AuditAssignmentOwner[]}){
+  if(!owners.length)return null;
+  return <>
+    <label>Owner (optional, requires audit access)<select name="initialOwner"><option value="">Unassigned</option>
+      {owners.map(u=><option key={u.id} value={u.id}>{u.firstName} {u.lastName}</option>)}</select></label>
+    <label>Due date (UTC calendar)<input name="initialDueOn" type="date"/></label>
+  </>;
+}
+
+function AssignmentControl({history,auditId,findingId,owners,editable,locked,save}:{
+  history:AuditAssignmentEntry[];auditId:string;findingId?:string;owners:AuditAssignmentOwner[];editable:boolean;locked:boolean;save:Save;
+}){
+  const current=history[0];
+  return <div>
+    <p>{current?<><strong>Owner:</strong> {current.ownerName}{!current.ownerActive&&" (inactive)"} · <strong>Due:</strong> {current.dueOn}</>: "Unassigned · no due date"}</p>
+    {editable&&owners.length>0&&<details className="workspace-disclosure">
+      <summary>{current?"Revise assignment":"Assign owner and due date"}</summary>
+      <form key={current?.version??0} onSubmit={event=>save(event,"revise-assignment","Assignment saved.",{
+        fields:{auditId,...(findingId?{findingId}:{}),expectedVersion:current?.version??0},
+      })}>
+        <fieldset disabled={locked}><legend>Assignment</legend>
+          <label>Owner (requires audit access)<select required name="ownerUserId" defaultValue={current?.ownerActive?current.ownerUserId:""}>
+            <option value="">Select an active owner</option>{owners.map(u=><option key={u.id} value={u.id}>{u.firstName} {u.lastName}</option>)}
+          </select></label>
+          <label>Due date (UTC calendar)<input required name="dueOn" type="date" defaultValue={current?.dueOn}/></label>
+          <Field name="reason" maxLength={1000} multiline>Reason</Field>
+          <button>Save assignment</button>
+        </fieldset>
+      </form>
+    </details>}
+    {history.length>0&&<details className="workspace-disclosure"><summary>Assignment history ({history.length})</summary>
+      <ol>{history.map(entry=><li key={entry.version}>Revision {entry.version} · {entry.ownerName} · due {entry.dueOn} —
+        Recorded by {entry.actorName} on {time(entry.recordedAt)} · {entry.reason}</li>)}</ol>
+    </details>}
+  </div>;
+}
+
 const findingTransitionLabels = { OPEN: "Return to open", UNDER_REVIEW: "Begin finding review", CLOSED: "Close finding" };
 
-function AuditFinding({ finding, hidden, canManage, locked, viewRequirement, save }: {
-  finding: AuditRecord["findings"][number]; hidden?: boolean; canManage: boolean; locked: boolean; save: Save;
+function AuditFinding({ finding, auditId, assignmentOwners, assignmentEditable, hidden, canManage, locked, viewRequirement, save,canLinkFollowUp,onFollowUpChanged }: {
+  auditId:string; assignmentOwners:AuditAssignmentOwner[]; assignmentEditable:boolean; finding: AuditRecord["findings"][number]; hidden?: boolean; canManage: boolean; locked: boolean; save: Save; canLinkFollowUp:boolean;onFollowUpChanged:()=>void;
   viewRequirement?: (jump: FindingJump) => void;
 }) {
-  const transitions = allowedFindingTransitions(finding.status);
+  const transitions = allowedFindingTransitions(finding.status).filter(status=>status!=="CLOSED"||linkedFollowUpAllowsCompletion(finding.qualityFollowUp));
   const requirementId = finding.requirementId;
   return <li id={`audit-finding-${finding.id}`} tabIndex={-1} hidden={hidden}>
     <strong>{finding.findingNumber} · {severities[finding.severity]} · {statuses[finding.status]}</strong>
@@ -620,6 +663,9 @@ function AuditFinding({ finding, hidden, canManage, locked, viewRequirement, sav
         onClick={() => viewRequirement({ requirementId, findingId: finding.id })}>Open requirement {finding.requirementCode}</button>
       : <>Requirement {finding.requirementCode}</>}</p>}
     <p>{finding.description}</p>
+    <AssignmentControl history={finding.assignmentHistory??[]} auditId={auditId} findingId={finding.id} owners={assignmentOwners}
+      editable={assignmentEditable&&finding.status!=="CLOSED"} locked={locked} save={save}/>
+    <QualitySourceFollowUpControl source="AUDIT_FINDING" sourceId={finding.id} followUp={finding.qualityFollowUp} canLink={canLinkFollowUp&&finding.status!=="CLOSED"} locked={locked} onChanged={onFollowUpChanged}/>
     {canManage && transitions.length > 0 && <details className="workspace-disclosure">
       <summary>Update finding status</summary>
       <div className="workspace-disclosure-content">

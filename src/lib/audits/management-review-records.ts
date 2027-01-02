@@ -2,6 +2,8 @@ import { Prisma } from "@prisma/client";
 import { db } from "../db";
 import { evaluateAuthorization, requireAuthorization, type AuthorizationContext } from "../security/authorization";
 import { readableReviewSnapshotSources } from "./management-review-snapshots";
+import { canLinkQualityFollowUp,canReadQualityFollowUp } from "../quality/source-follow-up";
+import { qualitySourceFollowUpJson } from "../quality/source-follow-up-store";
 import { reviewEvidenceAccess } from "./management-review-evidence";
 import type { AssignedReviewAction, ReviewDetail, ReviewSummary } from "./management-review-workspace";
 
@@ -45,13 +47,15 @@ export async function getManagementReview(context: AuthorizationContext, reviewI
   const canReadQa = evaluateAuthorization(context, { organizationId, permission: "qa.read" }).allowed;
   const canReadQualityEvents = evaluateAuthorization(context, { organizationId, permission: "quality_event.read" }).allowed;
 
+  const canReadFollowUp=canReadQualityFollowUp(context,"MANAGEMENT_REVIEW_ACTION");
+  const canLinkFollowUp=canLinkQualityFollowUp(context,"MANAGEMENT_REVIEW_ACTION");
   const readableSources = readableReviewSnapshotSources(context);
   const canReadSnapshot = readableSources.length
     ? Prisma.sql`source.metadata #>> '{sourceSnapshot,source}' IN (${Prisma.join(readableSources)})`
     : Prisma.sql`FALSE`;
 
   const [review] = await db.$queryRaw<ReviewDetail[]>(Prisma.sql`
-    SELECT r.id, r."reviewNumber", r.title, r.status, r."scheduledAt", r."startedAt", r."completedAt",
+    SELECT r.id, r."reviewNumber", r.title, r.status, r."scheduledAt", r."startedAt", r."completedAt", ${canLinkFollowUp} AS "canLinkQualityFollowUp",
       EXISTS (SELECT 1 FROM "ManagementReviewInput" i
         WHERE i."organizationId" = r."organizationId" AND i."managementReviewId" = r.id) AS "hasInputs",
       COALESCE((
@@ -89,6 +93,19 @@ export async function getManagementReview(context: AuthorizationContext, reviewI
       COALESCE((
         SELECT json_agg(json_build_object('id', a.id, 'description', a.description, 'status', a.status,
           'ownerName', concat_ws(' ', u."firstName", u."lastName"), 'dueAt', a."dueAt",
+          'qualityFollowUp', ${qualitySourceFollowUpJson("MANAGEMENT_REVIEW_ACTION",Prisma.sql`a`,canReadFollowUp)},
+          'ownerUserId', a."ownerUserId", 'assignmentVersion', a."assignmentVersion",
+          'assignmentHistory', COALESCE((
+            SELECT json_agg(json_build_object('id', h.id, 'version', h.version,
+              'previousOwnerName', concat_ws(' ', p."firstName", p."lastName"),
+              'nextOwnerName', concat_ws(' ', n."firstName", n."lastName"),
+              'previousDueAt', h."previousDueAt", 'nextDueAt', h."nextDueAt",
+              'reason', h.reason, 'createdAt', h."createdAt") ORDER BY h.version DESC)
+            FROM "ManagementReviewActionAssignmentChange" h
+            JOIN "User" p ON p."organizationId"=h."organizationId" AND p.id=h."previousOwnerUserId"
+            JOIN "User" n ON n."organizationId"=h."organizationId" AND n.id=h."nextOwnerUserId"
+            WHERE h."organizationId"=a."organizationId" AND h."managementReviewActionId"=a.id
+          ), '[]'::json),
           'overdue', COALESCE(a."dueAt" < CURRENT_TIMESTAMP AND a.status IN ('OPEN', 'IN_PROGRESS'), false),
           'history', COALESCE((
             SELECT json_agg(json_build_object('id', h.id, 'toStatus', h."toStatus", 'reason', h.reason,

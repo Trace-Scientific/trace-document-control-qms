@@ -1,7 +1,33 @@
+import { Prisma } from "@prisma/client";
 import { db } from "../db";
-import type { ApprovalAssignmentStore } from "./approval-assignment";
+import type { ApprovalAssignmentOption, ApprovalAssignmentStore } from "./approval-assignment";
+
+// Authorization for final signatures is organization-wide. Use the persisted
+// scope columns (not represented in the generated legacy Prisma UserRole model).
+async function eligibleApprovers(organizationId: string, client: Prisma.TransactionClient = db, userId?: string) {
+  return client.$queryRaw<ApprovalAssignmentOption[]>`
+    SELECT u."id", COALESCE(NULLIF(TRIM(CONCAT(u."firstName", ' ', u."lastName")), ''), u."email") AS name
+    FROM "User" u
+    WHERE u."organizationId" = ${organizationId}::uuid AND u."status" = 'ACTIVE'
+      ${userId ? Prisma.sql`AND u."id" = ${userId}::uuid` : Prisma.empty}
+      AND EXISTS (
+        SELECT 1 FROM "UserRole" ur JOIN "RolePermission" rp ON rp."roleId" = ur."roleId"
+        JOIN "Permission" p ON p."id" = rp."permissionId"
+        WHERE ur."organizationId" = u."organizationId" AND ur."userId" = u."id"
+          AND ur."scopeType" = 'ORGANIZATION' AND ur."scopeId" IS NULL
+          AND p."key" = 'document.approve'
+      )
+    ORDER BY u."lastName", u."firstName", u."id"
+  `;
+}
+
+class AssignmentRevisionConflict extends Error {}
 
 export class PrismaApprovalAssignmentStore implements ApprovalAssignmentStore {
+  listApprovers(organizationId: string) {
+    return eligibleApprovers(organizationId);
+  }
+
   async list(organizationId: string) {
     const [tasks, approvers] = await Promise.all([
       db.workflowTask.findMany({
@@ -15,30 +41,14 @@ export class PrismaApprovalAssignmentStore implements ApprovalAssignmentStore {
             entityType: "DocumentVersion",
           },
         },
-        orderBy: { createdAt: "asc" },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
         select: {
           id: true,
           assigneeUserId: true,
-          workflow: { select: { entityId: true } },
+          workflow: { select: { entityId: true, lockVersion: true } },
         },
       }),
-      db.user.findMany({
-        where: {
-          organizationId,
-          status: "ACTIVE",
-          roles: {
-            some: {
-              role: {
-                permissions: {
-                  some: { permission: { key: "document.approve" } },
-                },
-              },
-            },
-          },
-        },
-        orderBy: [{ lastName: "asc" }, { firstName: "asc" }],
-        select: { id: true, firstName: true, lastName: true, email: true },
-      }),
+      this.listApprovers(organizationId),
     ]);
     const versionIds = tasks.map((task) => task.workflow.entityId);
     const versions = versionIds.length
@@ -47,6 +57,7 @@ export class PrismaApprovalAssignmentStore implements ApprovalAssignmentStore {
           select: {
             id: true,
             revisionLabel: true,
+            authoredByUserId: true,
             document: { select: { documentNumber: true, title: true } },
           },
         })
@@ -63,13 +74,12 @@ export class PrismaApprovalAssignmentStore implements ApprovalAssignmentStore {
               title: version.document.title,
               revisionLabel: version.revisionLabel,
               assigneeUserId: task.assigneeUserId,
+              authoredByUserId: version.authoredByUserId,
+              assignmentRevision: task.workflow.lockVersion,
             }]
           : [];
       }),
-      approvers: approvers.map((user) => ({
-        id: user.id,
-        name: `${user.firstName} ${user.lastName}`.trim() || user.email,
-      })),
+      approvers,
     };
   }
 
@@ -90,10 +100,13 @@ export class PrismaApprovalAssignmentStore implements ApprovalAssignmentStore {
         select: {
           id: true,
           assigneeUserId: true,
-          workflow: { select: { entityId: true } },
+          workflowInstanceId: true,
+          workflow: { select: { entityId: true, lockVersion: true } },
         },
       });
-      if (!task) return false;
+      if (!task || task.assigneeUserId !== input.expectedAssigneeUserId ||
+          task.workflow.lockVersion !== input.expectedAssignmentRevision ||
+          task.assigneeUserId === input.approverUserId) return false;
 
       const version = await transaction.documentVersion.findFirst({
         where: {
@@ -105,24 +118,7 @@ export class PrismaApprovalAssignmentStore implements ApprovalAssignmentStore {
       });
       if (!version || version.authoredByUserId === input.approverUserId) return false;
 
-      const eligible = await transaction.user.findFirst({
-        where: {
-          id: input.approverUserId,
-          organizationId: input.organizationId,
-          status: "ACTIVE",
-          roles: {
-            some: {
-              role: {
-                permissions: {
-                  some: { permission: { key: "document.approve" } },
-                },
-              },
-            },
-          },
-        },
-        select: { id: true },
-      });
-      if (!eligible) return false;
+      if (!(await eligibleApprovers(input.organizationId, transaction, input.approverUserId)).length) return false;
 
       const changed = await transaction.workflowTask.updateMany({
         where: {
@@ -130,6 +126,7 @@ export class PrismaApprovalAssignmentStore implements ApprovalAssignmentStore {
           organizationId: input.organizationId,
           status: { in: ["PENDING", "IN_PROGRESS"] },
           assigneeUserId: task.assigneeUserId,
+          stepKey: "APPROVAL",
         },
         data: {
           assigneeUserId: input.approverUserId,
@@ -138,11 +135,25 @@ export class PrismaApprovalAssignmentStore implements ApprovalAssignmentStore {
       });
       if (changed.count !== 1) return false;
 
+      // CAS the workflow revision after claiming the task, in the same lock order
+      // as final signature completion. Roll back the task if the revision changed,
+      // including an A → B → A reassignment since the manager loaded the queue.
+      const revised = await transaction.workflowInstance.updateMany({
+        where: {
+          id: task.workflowInstanceId, organizationId: input.organizationId,
+          status: "ACTIVE", state: "APPROVAL", entityType: "DocumentVersion",
+          lockVersion: input.expectedAssignmentRevision,
+        },
+        data: { lockVersion: { increment: 1 } },
+      });
+      if (revised.count !== 1) throw new AssignmentRevisionConflict();
+      const newRevision = input.expectedAssignmentRevision + 1;
+
       await transaction.notificationOutbox.create({
         data: {
           organizationId: input.organizationId,
           recipientUserId: input.approverUserId,
-          eventKey: `document-approval-assigned:${task.id}:${input.approverUserId}`,
+          eventKey: `document-approval-assigned:${task.id}:revision:${newRevision}`,
           templateKey: "DOCUMENT_APPROVAL_ASSIGNED",
           payload: {
             taskId: task.id,
@@ -163,10 +174,15 @@ export class PrismaApprovalAssignmentStore implements ApprovalAssignmentStore {
             documentVersionId: task.workflow.entityId,
             previousAssigneeUserId: task.assigneeUserId,
             approverUserId: input.approverUserId,
+            previousAssignmentRevision: input.expectedAssignmentRevision,
+            assignmentRevision: newRevision,
           },
         },
       });
       return true;
+    }).catch(error => {
+      if (error instanceof AssignmentRevisionConflict) return false;
+      throw error;
     });
   }
 }

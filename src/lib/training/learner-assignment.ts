@@ -50,3 +50,11 @@ export function matchesLearnerAssignmentFilter(
     case "ALL": return true;
   }
 }
+
+/** The next learner-actionable assignment, never managerial verification or offline work. */
+export function nextLearnerAssignment(assignments: readonly LearnerAssignment[]) {
+  return prioritizeLearnerAssignments(assignments).find(assignment => {
+    const { action } = learnerAssignmentState(assignment);
+    return action === "Start course" || action === "Open practice";
+  }) ?? null;
+}

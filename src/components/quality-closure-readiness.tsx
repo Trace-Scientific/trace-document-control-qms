@@ -1,10 +1,11 @@
 "use client";
 
-import { type ReactNode, useEffect, useState } from "react";
+import type { ReactNode } from "react";
+import { closurePrerequisitesMet } from "@/lib/quality/event-workspace";
 import type { QualityClosureReadiness as Readiness } from "@/lib/quality/closure";
 
-export function QualityClosureReadiness({ eventId, canManage, busy, onOpenLifecycle, onOpenInvestigation, onOpenCapa, children }: {
-  eventId: string;
+export function QualityClosureReadiness({ readiness, canManage, busy, onOpenLifecycle, onOpenInvestigation, onOpenCapa, children }: {
+  readiness: Readiness;
   canManage: boolean;
   busy: boolean;
   onOpenLifecycle: () => void;
@@ -12,39 +13,9 @@ export function QualityClosureReadiness({ eventId, canManage, busy, onOpenLifecy
   onOpenCapa: (actionId: string | null) => void;
   children: ReactNode;
 }) {
-  const [readiness, setReadiness] = useState<Readiness | null>(null);
-  const [error, setError] = useState("");
-  const [revision, setRevision] = useState(0);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    fetch(`/api/quality/events/${eventId}/closure/readiness`, {
-      credentials: "same-origin",
-      cache: "no-store",
-      signal: controller.signal,
-    }).then(async response => {
-      if (!response.ok) throw new Error("Unable to load closure prerequisites");
-      const body: { data: Readiness } = await response.json();
-      if (!controller.signal.aborted) setReadiness(body.data);
-    }).catch(() => {
-      if (!controller.signal.aborted) setError("Unable to load closure prerequisites.");
-    });
-    return () => controller.abort();
-  }, [eventId, revision]);
-
-  function refresh() {
-    setReadiness(null);
-    setError("");
-    setRevision(current => current + 1);
-  }
-
-  const ready = readiness?.status === "VERIFICATION" && readiness.hasInvestigation &&
-    readiness.totalActions > 0 && readiness.openActions === 0 && readiness.completedWithoutPass === 0;
-
+  const ready = closurePrerequisitesMet(readiness);
   return <>
-    {error && <p role="alert">{error}</p>}
-    {!readiness && !error && <p role="status">Checking closure prerequisites…</p>}
-    {readiness && <>
+    <>
       <ul className="quality-closure-prerequisites">
         <li>
           <span>{readiness.status === "VERIFICATION" ? "Event in verification" : `Event must reach verification. Current status: ${readiness.status.replaceAll("_", " ").toLowerCase()}.`}</span>
@@ -70,8 +41,7 @@ export function QualityClosureReadiness({ eventId, canManage, busy, onOpenLifecy
         </li>}
       </ul>
       {ready && <p role="status">{canManage ? "Prerequisites met. Review the signature statement to close the event." : "Closure prerequisites met."}</p>}
-    </>}
-    <div><button type="button" className="secondary-button" onClick={refresh} disabled={busy || (!readiness && !error)}>Refresh prerequisites</button></div>
+    </>
     {ready && canManage && children}
   </>;
 }

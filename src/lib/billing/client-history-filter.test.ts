@@ -1,5 +1,6 @@
 import {describe,it,expect} from "vitest";
 import {historyExportInput,historyInput} from "./client-history";
+import {canonicalHistoryScope,historyExportScope,parseHistoryScope} from "./client-history-scope";
 describe("customer history filters",()=>{
  it("accepts exact invoice number and overdue filter",()=>expect(historyInput.parse({number:"1005",status:"OVERDUE"})).toEqual({number:"1005",status:"OVERDUE",kind:"INVOICES",page:1}));
  it("shares history filters while rejecting pagination for an export", () => {
@@ -27,6 +28,12 @@ describe("customer history filters",()=>{
    expect(historyInput.parse({ ...filters, page: 2 })).toEqual({ ...filters, page: 2 });
    expect(historyExportInput.parse(filters)).toEqual(filters);
    expect(historyInput.safeParse({ ...filters, invoiceId: "invalid" }).success).toBe(false);
+ });
+ it.each(["INVOICES","PAYMENTS","CREDITS"])("preserves an exact contract scope for %s pages and both exports",kind=>{
+   const scope={kind,subscriptionId:"b11d8713-5f75-4d98-a510-01b0d0547974",currency:"USD"};
+   expect(historyInput.parse({...scope,page:2})).toEqual({...scope,page:2});
+   expect(historyExportInput.parse(scope)).toEqual(scope);
+   expect(historyInput.safeParse({...scope,subscriptionId:"invalid"}).success).toBe(false);
  });
  it("uses the same due-date range for history and CSV", () => {
    const filters = { kind: "INVOICES", status: "OUTSTANDING", dueStart: "2026-12-31", dueEnd: "2027-01-01" };
@@ -63,4 +70,12 @@ describe("customer history filters",()=>{
    { currency: "USD", agingBucket: "invalid" }, { kind: "CREDITS", currency: "USD", agingBucket: "CURRENT" },
  ])("rejects an invalid aging filter %o", input => expect(historyInput.safeParse(input).success).toBe(false));
  it.each([{status:"UNKNOWN"},{kind:"PAYMENTS",status:"PAID"},{number:"1 OR 1=1"},{customerAccountId:"other"}])("rejects invalid filters %o",input=>expect(historyInput.safeParse(input).success).toBe(false));
+ it("normalizes equivalent filter order and UUID casing and separates export formats",()=>{
+  const id="b11d8713-5f75-4d98-a510-01b0d0547974";
+  const a=parseHistoryScope("currency=USD&invoiceId="+id.toUpperCase()+"&kind=INVOICES"),b=parseHistoryScope("kind=INVOICES&invoiceId="+id+"&currency=USD");
+  expect(canonicalHistoryScope(a)).toBe(canonicalHistoryScope(b));
+  expect(historyExportScope(a,"details")).not.toBe(historyExportScope(b,"totals"));
+  expect(()=>parseHistoryScope("kind=INVOICES&kind=PAYMENTS")).toThrow();
+  for(const page of ["0","01","1e2","1.5","10001",""])expect(historyInput.safeParse({page}).success).toBe(false);
+ });
 });

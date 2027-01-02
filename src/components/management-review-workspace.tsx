@@ -1,6 +1,8 @@
 "use client";
 
 import Link from "next/link";
+import { QualitySourceFollowUpControl } from "./quality-source-follow-up";
+import { linkedFollowUpAllowsCompletion } from "@/lib/quality/source-follow-up";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { GovernedEvidenceFilePicker } from "@/components/governed-evidence-file-picker";
 import { requirementSourceUrl } from "@/lib/audits/requirement-source-types";
@@ -34,7 +36,7 @@ const reviewSections = [
   ["overview", "Overview"], ["inputs", "Inputs"], ["decisions", "Decisions"], ["actions", "Follow-up actions"],
 ] as const;
 type ReviewSection = typeof reviewSections[number][0];
-type Save = (event: FormEvent<HTMLFormElement>, operation: string, message: string, fields?: Record<string, string>) => Promise<boolean>;
+type Save = (event: FormEvent<HTMLFormElement>, operation: string, message: string, fields?: Record<string, string | number | null>) => Promise<boolean>;
 
 async function requestReview<T>(url: string, options?: RequestInit): Promise<T> {
   const response = await fetch(url, { ...options, cache: "no-store" });
@@ -134,7 +136,7 @@ export function ManagementReviewWorkspace({ initialReviewId, initialInputId, ini
       const result = await requestReview<{ id?: string; created?: boolean }>(endpoint, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ operation, ...body, ...fields, evidenceFileId: evidenceFileId || undefined,
-          scheduledAt: instant(scheduledAt), dueAt: instant(dueAt) }),
+          scheduledAt: instant(scheduledAt), dueAt: instant(dueAt) ?? (operation === "revise-action-assignment" ? null : undefined) }),
       });
       form.reset();
       if (operation === "create-review" && result.id) {
@@ -224,7 +226,7 @@ export function ManagementReviewWorkspace({ initialReviewId, initialInputId, ini
           setAssignedActionOpen("");
         }}>Back to my review follow-ups</button>}
         {showAssignedActions && !loading && reviewId && !selected && <p role="status">The selected review is unavailable.</p>}
-        {selected && <ReviewRecord key={selected.id} reviewId={selected.id} revision={loaded}
+        {selected && <ReviewRecord key={selected.id} reviewId={selected.id} revision={loaded} onFollowUpChanged={()=>setRevision(v=>v+1)}
           owners={worklist.owners} canManage={worklist.canManage} snapshotSources={worklist.snapshotSources} workspaceLocked={locked}
           followUpFilter={followUpFilter} onFollowUpFilterChange={setFollowUpFilter}
           section={section} onSectionChange={setSection} linkedInputId={linkedInputId} linkedActionId={linkedActionId}
@@ -248,12 +250,12 @@ export function ManagementReviewWorkspace({ initialReviewId, initialInputId, ini
 }
 
 function ReviewRecord({ reviewId, revision, owners, canManage, snapshotSources, workspaceLocked, followUpFilter, onFollowUpFilterChange,
-  section, onSectionChange, linkedInputId, linkedActionId, onInputOpened, onActionOpened, save }: {
+  section, onSectionChange, linkedInputId, linkedActionId, onInputOpened, onActionOpened, save,onFollowUpChanged }: {
   reviewId: string; revision: number; owners: Owner[]; canManage: boolean;
   snapshotSources: ReviewSnapshotSource[]; workspaceLocked: boolean;
   followUpFilter: FollowUpFilter; onFollowUpFilterChange: (filter: FollowUpFilter) => void;
   section: ReviewSection; onSectionChange: (section: ReviewSection) => void;
-  linkedInputId?: string; linkedActionId?: string; onInputOpened: () => void; onActionOpened: () => void; save: Save;
+  linkedInputId?: string; linkedActionId?: string; onInputOpened: () => void; onActionOpened: () => void; save: Save; onFollowUpChanged:()=>void;
 }) {
   const [review, setReview] = useState<ReviewDetail | null>(null);
   const [loadedRevision, setLoadedRevision] = useState(-1);
@@ -382,13 +384,13 @@ function ReviewRecord({ reviewId, revision, owners, canManage, snapshotSources, 
             ? `Showing ${visibleActionCount} of ${openActions.length} open actions`
             : "No open actions match these filters."}</p>
           <ul>{followUps.map(({ action, visible }) =>
-            <FollowUpAction key={action.id} action={action} hidden={!visible} canManage={canManage} locked={locked} save={save} />,
+            <FollowUpAction key={action.id} action={action} hidden={!visible} canManage={canManage} locked={locked} save={save} reviewId={review.id} owners={owners} canRevise={review.status === "IN_PROGRESS" || review.status === "COMPLETED"} canLinkFollowUp={Boolean(review.canLinkQualityFollowUp)&&(review.status==="IN_PROGRESS"||review.status==="COMPLETED")} onFollowUpChanged={onFollowUpChanged} />,
           )}</ul>
         </> : <p>No open follow-up actions.</p>}
         {closedActions.length > 0 && <details className="workspace-disclosure">
           <summary>Completed and cancelled actions ({closedActions.length})</summary>
           <div className="workspace-disclosure-content"><ul>{closedActions.map(action =>
-            <FollowUpAction key={action.id} action={action} canManage={canManage} locked={locked} save={save} />,
+            <FollowUpAction key={action.id} action={action} canManage={canManage} locked={locked} save={save} reviewId={review.id} owners={owners} canRevise={false} canLinkFollowUp={false} onFollowUpChanged={onFollowUpChanged} />,
           )}</ul></div>
         </details>}
       </section>
@@ -501,16 +503,20 @@ function RecordedReviewInputs({ review, linkedInputId, onInputOpened }: {
 
 const actionTransitionLabels = { IN_PROGRESS: "Start action", COMPLETED: "Complete action", CANCELLED: "Cancel action" };
 
-function FollowUpAction({ action, hidden, canManage, locked, save }: {
+function FollowUpAction({ action, hidden, canManage, locked, save, reviewId, owners, canRevise,canLinkFollowUp,onFollowUpChanged }: {
   action: ReviewDetail["actions"][number]; hidden?: boolean; canManage: boolean; locked: boolean; save: Save;
+  reviewId: string; owners: Owner[]; canRevise: boolean; canLinkFollowUp:boolean;onFollowUpChanged:()=>void;
 }) {
-  const transitions = availableReviewActionTransitions(action.status);
+  const transitions = availableReviewActionTransitions(action.status).filter(status=>status!=="COMPLETED"||linkedFollowUpAllowsCompletion(action.qualityFollowUp));
+  const currentDue = action.dueAt ? new Date(action.dueAt) : null;
+  const localDue = currentDue ? new Date(currentDue.getTime() - currentDue.getTimezoneOffset() * 60000).toISOString().slice(0, 23) : "";
   return <li id={`review-action-${action.id}`} tabIndex={-1} hidden={hidden}>
     <strong>{action.description}</strong>
     <p>{statusLabels[action.status]} · {action.ownerName}
       {action.dueAt && <> · Due <time dateTime={action.dueAt}>{displayTime(action.dueAt)}</time></>}
       {action.overdue && <> · <strong>Overdue</strong></>}
     </p>
+    <QualitySourceFollowUpControl source="MANAGEMENT_REVIEW_ACTION" sourceId={action.id} followUp={action.qualityFollowUp} canLink={canLinkFollowUp&&["OPEN","IN_PROGRESS"].includes(action.status)} locked={locked} onChanged={onFollowUpChanged}/>
     {canManage && transitions.length > 0 && <details className="workspace-disclosure">
       <summary>Update action</summary>
       <div className="workspace-disclosure-content">
@@ -525,6 +531,32 @@ function FollowUpAction({ action, hidden, canManage, locked, save }: {
           </fieldset>
         </form>
       </div>
+    </details>}
+    {canManage && canRevise && transitions.length > 0 && <details className="workspace-disclosure">
+      <summary>Change owner or due date</summary>
+      <div className="workspace-disclosure-content">
+        <form key={action.assignmentVersion} onSubmit={event => save(event, "revise-action-assignment", "Follow-up assignment updated.", {
+          managementReviewId: reviewId, managementReviewActionId: action.id, expectedAssignmentVersion: action.assignmentVersion,
+        })}>
+          <fieldset disabled={locked}>
+            <label>Owner<select name="ownerUserId" defaultValue={action.ownerUserId} required>
+              {!owners.some(owner => owner.id === action.ownerUserId) && <option value={action.ownerUserId} disabled>{action.ownerName} (inactive — choose replacement)</option>}
+              {owners.map(owner => <option key={owner.id} value={owner.id}>{owner.firstName} {owner.lastName}</option>)}
+            </select></label>
+            <label>Due date and time (local, optional)<input name="dueAt" type="datetime-local" step="0.001" defaultValue={localDue} /></label>
+            <Field name="reason" maxLength={1000} multiline>Reason for change</Field>
+            <button disabled={owners.length === 0}>Save assignment</button>
+          </fieldset>
+        </form>
+      </div>
+    </details>}
+    {action.assignmentHistory.length > 0 && <details className="workspace-disclosure"><summary>Assignment history ({action.assignmentHistory.length})</summary>
+      <ul>{action.assignmentHistory.map(change => <li key={change.id}>
+        <strong>Revision {change.version}</strong> · {displayTime(change.createdAt)}
+        <p>{change.previousOwnerName} → {change.nextOwnerName}</p>
+        <p>Due: {change.previousDueAt ? displayTime(change.previousDueAt) : "Not set"} → {change.nextDueAt ? displayTime(change.nextDueAt) : "Not set"}</p>
+        <p>{change.reason}</p>
+      </li>)}</ul>
     </details>}
     <StatusHistory label="Action status history" entries={action.history} />
   </li>;

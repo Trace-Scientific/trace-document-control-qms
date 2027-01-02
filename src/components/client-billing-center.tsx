@@ -1,5 +1,8 @@
 "use client";
+
+import { VerifiedFinancialDownload } from "./verified-financial-download";
 import {useEffect,useRef,useState} from "react";
+import type {ContractHistoryTarget} from "./client-contract-history";
 import {ClientSubscriptionPanel,ClientPaymentPanel} from "./client-billing-details";
 import { BillingDatePreset } from "./billing-date-preset";
 import { ClientStatementPanel, type StatementPeriodScope } from "./client-statement-panel";
@@ -7,15 +10,19 @@ import type { BillingSettlementTotals, ClientInvoiceHistoryTotals } from "@/lib/
 import { formatReceivablesAmount } from "@/lib/platform/receivables-aging";
 import { BillingSettlementTotalsTable } from "./billing-settlement-totals-table";
 import { ClientInvoiceDetail } from "./client-invoice-detail";
-import { date, invoiceStatuses, money, upcomingInvoiceDates } from "./client-billing-format";
+import { ClientSettlementDetail, type SettlementTarget } from "./client-settlement-detail";
+import {BillingSupportProvider} from "./billing-support-composer";
+import { ClientBillingRequestsPanel } from "./client-billing-requests";
+import { billingHistoryPageCount, date, invoiceStatuses, money, upcomingInvoiceDates } from "./client-billing-format";
 import {ClientBillingContacts} from "./client-billing-contacts";
 import type { ClientBillingPermission } from "@/lib/billing/client-authorization";
 import { clientAgingBuckets, type ClientAgingBucket } from "@/lib/billing/client-aging-buckets";
+import {assertBillingHistoryPage,billingHistoryRequestKey,matchingHistoryObservation,verifyBillingHistoryCsv,verifyBillingOverview,type BillingOverview,type HistoryObservation} from "./client-billing-history-observation";
 import { downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
 
 const sections = [
   ["overview", "Overview"], ["history", "Financial history"], ["statements", "Statements"],
-  ["subscription", "Subscription"], ["settings", "Settings"],
+  ["subscription", "Subscription"], ["requests", "Billing requests"], ["settings", "Settings"],
 ] as const;
 type BillingSection = typeof sections[number][0];
 const collectionShortcuts = [
@@ -27,19 +34,19 @@ type CollectionShortcut = typeof collectionShortcuts[number][2];
 const billingHelp: Record<BillingSection, string> = {
  overview: "Select an outstanding balance, past-due amount, or aging range to see the matching invoices.",
  history: "Select an invoice number to see its balance and documents. The CSV includes every row matching the applied filters.",
- statements: "Choose a period to see opening, closing, and running balances. Reversals appear as separate transactions.",
+ statements: "Choose a period to see opening, closing, and running balances. Review commercial ledger reconciliation for signed movements and invoice-level differences. Reversals appear as separate transactions.",
  subscription: "Review your plan, licensed modules, account capacity, and renewal information.",
+ requests: "Track billing questions and published responses without leaving the Billing Center.",
  settings: "The settings shown here depend on your billing permissions and account configuration.",
 };
-type Balance={currency:string;outstandingCents:string;overdueCents:string;dueSoonCents:string;netPaidCents:string;ytdNetPaidCents:string;netCreditCents:string;currentCents:string;days1to30Cents:string;days31to60Cents:string;days61to90Cents:string;days91to120Cents:string;over120Cents:string};
 type Entry={id:string;invoiceId?:string;invoiceNumber:string;currency:string;baseAmountCents?:number;amountCents?:number;netAmountCents?:number;method?:string|null;remainingCents?:string;settlementStatus?:string;overdue?:boolean;issuedAt?:string;dueAt?:string;transactionAt?:string;reversedAt?:string|null};
-type History={rows:Entry[];hasMore:boolean;totals?:BillingSettlementTotals[];invoiceTotals?:ClientInvoiceHistoryTotals[]};
+type History={kind:Kind;rows:Entry[];hasMore:boolean;page:number;pageSize:number;matchingRows:string;observedAt:string;totals?:BillingSettlementTotals[];invoiceTotals?:ClientInvoiceHistoryTotals[]};
 const transactionTypes = [
   ["INVOICES", "Invoices"], ["PAYMENTS", "Payments"], ["CREDITS", "Credits"],
 ] as const;
 type Kind = typeof transactionTypes[number][0];
 const activityStatuses = [["RECORDED", "Recorded"], ["REVERSED", "Reversed"]] as const;
-type HistoryScope = { currency?: string; agingBucket?: ClientAgingBucket };
+type HistoryScope = { currency?: string; agingBucket?: ClientAgingBucket; contract?: ContractHistoryTarget };
 type HistoryDates = { basis: "transaction" | "due"; start: string; end: string };
 const emptyDates: HistoryDates = { basis: "transaction", start: "", end: "" };
 type InvoiceSort = "" | "DUE_ASC";
@@ -50,43 +57,47 @@ type HistoryOptions = {
  dates?: HistoryDates;
  sort?: InvoiceSort;
  invoice?: HistoryInvoice | null;
- statementTrigger?: HTMLButtonElement;
+ sourceTrigger?: HTMLButtonElement;
 };
 type ActivityOrigin = {
  kind: Kind; page: number; number: string; numberDraft: string; status: string;
  dates: HistoryDates; draftDates: HistoryDates; dateError: string; sort: InvoiceSort;
  scope: HistoryScope | null; invoice: HistoryInvoice | null;
-} & ({ section: "statements"; trigger: HTMLButtonElement } | { section: "history" });
+} & ({ section: "statements" | "requests" | "subscription"; trigger: HTMLButtonElement } | { section: "history" });
 async function read<T>(url:string,signal:AbortSignal):Promise<T>{const response=await fetch(url,{cache:"no-store",signal});if(!response.ok)throw new Error(response.status===403?"Billing access denied":response.status===401?"Sign in to view billing":"Unable to load billing information");return (await response.json()).data as T;}
-export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
+export function ClientBillingCenter({ permissions, linkedInvoiceId, linkedTransaction }: {
  permissions: readonly ClientBillingPermission[];
  linkedInvoiceId?: string;
+ linkedTransaction?: SettlementTarget;
 }) {
  const canRead = permissions.includes("billing.read");
  const canEditContacts = permissions.includes("billing.contacts.manage");
  const canManagePayment = permissions.includes("billing.payment.manage");
  const canOpenSettings = canEditContacts || canManagePayment;
  const initialInvoice = canRead ? linkedInvoiceId : undefined;
- const initialSection = canRead ? initialInvoice ? "history" : "overview" : "settings";
+ const initialTransaction = canRead ? linkedTransaction : undefined;
+ const initialRecord = initialInvoice || initialTransaction;
+ const initialSection = canRead ? initialRecord ? "history" : "overview" : "settings";
  const [section, setSection] = useState<BillingSection>(initialSection);
- const [opened, setOpened] = useState<BillingSection[]>(initialInvoice ? [] : [initialSection]);
+ const [opened, setOpened] = useState<BillingSection[]>(initialRecord ? [] : [initialSection]);
  const [paymentSettingsOpened, setPaymentSettingsOpened] = useState(false);
  const historyOpened = canRead && opened.includes("history");
- const loadOverview = canRead && (!initialInvoice || historyOpened || opened.includes("overview") || opened.includes("statements"));
+ const loadOverview = canRead && (!initialRecord || historyOpened || opened.includes("overview") || opened.includes("statements"));
 
  function showSection(next: BillingSection) {
    setSection(next);
    setOpened(current => current.includes(next) ? current : [...current, next]);
  }
- const [balances,setBalances]=useState<Balance[]|null>(null);
- const [balancesObservedAt, setBalancesObservedAt] = useState("");
+ const [overviewResult,setOverviewResult]=useState<{revision:number;data:BillingOverview}|null>(null);
  const [agingReportCurrency, setAgingReportCurrency] = useState("");
  const [overviewAgingBucket, setOverviewAgingBucket] = useState<ClientAgingBucket | "">("");
- const [historyCurrencies, setHistoryCurrencies] = useState<string[]>([]);
- const [overviewError,setOverviewError]=useState("");
+ const [overviewFailure,setOverviewFailure]=useState<{revision:number;error:string}|null>(null);
  const [overviewRefresh,setOverviewRefresh]=useState(0);
+ const overview=canRead&&overviewResult?.revision===overviewRefresh?overviewResult.data:null;
+ const balances=overview?.balances??null,balancesObservedAt=overview?.observedAt??"",historyCurrencies=overview?.historyCurrencies??[];
+ const overviewError=overviewFailure?.revision===overviewRefresh?overviewFailure.error:"";
  const [historyRefresh,setHistoryRefresh]=useState(0);
- const [kind,setKind]=useState<Kind>("INVOICES");
+ const [kind,setKind]=useState<Kind>(initialTransaction?.kind === "receipt" ? "PAYMENTS" : initialTransaction?.kind === "credit" ? "CREDITS" : "INVOICES");
  const [page,setPage]=useState(1);
  const [numberDraft,setNumberDraft]=useState("");
  const [number,setNumber]=useState("");
@@ -97,13 +108,18 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
  const [dateError, setDateError] = useState("");
  const [historyScope, setHistoryScope] = useState<HistoryScope | null>(null);
  const [historyInvoice, setHistoryInvoice] = useState<HistoryInvoice | null>(null);
- const [history,setHistory]=useState<History|null>(null);
+ const [historyResult,setHistoryResult]=useState<HistoryObservation<History>|null>(null);
+ const exportInProgress=useRef<AbortController|null>(null);
  const [exportingHistory, setExportingHistory] = useState<"details" | "totals" | null>(null);
+ const [historyExportNotice,setHistoryExportNotice]=useState<{query:string;message:string}|null>(null);
  const [historyExportError, setHistoryExportError] = useState<{ query: string; message: string } | null>(null);
- const [historyError,setHistoryError]=useState("");
- const [selectedInvoice, setSelectedInvoice] = useState<{ id: string; number?: string } | null>(
+ const [historyFailure,setHistoryFailure]=useState<HistoryObservation<string>|null>(null);
+ const [selectedInvoice, setSelectedInvoice] = useState<{ id: string; number?: string; contract?:ContractHistoryTarget } | null>(
    initialInvoice ? { id: initialInvoice } : null,
  );
+ const [selectedSettlement, setSelectedSettlement] = useState<SettlementTarget | null>(initialTransaction ?? null);
+ const settlementOrigin = useRef<HTMLButtonElement | null>(null);
+ const settlementReturnFocus = useRef<HTMLButtonElement | null>(null);
  const invoiceOrigin = useRef<HTMLButtonElement | null>(null);
  const invoiceReturnFocus = useRef<HTMLButtonElement | null>(null);
  const [activityOrigin, setActivityOrigin] = useState<ActivityOrigin | null>(null);
@@ -118,15 +134,14 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
  useEffect(() => {
    if (!loadOverview) return;
    const controller = new AbortController();
-   read<{ balances: Balance[]; historyCurrencies: string[]; observedAt: string }>("/api/billing/overview", controller.signal)
+   read<unknown>("/api/billing/overview", controller.signal)
      .then(result => {
        if (controller.signal.aborted) return;
-       setBalances(result.balances);
-       setBalancesObservedAt(result.observedAt);
-       setAgingReportCurrency(previous => result.balances.some(balance => balance.currency === previous) ? previous : "");
-       setHistoryCurrencies(result.historyCurrencies);
+       const verified=verifyBillingOverview(result);
+       setOverviewResult({revision:overviewRefresh,data:verified});
+       setAgingReportCurrency(previous => verified.balances.some(balance => balance.currency === previous) ? previous : "");
      }).catch(error => {
-       if (!controller.signal.aborted) setOverviewError(error.message);
+       if (!controller.signal.aborted) setOverviewFailure({revision:overviewRefresh,error:error instanceof Error?error.message:"Unable to verify billing overview"});
      });
    return () => controller.abort();
  }, [loadOverview, overviewRefresh]);
@@ -135,6 +150,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
  else if (number) params.set("number", number);
  if (dates.start) params.set(dates.basis === "due" ? "dueStart" : "start", dates.start);
  if (dates.end) params.set(dates.basis === "due" ? "dueEnd" : "end", dates.end);
+ if (historyScope?.contract) params.set("subscriptionId",historyScope.contract.id);
  if (historyScope?.currency) params.set("currency", historyScope.currency);
  if (status) params.set("status", status);
  if (kind === "INVOICES") {
@@ -142,17 +158,28 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
    if (historyScope?.agingBucket) params.set("agingBucket", historyScope.agingBucket);
  }
  const historyFilterQuery = params.toString();
+ const historyRequestKey=billingHistoryRequestKey(historyFilterQuery,page,historyRefresh);
+ // Never render previous rows, totals, downloads or errors for a different applied request.
+ const history=matchingHistoryObservation(historyResult,historyRequestKey);
+ const historyError=matchingHistoryObservation(historyFailure,historyRequestKey)??"";
  useEffect(()=>{
    if(!historyOpened)return;
    const c=new AbortController();
    const params = new URLSearchParams(historyFilterQuery);
    params.set("page", String(page));
    read<History>("/api/billing/history?" + params,c.signal)
-     .then(v=>{if(!c.signal.aborted)setHistory(v);}).catch(e=>{if(!c.signal.aborted)setHistoryError(e.message);});
+     .then(v=>{
+       if(c.signal.aborted)return;
+       assertBillingHistoryPage(v,historyFilterQuery,page);
+       const lastPage=billingHistoryPageCount(v.matchingRows,v.pageSize);
+       if(v.page>lastPage){setPage(lastPage);return;}
+       setHistoryResult({key:historyRequestKey,data:v});
+     }).catch(e=>{if(!c.signal.aborted)setHistoryFailure({key:historyRequestKey,data:e instanceof Error?e.message:"Unable to load billing history"});});
    return()=>c.abort();
- },[historyOpened,historyFilterQuery,page,historyRefresh]);
+ },[historyOpened,historyFilterQuery,page,historyRequestKey]);
+ useEffect(()=>()=>exportInProgress.current?.abort(),[historyRequestKey,section,canRead]);
  useEffect(() => {
-   if (section === "history" && !selectedInvoice && focusHistory.current) {
+   if (section === "history" && !selectedInvoice && !selectedSettlement && focusHistory.current) {
      focusHistory.current = false;
      historyHeading.current?.focus();
    }
@@ -162,36 +189,63 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
      if (trigger.isConnected) trigger.focus();
      else if (section === "overview") overviewHeading.current?.focus();
    }
- }, [section, selectedInvoice]);
+ }, [section, selectedInvoice, selectedSettlement]);
  useEffect(() => {
    if (!selectedInvoice && invoiceReturnFocus.current) {
-     invoiceReturnFocus.current.focus();
+     const trigger=invoiceReturnFocus.current;
      invoiceReturnFocus.current = null;
+     if(trigger.isConnected)trigger.focus();
+     else if(section==="history")historyHeading.current?.focus();
    }
- }, [selectedInvoice]);
+ }, [selectedInvoice,section]);
+ useEffect(() => {
+   if (!selectedSettlement && settlementReturnFocus.current) {
+     const trigger = settlementReturnFocus.current;
+     settlementReturnFocus.current = null;
+     if (trigger.isConnected) trigger.focus();
+     else if (section === "history") historyHeading.current?.focus();
+   }
+ }, [selectedSettlement, section]);
+ function openSettlement(target: SettlementTarget, source: HTMLButtonElement) {
+   settlementOrigin.current = source;
+   setSelectedSettlement(target);
+ }
+ function closeSettlement() {
+   if (selectedSettlement && !settlementOrigin.current) { focusHistory.current = true; showSection("history"); }
+   settlementReturnFocus.current = settlementOrigin.current;
+   settlementOrigin.current = null;
+   setSelectedSettlement(null);
+ }
  async function exportHistory(scope: "details" | "totals") {
-   if (exportingHistory) return;
+   if (exportInProgress.current||!history||historyError||!canRead) return;
+   const controller=new AbortController();
+   exportInProgress.current=controller;
    setExportingHistory(scope);
-   setHistoryExportError(null);
+   setHistoryExportError(null);setHistoryExportNotice(null);
    try {
      const query = new URLSearchParams(historyFilterQuery);
      if (scope === "totals") query.set("format", "totals-csv");
-     const response = await fetch("/api/billing/history/export?" + query, { cache: "no-store" });
+     const response = await fetch("/api/billing/history/export?" + query, { cache: "no-store",credentials:"same-origin",signal:controller.signal });
      if (!response.ok) {
        const body = await response.json();
        throw new Error(typeof body.error === "string" ? body.error : "Unable to export billing history.");
      }
-     if (!response.headers.get("content-type")?.startsWith("text/csv")) throw new Error("Billing history CSV unavailable.");
-     downloadCommercialCsvFile(`trace-qms-billing-${kind.toLowerCase()}${scope === "totals" ? "-totals" : ""}.csv`, await response.blob());
+     const receipt=await verifyBillingHistoryCsv(response,historyFilterQuery,scope);
+     if(controller.signal.aborted)return;
+     downloadCommercialCsvFile(receipt.fileName,receipt.blob);
+     setHistoryExportNotice({query:historyRequestKey,message:`Verified CSV downloaded · ${receipt.rowCount.toLocaleString()} rows · generated ${new Date(receipt.observedAt).toLocaleString(undefined,{timeZone:"UTC"})} UTC.`});
    } catch (error) {
-     setHistoryExportError({ query: historyFilterQuery, message: error instanceof Error ? error.message : "Unable to export billing history." });
+     if(!controller.signal.aborted)setHistoryExportError({ query: historyRequestKey, message: error instanceof Error ? error.message : "Unable to export billing history." });
    } finally {
-     setExportingHistory(null);
+     if(exportInProgress.current===controller){exportInProgress.current=null;setExportingHistory(null);}
    }
  }
  function openInvoice(id: string, invoiceNumber: string, origin: HTMLButtonElement) {
    invoiceOrigin.current = origin;
    setSelectedInvoice({ id, number: invoiceNumber });
+ }
+ function openSubscriptionInvoice(id:string,invoiceNumber:string,origin:HTMLButtonElement,contract:ContractHistoryTarget){
+   invoiceOrigin.current=origin;setSelectedInvoice({id,number:invoiceNumber,contract});
  }
  function closeInvoice() {
    if (selectedInvoice && !invoiceOrigin.current) {
@@ -216,23 +270,23 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
    setDateError(activityOrigin.dateError);
    setHistoryScope(activityOrigin.scope);
    setHistoryInvoice(activityOrigin.invoice);
-   setHistory(null);
-   setHistoryError("");
+   setHistoryResult(null);
+   setHistoryFailure(null);
    setHistoryRefresh(value => value + 1);
-   if (activityOrigin.section === "statements") {
+   if (activityOrigin.section === "statements" || activityOrigin.section === "requests" || activityOrigin.section === "subscription") {
      returnFocus.current = activityOrigin.trigger;
-     showSection("statements");
+     showSection(activityOrigin.section);
    } else {
      historyHeading.current?.focus();
    }
  }
  function navigate(nextKind: Kind, nextPage: number) {
    if (nextKind === kind && nextPage === page) return;
-   setHistory(null);
-   setHistoryError("");
+   setHistoryResult(null);
+   setHistoryFailure(null);
    if (nextKind !== kind) {
      if (kind === "INVOICES" || nextKind === "INVOICES") setStatus("");
-     if (historyScope?.agingBucket) setHistoryScope(historyScope.currency ? { currency: historyScope.currency } : null);
+     if (historyScope?.agingBucket) setHistoryScope(historyScope.currency||historyScope.contract ? { currency: historyScope.currency,contract:historyScope.contract } : null);
      if (nextKind !== "INVOICES") {
        setInvoiceSort("");
        if (dates.basis === "due") {
@@ -247,27 +301,27 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
  }
  function showInvoiceActivity(nextKind: Kind, {
    status: nextStatus = "", scope: nextScope = null, dates: nextDates = emptyDates,
-   sort: nextSort = "", invoice: nextInvoice = null, statementTrigger,
+   sort: nextSort = "", invoice: nextInvoice = null, sourceTrigger,
  }: HistoryOptions = {}) {
-   const scopeChanged = nextScope?.currency !== historyScope?.currency || nextScope?.agingBucket !== historyScope?.agingBucket;
+   const scopeChanged = nextScope?.currency !== historyScope?.currency || nextScope?.agingBucket !== historyScope?.agingBucket || nextScope?.contract?.id!==historyScope?.contract?.id;
    const historyChanged = kind !== nextKind || status !== nextStatus || page !== 1
      || Boolean(number) || historyInvoice?.id !== nextInvoice?.id || scopeChanged || invoiceSort !== nextSort
      || dates.basis !== nextDates.basis || dates.start !== nextDates.start || dates.end !== nextDates.end;
-   if (!activityOrigin && (statementTrigger || (nextInvoice && historyChanged))) {
+   if (!activityOrigin && (sourceTrigger || (nextInvoice && historyChanged))) {
      const previous = {
        kind, page, number, numberDraft, status, dates, draftDates, dateError,
        sort: invoiceSort, scope: historyScope, invoice: historyInvoice,
      };
-     const trigger = statementTrigger ?? invoiceOrigin.current;
-     if (section === "statements" && trigger) {
-       setActivityOrigin({ ...previous, section: "statements", trigger });
+     const trigger = sourceTrigger ?? invoiceOrigin.current;
+     if ((section === "statements" || section === "requests" || section === "subscription") && trigger) {
+       setActivityOrigin({ ...previous, section, trigger });
      } else {
        setActivityOrigin({ ...previous, section: "history" });
      }
    }
    if (historyChanged) {
-     setHistory(null);
-     setHistoryError("");
+     setHistoryResult(null);
+     setHistoryFailure(null);
    }
    setDates(nextDates);
    setDraftDates(nextDates);
@@ -287,12 +341,15 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
      showSection("history");
    }
  }
- function openStatementPeriodInvoices(scope: StatementPeriodScope, statementTrigger: HTMLButtonElement) {
+ function openStatementPeriodInvoices(scope: StatementPeriodScope, sourceTrigger: HTMLButtonElement) {
    showInvoiceActivity("INVOICES", {
      scope: scope.currency ? { currency: scope.currency } : null,
      dates: { basis: "transaction", start: scope.start, end: scope.end },
-     statementTrigger,
+     sourceTrigger,
    });
+ }
+ function openContractInvoices(contract:ContractHistoryTarget,sourceTrigger:HTMLButtonElement) {
+   showInvoiceActivity("INVOICES",{scope:{contract},sourceTrigger});
  }
  function applyHistoryDates(next: HistoryDates) {
    if (next.start && next.end && next.start > next.end) {
@@ -302,8 +359,8 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
    const applied = next.start || next.end ? next : emptyDates;
    setDateError("");
    if (applied.basis === dates.basis && applied.start === dates.start && applied.end === dates.end && page === 1) return;
-   setHistory(null);
-   setHistoryError("");
+   setHistoryResult(null);
+   setHistoryFailure(null);
    setDates(applied);
    setPage(1);
  }
@@ -319,16 +376,17 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
      sort: "DUE_ASC",
    };
    if (shortcut === "UPCOMING") {
-     const now = balancesObservedAt ? new Date(balancesObservedAt) : new Date();
+     if(!balancesObservedAt)return;
+     const now = new Date(balancesObservedAt);
      options.dates = { basis: "due", ...upcomingInvoiceDates(now) };
    }
    openOverviewInvoices(trigger, options);
  }
  function updateHistoryScope(currency: string, agingBucket?: ClientAgingBucket) {
    if (currency === (historyScope?.currency ?? "") && agingBucket === historyScope?.agingBucket) return;
-   setHistoryScope(currency || agingBucket ? { currency: currency || undefined, agingBucket } : null);
-   setHistory(null);
-   setHistoryError("");
+   setHistoryScope(currency || agingBucket || historyScope?.contract ? { currency: currency || undefined, agingBucket, contract:historyScope?.contract } : null);
+   setHistoryResult(null);
+   setHistoryFailure(null);
    setPage(1);
  }
  function openPaymentSettingsInvoices(trigger: HTMLButtonElement) {
@@ -368,20 +426,22 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
  const hasFilters = Boolean(number || historyInvoice || status || historyScope || dateLabel || invoiceSort);
  const documentKind = isInvoiceHistory ? "invoice" : kind === "PAYMENTS" ? "receipt" : "credit";
  const documentLabel = isInvoiceHistory ? "Invoice file" : kind === "PAYMENTS" ? "Receipt" : "Credit memo";
- const availableSections = sections.filter(([value]) => value === "settings" ? canOpenSettings : canRead);
+ const availableSections = sections.filter(([value]) => value === "settings" ? canOpenSettings : value === "requests" ? canRead || canOpenSettings : canRead);
  const agingDownload = "/api/billing/download?" + new URLSearchParams({
    kind: "aging", ...(agingReportCurrency ? { currency: agingReportCurrency } : {}),
  });
  const settingsLabel = canEditContacts && canManagePayment ? "Settings"
    : canEditContacts ? "Billing contacts" : "Payment settings";
- return <section className="client-billing-center">
-   <h1>Billing &amp; subscription</h1>
+ return <BillingSupportProvider><section className="client-billing-center">
+   <h1 id="billing-center-heading" tabIndex={-1}>Billing &amp; subscription</h1>
    {availableSections.length === 0 && <p role="alert">Billing access denied.</p>}
    {availableSections.length > 1 && <nav className="client-billing-sections" aria-label="Billing sections">
      {availableSections.map(([value, label]) => <button key={value} type="button"
        aria-current={section === value ? "page" : undefined} aria-controls={`billing-panel-${value}`}
        onClick={() => {
          setSelectedInvoice(null);
+         setSelectedSettlement(null);
+         settlementOrigin.current = null;
          invoiceOrigin.current = null;
          if (value !== "history") {
            setActivityOrigin(null);
@@ -399,19 +459,23 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
        </a>
      </div>
    </details>}
+   {canRead && selectedSettlement && <ClientSettlementDetail key={selectedSettlement.kind + ":" + selectedSettlement.id}
+     target={selectedSettlement} returnLabel={section === "statements" ? "Back to statement" : section==="requests"?"Back to billing requests":historyOpened ? "Back to financial history" : "View financial history"}
+     onReturn={closeSettlement} />}
    {canRead && selectedInvoice && <ClientInvoiceDetail key={selectedInvoice.id}
      invoiceId={selectedInvoice.id} invoiceNumber={selectedInvoice.number} canReviewPayments={canManagePayment}
-     returnLabel={section === "statements" ? "Back to statement" : "Back to financial history"}
+     returnLabel={section === "statements" ? "Back to statement" : section === "requests" ? "Back to billing requests" : section==="subscription"?"Back to subscription schedule":"Back to financial history"}
      onReturn={closeInvoice}
      onViewActivity={(nextKind, verifiedInvoiceNumber) => {
-       showInvoiceActivity(nextKind, { invoice: { id: selectedInvoice.id, number: verifiedInvoiceNumber } });
+       showInvoiceActivity(nextKind, { invoice: { id: selectedInvoice.id, number: verifiedInvoiceNumber },
+         scope:selectedInvoice.contract?{contract:selectedInvoice.contract}:section==="history"&&historyScope?.contract?{contract:historyScope.contract}:null });
        setSelectedInvoice(null);
        invoiceOrigin.current = null;
      }} />}
    {canRead && <>
      <div id="billing-panel-overview" hidden={section !== "overview"}>
       <h2 ref={overviewHeading} tabIndex={-1}>Account overview</h2>
-      <button type="button" disabled={balances===null&&!overviewError} onClick={()=>{setBalances(null);setOverviewError("");setOverviewRefresh(value=>value+1);}}>Refresh balances</button>
+      <button type="button" disabled={balances===null&&!overviewError} onClick={()=>{setOverviewRefresh(value=>value+1);}}>Refresh balances</button>
       {balances && collectionShortcuts.filter(([amount]) => balances.filter(balance => Number(balance[amount]) > 0).length > 1)
         .map(([, label, shortcut]) => <button type="button" key={shortcut}
           onClick={event => showCollections(event.currentTarget, shortcut)}>{label}</button>)}
@@ -482,17 +546,17 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
             {balances.map(balance => <option key={balance.currency} value={balance.currency}>{balance.currency}</option>)}
           </select></label>}
           <p>Downloads use current balances at the time of export.</p>
-          <p><a href={agingDownload}>CSV</a> · <a href={agingDownload + "&format=print"}>Printable report</a> · <a href={agingDownload + "&format=pdf"}>PDF</a></p>
+          <p><VerifiedFinancialDownload href={agingDownload} label="CSV" inline scopeKey={balancesObservedAt}/> · <a href={agingDownload + "&format=print"}>Printable report</a> · <VerifiedFinancialDownload href={agingDownload+"&format=pdf"} label="PDF" inline scopeKey={balancesObservedAt}/></p>
         </div>
       </details>}
      </div>
-     <div id="billing-panel-history" hidden={section !== "history" || selectedInvoice !== null}>
+     <div id="billing-panel-history" hidden={section !== "history" || selectedInvoice !== null || selectedSettlement !== null}>
        {historyOpened && <>
         <h2 ref={historyHeading} tabIndex={-1}>Financial history</h2>
         {collectionOrigin && <button type="button" onClick={backToCollectionSource}>
           {collectionOrigin.section === "overview" ? "Back to account overview" : "Back to payment settings"}
         </button>}
-        <button type="button" disabled={history===null&&!historyError} onClick={()=>{setHistory(null);setHistoryError("");setHistoryRefresh(value=>value+1);}}>Refresh history</button>
+        <button type="button" disabled={history===null&&!historyError} onClick={()=>{setHistoryResult(null);setHistoryFailure(null);setHistoryRefresh(value=>value+1);}}>Refresh history</button>
         <button type="button" disabled={!history || Boolean(exportingHistory)} onClick={() => void exportHistory("details")}>
           {exportingHistory === "details" ? "Exporting…" : `Export ${transactionLabel} CSV`}
         </button>
@@ -501,20 +565,27 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
             {exportingHistory === "totals" ? "Exporting totals…" : `Export ${transactionLabel} totals CSV`}
           </button>
         ) : null}
-        {historyExportError?.query === historyFilterQuery && <p role="alert">{historyExportError.message}</p>}
+        {historyExportError?.query === historyRequestKey && <p role="alert">{historyExportError.message}</p>}
+        {historyExportNotice?.query===historyRequestKey&&<p role="status">{historyExportNotice.message}</p>}
+        {history&&<p>History observed <time dateTime={history.observedAt}>{new Date(history.observedAt).toLocaleString(undefined,{timeZone:"UTC"})} UTC</time>. Downloads recalculate the applied scope at download time.</p>}
         {activityOrigin && <button type="button" onClick={returnFromActivity}>
-          {activityOrigin.section === "statements" ? "Back to statement" : "Back to previous results"}
+          {activityOrigin.section === "statements" ? "Back to statement" : activityOrigin.section === "requests" ? "Back to billing requests" : activityOrigin.section === "subscription" ? "Back to subscription" : "Back to previous results"}
         </button>}
         <nav aria-label="Transaction types">{transactionTypes.map(([value, label]) =>
           <button type="button" key={value} aria-pressed={kind === value} onClick={() => navigate(value, 1)}>{label}</button>
         )}</nav>
+        {historyScope?.contract&&<div><p role="status">Filtered to contract {historyScope.contract.label}</p>
+          <button type="button" onClick={()=>{
+            setHistoryScope(historyScope.currency||historyScope.agingBucket?{currency:historyScope.currency,agingBucket:historyScope.agingBucket}:null);
+            setHistoryResult(null);setHistoryFailure(null);setPage(1);
+          }}>Clear contract filter</button></div>}
         {agingLabel && <p role="status">Invoice aging · {agingLabel}</p>}
         {historyInvoice && <div>
           <p role="status">Filtered to invoice {historyInvoice.number}</p>
           <button type="button" onClick={() => {
             setHistoryInvoice(null);
-            setHistory(null);
-            setHistoryError("");
+            setHistoryResult(null);
+            setHistoryFailure(null);
             setPage(1);
             numberInput.current?.focus();
           }}>Clear invoice filter</button>
@@ -523,8 +594,8 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
           event.preventDefault();
           const next = numberDraft.trim();
           if ((historyInvoice && !next) || (next === number && page === 1 && !historyInvoice)) return;
-          setHistory(null);
-          setHistoryError("");
+          setHistoryResult(null);
+          setHistoryFailure(null);
           setNumber(next);
           setHistoryInvoice(null);
           setPage(1);
@@ -537,8 +608,8 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
             setDraftDates(emptyDates);
             setDateError("");
             if (hasFilters) {
-              setHistory(null);
-              setHistoryError("");
+              setHistoryResult(null);
+              setHistoryFailure(null);
               setNumber("");
               setHistoryInvoice(null);
               setStatus("");
@@ -568,8 +639,8 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
               {clientAgingBuckets.map(bucket => <option key={bucket.key} value={bucket.key}>{bucket.label}</option>)}
             </select></label>}
             <label>{isInvoiceHistory ? "Invoice status" : "Transaction status"} <select value={status} onChange={event => {
-              setHistory(null);
-              setHistoryError("");
+              setHistoryResult(null);
+              setHistoryFailure(null);
               setStatus(event.target.value);
               setPage(1);
             }}>
@@ -578,8 +649,8 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
               {statusOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select></label>
             {isInvoiceHistory && <label>Sort invoices <select value={invoiceSort} onChange={event => {
-              setHistory(null);
-              setHistoryError("");
+              setHistoryResult(null);
+              setHistoryFailure(null);
               setInvoiceSort(event.target.value === "DUE_ASC" ? "DUE_ASC" : "");
               setPage(1);
             }}>
@@ -672,12 +743,17 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
                       : "Recorded"}</td>
                   {isInvoiceHistory && <td>{money(row.remainingCents, row.currency)}</td>}
                   <td>
+                    {!isInvoiceHistory && row.invoiceId && <button type="button" className="billing-inline-action"
+                      aria-label={`Open ${documentLabel.toLowerCase()} ${row.id} for invoice ${row.invoiceNumber}`}
+                      onClick={event => openSettlement({ kind: isPaymentHistory ? "receipt" : "credit",
+                        id: row.id, invoiceId: row.invoiceId ?? "", invoiceNumber: row.invoiceNumber }, event.currentTarget)}>
+                      View {isPaymentHistory ? "receipt" : "credit memo"}</button>}
                     <details>
                       <summary aria-label={`${documentLabel} downloads for invoice ${row.invoiceNumber}`}>
                         Downloads
                       </summary>
-                      <p><a href={download}>CSV</a> · <a href={download + "&format=print"}>Print</a> ·
-                        {" "}<a href={download + "&format=pdf"}>PDF</a></p>
+                      <p><VerifiedFinancialDownload href={download} label="CSV" inline scopeKey={historyRequestKey}/> · <a href={download + "&format=print"}>Print</a> ·
+                        {" "}<VerifiedFinancialDownload href={download+"&format=pdf"} label="PDF" inline scopeKey={historyRequestKey}/></p>
                     </details>
                   </td>
                 </tr>;
@@ -686,19 +762,23 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
           </div>}
         {(page > 1 || history?.hasMore) && <nav aria-label="Financial history pages">
           <button type="button" disabled={page === 1} onClick={() => navigate(kind, page - 1)}>Previous</button>
-          <p>Page {page}</p>
+          <p>Page {page}{history? ` of ${billingHistoryPageCount(history.matchingRows,history.pageSize)}`:""}</p>
           <button type="button" disabled={!history?.hasMore || page >= 10000} onClick={() => navigate(kind, page + 1)}>Next</button>
         </nav>}
        </>}
      </div>
-     <div id="billing-panel-statements" hidden={section !== "statements" || selectedInvoice !== null}>
+     <div id="billing-panel-statements" hidden={section !== "statements" || selectedInvoice !== null || selectedSettlement !== null}>
        {opened.includes("statements") && <ClientStatementPanel currencies={historyCurrencies} onOpenInvoice={openInvoice}
-         onOpenPeriodInvoices={openStatementPeriodInvoices} />}
+         onOpenPeriodInvoices={openStatementPeriodInvoices} onOpenSettlement={openSettlement} />}
      </div>
-     <div id="billing-panel-subscription" hidden={section !== "subscription"}>
-       {opened.includes("subscription") && <ClientSubscriptionPanel />}
+     <div id="billing-panel-subscription" hidden={section !== "subscription" || selectedInvoice!==null}>
+       {opened.includes("subscription") && <ClientSubscriptionPanel onOpenContractInvoices={openContractInvoices} onOpenInvoice={openSubscriptionInvoice}/>}
      </div>
    </>}
+   {(canRead||canOpenSettings)&&<div id="billing-panel-requests" hidden={section!=="requests"||selectedInvoice!==null||selectedSettlement!==null}>
+     {opened.includes("requests")&&<ClientBillingRequestsPanel canReadInvoices={canRead} visible={section==="requests"&&!selectedInvoice&&!selectedSettlement}
+       onOpenInvoice={canRead?openInvoice:undefined} onOpenSettlement={canRead?openSettlement:undefined}/>}
+   </div>}
    {canOpenSettings && <div id="billing-panel-settings" hidden={section !== "settings"}>
      {opened.includes("settings") && <>
        {canEditContacts && <ClientBillingContacts />}
@@ -710,5 +790,5 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId }: {
        </details> : <ClientPaymentPanel onViewOutstanding={canRead ? openPaymentSettingsInvoices : undefined} />)}
      </>}
    </div>}
- </section>;
+ </section></BillingSupportProvider>;
 }

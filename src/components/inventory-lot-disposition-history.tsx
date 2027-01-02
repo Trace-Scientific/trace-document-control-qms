@@ -2,13 +2,15 @@
 
 import { useEffect, useRef, useState } from "react";
 import { lotStatusLabels } from "@/lib/inventory/lot-register";
+import { QualitySourceFollowUpControl } from "./quality-source-follow-up";
 import type { LotDispositionPage } from "@/lib/inventory/lot-disposition-history";
 
-export function InventoryLotDispositionHistory({ lotId, lotNumber, material, close }: {
+export function InventoryLotDispositionHistory({ lotId, lotNumber, material, close, onQualityChanged }: {
   lotId: string;
   lotNumber: string;
   material?: string;
   close: () => void;
+  onQualityChanged?: () => void;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const [cursors, setCursors] = useState<string[]>([]);
@@ -54,7 +56,10 @@ export function InventoryLotDispositionHistory({ lotId, lotNumber, material, clo
           <td>{lotStatusLabels[change.fromStatus]}</td>
           <td>{lotStatusLabels[change.toStatus]}</td>
           <td>{change.sourceSystem === "inventory-automation" ? "Inventory automation" : change.actorName || change.sourceSystem || "Recorded user"}</td>
-          <td style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{change.reason}</td>
+          <td style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{change.reason}
+            {(change.qualityFollowUp||change.canLinkQualityFollowUp)&&<QualitySourceFollowUpControl source="MATERIAL_LOT_DISPOSITION" sourceId={change.id}
+              followUp={change.qualityFollowUp??null} canLink={!!change.canLinkQualityFollowUp} locked={false} onChanged={()=>{setRetry(value=>value+1);onQualityChanged?.();}}/>}
+          </td>
         </tr>)}</tbody>
       </table>
     </div>}

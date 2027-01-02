@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { NextRequest, type NextResponse } from "next/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { GET as listInventory, POST as createMaterial } from "@/app/api/inventory/materials/route";
@@ -12,6 +12,7 @@ import { GET as billingOverview } from "@/app/api/billing/overview/route";
 import { GET as billingPaymentSettings } from "@/app/api/billing/payment/route";
 import { GET as readAdministration } from "@/app/api/admin/route";
 import { POST as administer } from "@/app/api/admin/commands/route";
+import { GET as readBillingContactHistory } from "@/app/api/billing/contacts/history/route";
 import { GET as readBillingContacts, PUT as saveBillingContacts } from "@/app/api/billing/contacts/route";
 import { POST as submitQaPlan } from "@/app/api/qa/plans/route";
 import { GET as readQaPlan } from "@/app/api/qa/plans/[planId]/route";
@@ -27,13 +28,18 @@ import { POST as startMfaEnrollment } from "@/app/api/auth/mfa/enroll/start/rout
 import { POST as confirmMfaEnrollment } from "@/app/api/auth/mfa/enroll/confirm/route";
 import { POST as verifyMfa } from "@/app/api/auth/mfa/verify/route";
 import { POST as createCustomer } from "@/app/api/platform/customers/route";
+import { GET as getOnboardingQueue } from "@/app/api/platform/customers/onboarding-queue/route";
+import { CustomerAccountService } from "./customer-accounts";
+import type { OnboardingQueue } from "./customer-onboarding-readiness";
 import { GET as getOnboarding } from "@/app/api/platform/customers/[customerAccountId]/onboarding/route";
 import { POST as provision } from "@/app/api/platform/customers/[customerAccountId]/provision-organization/route";
 import { POST as changeStatus } from "@/app/api/platform/customers/[customerAccountId]/status/route";
 import { PATCH as saveCommercialTerms } from "@/app/api/platform/catalog/plan-versions/[planVersionId]/commercial-terms/route";
 import { GET as getPlatformContext } from "@/app/api/platform/me/route";
+import { GET as readLifecycle } from "@/app/api/platform/subscriptions/lifecycle/route";
 import { POST as createSubscription } from "@/app/api/platform/subscriptions/route";
 import { db } from "@/lib/db";
+import { readClientSubscription } from "@/lib/billing/client-subscription";
 import { hashPassword } from "@/lib/security/crypto";
 import { decryptTotpSecret } from "@/lib/security/mfa-totp-encryption";
 import { issueAdministratorEnrollment } from "./administrator-enrollment";
@@ -163,6 +169,11 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
       customerStatus: "PROSPECT", laboratoryActive: null, administratorEnrollment: null,
       subscription: "NONE", laboratorySignInRecorded: false, billingContactsRecorded: false,
     });
+    const queuePath="/api/platform/customers/onboarding-queue?search="+encodeURIComponent(suffix);
+    expect((await getOnboardingQueue(request(queuePath,laboratorySession))).status).toBe(401);
+    expect((await getOnboardingQueue(request(queuePath+"&page=0",session))).status).toBe(422);
+    const queue=()=>getOnboardingQueue(request(queuePath+"&step=ALL",session)).then(response=>dataFrom<OnboardingQueue>(response,200));
+    expect(await queue()).toMatchObject({matched:1,total:1,counts:{CONTRACT:1},rows:[{id:customer.id,lockVersion:0,step:"CONTRACT",progress:{laboratoryActive:null}}]});
     const onboarding = await dataFrom<Customer>(await changeStatus(request(`${path}/status`, session, {
       toStatus: "ONBOARDING", expectedLockVersion: customer.lockVersion, reason,
     }), params), 200);
@@ -192,6 +203,10 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
     });
 
     const context = await authenticatePlatformRequest(platformRequest);
+    const restricted=await new CustomerAccountService().getOnboardingQueue(
+      {...context,grants:["platform.organization.read"]},{search:suffix,status:"ALL",step:"ALL",page:1});
+    expect(restricted.rows).toMatchObject([{id:customer.id,progress:{subscription:null,fullUserCapacity:null,limitedUserCapacity:null,siteCapacity:null,billingContactsRecorded:null}}]);
+    await expect(new CustomerAccountService().getOnboardingQueue({...context,grants:[]},{search:suffix,status:"ALL",step:"ALL",page:1})).rejects.toThrow("Platform access denied");
     const catalog = new SubscriptionCatalogService();
     const product = await catalog.createProduct(context, { code: prospect.accountCode, name: "Synthetic product", reason });
     const plan = await catalog.createPlan(context, { productId: product.id, code: prospect.accountCode, name: "Synthetic plan", reason });
@@ -227,9 +242,11 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
     });
     expect(await onboardingProgress()).toMatchObject({
       customerStatus: "ONBOARDING", laboratoryActive: false, administratorEnrollment: "PENDING",
-      subscription: "PENDING", laboratorySignInRecorded: false,
+      subscription: "PENDING", laboratorySignInRecorded: false, activationAdministratorReady:false,
     });
     expect(await redeemAdministratorEnrollment(invitation.token, administratorPassword)).toBe(true);
+    expect(await onboardingProgress()).toMatchObject({administratorEnrollment:"COMPLETED",activationAdministratorReady:true});
+    expect((await queue()).rows[0].progress.activationAdministratorReady).toBe(true);
     const administratorLogin = {
       organizationCode: linkedOrganization.loginCode, email: administratorEmail, password: administratorPassword,
     };
@@ -315,7 +332,7 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
       const preset = tenantRolePresets.find(role => role.name === name);
       if (!preset) throw new Error(`Unknown role preset: ${name}`);
       const created = await dataFrom<{ entityId: string }>(await adminCommand({
-        operation: "CREATE_ROLE", name: preset.name, permissionKeys: preset.permissions,
+        operation: "PREPARE_ROLE_PRESET", presetName: preset.name,
       }), 201);
       return created.entityId;
     };
@@ -324,6 +341,22 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
         operation: "ASSIGN_ROLE", userId: delegateId, roleId, scopeType: "ORGANIZATION", scopeId: null,
       }), 201);
     };
+    expect((await administer(request("/api/admin/commands", delegateSession, {
+      operation: "PREPARE_ROLE_PRESET", presetName: "Quality Events Viewer",
+    }))).status).toBe(403);
+    const prepared = await Promise.all([createPreset("Quality Events Viewer"), createPreset("Quality Events Viewer")]);
+    expect(prepared[0]).toBe(prepared[1]);
+    expect(await db.role.count({ where: { organizationId: linkedOrganization.id, name: "Quality Events Viewer" } })).toBe(1);
+    expect(await db.userRole.count({ where: { organizationId: linkedOrganization.id, roleId: prepared[0] } })).toBe(0);
+    expect(await db.rolePermission.findMany({ where: { roleId: prepared[0] }, select: { permission: { select: { key: true } } } })).toEqual([{ permission: { key: "quality_event.read" } }]);
+    expect((await adminCommand({ operation: "CREATE_ROLE", name: "quality events viewer", permissionKeys: ["document.read"] })).status).toBe(409);
+    expect((await adminCommand({ operation: "PREPARE_ROLE_PRESET", presetName: "Unknown role" })).status).toBe(409);
+    expect((await adminCommand({ operation: "PREPARE_ROLE_PRESET", presetName: "Training Coordinator", permissionKeys: ["administration.manage"] })).status).toBe(400);
+    const conflict = await dataFrom<{entityId: string}>(await adminCommand({
+      operation: "CREATE_ROLE", name: "Records Coordinator", permissionKeys: ["document.read"],
+    }), 201);
+    expect((await adminCommand({ operation: "PREPARE_ROLE_PRESET", presetName: "Records Coordinator" })).status).toBe(409);
+    expect(await db.rolePermission.count({ where: { roleId: conflict.entityId } })).toBe(1);
     const billingViewer = await createPreset("Billing Viewer");
     const billingContactsOnly = await createPreset("Billing Contacts Only");
     const site = await db.site.create({ data: { organizationId: linkedOrganization.id, name: "Synthetic billing site" } });
@@ -342,6 +375,7 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
     const saveContacts = (actor = delegateSession, list = contacts, expectedVersion = 0) =>
       saveBillingContacts(request("/api/billing/contacts", actor, { contacts: list, expectedVersion }, "PUT"));
     expect((await saveContacts()).status).toBe(403);
+    expect((await readBillingContactHistory(request("/api/billing/contacts/history", delegateSession))).status).toBe(403);
     await assignRole(billingContactsOnly);
     const duplicateSaves = await Promise.all([saveContacts(), saveContacts()]);
     for (const response of duplicateSaves) {
@@ -368,7 +402,12 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
     expect((await clientBilling(request("/api/billing/subscription", delegateSession))).status).toBe(403);
     expect((await billingPaymentSettings(request("/api/billing/payment", delegateSession))).status).toBe(403);
     await assignRole(billingViewer);
-    expect((await clientBilling(request("/api/billing/subscription", delegateSession))).status).toBe(200);
+    expect(await dataFrom(await clientBilling(request("/api/billing/subscription", delegateSession)),200))
+      .toMatchObject({canManageOrganization:false,usage:{activeSites:1,activeDepartments:1}});
+    await dataFrom(await adminCommand({operation:"ASSIGN_ROLE",userId:administrator.id,roleId:billingViewer,scopeType:"ORGANIZATION",scopeId:null}),201);
+    expect(await dataFrom(await clientBilling(request("/api/billing/subscription",administratorSession)),200))
+      .toMatchObject({canManageOrganization:true,usage:{activeSites:1,activeDepartments:1}});
+    expect((await getOnboardingQueue(request(queuePath,administratorSession))).status).toBe(401);
 
     const loadAssignments = async () => {
       const state = await dataFrom<{
@@ -399,6 +438,21 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
       .toEqual({ contacts: changedContacts, version: 2 });
     expect(await dataFrom(await saveContacts(delegateSession, contacts, 2), 200)).toEqual({ contacts, version: 3 });
     expect((await saveContacts()).status).toBe(409);
+    const historyPath="/api/billing/contacts/history";
+    const historyPage=await dataFrom<{rows:Record<string,unknown>[];nextBeforeVersion:number|null}>(await readBillingContactHistory(request(historyPath,delegateSession)),200);
+    expect(historyPage).toMatchObject({rows:[
+      {version:3,changedByYou:true,previousContacts:changedContacts,nextContacts:contacts},
+      {version:2,changedByYou:false,previousContacts:contacts,nextContacts:changedContacts},
+      {version:1,changedByYou:true,previousContacts:[],nextContacts:contacts},
+    ],nextBeforeVersion:null});
+    expect(JSON.stringify(historyPage)).not.toContain(delegateId);
+    expect(JSON.stringify(historyPage)).not.toContain(administrator.id);
+    expect(await dataFrom(await readBillingContactHistory(request(historyPath+"?before=2",delegateSession)),200)).toMatchObject({rows:[{version:1}],nextBeforeVersion:null});
+    expect((await readBillingContactHistory(request(historyPath+"?customerAccountId="+customer.id,delegateSession))).status).toBe(400);
+    expect((await readBillingContactHistory(request(historyPath+"?before=2&before=3",delegateSession))).status).toBe(400);
+    expect((await readBillingContactHistory(request(historyPath,laboratorySession))).status).toBe(403);
+    await expect(db.$executeRaw`UPDATE "ClientBillingContactChange" SET "version"=100 WHERE "customerAccountId"=${customer.id}::uuid AND "version"=1`).rejects.toThrow("append-only");
+
     expect(await contactHistory()).toEqual([
       { actorUserId: delegateId, version: 1, previousContacts: [], nextContacts: contacts },
       { actorUserId: administrator.id, version: 2, previousContacts: contacts, nextContacts: changedContacts },
@@ -636,6 +690,17 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
       status: "PENDING", startsAt: renewalInput.startsAt, endsAt: "2030-02-28T12:00:00.000Z",
       contractBaseAmountCents: 23900,
     });
+    const renewalSnapshot = () => db.$transaction(tx => readClientSubscription(tx, {
+      customerAccountId: customer.id, organizationId: linkedOrganization.id,
+    }, new Date("2028-03-01T12:00:00Z")));
+    const upcoming = await renewalSnapshot();
+    expect(upcoming.subscription).toMatchObject({
+      status: "ACTIVE", baseAmountCents: 21510, renewalDateSource: "SUCCESSOR_CONTRACT",
+      renewalContract: { status: "PENDING", startsAt: new Date(renewalInput.startsAt),
+        baseAmountCents: 23900, includedFullUsers: 10, contractedModules: [{ key: "document_control" }] },
+    });
+    expect(JSON.stringify(upcoming.subscription?.renewalContract)).not.toContain(successor.id);
+    expect(JSON.stringify(upcoming.subscription?.renewalContract)).not.toContain(renewalProposal.id);
     const duplicateRenewal = await createSubscription(request("/api/platform/subscriptions", session, renewalInput));
     expect(duplicateRenewal.status).toBe(409);
     const [original] = await db.$queryRaw<{ status: string; contractBaseAmountCents: number; endsAt: Date }[]>`
@@ -649,6 +714,73 @@ describe.skipIf(!enabled)("customer onboarding in migrated PostgreSQL", () => {
       FROM "PlatformAuditEvent" WHERE "entityId" = ${successor.id}::uuid AND "action" = 'subscription.created'
     `;
     expect(renewalAudit.predecessor).toBe(approved.id);
+    async function approvedReplacementProposal() {
+      const draft = await proposals.create(context, {
+        customerName: prospect.displayName, package: "essential", users: 10, foundingDiscountPercent: 0,
+      });
+      const submitted = await proposals.transition(context, { proposalId: draft.id, expectedRevision: 0, action: "SUBMIT", reason });
+      await proposals.transition({ ...context, platformIdentityId: approverIdentity.id }, {
+        proposalId: draft.id, expectedRevision: submitted.revision, action: "APPROVE", reason,
+      });
+      return draft.id;
+    }
+    const newProposal = await approvedReplacementProposal();
+    const replacementInput = { ...renewalInput, commercialProposalId: newProposal, replacesCancelledSuccessorId: successor.id };
+    const createReplacement = (body: object) => createSubscription(request("/api/platform/subscriptions", session, body));
+    expect((await createReplacement(replacementInput)).status).toBe(409);
+    await catalog.transitionSubscription(context, { subscriptionId: successor.id, toStatus: "CANCELLED", expectedLockVersion: 0, reason });
+    expect((await renewalSnapshot()).subscription?.renewalContract).toBeNull();
+    const [eligibility] = await db.$queryRaw<{ replaceable: boolean }[]>`
+      SELECT subscription_cancelled_successor_replaceable(${successor.id}::uuid) AS "replaceable"
+    `;
+    expect(eligibility.replaceable).toBe(true);
+    expect((await createReplacement({ ...replacementInput, replacesCancelledSuccessorId: undefined })).status).toBe(409);
+    expect((await createReplacement({ ...replacementInput, replacesCancelledSuccessorId: approved.id })).status).toBe(409);
+    expect((await createReplacement({ ...replacementInput, commercialProposalId: renewalProposal.id })).status).toBe(409);
+    const attempts=await Promise.all([createReplacement(replacementInput),createReplacement(replacementInput)]);
+    expect(attempts.map(r=>r.status).sort()).toEqual([201,409]);
+    const replacement=await dataFrom<{ id:string }>(attempts.find(r=>r.status===201)!,201);
+    expect(replacement).toMatchObject({ status:"PENDING", predecessorSubscriptionId:approved.id,
+      replacesCancelledSuccessorId:successor.id, commercialProposalId:newProposal });
+    expect((await renewalSnapshot()).subscription?.renewalContract).toMatchObject({ status: "PENDING", baseAmountCents: 23900 });
+    const history=await db.$queryRaw<{ id:string;status:string }[]>`
+      SELECT "id","status"::text FROM "Subscription" WHERE "predecessorSubscriptionId"=${approved.id}::uuid ORDER BY "createdAt"
+    `;
+    expect(history).toEqual([{id:successor.id,status:"CANCELLED"},{id:replacement.id,status:"PENDING"}]);
+    const [replacementAudit]=await db.$queryRaw<{replacement:string}[]>`
+      SELECT "metadata"->>'replacesCancelledSuccessorId' AS "replacement" FROM "PlatformAuditEvent"
+      WHERE "entityId"=${replacement.id}::uuid AND "action"='subscription.created'
+    `;
+    expect(replacementAudit.replacement).toBe(successor.id);
+    await expect(db.$executeRaw`UPDATE "Subscription" SET "status"='PENDING' WHERE "id"=${successor.id}::uuid`).rejects.toThrow();
+    await expect(db.$executeRaw`UPDATE "Subscription" SET "replacesCancelledSuccessorId"=NULL WHERE "id"=${replacement.id}::uuid`).rejects.toThrow();
+    await catalog.transitionSubscription(context, { subscriptionId: replacement.id, toStatus:"ACTIVE", expectedLockVersion:0, reason });
+    await catalog.transitionSubscription(context, { subscriptionId: replacement.id, toStatus:"CANCELLED", expectedLockVersion:1, reason });
+    const unsafeProposal=await approvedReplacementProposal();
+    expect((await createReplacement({...replacementInput,commercialProposalId:unsafeProposal,replacesCancelledSuccessorId:replacement.id})).status).toBe(409);
+    const [unsafe]=await db.$queryRaw<{replaceable:boolean}[]>`SELECT subscription_cancelled_successor_replaceable(${replacement.id}::uuid) AS "replaceable"`;
+    expect(unsafe.replaceable).toBe(false);
+
+    const lifecyclePath="/api/platform/subscriptions/lifecycle?view=all&customerAccountId="+customer.id;
+    expect((await readLifecycle(request(lifecyclePath,laboratorySession))).status).toBe(401);
+    expect((await readLifecycle(request(lifecyclePath+"&horizon=60&horizon=90",session))).status).toBe(400);
+    expect((await readLifecycle(request("/api/platform/subscriptions/lifecycle?customerAccountId="+randomUUID(),session))).status).toBe(404);
+    const lifecycleResponse=await readLifecycle(request(lifecyclePath,session));
+    expect(lifecycleResponse.status).toBe(200);
+    expect(lifecycleResponse.headers.get("cache-control")).toBe("private, no-store");
+    const lifecycle=(await lifecycleResponse.json()).data;
+    expect(lifecycle).toMatchObject({total:1,accounts:1,rows:[{customerAccountId:customer.id,primaryContact:true}]});
+    expect(JSON.stringify(lifecycle)).not.toContain(delegateEmail);
+    const exported=await readLifecycle(request(lifecyclePath+"&format=csv",session));
+    expect(exported.status).toBe(200);
+    const csv=await exported.text();
+    expect(csv).toContain(prospect.displayName);
+    expect(csv).not.toContain(delegateEmail);
+    const [lifecycleAudit]=await db.$queryRaw<{metadata:{sha256:string;rowCount:number}}[]>`
+      SELECT "metadata" FROM "PlatformAuditEvent" WHERE "entityId"=${customer.id}::uuid AND "action"='billing.lifecycle.exported'
+    `;
+    expect(lifecycleAudit.metadata).toMatchObject({sha256:createHash("sha256").update(csv).digest("hex"),rowCount:1});
+
 
     const encryptionKeyBase64 = randomBytes(32).toString("base64");
     vi.stubEnv("QMS_MFA_ENROLLMENT_ENABLED", "true");

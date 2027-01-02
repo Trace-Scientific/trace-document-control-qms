@@ -3,9 +3,8 @@
 import { Fragment, useEffect, useRef, useState, type FormEvent } from "react";
 import { ApprovalOperations } from "./approval-operations";
 import type { PeriodicReviewer } from "@/lib/reviews/service";
-import { matchesReviewSearch } from "@/lib/documents/review-queue-search";
+import { reviewStatus, selectExactPeriodicReview, selectPeriodicReviews, type ReviewStatus, type ReviewOwnerFilter } from "@/lib/documents/review-queue-search";
 
-type ReviewStatus = "UPCOMING" | "DUE" | "OVERDUE";
 
 type ReviewRow = {
   id: string;
@@ -20,11 +19,12 @@ type ReviewRow = {
 };
 type DashboardPayload = {
   organizationId: string;
+  userId: string;
   capabilities: { canManageReviews: boolean; canReadDocuments: boolean; canCompletePeriodicReviews?: boolean };
   reviews: ReviewRow[];
 };
 export type ReviewQueueSection = "mine" | "periodic" | "assignments";
-export type PersonalReviewJump = { taskId: string | null };
+export type ReviewQueueJump = { taskId: string | null; section: "mine" | "periodic" };
 const sections: { id: ReviewQueueSection; label: string }[] = [
   { id: "mine", label: "My periodic reviews" },
   { id: "periodic", label: "Organization reviews" },
@@ -41,14 +41,11 @@ const emptyStatusLabel: Record<ReviewStatus, string> = {
   UPCOMING: "No scheduled reviews",
 };
 
-function reviewStatus(review: ReviewRow): ReviewStatus {
-  return review.overdue ? "OVERDUE" : review.reviewState ?? "UPCOMING";
-}
-
 export function ReviewQueueWorkspace({
   active,
   selectedSection,
   onSelectSection,
+  onOpenPersonalReview,
   onOrganizationReviewsLoaded,
   personalReviewJump,
   documentLoading,
@@ -57,16 +54,18 @@ export function ReviewQueueWorkspace({
   active: boolean;
   selectedSection: ReviewQueueSection | null;
   onSelectSection: (section: ReviewQueueSection) => void;
+  onOpenPersonalReview:(taskId:string)=>void;
   onOrganizationReviewsLoaded: (organizationId: string, reviews: ReviewRow[]) => void;
-  personalReviewJump: PersonalReviewJump | null;
+  personalReviewJump: ReviewQueueJump | null;
   documentLoading: boolean;
   onOpenDocument: (versionId: string) => void;
 }) {
   const [previousSection, setPreviousSection] = useState(selectedSection);
-  const [previousJump, setPreviousJump] = useState<PersonalReviewJump | null>(null);
-  const [targetTaskId, setTargetTaskId] = useState<string | null>(null);
+  const [previousJump, setPreviousJump] = useState<ReviewQueueJump | null>(null);
+  const [targetTaskId, setTargetTaskId] = useState<string | null>(personalReviewJump?.taskId ?? null);
   const [search, setSearch] = useState("");
   const [reviewFilter, setReviewFilter] = useState<ReviewStatus | "all">("all");
+  const [ownerFilter, setOwnerFilter] = useState<ReviewOwnerFilter>("all");
   const [data, setData] = useState<DashboardPayload | null>(null);
   const [error, setError] = useState("");
   const [personalRows, setPersonalRows] = useState<ReviewRow[] | null>(null);
@@ -86,9 +85,11 @@ export function ReviewQueueWorkspace({
     setPreviousSection(selectedSection);
     setPreviousJump(personalReviewJump);
     setSearch("");
+    setReviewFilter("all");
+    setOwnerFilter("all");
     setReviewId("");
     setActionError("");
-    setTargetTaskId(jumped ? personalReviewJump?.taskId ?? null : null);
+    setTargetTaskId(jumped && personalReviewJump?.section === selectedSection ? personalReviewJump.taskId : null);
     if (jumped && personalReviewJump?.taskId) {
       setData(null);
       setPersonalRows(null);
@@ -139,11 +140,14 @@ export function ReviewQueueWorkspace({
   const canManage = data?.capabilities.canManageReviews ?? false;
   const canComplete = data?.capabilities.canCompletePeriodicReviews ?? false;
   const canReadDocuments = data?.capabilities.canReadDocuments ?? false;
-  const section = selectedSection === "mine" && (canComplete || targetTaskId) ? "mine"
+  // A stale or unauthorized exact target must never silently fall back to a
+  // different person's queue or expose an unrelated record.
+  const section = targetTaskId && selectedSection === personalReviewJump?.section ? selectedSection
+    : selectedSection === "mine" && canComplete ? "mine"
     : selectedSection && selectedSection !== "mine" && canManage ? selectedSection
       : canComplete ? "mine" : "periodic";
   const organizationView = canManage && section === "periodic";
-  const statusFilter = organizationView ? reviewFilter : "all";
+  const statusFilter = reviewFilter;
 
   useEffect(() => {
     if (!active || !organizationView) return;
@@ -166,11 +170,14 @@ export function ReviewQueueWorkspace({
   }, [active, organizationView, revision]);
 
   if (!active) return null;
-  const availableRows = section === "mine" ? personalRows ?? []
-    : data?.reviews.filter(review => statusFilter === "all" || reviewStatus(review) === statusFilter) ?? [];
-  const targetedReview = section === "mine" && targetTaskId
-    ? personalRows?.find(review => review.id === targetTaskId) : undefined;
-  const rows = targetedReview ? [targetedReview] : availableRows.filter(review => matchesReviewSearch(review, search));
+  const availableRows = section === "mine" ? personalRows ?? [] : data?.reviews ?? [];
+  const eligibleReviewerIds = reviewers ? new Set(reviewers.map(reviewer => reviewer.id)) : undefined;
+  const filteredRows = selectPeriodicReviews(availableRows, {
+    search, status: statusFilter, owner: organizationView ? ownerFilter : "all", eligibleReviewerIds,
+  });
+  const canOpenTarget = section === "mine" ? canComplete : organizationView && canReadDocuments;
+  const targetedReview = selectExactPeriodicReview(availableRows,targetTaskId,canOpenTarget);
+  const rows = targetTaskId ? targetedReview ? [targetedReview] : [] : filteredRows;
   const selected = rows.find(review => review.id === reviewId);
   const eligibleReviewers = reviewers?.filter(reviewer => reviewer.id !== selected?.assignedToUserId) ?? [];
   const reviewerNames = new Map(reviewers?.map(reviewer => [reviewer.id, `${reviewer.firstName} ${reviewer.lastName}`]));
@@ -212,6 +219,12 @@ export function ReviewQueueWorkspace({
         body: JSON.stringify(command),
       });
       const body = await response.json().catch(() => null);
+      if (response.status === 409) {
+        setReviewId("");
+        setNotice("This review changed while you were working. No new action was recorded. Check the refreshed assignment before retrying.");
+        refresh();
+        return;
+      }
       if (!response.ok && response.status >= 400 && response.status < 500 && response.status !== 408) {
         setActionError(body?.error ?? "The review could not be saved.");
         return;
@@ -264,21 +277,21 @@ export function ReviewQueueWorkspace({
       {organizationView && reviewerError && <p role="alert">{reviewerError} <button type="button" onClick={refresh}>Retry</button></p>}
       {section === "mine" && personalError && <p role="alert">{personalError} <button type="button" onClick={refresh}>Retry</button></p>}
       {section === "mine" && canComplete && !personalRows && !personalError && <p role="status">Loading assigned reviews…</p>}
-      {section === "mine" && targetTaskId && personalRows && !targetedReview &&
-        <p role="status">This review is no longer in your assigned queue.</p>}
+      {targetTaskId && data && (section === "mine" ? personalRows || !canComplete : true) && !targetedReview &&
+        <p role="status">This review is no longer available in the selected authorized queue. Return to all reviews to find current work.</p>}
       {(section === "mine" ? Boolean(personalRows) : canManage) && <div className="admin-section-stack">
-        {targetedReview ? <button className="secondary-button" type="button" disabled={busy} onClick={() => {
+        {targetTaskId ? <button className="secondary-button" type="button" disabled={busy} onClick={() => {
           setTargetTaskId(null);
           sectionHeading.current?.focus();
         }}>
-          Show all assigned reviews
+          {section === "mine" ? "Show all assigned reviews" : "Show all organization reviews"}
         </button> : <div className="review-queue-filters">
           <label>Find a document
             <input id="review-queue-search" type="search" value={search} disabled={busy}
-              onChange={(event) => setSearch(event.target.value)}
+              onChange={(event) => { setSearch(event.target.value); setReviewId(""); setActionError(""); }}
               placeholder="Search title, document number, or revision" />
           </label>
-          {organizationView && <label>Status
+          <label>Status
             <select value={reviewFilter} disabled={busy} onChange={event => {
               const filter = event.target.value as ReviewStatus | "all";
               setReviewFilter(filter);
@@ -290,8 +303,22 @@ export function ReviewQueueWorkspace({
               <option value="all">All open reviews</option>
               {Object.entries(reviewStatusLabel).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select>
+          </label>
+          {organizationView && <label>Assignment status
+            <select value={ownerFilter} disabled={busy || !reviewers} onChange={event => {
+              setOwnerFilter(event.target.value as ReviewOwnerFilter);
+              setReviewId(""); setActionError("");
+            }}>
+              <option value="all">All reviewers</option>
+              <option value="attention">Needs eligible reviewer</option>
+              <option value="assigned">Assigned to eligible reviewer</option>
+            </select>
           </label>}
+          {section === "mine" && rows.length > 0 && !selected && <button type="button" className="secondary-button" disabled={busy}
+            onClick={() => { setReviewId(rows[0].id); setActionError(""); }}>Open next assigned review</button>}
         </div>}
+        {organizationView && targetedReview && canComplete && targetedReview.assignedToUserId===data?.userId &&
+          <button type="button" className="secondary-button" disabled={busy} onClick={()=>onOpenPersonalReview(targetedReview.id)}>Open my assigned review</button>}
         <div className="table-wrap periodic-review-table">
           <table>
             <thead><tr><th>Document</th><th>Version</th><th>Review due</th><th>Status</th>{organizationView && <th>Reviewer</th>}<th>Action</th></tr></thead>
@@ -352,14 +379,15 @@ export function ReviewQueueWorkspace({
             ))}</tbody>
           </table>
           {!rows.length && <div className="empty-state">
-            <strong>{search.trim() && availableRows.length ? "No matching reviews"
-              : section === "mine" ? "No assigned periodic reviews"
-                : statusFilter === "all" ? "No outstanding reviews" : emptyStatusLabel[statusFilter]}</strong>
+            <strong>{targetTaskId ? "Selected review unavailable"
+              : (search.trim() || ownerFilter !== "all") && availableRows.length ? "No matching reviews"
+              : statusFilter !== "all" ? emptyStatusLabel[statusFilter]
+              : section === "mine" ? "No assigned periodic reviews" : "No outstanding reviews"}</strong>
             {search.trim() && availableRows.length > 0 && <span>Try a different document title, number, or revision.</span>}
           </div>}
         </div>
       </div>}
     </div>}
-    {section === "assignments" && canManage && <ApprovalOperations embedded />}
+    {section === "assignments" && canManage && <ApprovalOperations onOpenDocument={onOpenDocument} documentLoading={documentLoading} canReadDocuments={canReadDocuments} />}
   </section>;
 }

@@ -2,6 +2,7 @@ import { type NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { AuditAccreditationError, AuditAccreditationService } from "@/lib/audits/accreditation";
 import { accreditationPermissions, getAuditRecord, listAccreditationWork, listProgramRequirements } from "@/lib/audits/accreditation-records";
+import { auditAssignmentFields,auditAssignmentRevision } from "@/lib/audits/audit-work-assignment";
 import { findingSeverities } from "@/lib/audits/accreditation-workspace";
 import { authenticateRequest, AuthenticationRequiredError } from "@/lib/security/authenticated-request";
 
@@ -14,9 +15,10 @@ const schema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("create-program"), programCode: code, name: title, authorityName: title }),
   z.object({ operation: z.literal("add-requirement"), accreditationProgramId: z.uuid(), requirementCode: code, title, requirementText: description }),
   z.object({ operation: z.literal("create-audit"), auditNumber: code, title, scope: description,
-    accreditationProgramId: z.uuid().nullish(), scheduledStartAt: z.iso.datetime({ offset: true }).nullish() }),
+    accreditationProgramId: z.uuid().nullish(), scheduledStartAt: z.iso.datetime({ offset: true }).nullish(),assignment:auditAssignmentFields.optional() }),
   z.object({ operation: z.literal("add-finding"), auditId: z.uuid(), findingNumber: code, severity: z.enum(findingSeverities),
-    description, requirementId: z.uuid().nullish() }),
+    description, requirementId: z.uuid().nullish(),assignment:auditAssignmentFields.optional() }),
+  auditAssignmentRevision.extend({operation:z.literal("revise-assignment")}).strict(),
   z.object({ operation: z.literal("transition-audit"), auditId: z.uuid(), toStatus: z.enum(["IN_PROGRESS", "COMPLETED", "CANCELLED"]), reason }),
   z.object({ operation: z.literal("transition-finding"), auditFindingId: z.uuid(), toStatus: z.enum(["OPEN", "UNDER_REVIEW", "CLOSED"]), reason }),
 ]);
@@ -27,6 +29,7 @@ function reply(body: unknown, status = 200) {
 
 function failure(error: unknown) {
   if (error instanceof AuthenticationRequiredError) return reply({ error: "Authentication required" }, 401);
+  if (error instanceof Error && error.message === "Access denied") return reply({ error: "Access denied" }, 403);
   if (error instanceof AuditAccreditationError) return reply({ error: error.message }, 400);
   if (error instanceof z.ZodError || error instanceof SyntaxError) return reply({ error: "Invalid audit or accreditation request" }, 400);
   console.error("Audit and accreditation request failed", error);
@@ -73,6 +76,15 @@ export async function POST(request: NextRequest) {
       return reply({ data: await service.addRequirement(context, { ...input, ...payload }) });
     }
     if (!permissions.auditManage) return reply({ error: "Access denied" }, 403);
+    if(input.operation==="revise-assignment"){
+      if(!permissions.auditRead)return reply({error:"Access denied"},403);
+      if(origin!==request.nextUrl.origin)return reply({error:"Invalid origin"},403);
+      return reply({data:await service.reviseAssignment(context,{...input,...payload})});
+    }
+    if((input.operation==="create-audit"||input.operation==="add-finding")&&input.assignment){
+      if(!permissions.auditRead)return reply({error:"Access denied"},403);
+      if(origin!==request.nextUrl.origin)return reply({error:"Invalid origin"},403);
+    }
     if (input.operation === "create-audit") return reply({ data: await service.createAudit(context, { ...input, ...payload }) });
     if (input.operation === "add-finding") return reply({ data: await service.addFinding(context, { ...input, ...payload }) });
     if (input.operation === "transition-audit") return reply({ data: await service.transitionAudit(context, { ...input, ...payload }) });

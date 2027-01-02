@@ -30,6 +30,7 @@ export async function readSandboxWorkbench(request:NextRequest,query:WorkbenchQu
   const {policy,scope}=await sandboxWorkbenchScope(request);
   const store=createPostgresStripeFinancialReviewStore(db,policy,scope);
   switch(query.view){
+    case "commercialHandoff":return store.commercialHandoffPreview(query.requestId);
     case "reconciliation":return store.reconciliationPreview(query.requestId);
     case "reconciliationHistory":return store.reconciliationHistory(query.requestId,query.offset);
     case "ledger":return store.ledgerPreview(query.requestId);
@@ -42,7 +43,10 @@ export async function readSandboxWorkbench(request:NextRequest,query:WorkbenchQu
     case "settlement":return store.settlementPreview(query.requestId);
     case "settlementHistory":return store.settlementHistory(query.requestId,query.offset);
     case "list":return store.workbenchPage(query.offset);
+    case "operations":return store.workbenchPage(query.offset,query.invoiceId,true);
+    case "operationsExport":return store.workbenchPage(query.offset,query.invoiceId,true,true);
     case "detail":return store.workbenchDetail(query.requestId);
+    case "reviewers":return store.workbenchReviewers(query.requestId,query.role,query.search,query.offset);
     case "history":return store.workbenchHistory(query.requestId,query.history,query.offset);
   }
 }
@@ -71,6 +75,7 @@ export async function mutateSandboxWorkbench(request:NextRequest,command:Workben
 
 type Store=ReturnType<typeof createPostgresStripeFinancialReviewStore>;
 export type WorkbenchPageData=NonNullable<Awaited<ReturnType<Store["workbenchPage"]>>>;
+export type WorkbenchReviewerData=NonNullable<Awaited<ReturnType<Store["workbenchReviewers"]>>>;
 export type WorkbenchDetailData=NonNullable<Awaited<ReturnType<Store["workbenchDetail"]>>>;
 export type WorkbenchHistoryData=NonNullable<Awaited<ReturnType<Store["workbenchHistory"]>>>;
 export type WorkbenchSettlementData=NonNullable<Awaited<ReturnType<Store["settlementPreview"]>>>;
@@ -87,3 +92,5 @@ export type WorkbenchRetryHistoryData=NonNullable<Awaited<ReturnType<ReturnType<
 
 export type WorkbenchReconciliationData=NonNullable<Awaited<ReturnType<Store["reconciliationPreview"]>>>;
 export type WorkbenchReconciliationHistoryData=NonNullable<Awaited<ReturnType<Store["reconciliationHistory"]>>>;
+
+export type WorkbenchCommercialHandoffData=NonNullable<Awaited<ReturnType<Store["commercialHandoffPreview"]>>>;

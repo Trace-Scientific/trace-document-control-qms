@@ -67,6 +67,15 @@ export function ClientBillingContacts() {
   const primary = contacts.find(contact => contact.purpose === "PRIMARY");
   const editingDisabled = editsLocked || confirmReload;
 
+  function useHistoricalDraft(version:number,previous:BillingContact[]){
+    if(!data||editingDisabled||conflict)return;
+    if(dirty&&!window.confirm("Replace your unsaved contact edits with this historical version?"))return;
+    const key="historical-"+version+"-"+nextKey.current++;
+    setDraft(previous.map((contact,index)=>({key:key+"-"+index,contact:{...contact}})));
+    setError("");
+    setNotice(`Version ${version} loaded as a draft. Review all recipients and save to create a new version. Nothing has been restored yet.`);
+  }
+
   function change(key: string, patch: Partial<BillingContact>) {
     setDraft(current => current.map(row => row.key === key ? { ...row, contact: { ...row.contact, ...patch } } : row));
     setNotice("");
@@ -192,6 +201,7 @@ export function ClientBillingContacts() {
       {dirty && !pending && <button type="button" disabled={editingDisabled} onClick={() => {
         setDraft(savedDraft(data)); setError(""); setNotice("");
       }}>Discard changes</button>}
+      <BillingContactHistory key={data.version} currentVersion={data.version} disabled={editingDisabled||conflict} onUseDraft={useHistoricalDraft}/>
     </> : !error && <p role="status">Loading contacts…</p>}
     {confirmReload ? <div>
       <p>Replace your draft when the latest saved contacts load?</p>
@@ -204,4 +214,48 @@ export function ClientBillingContacts() {
       else reloadContacts();
     }}>{reloading ? "Reloading…" : "Reload contacts"}</button>}
   </section>;
+}
+
+type ContactHistoryRow={version:number;createdAt:string;changedByYou:boolean;previousContacts:BillingContact[];nextContacts:BillingContact[]};
+function BillingContactHistory({currentVersion,disabled,onUseDraft}:{currentVersion:number;disabled:boolean;onUseDraft:(version:number,contacts:BillingContact[])=>void}){
+  const [opened,setOpened]=useState(false);
+  const [cursor,setCursor]=useState<number|null>(null);
+  const [previous,setPrevious]=useState<(number|null)[]>([]);
+  const [result,setResult]=useState<{rows:ContactHistoryRow[];nextBeforeVersion:number|null}|null>(null);
+  const [error,setError]=useState("");
+  const [revision,setRevision]=useState(0);
+  useEffect(()=>{
+    if(!opened)return;
+    const controller=new AbortController();
+    fetch(endpoint+"/history"+(cursor===null?"":"?before="+cursor),{cache:"no-store",signal:controller.signal})
+      .then(async response=>{if(!response.ok)throw new Error("Contact history could not be loaded.");return (await response.json()).data;})
+      .then(value=>{if(!controller.signal.aborted)setResult(value);})
+      .catch(()=>{if(!controller.signal.aborted)setError("Contact history could not be loaded.");});
+    return()=>controller.abort();
+  },[opened,cursor,revision]);
+  function navigate(next:number|null,stack:(number|null)[]){setResult(null);setError("");setCursor(next);setPrevious(stack);}
+  function contactList(value:BillingContact[]){
+    return value.length?<ul>{value.map((contact,index)=><li key={index}>{contact.name} · {billingContactPurposeLabels[contact.purpose]} · {contact.email}{contact.phone&&` · ${contact.phone}`}</li>)}</ul>:<p>No recipients.</p>;
+  }
+  return <details className="workspace-disclosure" onToggle={event=>setOpened(event.currentTarget.open)}>
+    <summary>Saved contact history · Version {currentVersion}</summary>
+    {opened&&<div className="workspace-disclosure-content">
+      <p>Review earlier saved versions. Using a historical version creates an editable draft only; saving it follows the normal version check.</p>
+      {error&&<p role="alert">{error} <button type="button" onClick={()=>{setError("");setResult(null);setRevision(r=>r+1);}}>Retry</button></p>}
+      {!result&&!error&&<p role="status">Loading saved contact history…</p>}
+      {result?.rows.length===0&&<p>No saved contact changes on this page.</p>}
+      {result?.rows.map(change=><details key={change.version} className="workspace-disclosure">
+        <summary>Version {change.version} · {new Date(change.createdAt).toLocaleString()} · {change.changedByYou?"Changed by you":"Changed by a billing contact manager"}</summary>
+        <div className="workspace-disclosure-content">
+          <h4>Before (version {change.version-1})</h4>{contactList(change.previousContacts)}
+          <h4>After (version {change.version})</h4>{contactList(change.nextContacts)}
+          <button type="button" disabled={disabled} onClick={()=>onUseDraft(change.version-1,change.previousContacts)}>Use version {change.version-1} as draft</button>
+        </div>
+      </details>)}
+      <div className="module-action-row">
+        <button type="button" disabled={!previous.length||(!result&&!error)} onClick={()=>navigate(previous.at(-1)??null,previous.slice(0,-1))}>Newer versions</button>
+        <button type="button" disabled={!result?.nextBeforeVersion} onClick={()=>{if(result?.nextBeforeVersion)navigate(result.nextBeforeVersion,[...previous,cursor]);}}>Older versions</button>
+      </div>
+    </div>}
+  </details>;
 }

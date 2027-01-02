@@ -1,7 +1,9 @@
 "use client";
-import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import styles from "./platform-administration-shell.module.css";
 import { CONTROLLED_USER_MANUAL, INITIAL_DRAFT_VERSION, MANUAL_DRAFT_VERSION_PATTERN } from "@/lib/platform/controlled-user-manual";
+
+import type { ManualSourceManifest } from "@/lib/platform/manual-source-manifest";
 
 type Manual = { id:string; code:string; name:string; description:string|null; sectionCount:number; releaseCount:number; latestPublishedAt:string|null };
 type Release = { id:string;version:string;status:string;lockVersion:number;effectiveAt:string|null;sectionCount:number;publishedAt:string|null };
@@ -11,6 +13,10 @@ type Snapshot = { id:string; releaseId:string; originalName:string; mimeType:str
 export function PlatformControlledUserManualPanel() {
   const [manuals,setManuals]=useState<Manual[]>([]);
   const [loaded, setLoaded] = useState(false);
+  const [candidate, setCandidate] = useState<ManualSourceManifest | null>(null);
+  const [candidateError, setCandidateError] = useState<string | null>(null);
+  const [candidateRefresh, setCandidateRefresh] = useState(0);
+  const assemblyLock = useRef(false);
   const [draftVersion, setDraftVersion] = useState(INITIAL_DRAFT_VERSION);
   const [detail,setDetail]=useState<Detail|null>(null);
   const [snapshots,setSnapshots]=useState<Record<string,Snapshot[]>>({});
@@ -68,9 +74,40 @@ export function PlatformControlledUserManualPanel() {
     finally { setSnapshotBusy(null); }
   }
 
+  useEffect(() => {
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const response = await fetch("/api/platform/help/manuals/assemble-reviewed-draft", { cache: "no-store", signal: controller.signal });
+        const payload = await response.json();
+        if (!response.ok) throw new Error(payload.error || "Candidate source could not be loaded");
+        const data = payload.data as ManualSourceManifest;
+        if (data?.sourceState !== "CANDIDATE_ONLY" || data.manualCode !== CONTROLLED_USER_MANUAL.code ||
+          !/^[a-f0-9]{64}$/.test(data.sourceDigest) || !Array.isArray(data.sections) ||
+          !Array.isArray(data.helpTopics) || data.sections.length !== CONTROLLED_USER_MANUAL.sections.length ||
+          data.sections.some((section, index) => section.sectionCode !== CONTROLLED_USER_MANUAL.sections[index][0] ||
+            section.title !== CONTROLLED_USER_MANUAL.sections[index][1] || typeof section.body !== "string" ||
+            !/^[a-f0-9]{64}$/.test(section.sha256) || !Array.isArray(section.helpTopics))) {
+          throw new Error("Candidate source manifest could not be verified");
+        }
+        if (!controller.signal.aborted) setCandidate(data);
+      } catch (problem) {
+        if (!controller.signal.aborted) setCandidateError(problem instanceof Error ? problem.message : "Candidate source could not be loaded");
+      }
+    })();
+    return () => controller.abort();
+  }, [candidateRefresh]);
+
+  function refreshCandidate() {
+    setCandidate(null);
+    setCandidateError(null);
+    setCandidateRefresh(value => value + 1);
+  }
+
   async function assemble(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!canAssemble || versionFrozen || busy) return;
+    if (!canAssemble || versionFrozen || busy || !candidate || assemblyLock.current) return;
+    assemblyLock.current = true;
     const form = event.currentTarget;
     const reason = String(new FormData(form).get("reason") ?? "").trim();
     const version = draftVersion.trim();
@@ -81,11 +118,15 @@ export function PlatformControlledUserManualPanel() {
       const response = await fetch("/api/platform/help/manuals/assemble-reviewed-draft", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ reason, version }),
+        body: JSON.stringify({ reason, version, expectedSourceDigest: candidate.sourceDigest }),
       });
       const payload = await response.json();
-      if (!response.ok) throw new Error(payload.error || "Reviewed draft could not be assembled");
-      const draft = payload.data as { version: string; sectionCount: number; changed: boolean };
+      if (!response.ok) {
+        if (response.status === 409) refreshCandidate();
+        throw new Error(payload.error || "Reviewed draft could not be assembled");
+      }
+      const draft = payload.data as { version: string; sectionCount: number; changed: boolean; sourceDigest: string };
+      if (draft.sourceDigest !== candidate.sourceDigest) throw new Error("Assembly source could not be confirmed. Reload the manual inventory before retrying.");
       form.reset();
       setNotice(draft.changed
         ? `Draft v${draft.version} assembled with ${draft.sectionCount} sections.`
@@ -94,6 +135,7 @@ export function PlatformControlledUserManualPanel() {
     } catch (error) {
       setError(error instanceof Error ? error.message : "Reviewed draft could not be assembled");
     } finally {
+      assemblyLock.current = false;
       setBusy(false);
     }
   }
@@ -140,6 +182,22 @@ export function PlatformControlledUserManualPanel() {
       <p>Expected baseline: {CONTROLLED_USER_MANUAL.sections.length} controlled sections covering user operation, administration, evidence handling, Help, and support boundaries.</p>
       {error ? <p role="alert">{error}</p> : null}
       {notice ? <p role="status">{notice}</p> : null}
+      <section aria-label="Candidate documentation source">
+        <h4>Candidate source preview</h4>
+        <p>Development source only. Previewing or assembling a candidate does not publish a release or Help article.</p>
+        <button type="button" disabled={busy || (!candidate && !candidateError)} onClick={refreshCandidate}>Refresh candidate source</button>
+        {candidateError ? <p role="alert">{candidateError}</p> : !candidate ? <p role="status">Loading candidate source…</p> : <>
+          <p><strong>{candidate.sections.length} manual sections · {candidate.helpTopics.length} Help topics</strong></p>
+          <p>Source SHA-256: <code style={{ overflowWrap: "anywhere" }}>{candidate.sourceDigest}</code></p>
+          {candidate.sections.map(section => <details key={section.sectionCode}>
+            <summary>{section.sectionCode} · {section.title}</summary>
+            <p>{section.changeSummary}</p>
+            <p style={{whiteSpace:"pre-wrap", overflowWrap:"anywhere"}}>{section.body}</p>
+            <p>Related Help: {section.helpTopics.map(topic => topic.title).join("; ") || "None"}</p>
+            <p>Section SHA-256: <code style={{ overflowWrap: "anywhere" }}>{section.sha256}</code></p>
+          </details>)}
+        </>}
+      </section>
       {canAssemble ? (
         <form onSubmit={(event) => void assemble(event)}>
           <label>
@@ -150,7 +208,7 @@ export function PlatformControlledUserManualPanel() {
           {versionFrozen ? <p>This version is published or archived. Enter a new version to assemble a draft.</p> : (
             <>
               <label>Assembly reason<input name="reason" required maxLength={1000} /></label>
-              <button type="submit" disabled={busy}>{targetRelease ? "Refresh reviewed draft" : "Assemble reviewed draft"}</button>
+              <button type="submit" disabled={busy || !candidate}>{targetRelease ? "Refresh reviewed draft" : "Assemble reviewed draft"}</button>
             </>
           )}
         </form>

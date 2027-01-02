@@ -19,7 +19,10 @@ export type SystemQualityEventInput = {
 
 export class PrismaQualityEventSystemIntakeStore {
   async ingest(input: SystemQualityEventInput) {
-    return db.$transaction(async tx => {
+    return db.$transaction(tx => this.ingestInTransaction(tx, input));
+  }
+
+  async ingestInTransaction(tx: Prisma.TransactionClient, input: SystemQualityEventInput) {
       await tx.$queryRaw<Array<{ locked: boolean }>>(Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${input.organizationId}:${input.sourceSystem}:${input.sourceKey}`},0)) IS NULL AS "locked"`);
       const existing = await tx.$queryRaw<QualityEventRecord[]>(Prisma.sql`
         SELECT e.* FROM "QualityEventSystemTrigger" t
@@ -49,6 +52,5 @@ export class PrismaQualityEventSystemIntakeStore {
       await tx.$executeRaw(Prisma.sql`INSERT INTO "QualityEventSystemTrigger" ("organizationId","sourceSystem","sourceKey","eventId","payloadHash") VALUES (${input.organizationId}::uuid,${input.sourceSystem},${input.sourceKey},${event.id}::uuid,${input.payloadHash})`);
       await tx.auditEvent.create({data:{organizationId:input.organizationId,actorUserId:input.reportedByUserId,action:"QUALITY_EVENT_SYSTEM_CREATED",entityType:"QualityEvent",entityId:event.id,metadata:{eventNumber:event.eventNumber,sourceSystem:input.sourceSystem,sourceKey:input.sourceKey,payloadHash:input.payloadHash,type:event.type,severity:event.severity}}});
       return { event, created: true };
-    });
   }
 }

@@ -2,16 +2,19 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { BillingSettlementHistoryRow, BillingSettlementTotals } from "@/lib/billing/client-history";
+import { verifyPlatformActivityObservation } from "./billing-observations";
 import { BillingDatePreset } from "./billing-date-preset";
 import { BillingSettlementTotalsTable } from "./billing-settlement-totals-table";
 import { downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
-import { date, money } from "./client-billing-format";
+import { billingHistoryPageCount, date, money } from "./client-billing-format";
 
 type ActivityKind = "PAYMENTS" | "CREDITS";
 type ActivityResult = {
   kind: ActivityKind;
   page: number;
   hasMore: boolean;
+  pageSize: number;
+  matchingRows: string;
   rows: (Omit<BillingSettlementHistoryRow, "transactionAt" | "reversedAt"> & {
     transactionAt: string;
     reversedAt: string | null;
@@ -23,8 +26,10 @@ export function PlatformBillingActivity({ customerAccountId, onOpenInvoice }: {
   onOpenInvoice: (id: string, trigger: HTMLButtonElement, refresh: () => void) => void;
 }) {
   const endpoint = "/api/platform/customers/" + encodeURIComponent(customerAccountId) + "/billing-activity?";
-  const [request, setRequest] = useState({ query: "kind=PAYMENTS", page: 1, recoverPage: false });
-  const [result, setResult] = useState<{ data: ActivityResult; totals: BillingSettlementTotals[] } | null>(null);
+  const [request, setRequest] = useState({ query: "kind=PAYMENTS", page: 1, revision: 0 });
+  const key=JSON.stringify([customerAccountId,request.query,request.page,request.revision]);
+  const [observation, setObservation] = useState<{key:string; data: ActivityResult; totals: BillingSettlementTotals[]} | null>(null);
+  const result=observation?.key===key?observation:null;
   const [currencies, setCurrencies] = useState<string[]>([]);
   const [error, setError] = useState("");
   const [dateRange, setDateRange] = useState({ start: "", end: "" });
@@ -32,6 +37,7 @@ export function PlatformBillingActivity({ customerAccountId, onOpenInvoice }: {
   const [exporting, setExporting] = useState<"csv" | "totals-csv" | null>(null);
   const [exportError, setExportError] = useState("");
   const [refreshing, setRefreshing] = useState(false);
+  const exportLock = useRef(false);
   const status = useRef<HTMLParagraphElement>(null);
   const returnFocus = useRef<HTMLButtonElement | null>(null);
   const activity = result?.data;
@@ -44,28 +50,30 @@ export function PlatformBillingActivity({ customerAccountId, onOpenInvoice }: {
       query.set("page", String(page));
       const response = await fetch(endpoint + query, { cache: "no-store", signal: controller.signal });
       if (!response.ok) throw new Error("Payment and credit history could not be loaded.");
-      return await response.json() as { data: ActivityResult; totals: BillingSettlementTotals[]; currencies: string[] };
+      const body=await response.json();
+      verifyPlatformActivityObservation(body,customerAccountId,request.query,page);
+      return body as { data: ActivityResult; totals: BillingSettlementTotals[]; currencies: string[] };
     }
     async function fetchActivity() {
+      let recovering=false;
       try {
-        let body = await fetchPage(request.page);
-        if (request.recoverPage && request.page > 1 && body.data.rows.length === 0 && !controller.signal.aborted) {
-          body = await fetchPage(request.page - 1);
-        }
+        const body = await fetchPage(request.page);
         if (controller.signal.aborted) return;
-        setResult(body);
+        const last = billingHistoryPageCount(body.data.matchingRows,body.data.pageSize);
+        if(body.data.page>last){recovering=true;setObservation(null);setRequest(current=>({...current,page:last}));return;}
+        setObservation({key,data:body.data,totals:body.totals});
         setCurrencies(body.currencies);
       } catch {
         if (controller.signal.aborted) return;
-        setResult(null);
+        setObservation(null);
         setError("Payment and credit history could not be loaded.");
       } finally {
-        if (!controller.signal.aborted) setRefreshing(false);
+        if (!controller.signal.aborted&&!recovering) setRefreshing(false);
       }
     }
     void fetchActivity();
     return () => controller.abort();
-  }, [endpoint, request]);
+  }, [endpoint, request, key, customerAccountId]);
 
   useEffect(() => {
     if (refreshing || !returnFocus.current) return;
@@ -76,8 +84,8 @@ export function PlatformBillingActivity({ customerAccountId, onOpenInvoice }: {
   function load(query: string, page: number) {
     setError("");
     setExportError("");
-    setResult(null);
-    setRequest({ query, page, recoverPage: false });
+    setObservation(null);
+    setRequest(current=>({ query, page,revision:current.revision+1 }));
   }
 
   function refreshAfterInvoice(trigger: HTMLButtonElement) {
@@ -85,15 +93,16 @@ export function PlatformBillingActivity({ customerAccountId, onOpenInvoice }: {
     setError("");
     setExportError("");
     setRefreshing(true);
+    setObservation(null);
     setRequest(current => ({
-      ...current,
+      ...current,revision:current.revision+1,
       page: current === request ? activity?.page ?? current.page : current.page,
-      recoverPage: true,
     }));
   }
 
   async function exportCsv(format: "csv" | "totals-csv") {
-    if (!activity || exporting || refreshing) return;
+    if (!activity || error || exportLock.current || refreshing) return;
+    exportLock.current=true;
     setExporting(format);
     setExportError("");
     try {
@@ -108,7 +117,7 @@ export function PlatformBillingActivity({ customerAccountId, onOpenInvoice }: {
     } catch (problem) {
       setExportError(problem instanceof Error ? problem.message : "Export unavailable.");
     } finally {
-      setExporting(null);
+      exportLock.current=false;setExporting(null);
     }
   }
 
@@ -150,11 +159,11 @@ export function PlatformBillingActivity({ customerAccountId, onOpenInvoice }: {
     </form>
     <p role={error ? "alert" : "status"} ref={status} tabIndex={-1}>
       {refreshing ? "Refreshing payment and credit history…" : pending ? "Loading payment and credit history…"
-        : error || (activity?.rows.length ? `${activity.kind === "PAYMENTS" ? "Payments" : "Credits"} · Page ${activity.page}`
+        : error || (activity?.rows.length ? `${activity.kind === "PAYMENTS" ? "Payments" : "Credits"} · ${activity.matchingRows} matching · Page ${activity.page} of ${billingHistoryPageCount(activity.matchingRows,activity.pageSize)}`
           : activity && `No ${activity.kind.toLowerCase()} match the applied filters.`)}
     </p>
     {error && <button type="button" onClick={() => load(request.query, request.page)}>Retry activity</button>}
-    {result && activity && <>
+    {result && activity && !refreshing && !error && <>
       <BillingSettlementTotalsTable totals={result.totals} />
       {result.totals.length > 0 && <button type="button" disabled={Boolean(exporting) || refreshing} onClick={() => void exportCsv("totals-csv")}>
         {exporting === "totals-csv" ? "Exporting totals…" : `Export ${activity.kind.toLowerCase()} totals CSV`}

@@ -1,97 +1,113 @@
 "use client";
-import { useEffect,useMemo,useState } from "react";
-import { DocumentObligationSummary } from "./document-obligation-summary";
+import {useEffect,useRef,useState} from "react";
+import {DocumentObligationSummary} from "./document-obligation-summary";
+import {GovernedReportHistory} from "./governed-report-history";
 
-type SourceKey="QUALITY_EVENT_SUMMARY"|"EQUIPMENT_SUMMARY";
-type Definition={id:string;code:string;name:string;sourceKey:SourceKey};
-type Execution={id:string;reportCode:string;reportName:string;rowCount:number;executedAt:string};
-type Finalized={id:string;reportExecutionId:string;reportCode:string;reportName:string;rowCount:number;finalizedAt:string};
-type SavedView={id:string;reportDefinitionId:string;name:string;parameters:{status?:string};createdAt:string;updatedAt:string};
-
-const statusOptions:Record<SourceKey,readonly string[]>={
-  QUALITY_EVENT_SUMMARY:["OPEN","INVESTIGATING","ACTION_REQUIRED","VERIFICATION","CLOSED"],
-  EQUIPMENT_SUMMARY:["PLANNED","ACTIVE","OUT_OF_SERVICE","RETIRED"],
-};
-const sourceLabels:Record<SourceKey,string>={QUALITY_EVENT_SUMMARY:"Quality Event status summary",EQUIPMENT_SUMMARY:"Equipment status summary"};
-
+import {reportSourceCatalog,statusLabel,type ReportSourceKey as SourceKey} from "@/lib/reporting/report-source-catalog";
+type Definition={id:string;code:string;name:string;sourceKey:SourceKey;active:boolean};
+type SavedView={id:string;reportDefinitionId:string;name:string;parameters:{status?:string}};
+const endpoint="/api/reporting";
+async function readJson<T>(response:Response):Promise<T>{
+  const body=await response.json().catch(()=>null);if(!response.ok||!body?.data)throw Error(body?.error??"Reporting operation unavailable.");return body.data as T;
+}
 export function ReportingWorkspace({canManage,canExport}:{canManage:boolean;canExport:boolean}){
-  const [definitions,setDefinitions]=useState<Definition[]>([]),[selected,setSelected]=useState<string>(""),[status,setStatus]=useState(""),[executions,setExecutions]=useState<Execution[]>([]),[finalized,setFinalized]=useState<Finalized[]>([]),[savedViews,setSavedViews]=useState<SavedView[]>([]),[savedViewId,setSavedViewId]=useState(""),[savedViewName,setSavedViewName]=useState(""),[message,setMessage]=useState("");
-  const [newCode,setNewCode]=useState(""),[newName,setNewName]=useState(""),[newDescription,setNewDescription]=useState(""),[newSource,setNewSource]=useState<SourceKey>("QUALITY_EVENT_SUMMARY");
-  const selectedDefinition=useMemo(()=>definitions.find(definition=>definition.id===selected)??null,[definitions,selected]);
-  const finalizedExecutionIds=useMemo(()=>new Set(finalized.map(report=>report.reportExecutionId)),[finalized]);
-  const allowedStatuses=selectedDefinition?statusOptions[selectedDefinition.sourceKey]:[];
-  const loadDefinitions=async()=>{const r=await fetch("/api/reporting");if(r.ok){const data=(await r.json()).data??[];setDefinitions(data);return data as Definition[];}return[];};
-  const loadExecutions=async(id:string)=>{const r=await fetch(`/api/reporting?reportDefinitionId=${encodeURIComponent(id)}`);if(r.ok)setExecutions((await r.json()).data??[]);};
-  const loadSavedViews=async(id:string)=>{const r=await fetch(`/api/reporting?savedViewsFor=${encodeURIComponent(id)}`);if(r.ok)setSavedViews((await r.json()).data??[]);};
-  const loadFinalized=async()=>{const r=await fetch("/api/reporting/finalized");if(r.ok)setFinalized((await r.json()).data??[]);};
+  const [sources,setSources]=useState<SourceKey[]>([]),[definitions,setDefinitions]=useState<Definition[]>([]),[selected,setSelected]=useState(""),[status,setStatus]=useState("");
+  const [saved,setSaved]=useState<{definitionId:string;views:SavedView[]}|null>(null),[savedViewId,setSavedViewId]=useState(""),[savedViewName,setSavedViewName]=useState("");
+  const [definitionState,setDefinitionState]=useState<"loading"|"ready"|"error">("loading"),[viewError,setViewError]=useState<{id:string;message:string}|null>(null);
+  const [revision,setRevision]=useState(0),[viewRevision,setViewRevision]=useState(0),[historyRevision,setHistoryRevision]=useState(0),[executionId,setExecutionId]=useState("");
+  const [message,setMessage]=useState(""),[commandBusy,setBusy]=useState(false),[detailBusy,setDetailBusy]=useState(false),lock=useRef(false);
+  const busy=commandBusy||detailBusy;
+  const [newCode,setNewCode]=useState(""),[newName,setNewName]=useState(""),[newDescription,setNewDescription]=useState(""),[newSource,setNewSource]=useState<SourceKey|"">("");
+  const definition=definitions.find(d=>d.id===selected&&d.active!==false),allowedStatuses=definition?reportSourceCatalog[definition.sourceKey].statuses:[];
+  const savedViews=saved?.definitionId===selected?saved.views:[],viewsReady=saved?.definitionId===selected;
   useEffect(()=>{
-    let cancelled=false;
-    void Promise.all([fetch("/api/reporting"),fetch("/api/reporting/finalized")]).then(async([definitionsResponse,finalizedResponse])=>{
-      if(cancelled)return;
-      if(definitionsResponse.ok){const data=(await definitionsResponse.json()).data??[];if(cancelled)return;setDefinitions(data);if(data[0])setSelected(data[0].id);}
-      if(finalizedResponse.ok){const data=(await finalizedResponse.json()).data??[];if(!cancelled)setFinalized(data);}
-    });
-    return()=>{cancelled=true;};
-  },[]);
+    const controller=new AbortController();
+    const options={cache:"no-store" as const,signal:controller.signal};
+    void Promise.all([fetch(endpoint,options).then(readJson<Definition[]>),fetch(endpoint+"?catalog=1",options).then(readJson<SourceKey[]>)]).then(([data,allowed])=>{
+      if(controller.signal.aborted)return;
+      setSources(allowed);setNewSource(current=>current&&allowed.includes(current)?current:allowed[0]??"");
+      setDefinitions(data);setDefinitionState("ready");setSelected(current=>data.some(d=>d.id===current&&d.active!==false)?current:data.find(d=>d.active!==false)?.id??"");
+    }).catch(()=>{if(!controller.signal.aborted)setDefinitionState("error");});
+    return()=>controller.abort();
+  },[revision]);
   useEffect(()=>{
     if(!selected)return;
-    let cancelled=false;
-    void Promise.all([fetch(`/api/reporting?reportDefinitionId=${encodeURIComponent(selected)}`),fetch(`/api/reporting?savedViewsFor=${encodeURIComponent(selected)}`)]).then(async([executionResponse,viewResponse])=>{
-      if(cancelled)return;
-      if(executionResponse.ok){const data=(await executionResponse.json()).data??[];if(!cancelled)setExecutions(data);}
-      if(viewResponse.ok){const data=(await viewResponse.json()).data??[];if(!cancelled)setSavedViews(data);}
-    });
-    return()=>{cancelled=true;};
-  },[selected]);
-  const chooseReport=(id:string)=>{setSelected(id);setStatus("");setSavedViewId("");setExecutions([]);setSavedViews([]);};
-  const chooseSavedView=(id:string)=>{setSavedViewId(id);const view=savedViews.find(item=>item.id===id);setStatus(view?.parameters.status??"");};
-  const execute=async()=>{if(!selected)return;setMessage("");const body=savedViewId?{operation:"execute",reportDefinitionId:selected,savedViewId}:{operation:"execute",reportDefinitionId:selected,parameters:status?{status}:{}};const r=await fetch("/api/reporting",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)});setMessage(r.ok?"Report executed.":((await r.json()).error??"Execution failed"));if(r.ok)void loadExecutions(selected);};
-  const saveView=async()=>{if(!selected||!savedViewName.trim())return;const r=await fetch("/api/reporting",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({operation:"save-view",reportDefinitionId:selected,name:savedViewName.trim(),parameters:status?{status}:{}})});setMessage(r.ok?"Saved personal report view.":((await r.json()).error??"Save failed"));if(r.ok){setSavedViewName("");void loadSavedViews(selected);}};
-  const deleteView=async()=>{if(!savedViewId)return;const r=await fetch("/api/reporting",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({operation:"delete-view",savedViewId})});setMessage(r.ok?"Saved report view deleted.":((await r.json()).error??"Delete failed"));if(r.ok){setSavedViewId("");setStatus("");void loadSavedViews(selected);}};
-  const finalize=async(reportExecutionId:string)=>{const r=await fetch("/api/reporting/finalized",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({operation:"finalize-execution",reportExecutionId})});setMessage(r.ok?"Report finalized.":((await r.json()).error??"Finalization failed"));if(r.ok)void loadFinalized();};
-  const createDefinition=async()=>{if(!canManage||!newCode.trim()||!newName.trim())return;const r=await fetch("/api/reporting",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({operation:"create-definition",code:newCode.trim(),name:newName.trim(),description:newDescription.trim()||null,sourceKey:newSource})});setMessage(r.ok?"Governed report definition created.":((await r.json()).error??"Creation failed"));if(r.ok){setNewCode("");setNewName("");setNewDescription("");const data=await loadDefinitions();if(data[0]&&!selected)setSelected(data[0].id);}};
-
+    const controller=new AbortController();
+    void fetch(endpoint+"?savedViewsFor="+encodeURIComponent(selected),{cache:"no-store",signal:controller.signal}).then(readJson<SavedView[]>).then(data=>{
+      if(controller.signal.aborted)return;setSaved({definitionId:selected,views:data});setViewError(null);
+    }).catch(error=>{if(!controller.signal.aborted){setViewError({id:selected,message:error instanceof Error?error.message:"Unable to load saved views."});setSaved(null);}});
+    return()=>controller.abort();
+  },[selected,viewRevision]);
+  function chooseReport(id:string){setSelected(id);setStatus("");setSavedViewId("");setSavedViewName("");setMessage("");}
+  function chooseSavedView(id:string){setSavedViewId(id);setStatus(savedViews.find(v=>v.id===id)?.parameters.status??"");}
+  async function command<T>(payload:object,success:string,onSuccess:(value:T)=>void){
+    if(lock.current||detailBusy)return;lock.current=true;setBusy(true);setMessage("");
+    try{
+      const result=await readJson<T>(await fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)}));
+      onSuccess(result);setMessage(success);
+    }catch(error){setMessage(error instanceof Error?error.message:"Unable to confirm reporting operation. Refresh before retrying.");}
+    finally{lock.current=false;setBusy(false);}
+  }
+  function execute(){
+    if(!definition||definitionState!=="ready")return;
+    void command<{executionId:string}>(savedViewId?{operation:"execute",reportDefinitionId:selected,savedViewId}:{operation:"execute",reportDefinitionId:selected,parameters:status?{status}:{}},
+      "Report executed. Review the exact stored results below.",result=>{setExecutionId(result.executionId);setHistoryRevision(n=>n+1);});
+  }
+  function saveView(){if(!definition||!savedViewName.trim())return;void command({operation:"save-view",reportDefinitionId:selected,name:savedViewName.trim(),parameters:status?{status}:{}},"Personal saved view recorded.",()=>{setSavedViewName("");setViewRevision(n=>n+1);});}
+  function deleteView(){if(!savedViewId)return;void command({operation:"delete-view",savedViewId},"Selected personal view deleted.",()=>{setSavedViewId("");setStatus("");setViewRevision(n=>n+1);});}
+  function createDefinition(){if(!canManage||!newSource||!sources.includes(newSource)||!newCode.trim()||!newName.trim())return;
+    void command<{id:string}>({operation:"create-definition",code:newCode.trim(),name:newName.trim(),description:newDescription.trim()||null,sourceKey:newSource},"Governed report definition created.",result=>{
+      chooseReport(result.id);
+      setNewCode("");setNewName("");setNewDescription("");setDefinitionState("loading");setRevision(n=>n+1);
+    });}
+  function standardDefinition(){
+    if(!canManage||!newSource||!sources.includes(newSource))return;
+    void command<{id:string;created:boolean}>({operation:"ensure-standard-definition",sourceKey:newSource},
+      "Standard report selected. Choose a filter and run it below.",result=>{chooseReport(result.id);setDefinitionState("loading");setRevision(n=>n+1);});
+  }
   return <section className="workspace-section reporting-workspace" aria-labelledby="reporting-workspace-title">
-    <div className="workspace-heading"><div><p className="eyebrow">Reporting & analytics</p><h2 id="reporting-workspace-title">Reporting & Analytics</h2><p>Run governed reports, apply approved filters, save personal views, review execution history, and access finalized report exports.</p></div></div>
-
-    <DocumentObligationSummary canExport={canExport} />
-
+    <div className="workspace-heading"><div><h2 id="reporting-workspace-title">Reporting & Analytics</h2></div></div>
+    <DocumentObligationSummary canExport={canExport}/>
     <div className="stat-grid reporting-stat-grid">
-      <article><strong>{definitions.length}</strong><span>Governed reports</span></article>
-      <article><strong>{executions.length}</strong><span>Executions for selected report</span></article>
-      <article><strong>{savedViews.length}</strong><span>Personal saved views</span></article>
-      <article><strong>{finalized.length}</strong><span>Finalized reports</span></article>
+      <article><strong>{definitionState==="ready"?definitions.length:"—"}</strong><span>Governed report definitions</span></article>
+      <article><strong>{definitionState==="ready"?sources.length:"—"}</strong><span>Available approved report sources</span></article>
+      <article><strong>{viewsReady?savedViews.length:"—"}</strong><span>Personal views for selected report</span></article>
     </div>
-
-    {canManage&&<form className="card admin-form reporting-admin-form" onSubmit={e=>{e.preventDefault();void createDefinition();}}>
-      <h3 className="equipment-form-span">Governed report definitions</h3>
-      <p className="equipment-form-span">Create definitions only from approved server-backed report sources.</p>
-      <label>Code<input value={newCode} onChange={e=>setNewCode(e.target.value)} /></label>
-      <label>Name<input value={newName} onChange={e=>setNewName(e.target.value)} /></label>
-      <label className="equipment-form-wide">Description<input value={newDescription} onChange={e=>setNewDescription(e.target.value)} /></label>
-      <label>Approved source<select value={newSource} onChange={e=>setNewSource(e.target.value as SourceKey)}>{(Object.keys(sourceLabels) as SourceKey[]).map(key=><option key={key} value={key}>{sourceLabels[key]}</option>)}</select></label>
-      <button type="submit" disabled={!newCode.trim()||!newName.trim()}>Create governed report</button>
-    </form>}
-
-    <form className="card admin-form reporting-admin-form" onSubmit={e=>{e.preventDefault();void execute();}}>
+    {definitionState==="error"&&<p role="alert">Report catalog or definitions unavailable. <button type="button" onClick={()=>{setDefinitionState("loading");setRevision(n=>n+1);}}>Retry definitions</button></p>}
+    {definitionState==="loading"&&<p role="status">Loading report definitions…</p>}
+    {definitionState==="ready"&&!sources.length&&<p role="status">No report sources are available with your current module permissions. Contact your administrator if access is needed.</p>}
+    {canManage&&sources.length>0&&<section className="card reporting-admin-form" aria-labelledby="standard-report-title">
+      <h3 id="standard-report-title">Set up a standard report</h3>
+      <div className="admin-form"><label>Approved source<select value={newSource} disabled={busy||definitionState!=="ready"} onChange={e=>setNewSource(e.target.value as SourceKey)}>
+        {sources.map(key=><option key={key} value={key}>{reportSourceCatalog[key].label}</option>)}</select></label>
+        <button type="button" disabled={busy||definitionState!=="ready"||!newSource} onClick={standardDefinition}>Select standard report</button></div>
+      <p>Reuse the standard definition if it already exists. No source records are changed.</p>
+    </section>}
+    {canManage&&sources.length>0&&<details className="workspace-disclosure"><summary>Create custom report definition</summary>
+      <form className="card admin-form reporting-admin-form" onSubmit={e=>{e.preventDefault();createDefinition();}}>
+        <label>Code<input required maxLength={80} value={newCode} disabled={busy} onChange={e=>setNewCode(e.target.value)}/></label>
+        <label>Name<input required maxLength={240} value={newName} disabled={busy} onChange={e=>setNewName(e.target.value)}/></label>
+        <label className="equipment-form-wide">Description<input maxLength={2000} value={newDescription} disabled={busy} onChange={e=>setNewDescription(e.target.value)}/></label>
+        <label>Approved source<select value={newSource} disabled={busy} onChange={e=>setNewSource(e.target.value as SourceKey)}>{sources.map(key=><option key={key} value={key}>{reportSourceCatalog[key].label}</option>)}</select></label>
+        <button type="submit" disabled={busy||definitionState!=="ready"||!newSource||!newCode.trim()||!newName.trim()}>Create governed report</button>
+      </form>
+    </details>}
+    <form className="card admin-form reporting-admin-form" onSubmit={e=>{e.preventDefault();execute();}}>
       <h3 className="equipment-form-span">Run governed report</h3>
-      <label>Report<select value={selected} onChange={e=>chooseReport(e.target.value)}><option value="">Select report</option>{definitions.map(d=><option key={d.id} value={d.id}>{d.code} — {d.name}</option>)}</select></label>
-      <label>Status filter<select value={status} onChange={e=>{setStatus(e.target.value);setSavedViewId("");}} disabled={!selectedDefinition}><option value="">All approved statuses</option>{allowedStatuses.map(value=><option key={value} value={value}>{value}</option>)}</select></label>
-      <label>Personal saved view<select value={savedViewId} onChange={e=>chooseSavedView(e.target.value)} disabled={!selected}><option value="">Use current filter</option>{savedViews.map(view=><option key={view.id} value={view.id}>{view.name}</option>)}</select></label>
-      <button type="submit" disabled={!selected}>Run report</button>
+      <label>Report<select value={selected} disabled={busy||definitionState!=="ready"} onChange={e=>chooseReport(e.target.value)}><option value="">Select report</option>
+        {definitions.filter(d=>d.active!==false).map(d=><option key={d.id} value={d.id}>{d.code} — {d.name}</option>)}</select></label>
+      <label>Status filter<select value={status} onChange={e=>{setStatus(e.target.value);setSavedViewId("");}} disabled={busy||!definition}><option value="">All approved statuses</option>{allowedStatuses.map(value=><option key={value} value={value}>{statusLabel(value)}</option>)}</select></label>
+      <label>Personal saved view<select value={savedViewId} onChange={e=>chooseSavedView(e.target.value)} disabled={busy||!definition||!viewsReady}><option value="">Use current filter</option>{savedViews.map(view=><option key={view.id} value={view.id}>{view.name}</option>)}</select></label>
+      <button type="submit" disabled={busy||!definition||definitionState!=="ready"}>{busy?"Working…":"Run report"}</button>
     </form>
-
-    <div className="card admin-form reporting-admin-form">
-      <h3 className="equipment-form-span">Personal saved views</h3>
-      <label className="equipment-form-wide">Save current filter as<input value={savedViewName} onChange={e=>setSavedViewName(e.target.value)} disabled={!selected}/></label>
-      <button type="button" onClick={saveView} disabled={!selected||!savedViewName.trim()}>Save personal view</button>
-      <button type="button" onClick={deleteView} disabled={!savedViewId}>Delete selected view</button>
-    </div>
-
+    {viewError?.id===selected&&<p role="alert">{viewError.message} <button type="button" disabled={busy} onClick={()=>setViewRevision(n=>n+1)}>Retry views</button></p>}
+    <details className="workspace-disclosure"><summary>Manage personal saved views</summary><div className="admin-form workspace-disclosure-content">
+      <label>Save current filter as<input value={savedViewName} maxLength={200} onChange={e=>setSavedViewName(e.target.value)} disabled={!definition||busy}/></label>
+      <button type="button" onClick={saveView} disabled={busy||!definition||!savedViewName.trim()}>Save personal view</button>
+      <button type="button" onClick={deleteView} disabled={busy||!savedViewId}>Delete selected view</button>
+    </div></details>
     {message&&<p role="status">{message}</p>}
-
-    <section className="card equipment-register-style reporting-history-card" aria-labelledby="reporting-execution-history"><h3 id="reporting-execution-history">Execution history</h3>{executions.length===0?<p>No executions.</p>:<ul>{executions.map(e=><li key={e.id}><strong>{e.reportCode}</strong> — {e.rowCount} rows — {new Date(e.executedAt).toLocaleString()} {finalizedExecutionIds.has(e.id)?<span>Finalized</span>:canManage&&<button type="button" className="link-button" onClick={()=>finalize(e.id)}>Finalize</button>}</li>)}</ul>}</section>
-
-    <section className="card equipment-register-style reporting-history-card" aria-labelledby="reporting-finalized-reports"><h3 id="reporting-finalized-reports">Finalized reports</h3>{finalized.length===0?<p>No finalized reports.</p>:<ul>{finalized.map(f=><li key={f.id}><strong>{f.reportCode}</strong> — {f.rowCount} rows — {new Date(f.finalizedAt).toLocaleString()} {canExport&&<a href={`/api/reporting/finalized?finalizedReportId=${encodeURIComponent(f.id)}`}>Export CSV</a>}</li>)}</ul>}</section>
+    <GovernedReportHistory sources={sources} definitions={definitions} canManage={canManage} canExport={canExport}
+      selectedExecutionId={executionId} onSelect={setExecutionId} refreshRevision={historyRevision} workspaceBusy={commandBusy} onBusyChange={setDetailBusy}/>
   </section>;
 }

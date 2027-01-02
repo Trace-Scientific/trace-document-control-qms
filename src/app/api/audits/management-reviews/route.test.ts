@@ -6,7 +6,7 @@ import { GET as downloadEvidence } from "./[reviewId]/evidence/[inputId]/route";
 
 const mocks = vi.hoisted(() => ({
   authenticate: vi.fn(), list: vi.fn(), detail: vi.fn(), owners: vi.fn(), assigned: vi.fn(),
-  addInput: vi.fn(), addSourceSnapshot: vi.fn(), findEvidence: vi.fn(), download: vi.fn(),
+  reviseActionAssignment: vi.fn(), addInput: vi.fn(), addSourceSnapshot: vi.fn(), findEvidence: vi.fn(), download: vi.fn(),
 }));
 vi.mock("@/lib/security/authenticated-request", () => ({
   authenticateRequest: mocks.authenticate, AuthenticationRequiredError: class extends Error {},
@@ -17,7 +17,7 @@ vi.mock("@/lib/audits/management-review-records", () => ({
 }));
 vi.mock("@/lib/audits/management-reviews", () => ({
   ManagementReviewError: class extends Error {},
-  ManagementReviewService: class { addInput = mocks.addInput; addSourceSnapshot = mocks.addSourceSnapshot; },
+  ManagementReviewService: class { reviseActionAssignment = mocks.reviseActionAssignment; addInput = mocks.addInput; addSourceSnapshot = mocks.addSourceSnapshot; },
 }));
 vi.mock("@/lib/audits/management-review-evidence", () => ({ findReviewInputEvidence: mocks.findEvidence }));
 vi.mock("@/lib/storage/audited-evidence-download", async importOriginal => ({
@@ -103,6 +103,25 @@ describe("management review workspace routes", () => {
     expect(mocks.addInput).toHaveBeenCalledWith(context, expect.objectContaining({
       organizationId, managementReviewId: reviewId, inputType: "AUDIT_SUMMARY",
     }));
+  });
+
+  it("requires management authority, explicit origin and revision for assignment changes", async () => {
+    const payload = { operation: "revise-action-assignment", managementReviewId: reviewId, managementReviewActionId: inputId,
+      ownerUserId: inputId, expectedAssignmentVersion: 0, dueAt: null, reason: "Synthetic reassignment" };
+    const send = (body: object, origin?: string) => POST(new NextRequest(endpoint, {
+      method: "POST", headers: { "Content-Type": "application/json", ...(origin ? { Origin: origin } : {}) },
+      body: JSON.stringify(body),
+    }));
+    const sameOrigin = "https://qms.example.test";
+    authorize("management_review.read");
+    expect((await send(payload, sameOrigin)).status).toBe(403);
+    const context = authorize("management_review.manage");
+    expect((await send(payload)).status).toBe(403);
+    expect((await send({ ...payload, expectedAssignmentVersion: -1 }, sameOrigin)).status).toBe(400);
+    expect(mocks.reviseActionAssignment).not.toHaveBeenCalled();
+    mocks.reviseActionAssignment.mockResolvedValue({ id: inputId, version: 1 });
+    expect((await send({ ...payload, organizationId: inputId }, sameOrigin)).status).toBe(201);
+    expect(mocks.reviseActionAssignment).toHaveBeenCalledWith(context, expect.objectContaining({ organizationId, dueAt: null, expectedAssignmentVersion: 0 }));
   });
 
   it("requires read access to the captured module and a same-origin request", async () => {

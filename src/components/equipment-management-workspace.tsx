@@ -1,81 +1,95 @@
 "use client";
-import { useEffect,useMemo,useRef,useState } from "react";
-import type { EquipmentEvidenceType } from "@/lib/equipment/workspace-selection";
+import Link from "next/link";
+import { type Ref,useEffect,useRef,useState } from "react";
+import { type EquipmentEvidenceType } from "@/lib/equipment/workspace-selection";
 import type { EquipmentStatus } from "@/lib/equipment/equipment";
 import type { EquipmentWorklistItem } from "@/lib/equipment/worklist";
+import {readExactEquipment,equipmentFilters,verifyEquipmentHistory,lastEquipmentPage,type EquipmentHistoryPage} from "@/lib/equipment/register-scope";
 import { submitWorkspaceChange } from "@/lib/workspace-submission";
+import { EquipmentAssignmentPanel } from "./equipment-assignment-panel";
 import { EquipmentRecallPanel } from "./equipment-recall-panel";
 import { EquipmentRegister } from "./equipment-register";
 import { GovernedEvidenceFilePicker } from "./governed-evidence-file-picker";
 
-type Analytics={total:number;active:number;outOfService:number;retired:number;activeHolds:number;calibrationDue30:number;maintenanceDue30:number;serviceFailures90:number};
-type HistoryEntry={id:string;kind:"EVENT"|"LIFECYCLE"|"SERVICE";occurredAt:string;label:string;summary:string;evidenceFileId:string|null};
 const transitions:Record<EquipmentStatus,EquipmentStatus[]>={PLANNED:["ACTIVE","RETIRED"],ACTIVE:["OUT_OF_SERVICE","RETIRED"],OUT_OF_SERVICE:["ACTIVE","RETIRED"],RETIRED:[]};
 
-export function EquipmentManagementWorkspace({ canManage, today, onReviewHolds, onRecordEvidence }: {
+export function EquipmentManagementWorkspace({ canManage, onReviewHolds, onRecordEvidence, registerHeadingRef,initialEquipmentId,focusRecord=true }: {
+ registerHeadingRef?: Ref<HTMLHeadingElement>;
+ initialEquipmentId?:string;
+ focusRecord?:boolean;
  canManage: boolean;
  today: string;
  onReviewHolds: (id: string, holdId?: string) => void;
  onRecordEvidence?: (id: string, type: EquipmentEvidenceType) => void;
 }){
- const [analytics,setAnalytics]=useState<Analytics|null>(null),[equipment,setEquipment]=useState<EquipmentWorklistItem[]>([]),[error,setError]=useState("");
- const [selected,setSelected]=useState(""),[description,setDescription]=useState(""),[provider,setProvider]=useState(""),[outcome,setOutcome]=useState("COMPLETED"),[message,setMessage]=useState(""),[serviceEvidenceFileId,setServiceEvidenceFileId]=useState("");
+ const [error,setError]=useState("");
+ const [selected,setSelected]=useState(initialEquipmentId??""),[description,setDescription]=useState(""),[provider,setProvider]=useState(""),[outcome,setOutcome]=useState("COMPLETED"),[message,setMessage]=useState(""),[serviceEvidenceFileId,setServiceEvidenceFileId]=useState("");
  const [equipmentNumber,setEquipmentNumber]=useState(""),[name,setName]=useState(""),[manufacturer,setManufacturer]=useState(""),[model,setModel]=useState(""),[serialNumber,setSerialNumber]=useState(""),[receivedAt,setReceivedAt]=useState("");
  const [calibrationRequired,setCalibrationRequired]=useState(false),[calibrationIntervalDays,setCalibrationIntervalDays]=useState(""),[nextCalibrationDueAt,setNextCalibrationDueAt]=useState("");
  const [maintenanceRequired,setMaintenanceRequired]=useState(false),[maintenanceIntervalDays,setMaintenanceIntervalDays]=useState(""),[nextMaintenanceDueAt,setNextMaintenanceDueAt]=useState("");
  const [registrationMessage,setRegistrationMessage]=useState("");
- const [historyResult, setHistoryResult] = useState<{ id: string; entries: HistoryEntry[] | null } | null>(null);
+ const [historyResult, setHistoryResult] = useState<{ id: string; revision:number; page:number; data:EquipmentHistoryPage|null } | null>(null);
+ const [historyPage,setHistoryPage]=useState(1);
  const [historyRevision, setHistoryRevision] = useState(0);
  const [qualificationSummary,setQualificationSummary]=useState(""),[qualificationFileId,setQualificationFileId]=useState(""),[operationsMessage,setOperationsMessage]=useState("");
  const [targetStatus,setTargetStatus]=useState<EquipmentStatus|"">(""),[lifecycleReason,setLifecycleReason]=useState("");
- const [registerLoaded, setRegisterLoaded] = useState(false);
+ const [revision,setRevision]=useState(0),[detail,setDetail]=useState<{key:string;item:EquipmentWorklistItem|null;canManage:boolean;today:string}|null>(null);
+ const [detailError,setDetailError]=useState<{key:string;message:string}|null>(null);
+ const [historyOpen,setHistoryOpen]=useState(false);
+ const [unconfirmed,setUnconfirmed]=useState(false);
  const [serviceSaving, setServiceSaving] = useState(false);
  const [serviceEvidencePending, setServiceEvidencePending] = useState(false);
  const [serviceEvidenceRevision, setServiceEvidenceRevision] = useState(0);
  const serviceInFlight = useRef(false);
- const selectedItem=useMemo(()=>equipment.find(x=>x.id===selected)??null,[equipment,selected]);
-
- async function refresh() {
-   setError("");
-   try {
-     const response = await fetch("/api/equipment/operations", { cache: "no-store" });
-     if (!response.ok) throw new Error("Equipment operations unavailable");
-     const { data }: { data: { analytics: Analytics; equipment: EquipmentWorklistItem[] } } = await response.json();
-     setAnalytics(data.analytics);
-     setEquipment(data.equipment);
-     setRegisterLoaded(true);
-     setSelected(current => current && data.equipment.some(item => item.id === current) ? current : data.equipment[0]?.id ?? "");
-   } catch {
-     setError("Unable to load equipment operations");
-   }
+ const key=JSON.stringify([selected,revision,canManage]);
+ const current=detail?.key===key?detail:null;
+ const selectedItem=current?.item??null,mayManage=canManage&&current?.canManage===true;
+ const busy=serviceSaving||unconfirmed;
+ function refresh(){
+   setRevision(v=>v+1);setHistoryRevision(v=>v+1);
+   // Exact detail remounts after refresh; never retain a hidden attachment selection.
+   setServiceEvidenceFileId("");setServiceEvidencePending(false);setQualificationFileId("");setQualificationPending(false);
  }
+ useEffect(()=>{
+   if(!selected)return;
+   const controller=new AbortController();
+   void readExactEquipment(selected,canManage,controller.signal).then(value=>{
+     if(!controller.signal.aborted)setDetail({key,...value});
+   }).catch(problem=>{
+     if(!controller.signal.aborted)setDetailError({key,message:problem instanceof Error?problem.message:"Unable to load equipment"});
+   });
+   return()=>controller.abort();
+ },[selected,key,canManage]);
  const recordHeading = useRef<HTMLHeadingElement>(null);
  const recallHeading = useRef<HTMLHeadingElement>(null);
  const recallPanel = useRef<HTMLDetailsElement>(null);
- const [recordTarget, setRecordTarget] = useState<{ id: string; recalls: boolean } | null>(null);
+ const lastFocused=useRef<{id:string;recalls:boolean}|null>(null);
+ const [recordTarget, setRecordTarget] = useState<{ id: string; recalls: boolean } | null>(initialEquipmentId&&focusRecord?{id:initialEquipmentId,recalls:false}:null);
  useEffect(() => {
-   if (recordTarget?.id !== selected) return;
+   if (recordTarget?.id !== selected || !selectedItem || lastFocused.current===recordTarget) return;
+   lastFocused.current=recordTarget;
    if (recordTarget.recalls && recallPanel.current) {
      recallPanel.current.open = true;
      recallHeading.current?.focus();
    } else {
      recordHeading.current?.focus();
    }
- }, [recordTarget, selected]);
+ }, [recordTarget, selected, selectedItem]);
  function openEquipment(id: string, recalls = false) {
    if (serviceInFlight.current) return;
    selectEquipment(id);
    setRecordTarget({ id, recalls });
  }
- const history = historyResult?.id === selected ? historyResult : null;
+ const history = historyResult?.id === selected && historyResult.revision===historyRevision&&historyResult.page===historyPage ? historyResult : null;
  function selectEquipment(equipmentId: string) {
    if (equipmentId === selected) return;
+   setError("");setHistoryOpen(false);setHistoryPage(1);setHistoryRevision(v=>v+1);setRevision(v=>v+1);
    setSelected(equipmentId);
    setOperationsMessage("");
    setLifecycleReason("");
    setTargetStatus("");
    setQualificationSummary("");
-   setQualificationFileId("");
+   setQualificationFileId("");setQualificationPending(false);
    setDescription("");
    setProvider("");
    setOutcome("COMPLETED");
@@ -84,93 +98,73 @@ export function EquipmentManagementWorkspace({ canManage, today, onReviewHolds, 
    setServiceEvidencePending(false);
  }
  useEffect(() => {
-   let cancelled = false;
-   async function initialLoad() {
-     try {
-       const response = await fetch("/api/equipment/operations", { cache: "no-store" });
-       if (!response.ok) throw new Error("Equipment register unavailable");
-       const { data } = await response.json();
-       if (cancelled) return;
-       setAnalytics(data.analytics);
-       setEquipment(data.equipment);
-       setRegisterLoaded(true);
-       setSelected(data.equipment[0]?.id ?? "");
-     } catch {
-       if (!cancelled) setError("Unable to load equipment operations");
-     }
-   }
-   void initialLoad();
-   return () => { cancelled = true; };
- }, []);
- useEffect(() => {
-   if (!selected) return;
+   if (!selected || !historyOpen) return;
    const controller = new AbortController();
-   fetch(`/api/equipment/${selected}/history`, { cache: "no-store", signal: controller.signal })
+   fetch(`/api/equipment/${selected}/history?page=${historyPage}`, { cache: "no-store", signal: controller.signal })
      .then(async response => {
        if (!response.ok) throw new Error("Equipment history unavailable");
-       const { data }: { data: HistoryEntry[] } = await response.json();
-       if (!controller.signal.aborted) setHistoryResult({ id: selected, entries: data });
+       const data=verifyEquipmentHistory((await response.json()).data,selected,historyPage);
+       if (!controller.signal.aborted){if(historyPage>lastEquipmentPage(data.total)){setHistoryPage(lastEquipmentPage(data.total));return;}setHistoryResult({id:selected,revision:historyRevision,page:historyPage,data});}
      }).catch(() => {
-       if (!controller.signal.aborted) setHistoryResult({ id: selected, entries: null });
+       if (!controller.signal.aborted) setHistoryResult({ id: selected,revision:historyRevision, page:historyPage,data: null });
      });
    return () => controller.abort();
- }, [selected, historyRevision]);
+ }, [selected, historyRevision,historyOpen,historyPage]);
  useEffect(() => {
    function onEquipmentChanged(event: Event) {
      const equipmentId = (event as CustomEvent<{ equipmentId?: string }>).detail?.equipmentId;
-     void refresh();
-     if (equipmentId === selected) setHistoryRevision(revision => revision + 1);
+     if (!selected || equipmentId === selected) refresh();
+
    }
    window.addEventListener("qms:equipment-changed", onEquipmentChanged);
    return () => window.removeEventListener("qms:equipment-changed", onEquipmentChanged);
  }, [selected]);
- async function registerEquipment(e:React.FormEvent){e.preventDefault();setRegistrationMessage("");const payload={equipmentNumber,name,manufacturer:manufacturer||null,model:model||null,serialNumber:serialNumber||null,receivedAt:receivedAt||null,calibrationRequired,calibrationIntervalDays:calibrationRequired&&calibrationIntervalDays?Number(calibrationIntervalDays):null,nextCalibrationDueAt:calibrationRequired&&nextCalibrationDueAt?nextCalibrationDueAt:null,maintenanceRequired,maintenanceIntervalDays:maintenanceRequired&&maintenanceIntervalDays?Number(maintenanceIntervalDays):null,nextMaintenanceDueAt:maintenanceRequired&&nextMaintenanceDueAt?nextMaintenanceDueAt:null};const r=await fetch("/api/equipment",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(payload)});const j=await r.json().catch(()=>null);setRegistrationMessage(r.ok?"Equipment registered with governed audit history.":j?.error??"Equipment registration failed");if(r.ok){setEquipmentNumber("");setName("");setManufacturer("");setModel("");setSerialNumber("");setReceivedAt("");setCalibrationRequired(false);setCalibrationIntervalDays("");setNextCalibrationDueAt("");setMaintenanceRequired(false);setMaintenanceIntervalDays("");setNextMaintenanceDueAt("");await refresh();}}
- async function recordQualification(e:React.FormEvent){e.preventDefault();if(!selected||!qualificationFileId)return;setOperationsMessage("");const r=await fetch(`/api/equipment/${selected}/events`,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({eventType:"QUALIFIED",occurredAt:new Date().toISOString(),summary:qualificationSummary,evidenceFileId:qualificationFileId})});const j=await r.json().catch(()=>null);setOperationsMessage(r.ok?"Qualification evidence recorded and audited.":j?.error??"Qualification evidence could not be recorded");if(r.ok){setQualificationSummary("");setQualificationFileId("");setHistoryRevision(revision => revision + 1);await refresh();}}
- async function changeLifecycle(e:React.FormEvent){e.preventDefault();if(!selected||!targetStatus)return;setOperationsMessage("");const r=await fetch(`/api/equipment/${selected}`,{method:"PATCH",headers:{"content-type":"application/json"},body:JSON.stringify({status:targetStatus,reason:lifecycleReason})});const j=await r.json().catch(()=>null);setOperationsMessage(r.ok?`Equipment lifecycle advanced to ${targetStatus}.`:j?.error??"Equipment lifecycle update failed");if(r.ok){setLifecycleReason("");setTargetStatus("");await refresh();setHistoryRevision(revision => revision + 1);}}
- async function recordService(event: React.FormEvent<HTMLFormElement>) {
-   event.preventDefault();
-   if (!canManage || !selected || !description.trim() || serviceInFlight.current || serviceEvidencePending) return;
-   serviceInFlight.current = true;
-   setServiceSaving(true);
-   setMessage("");
-   try {
-     const result = await submitWorkspaceChange(`/api/equipment/${selected}/service`, {
-       servicedAt: new Date().toISOString(),
-       provider,
-       description,
-       outcome,
-       evidenceFileId: serviceEvidenceFileId || null,
-     }, "Service record could not be saved.");
-     if (result.status === "rejected") {
-       setMessage(result.message);
-       return;
+ async function save(path:string,input:object,feedback:(text:string)=>void,success:string,after?:(id:string)=>void,method:"POST"|"PATCH"="POST",expectedId?:string){
+   if(serviceInFlight.current||unconfirmed)return false;
+   serviceInFlight.current=true;setServiceSaving(true);feedback("");
+   try{
+     const result=await submitWorkspaceChange(path,input,"Equipment change could not be saved.",method);
+     if(result.status==="rejected"){feedback(result.message);return false;}
+     if(result.status==="unconfirmed"||!equipmentFilters.safeParse({equipmentId:result.id}).success||expectedId&&result.id!==expectedId){
+       setUnconfirmed(true);feedback("Unable to confirm the save. Reload and review the exact record/history before retrying.");refresh();return false;
      }
-     if (result.status === "unconfirmed") {
-       setMessage("Unable to confirm the save. Review operational history before retrying.");
-       setHistoryRevision(revision => revision + 1);
-       return;
-     }
-     setMessage("Service record saved and audited.");
-     setDescription("");
-     setProvider("");
-     setServiceEvidenceFileId("");
-     setServiceEvidenceRevision(revision => revision + 1);
-     setHistoryRevision(revision => revision + 1);
-     await refresh();
-   } finally {
-     serviceInFlight.current = false;
-     setServiceSaving(false);
-   }
+     after?.(result.id);refresh();feedback(success);return true;
+   }finally{serviceInFlight.current=false;setServiceSaving(false);}
+ }
+ async function registerEquipment(e:React.FormEvent){
+   e.preventDefault();if(!canManage||busy)return;
+   const payload={equipmentNumber,name,manufacturer:manufacturer||null,model:model||null,serialNumber:serialNumber||null,receivedAt:receivedAt||null,calibrationRequired,calibrationIntervalDays:calibrationRequired&&calibrationIntervalDays?Number(calibrationIntervalDays):null,nextCalibrationDueAt:calibrationRequired&&nextCalibrationDueAt?nextCalibrationDueAt:null,maintenanceRequired,maintenanceIntervalDays:maintenanceRequired&&maintenanceIntervalDays?Number(maintenanceIntervalDays):null,nextMaintenanceDueAt:maintenanceRequired&&nextMaintenanceDueAt?nextMaintenanceDueAt:null};
+   await save("/api/equipment",payload,setRegistrationMessage,"Equipment registered with governed audit history.",id=>{
+     setEquipmentNumber("");setName("");setManufacturer("");setModel("");setSerialNumber("");setReceivedAt("");setCalibrationRequired(false);setCalibrationIntervalDays("");setNextCalibrationDueAt("");setMaintenanceRequired(false);setMaintenanceIntervalDays("");setNextMaintenanceDueAt("");selectEquipment(id);setRecordTarget({id,recalls:false});
+   });
+ }
+ const [qualificationPending,setQualificationPending]=useState(false),[qualificationRevision,setQualificationRevision]=useState(0);
+ async function recordQualification(e:React.FormEvent<HTMLFormElement>){
+   e.preventDefault();if(!selectedItem||selectedItem.status==="RETIRED"||!mayManage||busy||!qualificationFileId||qualificationPending)return;
+   if(new FormData(e.currentTarget).get("qualificationEvidenceFileId")!==qualificationFileId){setOperationsMessage("Select the supporting evidence again before recording.");return;}
+   await save(`/api/equipment/${selected}/events`,{eventType:"QUALIFIED",occurredAt:new Date().toISOString(),summary:qualificationSummary,evidenceFileId:qualificationFileId},setOperationsMessage,"Qualification evidence recorded and audited.",()=>{setQualificationSummary("");setQualificationFileId("");setQualificationRevision(v=>v+1);});
+ }
+ async function changeLifecycle(e:React.FormEvent){
+   e.preventDefault();if(!selectedItem||!mayManage||busy||!targetStatus||!transitions[selectedItem.status].includes(targetStatus))return;
+   await save(`/api/equipment/${selected}`,{status:targetStatus,reason:lifecycleReason},setOperationsMessage,`Equipment lifecycle advanced to ${targetStatus}.`,()=>{setLifecycleReason("");setTargetStatus("");},"PATCH",selected);
+ }
+ async function recordService(e:React.FormEvent<HTMLFormElement>){
+   e.preventDefault();if(!selectedItem||!mayManage||busy||selectedItem.status==="RETIRED"||!description.trim()||serviceEvidencePending)return;
+   if(String(new FormData(e.currentTarget).get("serviceEvidenceFileId")??"")!==serviceEvidenceFileId){setMessage("Select the supporting evidence again before recording.");return;}
+   await save(`/api/equipment/${selected}/service`,{servicedAt:new Date().toISOString(),provider,description,outcome,evidenceFileId:serviceEvidenceFileId||null},setMessage,"Service record saved and audited.",()=>{setDescription("");setProvider("");setServiceEvidenceFileId("");setServiceEvidenceRevision(v=>v+1);});
  }
  return <section className="workspace-section">
-   <div className="workspace-heading"><div><p className="eyebrow">Laboratory operations</p><h2>Equipment management</h2></div></div>
+   <div className="workspace-heading"><div><p className="eyebrow">Laboratory operations</p><h2 tabIndex={-1} id="equipment-management-heading">Equipment management</h2></div></div>
    {error && <p className="status-error" role="alert">{error}</p>}
-   {registerLoaded && <EquipmentRegister equipment={equipment} today={today} selected={selected}
-     onSelect={openEquipment} selectionDisabled={serviceSaving} onReviewHolds={onReviewHolds} onRecordEvidence={onRecordEvidence}
-     onReviewRecalls={id => openEquipment(id, true)} />}
-   {!registerLoaded && !error && <p role="status">Loading equipment register…</p>}
-
-   {canManage && <details className="workspace-disclosure">
+   {unconfirmed&&<div><p role="alert">A save was not confirmed. Review the exact record and reload before making another change.</p><button onClick={()=>window.location.reload()}>Reload workspace</button></div>}
+   <EquipmentRegister enabled={!selected} canManage={canManage} revision={revision} headingRef={registerHeadingRef} selectionDisabled={busy}
+     onSelect={openEquipment} onReviewHolds={onReviewHolds} onRecordEvidence={onRecordEvidence} onReviewRecalls={id=>openEquipment(id,true)}/>
+   {selected&&<div className="module-action-row"><button type="button" disabled={serviceSaving||serviceEvidencePending||qualificationPending} onClick={()=>selectEquipment("")}>Back to equipment register</button>
+     <button type="button" disabled={serviceSaving||serviceEvidencePending||qualificationPending} onClick={refresh}>Refresh exact equipment</button></div>}
+   {selected&&!current&&<p role={detailError?.key===key?"alert":"status"}>{detailError?.key===key?detailError.message:"Loading exact equipment record…"}</p>}
+   {selected&&current&&!selectedItem&&<p role="status">The selected equipment record is unavailable in this workspace.</p>}
+   {registrationMessage&&<p role="status">{registrationMessage}</p>}
+   {canManage&&!selected&&<details className="workspace-disclosure">
      <summary>Register equipment</summary>
      <div className="workspace-disclosure-content">
          <form className="card admin-form" onSubmit={registerEquipment}>
@@ -190,29 +184,23 @@ export function EquipmentManagementWorkspace({ canManage, today, onReviewHolds, 
              <label>Maintenance interval (days)<input required type="number" min={1} value={maintenanceIntervalDays} onChange={e => setMaintenanceIntervalDays(e.target.value)} /></label>
              <label>Next maintenance due<input type="date" value={nextMaintenanceDueAt} onChange={e => setNextMaintenanceDueAt(e.target.value)} /></label>
            </>}
-           <button type="submit">Register equipment</button>
-           {registrationMessage&&<p className="equipment-form-span" role="status">{registrationMessage}</p>}
+           <button type="submit" disabled={busy}>Register equipment</button>
+
          </form>
      </div>
    </details>}
-   {analytics && <details className="workspace-disclosure">
-     <summary>Equipment metrics</summary>
-     <div className="workspace-disclosure-content">
-       <div className="stat-grid">
-         <article><strong>{analytics.total}</strong><span>Total equipment</span></article>
-         <article><strong>{analytics.active}</strong><span>Active</span></article>
-         <article><strong>{analytics.activeHolds}</strong><span>Active compliance holds</span></article>
-         <article><strong>{analytics.calibrationDue30}</strong><span>Calibration due within 30 days</span></article>
-         <article><strong>{analytics.maintenanceDue30}</strong><span>Maintenance due within 30 days</span></article>
-         <article><strong>{analytics.serviceFailures90}</strong><span>Service failures in the last 90 days</span></article>
-       </div>
-     </div>
-   </details>}
-
    {selectedItem && <section className="card form-stack equipment-register-style" key={selectedItem.id}>
      <h3 ref={recordHeading} tabIndex={-1}>{selectedItem.equipmentNumber} — {selectedItem.name}</h3>
+     <p>Observed {current?.today} UTC. Current eligibility is rechecked when saving.</p>
      <p><strong>Status</strong> {selectedItem.status.replaceAll("_", " ")} · <strong>{selectedItem.usable ? "Usable" : "Not usable"}</strong></p>
+     <EquipmentAssignmentPanel key={selectedItem.id+":"+selectedItem.status} equipmentId={selectedItem.id} canManage={mayManage&&!busy} onChanged={()=>window.dispatchEvent(new CustomEvent("qms:equipment-changed",{detail:{equipmentId:selectedItem.id}}))}/>
+     {(selectedItem.activeHoldCount>0||mayManage&&onRecordEvidence&&selectedItem.status==="ACTIVE"&&(selectedItem.calibrationRequired||selectedItem.maintenanceRequired))&&<div className="module-action-row">
+       {selectedItem.activeHoldCount>0&&<button type="button" className="secondary-button" onClick={()=>onReviewHolds(selectedItem.id,selectedItem.firstReadyHoldId??undefined)}>Review active holds</button>}
+       {mayManage&&onRecordEvidence&&selectedItem.status==="ACTIVE"&&selectedItem.calibrationRequired&&<button type="button" className="secondary-button" disabled={busy} onClick={()=>onRecordEvidence(selectedItem.id,"CALIBRATED")}>Record calibration evidence</button>}
+       {mayManage&&onRecordEvidence&&selectedItem.status==="ACTIVE"&&selectedItem.maintenanceRequired&&<button type="button" className="secondary-button" disabled={busy} onClick={()=>onRecordEvidence(selectedItem.id,"MAINTENANCE")}>Record maintenance evidence</button>}
+     </div>}
      {operationsMessage && <p role="status">{operationsMessage}</p>}
+     {message && <p role="status">{message}</p>}
 
      <details className="workspace-disclosure" ref={recallPanel}>
        <summary>Recalls · {selectedItem.openRecallCount} open</summary>
@@ -220,7 +208,7 @@ export function EquipmentManagementWorkspace({ canManage, today, onReviewHolds, 
          <EquipmentRecallPanel
            equipmentId={selectedItem.id}
            equipmentNumber={selectedItem.equipmentNumber}
-           canManage={canManage}
+           canManage={mayManage&&!busy}
            retired={selectedItem.status === "RETIRED"}
            activeHoldCount={selectedItem.activeHoldCount}
            readyHoldCount={selectedItem.readyHoldCount}
@@ -231,41 +219,41 @@ export function EquipmentManagementWorkspace({ canManage, today, onReviewHolds, 
        </div>
      </details>
 
-     {canManage && <details className="workspace-disclosure">
+     {mayManage && selectedItem.status!=="RETIRED" && <details className="workspace-disclosure">
        <summary>Record service or repair</summary>
        <div className="workspace-disclosure-content">
          <form className="admin-form equipment-admin-form" onSubmit={recordService}>
-           <label>Provider<input disabled={serviceSaving} value={provider} onChange={e => setProvider(e.target.value)} maxLength={240} /></label>
-           <label>Outcome<select disabled={serviceSaving} value={outcome} onChange={e => setOutcome(e.target.value)}>
+           <label>Provider<input disabled={busy} value={provider} onChange={e => setProvider(e.target.value)} maxLength={240} /></label>
+           <label>Outcome<select disabled={busy} value={outcome} onChange={e => setOutcome(e.target.value)}>
              <option value="COMPLETED">Completed</option><option value="FAILED">Failed</option>
            </select></label>
-           <label className="equipment-form-wide">Description<textarea disabled={serviceSaving} value={description} onChange={e => setDescription(e.target.value)} maxLength={5000} required /></label>
+           <label className="equipment-form-wide">Description<textarea disabled={busy} value={description} onChange={e => setDescription(e.target.value)} maxLength={5000} required /></label>
            <div className="equipment-form-span">
              <GovernedEvidenceFilePicker key={serviceEvidenceRevision} domain="equipment" name="serviceEvidenceFileId"
-               disabled={serviceSaving} onSelectionChange={setServiceEvidenceFileId} onAttachmentPendingChange={setServiceEvidencePending} />
+               disabled={busy} onSelectionChange={setServiceEvidenceFileId} onAttachmentPendingChange={setServiceEvidencePending} />
            </div>
-           <button type="submit" disabled={serviceSaving || serviceEvidencePending || !description.trim()}>
+           <button type="submit" disabled={busy || serviceEvidencePending || !description.trim()}>
              {serviceSaving ? "Saving service record…" : "Save audited service record"}
            </button>
-           {message && <p className="equipment-form-span" role="status">{message}</p>}
+
          </form>
        </div>
      </details>}
 
-     {canManage && selectedItem.status !== "RETIRED" && <details className="workspace-disclosure">
+     {mayManage && selectedItem.status !== "RETIRED" && <details className="workspace-disclosure">
        <summary>Record qualification evidence</summary>
        <div className="workspace-disclosure-content">
          <form className="admin-form equipment-admin-form" onSubmit={recordQualification}>
            <label className="equipment-form-wide">Qualification summary<textarea required maxLength={5000} value={qualificationSummary} onChange={e => setQualificationSummary(e.target.value)} /></label>
            <div className="equipment-form-span">
-             <GovernedEvidenceFilePicker key={selected} domain="equipment" name="qualificationEvidenceFileId" onSelectionChange={setQualificationFileId} />
+             <GovernedEvidenceFilePicker key={selected+":"+qualificationRevision} domain="equipment" name="qualificationEvidenceFileId" disabled={busy} onSelectionChange={setQualificationFileId} onAttachmentPendingChange={setQualificationPending} />
            </div>
-           <button type="submit" disabled={!qualificationSummary.trim() || !qualificationFileId}>Record qualification</button>
+           <button type="submit" disabled={busy||qualificationPending||!qualificationSummary.trim() || !qualificationFileId}>Record qualification</button>
          </form>
        </div>
      </details>}
 
-     {canManage && transitions[selectedItem.status].length > 0 && <details className="workspace-disclosure">
+     {mayManage && transitions[selectedItem.status].length > 0 && <details className="workspace-disclosure">
        <summary>Change equipment status</summary>
        <div className="workspace-disclosure-content">
          <form className="admin-form equipment-admin-form" onSubmit={changeLifecycle}>
@@ -274,19 +262,20 @@ export function EquipmentManagementWorkspace({ canManage, today, onReviewHolds, 
              {transitions[selectedItem.status].map(status => <option key={status} value={status}>{status.replaceAll("_", " ")}</option>)}
            </select></label>
            <label className="equipment-form-wide">Required reason<textarea required maxLength={1000} value={lifecycleReason} onChange={e => setLifecycleReason(e.target.value)} /></label>
-           <button type="submit" disabled={!targetStatus || !lifecycleReason.trim()}>Apply status change</button>
+           <button type="submit" disabled={busy||!targetStatus || !lifecycleReason.trim()}>Apply status change</button>
          </form>
        </div>
      </details>}
 
-     <details className="workspace-disclosure">
+     <details className="workspace-disclosure" open={historyOpen} onToggle={e=>setHistoryOpen(e.currentTarget.open)}>
        <summary>Operational history</summary>
        <div className="workspace-disclosure-content">
          {!history ? <p role="status">Loading operational history…</p>
-           : !history.entries ? <p role="alert">Unable to load operational history.</p>
-           : history.entries.length ? <ul>{history.entries.map(entry => <li key={`${entry.kind}:${entry.id}`}>
-             <strong>{entry.label}</strong> · {entry.occurredAt.slice(0, 10)} — {entry.summary}{entry.evidenceFileId ? " · supporting file attached" : ""}
-           </li>)}</ul> : <p>No operational history recorded.</p>}
+           : !history.data ? <p role="alert">Unable to load operational history. <button type="button" onClick={()=>setHistoryRevision(n=>n+1)}>Retry</button></p>
+           : history.data.rows.length ? <><ul>{history.data.rows.map(entry => <li key={`${entry.kind}:${entry.id}`}>
+             <strong>{entry.label}</strong> · {entry.occurredAt.slice(0, 10)} — {entry.summary}{entry.hasEvidence ? " · supporting file attached" : ""}
+             {history.data?.canReviewQuality&&entry.kind==="SERVICE"&&entry.label==="SERVICE FAILED"&&<> · <Link href={`/?operationalSource=EQUIPMENT_SERVICE&sourceId=${encodeURIComponent(entry.id)}#operational-workspaces`}>Review quality follow-up</Link></>}
+           </li>)}</ul><div className="module-action-row"><button disabled={historyPage===1} onClick={()=>setHistoryPage(n=>n-1)}>Previous</button><span>Page {historyPage} of {lastEquipmentPage(history.data.total)} · {history.data.total} entries</span><button disabled={!history.data.hasMore} onClick={()=>setHistoryPage(n=>n+1)}>Next</button></div></> : <p>No operational history recorded.</p>}
        </div>
      </details>
    </section>}

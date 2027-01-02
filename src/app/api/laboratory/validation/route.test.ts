@@ -6,7 +6,7 @@ import { GET as download } from "./[projectId]/evidence/[resultId]/route";
 
 const mocks = vi.hoisted(() => ({
   authenticate: vi.fn(), list: vi.fn(), detail: vi.fn(), catalog: vi.fn(),
-  record: vi.fn(), create: vi.fn(), evidence: vi.fn(), download: vi.fn(),
+  record: vi.fn(), create: vi.fn(), owners: vi.fn(), revise: vi.fn(), evidence: vi.fn(), download: vi.fn(),
 }));
 vi.mock("@/lib/security/authenticated-request", () => ({
   authenticateRequest: mocks.authenticate,
@@ -22,6 +22,8 @@ vi.mock("@/lib/laboratory/validation", () => ({
     detail = mocks.detail;
     recordResult = mocks.record;
     createProject = mocks.create;
+    assignmentOwners = mocks.owners;
+    reviseAssignment = mocks.revise;
   },
 }));
 vi.mock("@/lib/laboratory/validation-evidence", () => ({ findValidationResultEvidence: mocks.evidence }));
@@ -65,7 +67,7 @@ describe("laboratory validation workspace API", () => {
     mocks.list.mockResolvedValue([]);
     const response = await GET(new NextRequest(url));
     expect(response.headers.get("cache-control")).toBe("private, no-store");
-    expect(await response.json()).toEqual({ data: { projects: [], catalog: null } });
+    expect(await response.json()).toEqual({ data: { projects: [], catalog: null, assignmentOwners: [] } });
     expect(mocks.list).toHaveBeenCalledWith(context);
     expect(mocks.catalog).not.toHaveBeenCalled();
   });
@@ -95,6 +97,35 @@ describe("laboratory validation workspace API", () => {
     expect(mocks.record).toHaveBeenCalledWith(context, expect.objectContaining({
       organizationId, validationProjectId: projectId, outcome: "PASS",
     }));
+  });
+
+  it("requires paired permission, same origin and a strict versioned assignment", async () => {
+    vi.stubEnv("QMS_PUBLIC_ORIGIN",undefined);
+    try {
+      const first=useGrant("lab_test.manage");
+      const input={operation:"revise-assignment",validationProjectId:projectId,ownerUserId:first.userId,dueOn:"2027-01-05",expectedVersion:1,reason:"Reassign"};
+      function mutate(body:object,origin:string|null="https://qms.example.test"){
+        return POST(new NextRequest(url,{method:"POST",headers:{"Content-Type":"application/json",...(origin?{Origin:origin}:{})},body:JSON.stringify(body)}));
+      }
+      expect((await mutate(input)).status).toBe(403);
+      const context:AuthorizationContext={...first,grants:[...first.grants,{permission:"lab_test.read",scopeType:"ORGANIZATION",scopeId:null}]};
+      mocks.authenticate.mockResolvedValue(context);
+      expect((await mutate(input,null)).status).toBe(403);
+      expect((await mutate(input,"https://elsewhere.example")).status).toBe(403);
+      for(const bad of [{expectedVersion:-1},{dueOn:"2027-02-30"},{ownerUserId:"x"},{reason:" "},{organizationId:resultId}])expect((await mutate({...input,...bad})).status).toBe(400);
+      expect(mocks.revise).not.toHaveBeenCalled();
+      mocks.revise.mockResolvedValue({id:projectId});
+      expect((await mutate(input)).status).toBe(200);
+      expect(mocks.revise).toHaveBeenCalledWith(context,{...input,organizationId});
+      const initial={operation:"create-project",projectNumber:"VAL-1",title:"Synthetic",objective:"Synthetic objective",laboratoryMethodId:projectId,laboratoryMethodVersionId:resultId,assignment:{ownerUserId:first.userId,dueOn:"2027-01-05"}};
+      mocks.create.mockResolvedValue({id:projectId});
+      expect((await mutate(initial)).status).toBe(200);
+      expect(mocks.create).toHaveBeenCalledWith(context,{...initial,organizationId});
+      expect((await mutate({...initial,assignment:{ownerUserId:first.userId}})).status).toBe(400);
+      mocks.list.mockResolvedValue([]);mocks.catalog.mockResolvedValue({tests:[]});mocks.owners.mockResolvedValue([{id:first.userId,name:"Owner"}]);
+      expect((await GET(new NextRequest(url))).status).toBe(200);
+      expect(mocks.owners).toHaveBeenCalledWith(context);
+    } finally {vi.unstubAllEnvs();}
   });
 
   it("restricts downloads to permitted evidence on the requested result and audits its association", async () => {

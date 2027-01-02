@@ -15,7 +15,8 @@ export class PrismaInventoryStore implements InventoryStore{
     SELECT lot.*, EXISTS (
       SELECT 1 FROM "MaterialLotAcceptanceCertificate" certificate
       WHERE certificate."organizationId" = lot."organizationId" AND certificate."materialLotId" = lot.id
-    ) AS "hasAcceptanceCertificate"
+    ) AS "hasAcceptanceCertificate",
+    CASE WHEN lot.status='QUARANTINED' THEN material_lot_quality_closure_pending(lot."organizationId",lot.id) ELSE false END AS "qualityClosurePending"
     FROM "MaterialLot" lot
     WHERE lot."organizationId" = ${organizationId}::uuid
       ${materialId ? Prisma.sql`AND lot."materialId" = ${materialId}::uuid` : Prisma.empty}
@@ -83,6 +84,10 @@ export class PrismaInventoryStore implements InventoryStore{
  }
  async transitionLot(input:Parameters<InventoryStore["transitionLot"]>[0]){return db.$transaction(async tx=>{const lot=(await tx.$queryRaw<MaterialLotRecord[]>(Prisma.sql`SELECT * FROM "MaterialLot" WHERE "organizationId"=${input.organizationId}::uuid AND id=${input.lotId}::uuid FOR UPDATE`))[0];if(!lot)throw new InventoryValidationError("Material lot not found");if(!transitions[lot.status].includes(input.status))throw new InventoryValidationError(`Invalid material lot status transition from ${lot.status}`);if(input.status==="ACCEPTED"&&lot.expirationDate&&lot.expirationDate<new Date(new Date().toISOString().slice(0,10)))throw new InventoryValidationError("Expired material lot cannot be accepted");
   if (input.status === "ACCEPTED") {
+   if(lot.status==="QUARANTINED"){
+    const [gate]=await tx.$queryRaw<{pending:boolean}[]>`SELECT material_lot_quality_closure_pending(${input.organizationId}::uuid,${input.lotId}::uuid) AS pending`;
+    if(gate.pending)throw new InventoryValidationError("The linked quality follow-up requires signed closure before release from quarantine");
+   }
    if (input.acceptanceEvidenceFileId) {
     await recordAcceptanceCertificate(tx, { ...input, evidenceFileId: input.acceptanceEvidenceFileId, summary: input.reason });
    } else {

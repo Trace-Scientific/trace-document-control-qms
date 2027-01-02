@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { db } from "../db";
+import { sha256Json } from "../reporting/report-integrity";
 import { requirePlatformAuthorization, type PlatformAuthorizationContext } from "./authorization";
 import { getQuickBooksSandboxAccessToken } from "./quickbooks-credentials";
 import { verifyQuickBooksCreditMemo } from "./quickbooks-credit-discovery";
@@ -33,5 +34,5 @@ export async function inspectCreditApplicationEvidence(context:PlatformAuthoriza
  if(credits[0]?.amount!==memo.totalAmount||invoices[0]?.amount!==memo.totalAmount||memo.remainingCredit!==0)blockers.push("APPLICATION_AMOUNT_UNVERIFIED");
  if(memo.totalAmount<=0||Math.abs(memo.totalAmount*100-Math.round(memo.totalAmount*100))>0.000001)blockers.push("INVALID_CREDIT_AMOUNT");
  // Provider-specific application semantics must be validated in sandbox before enabling approval.
- return {memo,application:{externalPaymentId:p.Id,externalVersion:p.SyncToken,links},candidateInvoiceId:invoices.length===1?invoices[0].id:null,blockers,providerValidationRequired:true,preparationEligible:false,executionEnabled:false,verifiedAt:new Date().toISOString()};
+ return {memo,application:{externalPaymentId:p.Id,externalVersion:p.SyncToken,externalCustomerId:p.CustomerRef.value,currency:p.CurrencyRef?.value??null,totalAmount:p.TotalAmt,unappliedAmount:p.UnappliedAmt??null,lineCount:p.Line.length,links,sourceDigest:sha256Json(p)},candidateInvoiceId:invoices.length===1?invoices[0].id:null,blockers,providerValidationRequired:true,preparationEligible:false,executionEnabled:false,verifiedAt:new Date().toISOString()};
 }

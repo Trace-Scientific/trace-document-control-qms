@@ -43,7 +43,7 @@ describe("Stripe test-mode REST adapter",()=>{
     }
     expect(f.calls).toHaveLength(0);f.wrongAccount();await expect(f.create()).rejects.toThrow("account does not match");expect(f.calls.map(c=>c.method)).toEqual(["GET"]);
   });
-  it.each(["http://checkout.stripe.com/c/pay/cs_test_A","https://checkout.stripe.com.evil.invalid/c/pay/cs_test_A","https://checkout.stripe.com/c/pay/cs_live_A","https://checkout.stripe.com/c/pay/cs_test_B","https://checkout.stripe.com/c/pay/cs_test_A?redirect=evil","https://checkout.stripe.com/c/pay/cs_test_A#bad","https://checkout.stripe.com/c/pay/cs_test_A#fid%XX"])("rejects unsafe or unbound hosted URL %s",url=>{
+  it.each(["http://checkout.stripe.com/c/pay/cs_test_A","https://checkout.stripe.com.evil.invalid/c/pay/cs_test_A","https://evil.invalid/https://checkout.stripe.com/c/pay/cs_test_A","https://checkout.stripe.com@evil.invalid/c/pay/cs_test_A","https://evil.invalid@checkout.stripe.com/c/pay/cs_test_A","https://checkout.stripe.com:444/c/pay/cs_test_A","https://checkout.stripe.com/c/pay/cs_live_A","https://checkout.stripe.com/c/pay/cs_test_B","https://checkout.stripe.com/c/pay/cs_test_A?redirect=evil","https://checkout.stripe.com/c/pay/cs_test_A#bad","https://checkout.stripe.com/c/pay/cs_test_A#fid%XX"])("rejects unsafe or unbound hosted URL %s",url=>{
     const f=testFixture();expect(checkoutAddressAllowed(f.configuration,url,"cs_test_A")).toBe(false);
   });
   it("rejects mismatched amount, metadata, live response, wrong expiry and payment-identity URL",async()=>{

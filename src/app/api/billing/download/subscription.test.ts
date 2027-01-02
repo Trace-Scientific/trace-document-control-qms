@@ -1,3 +1,5 @@
+import {createHash} from "node:crypto";
+import { verifyFinancialExport,financialExportHeaders as receiptHeaders } from "@/lib/billing/client-financial-export-scope";
 import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ClientBillingAccessDenied } from "@/lib/billing/client-authorization";
@@ -24,8 +26,15 @@ const snapshot = {
     storageAllowanceGb: 0, baseAmountCents: 45000, currency: "USD", cadence: "MONTHLY",
     renewalDate: new Date("2027-01-01T00:00:00Z"), renewalDateSource: "SUCCESSOR_CONTRACT",
     contractedModules: [{ key: "TRAINING", name: "Training" }],
+    renewalContractAmbiguous: false,
+    renewalContract: {
+      planName: "Essential", status: "PENDING", startsAt: new Date("2027-01-01T00:00:00Z"),
+      endsAt: new Date("2028-01-01T00:00:00Z"), cadence: "ANNUAL", currency: "USD", baseAmountCents: 500000,
+      includedFullUsers: 10, includedLimitedUsers: 0, includedSites: 1, storageAllowanceGb: 5,
+      contractedModules: [{ key: "DOCUMENTS", name: "Document control" }],
+    },
   },
-  usage: { occupiedFullUsers: 11, occupiedLimitedUsers: 0, activeSites: 1, siteCapacity: null, recordedStorageBytes: "500", unclassifiedUsers: 2 },
+  usage: { occupiedFullUsers: 11, occupiedLimitedUsers: 0, activeSites: 1, activeDepartments: 3, siteCapacity: null, recordedStorageBytes: "500", unclassifiedUsers: 2 },
   effectiveModules: [{ key: "TRAINING", name: "Training", entitled: false, source: "OVERRIDE_DISABLE" }],
   amendments: [{
     effectiveAt: new Date("2027-02-01T00:00:00Z"), currentAllowance: 12, requestedAllowance: 15, currency: "USD",
@@ -50,16 +59,37 @@ describe("client subscription snapshot download", () => {
     expect(response.headers.get("cache-control")).toBe("private, no-store");
     expect(scope).toHaveBeenCalledWith(expect.any(NextRequest), "billing.read", expect.any(Function));
     expect(readSnapshot).toHaveBeenCalledWith(tx, actor);
+    const verified=await verifyFinancialExport(response.clone(),"/api/billing/download?kind=subscription");
+    const csv = await response.text();
+    const sha256=createHash("sha256").update(csv).digest("hex");
     expect(audit).toHaveBeenCalledWith({ data: {
       organizationId: actor.organizationId, actorUserId: actor.userId, action: "BILLING_DOCUMENT_EXPORTED",
       entityType: "CustomerAccount", entityId: actor.customerAccountId,
-      metadata: { kind: "subscription", format: "csv", observedAt },
+      newHash:sha256,metadata: { kind: "subscription", format: "csv", observedAt,sha256,
+        scopeSha256: response.headers.get(receiptHeaders.scope),exportRecordCount:verified.recordCount,
+        exportByteCount:verified.blob.size,exportObservedAt:observedAt },
     } });
-    const csv = await response.text();
     expect(csv).toContain('"Limited-user seats","0","0"');
     expect(csv).toContain('"Laboratory sites","1",""');
+    expect(csv).toContain('"Active laboratory departments","3",""');
     expect(csv).toContain('"TRAINING","Training","Yes","Disabled","OVERRIDE_DISABLE"');
     expect(csv).toContain('"Awaiting activation"');
+    expect(csv).toContain('"Recorded renewal terms — future contract, not current access or charges"');
+    expect(csv).toContain('"Contract base amount (cents)","45000","500000"');
+    expect(csv).toContain('"Full-user seats","12","10"');
+    expect(csv).toContain('"TRAINING","Training","Included","Outside plan"');
+    expect(csv).toContain('"DOCUMENTS","Document control","Outside plan","Included"');
+  });
+
+  it("does not invent future contract terms for an account renewal date or ambiguous successor", async () => {
+    readSnapshot.mockResolvedValue({ ...snapshot, subscription: {
+      ...snapshot.subscription, renewalContract: null, renewalContractAmbiguous: true,
+    } });
+    const response = await GET(request());
+    expect(response.status).toBe(200);
+    const csv = await response.text();
+    expect(csv).toContain("Multiple successor contracts require review");
+    expect(csv).not.toContain("500000");
   });
 
   it.each([["print", "text/html"], ["pdf", "application/pdf"]])("supports %s", async (format, contentType) => {
@@ -67,6 +97,15 @@ describe("client subscription snapshot download", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toContain(contentType);
     expect(audit).toHaveBeenCalledOnce();
+    if(format==="pdf")expect((await verifyFinancialExport(response.clone(),"/api/billing/download?kind=subscription&format=pdf")).filename).toBe("trace-qms-subscription-capacity.pdf");
+    if(format==="print")expect(response.headers.get(receiptHeaders.content)).toBe(createHash("sha256").update(await response.text()).digest("hex"));
+  });
+
+  it("fails closed if the append-only audit receipt cannot be stored",async()=>{
+    audit.mockRejectedValueOnce(Error("audit unavailable"));
+    const response=await GET(request());
+    expect(response.status).toBe(500);
+    expect(response.headers.get(receiptHeaders.content)).toBeNull();
   });
 
   it("exports aggregate usage for accounts with no current contract", async () => {

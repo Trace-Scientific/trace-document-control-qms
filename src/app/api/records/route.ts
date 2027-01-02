@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import { isSameOriginBrowserMutation } from "@/lib/security/browser-mutation-origin";
 import { authenticateRequest, AuthenticationRequiredError } from "@/lib/security/authenticated-request";
 import { PrismaRecordStore } from "@/lib/records/record-store";
 import { RecordEligibilityError, RecordService, RecordValidationError } from "@/lib/records/records";
@@ -16,8 +17,8 @@ const createSchema = z.object({
 const archiveSchema = z.object({
   operation: z.literal("ARCHIVE"),
   recordId: z.string().uuid(),
-  reason: z.string().max(1000),
-});
+  reason: z.string().trim().min(1).max(1000),
+}).strict();
 
 const service = new RecordService(new PrismaRecordStore());
 
@@ -35,6 +36,7 @@ export async function POST(request: NextRequest) {
     const context = await authenticateRequest(request);
     const body = await request.json();
     if (body?.operation === "ARCHIVE") {
+      if(!isSameOriginBrowserMutation(request)||!request.headers.get("content-type")?.toLowerCase().startsWith("application/json"))return NextResponse.json({error:"Invalid request origin"},{status:403});
       const input = archiveSchema.parse(body);
       return NextResponse.json({ data: await service.archiveRecord(context, { organizationId: context.organizationId, recordId: input.recordId, reason: input.reason }) });
     }

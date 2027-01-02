@@ -1,6 +1,7 @@
 import { NextRequest,NextResponse } from "next/server";
 import { z } from "zod";
 import { authenticateRequest,AuthenticationRequiredError } from "@/lib/security/authenticated-request";
+import { canLinkQualityFollowUp } from "@/lib/quality/source-follow-up";
 import { EquipmentComplianceService,EquipmentComplianceValidationError } from "@/lib/equipment/compliance";
 import { PrismaEquipmentComplianceStore } from "@/lib/equipment/compliance-store";
 const service=new EquipmentComplianceService(new PrismaEquipmentComplianceStore());
@@ -16,7 +17,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
       service.listHolds(context, context.organizationId, equipmentId),
       service.listImpactHistory(context, equipmentId),
     ]);
-    return NextResponse.json({ data, impactHistory }, { headers: { "Cache-Control": "private, no-store" } });
+    return NextResponse.json({ data, impactHistory, canLinkQuality:canLinkQualityFollowUp(context,"EQUIPMENT_HOLD") }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     return respond(error);
   }

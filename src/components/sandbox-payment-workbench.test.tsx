@@ -20,11 +20,11 @@ it("shows no ungranted review or authorization controls and never offers payment
   const markup=renderToStaticMarkup(<SandboxWorkbenchCase detail={detail} busy={false} onAction={()=>{}}/>);
   expect(markup).toContain("No financial observation has been recorded");
   expect(markup).not.toContain("Record read-only authorization");expect(markup).not.toContain("Record independent review");
-  expect(markup).not.toContain("Record assignment");expect(markup).not.toContain("Pay now");
+  expect(markup).not.toContain("Record assignment");expect(markup).not.toContain("Pay now");expect(markup).not.toContain("Search all eligible reviewers");
 });
 it("requires an affirmative synthetic-data attestation before enabling read-only issuance",()=>{
-  const markup=renderToStaticMarkup(<SandboxWorkbenchCase detail={{...detail,canAuthorize:true,canReadAuthorizations:true,people:[{id,name:"Synthetic reviewer"},{id:actor,name:"Current issuer"}]}} busy={false} onAction={()=>{}}/>);
-  expect(markup).toContain("independently verified");expect(markup).toContain("Synthetic reviewer");expect(markup).not.toContain("Current issuer");
+  const markup=renderToStaticMarkup(<SandboxWorkbenchCase detail={{...detail,canAuthorize:true,canReadAuthorizations:true,peopleTruncated:true,people:[{id,name:"Synthetic reviewer"},{id:actor,name:"Current issuer"}]}} busy={false} onAction={()=>{}}/>);
+  expect(markup).toContain("independently verified");expect(markup).toContain("Synthetic reviewer");expect(markup).not.toContain("Current issuer");expect(markup).toContain("Search all eligible reviewers");expect(markup).not.toContain("Contact the sandbox administrator");
   expect(markup).toMatch(/<button[^>]*disabled[^>]*>Record read-only authorization/);
 });
 
@@ -68,4 +68,16 @@ it("distinguishes a current closeout from its held historical record and require
   const historical={id,postingId:id,attemptId:id,revisionSha256:"a".repeat(64),actorUserId:actor,createdAt:"2026-12-26T12:00:00Z"};
   const held=renderToStaticMarkup(<ReconciliationCloseout data={{...common,kind:"HELD",historical,reason:"EVIDENCE_HELD"}} detail={detail} busy={false} onAction={()=>{}}/>);
   expect(held).toContain("Historical only");expect(held).not.toContain("Record independent closeout");
+});
+
+it("shows actionable current and reopened reconciliation stages without implying settlement",()=>{
+  const base={requestId:id,invoiceId:id,invoiceNumber:"TS-100",amountCents:1200,currency:"USD",ownerUserId:id,startedAt:"2026-12-22T21:00:00.000Z",hasSession:true,status:"MATCHED" as const,exception:{status:"NOT_REQUIRED" as const,assignment:null},reviewDecision:null,observedAt:null};
+  const data:WorkbenchPageData={offset:0,hasMore:false,counts:{awaiting:0,matched:2,held:0,unassigned:0,overdue:0},rows:[
+    {...base,reconciliation:{kind:"READY",reason:null,reopened:false,canClose:true}},
+    {...base,requestId:actor,reconciliation:{kind:"HELD",reason:"INVOICE_CHANGED",reopened:true,canClose:false}}
+  ]};
+  const markup=renderToStaticMarkup(<SandboxWorkbenchList data={data} busy={false} onSelect={()=>{}} onPage={()=>{}} operations/>);
+  expect(markup).toContain("Review &amp; close reconciliation");
+  expect(markup).toContain("Prior closeout reopened");expect(markup).toContain("Review changed invoice");
+  expect(markup).not.toContain("Pay now");
 });

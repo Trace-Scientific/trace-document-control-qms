@@ -2,12 +2,19 @@ import { z } from "zod";
 import { isoInstant,paymentUuid } from "./hosted-payment-connection";
 
 const offset=z.string().regex(/^(0|[1-9][0-9]{0,4})$/).transform(Number).pipe(z.number().int().max(10000)).optional().default(0);
+export const workbenchReviewerRole=z.enum(["collector","assignee"]);
+export const workbenchReviewerSearch=z.string().trim().max(120).refine(value=>Array.from(value).every(character=>character.charCodeAt(0)>=32&&character.charCodeAt(0)!==127));
+export const workbenchReviewerPageSize=50;
 export const workbenchHistoryKinds=["observations","authorizations","reviews","exceptions"] as const;
 export const workbenchQuery=z.discriminatedUnion("view",[
   z.object({view:z.literal("list"),offset}).strict(),
+  z.object({view:z.literal("operations"),offset,invoiceId:paymentUuid.optional()}).strict(),
+  z.object({view:z.literal("operationsExport"),offset,invoiceId:paymentUuid.optional()}).strict(),
   z.object({view:z.literal("detail"),requestId:paymentUuid}).strict(),
+  z.object({view:z.literal("reviewers"),requestId:paymentUuid,role:workbenchReviewerRole,search:workbenchReviewerSearch.optional().default(""),offset}).strict(),
   z.object({view:z.literal("settlement"),requestId:paymentUuid}).strict(),
   z.object({view:z.literal("settlementHistory"),requestId:paymentUuid,offset}).strict(),
+  z.object({view:z.literal("commercialHandoff"),requestId:paymentUuid}).strict(),
   z.object({view:z.literal("reconciliation"),requestId:paymentUuid}).strict(),
   z.object({view:z.literal("reconciliationHistory"),requestId:paymentUuid,offset}).strict(),
   z.object({view:z.literal("ledger"),requestId:paymentUuid}).strict(),

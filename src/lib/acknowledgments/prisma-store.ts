@@ -1,18 +1,9 @@
 import { db } from "../db";
+import { lockEffectiveDistributionVersion } from "./audience-distribution-store";
 import { AcknowledgmentAttachmentRequiredError } from "./service";
 import { ACKNOWLEDGMENT_MEANING, type AcknowledgmentPayload } from "./payload";
-import type { AcknowledgmentStore, AssignmentEvidence, AcknowledgmentDueState } from "./service";
-
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-function dueState(dueAt: Date | null, now: Date): { dueState: AcknowledgmentDueState; daysUntilDue: number | null } {
-  if (!dueAt) return { dueState: "UPCOMING", daysUntilDue: null };
-  const delta = dueAt.getTime() - now.getTime();
-  const daysUntilDue = Math.ceil(delta / DAY_MS);
-  if (delta < 0) return { dueState: "OVERDUE", daysUntilDue };
-  if (daysUntilDue <= 0) return { dueState: "DUE", daysUntilDue: 0 };
-  return { dueState: "UPCOMING", daysUntilDue };
-}
+import type { AcknowledgmentStore, AssignmentEvidence } from "./service";
+import { acknowledgmentDueState } from "./worklist";
 
 export class PrismaAcknowledgmentStore implements AcknowledgmentStore {
   async listOutstanding(organizationId: string, now: Date) {
@@ -31,7 +22,7 @@ export class PrismaAcknowledgmentStore implements AcknowledgmentStore {
         document: { select: { documentNumber: true, title: true } },
         documentVersion: { select: { revisionLabel: true, contentHash: true, status: true } },
       },
-      orderBy: [{ dueAt: "asc" }, { assignedAt: "asc" }],
+      orderBy: [{ dueAt: "asc" }, { assignedAt: "asc" }, { id: "asc" }],
     });
     return rows
       .filter((row) => row.documentVersion.status === "EFFECTIVE")
@@ -45,19 +36,19 @@ export class PrismaAcknowledgmentStore implements AcknowledgmentStore {
         contentHash: row.documentVersion.contentHash,
         dueAt: row.dueAt,
         assignedAt: row.assignedAt,
-        ...dueState(row.dueAt, now),
+        ...acknowledgmentDueState(row.dueAt, now),
       }));
   }
   async assign(input: { organizationId: string; versionId: string; recipientUserIds: string[]; assignedByUserId: string; dueAt: Date; assignedAt: Date }) {
     return db.$transaction(async tx => {
-      const version = await tx.documentVersion.findFirst({ where: { organizationId: input.organizationId, id: input.versionId, status: "EFFECTIVE" }, select: { id: true, documentId: true } });
+      const version = await lockEffectiveDistributionVersion(input.organizationId, input.versionId, tx);
       if (!version) throw new DistributionValidationError("Only an effective version can be distributed");
       const active = await tx.user.count({ where: { organizationId: input.organizationId, id: { in: input.recipientUserIds }, status: "ACTIVE" } });
       if (active !== input.recipientUserIds.length) throw new DistributionValidationError("Every recipient must be an active tenant user");
       try {
-        await tx.acknowledgmentAssignment.createMany({ data: input.recipientUserIds.map(userId => ({ organizationId: input.organizationId, documentId: version.documentId, documentVersionId: version.id, assignedToUserId: userId, assignedByUserId: input.assignedByUserId, assignedAt: input.assignedAt, dueAt: input.dueAt })) });
+        await tx.acknowledgmentAssignment.createMany({ data: input.recipientUserIds.map(userId => ({ organizationId: input.organizationId, documentId: version.documentId, documentVersionId: version.versionId, assignedToUserId: userId, assignedByUserId: input.assignedByUserId, assignedAt: input.assignedAt, dueAt: input.dueAt })) });
       } catch { throw new DistributionValidationError("A recipient is already assigned this version"); }
-      await tx.auditEvent.create({ data: { organizationId: input.organizationId, actorUserId: input.assignedByUserId, action: "DOCUMENT_ACKNOWLEDGMENTS_ASSIGNED", entityType: "DocumentVersion", entityId: version.id, occurredAt: input.assignedAt, metadata: { recipientUserIds: input.recipientUserIds, dueAt: input.dueAt.toISOString() } } });
+      await tx.auditEvent.create({ data: { organizationId: input.organizationId, actorUserId: input.assignedByUserId, action: "DOCUMENT_ACKNOWLEDGMENTS_ASSIGNED", entityType: "DocumentVersion", entityId: version.versionId, occurredAt: input.assignedAt, metadata: { recipientUserIds: input.recipientUserIds, dueAt: input.dueAt.toISOString() } } });
       return { created: input.recipientUserIds.length };
     });
   }

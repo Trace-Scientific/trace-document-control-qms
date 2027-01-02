@@ -8,8 +8,8 @@ export async function listQuickBooksTaxCodeMappings(context:PlatformAuthorizatio
  requirePlatformAuthorization(context,{permission:"platform.subscription.read"});
  z.string().uuid().parse(connectionId);
  return db.$queryRaw<Array<{externalTaxCodeId:string;externalTaxCodeName:string;reason:string;createdAt:Date}>>`
- SELECT m."externalTaxCodeId",m."externalTaxCodeName",m."reason",m."createdAt" FROM "CommercialAccountingTaxCodeMap" m JOIN "CommercialAccountingConnection" a ON a."id"=m."connectionId"
- WHERE m."connectionId"=${connectionId}::uuid AND a."environment"='SANDBOX' AND a."provider"='QUICKBOOKS_ONLINE'
+ SELECT m."externalTaxCodeId",m."externalTaxCodeName",m."mappingReason" AS "reason",m."mappedAt" AS "createdAt" FROM "CommercialAccountingEffectiveTaxConfiguration" m JOIN "CommercialAccountingConnection" a ON a."id"=m."connectionId"
+ WHERE m."externalTaxCodeId" IS NOT NULL AND m."connectionId"=${connectionId}::uuid AND a."environment"='SANDBOX' AND a."provider"='QUICKBOOKS_ONLINE'
  `;
 }
 export async function saveQuickBooksTaxCodeMapping(context:PlatformAuthorizationContext,input:z.infer<typeof taxCodeMappingInput>){

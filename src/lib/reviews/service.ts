@@ -102,17 +102,16 @@ export class DocumentReviewService {
     });
     const now = this.clock();
     const [dueTasks, outstanding] = await Promise.all([
-      this.store.listDue(organizationId, now),
+      this.store.listDue(organizationId, new Date(startOfUtcDay(now) - 1)),
       this.store.listOutstanding(organizationId, now),
     ]);
     let escalated = 0;
     let reminded = 0;
 
     for (const task of dueTasks) {
-      const daysOverdue = Math.max(
-        0,
-        Math.floor((now.getTime() - task.dueAt.getTime()) / DAY_MS),
-      );
+      // Same UTC calendar-day semantics as the review queue and My Work.
+      const daysOverdue = -daysUntilDue(now, task.dueAt);
+      if (daysOverdue <= 0) continue;
       const level = daysOverdue >= 30 ? 3 : daysOverdue >= 7 ? 2 : 1;
       if (
         await this.store.escalate({

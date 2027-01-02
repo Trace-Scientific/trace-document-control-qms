@@ -1,4 +1,6 @@
-import type { Prisma } from "@prisma/client";
+import { linkedQualityClosure,qualitySourceFollowUpJson } from "../quality/source-follow-up-store";
+import type { QualitySourceFollowUp } from "../quality/source-follow-up";
+import { Prisma } from "@prisma/client";
 import { db } from "../db";
 import { CompetencyEligibilityError, CompetencyValidationError } from "./competency";
 
@@ -24,6 +26,8 @@ type FollowUp = { id: string; assessedAt: Date };
 export type CompetencyRemediationView = {
   remediation: RemediationCase | null;
   eligibleFollowUp: FollowUp | null;
+  qualityFollowUp: QualitySourceFollowUp|null;
+  qualityClosurePending: boolean;
 };
 
 async function loadSource(tx: Prisma.TransactionClient, { organizationId, assessmentId }: ReadScope) {
@@ -44,7 +48,7 @@ async function findFollowUp(tx: Prisma.TransactionClient, organizationId: string
   return followUp?.outcome === "QUALIFIED" ? { id: followUp.id, assessedAt: followUp.assessedAt } : null;
 }
 
-export async function readCompetencyRemediation(scope: ReadScope, includeFollowUp: boolean): Promise<CompetencyRemediationView | null> {
+export async function readCompetencyRemediation(scope: ReadScope, includeFollowUp: boolean, includeQuality = false): Promise<CompetencyRemediationView | null> {
   return db.$transaction(async (tx) => {
     const source = await loadSource(tx, scope);
     if (!source || source.outcome === "QUALIFIED") return null;
@@ -59,7 +63,12 @@ export async function readCompetencyRemediation(scope: ReadScope, includeFollowU
     const eligibleFollowUp = includeFollowUp && remediation && !remediation.closedAt
       ? await findFollowUp(tx, organizationId, source)
       : null;
-    return { remediation: remediation ?? null, eligibleFollowUp };
+    const qualityClosurePending=await linkedQualityClosure(tx,organizationId,"COMPETENCY_ASSESSMENT",assessmentId,false)==="AWAITING_CLOSURE";
+    const [projection]=includeQuality?await tx.$queryRaw<{followUp:QualitySourceFollowUp|null}[]>(Prisma.sql`
+      SELECT ${qualitySourceFollowUpJson("COMPETENCY_ASSESSMENT",Prisma.sql`a`,true)} AS "followUp" FROM "CompetencyAssessment" a
+      WHERE a."organizationId"=${organizationId}::uuid AND a.id=${assessmentId}::uuid
+    `):[];
+    return { remediation: remediation ?? null, eligibleFollowUp, qualityFollowUp:projection?.followUp??null,qualityClosurePending };
   });
 }
 
@@ -95,6 +104,9 @@ export async function closeCompetencyRemediation(input: WriteScope & { followUpA
       WHERE "organizationId" = ${organizationId}::uuid AND "id" = ${source.programId}::uuid
       FOR UPDATE
     `;
+    await tx.$queryRaw`SELECT id FROM "CompetencyAssessment" WHERE "organizationId"=${organizationId}::uuid AND id=${assessmentId}::uuid FOR UPDATE`;
+    if(await linkedQualityClosure(tx,organizationId,"COMPETENCY_ASSESSMENT",assessmentId,true)==="AWAITING_CLOSURE")
+      throw new CompetencyEligibilityError("Resolve the linked quality follow-up before closing remediation.");
     const followUp = await findFollowUp(tx, organizationId, source);
     if (followUp?.id !== followUpAssessmentId) {
       throw new CompetencyEligibilityError("The latest follow-up assessment must be qualified. Refresh this record before closing.");

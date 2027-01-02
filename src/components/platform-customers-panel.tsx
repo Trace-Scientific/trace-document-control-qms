@@ -1,9 +1,11 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { submitWorkspaceChange } from "@/lib/workspace-submission";
 import { PlatformCustomerOnboarding } from "./platform-customer-onboarding";
 import styles from "./platform-administration-shell.module.css";
+import { PlatformOnboardingQueue } from "./platform-onboarding-queue";
+import type { OnboardingQueueRow } from "@/lib/platform/customer-onboarding-readiness";
 
 export type CustomerSubscriptionsOpener = (customerId: string, destination?: "contacts") => void;
 
@@ -136,6 +138,7 @@ export function PlatformCustomersPanel({
     try {
       await onReload();
       setRefreshRequired(false);
+      setQueueVersion(n=>n+1);
       setError(null);
     } catch {
       setError("Customer accounts could not be refreshed. Try again.");
@@ -202,6 +205,11 @@ export function PlatformCustomersPanel({
   const [creating,setCreating]=useState(false);
   const [customerSearch,setCustomerSearch]=useState("");
   const [customerStatusFilter,setCustomerStatusFilter]=useState("");
+  const [customerView,setCustomerView]=useState<"directory"|"queue">("directory");
+  const [queueVisited,setQueueVisited]=useState(false),[queueVersion,setQueueVersion]=useState(0);
+  const [queueSelection,setQueueSelection]=useState<{id:string;visit:number}|null>(null);
+  const [openChecklist,setOpenChecklist]=useState(false);
+  useEffect(()=>{if(queueSelection&&customerView==="directory")document.getElementById(`commercial-customer-${queueSelection.id}`)?.focus();},[queueSelection,customerView]);
   const [draft,setDraft]=useState({accountCode:"",legalName:"",displayName:"",reason:""});
   async function createCustomer(){
     if(busy||refreshRequired||!canManage)return;
@@ -325,7 +333,33 @@ export function PlatformCustomersPanel({
     }catch{setEnrollmentCustomerId(null);setError("Enrollment history could not be loaded.");}
     finally{setBusy(false);}
   }
-  const visibleCustomers=customers.filter(customer=>customer.id===statusId||customer.id===enrollmentCustomerId||customer.id===provisioning?.id||customer.id===linking?.id||customer.id===editing?.id||(!customerStatusFilter||customer.status===customerStatusFilter)&&[customer.displayName,customer.legalName,customer.accountCode].some(value=>value.toLowerCase().includes(customerSearch.trim().toLowerCase())));
+  const actionInProgress=busy||refreshRequired||statusId!==null||creating||editing!==null||linking!==null||provisioning!==null||enrollmentCustomer!==null;
+  function queueActionLabel(row:OnboardingQueueRow){
+    if ((row.step==="SUBSCRIPTION"||row.step==="CAPACITY")&&onOpenSubscriptions) return "Open subscriptions";
+    if(row.step==="BILLING_CONTACTS"&&onOpenSubscriptions) return "View billing contacts";
+    if(canManage&&(["CONTRACT","START_ONBOARDING","ENROLLMENT","LABORATORY"].includes(row.step)||row.step==="ACTIVATION"&&row.progress.customerStatus==="ONBOARDING"))return "Continue setup";
+    return "View checklist";
+  }
+  function openQueueCustomer(row:OnboardingQueueRow){
+    if(actionInProgress)return;
+    const customer=customers.find(c=>c.id===row.id);
+    if(!customer||customer.status!==row.progress.customerStatus||customer.lockVersion!==row.lockVersion){setError("Customer list has changed. Refresh customer accounts and the queue before continuing.");setRefreshRequired(true);return;}
+    if((row.step==="SUBSCRIPTION"||row.step==="CAPACITY")&&onOpenSubscriptions){onOpenSubscriptions(customer.id);return;}
+    if(row.step==="BILLING_CONTACTS"&&onOpenSubscriptions){onOpenSubscriptions(customer.id,"contacts");return;}
+    setQueueSelection(previous=>({id:customer.id,visit:(previous?.visit??0)+1}));setOpenChecklist(true);
+    setCustomerView("directory");setError(null);setNotice(null);
+    if(!canManage)return;
+    switch(row.step){
+      case "CONTRACT":editProfile(customer);break;
+      case "START_ONBOARDING":
+      case "ACTIVATION":
+        if(customerStatusAction(customer)){setStatusDraft({id:customer.id,status:customer.status});setStatusReason("");}
+        break;
+      case "LABORATORY":if(!customer.organizationId&&["PROSPECT","ONBOARDING"].includes(customer.status))openProvision(customer);break;
+      case "ENROLLMENT":if(customer.organizationId)void loadEnrollment(customer,{openInvite:true});break;
+    }
+  }
+  const visibleCustomers=customers.filter(customer=>customer.id===queueSelection?.id||customer.id===statusId||customer.id===enrollmentCustomerId||customer.id===provisioning?.id||customer.id===linking?.id||customer.id===editing?.id||(!customerStatusFilter||customer.status===customerStatusFilter)&&[customer.displayName,customer.legalName,customer.accountCode].some(value=>value.toLowerCase().includes(customerSearch.trim().toLowerCase())));
   return <div className={`${styles.grid} ${styles.customerGrid}`}>
     {error && <div className={styles.error} role="alert">{error}</div>}
     {notice && <div className={styles.notice}>
@@ -335,6 +369,12 @@ export function PlatformCustomersPanel({
           if (notice.activatedCustomerId) onOpenSubscriptions(notice.activatedCustomerId);
         }}>Continue to subscriptions and billing</button>}
     </div>}
+    <div className={styles.customerToolbar}><div role="group" className={styles.toolbar} aria-label="Customer workspaces">
+      <button type="button" aria-pressed={customerView==="directory"} disabled={actionInProgress&&customerView!=="directory"} onClick={()=>setCustomerView("directory")}>Customer directory</button>
+      <button type="button" aria-pressed={customerView==="queue"} disabled={actionInProgress&&customerView!=="queue"} onClick={()=>{setQueueVisited(true);setQueueVersion(n=>n+1);setCustomerView("queue");}}>Onboarding queue</button>
+    </div></div>
+    {queueVisited&&<div className={styles.customerToolbar} hidden={customerView!=="queue"}><PlatformOnboardingQueue version={queueVersion} active={customerView==="queue"} disabled={actionInProgress} onOpen={openQueueCustomer} actionLabel={queueActionLabel}/></div>}
+    {customerView==="directory"&&<>
     {canManage&&!creating?<div className={styles.customerToolbar}><button className="primary-button" type="button" disabled={busy||refreshRequired||statusId!==null||provisioning!==null||linking!==null||editing!==null||enrollmentCustomer!==null} onClick={()=>{setDraft({accountCode:"",legalName:"",displayName:"",reason:""});setError(null);setNotice(null);setCreating(true);}}>Create customer prospect</button></div>:null}
     {creating&&canManage?<article className={styles.card}>
       <h3>Create customer prospect</h3>
@@ -349,6 +389,7 @@ export function PlatformCustomersPanel({
         </fieldset>
       </form>
     </article>:null}
+    {queueSelection&&<div className={styles.customerToolbar}><p>Following up {customers.find(c=>c.id===queueSelection.id)?.displayName??"selected customer"}. <button type="button" disabled={actionInProgress} onClick={()=>{setQueueVersion(n=>n+1);setCustomerView("queue");}}>Back to onboarding queue</button>{" "}<button type="button" disabled={actionInProgress} onClick={()=>{setQueueSelection(null);setOpenChecklist(false);}}>Clear selection</button></p></div>}
     {customers.length===0?<div className={styles.notice}>No customer accounts are configured.</div>:null}
     {!creating && <div className={styles.customerToolbar}><label>Search customers<input type="search" disabled={busy||statusId!==null||editing!==null||linking!==null||provisioning!==null||enrollmentCustomer!==null} value={customerSearch} onChange={event=>setCustomerSearch(event.target.value)} placeholder="Name or account code"/></label><label>Status<select disabled={busy||statusId!==null||editing!==null||linking!==null||provisioning!==null||enrollmentCustomer!==null} value={customerStatusFilter} onChange={event=>setCustomerStatusFilter(event.target.value)}><option value="">All statuses</option>{Array.from(new Set(customers.map(customer=>customer.status))).sort().map(status=><option key={status} value={status}>{status}</option>)}</select></label><p role="status">{visibleCustomers.length} of {customers.length} customers</p></div>}
     {visibleCustomers.length===0 && customers.length>0 && <div className={styles.notice}>No customers match the selected filters.</div>}
@@ -363,7 +404,7 @@ export function PlatformCustomersPanel({
       <p>Onboarding charge: {money(customer.onboardingAmountCents)} · Discount: {discount(customer.discountBasisPoints)}</p>
       <p>Manage subscription terms in Subscriptions &amp; entitlements.</p>
       </details>
-      <PlatformCustomerOnboarding customerId={customer.id}
+      <PlatformCustomerOnboarding key={customer.id+":"+(queueSelection?.id===customer.id?queueSelection.visit:0)} customerId={customer.id} initiallyOpen={queueSelection?.id===customer.id&&openChecklist}
         onOpenSubscriptions={onOpenSubscriptions && (() => onOpenSubscriptions(customer.id))}
         onViewBillingContacts={onOpenSubscriptions && (() => onOpenSubscriptions(customer.id, "contacts"))}
         actionsDisabled={busy||refreshRequired||statusId!==null||creating||editing!==null||linking!==null||provisioning!==null||enrollmentCustomer!==null}
@@ -371,7 +412,7 @@ export function PlatformCustomersPanel({
         onProvision={canManage&&!customer.organizationId&&["PROSPECT","ONBOARDING"].includes(customer.status)?()=>openProvision(customer):undefined}
         onEnrollment={canManage&&customer.organizationId?()=>{setNotice(null);void loadEnrollment(customer,{openInvite:true});}:undefined}
         activationLabel={action?.label}
-        onActivate={canManage&&customer.organizationId&&action?()=>{setStatusDraft({id:customer.id,status:customer.status,enrolled:true});setStatusReason("");setError(null);setNotice(null);}:undefined} />
+        onActivate={canManage&&action?()=>{setStatusDraft({id:customer.id,status:customer.status});setStatusReason("");setError(null);setNotice(null);}:undefined} />
       {canManage && <div className={styles.toolbar}>
         <label>Customer actions<select aria-label={`Actions for ${customer.displayName}`} value="" disabled={busy||refreshRequired||statusId!==null||creating||editing!==null||linking!==null||provisioning!==null||enrollmentCustomer!==null} onChange={event=>{
           switch(event.target.value){
@@ -479,6 +520,7 @@ export function PlatformCustomersPanel({
     </section>:null}
     </article>;
     })}
+    </>}
     {refreshRequired && (
       <button type="button" disabled={busy} onClick={() => void refreshCustomerAccounts()}>
         Refresh customer accounts

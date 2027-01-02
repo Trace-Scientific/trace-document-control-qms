@@ -1,6 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db } from "../db";
+import { Prisma } from "@prisma/client";
+import type { AuthorizationContext } from "../security/authorization";
+import { evaluatedCompetencyRequirementQuery } from "./competency-requirement-query";
+import { prioritizeCompetencyRequirements,competencyRequirementNeedsAttention } from "./competency-coverage";
+import { listInspectionReadiness } from "../reporting/inspection-readiness-store";
+import { readinessItemUrl } from "../reporting/inspection-readiness";
+import { captureInspectionReadinessPacket,exportInspectionReadinessPacket } from "../reporting/inspection-readiness-packet";
+import { ManagementReviewService } from "../audits/management-reviews";
+import { getManagementReview } from "../audits/management-review-records";
+import { collectReviewSnapshot } from "../audits/management-review-snapshots";
 import { PrismaCompetencyStore } from "./competency-store";
 import {
   createCompetencyRequirement,
@@ -204,4 +214,86 @@ describe.skipIf(!enabled)("Competency requirements in migrated PostgreSQL", () =
       where: { organizationId: context.organizationId, entityId: program.id, action: "COMPETENCY_PROGRAM_CREATED" },
     })).toMatchObject({ metadata: { initialDueDays: 0, firstReassessmentDays: 180, reassessmentIntervalDays: 365 } });
   });
+  it("projects exact competency coverage from the same matrix, with stable pages and authorized immutable evidence",async()=>{
+    const organizationId=(await createOrganization()).id;
+    const userId=(await db.user.create({data:{organizationId,email:"coverage@example.invalid",firstName:"Synthetic",lastName:"Manager"}})).id;
+    const actor:AuthorizationContext={organizationId,userId,userState:"ACTIVE",competencyEntitled:true,
+      grants:["training.read","personnel.read","report.read","report.export","management_review.read","management_review.manage"].map(permission=>({permission,scopeType:"ORGANIZATION",scopeId:null}))};
+    const write={organizationId,actorUserId:userId};
+    const [clock]=await db.$queryRaw<{today:string}[]>`SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date::text AS today`;
+    const today=clock.today;
+    const day=(offset:number)=>new Date(Date.parse(today+"T00:00:00Z")+offset*86400000).toISOString().slice(0,10);
+    const store=new PrismaCompetencyStore();
+    const program=await store.createProgram({...write,code:"PRIVATE-CODE",title:"Private synthetic program",description:null,validityDays:null,initialDueDays:0,firstReassessmentDays:10,reassessmentIntervalDays:365});
+    const [job]=await db.$queryRaw<{id:string}[]>`INSERT INTO "JobDescription" ("organizationId",code,title) VALUES(${organizationId}::uuid,'PRIVATE-JOB','Private job') RETURNING id`;
+    const employees=await db.$queryRaw<{id:string;employeeNumber:string}[]>`
+      INSERT INTO "Employee" ("organizationId","employeeNumber","firstName","lastName")
+      SELECT ${organizationId}::uuid,'PRIVATE-'||lpad(n::text,3,'0'),'Private','Employee' FROM generate_series(1,56) n
+      RETURNING id,"employeeNumber"`;
+    employees.sort((a,b)=>a.employeeNumber.localeCompare(b.employeeNumber));
+    const person=(index:number)=>employees[index].id;
+    await db.$executeRaw`INSERT INTO "EmployeeJobAssignment" ("organizationId","employeeId","jobDescriptionId","assignedAt","createdByUserId")
+      SELECT ${organizationId}::uuid,id,${job.id}::uuid,${day(-400)}::date,${userId}::uuid FROM "Employee" WHERE "organizationId"=${organizationId}::uuid`;
+    const jobRule=await createCompetencyRequirement({...write,programId:program.id,scope:"JOB",targetId:job.id});
+    const overlapping=await createCompetencyRequirement({...write,programId:program.id,scope:"EMPLOYEE",targetId:person(0)});
+    await db.$executeRaw`UPDATE "EmployeeJobAssignment" SET "endedAt"=${today}::date WHERE "organizationId"=${organizationId}::uuid AND "employeeId"=${person(9)}::uuid`;
+    await db.$executeRaw`UPDATE "Employee" SET status='INACTIVE' WHERE "organizationId"=${organizationId}::uuid AND id=${person(10)}::uuid`;
+    async function assess(index:number,offset:number,outcome:"QUALIFIED"|"NOT_QUALIFIED"|"CONDITIONAL",expiry:number|null){
+      await db.$executeRaw`INSERT INTO "CompetencyAssessment" ("organizationId","employeeId","programId","assessedAt","outcome","expiresAt","assessorUserId")
+        VALUES(${organizationId}::uuid,${person(index)}::uuid,${program.id}::uuid,${day(offset)}::timestamptz,${outcome}::"CompetencyAssessmentOutcome",${expiry===null?null:day(expiry)}::date,${userId}::uuid)`;
+    }
+    await assess(1,-40,"QUALIFIED",-1);
+    await assess(2,-20,"QUALIFIED",365);
+    await assess(3,-5,"QUALIFIED",300);
+    await assess(4,-400,"QUALIFIED",-30);await assess(4,-10,"CONDITIONAL",null);
+    await assess(5,-400,"QUALIFIED",null);await assess(5,-20,"QUALIFIED",null);
+    await assess(6,-4,"NOT_QUALIFIED",null);
+    await assess(7,-1,"QUALIFIED",30);
+    const matrix=prioritizeCompetencyRequirements((await listCompetencyRequirements(organizationId,false)).rows,today);
+    expect(matrix).toHaveLength(54);
+    expect(matrix.find(row=>row.employeeId===person(0))?.requirementIds.sort()).toEqual([jobRule.id,overlapping.id].sort());
+    expect(matrix.find(row=>row.employeeId===person(2))).toMatchObject({status:"CURRENT",schedule:{overdue:true}});
+    expect(matrix.find(row=>row.employeeId===person(5))).toMatchObject({status:"CURRENT",schedule:{overdue:false},assessmentDueSoon:false});
+    const sqlRows=await db.$queryRaw<{employeeId:string;programId:string;status:string;dueOn:string|null;overdue:boolean;assessmentDueSoon:boolean;needsAttention:boolean}[]>(Prisma.sql`
+      SELECT "employeeId","programId",status,"dueOn"::text,overdue,"assessmentDueSoon","needsAttention"
+      FROM (${evaluatedCompetencyRequirementQuery(organizationId,today)}) evaluated`);
+    const sortByPair=<T extends {employeeId:string;programId:string}>(rows:T[])=>rows.sort((a,b)=>(a.employeeId+a.programId).localeCompare(b.employeeId+b.programId));
+    expect(sortByPair(sqlRows)).toEqual(sortByPair(matrix.map(row=>({employeeId:row.employeeId,programId:row.programId,status:row.status,
+      dueOn:row.schedule?.dueOn??null,overdue:row.schedule?.overdue??false,assessmentDueSoon:row.assessmentDueSoon,needsAttention:competencyRequirementNeedsAttention(row)}))));
+    const first=(await listInspectionReadiness(actor,"COMPETENCY_COVERAGE",1)).sections[0];
+    const second=(await listInspectionReadiness(actor,"COMPETENCY_COVERAGE",2)).sections[0];
+    expect([first.total,first.overdue,first.items.length,second.items.length]).toEqual([53,3,50,3]);
+    expect(new Set([...first.items,...second.items].map(item=>item.id+":"+item.parentId)).size).toBe(53);
+    expect((await listInspectionReadiness(actor,"COMPETENCY_COVERAGE",1)).sections[0].items).toEqual(first.items);
+    const selected=[...first.items,...second.items].find(item=>item.parentId===person(0))!;
+    expect(selected).toMatchObject({id:program.id,issue:"Initial assessment not recorded",dueOn:today});
+    expect(readinessItemUrl("COMPETENCY_COVERAGE",selected)).toContain("competencyProgram="+program.id+"&competencyEmployee="+person(0));
+    expect(JSON.stringify(first)).not.toContain("PRIVATE");
+    expect(JSON.stringify(first)).not.toContain("Private");
+    const restricted={...actor,grants:actor.grants.filter(grant=>grant.permission!=="personnel.read")};
+    const noEntitlement={...actor,competencyEntitled:false};
+    await expect(listInspectionReadiness(restricted,"COMPETENCY_COVERAGE")).rejects.toThrow("Access denied");
+    await expect(listInspectionReadiness(noEntitlement,"COMPETENCY_COVERAGE")).rejects.toThrow("Access denied");
+    const foreign={...actor,organizationId:otherOrganizationId};
+    expect((await listInspectionReadiness(foreign,"COMPETENCY_COVERAGE")).sections[0].total).toBe(0);
+    const receipt=await captureInspectionReadinessPacket(actor,randomUUID(),["COMPETENCY_COVERAGE"]);
+    const packet=await exportInspectionReadinessPacket(actor,receipt.id);
+    expect(packet?.bytes.toString("utf8")).toContain("3 references omitted by packet limit");
+    await expect(exportInspectionReadinessPacket(restricted,receipt.id)).resolves.toBeNull();
+    const metrics=(await db.$transaction(tx=>collectReviewSnapshot(tx,actor,"COMPETENCY_COVERAGE"))).metrics;
+    expect(metrics).toMatchObject({"Required employee-program pairs":54,"Required pairs needing attention":53,"Past-due assessment deadlines":3});
+    const reviewService=new ManagementReviewService();
+    const review=await reviewService.createReview(actor,{organizationId,reviewNumber:"COVERAGE",title:"Synthetic review"});
+    const snapshots=await Promise.all([reviewService.addSourceSnapshot(actor,{managementReviewId:review.id,source:"COMPETENCY_COVERAGE"}),reviewService.addSourceSnapshot(actor,{managementReviewId:review.id,source:"COMPETENCY_COVERAGE"})]);
+    expect(snapshots.map(row=>row.created).sort()).toEqual([false,true]);
+    expect((await getManagementReview(actor,review.id))?.inputs).toMatchObject([{snapshotSource:"COMPETENCY_COVERAGE",summary:expect.stringContaining("Required pairs needing attention: 53")}]);
+    expect((await getManagementReview(restricted,review.id))?.inputs).toEqual([]);
+    expect((await getManagementReview(noEntitlement,review.id))?.inputs).toEqual([]);
+    await expect(reviewService.addSourceSnapshot(restricted,{managementReviewId:review.id,source:"COMPETENCY_COVERAGE"})).rejects.toThrow("Access denied");
+    await assess(0,-400,"QUALIFIED",null);await assess(0,-1,"QUALIFIED",null);
+    expect((await listInspectionReadiness(actor,"COMPETENCY_COVERAGE")).sections[0].total).toBe(52);
+    expect((await exportInspectionReadinessPacket(actor,receipt.id))?.bytes.equals(packet!.bytes)).toBe(true);
+    expect(await reviewService.addSourceSnapshot(actor,{managementReviewId:review.id,source:"COMPETENCY_COVERAGE"})).toMatchObject({created:true});
+  },60000);
+
 });

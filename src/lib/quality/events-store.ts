@@ -1,12 +1,20 @@
 import { Prisma } from "@prisma/client";
 import { db } from "../db";
-import { QualityEventValidationError, type QualityEventIntake, type QualityEventLifecycleChange, type QualityEventLifecycleUpdate, type QualityEventOwnerOption, type QualityEventRecord, type QualityEventRegisterEntry, type QualityEventStatus, type QualityEventStore } from "./events";
-
-const nextStatus:Record<Exclude<QualityEventStatus,"CLOSED">,QualityEventStatus|undefined>={OPEN:"INVESTIGATING",INVESTIGATING:"ACTION_REQUIRED",ACTION_REQUIRED:"VERIFICATION",VERIFICATION:undefined};
+import { nextQualityEventStatus, QualityEventValidationError, type QualityEventIntake, type QualityEventLifecycleChange, type QualityEventLifecycleUpdate, type QualityEventOwnerOption, type QualityEventRecord, type QualityEventRegisterEntry, type QualityEventStatus, type QualityEventStore } from "./events";
 
 export class PrismaQualityEventStore implements QualityEventStore {
+  constructor(private readonly reader: Prisma.TransactionClient = db) {}
+
+  async getEvent(organizationId: string, eventId: string) {
+    const [event] = await this.reader.$queryRaw<QualityEventRegisterEntry[]>(Prisma.sql`
+      SELECT q.*, NULLIF(TRIM(CONCAT(owner."firstName", ' ', owner."lastName")), '') AS "ownerName"
+      FROM "QualityEvent" q LEFT JOIN "User" owner ON owner."organizationId"=q."organizationId" AND owner.id=q."ownerUserId"
+      WHERE q."organizationId"=${organizationId}::uuid AND q.id=${eventId}::uuid
+    `);
+    return event ?? null;
+  }
   async getIntake(organizationId: string, eventId: string) {
-    const [intake] = await db.$queryRaw<QualityEventIntake[]>(Prisma.sql`
+    const [intake] = await this.reader.$queryRaw<QualityEventIntake[]>(Prisma.sql`
       SELECT q."type", q."severity", q."source", q."description", q."discoveredAt", q."createdAt",
              TRIM(CONCAT(reporter."firstName", ' ', reporter."lastName")) AS "reporterName"
       FROM "QualityEvent" q
@@ -17,7 +25,7 @@ export class PrismaQualityEventStore implements QualityEventStore {
   }
 
   listLifecycleHistory(organizationId: string, eventId: string) {
-    return db.$queryRaw<QualityEventLifecycleChange[]>(Prisma.sql`
+    return this.reader.$queryRaw<QualityEventLifecycleChange[]>(Prisma.sql`
       SELECT c."id", c."kind", c."fromValue", c."toValue", c."reason", c."createdAt",
         TRIM(CONCAT(actor."firstName", ' ', actor."lastName")) AS "actorName",
         NULLIF(TRIM(CONCAT(previous_owner."firstName", ' ', previous_owner."lastName")), '') AS "fromOwnerName",
@@ -35,7 +43,7 @@ export class PrismaQualityEventStore implements QualityEventStore {
 
   listEvents(organizationId: string, status?: QualityEventStatus) {
     const statusFilter = status ? Prisma.sql`AND q."status" = ${status}::"QualityEventStatus"` : Prisma.empty;
-    return db.$queryRaw<QualityEventRegisterEntry[]>(Prisma.sql`
+    return this.reader.$queryRaw<QualityEventRegisterEntry[]>(Prisma.sql`
       SELECT q.*, NULLIF(TRIM(CONCAT(owner."firstName", ' ', owner."lastName")), '') AS "ownerName"
       FROM "QualityEvent" q
       LEFT JOIN "User" owner ON owner."organizationId" = q."organizationId" AND owner."id" = q."ownerUserId"
@@ -45,7 +53,7 @@ export class PrismaQualityEventStore implements QualityEventStore {
   }
 
   listAssignableOwners(organizationId:string) {
-    return db.user.findMany({
+    return this.reader.user.findMany({
       where:{organizationId,status:"ACTIVE"},
       orderBy:[{lastName:"asc"},{firstName:"asc"},{email:"asc"}],
       select:{id:true,email:true,firstName:true,lastName:true},
@@ -78,8 +86,13 @@ export class PrismaQualityEventStore implements QualityEventStore {
       const current=rows[0];
       if(!current) throw new QualityEventValidationError("Quality event not found");
       if(current.status==="CLOSED") throw new QualityEventValidationError("Closed quality events cannot be modified");
+      if(input.expectedLifecycleRevision!==undefined) {
+        const [revision]=await tx.$queryRaw<{revision:number}[]>`SELECT count(*)::int AS revision FROM "QualityEventChange"
+          WHERE "organizationId"=${input.organizationId}::uuid AND "eventId"=${input.eventId}::uuid`;
+        if(revision?.revision!==input.expectedLifecycleRevision) throw new QualityEventValidationError("Event lifecycle changed; refresh and review the current status, owner and due date");
+      }
       if(input.status!==undefined){
-        const expected=nextStatus[current.status as Exclude<QualityEventStatus,"CLOSED">];
+        const expected=nextQualityEventStatus(current.status);
         if(input.status!==expected) throw new QualityEventValidationError(`Invalid quality event status transition from ${current.status}`);
       }
       if(input.ownerUserId!==undefined && input.ownerUserId!==null){

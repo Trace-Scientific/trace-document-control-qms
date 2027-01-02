@@ -292,7 +292,7 @@
 
 .role-permission-option small {
   color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.4;
 }
 
@@ -435,7 +435,7 @@
 .module-subnav button span {
   color: var(--muted);
   font-size: 12px;
-  font-weight: 400;
+  font-weight: var(--support-weight, 600);
   line-height: 1.4;
 }
 

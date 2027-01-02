@@ -14,7 +14,7 @@ function failure(e:unknown){
  console.error("QA measurement operation failed",e);return reply({error:"Unable to complete measurement operation"},500);
 }
 export async function GET(request:NextRequest,{params}:Params){
- try{const context=await authenticateRequest(request);return reply({data:await listQaMeasurements(context,z.string().uuid().parse((await params).indicatorId))});}catch(e){return failure(e);}
+ try{const context=await authenticateRequest(request);return reply({data:await listQaMeasurements(context,z.string().uuid().parse((await params).indicatorId),z.uuid().optional().parse(request.nextUrl.searchParams.get("measurementId")??undefined))});}catch(e){return failure(e);}
 }
 export async function POST(request:NextRequest,{params}:Params){
  try{

@@ -70,3 +70,23 @@ export async function saveBillingContacts(request: NextRequest, input: z.infer<t
   }
   throw new BillingContactSaveUnavailable();
 }
+
+/** Existing version history is visible only to contact managers, never to billing-only readers. */
+export async function getBillingContactHistory(request: NextRequest, beforeVersion?: number) {
+  return withClientBillingScope(request, "billing.contacts.manage", async (tx, scope) => {
+    const rows = await tx.$queryRaw<Array<{
+      version:number;createdAt:Date;changedByYou:boolean;previousContacts:unknown;nextContacts:unknown;
+    }>>(Prisma.sql`
+      SELECT "version","createdAt","actorUserId"=${scope.userId}::uuid AS "changedByYou","previousContacts","nextContacts"
+      FROM "ClientBillingContactChange" WHERE "customerAccountId"=${scope.customerAccountId}::uuid
+      ${beforeVersion === undefined ? Prisma.empty : Prisma.sql`AND "version"<${beforeVersion}`}
+      ORDER BY "version" DESC LIMIT 26
+    `);
+    const page=rows.slice(0,25).map(row=>({
+      version:row.version,createdAt:row.createdAt,changedByYou:row.changedByYou,
+      previousContacts:billingContactsInput.parse({contacts:row.previousContacts,expectedVersion:row.version-1}).contacts,
+      nextContacts:billingContactsInput.parse({contacts:row.nextContacts,expectedVersion:row.version}).contacts,
+    }));
+    return {rows:page,nextBeforeVersion:rows.length>25?page[page.length-1].version:null};
+  });
+}

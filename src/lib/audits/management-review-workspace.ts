@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { QualitySourceFollowUp } from "../quality/source-follow-up";
 
 const assignmentTarget = z.object({ managementReviewId: z.uuid(), managementReviewActionId: z.uuid() });
 
@@ -18,11 +19,11 @@ export const reviewInputTypes = [
   "RESOURCE_NEEDS", "CUSTOMER_FEEDBACK", "OTHER",
 ] as const;
 export type ReviewInputType = typeof reviewInputTypes[number];
-export const reviewSnapshotSources = ["PT", "TRAINING", "EQUIPMENT", "DOCUMENTS", "AUDITS"] as const;
+export const reviewSnapshotSources = ["PT", "TRAINING", "EQUIPMENT", "DOCUMENTS", "AUDITS", "RISK", "QUALITY_CAPA", "INVENTORY_QUALITY", "COMPETENCY_COVERAGE", "QA_SCHEDULE", "VALIDATION", "SUPPLIERS", "ACCREDITATION"] as const;
 export type ReviewSnapshotSource = typeof reviewSnapshotSources[number];
 export const reviewSnapshotLabels: Record<ReviewSnapshotSource, string> = {
   PT: "Proficiency testing", TRAINING: "Training assignments", EQUIPMENT: "Equipment",
-  DOCUMENTS: "Document control", AUDITS: "Audits and findings",
+  DOCUMENTS: "Document control", AUDITS: "Audits and findings", RISK:"Risk register", QUALITY_CAPA:"Quality events and CAPA", INVENTORY_QUALITY:"Inventory quality and recall readiness", COMPETENCY_COVERAGE:"Required competency coverage", QA_SCHEDULE:"QA schedule coverage", VALIDATION:"Laboratory validation", SUPPLIERS:"Supplier qualification reviews", ACCREDITATION:"Accreditation evidence follow-up",
 };
 export type ReviewStatus = "PLANNED" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED";
 export type ReviewActionStatus = "OPEN" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED";
@@ -52,6 +53,7 @@ export type ReviewDetail = ReviewSummary & {
   startedAt: string | null;
   completedAt: string | null;
   hasInputs: boolean;
+  canLinkQualityFollowUp?:boolean;
   inputs: {
     id: string;
     inputType: ReviewInputType;
@@ -67,6 +69,11 @@ export type ReviewDetail = ReviewSummary & {
     description: string;
     status: ReviewActionStatus;
     ownerName: string;
+    ownerUserId: string;
+    assignmentVersion: number;
+    qualityFollowUp?:QualitySourceFollowUp|null;
+    assignmentHistory: { id: string; version: number; previousOwnerName: string; nextOwnerName: string;
+      previousDueAt: string | null; nextDueAt: string | null; reason: string; createdAt: string }[];
     dueAt: string | null;
     overdue: boolean;
     history: HistoryEntry<ReviewActionStatus>[];
