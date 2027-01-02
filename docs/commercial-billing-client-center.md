@@ -1967,3 +1967,36 @@ autopay, production QuickBooks sync, real notification or migration is added.
   full matching CSV and digest/audit receipt. Isolated PostgreSQL unavailable
   locally; exact-head CI and authenticated browser acceptance remain pending.
   Overall implementation estimate remains 19/20 (95%).
+
+### Batch 89 — server-paged personnel register and direct job assignment
+
+- Replaces the Personnel Management workspace's simultaneous unbounded employee,
+  job description and tenant assignment loads with a 50-row tenant-scoped register.
+  Employee status, literal name/number/status search and active assignment coverage
+  (assigned, unassigned, missing primary) are applied in the database. Exact counts
+  and page rows share a repeatable-read snapshot and deterministic ordering.
+- Opens one exact employee from the library or an existing report link. Active
+  assignments and full historical assignments page separately; existing governed
+  status changes and end-assignment actions remain attached to exact records.
+  Direct job assignment requests only tenant-owned active job code/title options
+  on demand, rather than downloading job narratives. Existing create/status/
+  assignment mutations, authorization, duplicate prevention and audit remain authoritative.
+- Adds explicit manager-only filtered CSV, not just the visible page: bounded
+  10,000 records, formula-safe metadata, no linked login IDs or assignment
+  narratives. Requires organization-wide personnel read/manage, an export reason,
+  same-origin request and transactional SHA-256 receipt with observed scope/count.
+  Browser validates response scope and digest before downloading, does not retry
+  unconfirmed mutations, and recovers an out-of-range page.
+- Legacy GET APIs remain for existing consumers; no schema migration or alternative
+  record store, no external provider action, charge, autopay, production QuickBooks,
+  notification delivery, document publication, deployment or merge. The controlled
+  manual and Help source guidance is reconciled. Authenticated browser acceptance
+  remains outstanding; job options are loaded only when needed and are not paged.
+- Batch 87 exact checkpoint passed all nine workflow runs; Batch 88 last observation
+  seven succeeded, two general CI runs in progress; no unsuccessful runs; all three migrated PostgreSQL CI jobs passed. No prior
+  results are assumed for the new head. Local final verification: 2,887 passed / 214 guarded skips (475 passing / 17 skipped test files), including 18 focused tests; TypeScript and changed-file ESLint passed.
+  Guarded migrated test covers 52 employees and 52 assignment-history rows,
+  active/ended history, tenant/role scope, literal search, complete matching CSV
+  and transactional audit receipt. Disposable PostgreSQL is unavailable locally;
+  migrated integration remains an exact-head CI gate. Overall implementation
+  estimate remains 19/20 (95%), not validation or release readiness.
