@@ -1,3 +1,4 @@
+import { verifyFinancialExport,financialExportHeaders as receiptHeaders } from "@/lib/billing/client-financial-export-scope";
 import {createHash} from "node:crypto";
 import {NextRequest} from "next/server";
 import {beforeEach,describe,it,expect,vi} from "vitest";
@@ -26,12 +27,13 @@ describe("client contract history endpoint",()=>{
     expect(mocks.scope).not.toHaveBeenCalled();expect(mocks.audit).not.toHaveBeenCalled();
   });
   it("exports full matching scope and records exact digest, but rejects over-limit exports without a receipt",async()=>{
-    const r=await GET(request("?status=CANCELLED&format=csv")),csv=await r.text();
+    const r=await GET(request("?status=CANCELLED&format=csv"));const verified=await verifyFinancialExport(r.clone(),"/api/billing/subscription/contracts?status=CANCELLED&format=csv"),csv=await r.text();
     expect(r.status).toBe(200);expect(r.headers.get("content-type")).toContain("text/csv");
     expect(csv).toContain("Last recorded base amount");
     expect(mocks.read).toHaveBeenCalledWith(tx,"account",{status:"CANCELLED",page:1},"export");
-    expect(mocks.audit).toHaveBeenCalledWith({data:{organizationId:"org",actorUserId:"actor",entityType:"CustomerAccount",entityId:"account",action:"BILLING_DOCUMENT_EXPORTED",
-      metadata:{kind:"subscription-contract-history",format:"csv",status:"CANCELLED",start:null,end:null,observedAt,rowCount:0,sha256:createHash("sha256").update(csv).digest("hex")}}});
+    expect(mocks.audit).toHaveBeenCalledWith({data:{organizationId:"org",actorUserId:"actor",entityType:"CustomerAccount",entityId:"account",action:"BILLING_DOCUMENT_EXPORTED",newHash:createHash("sha256").update(csv).digest("hex"),
+      metadata:{kind:"subscription-contract-history",format:"csv",status:"CANCELLED",start:null,end:null,observedAt,rowCount:0,sha256:createHash("sha256").update(csv).digest("hex"),
+      scopeSha256:r.headers.get(receiptHeaders.scope),exportRecordCount:verified.recordCount,exportByteCount:verified.blob.size,exportObservedAt:new Date(observedAt).toISOString()}}});
     mocks.read.mockResolvedValueOnce({rows:[],total:10001,hasMore:true,observedAt});
     expect((await GET(request("?format=csv"))).status).toBe(422);expect(mocks.audit).toHaveBeenCalledTimes(1);
   });

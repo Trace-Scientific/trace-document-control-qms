@@ -1,3 +1,5 @@
+import {createHash} from "node:crypto";
+import { verifyFinancialExport,financialExportHeaders as receiptHeaders } from "@/lib/billing/client-financial-export-scope";
 import { NextRequest } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ClientBillingAccessDenied } from "@/lib/billing/client-authorization";
@@ -57,12 +59,16 @@ describe("client subscription snapshot download", () => {
     expect(response.headers.get("cache-control")).toBe("private, no-store");
     expect(scope).toHaveBeenCalledWith(expect.any(NextRequest), "billing.read", expect.any(Function));
     expect(readSnapshot).toHaveBeenCalledWith(tx, actor);
+    const verified=await verifyFinancialExport(response.clone(),"/api/billing/download?kind=subscription");
+    const csv = await response.text();
+    const sha256=createHash("sha256").update(csv).digest("hex");
     expect(audit).toHaveBeenCalledWith({ data: {
       organizationId: actor.organizationId, actorUserId: actor.userId, action: "BILLING_DOCUMENT_EXPORTED",
       entityType: "CustomerAccount", entityId: actor.customerAccountId,
-      metadata: { kind: "subscription", format: "csv", observedAt },
+      newHash:sha256,metadata: { kind: "subscription", format: "csv", observedAt,sha256,
+        scopeSha256: response.headers.get(receiptHeaders.scope),exportRecordCount:verified.recordCount,
+        exportByteCount:verified.blob.size,exportObservedAt:observedAt },
     } });
-    const csv = await response.text();
     expect(csv).toContain('"Limited-user seats","0","0"');
     expect(csv).toContain('"Laboratory sites","1",""');
     expect(csv).toContain('"Active laboratory departments","3",""');
@@ -91,6 +97,15 @@ describe("client subscription snapshot download", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toContain(contentType);
     expect(audit).toHaveBeenCalledOnce();
+    if(format==="pdf")expect((await verifyFinancialExport(response.clone(),"/api/billing/download?kind=subscription&format=pdf")).filename).toBe("trace-qms-subscription-capacity.pdf");
+    if(format==="print")expect(response.headers.get(receiptHeaders.content)).toBe(createHash("sha256").update(await response.text()).digest("hex"));
+  });
+
+  it("fails closed if the append-only audit receipt cannot be stored",async()=>{
+    audit.mockRejectedValueOnce(Error("audit unavailable"));
+    const response=await GET(request());
+    expect(response.status).toBe(500);
+    expect(response.headers.get(receiptHeaders.content)).toBeNull();
   });
 
   it("exports aggregate usage for accounts with no current contract", async () => {

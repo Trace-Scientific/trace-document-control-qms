@@ -1,5 +1,7 @@
 "use client";
 
+import { VerifiedFinancialDownload } from "./verified-financial-download";
+
 import { useEffect,useRef,useState } from "react";
 import type { BillingReconciliation } from "@/lib/billing/client-reconciliation";
 import { formatReceivablesAmount } from "@/lib/platform/receivables-aging";
@@ -109,7 +111,7 @@ function ReconciliationScope({endpoint,query,period,customerAccountId,onOpenInvo
     <h3>Commercial ledger reconciliation</h3>
     <p>{period.start} to {period.end} (UTC) · {period.currency ?? "All currencies"}</p>
     <button type="button" disabled={!current} onClick={()=>setRefresh(n=>n+1)}>Refresh reconciliation</button>
-    {current?.data && <p><button type="button" disabled={exporting} onClick={()=>void exportReport()}>{exporting?"Exporting…":"Export reconciliation CSV"}</button> · Recalculates all matching currency totals and invoice differences at download time.</p>}
+    {current?.data && <p>{customerAccountId?<button type="button" disabled={exporting} onClick={()=>void exportReport()}>{exporting?"Exporting…":"Export reconciliation CSV"}</button>:<VerifiedFinancialDownload href={endpoint+"?"+query+"&format=csv"} label="Export reconciliation CSV" scopeKey={key}/>} · Recalculates all matching currency totals and invoice differences at download time.</p>}
     {exportError?.key===key&&<p role="alert">{exportError.message}</p>}
     {!current ? <p role="status">Loading reconciliation…</p>:current.error?<p role="alert">{current.error}</p>:current.data&&<BillingReconciliationReport data={current.data} busy={false} onPage={setPage} onOpenInvoice={onOpenInvoice}/>}
   </section>;

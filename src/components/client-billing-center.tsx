@@ -1,4 +1,6 @@
 "use client";
+
+import { VerifiedFinancialDownload } from "./verified-financial-download";
 import {useEffect,useRef,useState} from "react";
 import type {ContractHistoryTarget} from "./client-contract-history";
 import {ClientSubscriptionPanel,ClientPaymentPanel} from "./client-billing-details";
@@ -544,7 +546,7 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId, linkedTransa
             {balances.map(balance => <option key={balance.currency} value={balance.currency}>{balance.currency}</option>)}
           </select></label>}
           <p>Downloads use current balances at the time of export.</p>
-          <p><a href={agingDownload}>CSV</a> · <a href={agingDownload + "&format=print"}>Printable report</a> · <a href={agingDownload + "&format=pdf"}>PDF</a></p>
+          <p><VerifiedFinancialDownload href={agingDownload} label="CSV" inline scopeKey={balancesObservedAt}/> · <a href={agingDownload + "&format=print"}>Printable report</a> · <VerifiedFinancialDownload href={agingDownload+"&format=pdf"} label="PDF" inline scopeKey={balancesObservedAt}/></p>
         </div>
       </details>}
      </div>
@@ -750,8 +752,8 @@ export function ClientBillingCenter({ permissions, linkedInvoiceId, linkedTransa
                       <summary aria-label={`${documentLabel} downloads for invoice ${row.invoiceNumber}`}>
                         Downloads
                       </summary>
-                      <p><a href={download}>CSV</a> · <a href={download + "&format=print"}>Print</a> ·
-                        {" "}<a href={download + "&format=pdf"}>PDF</a></p>
+                      <p><VerifiedFinancialDownload href={download} label="CSV" inline scopeKey={historyRequestKey}/> · <a href={download + "&format=print"}>Print</a> ·
+                        {" "}<VerifiedFinancialDownload href={download+"&format=pdf"} label="PDF" inline scopeKey={historyRequestKey}/></p>
                     </details>
                   </td>
                 </tr>;

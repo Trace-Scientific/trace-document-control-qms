@@ -306,3 +306,8 @@ nav.document-library-tabs svg {width:16px;height:16px;}
 .billing-request-metadata {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:12px;}
 .billing-support-dialog .detail-body h4 {margin-block:8px 4px;}
 .billing-request-status {font-weight:650;padding:5px 12px;border-radius:999px;background:var(--panel-bg,#f1f5f9);border:1px solid var(--panel-border,#cbd5e1);color:var(--brand-navy,#14263e);}
+
+/* Verified billing downloads reuse the existing navy/orange action system. */
+.billing-verified-download { display:inline-flex; align-items:baseline; flex-wrap:wrap; gap:.35rem; max-width:100%; }
+.billing-download-feedback { display:block; font-size:.82rem; font-weight:600; color:var(--ink); }
+.billing-download-feedback[role="alert"] { color:#9d2929; }

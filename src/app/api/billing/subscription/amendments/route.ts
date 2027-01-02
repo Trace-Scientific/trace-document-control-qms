@@ -1,4 +1,5 @@
-import { createHash } from "node:crypto";
+import { attachFinancialExportReceipt } from "@/lib/billing/client-financial-export-receipt";
+import { financialExportPaths } from "@/lib/billing/client-financial-export-scope";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { ClientBillingAccessDenied, withClientBillingScope } from "@/lib/billing/client-authorization";
@@ -9,7 +10,7 @@ import { AuthenticationRequiredError } from "@/lib/security/authenticated-reques
 
 export const dynamic = "force-dynamic";
 export async function GET(request: NextRequest) {
-  const headers = { "Cache-Control": "private, no-store" };
+  const headers = { "Cache-Control": "private, no-store","X-Content-Type-Options":"nosniff",Vary:"Cookie" };
   try {
     const params = request.nextUrl.searchParams;
     if ([...params.keys()].some(key => params.getAll(key).length !== 1)) return NextResponse.json({ error: "Invalid amendment filter" }, { status: 400, headers });
@@ -22,12 +23,13 @@ export async function GET(request: NextRequest) {
       const result = await readClientSeatAmendments(tx, actor.customerAccountId, filters, csv ? "export" : "page");
       if (!csv) return NextResponse.json({ data: result }, { headers });
       if (result.hasMore) return NextResponse.json({ error: `More than ${amendmentExportLimit} amendments match. Narrow the effective date range.` }, { status: 422, headers });
-      const response = financialDownload("trace-qms-approved-seat-amendments.csv", amendmentCsvRows(result.rows,result.observedAt,filters.subscriptionId));
-      const sha256 = createHash("sha256").update(new Uint8Array(await response.clone().arrayBuffer())).digest("hex");
+      const rows=amendmentCsvRows(result.rows,result.observedAt,filters.subscriptionId);
+      const response = financialDownload("trace-qms-approved-seat-amendments.csv", rows);
+      const receipt=await attachFinancialExportReceipt(response,{path:financialExportPaths.amendments,query:params,format:"csv",recordCount:rows.length,observedAt:result.observedAt});
       await tx.auditEvent.create({ data: {
         organizationId: actor.organizationId, actorUserId: actor.userId, action: "BILLING_DOCUMENT_EXPORTED",
-        entityType: "CustomerAccount", entityId: actor.customerAccountId, metadata: {
-          kind: "seat-amendments", format: "csv", subscriptionId:filters.subscriptionId??null,observedAt:result.observedAt,status: filters.status, start: filters.start ?? null, end: filters.end ?? null, rowCount: result.rows.length, sha256,
+        entityType: "CustomerAccount", entityId: actor.customerAccountId, newHash:receipt.sha256,metadata: {
+          kind: "seat-amendments", format: "csv", subscriptionId:filters.subscriptionId??null,observedAt:result.observedAt,status: filters.status, start: filters.start ?? null, end: filters.end ?? null, rowCount: result.rows.length, ...receipt,
         },
       } });
       return response;

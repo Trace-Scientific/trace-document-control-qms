@@ -1,4 +1,5 @@
-import { createHash } from "node:crypto";
+import { attachFinancialExportReceipt } from "@/lib/billing/client-financial-export-receipt";
+import { financialExportPaths } from "@/lib/billing/client-financial-export-scope";
 import { NextResponse,type NextRequest } from "next/server";
 import { z } from "zod";
 import { ClientBillingAccessDenied,withClientBillingScope } from "@/lib/billing/client-authorization";
@@ -8,7 +9,7 @@ import { AuthenticationRequiredError } from "@/lib/security/authenticated-reques
 
 export const dynamic="force-dynamic";
 export async function GET(request:NextRequest){
-  const headers={"Cache-Control":"private, no-store",Vary:"Cookie"};
+  const headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff",Vary:"Cookie"};
   try{
     const params=request.nextUrl.searchParams;
     if(new Set(params.keys()).size!==params.size)return NextResponse.json({error:"Invalid contract history filter"},{status:400,headers});
@@ -19,11 +20,12 @@ export async function GET(request:NextRequest){
       const history=await readClientContractHistory(tx,scope.customerAccountId,filters,csv?"export":"page");
       if(!csv)return NextResponse.json({data:{...history,filters:{status:filters.status,start:filters.start??null,end:filters.end??null}}},{headers});
       if(history.hasMore)return NextResponse.json({error:`More than ${contractHistoryExportLimit} contracts match. Narrow the contract start range.`},{status:422,headers});
-      const response=financialDownload("trace-qms-subscription-contract-history.csv",contractHistoryCsvRows(history.rows,history.observedAt));
-      const sha256=createHash("sha256").update(new Uint8Array(await response.clone().arrayBuffer())).digest("hex");
+      const rows=contractHistoryCsvRows(history.rows,history.observedAt);
+      const response=financialDownload("trace-qms-subscription-contract-history.csv",rows);
+      const receipt=await attachFinancialExportReceipt(response,{path:financialExportPaths.contracts,query:params,format:"csv",recordCount:rows.length,observedAt:history.observedAt});
       await tx.auditEvent.create({data:{organizationId:scope.organizationId,actorUserId:scope.userId,entityType:"CustomerAccount",
-        entityId:scope.customerAccountId,action:"BILLING_DOCUMENT_EXPORTED",metadata:{kind:"subscription-contract-history",format:"csv",
-          status:filters.status,start:filters.start??null,end:filters.end??null,observedAt:history.observedAt,rowCount:history.rows.length,sha256}}});
+        entityId:scope.customerAccountId,action:"BILLING_DOCUMENT_EXPORTED",newHash:receipt.sha256,metadata:{kind:"subscription-contract-history",format:"csv",
+          status:filters.status,start:filters.start??null,end:filters.end??null,observedAt:history.observedAt,rowCount:history.rows.length,...receipt}}});
       return response;
     });
   }catch(error){

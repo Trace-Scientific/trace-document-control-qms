@@ -1,3 +1,4 @@
+import { verifyFinancialExport,financialExportHeaders as receiptHeaders } from "@/lib/billing/client-financial-export-scope";
 import {createHash} from "node:crypto";
 import {NextRequest} from "next/server";
 import {beforeEach,describe,it,expect,vi} from "vitest";
@@ -28,11 +29,12 @@ describe("contract billing schedule endpoint",()=>{
     expect(mocks.scope).not.toHaveBeenCalled();
   });
   it("exports all matching periods with exact scope, completeness, observation and sha256",async()=>{
-    const r=await GET(request("?invoices=WITHOUT_HISTORY&format=csv"),params),csv=await r.text();
+    const r=await GET(request("?invoices=WITHOUT_HISTORY&format=csv"),params);const verified=await verifyFinancialExport(r.clone(),"/api/billing/subscription/contracts/"+id+"/schedule?invoices=WITHOUT_HISTORY&format=csv"),csv=await r.text();
     expect(r.status).toBe(200);expect(csv).toContain("Calculated base amount (cents, not an invoice)");
     expect(mocks.read).toHaveBeenCalledWith(tx,"account",id,{window:"ALL",invoices:"WITHOUT_HISTORY",page:1},"export");
-    expect(mocks.audit).toHaveBeenCalledWith({data:{organizationId:"org",actorUserId:"actor",entityType:"CustomerAccount",entityId:"account",action:"BILLING_DOCUMENT_EXPORTED",
-      metadata:{kind:"contract-billing-schedule",format:"csv",subscriptionId:id,window:"ALL",invoices:"WITHOUT_HISTORY",start:null,end:null,complete:false,periodCount:0,rowCount:0,observedAt,sha256:createHash("sha256").update(csv).digest("hex")}}});
+    expect(mocks.audit).toHaveBeenCalledWith({data:{organizationId:"org",actorUserId:"actor",entityType:"CustomerAccount",entityId:"account",action:"BILLING_DOCUMENT_EXPORTED",newHash:createHash("sha256").update(csv).digest("hex"),
+      metadata:{kind:"contract-billing-schedule",format:"csv",subscriptionId:id,window:"ALL",invoices:"WITHOUT_HISTORY",start:null,end:null,complete:false,periodCount:0,rowCount:0,observedAt,sha256:createHash("sha256").update(csv).digest("hex"),
+      scopeSha256:r.headers.get(receiptHeaders.scope),exportRecordCount:verified.recordCount,exportByteCount:verified.blob.size,exportObservedAt:new Date(observedAt).toISOString()}}});
     mocks.read.mockResolvedValueOnce(null);expect((await GET(request("?format=csv"),params)).status).toBe(404);expect(mocks.audit).toHaveBeenCalledTimes(1);
   });
 });

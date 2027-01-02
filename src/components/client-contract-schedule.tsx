@@ -1,10 +1,11 @@
 "use client";
 
-import {useEffect,useRef,useState} from "react";
+import { VerifiedFinancialDownload } from "./verified-financial-download";
+
+import {useEffect,useState} from "react";
 import type {ClientSchedulePeriod,ClientScheduleResult} from "@/lib/billing/client-contract-schedule";
 import type {ContractHistoryTarget} from "./client-contract-history";
 import {billingInvoiceLink} from "./client-billing-format";
-import {downloadCommercialCsvFile} from "@/lib/platform/commercial-csv";
 
 type InvoiceOpener=(id:string,number:string,trigger:HTMLButtonElement,contract:ContractHistoryTarget)=>void;
 const defaults={window:"ALL",invoices:"ALL",start:"",end:""};
@@ -42,8 +43,7 @@ export function validateContractScheduleObservation(value:unknown,contractId:str
 export function ClientContractSchedule({contract,onOpenInvoice,currentInvoiceId}:{contract:ContractHistoryTarget;onOpenInvoice?:InvoiceOpener;currentInvoiceId?:string}){
   const [draft,setDraft]=useState(defaults),[applied,setApplied]=useState(defaults),[page,setPage]=useState(1),[revision,setRevision]=useState(0);
   const [result,setResult]=useState<{key:string;data:ClientScheduleResult}|null>(null),[failure,setFailure]=useState<{key:string;message:string}|null>(null);
-  const [dateError,setDateError]=useState(""),[exporting,setExporting]=useState(false),[exportError,setExportError]=useState<{scope:string;message:string}|null>(null);
-  const exportLock=useRef(false);
+  const [dateError,setDateError]=useState("");
   const scope=new URLSearchParams({window:applied.window,invoices:applied.invoices,...(applied.start?{start:applied.start}:{}),...(applied.end?{end:applied.end}:{})}).toString();
   const endpoint="/api/billing/subscription/contracts/"+encodeURIComponent(contract.id)+"/schedule";
   const key=endpoint+"?"+scope+"&page="+page+":"+revision,data=result?.key===key?result.data:null,error=failure?.key===key?failure.message:"";
@@ -59,16 +59,6 @@ export function ClientContractSchedule({contract,onOpenInvoice,currentInvoiceId}
     }).catch(problem=>{if(!controller.signal.aborted){setFailure({key,message:problem.message});setResult(null);}});
     return()=>controller.abort();
   },[endpoint,scope,page,key,contract.id]);
-  async function exportCsv(){
-    if(exportLock.current||!data)return;exportLock.current=true;setExporting(true);setExportError(null);
-    try{
-      const response=await fetch(endpoint+"?"+scope+"&format=csv",{cache:"no-store"});
-      if(!response.ok){const body=await response.json().catch(()=>null);throw Error(body?.error??"Unable to export schedule.");}
-      if(!response.headers.get("content-type")?.startsWith("text/csv"))throw Error("Schedule CSV unavailable.");
-      downloadCommercialCsvFile("trace-qms-contract-billing-schedule.csv",await response.blob());
-    }catch(problem){setExportError({scope,message:problem instanceof Error?problem.message:"Unable to export schedule."});}
-    finally{exportLock.current=false;setExporting(false);}
-  }
   return <section aria-label="Contract billing schedule">
     <h4>Recorded billing schedule</h4>
     <p>Periods are calculated from the last recorded contract terms and applicable approved, activated seat amendments. These are not invoices, payment due dates, charge commitments or a historical price reconstruction. Open the issued invoice for the actual amounts and due date.</p>
@@ -88,9 +78,8 @@ export function ClientContractSchedule({contract,onOpenInvoice,currentInvoiceId}
     {dateError&&<p role="alert">{dateError}</p>}
     <div className="module-action-row">
       <button type="button" disabled={!data&&!error} onClick={()=>setRevision(r=>r+1)}>Refresh billing schedule</button>
-      <button type="button" disabled={!data||exporting} onClick={()=>void exportCsv()}>{exporting?"Exporting…":"Export matching schedule CSV"}</button>
+      <VerifiedFinancialDownload href={endpoint+"?"+scope+"&format=csv"} label="Export matching schedule CSV" scopeKey={key} disabled={!data}/>
     </div>
-    {exportError?.scope===scope&&<p role="alert">{exportError.message}</p>}
     {error?<p role="alert">{error}</p>:data?<>
       <p>Recorded contract status: {data.contract.status} · Observed <time dateTime={data.observedAt}>{new Date(data.observedAt).toLocaleString(undefined,{timeZone:"UTC"})} UTC</time>.</p>
       {!data.complete&&<p role="status">Schedule is incomplete: {data.reason??"Terms require review"}.</p>}

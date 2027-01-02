@@ -1,7 +1,8 @@
 "use client";
 
+import { VerifiedFinancialDownload } from "./verified-financial-download";
+
 import {useEffect,useRef,useState} from "react";
-import {downloadCommercialCsvFile} from "@/lib/platform/commercial-csv";
 import {formatReceivablesAmount} from "@/lib/platform/receivables-aging";
 import {billingHistoryPageCount} from "./client-billing-format";
 import {activitySettlementTarget,invoiceActivityLabels,verifyInvoiceActivity,type InvoiceActivityView} from "./client-invoice-activity-observation";
@@ -42,8 +43,7 @@ export function ClientInvoiceActivity({target,showSupportActions=true}:{target:I
   const key=JSON.stringify([id,invoiceNumber,currency,page,revision]);
   const [result,setResult]=useState<{key:string;data?:InvoiceActivityView;error?:string}|null>(null);
   const data=result?.key===key?result.data:undefined,error=result?.key===key?result.error:undefined;
-  const [exporting,setExporting]=useState(false),[exportError,setExportError]=useState<{key:string;message:string}|null>(null);
-  const exportLock=useRef(false),returnFocus=useRef<HTMLButtonElement|null>(null);
+  const returnFocus=useRef<HTMLButtonElement|null>(null);
   useEffect(()=>{
     const controller=new AbortController();
     fetch(endpoint+"?page="+page,{cache:"no-store",signal:controller.signal}).then(async response=>{
@@ -59,24 +59,12 @@ export function ClientInvoiceActivity({target,showSupportActions=true}:{target:I
     return ()=>controller.abort();
   },[endpoint,id,invoiceNumber,currency,page,key]);
   useEffect(()=>{if(!selected&&returnFocus.current){returnFocus.current.focus();returnFocus.current=null;}},[selected]);
-  async function exportActivity(){
-    if(!data||exportLock.current)return;
-    exportLock.current=true;setExporting(true);setExportError(null);
-    try{
-      const response=await fetch(endpoint+"?format=csv",{cache:"no-store"});
-      if(!response.ok)throw Error((await response.json().catch(()=>null))?.error??"Invoice activity export unavailable.");
-      if(!response.headers.get("content-type")?.startsWith("text/csv"))throw Error("Invoice activity export unavailable.");
-      downloadCommercialCsvFile("trace-qms-invoice-"+invoiceNumber+"-activity.csv",await response.blob());
-    }catch(problem){setExportError({key,message:problem instanceof Error?problem.message:"Invoice activity export unavailable."});}
-    finally{exportLock.current=false;setExporting(false);}
-  }
   return <section aria-label="Invoice activity">
     <div hidden={Boolean(selected)}>
       <div className="module-action-row">
         <button type="button" disabled={!data&&!error} onClick={()=>setRevision(n=>n+1)}>Refresh activity</button>
-        <button type="button" disabled={!data||exporting} onClick={()=>void exportActivity()}>{exporting?"Exporting…":"Export all invoice activity CSV"}</button>
+        <VerifiedFinancialDownload href={endpoint+"?format=csv"} label="Export all invoice activity CSV" scopeKey={key} disabled={!data||Boolean(selected)} invoiceNumber={invoiceNumber}/>
       </div>
-      {exportError?.key===key&&<p role="alert">{exportError.message}</p>}
       {error?<p role="alert">{error}</p>:!data?<p role="status">Loading invoice activity…</p>:<>
         <InvoiceActivityReport data={data} onOpen={(target,trigger)=>{returnFocus.current=trigger;setSelected(target);}}/>
         <p>Export recalculates the complete invoice ledger at download time.</p>

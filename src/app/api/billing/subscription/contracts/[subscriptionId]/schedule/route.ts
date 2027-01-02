@@ -1,4 +1,5 @@
-import { createHash } from "node:crypto";
+import { attachFinancialExportReceipt } from "@/lib/billing/client-financial-export-receipt";
+import { financialExportPaths } from "@/lib/billing/client-financial-export-scope";
 import { NextRequest,NextResponse } from "next/server";
 import { z } from "zod";
 import { ClientBillingAccessDenied,withClientBillingScope } from "@/lib/billing/client-authorization";
@@ -7,7 +8,7 @@ import { financialDownload } from "@/lib/billing/financial-download";
 import { AuthenticationRequiredError } from "@/lib/security/authenticated-request";
 
 export const dynamic="force-dynamic";
-const headers={"Cache-Control":"private, no-store",Vary:"Cookie"};
+const headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff",Vary:"Cookie"};
 export async function GET(request:NextRequest,{params}:{params:Promise<{subscriptionId:string}>}){
   try{
     const id=z.string().uuid().parse((await params).subscriptionId),queryParams=request.nextUrl.searchParams;
@@ -19,12 +20,13 @@ export async function GET(request:NextRequest,{params}:{params:Promise<{subscrip
       const result=await readClientContractSchedule(tx,scope.customerAccountId,id,filters,csv?"export":"page");
       if(!result)return NextResponse.json({error:"Contract unavailable"},{status:404,headers});
       if(!csv)return NextResponse.json({data:result},{headers});
-      const response=financialDownload("trace-qms-contract-billing-schedule.csv",scheduleCsvRows(result));
-      const sha256=createHash("sha256").update(new Uint8Array(await response.clone().arrayBuffer())).digest("hex");
+      const rows=scheduleCsvRows(result);
+      const response=financialDownload("trace-qms-contract-billing-schedule.csv",rows);
+      const receipt=await attachFinancialExportReceipt(response,{path:financialExportPaths.schedule(id),query:queryParams,format:"csv",recordCount:rows.length,observedAt:result.observedAt});
       await tx.auditEvent.create({data:{organizationId:scope.organizationId,actorUserId:scope.userId,entityType:"CustomerAccount",entityId:scope.customerAccountId,
-        action:"BILLING_DOCUMENT_EXPORTED",metadata:{kind:"contract-billing-schedule",format:"csv",subscriptionId:id,
+        action:"BILLING_DOCUMENT_EXPORTED",newHash:receipt.sha256,metadata:{kind:"contract-billing-schedule",format:"csv",subscriptionId:id,
           window:filters.window,invoices:filters.invoices,start:filters.start??null,end:filters.end??null,
-          complete:result.complete,periodCount:result.periodCount,rowCount:result.rows.length,observedAt:result.observedAt,sha256}}});
+          complete:result.complete,periodCount:result.periodCount,rowCount:result.rows.length,observedAt:result.observedAt,...receipt}}});
       return response;
     });
   }catch(error){

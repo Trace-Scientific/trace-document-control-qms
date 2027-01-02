@@ -7,6 +7,8 @@ import { readClientSubscription } from "@/lib/billing/client-subscription";
 import { readClientBillingOverview } from "@/lib/billing/client-overview";
 import { formatBillingStatement, readClientBillingStatement, statementInput, StatementExportLimitExceeded } from "@/lib/billing/client-statement";
 import { financialDownload } from "@/lib/billing/financial-download";
+import { attachFinancialExportReceipt } from "@/lib/billing/client-financial-export-receipt";
+import { financialExportPaths } from "@/lib/billing/client-financial-export-scope";
 import { ClientBillingAccessDenied, withClientBillingScope } from "@/lib/billing/client-authorization";
 import { AuthenticationRequiredError } from "@/lib/security/authenticated-request";
 import { printableFinancialDocument } from "@/lib/billing/financial-print";
@@ -27,7 +29,7 @@ const inputSchema = z.discriminatedUnion("kind", [
 ]);
 
 export async function GET(request: NextRequest) {
-  const headers = { "Cache-Control": "private, no-store" };
+  const headers = { "Cache-Control": "private, no-store", "X-Content-Type-Options":"nosniff",Vary:"Cookie" };
   try {
     const query=request.nextUrl.searchParams;
     if(new Set(query.keys()).size!==query.size)return NextResponse.json({error:"Invalid document request"},{status:400,headers});
@@ -37,10 +39,11 @@ export async function GET(request: NextRequest) {
     const input = inputSchema.parse(params);
 
     return await withClientBillingScope(request, "billing.read", async (tx, actor) => {
-      async function exportDocument(filename: string, rows: readonly (readonly unknown[])[], metadata: Prisma.InputJsonObject) {
+      async function exportDocument(filename: string, rows: readonly (readonly unknown[])[], metadata: Prisma.InputJsonObject,observedAt:string) {
         const response = format === "pdf" ? pdfFinancialDownload(filename, rows)
           : format === "print" ? printableFinancialDocument(rows) : financialDownload(filename, rows);
 
+        const receipt=await attachFinancialExportReceipt(response,{path:financialExportPaths.document,query,format,recordCount:rows.length,observedAt});
         await tx.auditEvent.create({ data: {
           organizationId: actor.organizationId,
           actorUserId: actor.userId,
@@ -48,7 +51,7 @@ export async function GET(request: NextRequest) {
             ? "BILLING_STATEMENT_EXPORTED_CSV" : "BILLING_DOCUMENT_EXPORTED",
           entityType: "CustomerAccount",
           entityId: actor.customerAccountId,
-          metadata: { kind: input.kind, format, ...metadata },
+          newHash:receipt.sha256,metadata: { kind: input.kind, format, ...metadata,...receipt },
         } });
         return response;
       }
@@ -57,7 +60,8 @@ export async function GET(request: NextRequest) {
         const data = await readClientFinancialDocument(tx, actor.customerAccountId, input);
         if (!data) return NextResponse.json({ error: "Document not found" }, { status: 404, headers });
         const { filename, rows } = formatFinancialDocument(input.kind, data);
-        return exportDocument(filename, rows, { documentId: input.id });
+        const [{observedAt}]=await tx.$queryRaw<{observedAt:Date}[]>`SELECT CURRENT_TIMESTAMP AS "observedAt"`;
+        return exportDocument(filename, rows, { documentId: input.id },observedAt.toISOString());
       }
 
       if (input.kind === "aging") {
@@ -72,14 +76,14 @@ export async function GET(request: NextRequest) {
             row.currency, row.currentCents, row.days1to30Cents, row.days31to60Cents, row.days61to90Cents,
             row.days91to120Cents, row.over120Cents, row.outstandingCents,
           ]),
-        ], { observedAt: data.observedAt, ...(currency ? { currency } : {}) });
+        ], { observedAt: data.observedAt, ...(currency ? { currency } : {}) },data.observedAt);
       }
 
       if (input.kind === "subscription") {
         const snapshot = await readClientSubscription(tx, actor);
         return exportDocument("trace-qms-subscription-capacity.csv", formatClientSubscriptionSnapshot(snapshot), {
           observedAt: snapshot.observedAt,
-        });
+        },snapshot.observedAt);
       }
 
       const { start, end, scope } = input;
@@ -89,7 +93,7 @@ export async function GET(request: NextRequest) {
       const statement = statementInput.parse({ start, end, page: input.page, currency: input.currency });
       const data = await readClientBillingStatement(tx, actor.customerAccountId, statement, scope);
       const { filename, rows, metadata } = formatBillingStatement(data, scope ?? "page");
-      return exportDocument(filename, rows, metadata);
+      return exportDocument(filename, rows, metadata,data.generatedAt);
     });
   } catch (error) {
     if (error instanceof AuthenticationRequiredError) return NextResponse.json({ error: "Authentication required" }, { status: 401, headers });

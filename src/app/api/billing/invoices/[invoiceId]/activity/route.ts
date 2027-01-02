@@ -1,4 +1,5 @@
-import { createHash } from "node:crypto";
+import { attachFinancialExportReceipt } from "@/lib/billing/client-financial-export-receipt";
+import { financialExportPaths } from "@/lib/billing/client-financial-export-scope";
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { ClientBillingAccessDenied, withClientBillingScope } from "@/lib/billing/client-authorization";
@@ -7,7 +8,7 @@ import { financialDownload } from "@/lib/billing/financial-download";
 import { InvoiceActivityExportLimit,invoiceActivityCsv,invoiceActivityInput,readInvoiceActivity } from "@/lib/billing/client-invoice-activity";
 
 export const dynamic="force-dynamic";
-const headers={"Cache-Control":"private, no-store"};
+const headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff",Vary:"Cookie"};
 const reply=(body:unknown,status=200)=>NextResponse.json(body,{status,headers});
 export async function GET(request:NextRequest,{params}:{params:Promise<{invoiceId:string}>}){
   const id=z.uuid().safeParse((await params).invoiceId);
@@ -21,9 +22,9 @@ export async function GET(request:NextRequest,{params}:{params:Promise<{invoiceI
       if(!input.data.format)return reply({data});
       const {filename,rows,metadata}=invoiceActivityCsv(data);
       const response=financialDownload(filename,rows);
-      const sha256=createHash("sha256").update(new Uint8Array(await response.clone().arrayBuffer())).digest("hex");
+      const receipt=await attachFinancialExportReceipt(response,{path:financialExportPaths.activity(id.data),query:query,format:"csv",recordCount:rows.length,observedAt:data.observedAt});
       await tx.auditEvent.create({data:{organizationId:actor.organizationId,actorUserId:actor.userId,
-        action:"BILLING_INVOICE_ACTIVITY_EXPORTED_CSV",entityType:"CommercialInvoice",entityId:data.invoice.id,metadata:{...metadata,sha256}}});
+        action:"BILLING_INVOICE_ACTIVITY_EXPORTED_CSV",entityType:"CommercialInvoice",entityId:data.invoice.id,newHash:receipt.sha256,metadata:{...metadata,...receipt}}});
       return response;
     });
   }catch(error){

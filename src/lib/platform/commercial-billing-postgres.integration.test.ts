@@ -1,3 +1,4 @@
+import {verifyFinancialExport,financialExportPaths as exportPaths,financialExportHeaders as receiptHeaders} from "@/lib/billing/client-financial-export-scope";
 import { assertBillingHistoryPage, verifyBillingHistoryCsv, verifyBillingOverview } from "@/components/client-billing-history-observation";
 import {sendSupportSubmission,supportSubmissionBody} from "@/lib/help/support-submission";
 import { GET as readCollectionQueue, POST as postCollectionReview } from "@/app/api/platform/invoices/collections/route";
@@ -1255,6 +1256,9 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       expect((await clientContracts(req(endpoint+q,customerAccountId))).status).toBe(400);
     const exportResponse=await clientContracts(req(endpoint+"?status=CANCELLED&format=csv",customerAccountId));
     expect(exportResponse.status).toBe(200);expect(exportResponse.headers.get("cache-control")).toBe("private, no-store");
+    const verified=await verifyFinancialExport(exportResponse.clone(),exportPaths.contracts+"?status=CANCELLED&format=csv");
+    expect(verified.recordCount).toBe(2);
+    await expect(verifyFinancialExport(exportResponse.clone(),exportPaths.contracts+"?status=ACTIVE&format=csv")).rejects.toThrow();
     const csv=await exportResponse.text();expect(csv.trimEnd().split("\r\n")).toHaveLength(2);expect(csv).toContain(cancelled);expect(csv).not.toContain(neverActivated);
     const receipts=await db.$queryRaw<{metadata:Record<string,unknown>}[]>`SELECT metadata FROM "AuditEvent" WHERE "organizationId"=${actor.organizationId}::uuid
       AND action='BILLING_DOCUMENT_EXPORTED' AND metadata->>'kind'='subscription-contract-history'`;
@@ -1333,10 +1337,13 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     for(const id of [other.subscriptionId,pending,cancelled])expect((await exact(id)).status).toBe(404);
     const exported=await schedule(subscriptionId,"?invoices=WITH_HISTORY&format=csv");
     expect(exported.status).toBe(200);expect(exported.headers.get("cache-control")).toBe("private, no-store");
+    expect((await verifyFinancialExport(exported.clone(),exportPaths.schedule(subscriptionId)+"?invoices=WITH_HISTORY&format=csv")).recordCount).toBe(3);
+    await expect(verifyFinancialExport(exported.clone(),exportPaths.schedule(other.subscriptionId)+"?invoices=WITH_HISTORY&format=csv")).rejects.toThrow();
     const csv=await exported.text();expect(csv.trimEnd().split("\r\n")).toHaveLength(3);expect(csv).toContain(subscriptionId);
     expect(csv).not.toContain(reason);expect(csv).not.toContain(other.subscriptionId);
     const amendmentExport=await exact(subscriptionId,"&status=ACTIVATED&format=csv");
     expect(amendmentExport.status).toBe(200);
+    expect((await verifyFinancialExport(amendmentExport.clone(),exportPaths.amendments+"?subscriptionId="+subscriptionId+"&status=ACTIVATED&format=csv")).recordCount).toBe(2);
     const amendmentCsv=await amendmentExport.text();expect(amendmentCsv.trimEnd().split("\r\n")).toHaveLength(2);expect(amendmentCsv).toContain(subscriptionId);
     expect(amendmentCsv).not.toContain(historical);expect(amendmentCsv).not.toContain(reason);
     const receipts=await db.$queryRaw<{metadata:Record<string,unknown>}[]>`SELECT metadata FROM "AuditEvent" WHERE "organizationId"=${actor.organizationId}::uuid
@@ -2548,6 +2555,8 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(period.status).toBe(200);
     expect(period.headers.get("cache-control")).toBe("private, no-store");
     expect(period.headers.get("content-disposition")).toBe(`attachment; filename="trace-qms-statement-${today}-to-${today}.csv"`);
+    const verifiedPeriod=await verifyFinancialExport(period.clone(),"/api/billing"+path+"&scope=period");
+    expect(verifiedPeriod.recordCount).toBeGreaterThan(106);
     const csv = await period.text();
     expect(csv).toContain('"Transactions","106"');
     expect(csv).toContain('"USD","0","49895","49895"');
@@ -2555,6 +2564,8 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(csv).toContain('"USD","INVOICE_ISSUED","50000"');
     const page = await download(req(path + "&page=2", customerAccountId));
     expect(page.status).toBe(200);
+    await verifyFinancialExport(page.clone(),"/api/billing"+path+"&page=2");
+    await expect(verifyFinancialExport(page.clone(),"/api/billing"+path+"&page=1")).rejects.toThrow();
     const pageCsv = await page.text();
     expect(pageCsv).toContain('"Page","2","More pages","No"');
     expect(pageCsv.match(/"PAYMENT"|"INVOICE_ISSUED"/g)).toHaveLength(6);
@@ -2563,12 +2574,14 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect((await download(req(path + "&scope=period&page=2", customerAccountId))).status).toBe(400);
     const otherPeriod = await download(req(path + "&scope=period", other.customerAccountId));
     expect(otherPeriod.status).toBe(200);
+    await verifyFinancialExport(otherPeriod.clone(),"/api/billing"+path+"&scope=period");
     expect(await otherPeriod.text()).toContain('"Transactions","0"');
     const audit = await db.auditEvent.findMany({
       where: { organizationId: actor.organizationId, action: "BILLING_STATEMENT_EXPORTED_CSV" },
     });
     expect(audit).toMatchObject([{
-      actorUserId: actor.userId, entityId: customerAccountId, metadata: { start: today, end: today, transactionCount: 106 },
+      actorUserId: actor.userId, entityId: customerAccountId,newHash:createHash("sha256").update(csv).digest("hex"),
+      metadata: { start: today, end: today, transactionCount: 106,scopeSha256:period.headers.get(receiptHeaders.scope),exportRecordCount:verifiedPeriod.recordCount,exportByteCount:verifiedPeriod.blob.size },
     }]);
     const statementPath=`/statement?start=${today}&end=${today}`;
     expect(await data(await statementPreview(req(statementPath,customerAccountId)),200)).toMatchObject({matchingTransactions:"106",page:1,pageSize:100,hasMore:true});
@@ -2725,6 +2738,8 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect((await clientInvoiceActivity(req("/activity"),{params:Promise.resolve({invoiceId:invoice.id})})).status).toBe(401);
     const activityExport=await activity(invoice.id,"?format=csv");
     expect(activityExport.status).toBe(200);
+    await verifyFinancialExport(activityExport.clone(),exportPaths.activity(invoice.id)+"?format=csv",timeline.invoice.invoiceNumber);
+    await expect(verifyFinancialExport(activityExport.clone(),exportPaths.activity(randomUUID())+"?format=csv",timeline.invoice.invoiceNumber)).rejects.toThrow();
     const content=await activityExport.text();
     expect(content).toContain('"PAYMENT_REVERSAL","1400"');expect(content).toContain('"CREDIT","-400"');
     expect(content).not.toContain(p.id);expect(content).not.toContain("Synthetic fixture");
@@ -2741,6 +2756,8 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(await labAudits()).toEqual([]);expect(await platformAudits()).toEqual([]);
     const response=await client(prior+"&currency=USD&format=csv");expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("private, no-store");
+    await verifyFinancialExport(response.clone(),exportPaths.reconciliation+"?"+prior+"&currency=USD&format=csv");
+    await expect(verifyFinancialExport(response.clone(),exportPaths.reconciliation+"?"+prior+"&currency=EUR&format=csv")).rejects.toThrow();
     const csv=await response.text();expect(csv).toContain('"USD","2","0","0","0","-1400"');expect(csv).not.toContain("Synthetic fixture");
     expect(await labAudits()).toMatchObject([{actorUserId:actor.userId,entityId:customerAccountId,metadata:{currency:"USD",scope:"all",exceptionCount:0,sha256:createHash("sha256").update(csv).digest("hex")}}]);
     const exportResponse=await platform(prior+"&format=csv");expect(exportResponse.status).toBe(200);
@@ -4778,14 +4795,22 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(await historyRows(dueQuery, other.customerAccountId)).toEqual([]);
     const dueCsv = await exportBillingHistory(req("/history/export?" + dueQuery, customerAccountId));
     expect(dueCsv.status).toBe(200);
-    const dueRows = (await dueCsv.text()).trimEnd().split("\r\n");
+    const dueReceipt=await verifyBillingHistoryCsv(dueCsv.clone(),dueQuery,"details");
+    expect(dueReceipt.rowCount).toBe(1);
+    const duePayload=await dueCsv.text();
+    const dueRows = duePayload.trimEnd().split("\r\n");
     expect(dueRows).toHaveLength(2);
     expect(dueRows[1]).toContain(`"${usd.invoiceNumber}","USD"`);
     const dueAudit = await db.auditEvent.findMany({
       where: { action: "BILLING_HISTORY_EXPORTED_CSV", entityId: customerAccountId },
     });
     expect(dueAudit).toEqual(expect.arrayContaining([expect.objectContaining({
-      metadata: { filters: { kind: "INVOICES", status: "OUTSTANDING", dueStart: dueDay, dueEnd: dueDay }, rowCount: 1 },
+      newHash:createHash("sha256").update(duePayload).digest("hex"),
+      metadata: expect.objectContaining({
+        filters: { kind: "INVOICES", status: "OUTSTANDING", dueStart: dueDay, dueEnd: dueDay }, rowCount: 1,
+        format:"details",sha256:createHash("sha256").update(duePayload).digest("hex"),
+        scopeSha256:dueCsv.headers.get("x-billing-history-scope-sha256"),observedAt:dueReceipt.observedAt,
+      }),
     })]));
     expect((await clientHistory(req("/history?kind=PAYMENTS&dueStart=" + dueDay, customerAccountId))).status).toBe(400);
 
@@ -5002,6 +5027,8 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const document = (invoiceId: string, actor?: string) => download(req(`/download?kind=invoice&id=${invoiceId}`, actor));
     const clientCsv = await document(usd.id, customerAccountId);
     expect(clientCsv.status).toBe(200);
+    const verifiedInvoice=await verifyFinancialExport(clientCsv.clone(),exportPaths.document+"?kind=invoice&id="+usd.id);
+    await expect(verifyFinancialExport(clientCsv.clone(),exportPaths.document+"?kind=invoice&id="+eur)).rejects.toThrow();
     const platformDocument = (id: string, actor = "viewer", format = "csv") => platformInvoiceDocument(
       req(`/api/platform/invoices/${id}/document?format=${format}`, actor),
       { params: Promise.resolve({ invoiceId: id }) },
@@ -5047,6 +5074,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const receipt = await download(req(`/download?kind=receipt&id=${payment.id}&format=pdf`, customerAccountId));
     expect(receipt.status).toBe(200);
     expect(receipt.headers.get("content-type")).toBe("application/pdf");
+    await verifyFinancialExport(receipt.clone(),exportPaths.document+"?kind=receipt&id="+payment.id+"&format=pdf");
     expect(createHash("sha256").update(new Uint8Array(await receipt.arrayBuffer())).digest("hex")).toBe(receiptDigest);
     const agingPrint = await download(req("/download?kind=aging&format=print", customerAccountId));
     expect(agingPrint.status).toBe(200);
@@ -5057,6 +5085,8 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(euroAging.status).toBe(200);
     expect(euroAging.headers.get("Cache-Control")).toBe("private, no-store");
     expect(euroAging.headers.get("content-disposition")).toContain("trace-qms-aging-EUR.csv");
+    await verifyFinancialExport(euroAging.clone(),"/api/billing"+agingScope);
+    await expect(verifyFinancialExport(euroAging.clone(),exportPaths.document+"?kind=aging&currency=USD")).rejects.toThrow();
     const euroAgingCsv = await euroAging.text();
     expect(euroAgingCsv).toContain('"Currency filter","EUR"');
     expect(euroAgingCsv).toContain('"EUR","0","0","20000","0","0","0","20000"');
@@ -5067,6 +5097,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const euroAgingPdf = await download(req(agingScope + "&format=pdf", customerAccountId));
     expect(euroAgingPdf.status).toBe(200);
     expect(euroAgingPdf.headers.get("content-disposition")).toContain("trace-qms-aging-EUR.pdf");
+    await verifyFinancialExport(euroAgingPdf.clone(),"/api/billing"+agingScope+"&format=pdf");
     expect(await euroAgingPdf.text()).toContain("Currency filter | EUR");
     expect((await download(req(agingScope, undefined))).status).toBe(401);
     expect((await download(req("/download?kind=aging&currency=eur", customerAccountId))).status).toBe(400);
@@ -5118,6 +5149,10 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     });
     expect(exports).toHaveLength(12);
     expect(exports.every(event => event.actorUserId === actor.userId && event.entityId === customerAccountId)).toBe(true);
+    expect(exports.every(event=>typeof event.newHash==="string"&&event.newHash.length===64)).toBe(true);
+    expect(exports.find(event=>event.newHash===clientCsv.headers.get(receiptHeaders.content))?.metadata).toMatchObject({
+      scopeSha256:clientCsv.headers.get(receiptHeaders.scope),exportRecordCount:verifiedInvoice.recordCount,exportByteCount:verifiedInvoice.blob.size,
+    });
     expect(exports.map(event => event.metadata)).toEqual(expect.arrayContaining([
       { kind: "invoice", format: "csv", documentId: usd.id },
       { kind: "invoice", format: "pdf", documentId: usd.id },
@@ -5131,7 +5166,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
       { kind: "credit", format: "pdf", documentId: credit.id },
       { kind: "statement", format: "print", currency: "EUR", start: receivedDay, end: followingDay, scope: "page", page: 1, transactionCount: 0 },
       { kind: "statement", format: "pdf", currency: "EUR", start: receivedDay, end: followingDay, scope: "page", page: 1, transactionCount: 0 },
-    ]));
+    ].map(metadata=>expect.objectContaining(metadata))));
   }, 30000); // Multiple ledger reads, direct downloads and export receipts.
 });
 

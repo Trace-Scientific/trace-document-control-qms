@@ -1,5 +1,7 @@
 "use client";
 
+import { VerifiedFinancialDownload } from "./verified-financial-download";
+
 import { useEffect, useRef, useState } from "react";
 import {BillingSupportAction} from "./billing-support-composer";
 import { ClientBillingRequestsPanel } from "./client-billing-requests";
@@ -29,7 +31,7 @@ export function SettlementReview({ data }: { data: SettlementView }) {
       {data.reversedAt && <div><dt>Reversed (UTC)</dt><dd><time dateTime={data.reversedAt}>{data.reversedAt}</time></dd></div>}
     </dl>
     <p>This record reflects the current invoice ledger, not confirmation of bank or payment-provider settlement.</p>
-    <p><a href={link}>{type} CSV</a> · <a href={link + "&format=print"}>Print</a> · <a href={link + "&format=pdf"}>PDF</a></p>
+    <p><VerifiedFinancialDownload href={link} label={type+" CSV"} inline scopeKey={data.recordedAt+":"+data.reversedAt}/> · <a href={link + "&format=print"}>Print</a> · <VerifiedFinancialDownload href={link+"&format=pdf"} label="PDF" inline scopeKey={data.recordedAt+":"+data.reversedAt}/></p>
   </>;
 }
 

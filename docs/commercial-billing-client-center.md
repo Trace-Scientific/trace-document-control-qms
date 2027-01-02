@@ -2160,3 +2160,60 @@ autopay, production QuickBooks sync, real notification or migration is added.
   all nine GitHub Actions runs succeeded, including all three CI jobs with
   migrated PostgreSQL integration. No unsuccessful or pending runs.
   Final controlled-guidance and history focused recheck: 43 tests passed.
+
+## Batch 94 — Consolidated verified financial downloads (January 2, 2027)
+
+- Batch 93 exact checkpoint `118451c1501d8eb1ed09fecf3f2db09106666ae3`
+  completed six successful and three unsuccessful GitHub Actions runs. All three
+  failed migrated PostgreSQL jobs reported the same due-date history export
+  audit assertion: the pre-Batch-93 expected metadata omitted the new
+  format, scope digest, content digest and UTC observation. Retain the
+  original field requirements and additionally assert all receipt fields
+  against the exact delivered bytes and verified history scope in Batch 94.
+  Do not reclassify that historical checkpoint as passing.
+- Consolidate six tenant billing export routes: financial documents
+  (invoice, payment receipt, credit memo, subscription capacity, aging,
+  statement page or full period), approved amendments, contract history,
+  calculated contract billing schedule, exact invoice activity, and
+  commercial reconciliation. Retain existing strict authorization,
+  per-route query validation, existing business-row limits and audit action
+  types. Do not alter staff-side exports or Batch 93's financial history
+  protocol. Scope binds the validated path identity, query parameters and
+  format, including distinct page/period and currency. In the same
+  transaction, attach and record SHA-256 for content and scope, formatted
+  record count, exact byte count, and database UTC observation; preserve
+  original business-row metadata and record the content digest as newHash.
+- Replace duplicated client download handlers and direct CSV/PDF links with
+  one verified customer action. Reject mismatched exact file name, MIME
+  type, scope, byte count or content SHA-256, malformed or truncated CSV
+  and PDF signature/ending mismatch, or invalid observation. Read at most
+  the declared bytes (64 MiB maximum); format includes at most 50,000
+  formatted records in addition to existing business-row limits.
+  CSV counts include quoted multiline cells and intentional empty section
+  dividers. PDF verification checks delivered bytes and signature rather
+  than parsing text or asserting settlement. Cancel stale downloads when
+  the applied observation changes, a disclosure closes, or navigation hides
+  the source. Preserve direct printable HTML navigation, now with a
+  server-side audit receipt; browser integrity verification applies to
+  downloaded CSV/PDF files, not the printable page.
+- Risk: mismatched documents, altered bytes or stale scope could misstate
+  financial evidence. Exact current tenant-scoped reads, strict request
+  and response checks, capped delivery, transactional append-only audit
+  and cancellation mitigate that risk. Digests are integrity evidence,
+  not digital signatures or bank/provider settlement. No migration, new
+  mutation, charge, live checkout, actual autopay, production QuickBooks
+  sync, real delivery, or automatic renewal activation. Navy & Orange
+  and higher-contrast typography remain in place. Independent browser
+  acceptance, final release audit, merge and deployment remain deferred.
+- Guarded migrated PostgreSQL scenarios cover the six routes, including
+  wrong-record/contract/currency/page rejection, byte and scope receipts
+  and retained tenant-isolation controls. Disposable local PostgreSQL is
+  unavailable. Exact-head CI must verify the new and corrected assertions.
+  Implementation estimate remains 19/20 (95%).
+- Exact-source local verification: 2,982 full-regression passes / 216
+  guarded skips (487 passing / 17 skipped files), 56 passing focused
+  download/route tests and 47 passing final focused guidance, route,
+  receipt and settlement-display tests. TypeScript, changed-file ESLint
+  and staged whitespace checks passed. All three Batch 93 verify jobs
+  succeeded; their migrated database jobs failed the same assertion,
+  corrected above. New exact-head CI remains pending.

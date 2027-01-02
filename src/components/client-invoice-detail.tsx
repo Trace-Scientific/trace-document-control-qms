@@ -1,5 +1,7 @@
 "use client";
 
+import { VerifiedFinancialDownload } from "./verified-financial-download";
+
 import { useEffect, useRef, useState } from "react";
 import {BillingSupportAction} from "./billing-support-composer";
 import { ClientInvoiceActivity } from "./client-invoice-activity";
@@ -160,7 +162,7 @@ export function ClientInvoiceDetail({ invoiceId, invoiceNumber, returnLabel, onR
           </div>}
         </details>
       </>}
-      <p><a href={download}>Invoice CSV</a> · <a href={download + "&format=print"}>Print invoice</a> · <a href={download + "&format=pdf"}>Invoice PDF</a></p>
+      <p><VerifiedFinancialDownload href={download} label="Invoice CSV" inline scopeKey={String(refresh)}/> · <a href={download + "&format=print"}>Print invoice</a> · <VerifiedFinancialDownload href={download + "&format=pdf"} label="Invoice PDF" inline scopeKey={String(refresh)}/></p>
     </> : <p role="status">Loading invoice…</p>}
   </section>;
 }

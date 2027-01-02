@@ -1,5 +1,7 @@
 "use client";
 
+import { VerifiedFinancialDownload } from "./verified-financial-download";
+
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { getStatementPeriodDates, statementPeriodOptions, type StatementPeriod } from "@/lib/billing/client-statement-period";
 import { billingStatementPageCount,recoverStatementPage } from "./client-billing-format";
@@ -221,8 +223,8 @@ export function ClientStatementPanel({ currencies, onOpenInvoice, onOpenPeriodIn
               <td>{decimal(transaction.amountCents)}</td><td>{decimal(transaction.runningBalanceCents)}</td>
               <td>{documentId ? <details>
                 <summary aria-label={`${documentLabel} downloads for invoice ${transaction.invoiceNumber}`}>{documentLabel}</summary>
-                <p><a href={documentUrl("csv")}>CSV</a> · <a href={documentUrl("print")}>Print</a> ·
-                  {" "}<a href={documentUrl("pdf")}>PDF</a></p>
+                <p>{platformEndpoint?<a href={documentUrl("csv")}>CSV</a>:<VerifiedFinancialDownload href={documentUrl("csv")} label="CSV" inline scopeKey={statement.generatedAt}/>} · <a href={documentUrl("print")}>Print</a> ·
+                  {" "}{platformEndpoint?<a href={documentUrl("pdf")}>PDF</a>:<VerifiedFinancialDownload href={documentUrl("pdf")} label="PDF" inline scopeKey={statement.generatedAt}/>}</p>
               </details> : "—"}</td>
             </tr>;
           })}</tbody>
@@ -251,10 +253,10 @@ export function ClientStatementPanel({ currencies, onOpenInvoice, onOpenPeriodIn
         <summary>Download statement · {downloadable.start} to {downloadable.end} (UTC){downloadable.currency && ` · ${downloadable.currency}`}</summary>
         <div className="workspace-disclosure-content">
           <p>Downloads re-read the applied period from the authorized ledger. New recorded transactions may change the results.</p>
-          <p><a href={download + "&scope=period" + csvFormat}>Full statement CSV</a></p>
-          <p>Page {downloadable.page} · <a href={download + "&page=" + downloadable.page + csvFormat}>CSV</a> ·
+          <p>{platformEndpoint?<a href={download+"&scope=period"+csvFormat}>Full statement CSV</a>:<VerifiedFinancialDownload href={download+"&scope=period"} label="Full statement CSV" scopeKey={downloadable.generatedAt}/>}</p>
+          <p>Page {downloadable.page} · {platformEndpoint?<a href={download+"&page="+downloadable.page+csvFormat}>CSV</a>:<VerifiedFinancialDownload href={download+"&page="+downloadable.page} label="CSV" inline scopeKey={downloadable.generatedAt}/>} ·
             {" "}<a href={download + "&page=" + downloadable.page + "&format=print"}>Print</a> ·
-            {" "}<a href={download + "&page=" + downloadable.page + "&format=pdf"}>PDF</a>
+            {" "}{platformEndpoint?<a href={download+"&page="+downloadable.page+"&format=pdf"}>PDF</a>:<VerifiedFinancialDownload href={download+"&page="+downloadable.page+"&format=pdf"} label="PDF" inline scopeKey={downloadable.generatedAt}/>}
           </p>
         </div>
     </details>}

@@ -19,7 +19,9 @@ it("displays the original and net amounts, distinct dates and the exact current 
   expect(html).toContain(view.transactionAt);
   expect(html).toContain(view.recordedAt);
   expect(html).toContain(view.reversedAt);
-  expect(html).toContain("kind=receipt&amp;id=receipt-id&amp;format=pdf");
+  expect(html).toContain('data-billing-download="/api/billing/download?kind=receipt&amp;id=receipt-id&amp;format=pdf"');
+  expect(html).toContain('data-billing-download="/api/billing/download?kind=receipt&amp;id=receipt-id"');
+  expect(html).not.toContain('href="/api/billing/download?kind=receipt&amp;id=receipt-id&amp;format=pdf"');
   expect(html).toContain("not confirmation of bank or payment-provider settlement");
 });
 it("links the original credit, not the reversal event or invoice, and omits payment method", () => {

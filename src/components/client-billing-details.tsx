@@ -1,9 +1,10 @@
 "use client";
+
+import { VerifiedFinancialDownload } from "./verified-financial-download";
 import {useCallback,useEffect,useRef,useState} from "react";
 import type { getClientPaymentAvailability } from "@/lib/billing/client-payment";
 import { formatReceivablesAmount } from "@/lib/platform/receivables-aging";
 import { ClientContractSchedule } from "./client-contract-schedule";
-import { downloadCommercialCsvFile } from "@/lib/platform/commercial-csv";
 import { ClientContractHistory,type ContractHistoryTarget } from "./client-contract-history";
 import {BillingSupportAction} from "./billing-support-composer";
 import type { EffectiveCustomerModule } from "@/lib/platform/customer-module-entitlements";
@@ -145,8 +146,8 @@ export function ClientSubscriptionPanel({onOpenContractInvoices,onOpenInvoice}:{
       <summary>Download subscription and capacity snapshot</summary>
       <div className="workspace-disclosure-content">
         <p>Downloads use the contract and usage recorded at download time.</p>
-        <p><a href={snapshotDownload}>CSV</a> · <a href={snapshotDownload + "&format=print"}>Print</a> ·
-          {" "}<a href={snapshotDownload + "&format=pdf"}>PDF</a></p>
+        <p><VerifiedFinancialDownload href={snapshotDownload} label="CSV" inline scopeKey={data.observedAt}/> · <a href={snapshotDownload + "&format=print"}>Print</a> ·
+          {" "}<VerifiedFinancialDownload href={snapshotDownload+"&format=pdf"} label="PDF" inline scopeKey={data.observedAt}/></p>
       </div>
     </details>
 
@@ -249,27 +250,14 @@ function ClientSeatAmendmentPage({scope,page,onPage}:{scope:string;page:number;o
     verifyAmendmentObservation(value,{status:applied.get("status")??"ALL",subscriptionId:applied.get("subscriptionId"),start:applied.get("start")??"",end:applied.get("end")??""},page);
   },[scope,page]);
   const {data,error,refresh}=useBillingData<{rows:Amendment[];total:number;summary:{total:number;pending:number;activated:number;cancelled:number};pageSize:number;hasMore:boolean;observedAt:string}>(endpoint+"&page="+page,verify);
-  const [exporting,setExporting]=useState(false),[exportError,setExportError]=useState("");
-  const exportLock=useRef(false);
   const last=data?Math.min(1000000,Math.max(1,Math.ceil(data.total/data.pageSize))):page;
   useEffect(()=>{if(page>last)onPage(last);},[page,last,onPage]);
-  async function exportCsv(){
-    if(exportLock.current||!data)return;exportLock.current=true;setExporting(true);setExportError("");
-    try{
-      const response=await fetch(endpoint+"&format=csv",{cache:"no-store"});
-      if(!response.ok){const body=await response.json().catch(()=>null);throw Error(body?.error??"Unable to export approved amendments.");}
-      if(!response.headers.get("content-type")?.startsWith("text/csv"))throw Error("Amendment CSV unavailable.");
-      downloadCommercialCsvFile("trace-qms-approved-seat-amendments.csv",await response.blob());
-    }catch(problem){setExportError(problem instanceof Error?problem.message:"Unable to export approved amendments.");}
-    finally{exportLock.current=false;setExporting(false);}
-  }
   if(!data||page>last)return error?<p role="alert">{error} <button type="button" onClick={refresh}>Retry</button></p>:<p role="status">Loading approved amendments…</p>;
   return <>
     <p aria-label="Approved amendment counts">Within selected contract/date scope: {data.summary.total} approved · {data.summary.pending} pending · {data.summary.activated} activated · {data.summary.cancelled} cancelled</p>
     <p>Observed <time dateTime={data.observedAt}>{new Date(data.observedAt).toLocaleString(undefined,{timeZone:"UTC"})} UTC</time>.</p>
     <p role="status">{data.total} matching approved amendments · Page {page} of {last}</p>
-    <button type="button" disabled={exporting} onClick={()=>void exportCsv()}>{exporting?"Exporting…":"Export all matching amendments CSV"}</button>
-    {exportError&&<p role="alert">{exportError}</p>}
+    <VerifiedFinancialDownload href={endpoint+"&format=csv"} label="Export all matching amendments CSV" scopeKey={data.observedAt}/>
     <div className="table-wrap"><table>
       <thead><tr><th scope="col">Effective date (UTC)</th><th scope="col">Full-user allowance</th><th scope="col">Previous recurring amount</th><th scope="col">Revised recurring amount</th><th scope="col">Status</th></tr></thead>
       <tbody>{data.rows.map(amendment=><tr key={amendment.id}>
