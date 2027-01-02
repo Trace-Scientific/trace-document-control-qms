@@ -301,6 +301,28 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     await expect(listSupervisorWork(reader,filter,now)).rejects.toThrow("Access denied");
     expect((await listMyWork({...reader,userId:next.id},filter,now)).total).toBe(0);
     const view=await listSupplierQuality(reader,"",overdue,1);
+    expect(view.observedOn).toBe(now.toISOString().slice(0,10));
+    expect(view.counts).toEqual({ALL:5,ATTENTION:3,OVERDUE:1,DUE_SOON:1,UNASSESSED:1,CONDITIONAL:1,NOT_QUALIFIED:0,OWNER_GAP:2,MINE:2,INACTIVE:1});
+    expect(view.total).toBe(5);
+    expect(view.suppliers[0].id).toBe(overdue);
+    const queues=[["ATTENTION",[unassessed,overdue,future]],["OVERDUE",[overdue]],["DUE_SOON",[upcoming]],
+      ["UNASSESSED",[unassessed]],["CONDITIONAL",[overdue]],["NOT_QUALIFIED",[]],["OWNER_GAP",[unassessed,future]],
+      ["MINE",[overdue,upcoming]],["INACTIVE",[inactive]]] as const;
+    for(const [queue,expected] of queues){
+      const result=await listSupplierQuality(reader,"",undefined,1,queue);
+      expect(result.queue).toBe(queue);
+      expect(result.total).toBe(expected.length);
+      expect(result.suppliers.map(row=>row.id).sort()).toEqual([...expected].sort());
+      expect(result.counts).toEqual(view.counts);
+    }
+    const exact=await listSupplierQuality(reader,"SUP-UPCOMING",overdue,1,"DUE_SOON");
+    expect(exact.suppliers.map(row=>row.id)).toEqual([upcoming]);
+    expect(exact.counts.ALL).toBe(1);
+    expect(exact.selected?.id).toBe(overdue); // Exact deep links are not silently replaced by the current filter.
+    expect(exact.history[0].revision).toBe(1);
+    const foreignRegister=await listSupplierQuality(other,"SUP-OVERDUE",overdue,1,"ALL");
+    expect(foreignRegister.total).toBe(0);expect(foreignRegister.selected).toBeNull();expect(foreignRegister.history).toEqual([]);
+    await expect(listSupplierQuality(managerOnly,"",undefined,1,"ATTENTION")).rejects.toThrow("Access denied");
     expect(view.assignment?.history).toMatchObject([{version:1,ownerUserId:ownerId,ownerActive:true}]);
     expect(view.assignment?.owners).toEqual([]);
     expect(view.suppliers.find(row=>row.id===overdue)?.assignment).toMatchObject({version:1,ownerUserId:ownerId});
@@ -332,6 +354,9 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     await db.user.update({where:{id:next.id},data:{status:"INACTIVE"}});
     expect((await listMyWork({...reader,userId:next.id},filter,now)).total).toBe(0);
     expect((await listSupervisorWork(context,filter,now)).items.find(row=>row.id===overdue)?.stage).toContain("Owner unavailable");
+    expect((await listSupplierQuality(reader,"",undefined,1,"OWNER_GAP")).suppliers.map(row=>row.id)).toContain(overdue);
+    expect((await listSupplierQuality({...reader,userId:next.id},"",undefined,1,"MINE")).total).toBe(0);
+
     expect((await listSupplierQuality(context,"",overdue,1)).assignment?.history).toMatchObject([
       {version:2,ownerUserId:next.id,ownerActive:false},{version:1,ownerUserId:ownerId}]);
     await assign(overdue,ownerId,2);
@@ -345,6 +370,27 @@ describe.skipIf(!enabled)("CAPA worklist in migrated PostgreSQL", () => {
     expect(await db.auditEvent.count({where:{organizationId,entityId:overdue,action:"SUPPLIER_QUALIFICATION_ASSIGNMENT_REVISED"}})).toBe(3);
     expect((await listSupplierQuality(reader,"",overdue,1)).history.map(row=>row.revision)).toEqual([2,1]);
     expect((await listSupplierQuality(reader,"",inactive,1)).selected?.status).toBe("INACTIVE");
+    expect((await listSupplierQuality(reader,"",undefined,1,"OVERDUE")).total).toBe(0);
+    expect((await listSupplierQuality(reader,"",undefined,1,"CONDITIONAL")).total).toBe(0);
+    await db.$executeRaw`INSERT INTO "Supplier" ("organizationId","supplierNumber",name,"createdByUserId")
+      SELECT ${organizationId}::uuid,'SUP-PAGE-'||lpad(n::text,3,'0'),'Identical supplier name',${ownerId}::uuid FROM generate_series(1,51) n`;
+    const first=await listSupplierQuality(reader,"SUP-PAGE",undefined,1,"UNASSESSED");
+    const second=await listSupplierQuality(reader,"SUP-PAGE",first.suppliers[0].id,2,"UNASSESSED");
+    expect(first).toMatchObject({total:51,hasNext:true,counts:{ALL:51,UNASSESSED:51,ATTENTION:51,OWNER_GAP:51}});
+    expect(second).toMatchObject({total:51,hasNext:false,selected:{id:first.suppliers[0].id}});
+    expect(first.suppliers).toHaveLength(50);expect(second.suppliers).toHaveLength(1);
+    expect(new Set([...first.suppliers,...second.suppliers].map(row=>row.id)).size).toBe(51);
+    const todayId=await make(tenant,"SUP-BOUNDARY-TODAY"),lastId=await make(tenant,"SUP-BOUNDARY-LAST"),laterId=await make(tenant,"SUP-BOUNDARY-LATER");
+    const offset=(days:number)=>new Date(now.getTime()+days*86400000).toISOString().slice(0,10);
+    await assess(todayId,"QUALIFIED",offset(0));
+    await assess(lastId,"QUALIFIED",offset(30));
+    await assess(laterId,"NOT_QUALIFIED",offset(31));
+    const boundary=await listSupplierQuality(reader,"SUP-BOUNDARY",undefined,1,"DUE_SOON");
+    expect(boundary.suppliers.map(row=>row.id)).toEqual([todayId,lastId]);
+    expect(boundary.counts).toMatchObject({ALL:3,DUE_SOON:2,OVERDUE:0,NOT_QUALIFIED:1,ATTENTION:3});
+    expect((await listSupplierQuality(reader,"SUP-BOUNDARY",undefined,1,"NOT_QUALIFIED")).suppliers.map(row=>row.id)).toEqual([laterId]);
+
+
   },30000);
 
   it("captures permission-scoped inspection references across all categories, verifies immutable packets, and preserves source authority",async()=>{

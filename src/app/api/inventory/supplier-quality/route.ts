@@ -4,6 +4,7 @@ import { authenticateRequest,AuthenticationRequiredError } from "@/lib/security/
 import { isSameOriginBrowserMutation } from "@/lib/security/browser-mutation-origin";
 import { listSupplierQuality,recordSupplierQualification,SupplierQualificationError } from "@/lib/inventory/supplier-quality";
 import { reviseSupplierAssignment,supplierAssignmentInput,SupplierAssignmentError } from "@/lib/inventory/supplier-qualification-assignment";
+import { supplierQualityQueues } from "@/lib/inventory/supplier-quality-register";
 import { ProcurementService } from "@/lib/inventory/procurement";
 import { InventoryValidationError } from "@/lib/inventory/inventory";
 import { requireAuthorization } from "@/lib/security/authorization";
@@ -24,8 +25,10 @@ function fail(error:unknown){
 export async function GET(request:NextRequest){
   try{
     const context=await authenticateRequest(request),p=request.nextUrl.searchParams;
-    return reply({data:await listSupplierQuality(context,z.string().trim().max(120).parse(p.get("query")??""),
-      z.uuid().optional().parse(p.get("supplierId")??undefined),z.coerce.number().int().min(1).max(10000).parse(p.get("page")??1))});
+    const input=z.object({query:z.string().trim().max(120).default(""),supplierId:z.uuid().optional(),
+      page:z.coerce.number().int().min(1).max(10000).default(1),queue:z.enum(supplierQualityQueues).default("ALL")}).strict().parse(Object.fromEntries(p));
+    if([...p.keys()].some(key=>p.getAll(key).length!==1))return reply({error:"Duplicate supplier register filter"},422);
+    return reply({data:await listSupplierQuality(context,input.query,input.supplierId,input.page,input.queue)});
   }catch(error){return fail(error);}
 }
 export async function POST(request:NextRequest){

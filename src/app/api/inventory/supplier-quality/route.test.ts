@@ -20,7 +20,16 @@ describe("supplier qualification HTTP boundary",()=>{
     const response=await POST(request(command));expect(response.status).toBe(201);expect(response.headers.get("cache-control")).toBe("private, no-store");
     expect(record).toHaveBeenCalledWith(context,command);
     expect((await GET(new NextRequest(endpoint+"?supplierId="+id))).status).toBe(200);
-    expect(list).toHaveBeenCalledWith(context,"",id,1);
+    expect(list).toHaveBeenCalledWith(context,"",id,1,"ALL");
+  });
+  it("validates bounded queue navigation and derives scope only from the authenticated session",async()=>{
+    expect((await GET(new NextRequest(endpoint+"?query=%20Acme%20&queue=OWNER_GAP&page=2&supplierId="+id))).status).toBe(200);
+    expect(list).toHaveBeenCalledWith(context,"Acme",id,2,"OWNER_GAP");
+    list.mockClear();
+    for(const query of ["queue=UNKNOWN","page=0","page=10001","page=1.5","query="+("a".repeat(121)),
+      "supplierId=invalid","organizationId=foreign","observedOn=2000-01-01","queue=ALL&queue=INACTIVE","query=a&query=b"])
+      expect((await GET(new NextRequest(endpoint+"?"+query))).status).toBe(422);
+    expect(list).not.toHaveBeenCalled();
   });
   it("records only exact, reasoned owner revisions with paired procurement grants",async()=>{
     const ownerUserId="c1234567-1234-4234-8234-123456789012",assignment={operation:"ASSIGN",supplierId:id,ownerUserId,expectedVersion:0,reason:"Assign review"};

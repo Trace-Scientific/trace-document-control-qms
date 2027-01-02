@@ -358,7 +358,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
           description: "Equipment, inventory, proficiency testing, and validation.",
           sections: [
             { id: "equipment", label: "Equipment", description: "Instrument status, evidence, and recalls.", content: laboratory },
-            { id:"supplier-quality",label:"Supplier qualification",description:"Supplier evidence, qualification reviews and quality follow-up.",content:canReadProcurement?<SupplierQualityWorkspace today={today} initialSupplierId={linkedSupplier}/>:null },
+            { id:"supplier-quality",label:"Supplier qualification",description:"Supplier evidence, qualification reviews and quality follow-up.",content:canReadProcurement?<SupplierQualityWorkspace initialSupplierId={linkedSupplier}/>:null },
             {
               id: "proficiency-testing",
               label: "Proficiency testing",

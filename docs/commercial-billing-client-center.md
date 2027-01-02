@@ -2217,3 +2217,37 @@ autopay, production QuickBooks sync, real notification or migration is added.
   and staged whitespace checks passed. All three Batch 93 verify jobs
   succeeded; their migrated database jobs failed the same assertion,
   corrected above. New exact-head CI remains pending.
+
+
+### Batch 95 — prioritized supplier qualification register (January 2, 2027)
+
+- Implemented ten server-scoped supplier review queues (All, Needs attention,
+  Overdue, Due within 30 days, Not assessed, Conditional, Not qualified,
+  Owner gap, My active suppliers, Inactive), applied exact number/name search,
+  overlapping facet counts, distinct attention counts, prioritized deterministic
+  50-row pages, and one UTC day for the observation. Due-soon includes today
+  through day 30. Review opens the exact selected supplier regardless of list
+  filters; unavailable records are not silently substituted.
+- Risks and controls: the authenticated organization and actor are authoritative;
+  the server rejects malformed, duplicate and injected filter parameters.
+  Counts and rows are from a repeatable-read transaction. Active-only attention
+  and current active owner criteria align with work queues and management
+  review. Qualification revision, assignment version, evidence, linked quality
+  permissions and purchasing authority remain unchanged. No schema migration,
+  new payment/provider pathway or external delivery. Navy & Orange and
+  stronger typography are retained. Run authenticated acceptance later.
+- Added HTTP coverage and migrated PostgreSQL tests for filtered counts,
+  overlapping queues, unavailable/foreign selections and owners, read-only
+  access, current revision, deterministic pagination and no duplication.
+- Development estimate remains 19/20 (95%); supplier qualification is an
+  already-scored area. Live payments, actual autopay, production QuickBooks
+  sync, external delivery, deployment, merge and final release audit stay disabled.
+- Batch 94 exact checkpoint `0466071b26ab3a01bdb1e942c377282d6d4fe4fd`:
+  all nine GitHub Actions workflows completed successfully (three CI,
+  two Security, two migration-faithful integration and two fixture smoke).
+  All three CI migrated PostgreSQL jobs passed, confirming the prior repair.
+- Batch 95 local verification: 2,983 full-regression passes / 216 guarded
+  skips (487 passing / 17 skipped files), 14 passing final focused HTTP and
+  guidance tests, 30 guarded database skips in that focused run. TypeScript,
+  changed-file ESLint and whitespace checks passed. No disposable migrated
+  PostgreSQL locally; exact-head CI and authenticated acceptance are pending.
