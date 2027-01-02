@@ -1,12 +1,12 @@
 import { beforeEach,describe,expect,it,vi } from "vitest";
-import { exportRecordRegister,readRecordRegister,recordRegisterExportInput,recordRegisterPage } from "./register";
+import { exportRecordRegister,readRecordRegister,readRecordTypeOptions,recordRegisterExportInput,recordRegisterPage } from "./register";
 import type { AuthorizationContext } from "../security/authorization";
 const {query,audit,transaction}=vi.hoisted(()=>({query:vi.fn(),audit:vi.fn(),transaction:vi.fn()}));
-vi.mock("../db",()=>({db:{$transaction:transaction}}));
+vi.mock("../db",()=>({db:{$transaction:transaction,$queryRaw:query}}));
 const organizationId="11111111-1111-4111-8111-111111111111";
 const userId="22222222-2222-4222-8222-222222222222";
 const actor:AuthorizationContext={organizationId,userId,userState:"ACTIVE",grants:["record.read","record.export"].map(permission=>({permission,scopeType:"ORGANIZATION",scopeId:null}))};
-const row={id:"record",recordTypeId:"type",recordNumber:"R-01",title:"=synthetic",typeCode:"SYNTH",typeName:"Synthetic",status:"ACTIVE",occurredAt:null,createdAt:new Date("2026-12-01T00:00:00Z"),fileId:"private-file-id",retentionState:"HELD",activeHoldCount:1,retentionPolicyCount:2,retentionEligibleAt:new Date("2027-01-01T00:00:00Z")};
+const row={id:"record",recordTypeId:"type",recordNumber:"R-01",title:"=synthetic",typeCode:"SYNTH",typeName:"Synthetic",status:"ACTIVE",occurredAt:null,createdAt:new Date("2026-12-01T00:00:00Z"),hasFile:true,fileAvailable:true,retentionState:"HELD",activeHoldCount:1,retentionPolicyCount:2,retentionEligibleAt:new Date("2027-01-01T00:00:00Z")};
 const observedAt=new Date("2026-12-31T06:00:00Z");
 beforeEach(()=>{vi.resetAllMocks();transaction.mockImplementation(fn=>fn({$queryRaw:query,auditEvent:{create:audit}}));});
 describe("regulated record register",()=>{
@@ -23,6 +23,15 @@ describe("regulated record register",()=>{
     expect(query.mock.calls[1][0].values).toContain(250);
     expect(query.mock.calls[0][0].values).toContain("HELD");expect(query.mock.calls[1][0].values).toContain("HELD");
     expect(query.mock.calls[1][0].sql).toContain("retention.classification");
+    expect(query.mock.calls[1][0].sql).toContain('f."organizationId"=q."organizationId"');
+    expect(query.mock.calls[1][0].sql).not.toContain('q."fileId" AS');
+  });
+  it("loads only scoped record type choices and rejects a user without read access",async()=>{
+    query.mockResolvedValueOnce([{id:"type",code:"SYNTH",name:"Synthetic",active:true}]);
+    expect(await readRecordTypeOptions(actor)).toEqual([{id:"type",code:"SYNTH",name:"Synthetic",active:true}]);
+    expect(query.mock.calls[0][0].values).toContain(organizationId);
+    await expect(readRecordTypeOptions({...actor,grants:[]})).rejects.toThrow("Access denied");
+    expect(query).toHaveBeenCalledTimes(1);
   });
   it("binds exact record identity in count, rows and audited export",async()=>{
     const recordId="33333333-3333-4333-8333-333333333333";

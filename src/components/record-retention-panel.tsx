@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
-import type { RecordRetentionClassification } from "@/lib/retention/record-projection";
+import {verifyRecordRetention,type RecordRetentionClassification,type RetentionDetail} from "@/lib/records/register-scope";
 
 export const retentionLabels:Record<RecordRetentionClassification,string>={
   HELD:"Active legal hold",RETAINED:"Retention period in effect",ELIGIBLE:"Recorded policy period elapsed",NO_POLICY:"No matching active policy",
@@ -11,25 +11,22 @@ export function retentionBlock(state:RecordRetentionClassification){
 }
 const date=(value:string)=>new Date(value).toLocaleString(undefined,{timeZone:"UTC"})+" UTC";
 export type RecordRetentionChange=(operation:{operation:"CREATE_HOLD";reason:string}|{operation:"RELEASE_HOLD";holdId:string;reason:string})=>Promise<boolean>;
-type Detail={state:"HELD"|"RETAINED"|"ELIGIBLE";retentionEligibleAt:string|null;observedAt:string;
-  activeHolds:{id:string;reason:string;createdAt:string}[];policies:{id:string;recordType:string;jurisdiction:string|null;retentionDays:number}[]};
-
 export function RecordRetentionPanel({recordId,disabled,onChange}:{recordId:string;disabled:boolean;onChange:RecordRetentionChange}){
-  const [revision,setRevision]=useState(0),[result,setResult]=useState<{revision:number;data:Detail}|null>(null);
+  const [revision,setRevision]=useState(0),[result,setResult]=useState<{revision:number;data:RetentionDetail}|null>(null);
   const [error,setError]=useState<{revision:number;message:string}|null>(null),[reason,setReason]=useState(""),[release,setRelease]=useState("");
   const data=result?.revision===revision?result.data:null;
   const message=error?.revision===revision?error.message:"";
   useEffect(()=>{
     const controller=new AbortController();
-    void fetch("/api/records/"+encodeURIComponent(recordId)+"/retention",{cache:"no-store",signal:controller.signal}).then(async response=>{
+    void fetch("/api/records/"+encodeURIComponent(recordId)+"/retention",{credentials:"same-origin",cache:"no-store",signal:controller.signal}).then(async response=>{
       if(!response.ok)throw Error(response.status===403?"Retention administration access denied.":"Unable to load record retention.");
       const body=await response.json();
-      if(!controller.signal.aborted)setResult({revision,data:body.data});
+      if(!controller.signal.aborted)setResult({revision,data:verifyRecordRetention(body.data,recordId)});
     }).catch(problem=>{if(!controller.signal.aborted)setError({revision,message:problem.message});});
     return()=>controller.abort();
   },[recordId,revision]);
   async function submit(event:FormEvent<HTMLFormElement>){
-    event.preventDefault();if(!data||disabled||!reason.trim())return;
+    event.preventDefault();if(!data||disabled||!reason.trim()||(release&&!data.activeHolds.some(h=>h.id===release)))return;
     if(await onChange(release?{operation:"RELEASE_HOLD",holdId:release,reason:reason.trim()}:{operation:"CREATE_HOLD",reason:reason.trim()})){
       setReason("");setRelease("");setRevision(v=>v+1);
     }

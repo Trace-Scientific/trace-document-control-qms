@@ -22,6 +22,7 @@ export async function exportQualityRecord(
   context: AuthorizationContext,
   input: { organizationId: string; recordId: string; reason: string },
 ): Promise<ControlledRecordExport> {
+  requireAuthorization(context, { organizationId: input.organizationId, permission: "record.read" });
   requireAuthorization(context, { organizationId: input.organizationId, permission: "record.export" });
   const reason = input.reason.trim();
   if (!reason || reason.length > 500) throw new RecordExportValidationError("Export reason is required and must be 500 characters or fewer");

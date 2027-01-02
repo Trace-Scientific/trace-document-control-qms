@@ -7,12 +7,12 @@ import { PrismaRetentionStore, readQualityRecordRetentionDetail } from "@/lib/re
 import { RetentionService, RetentionValidationError } from "@/lib/retention/service";
 
 const service=new RetentionService(new PrismaRetentionStore());
-const paramsSchema=z.object({recordId:z.string().uuid()});
+const paramsSchema=z.object({recordId:z.string().uuid().transform(v=>v.toLowerCase())});
 const command=z.discriminatedUnion("operation",[
   z.object({operation:z.literal("CREATE_HOLD"),reason:z.string().trim().min(1).max(500)}).strict(),
   z.object({operation:z.literal("RELEASE_HOLD"),holdId:z.string().uuid(),reason:z.string().trim().min(1).max(500)}).strict(),
 ]);
-const headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"};
+const headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff",Vary:"Cookie"};
 function failure(error:unknown){
   if(error instanceof AuthenticationRequiredError)return NextResponse.json({error:"Authentication required"},{status:401,headers});
   if(error instanceof z.ZodError)return NextResponse.json({error:"Invalid record retention request"},{status:422,headers});

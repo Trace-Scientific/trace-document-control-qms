@@ -79,7 +79,8 @@ import { RetentionService } from "@/lib/retention/service";
 import { PrismaRecordStore } from "@/lib/records/record-store";
 import { RecordService } from "@/lib/records/records";
 import { GET as readSelectedRetention, POST as mutateSelectedRetention } from "@/app/api/records/[recordId]/retention/route";
-import { readRecordRegister, exportRecordRegister, recordRegisterPage, recordRegisterExportInput } from "@/lib/records/register";
+import {verifyRecordPage,verifyRecordRetention,recordRegisterFilters} from "@/lib/records/register-scope";
+import { readRecordRegister, readRecordTypeOptions, exportRecordRegister, recordRegisterPage, recordRegisterExportInput } from "@/lib/records/register";
 import { GET as clientContracts } from "@/app/api/billing/subscription/contracts/route";
 import { GET as clientSchedule } from "@/app/api/billing/subscription/contracts/[subscriptionId]/schedule/route";
 import type { ClientScheduleResult } from "@/lib/billing/client-contract-schedule";
@@ -256,7 +257,16 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     const context={...actor,userState:"ACTIVE" as const,grants:["record.read","record.export"].map(permission=>({permission,scopeType:"ORGANIZATION" as const,scopeId:null}))};
     const filter={query:"100%",recordTypeId:type,status:"ACTIVE",start:"2026-11-01",end:"2026-11-01"};
     const first=await readRecordRegister(context,recordRegisterPage.parse(filter));
-    expect(first).toMatchObject({total:260,page:1,pageSize:50,hasMore:true});
+    expect(first).toMatchObject({total:260,page:1,pageSize:50,hasMore:true,capabilities:{canArchive:false,canExport:true,canManageRetention:false}});
+    const verified=verifyRecordPage(JSON.parse(JSON.stringify(first)),recordRegisterFilters.parse(filter),1,first.capabilities);
+    expect(verified.rows.every(r=>!r.hasFile&&!r.fileAvailable)).toBe(true);
+    expect(JSON.stringify(verified)).not.toContain('"fileId"');
+    expect(await readRecordTypeOptions(context)).toEqual([{id:type,code:"SYNTH",name:"Synthetic register",active:true}]);
+    const exact=recordRegisterFilters.parse({recordId:first.rows[0].id});
+    const actual=await readRecordRegister(context,recordRegisterPage.parse(exact));
+    expect(verifyRecordPage(JSON.parse(JSON.stringify(actual)),exact,1,actual.capabilities).rows.map(r=>r.id)).toEqual([first.rows[0].id]);
+    const foreignScope=recordRegisterPage.parse({recordId:first.rows[0].id});
+    expect((await readRecordRegister({...foreign,userState:"ACTIVE",grants:context.grants},foreignScope)).rows).toEqual([]);
     const last=await readRecordRegister(context,recordRegisterPage.parse({...filter,page:6}));
     expect(last).toMatchObject({total:260,hasMore:false});
     expect(last.rows).toHaveLength(10);
@@ -317,6 +327,7 @@ describe.skipIf(!enabled)("commercial billing in migrated PostgreSQL", () => {
     expect(await db.auditEvent.findFirst({where:{organizationId:actor.organizationId,action:"QUALITY_RECORD_REGISTER_EXPORTED"}}))
       .toMatchObject({newHash:exported.sha256,metadata:{retention:"HELD",rowCount:1,observedAt:expect.stringMatching(/Z$/)}});
     const detail=await readQualityRecordRetentionDetail(context,held);
+    expect(verifyRecordRetention(JSON.parse(JSON.stringify(detail)),held).activeHoldIds).toEqual([holdId]);
     expect(detail).toMatchObject({state:"HELD",activeHolds:[{id:holdId,reason:holdInput.reason}],policies:[{id:specific,retentionDays:30}]});
     await expect(readQualityRecordRetentionDetail(reader,held)).rejects.toThrow("Access denied");
     await expect(readQualityRecordRetentionDetail(external,held)).rejects.toThrow("Access denied");

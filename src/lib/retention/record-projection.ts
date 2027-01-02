@@ -30,8 +30,7 @@ export function qualityRecordRetentionJoins(observedAt: Prisma.Sql) {
   `;
 }
 
-export const recordRetentionFilters = ["ALL","HELD","RETAINED","ELIGIBLE","NO_POLICY"] as const;
-export type RecordRetentionClassification = Exclude<(typeof recordRetentionFilters)[number],"ALL">;
+export {recordRetentionFilters,type RecordRetentionClassification} from "../records/register-scope";
 export const recordRetentionRegisterColumns = Prisma.sql`
   retention.classification AS "retentionState",
   cardinality(holds."activeHoldIds") AS "activeHoldCount",

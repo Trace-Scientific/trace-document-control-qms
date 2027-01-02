@@ -2036,3 +2036,38 @@ autopay, production QuickBooks sync, real notification or migration is added.
 - Batch 88 passed all nine exact-head workflows. Batch 89 had 6/9 successful, 3 pending and 0 unsuccessful at last observation; all three migrated PostgreSQL integration jobs passed.
   The controlled manual and Help source guidance has been reconciled. Overall
   implementation estimate remains 19/20 (95%), not release readiness.
+
+### Batch 91 — exact regulated record workspace and verified downloads (January 1, 2027)
+
+- Replace nested row action menus with one freshly loaded exact-record detail,
+  accessible to read-only roles and linked reports without reusing library filters.
+  Return to the preserved library search/page. Confirmed creation opens the new
+  exact record; unconfirmed writes require reload/review.
+- Keep the existing 50-row server-paged filtered register, observing the exact
+  applied scope, count/page, current organization capabilities and retention
+  classification before displaying actionable data. Load minimal record-type
+  choices independently only when browsing or creating, not in exact detail.
+  Remove internal file IDs from the register projection; show linked/available
+  as distinct observations. Existing files are never removed.
+- Exact archive and selected legal-hold actions remain server-authorized,
+  require reasons, and use the canonical retention policy and hold guard.
+  Validate the exact selected retention entity and policy/hold associations;
+  private hold narratives stay in the separately authorized admin detail.
+- Exact file export requires both read and export access. The attachment
+  includes its exact record ID and SHA-256; register CSV includes the canonical
+  applied-filter digest and byte digest. The browser verifies the actual bytes
+  and scope before initiating a download. Same-origin JSON, private no-store,
+  formula-safe metadata, bounded export and reason/audit receipt retained.
+- No schema migration, provider activation, actual payment/autopay or production
+  QuickBooks synchronization, real delivery, merge, deployment or release audit.
+  Navy & Orange theme and improved typography are unchanged.
+- Guarded migrated integration covers 260-record paging, exact record and
+  cross-tenant identity, type option scope, metadata minimization and exact
+  retention detail validation. Authenticated browser acceptance and migrated
+  PostgreSQL verification of this checkpoint remain pending. The development
+  estimate remains 19/20 (95%), not release readiness.
+- Local regression: 2,932 tests passed / 215 guarded skips (482 passing /
+  17 skipped test files), including 33 focused tests. TypeScript and
+  changed-file ESLint passed. No local migrated PostgreSQL test database.
+  Batch 89 passed 9/9 exact-head workflow runs; Batch 90 had six successful
+  and three still in progress at the most recent verification.
